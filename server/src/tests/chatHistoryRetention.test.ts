@@ -8,6 +8,7 @@ import type { Chat } from "../../../shared/database.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { newestCapture, readCapture, takeCapture } from "./chatHistoryFixtures.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 
 const day = 24 * 60 * 60 * 1000;
@@ -74,9 +75,7 @@ function edit(store: ResourceStore, note: string) {
 }
 
 function capture(history: ChatHistoryStore, chatId = "k", reason: "timed" | "beforeLoss" = "timed") {
-    const result = history.examine("c", chatId, reason);
-    if (result.outcome !== "captured") throw new Error(`Expected a capture, got ${result.outcome}`);
-    return result.capture.id;
+    return takeCapture(history, "c", chatId, reason).id;
 }
 
 function captureIds(history: ChatHistoryStore) {
@@ -203,7 +202,7 @@ describe("chat history retention", () => {
         expect(captureIds(history)).toEqual([newest, pinned]);
     });
 
-    it("ages the newest orphaned capture from orphaning and removes its empty lineage", () => {
+    it("ages the newest orphaned capture from orphaning and removes its empty lineage", async () => {
         const { store, history, clock } = fixture();
         seed(store, chat(), chat("Spare note", "spare"));
         const newest = capture(history);
@@ -225,7 +224,7 @@ describe("chat history retention", () => {
             aged: 1,
             lineagesRemoved: 1,
         });
-        expect(history.read(newest)).toEqual({ outcome: "missing" });
+        await expect(readCapture(history, newest)).rejects.toMatchObject({ code: "missing" });
         expect(history.listLineages()).toEqual({ outcome: "ok", lineages: [], next: null });
     });
 
@@ -265,7 +264,7 @@ describe("chat history retention", () => {
         expect(countedBytes(history)).toBe(capBytes);
     });
 
-    it("reports an over-cap history while keeping pins and the newest active and trashed captures", () => {
+    it("reports an over-cap history while keeping pins and the newest active and trashed captures", async () => {
         const { store, history, clock } = fixture();
         seed(store, chat("Pinned note"), chat("Trashed note", "trashed"));
         const pinned = capture(history);
@@ -291,11 +290,11 @@ describe("chat history retention", () => {
             overCap: true,
         });
         expect(captureIds(history)).toEqual([active, pinned]);
-        expect(history.read(trashed)).toMatchObject({ outcome: "ok" });
+        expect(await readCapture(history, trashed)).toMatchObject({ data: { note: "Trashed note" } });
         expect(history.status()).toMatchObject({ outcome: "ok", captures: 3, overCap: true });
     });
 
-    it("crosses candidate batches and both priority groups, stopping at the shortest prefix before reporting protected overflow", () => {
+    it("crosses candidate batches and both priority groups, stopping at the shortest prefix before reporting protected overflow", async () => {
         const { store, history, clock } = fixture();
         const notes = Array.from({ length: 257 }, (_, i) => `Ordinary ${String(i).padStart(3, "0")}`);
         seed(store, chat(notes[0]), chat("Newest ordinary", "spare"));
@@ -341,7 +340,7 @@ describe("chat history retention", () => {
             overCap: false,
         });
         expect(captureIds(history)).toEqual([newestLoss, tiedLoss, laterLoss, pinnedLoss, pinnedOrdinary]);
-        expect(history.read(newestOrdinary)).toMatchObject({ outcome: "ok" });
+        expect(await readCapture(history, newestOrdinary)).toMatchObject({ data: { note: "Newest ordinary" } });
         expect(history.status()).toMatchObject({ outcome: "ok", captures: 6, countedBytes: capBytes, overCap: false });
 
         // Ordinary candidates now consist only of a protected newest capture, but before-loss
@@ -353,11 +352,11 @@ describe("chat history retention", () => {
             overCap: true,
         });
         expect(captureIds(history)).toEqual([newestLoss, pinnedLoss, pinnedOrdinary]);
-        expect(history.read(newestOrdinary)).toMatchObject({ outcome: "ok" });
+        expect(await readCapture(history, newestOrdinary)).toMatchObject({ data: { note: "Newest ordinary" } });
         expect(history.status()).toMatchObject({ outcome: "ok", captures: 4, overCap: true });
     });
 
-    it("accepts 200 pins and refuses to pin a 201st capture", () => {
+    it("accepts 200 pins and refuses to pin a 201st capture", async () => {
         const { store, history } = fixture();
         seed(store);
         for (let i = 0; i < 200; i += 1) {
@@ -369,10 +368,11 @@ describe("chat history retention", () => {
         const extra = capture(history);
 
         expect(history.pin(extra, true)).toEqual({ outcome: "pinLimit" });
-        expect(history.read(extra)).toMatchObject({ outcome: "ok", capture: { pinned: false } });
+        expect(newestCapture(history, "c", "k")).toMatchObject({ id: extra, pinned: false });
+        expect(await readCapture(history, extra)).toMatchObject({ data: { note: "One more note" } });
     });
 
-    it("leaves history intact when the resource store cannot be read", () => {
+    it("leaves history intact when the resource store cannot be read", async () => {
         const { store, history, clock, databaseFile, openHistory } = fixture();
         seed(store);
         const old = capture(history);
@@ -386,9 +386,8 @@ describe("chat history retention", () => {
         const reopened = openHistory();
 
         const result = reopened.cleanup({ days: 1, maxMb: 1 / mib });
-        for (const id of [old, newest]) {
-            expect(reopened.read(id)).toMatchObject({ outcome: "ok" });
-        }
+        expect(await readCapture(reopened, old)).toMatchObject({ data: chat() });
+        expect(await readCapture(reopened, newest)).toMatchObject({ data: chat("Second note") });
         expect(result).toMatchObject({ outcome: "failed" });
     });
 

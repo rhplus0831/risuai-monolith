@@ -342,13 +342,11 @@ export async function readChatHistoryStatus(): Promise<ChatHistoryResult<ChatHis
 }
 
 /**
- * One page of lineages in creation order, with their state. The first page sends no cursor; a later one
- * sends the `next` of the page before it. `characterId` keeps one character's lineages, and `notConnected`
- * only those whose chat or character is gone (sent as `notConnected=1`, the one value the route takes, and
- * left out otherwise).
+ * One page of lineages in creation order, with their state. After the first page, send the previous
+ * page's `next` cursor. Send `notConnected=1` only to list lineages whose chat or character is gone.
  */
 export async function listChatHistoryLineages(
-    options: { cursor?: number; limit?: number; characterId?: string; notConnected?: boolean } = {},
+    options: { cursor?: number; limit?: number; notConnected?: boolean } = {},
 ): Promise<ChatHistoryResult<ChatHistoryLineagePage>> {
     const query = new URLSearchParams();
     if (options.cursor !== undefined) {
@@ -356,9 +354,6 @@ export async function listChatHistoryLineages(
     }
     if (options.limit !== undefined) {
         query.set("limit", String(options.limit));
-    }
-    if (options.characterId !== undefined) {
-        query.set("characterId", options.characterId);
     }
     if (options.notConnected) {
         query.set("notConnected", "1");

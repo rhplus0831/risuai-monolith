@@ -15,6 +15,7 @@ import { createResourceStore, type ResourceStore } from "../data/resourceStore.t
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
+import { readCapture } from "./chatHistoryFixtures.ts";
 import { stageSnapshot } from "./stagedRestore.ts";
 import { createResourceTestClient } from "./testSupport.ts";
 
@@ -58,6 +59,12 @@ function captures(history: ChatHistoryStore, id: string) {
     if (result.outcome === "missing") return [];
     if (result.outcome !== "ok") throw new Error(`listCaptures: ${result.outcome}`);
     return result.captures;
+}
+
+function lastPass(history: ChatHistoryStore) {
+    const result = history.status();
+    if (result.outcome !== "ok") throw new Error(`Expected history status, got ${result.outcome}`);
+    return result.lastPass;
 }
 
 function lineages(history: ChatHistoryStore) {
@@ -159,10 +166,7 @@ it("captures every chat first, writes nothing unchanged, and captures only an ed
     expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 1 } });
     expect(captures(history, "a")).toEqual(firstA);
     expect(captures(history, "b").map(({ reason }) => reason)).toEqual(["timed", "first"]);
-    expect(history.read(captures(history, "b")[0].id)).toMatchObject({
-        outcome: "ok",
-        envelope: { data: { note: "Edited" } },
-    });
+    expect(await readCapture(history, captures(history, "b")[0].id)).toMatchObject({ data: { note: "Edited" } });
 });
 
 it("skips a held chat and captures it after its job releases it", async () => {
@@ -214,10 +218,7 @@ it("captures nothing when disabled but applies the current retention days and ca
     setUi({ chatHistoryDays: 1 });
     expect(await pass.run()).toMatchObject({ outcome: "ran", result: { captured: 0 } });
     expect(captures(history, "b")).toHaveLength(1);
-    expect(history.read(captures(history, "b")[0].id)).toMatchObject({
-        outcome: "ok",
-        envelope: { data: { note: "Second" } },
-    });
+    expect(await readCapture(history, captures(history, "b")[0].id)).toMatchObject({ data: { note: "Second" } });
 });
 
 it.each([true, false])("uses settings saved at the final yield with new captures enabled=%s", async (enabled) => {
@@ -301,7 +302,7 @@ it("records a settings reread failure and skips orphan marking and cleanup", asy
     }
     const error = "Reading the settings failed: UI settings unavailable on reread";
     expect(await running).toMatchObject({ outcome: "ran", result: { error } });
-    expect(history.lastPass()).toMatchObject({ error });
+    expect(lastPass(history)).toMatchObject({ error });
     expect(markOrphans).not.toHaveBeenCalled();
     expect(cleanup).not.toHaveBeenCalled();
     expect(captures(history, "a")).toEqual(before);
@@ -371,10 +372,7 @@ it("examines every chat after replaceAll but captures only restored content that
         ]);
         expect(captures(history, "a")).toEqual(originalA);
         expect(captures(history, "b").map(({ reason }) => reason)).toEqual(["timed", "timed", "first"]);
-        expect(history.read(captures(history, "b")[0].id)).toMatchObject({
-            outcome: "ok",
-            envelope: { data: { note: "Original" } },
-        });
+        expect(await readCapture(history, captures(history, "b")[0].id)).toMatchObject({ data: { note: "Original" } });
     } finally {
         examined.mockRestore();
     }
@@ -389,7 +387,7 @@ it("skips captures on disk shortage, keeps the result, and switches from databas
     const refused = { at: NOW, captured: 0, skipped: 2, shortage: true, hookErrors: 0, error: null };
     expect(await pass.run()).toEqual({ outcome: "ran", result: refused });
     expect(freeSpace.mock.calls).toEqual([[24690]]);
-    expect(history.lastPass()).toEqual(refused);
+    expect(lastPass(history)).toEqual(refused);
     expect(history.status()).toMatchObject({ captures: 0, lastPass: refused });
     short = false;
     await pass.run();
@@ -410,7 +408,7 @@ it("answers running, maintenance, unavailable, and closed when a pass cannot sta
     const { history, pass, gate } = fixture({ yieldTurn: barrier.yieldTurn });
     gate.active = true;
     expect(await pass.run()).toEqual({ outcome: "maintenance" });
-    expect(history.lastPass()).toBeNull();
+    expect(lastPass(history)).toBeNull();
     gate.active = false;
     barrier.arm();
     const running = pass.run();
@@ -491,8 +489,7 @@ it("close waits for the running pass and stops it before its next chat", async (
             outcome: "ran",
             result: { captured: 1 },
         });
-        expect(history.status()).toMatchObject({ captures: 1 });
-        expect(history.lastPass()).toMatchObject({ captured: 1, skipped: 1, error: null });
+        expect(history.status()).toMatchObject({ captures: 1, lastPass: { captured: 1, skipped: 1, error: null } });
     } finally {
         barrier.release();
         await running;
@@ -536,28 +533,28 @@ it("starts at two minutes, rereads the interval and switch, and stops its timer 
     await server.setUi({ chatHistoryMinutes: 10, chatHistoryEnabled: false });
     server.context.startBackgroundTasks();
     await vi.advanceTimersByTimeAsync(2 * MINUTE - 1);
-    expect(history.lastPass()).toBeNull();
+    expect(lastPass(history)).toBeNull();
     await vi.advanceTimersByTimeAsync(1);
-    expect(history.lastPass()).toMatchObject({ at: NOW + 2 * MINUTE, captured: 0 });
+    expect(lastPass(history)).toMatchObject({ at: NOW + 2 * MINUTE, captured: 0 });
     await server.setUi({ chatHistoryMinutes: 20, chatHistoryEnabled: true });
     await vi.advanceTimersByTimeAsync(10 * MINUTE - 1);
-    expect(history.lastPass()?.at).toBe(NOW + 2 * MINUTE);
+    expect(lastPass(history)?.at).toBe(NOW + 2 * MINUTE);
     await vi.advanceTimersByTimeAsync(1);
-    expect(history.lastPass()).toMatchObject({ at: NOW + 12 * MINUTE, captured: 2 });
+    expect(lastPass(history)).toMatchObject({ at: NOW + 12 * MINUTE, captured: 2 });
     await server.setUi({ chatHistoryEnabled: false });
     expect((await server.json("/api/resources/batch", { chats: [createChat("later")] })).status).toBe(200);
     await vi.advanceTimersByTimeAsync(20 * MINUTE - 1);
-    expect(history.lastPass()?.at).toBe(NOW + 12 * MINUTE);
+    expect(lastPass(history)?.at).toBe(NOW + 12 * MINUTE);
     await vi.advanceTimersByTimeAsync(1);
-    expect(history.lastPass()).toMatchObject({ at: NOW + 32 * MINUTE, captured: 0 });
+    expect(lastPass(history)).toMatchObject({ at: NOW + 32 * MINUTE, captured: 0 });
     expect(captures(history, "later")).toEqual([]);
     await server.context.snapshots.withMaintenance(async () => {
         expect(await pass.run()).toEqual({ outcome: "maintenance" });
     });
-    const last = history.lastPass();
+    const last = lastPass(history);
     server.context.beginShutdown();
     await vi.advanceTimersByTimeAsync(20 * MINUTE);
-    expect(history.lastPass()).toEqual(last);
+    expect(lastPass(history)).toEqual(last);
     expect(await pass.run()).toEqual({ outcome: "closed" });
 });
 
@@ -575,7 +572,7 @@ it("server disposal drains the pass and closes history before the resource store
     const closeHistory = history.close.bind(history);
     const observations: { drained: boolean; result: unknown }[] = [];
     const historyClose = vi.spyOn(history, "close").mockImplementation(() => {
-        observations.push({ drained: finished, result: history.lastPass() });
+        observations.push({ drained: finished, result: lastPass(history) });
         closeHistory();
     });
     const closeDatabase = DatabaseSync.prototype.close;
@@ -797,7 +794,7 @@ it("counts worker page repairs even when the capture content is unchanged", asyn
     expect(await pass.run()).toMatchObject({ result: { captured: 0, error: null } });
     expect(history.writeCount()).toBe(writes + 1);
     expect(captures(history, "a")).toEqual(before);
-    expect(history.read(before[0].id)).toMatchObject({ outcome: "ok" });
+    expect(await readCapture(history, before[0].id)).toMatchObject({ data: { note: "Original" } });
 });
 
 it("keeps the event loop responsive to close with a real worker request in flight", async () => {
@@ -911,8 +908,8 @@ it.each(["maintenance", "import", "shutdown"] as const)(
         expect(checked).toBe(true);
         if (operation === "import") {
             expect(captures(history, "a")).toHaveLength(1);
-            expect(history.read(captures(history, "a")[0].id)).toMatchObject({
-                envelope: { data: { note: "Original" } },
+            expect(await readCapture(history, captures(history, "a")[0].id)).toMatchObject({
+                data: { note: "Original" },
             });
         }
         if (operation !== "shutdown") {

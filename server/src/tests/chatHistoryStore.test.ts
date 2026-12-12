@@ -13,6 +13,7 @@ import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHisto
 import * as contentPages from "../data/contentPages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { captureMemoryRows, newestCapture, readCapture, takeCapture } from "./chatHistoryFixtures.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 
@@ -87,17 +88,7 @@ function edit(store: ResourceStore, ops: ChatOp[], options?: Parameters<Resource
 }
 
 function capture(history: ChatHistoryStore) {
-    const result = history.examine("c", "k", "timed");
-    expect(result.outcome).toBe("captured");
-    if (result.outcome !== "captured") throw new Error("Expected a capture");
-    return result;
-}
-
-function read(history: ChatHistoryStore, id: string) {
-    const result = history.read(id);
-    expect(result.outcome).toBe("ok");
-    if (result.outcome !== "ok") throw new Error("Expected a readable capture");
-    return result;
+    return takeCapture(history, "c", "k");
 }
 
 function key(history: ChatHistoryStore) {
@@ -195,7 +186,7 @@ function capturedContent(file: string) {
 }
 
 /** A fresh file forces all rows and hashes to be computed without a previous capture. */
-function expectColdCapture(
+async function expectColdCapture(
     file: string,
     databaseFile: string,
     history: ChatHistoryStore,
@@ -210,9 +201,8 @@ function expectColdCapture(
     expect(pages(file)).toEqual(expected);
     expect(history.status()).toMatchObject({ countedBytes: pageBytes(expected) });
     expect(cold.status()).toMatchObject({ countedBytes: pageBytes(pages(coldFile)) });
-    expect(
-        read(history, (history.listCaptures("c", "k") as { captures: { id: string }[] }).captures[0].id).envelope,
-    ).toEqual(read(cold, saved.capture.id).envelope);
+    const newest = newestCapture(history, "c", "k");
+    expect(await readCapture(history, newest.id)).toEqual(await readCapture(cold, saved.id));
 }
 
 describe("chat history store", () => {
@@ -251,11 +241,11 @@ describe("chat history store", () => {
         expect(validateCopy(file)).toMatchObject({ captures: 2 });
     });
 
-    it("allows foreground pin and beforeLoss capture during preparation and fences the stale lineage key", () => {
+    it("allows foreground pin and beforeLoss capture during preparation and fences the stale lineage key", async () => {
         noBusyWait();
         const { store, history, file, databaseFile } = fixture();
         seed(store);
-        const first = capture(history).capture;
+        const first = capture(history);
         const foreground = openHistory(file, databaseFile);
         expect(foreground.status()).toMatchObject({ outcome: "ok" });
         edit(store, [{ op: "meta", set: { note: "Slow capture" } }]);
@@ -263,10 +253,7 @@ describe("chat history store", () => {
         const interleaved = duringPreparation(() => {
             expect(foreground.pin(first.id, true)).toMatchObject({ outcome: "ok", capture: { pinned: true } });
             edit(store, [{ op: "meta", set: { note: "Newer capture" } }]);
-            const newer = foreground.examine("c", "k", "beforeLoss");
-            expect(newer.outcome).toBe("captured");
-            if (newer.outcome !== "captured") throw new Error("Expected foreground capture");
-            newestId = newer.capture.id;
+            newestId = takeCapture(foreground, "c", "k", "beforeLoss").id;
         });
         expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
         expect(interleaved).toHaveBeenCalledTimes(1);
@@ -277,15 +264,15 @@ describe("chat history store", () => {
                 { id: first.id, pinned: true },
             ],
         });
-        expect(read(history, newestId).envelope.data.note).toBe("Newer capture");
+        expect((await readCapture(history, newestId)).data.note).toBe("Newer capture");
         expect(validateCopy(file)).toMatchObject({ captures: 2 });
     });
 
-    it("re-inserts retained page text when concurrent cleanup removes a reused page before commit", () => {
+    it("re-inserts retained page text when concurrent cleanup removes a reused page before commit", async () => {
         noBusyWait();
         const { store, history, file, databaseFile } = fixture();
         seed(store);
-        const previous = capture(history).capture;
+        const previous = capture(history);
         const baseline = pages(file);
         const reused = JSON.parse(capturedContent(file).row!.fields as string).note as string;
         writeMemory(store, "c", "k", { pages: memoryRecords(["new-memory"]).pages });
@@ -297,18 +284,18 @@ describe("chat history store", () => {
                 captures: 1,
             });
             expect(pages(file)[reused]).toBeUndefined();
+            expect(foreground.status()).toMatchObject({ captures: 0, countedBytes: 0 });
         });
         const saved = capture(history);
         expect(interleaved).toHaveBeenCalledTimes(1);
         expect(pages(file)[reused]).toBe(baseline[reused]);
-        expect(read(history, saved.capture.id).envelope.data.note).toBe("The gate is open.");
+        expect((await readCapture(history, saved.id)).data.note).toBe("The gate is open.");
         const countedBytes = pageBytes(pages(file));
-        expect(saved.bytesAdded).toBe(countedBytes);
-        expect(history.status()).toMatchObject({ countedBytes });
+        expect(history.status()).toMatchObject({ captures: 1, countedBytes });
         expect(validateCopy(file)).toMatchObject({ captures: 1, countedBytes });
     });
 
-    it("captures resolved character assets and valid inlays while skipping malformed legacy inlays", () => {
+    it("captures resolved character assets and valid inlays while skipping malformed legacy inlays", async () => {
         const { store, history, file, databaseFile } = fixture();
         seed(store, chat({ message: [message("media", "{{inlay::valid}} {{inlay::legacy}}")] }));
         const character = store.get(characters, "c")!;
@@ -337,16 +324,16 @@ describe("chat history store", () => {
             assets: ["assets/emotion.png", "assets/inlay.png", "assets/prop.png", "assets/room.png"],
             inlays: { valid: inlay },
         });
-        expect(read(history, saved.capture.id).envelope.data.message).toEqual([
+        expect((await readCapture(history, saved.id)).data.message).toEqual([
             message("media", "{{inlay::valid}} {{inlay::legacy}}"),
         ]);
         expect(validateCopy(file)).toMatchObject({ captures: 1, countedBytes: pageBytes(pages(file)) });
     });
 
-    it("keeps the generation on a failed install and creates a fresh local generation on retry", () => {
+    it("keeps the generation on a failed install and creates a fresh local generation on retry", async () => {
         const source = fixture();
         seed(source.store, chat({ note: "Imported chat" }));
-        const imported = capture(source.history).capture;
+        const imported = capture(source.history);
         const file = path.join(path.dirname(source.file), "export.sqlite");
         copyChatHistoryFile(source.file, file);
         const report = validateChatHistoryFile(file);
@@ -357,7 +344,7 @@ describe("chat history store", () => {
 
         const { store, history } = fixture();
         seed(store);
-        const original = capture(history).capture;
+        const original = capture(history);
         const before = history.replacementState();
         if (before.outcome !== "ok") throw new Error("Expected a replacement generation");
         const options = { replace: true, expectedGeneration: before.generation };
@@ -366,8 +353,9 @@ describe("chat history store", () => {
             outcome: "failed",
         });
         expect(history.replacementState()).toEqual(before);
-        expect(history.read(original.id)).toMatchObject({ outcome: "ok", capture: original });
-        expect(history.read(imported.id)).toEqual({ outcome: "missing" });
+        expect(newestCapture(history, "c", "k")).toEqual(original);
+        expect(await readCapture(history, original.id)).toEqual(envelope(chat()));
+        await expect(readCapture(history, imported.id)).rejects.toMatchObject({ code: "missing" });
 
         expect(history.install(file, report, options)).toMatchObject({ outcome: "installed", captures: 1 });
         const after = history.replacementState();
@@ -375,11 +363,12 @@ describe("chat history store", () => {
         if (after.outcome !== "ok") throw new Error("Expected a replacement generation");
         expect(after.generation).not.toBe(before.generation);
         expect(after.generation).not.toBe(exported?.value);
-        expect(history.read(original.id)).toEqual({ outcome: "missing" });
-        expect(history.read(imported.id)).toMatchObject({ outcome: "ok", capture: imported });
+        await expect(readCapture(history, original.id)).rejects.toMatchObject({ code: "missing" });
+        expect(newestCapture(history, "c", "k")).toEqual(imported);
+        expect(await readCapture(history, imported.id)).toEqual(envelope(chat({ note: "Imported chat" })));
     });
 
-    it("reads a dated capture as a v2 chat file with all three structured memory lists", () => {
+    it("reads a dated capture as a v2 chat file with all three structured memory lists", async () => {
         const { store, history } = fixture();
         const data = chat({
             name: "Harbor 한글 😀",
@@ -394,9 +383,9 @@ describe("chat history store", () => {
         writeMemory(store, "c", "k", records);
 
         const saved = capture(history);
-        expect(saved.capture).toMatchObject({ createdAt: at, characterId: "c", chatId: "k", messageCount: 2 });
-        expect(read(history, saved.capture.id)).toMatchObject({ memoryRows: true });
-        expect(read(history, saved.capture.id).envelope).toEqual({
+        expect(saved).toMatchObject({ createdAt: at, characterId: "c", chatId: "k", messageCount: 2 });
+        expect(captureMemoryRows(history, saved.id)).toBe(1);
+        expect(await readCapture(history, saved.id)).toEqual({
             ...envelope(data),
             structuredMemory: [
                 {
@@ -408,27 +397,28 @@ describe("chat history store", () => {
                 },
             ],
         });
-        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved.capture], next: null });
+        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved], next: null });
     });
 
-    it("captures a run-only memory change and reports memoryRows without adding memory lists", () => {
+    it("captures a run-only memory change and stores memoryRows without adding memory lists", async () => {
         const { store, history } = fixture();
         const data = chat();
         seed(store, data);
         const empty = capture(history);
-        expect(read(history, empty.capture.id)).toMatchObject({ memoryRows: false, envelope: envelope(data) });
+        expect(captureMemoryRows(history, empty.id)).toBe(0);
+        expect(await readCapture(history, empty.id)).toEqual(envelope(data));
         const revision = store.chatRevision("c", "k");
         writeMemory(store, "c", "k", { runs: memoryRecords(["run"]).runs });
         expect(store.chatRevision("c", "k")).toBe(revision);
 
         const held = capture(history);
-        expect(held.capture.id).not.toBe(empty.capture.id);
-        expect(read(history, held.capture.id).memoryRows).toBe(true);
-        expect(read(history, held.capture.id).envelope).toEqual(envelope(data));
-        expect(read(history, empty.capture.id).memoryRows).toBe(false);
+        expect(held.id).not.toBe(empty.id);
+        expect(captureMemoryRows(history, held.id)).toBe(1);
+        expect(await readCapture(history, held.id)).toEqual(envelope(data));
+        expect(captureMemoryRows(history, empty.id)).toBe(0);
     });
 
-    it("shares earlier pages and writes only the changed tail when messages are appended", () => {
+    it("shares earlier pages and writes only the changed tail when messages are appended", async () => {
         const { store, history, file } = fixture();
         // message-42 is an id anchor; message-0, message-1 and message-2 are not.
         const first = message("message-0");
@@ -447,15 +437,17 @@ describe("chat history store", () => {
         edit(store, [{ op: "append", anchor: { end: true }, messages: [appended] }]);
         const after = capture(history);
         const tailText = JSON.stringify([tail, appended]);
-        expect(after).toMatchObject({ pagesAdded: 1, bytesAdded: bytes(tailText) });
-        expect(pages(file)).toEqual({ ...stored, [hash(tailText)]: tailText });
-        expect(read(history, before.capture.id).envelope).toEqual(envelope(data));
-        expect(read(history, after.capture.id).envelope).toEqual(
+        const updated = pages(file);
+        expect(Object.keys(updated)).toHaveLength(Object.keys(stored).length + 1);
+        expect(history.status()).toMatchObject({ countedBytes: pageBytes(stored) + bytes(tailText) });
+        expect(updated).toEqual({ ...stored, [hash(tailText)]: tailText });
+        expect(await readCapture(history, before.id)).toEqual(envelope(data));
+        expect(await readCapture(history, after.id)).toEqual(
             envelope({ ...data, message: [...data.message, appended] }),
         );
     });
 
-    it("skips every memory row read when only the chat revision changes and matches a cold capture", () => {
+    it("skips every memory row read when only the chat revision changes and matches a cold capture", async () => {
         const { store, history, file, databaseFile } = fixture();
         seed(store);
         writeMemory(store, "c", "k", memoryRecords(["one", "two"]));
@@ -466,10 +458,10 @@ describe("chat history store", () => {
         capture(history);
         expect(reads.filter((sql) => /FROM memory_(pages|events|threads|runs|chapters|rebuild)/.test(sql))).toEqual([]);
         expect(reads.some((sql) => sql.includes("FROM messages"))).toBe(true);
-        expectColdCapture(file, databaseFile, history, baseline);
+        await expectColdCapture(file, databaseFile, history, baseline);
     });
 
-    it("skips messages, turn counts and metadata on a memory revision and refreshes the character name", () => {
+    it("skips messages, turn counts and metadata on a memory revision and refreshes the character name", async () => {
         const { store, history, file, databaseFile } = fixture();
         seed(store);
         writeMemory(store, "c", "k", memoryRecords(["one"]));
@@ -485,10 +477,10 @@ describe("chat history store", () => {
             "SELECT data FROM resources WHERE kind = ? AND id = ?",
         ]);
         expect(capturedContent(file).names).toMatchObject({ characterName: "Renamed" });
-        expectColdCapture(file, databaseFile, history, baseline);
+        await expectColdCapture(file, databaseFile, history, baseline);
     });
 
-    it("reuses unchanged message pages and metadata without hashing or inserting them", () => {
+    it("reuses unchanged message pages and metadata without hashing or inserting them", async () => {
         const { store, history, file, databaseFile } = fixture();
         const messages = Array.from({ length: 180 }, (_, i) => message(`row-${i}`, `Text ${i}`));
         seed(store, chat({ message: messages }));
@@ -511,10 +503,10 @@ describe("chat history store", () => {
             expect(hashed.mock.calls.some(([text]) => text === baseline[hash])).toBe(false);
             expect(inserted).not.toContain(baseline[hash]);
         }
-        expectColdCapture(file, databaseFile, history, baseline);
+        await expectColdCapture(file, databaseFile, history, baseline);
     });
 
-    it("reuses unchanged memory chunks without hashing them when a memory page changes", () => {
+    it("reuses unchanged memory chunks without hashing them when a memory page changes", async () => {
         const { store, history, file, databaseFile } = fixture();
         seed(store);
         writeMemory(store, "c", "k", memoryRecords(Array.from({ length: 150 }, (_, i) => `record-${i}`)));
@@ -527,12 +519,12 @@ describe("chat history store", () => {
         for (const hash of [...manifest.pages.slice(0, -1), ...manifest.events, ...manifest.threads]) {
             expect(hashed.mock.calls.some(([text]) => text === baseline[hash])).toBe(false);
         }
-        expectColdCapture(file, databaseFile, history, baseline);
+        await expectColdCapture(file, databaseFile, history, baseline);
     });
 
     it.each(["memory", "messages", "field"] as const)(
         "rescans the source when an unchanged %s page is missing",
-        (side) => {
+        async (side) => {
             const { store, history, file, databaseFile } = fixture();
             seed(store);
             writeMemory(store, "c", "k", memoryRecords(["one"]));
@@ -558,30 +550,33 @@ describe("chat history store", () => {
             expect(reads.some((sql) => sql.includes(side === "memory" ? "FROM memory_pages" : "FROM messages"))).toBe(
                 true,
             );
-            expectColdCapture(file, databaseFile, history, baseline);
+            await expectColdCapture(file, databaseFile, history, baseline);
         },
     );
 
-    it.each(["manifest", "memory page", "preview", "message list"])("falls back cleanly for a corrupt %s", (part) => {
-        const { store, history, file, databaseFile } = fixture();
-        seed(store);
-        writeMemory(store, "c", "k", memoryRecords(["one"]));
-        capture(history);
-        const baseline = pages(file);
-        const row = capturedContent(file).row!;
-        withDatabase(file, false, (db) => {
-            if (part === "preview" || part === "message list") {
-                db.prepare(`UPDATE historyCaptures SET ${part === "preview" ? "preview" : "pages"} = 'null'`).run();
-            } else {
-                const hash = part === "manifest" ? row.memory : JSON.parse(baseline[row.memory as string]).pages[0];
-                db.prepare("UPDATE historyPages SET text = 'null' WHERE hash = ?").run(hash);
-            }
-        });
-        if (part === "manifest" || part === "memory page") edit(store, [{ op: "meta", set: { note: "Changed" } }]);
-        else writeMemory(store, "c", "k", { pages: memoryRecords(["two"]).pages });
-        capture(history);
-        expectColdCapture(file, databaseFile, history, baseline);
-    });
+    it.each(["manifest", "memory page", "preview", "message list"])(
+        "falls back cleanly for a corrupt %s",
+        async (part) => {
+            const { store, history, file, databaseFile } = fixture();
+            seed(store);
+            writeMemory(store, "c", "k", memoryRecords(["one"]));
+            capture(history);
+            const baseline = pages(file);
+            const row = capturedContent(file).row!;
+            withDatabase(file, false, (db) => {
+                if (part === "preview" || part === "message list") {
+                    db.prepare(`UPDATE historyCaptures SET ${part === "preview" ? "preview" : "pages"} = 'null'`).run();
+                } else {
+                    const hash = part === "manifest" ? row.memory : JSON.parse(baseline[row.memory as string]).pages[0];
+                    db.prepare("UPDATE historyPages SET text = 'null' WHERE hash = ?").run(hash);
+                }
+            });
+            if (part === "manifest" || part === "memory page") edit(store, [{ op: "meta", set: { note: "Changed" } }]);
+            else writeMemory(store, "c", "k", { pages: memoryRecords(["two"]).pages });
+            capture(history);
+            await expectColdCapture(file, databaseFile, history, baseline);
+        },
+    );
 
     it("advances the stored key without a capture when a revision changes but content is equal", () => {
         const { store, history } = fixture();
@@ -594,10 +589,10 @@ describe("chat history store", () => {
 
         expect(history.examine("c", "k", "timed")).toEqual({ outcome: "unchanged" });
         expect(history.examine("c", "k", "timed")).toEqual({ outcome: "upToDate" });
-        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved.capture], next: null });
+        expect(history.listCaptures("c", "k")).toEqual({ outcome: "ok", captures: [saved], next: null });
     });
 
-    it("captures a page edit when only the structured memory revision changes", () => {
+    it("captures a page edit when only the structured memory revision changes", async () => {
         const { store, history } = fixture();
         const data = chat();
         seed(store, data);
@@ -615,14 +610,14 @@ describe("chat history store", () => {
             [before, original],
             [after, changed],
         ] as const) {
-            expect(read(history, saved.capture.id).envelope).toEqual({
+            expect(await readCapture(history, saved.id)).toEqual({
                 ...envelope(data),
                 structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [], facts: [] }],
             });
         }
     });
 
-    it("re-examines a new epoch even when the chat sequence and revisions match", () => {
+    it("re-examines a new epoch even when the chat sequence and revisions match", async () => {
         const { store, history, file } = fixture();
         seed(store);
         const before = capture(history);
@@ -638,11 +633,11 @@ describe("chat history store", () => {
         expect(newKey).toEqual({ ...oldKey, epoch: newKey.epoch });
 
         const after = capture(reopened);
-        expect(read(reopened, before.capture.id).envelope).toEqual(envelope(chat()));
-        expect(read(reopened, after.capture.id).envelope).toEqual(envelope(data));
+        expect(await readCapture(reopened, before.id)).toEqual(envelope(chat()));
+        expect(await readCapture(reopened, after.id)).toEqual(envelope(data));
     });
 
-    it("re-examines a recreated chat even when its epoch and revisions match", () => {
+    it("re-examines a recreated chat even when its epoch and revisions match", async () => {
         const { store, history } = fixture();
         seed(store);
         const before = capture(history);
@@ -656,49 +651,48 @@ describe("chat history store", () => {
         expect(newKey).toEqual({ ...oldKey, chatSeq: newKey.chatSeq });
 
         const after = capture(history);
-        expect(read(history, before.capture.id).envelope).toEqual(envelope(chat()));
-        expect(read(history, after.capture.id).envelope).toEqual(envelope(data));
+        expect(await readCapture(history, before.id)).toEqual(envelope(chat()));
+        expect(await readCapture(history, after.id)).toEqual(envelope(data));
     });
 
-    it("captures the last committed chat while the main connection holds a write transaction", () => {
+    it("captures the last committed chat while the main connection holds a write transaction", async () => {
         const { store, history } = fixture();
         const data = chat();
         seed(store, data);
-        let during: ReturnType<typeof history.examine> | undefined;
+        let during: ReturnType<typeof capture> | undefined;
         edit(store, [{ op: "setText", id: "reply", text: "Uncommitted reply" }], {
             inTransaction: {
                 after: () => {
-                    during = history.examine("c", "k", "timed");
+                    during = capture(history);
                 },
             },
         });
-        expect(during?.outcome).toBe("captured");
-        if (during?.outcome !== "captured") throw new Error("Expected a capture during the transaction");
-        expect(read(history, during.capture.id).envelope).toEqual(envelope(data));
+        if (!during) throw new Error("Expected a capture during the transaction");
+        expect(await readCapture(history, during.id)).toEqual(envelope(data));
 
         const after = capture(history);
-        expect(read(history, after.capture.id).envelope).toEqual(
+        expect(await readCapture(history, after.id)).toEqual(
             envelope({
                 ...data,
                 message: [data.message[0], { ...data.message[1], data: "Uncommitted reply" }],
             }),
         );
-        expect(read(history, during.capture.id).envelope).toEqual(envelope(data));
+        expect(await readCapture(history, during.id)).toEqual(envelope(data));
     });
 
-    it("refuses a capture as corrupt when a stored page has different valid JSON text", () => {
+    it("refuses a capture as corrupt when a stored page has different valid JSON text", async () => {
         const { store, history, file } = fixture();
         const data = chat();
         seed(store, data);
         const saved = capture(history);
-        expect(read(history, saved.capture.id).envelope).toEqual(envelope(data));
+        expect(await readCapture(history, saved.id)).toEqual(envelope(data));
         withDatabase(file, false, (db) => {
             const result = db
                 .prepare("UPDATE historyPages SET text = ? WHERE text = ?")
                 .run(JSON.stringify("Tampered note"), JSON.stringify(data.note));
             expect(Number(result.changes)).toBe(1);
         });
-        expect(history.read(saved.capture.id)).toEqual({ outcome: "corrupt" });
+        await expect(readCapture(history, saved.id)).rejects.toMatchObject({ code: "corrupt" });
     });
 
     it.each(["lineage", "notConnected"] as const)(
@@ -736,7 +730,7 @@ describe("chat history store", () => {
 
     it.each(["all", "lineage"] as const)(
         "rolls back a failed %s delete including captures, pages and keys",
-        (scope) => {
+        async (scope) => {
             const { store, history, file } = fixture();
             seed(store);
             const saved = capture(history);
@@ -757,7 +751,7 @@ describe("chat history store", () => {
             fail.mockRestore();
             expect(history.writeCount()).toBe(writes);
             expect(history.replacementState()).toEqual(before);
-            expect(read(history, saved.capture.id).envelope).toEqual(envelope(chat()));
+            expect(await readCapture(history, saved.id)).toEqual(envelope(chat()));
             expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }] });
             expect(validateCopy(file)).toMatchObject({ captures: 1 });
             expect(remove()).toMatchObject({ outcome: "ok", captures: 1, lineages: 1 });
@@ -765,7 +759,7 @@ describe("chat history store", () => {
         },
     );
 
-    it("deletes only unshared pages and keeps counted bytes equal to a recount after reopening", () => {
+    it("deletes only unshared pages and keeps counted bytes equal to a recount after reopening", async () => {
         const { store, history, file, databaseFile } = fixture();
         expect(withDatabase(file, true, (db) => db.prepare("PRAGMA auto_vacuum").get())).toEqual({ auto_vacuum: 2 });
         const data = chat({ note: "Old note 한글" });
@@ -780,7 +774,7 @@ describe("chat history store", () => {
         const remaining = { ...stored };
         delete remaining[hash(oldText)];
 
-        expect(history.delete({ scope: "captures", ids: [before.capture.id] })).toEqual({
+        expect(history.delete({ scope: "captures", ids: [before.id] })).toEqual({
             outcome: "ok",
             captures: 1,
             lineages: 0,
@@ -788,8 +782,8 @@ describe("chat history store", () => {
             bytesFreed: bytes(oldText),
         });
         expect(pages(file)).toEqual(remaining);
-        expect(history.read(before.capture.id)).toEqual({ outcome: "missing" });
-        expect(read(history, after.capture.id).envelope).toEqual(envelope({ ...data, note: "New note 😀" }));
+        await expect(readCapture(history, before.id)).rejects.toMatchObject({ code: "missing" });
+        expect(await readCapture(history, after.id)).toEqual(envelope({ ...data, note: "New note 😀" }));
         const expectedBytes = total - bytes(oldText);
         expect(expectedBytes).toBe(pageBytes(remaining));
         expect(history.status()).toMatchObject({ captures: 1, countedBytes: expectedBytes });
@@ -798,7 +792,7 @@ describe("chat history store", () => {
         expect(withDatabase(file, true, (db) => db.prepare("PRAGMA auto_vacuum").get())).toEqual({ auto_vacuum: 2 });
         expect(reopened.status()).toMatchObject({ captures: 1, countedBytes: expectedBytes });
         expect(pages(file)).toEqual(remaining);
-        expect(read(reopened, after.capture.id).envelope).toEqual(envelope({ ...data, note: "New note 😀" }));
+        expect(await readCapture(reopened, after.id)).toEqual(envelope({ ...data, note: "New note 😀" }));
     });
 
     it.each(["another user_version with a WAL", "a non-database file"])(
@@ -834,7 +828,7 @@ describe("chat history store", () => {
             expect(history.available()).toBe(false);
             expect(history.status()).toMatchObject({ outcome: "unavailable" });
             expect(history.examine("c", "k", "timed")).toEqual({ outcome: "unavailable" });
-            expect(history.read("capture")).toEqual({ outcome: "unavailable" });
+            expect(history.listLineages()).toEqual({ outcome: "unavailable" });
             expect(history.listCaptures("c", "k")).toEqual({ outcome: "unavailable" });
             expect(history.delete({ scope: "all" })).toEqual({ outcome: "unavailable" });
             expectUnchanged();
@@ -844,12 +838,13 @@ describe("chat history store", () => {
     );
 });
 
-it("derives memo presence without changing the schema and tolerates damaged memo pages in lists and pin answers", () => {
+it("derives memo presence without changing the schema and tolerates damaged memo pages in lists and pin answers", async () => {
     const { store, history, file } = fixture();
-    seed(store, chat({ memos: { note: { text: "Private", createdAt: 1, updatedAt: 1 } } }));
-    const saved = capture(history).capture;
+    const memos = { note: { text: "Private", createdAt: 1, updatedAt: 1 } };
+    seed(store, chat({ memos }));
+    const saved = capture(history);
     expect(saved.hasMemos).toBe(true);
-    expect(history.listCaptures("c", "k")).toMatchObject({ captures: [{ hasMemos: true }] });
+    expect((await readCapture(history, saved.id)).data.memos).toEqual(memos);
     withDatabase(file, false, (db) => {
         expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 1 });
         const fields = JSON.parse(
@@ -859,11 +854,11 @@ it("derives memo presence without changing the schema and tolerates damaged memo
     });
     expect(history.listCaptures("c", "k")).toMatchObject({ outcome: "ok", captures: [{ hasMemos: false }] });
     expect(history.pin(saved.id, true)).toMatchObject({ outcome: "ok", capture: { hasMemos: false, pinned: true } });
-    expect(history.read(saved.id)).toEqual({ outcome: "corrupt" });
+    await expect(readCapture(history, saved.id)).rejects.toMatchObject({ code: "corrupt" });
 });
 
 it.each([undefined, {}])("does not advertise absent or empty memos", (memos) => {
     const { store, history } = fixture();
     seed(store, chat({ memos }));
-    expect(capture(history).capture.hasMemos).toBe(false);
+    expect(capture(history).hasMemos).toBe(false);
 });

@@ -28,6 +28,7 @@ import {
 } from "../prompt/transformers.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import { seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { takeCapture } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient, hex } from "./testSupport.ts";
 
@@ -666,14 +667,12 @@ describe("before-loss chat history admission and prioritized trimming", () => {
 
         // 1. Old beforeLoss capture (~400 KB)
         writePayload("bl-1", "a");
-        const bl = history.examine(characterId, chatId, "beforeLoss");
-        expect(bl.outcome).toBe("captured");
+        const bl = takeCapture(history, characterId, chatId, "beforeLoss");
 
         // 2. Newer timed capture (~400 KB)
         now += 1000;
         writePayload("sched-1", "b");
-        const sched = history.examine(characterId, chatId, "timed");
-        expect(sched.outcome).toBe("captured");
+        const sched = takeCapture(history, characterId, chatId, "timed");
 
         // 3. Newest capture (~400 KB, always protected as newest of an existing chat)
         now += 1000;
@@ -686,10 +685,10 @@ describe("before-loss chat history admission and prioritized trimming", () => {
         expect(cleaned.outcome).toBe("ok");
         const listed = history.listCaptures(characterId, chatId);
         expect(listed.outcome).toBe("ok");
-        if (listed.outcome === "ok" && bl.outcome === "captured" && sched.outcome === "captured") {
+        if (listed.outcome === "ok") {
             const ids = listed.captures.map((c) => c.id);
-            expect(ids).not.toContain(sched.capture.id);
-            expect(ids).toContain(bl.capture.id);
+            expect(ids).not.toContain(sched.id);
+            expect(ids).toContain(bl.id);
         }
     });
 });

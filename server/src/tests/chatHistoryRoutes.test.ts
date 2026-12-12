@@ -14,7 +14,6 @@ import type {
     ChatHistoryLineagePage,
     ChatHistoryPinAnswer,
     ChatHistoryRanAnswer,
-    ChatHistoryEnvelope,
     ChatHistoryRestoreAnswer,
     ChatHistoryStatusAnswer,
 } from "../../../shared/chatHistory.ts";
@@ -28,6 +27,7 @@ import * as captureStore from "../data/chatHistoryCapture.ts";
 import * as fileWorker from "../data/chatHistoryFile/runner.ts";
 import { createChatHistoryStore } from "../data/chatHistoryStore.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
+import type { ChatHistoryEnvelope } from "./chatHistoryFixtures.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { TEST_INDEX_HTML, createResourceTestClient, json, type ResourceTestClient } from "./testSupport.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
@@ -670,7 +670,9 @@ it("requires replacement with the current capture count before reading an upload
         outcome: "missing",
     });
     for (const capture of [...before.captures, ...other.captures]) {
-        expect(client.context.chatHistory.read(capture.id)).toEqual({ outcome: "missing" });
+        expect(await answer(await client.json(history("download"), { id: capture.id }, {}, null), 404)).toEqual({
+            error: "missing",
+        });
     }
     expect(stagedFiles(client)).toEqual([]);
 });

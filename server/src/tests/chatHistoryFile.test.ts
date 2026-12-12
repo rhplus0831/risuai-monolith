@@ -10,6 +10,7 @@ import * as worker from "../data/chatHistoryFile/runner.ts";
 import { validateChatHistoryFile } from "../data/chatHistoryFile/validate.ts";
 import { HISTORY_RETENTION_INDEXES_SQL } from "../data/chatHistoryStore.ts";
 import { diskWithFree, matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { captureMemoryRows, readCapture } from "./chatHistoryFixtures.ts";
 import { memoryRecords } from "./memoryFixtures.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
@@ -108,15 +109,20 @@ const upload = (client: ResourceTestClient, file: string, generation?: string) =
         null,
     );
 
-function snapshot(client: ResourceTestClient) {
+async function snapshot(client: ResourceTestClient) {
     const history = client.context.chatHistory;
     const lineages = history.listLineages();
     if (lineages.outcome !== "ok") throw new Error("Expected readable lineages");
     const lists = lineages.lineages.map(({ characterId, chatId }) => history.listCaptures(characterId, chatId));
-    const reads = lists.flatMap((list) => {
-        if (list.outcome !== "ok") throw new Error("Expected readable capture lists");
-        return list.captures.map(({ id }) => history.read(id));
-    });
+    const reads = await Promise.all(
+        lists.flatMap((list) => {
+            if (list.outcome !== "ok") throw new Error("Expected readable capture lists");
+            return list.captures.map(async ({ id }) => ({
+                memoryRows: captureMemoryRows(history, id),
+                envelope: await readCapture(history, id),
+            }));
+        }),
+    );
     const status = history.status();
     if (status.outcome !== "ok") throw new Error("Expected history status");
     return {
@@ -166,12 +172,11 @@ it("exports a consistent compact file across a capture write and imports readabl
         release.resolve();
     }
     const file = await exporting;
-    const before = snapshot(client);
+    const before = await snapshot(client);
     expect(before.lists.flatMap((list) => (list.outcome === "ok" ? list.captures : []))).toHaveLength(3);
     expect(before.reads).toContainEqual(
         expect.objectContaining({
-            outcome: "ok",
-            memoryRows: true,
+            memoryRows: 1,
             envelope: expect.objectContaining({
                 data: expect.objectContaining({ note: "Written while the export prepares.", message }),
                 structuredMemory: [
@@ -203,7 +208,7 @@ it("exports a consistent compact file across a capture write and imports readabl
         captures: 3,
         countedBytes: recount,
     });
-    const after = snapshot(client);
+    const after = await snapshot(client);
     expect(after.lineages).toEqual(before.lineages);
     expect(after.lists).toEqual(before.lists);
     expect(after.reads).toEqual(before.reads);
@@ -285,13 +290,13 @@ it.each([
         db.exec(HISTORY_RETENTION_INDEXES_SQL);
         for (const suffix of drop) db.exec(`DROP INDEX historyCaptures_retention_${suffix}`);
     });
-    const before = snapshot(client);
+    const before = await snapshot(client);
     expect(client.context.chatHistory.delete({ scope: "all" })).toMatchObject({ outcome: "ok", captures: 2 });
 
     const response = await upload(client, file);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ lineages: 2, captures: 2, countedBytes: before.countedBytes });
-    const after = snapshot(client);
+    const after = await snapshot(client);
     expect(after.lists).toEqual(before.lists);
     expect(after.reads).toEqual(before.reads);
     expect(after.countedBytes).toBe(before.countedBytes);
@@ -341,7 +346,11 @@ it("keeps an imported pin through cleanup after its lineage keys are cleared and
     vi.setSystemTime(now + 2 * 86_400_000);
     expect(history.cleanup({ days: 1, maxMb: 0 })).toMatchObject({ outcome: "ok", aged: 1 });
     expect(history.status()).toMatchObject({ outcome: "ok", captures: 1 });
-    expect(history.read(capture.id)).toMatchObject({ outcome: "ok", capture: { pinned: true } });
+    expect(history.listCaptures(ref.characterId, ref.chatId)).toMatchObject({
+        outcome: "ok",
+        captures: [{ id: capture.id, pinned: true }],
+    });
+    expect(await readCapture(history, capture.id)).toMatchObject({ data: { message } });
 });
 
 it("rolls back a replacement when the validated byte total differs from the copied pages", async () => {
@@ -349,7 +358,7 @@ it("rolls back a replacement when the validated byte total differs from the copi
     await seed(client);
     const file = await exported(client);
     const report = validateChatHistoryFile(file);
-    const before = snapshot(client);
+    const before = await snapshot(client);
     if (before.replacement.outcome !== "ok") throw new Error("Expected a replacement generation");
 
     expect(
@@ -359,7 +368,7 @@ it("rolls back a replacement when the validated byte total differs from the copi
             { replace: true, expectedGeneration: before.replacement.generation },
         ),
     ).toMatchObject({ outcome: "failed" });
-    expect(snapshot(client)).toEqual(before);
+    expect(await snapshot(client)).toEqual(before);
 });
 
 it("refuses a file with 201 pins during upload validation and before installation deletes history", async () => {
@@ -386,13 +395,13 @@ it("refuses a file with 201 pins during upload validation and before installatio
     expect(report.captures).toBe(201);
     withDb(file, (db) => db.exec("UPDATE historyCaptures SET pinned = 1"));
     const { size, mtimeMs, ino } = statSync(file);
-    const before = snapshot(client);
+    const before = await snapshot(client);
     if (before.replacement.outcome !== "ok") throw new Error("Expected a replacement generation");
     const { generation } = before.replacement;
     const response = await upload(client, file, generation);
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "invalidFile", reason: expect.stringMatching(/200.*pin/i) });
-    expect(snapshot(client)).toEqual(before);
+    expect(await snapshot(client)).toEqual(before);
 
     withDb(join(client.savePath, "data", "chat-history.sqlite"), (db) =>
         db.exec(
@@ -406,7 +415,7 @@ it("refuses a file with 201 pins during upload validation and before installatio
             { replace: true, expectedGeneration: generation },
         ),
     ).toMatchObject({ outcome: "failed", error: expect.stringMatching(/200.*pin/i) });
-    expect(snapshot(client)).toEqual(before);
+    expect(await snapshot(client)).toEqual(before);
 });
 
 it("waits for the worker to terminate before rejecting an aborted task", async () => {
@@ -594,12 +603,12 @@ it.each(corruptions)("refuses $name without changing any installed history", asy
     const captures = history.listCaptures(ref.characterId, ref.chatId);
     if (captures.outcome !== "ok") throw new Error("Expected captures");
     history.pin(captures.captures[0].id, true);
-    const before = snapshot(client);
+    const before = await snapshot(client);
     if (before.replacement.outcome !== "ok") throw new Error("Expected a replacement generation");
     const response = await upload(client, file, before.replacement.generation);
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "invalidFile" });
-    expect(snapshot(client)).toEqual(before);
+    expect(await snapshot(client)).toEqual(before);
     expect(readdirSync(join(client.savePath, ".tmp")).filter((name) => name.startsWith("chat-history-import"))).toEqual(
         [],
     );

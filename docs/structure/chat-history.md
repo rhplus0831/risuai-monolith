@@ -33,15 +33,14 @@
   page-cutting rule `checkpointStore.ts` and the history store both call.
 - `server/src/data/chatHistoryCapture.ts`: the download and restore path. `openCapture` holds a private read snapshot of
   one capture and validates and yields its pages; `captureStream` sends the chat JSON; `restoreCapture` sanitizes
-  against live settings and creates the chat; `CaptureRefusal` carries the refusal code. The store's `read` and
-  `compose` serve the store tests only: `compose` normalizes each message with `normalizeCandidateFields`, and `read`
-  answers `memoryRows` beside the envelope.
+  against live settings and creates the chat; `CaptureRefusal` carries the refusal code.
 - `server/src/data/chatHistoryFile/examineRunner.ts` and `examineWorker.ts`: one worker per pass, one outstanding
-  examine request, with only capture results crossing threads and write-fence invalidation after commits or termination.
+  examine request, with the outcome and write flag crossing threads and write-fence invalidation after commits or
+  termination.
 - `shared/chatHistory.ts`: the reasons (`CHAT_HISTORY_REASONS`), lineage states, capture and lineage summaries,
-  `ChatHistoryEnvelope`, `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, the
-  replacement token check `isChatHistoryGeneration`, the routes' paths (`CHAT_HISTORY_PATH` and one per route), answer
-  types, and `ChatHistoryErrorCode`.
+  `ChatHistoryPassResult`, `ChatHistoryDeleteScope`, the list, pin and delete limits, the replacement token check
+  `isChatHistoryGeneration`, the routes' paths (`CHAT_HISTORY_PATH` and one per route), answer types, and
+  `ChatHistoryErrorCode`.
 - `server/src/routes/chatHistory.ts`: `registerChatHistoryRoutes`. Its header states each route's answer and status
   codes, the query and body rules, why history reads have no epoch, restore's maintenance gate, and transfer lifetimes.
   `CHAT_HISTORY_POST_PATHS` are the six POST paths whose 64 KiB cap (`CHAT_HISTORY_BODY_BYTES`) replaces the app's body
@@ -314,10 +313,10 @@
 
 ## Recipes
 
-- Capture another chat field or record kind: extend the store's `examineChat` and `compose` in `chatHistoryStore.ts` and
-  `openCapture` and `restoreCapture` in `chatHistoryCapture.ts` together, keep `contentHash` over everything a restore
-  depends on, and raise `SCHEMA_VERSION` if stored rows change meaning. Extend the import's walk in
-  `chatHistoryFile/validate.ts` with it.
+- Capture another chat field or record kind: extend the store's `examineChat` in `chatHistoryStore.ts` and `openCapture`
+  and `restoreCapture` in `chatHistoryCapture.ts` together, keep `contentHash` over everything a restore depends on, and
+  raise `SCHEMA_VERSION` if stored rows change meaning. Extend the import's walk in `chatHistoryFile/validate.ts` with
+  it.
 - Change the history tables: the walk compares an uploaded file's layout with `HISTORY_TABLES_SQL`, so earlier exports
   are refused unless `SCHEMA_VERSION` rises and the walk and `install` take the earlier version too.
 - Add a route: register it in `registerChatHistoryRoutes`, add its path to `shared/chatHistory.ts` and its template to
@@ -327,7 +326,8 @@
 ## Tests
 
 - Store: `pnpm --silent test:agent server/src/tests/chatHistoryStore.test.ts`, on a real resource store and history file
-  in the Node environment with a fixed clock.
+  in the Node environment with a fixed clock. `server/src/tests/chatHistoryFixtures.ts` reads captures through
+  `openCapture` and its download stream, and checks stored memory flags directly.
 - Retention, the pin cap and the vacuum: `pnpm --silent test:agent server/src/tests/chatHistoryRetention.test.ts`, with
   a clock passed in.
 - The pass: `pnpm --silent test:agent server/src/tests/chatHistoryPass.test.ts`, with fake timers, an injected disk

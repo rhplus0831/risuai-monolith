@@ -14,6 +14,7 @@ import { ASSET_LEASE_MS, ASSET_LIST_CAP } from "../../../shared/assetLifecycle.t
 import { COMPRESS_MIN_BYTES } from "../http/compressedJson.ts";
 import { createAssetLifecycle, recognize, walkJson, type AssetLifecycleOptions } from "../data/assetLifecycle.ts";
 import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHistoryStore.ts";
+import { takeCapture } from "./chatHistoryFixtures.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createSnapshotManager } from "../data/snapshots.ts";
@@ -1007,10 +1008,7 @@ async function mature(f: ReturnType<typeof fixture>) {
 }
 
 function captureHistory(history: ChatHistoryStore) {
-    const result = history.examine("alice", "chat", "timed");
-    expect(result.outcome).toBe("captured");
-    if (result.outcome !== "captured") throw new Error("Expected a chat history capture");
-    return result.capture;
+    return takeCapture(history, "alice", "chat");
 }
 
 it("retains captured character mappings and inlay assets after their live records are deleted", async () => {

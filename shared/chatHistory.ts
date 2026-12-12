@@ -1,6 +1,4 @@
 import type { CheckpointPreview } from "./chatCheckpoints.ts";
-import type { Chat } from "./database.ts";
-import type { StructuredMemoryFileEntry } from "./structuredMemory.ts";
 
 /**
  * Shared types and limits of the chat history (`server/src/data/chatHistoryStore.ts`): dated captures of
@@ -59,19 +57,6 @@ export type ChatHistoryLineageSummary = {
     newestAt: number | null;
     orphanedAt: number | null;
     state: ChatHistoryLineageState;
-};
-
-/**
- * A capture read back: the envelope a chat export writes (`exportChat` in `src/ts/characters.ts`), with
- * no folders and `structuredMemory` only when the capture holds a memory page, event, thread, or fact. It is
- * the capture as stored. The streaming download and restore service applies chat-file sanitization.
- */
-export type ChatHistoryEnvelope = {
-    type: "risuChat";
-    ver: 2;
-    data: Chat;
-    folders: [];
-    structuredMemory?: StructuredMemoryFileEntry[];
 };
 
 /** What a pass reports of its last run, as the store keeps it. */

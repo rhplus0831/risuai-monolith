@@ -17,16 +17,13 @@ import {
 import type {
     ChatHistoryCaptureSummary,
     ChatHistoryDeleteScope,
-    ChatHistoryEnvelope,
     ChatHistoryLineageState,
     ChatHistoryLineageSummary,
     ChatHistoryPassResult,
     ChatHistoryReason,
 } from "../../../shared/chatHistory.ts";
-import type { Chat, Message } from "../../../shared/database.ts";
-import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
+import type { Message } from "../../../shared/database.ts";
 import { isValidResourceId, type InlayResource, RESOURCE_KIND } from "../../../shared/resources.ts";
-import type { MemoryEvent, MemoryPage, MemoryThread, MemoryFact } from "../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { COUNT_USER_TURNS_SQL } from "./chatStore.ts";
 import { isAssetStorageKey } from "../routes/storage.ts";
@@ -237,17 +234,13 @@ export type ChatHistoryFailed = { outcome: "failed"; error: string };
 type Refusal = ChatHistoryUnavailable | ChatHistoryFailed;
 
 /**
- * `captured`: a capture was written, holding `pagesAdded` pages new to the file (`bytesAdded` bytes).
+ * `captured`: a capture was written.
  * `unchanged`: the chat was read and equals the lineage's newest capture; only the key moved.
  * `upToDate`: the key is the one the lineage was last examined at; nothing past it was read.
  * `missing`: the resource store has no such chat; nothing was written.
  */
 export type ChatHistoryExamineResult =
-    | { outcome: "captured"; capture: ChatHistoryCaptureSummary; pagesAdded: number; bytesAdded: number }
-    | { outcome: "unchanged" }
-    | { outcome: "upToDate" }
-    | { outcome: "missing" }
-    | Refusal;
+    { outcome: "captured" } | { outcome: "unchanged" } | { outcome: "upToDate" } | { outcome: "missing" } | Refusal;
 
 export type ChatHistoryChatKeysResult = { outcome: "ok"; chats: ChatHistoryChatKey[] } | Refusal;
 
@@ -262,13 +255,6 @@ export type ChatHistoryLineagesResult =
 /** `missing`: no lineage of that chat. `next` is the cursor of the following page, or null after the last one. */
 export type ChatHistoryCapturesResult =
     { outcome: "ok"; captures: ChatHistoryCaptureSummary[]; next: number | null } | { outcome: "missing" } | Refusal;
-
-/** `corrupt`: a page the capture names is missing, does not match its hash, or does not hold what it should. */
-export type ChatHistoryReadResult =
-    | { outcome: "ok"; capture: ChatHistoryCaptureSummary; envelope: ChatHistoryEnvelope; memoryRows: boolean }
-    | { outcome: "missing" }
-    | { outcome: "corrupt" }
-    | Refusal;
 
 /** `pinLimit`: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already. */
 export type ChatHistoryPinResult =
@@ -403,8 +389,6 @@ export type ChatHistoryStore = {
         chatId: string,
         options?: { cursor?: number; limit?: number },
     ): ChatHistoryCapturesResult;
-    /** A capture as the chat file a chat export writes, every page checked against its hash. */
-    read(captureId: string): ChatHistoryReadResult;
     /** Sets or clears a capture's pin. */
     pin(captureId: string, pinned: boolean): ChatHistoryPinResult;
     /** Deletes what `scope` names, pinned captures included, with the pages only those captures named. */
@@ -438,8 +422,6 @@ export type ChatHistoryStore = {
     }): Promise<ChatHistoryVacuumResult>;
     /** Keeps a pass's result as the last one. */
     recordPass(result: ChatHistoryPassResult): { outcome: "ok" } | Refusal;
-    /** The last pass's result, or null when none was kept or the store is unavailable. */
-    lastPass(): ChatHistoryPassResult | null;
     /**
      * One window of `source`: the first `limit` rows after rowid `after`, and the text of those that hold
      * any of `needles` (each matched as a bound parameter; no needle selects no row). The window is cut
@@ -500,11 +482,12 @@ type CaptureRow = {
     fields: string;
 };
 
-type StoredCaptureRow = CaptureRow & { pages: string; fields: string; memory: string; memoryRows: number };
-type NewestCaptureRow = Pick<
-    StoredCaptureRow,
-    "pages" | "fields" | "memory" | "memoryRows" | "messageCount" | "userTurns" | "preview"
-> & { contentHash: string };
+type NewestCaptureRow = Pick<CaptureRow, "fields" | "messageCount" | "userTurns" | "preview"> & {
+    pages: string;
+    memory: string;
+    memoryRows: number;
+    contentHash: string;
+};
 
 type LineageListRow = {
     seq: number;
@@ -516,9 +499,6 @@ type LineageListRow = {
     captureCount: number;
     newestAt: number | null;
 };
-
-/** A capture whose stored content cannot be read back as it was written. */
-class CorruptCapture extends Error {}
 
 function errorText(error: unknown): string {
     try {
@@ -651,10 +631,11 @@ export function parseHistoryMemoryManifest(value: unknown): HistoryMemoryManifes
         : undefined;
 }
 
-function parsePreview(text: string, messageCount: number): CheckpointPreview | undefined {
+function validPreview(text: string, messageCount: number): boolean {
     const value = parseStored(text);
     const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-    return isPlainObject(value) &&
+    return (
+        isPlainObject(value) &&
         Object.keys(value).length === 4 &&
         Array.isArray(value.messages) &&
         value.messages.length === Math.min(2, messageCount) &&
@@ -668,8 +649,7 @@ function parsePreview(text: string, messageCount: number): CheckpointPreview | u
         count(value.summaries) &&
         count(value.loreEntries) &&
         count(value.variables)
-        ? (value as CheckpointPreview)
-        : undefined;
+    );
 }
 
 function isPassResult(value: unknown): value is ChatHistoryPassResult {
@@ -815,10 +795,6 @@ function prepareHistory(db: DatabaseSync) {
                 "preview, pages, fields, memory, memoryRows, contentHash) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
         ),
         insertRef: db.prepare("INSERT INTO historyPageRefs (captureSeq, hash) VALUES (?, ?)"),
-        capture: db.prepare(
-            `SELECT ${captureColumns}, c.pages, c.memory, c.memoryRows ` +
-                "FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.id = ?",
-        ),
         captureSummary: db.prepare(
             `SELECT ${captureColumns} FROM historyCaptures c JOIN historyChats l ON l.seq = c.lineageSeq WHERE c.id = ?`,
         ),
@@ -1282,17 +1258,15 @@ export function createChatHistoryStore(options: {
             let fields: Map<string, string>;
             let messageCount = 0;
             let userTurns: number;
-            let preview: CheckpointPreview;
             let previewText: string;
             let chatName: string;
-            const prevPreview = newest && parsePreview(newest.preview, newest.messageCount);
             if (
                 sameChat &&
                 lineage.keyRevision === key.revision &&
                 newest &&
                 prevPages &&
                 prevFields &&
-                prevPreview &&
+                validPreview(newest.preview, newest.messageCount) &&
                 prevPages.every(validPage) &&
                 [...prevFields.values()].every(validPage)
             ) {
@@ -1300,7 +1274,6 @@ export function createChatHistoryStore(options: {
                 fields = prevFields;
                 messageCount = newest.messageCount;
                 userTurns = newest.userTurns;
-                preview = prevPreview;
                 previewText = newest.preview;
                 chatName = lineage.chatName;
                 for (const hash of [...pages, ...fields.values()]) refs.add(hash);
@@ -1326,8 +1299,7 @@ export function createChatHistoryStore(options: {
                 for (const [field, value] of Object.entries(meta)) {
                     fields.set(field, reusePage(JSON.stringify(value), prevFields?.get(field)));
                 }
-                preview = capturePreview(lastRows, meta);
-                previewText = JSON.stringify(preview);
+                previewText = JSON.stringify(capturePreview(lastRows, meta));
                 chatName = typeof meta.name === "string" ? meta.name : "";
             }
 
@@ -1450,9 +1422,6 @@ export function createChatHistoryStore(options: {
             const contentHash = captureContentHash({ pages, fields, memory, memoryRows });
             const pagesText = JSON.stringify(pages);
             const fieldsText = JSON.stringify(Object.fromEntries(fields));
-            const memoHash = fields.get("memos");
-            const memos = memoHash ? JSON.parse(staged.get(memoHash)!.text) : null;
-            const hasMemos = isPlainObject(memos) && Object.keys(memos).length > 0;
             return write((s): ChatHistoryExamineResult => {
                 const lineage = s.lineage.get(characterId, chatId) as LineageRow | undefined;
                 const newest = lineage && (s.newest.get(lineage.seq) as NewestCaptureRow | undefined);
@@ -1471,7 +1440,6 @@ export function createChatHistoryStore(options: {
                 ) {
                     return { outcome: "upToDate" };
                 }
-                let pagesAdded = 0;
                 let bytesAdded = 0;
                 // Retained text makes reuse safe even if cleanup removed or damaged a page during preparation.
                 for (const hash of refs) {
@@ -1479,7 +1447,6 @@ export function createChatHistoryStore(options: {
                     const old = s.page.get(hash) as { text: string; bytes: number } | undefined;
                     if (!old) {
                         s.insertPage.run(hash, bytes, text);
-                        pagesAdded++;
                         bytesAdded += bytes;
                     } else if (old.text !== text || old.bytes !== bytes) {
                         s.repairPage.run(text, bytes, hash);
@@ -1525,13 +1492,11 @@ export function createChatHistoryStore(options: {
                     );
                 }
                 const reason: ChatHistoryReason = requested === "timed" && !lineage ? "first" : requested;
-                const id = randomUUID();
-                const createdAt = now();
                 const captureSeq = Number(
                     s.insertCapture.run(
-                        id,
+                        randomUUID(),
                         lineageSeq,
-                        createdAt,
+                        now(),
                         reason,
                         messageCount,
                         userTurns,
@@ -1551,23 +1516,7 @@ export function createChatHistoryStore(options: {
                 }
                 rotateGeneration(s);
                 changed = true;
-                return {
-                    outcome: "captured",
-                    capture: {
-                        id,
-                        characterId,
-                        chatId,
-                        createdAt,
-                        reason,
-                        pinned: false,
-                        hasMemos,
-                        messageCount,
-                        userTurns,
-                        preview,
-                    },
-                    pagesAdded,
-                    bytesAdded,
-                };
+                return { outcome: "captured" };
             });
         };
         const result = prepare();
@@ -1586,83 +1535,6 @@ export function createChatHistoryStore(options: {
             // Listing and pinning remain available even when the memo page cannot be recovered.
         }
         return captureSummary(row, hasMemos);
-    }
-
-    /** Composes a capture into a chat file's envelope, every page checked against its hash. */
-    function compose(s: HistoryStatements, row: StoredCaptureRow): ChatHistoryEnvelope {
-        const readPage = (hash: unknown): unknown => {
-            if (typeof hash !== "string") {
-                throw new CorruptCapture();
-            }
-            const page = s.page.get(hash) as { text: string } | undefined;
-            if (!page || contentPageHash(page.text) !== hash) {
-                throw new CorruptCapture();
-            }
-            try {
-                return JSON.parse(page.text);
-            } catch {
-                throw new CorruptCapture();
-            }
-        };
-        const listOf = (value: unknown): unknown[] => {
-            if (!Array.isArray(value)) {
-                throw new CorruptCapture();
-            }
-            return value;
-        };
-        const parse = (text: string): unknown => {
-            try {
-                return JSON.parse(text);
-            } catch {
-                throw new CorruptCapture();
-            }
-        };
-
-        const fields = parse(row.fields);
-        if (!isPlainObject(fields)) {
-            throw new CorruptCapture();
-        }
-        const entries: [string, unknown][] = Object.entries(fields).map(([field, hash]) => [field, readPage(hash)]);
-        const message = listOf(parse(row.pages)).flatMap((hash) =>
-            listOf(readPage(hash)).map((entry) => {
-                if (!isPlainObject(entry)) {
-                    throw new CorruptCapture();
-                }
-                return normalizeCandidateFields(entry) as unknown as Message;
-            }),
-        );
-        const manifest = parseHistoryMemoryManifest(readPage(row.memory));
-        if (!manifest) {
-            throw new CorruptCapture();
-        }
-        const records = Object.fromEntries(
-            CAPTURED_MEMORY_KINDS.map((kind) => [
-                kind,
-                manifest[kind].flatMap((hash) =>
-                    listOf(readPage(hash)).map((text) => {
-                        if (typeof text !== "string") {
-                            throw new CorruptCapture();
-                        }
-                        const record = parse(text);
-                        if (!isPlainObject(record)) {
-                            throw new CorruptCapture();
-                        }
-                        return record;
-                    }),
-                ),
-            ]),
-        ) as unknown as { pages: MemoryPage[]; events: MemoryEvent[]; threads: MemoryThread[]; facts: MemoryFact[] };
-
-        const data = Object.fromEntries([...entries, ["message", message]]) as unknown as Chat;
-        const fileChatId = typeof data.id === "string" ? data.id : row.chatId;
-        const held = records.pages.length + records.events.length + records.threads.length + records.facts.length > 0;
-        return {
-            type: "risuChat",
-            ver: 2,
-            data,
-            folders: [],
-            ...(held ? { structuredMemory: [{ chatId: fileChatId, ...records }] } : {}),
-        };
     }
 
     return {
@@ -1806,25 +1678,6 @@ export function createChatHistoryStore(options: {
                 const rows = s.captures.all(lineage.seq, cursor, limit + 1) as CaptureRow[];
                 const next = rows.length > limit ? rows[limit].seq : null;
                 return { outcome: "ok", captures: rows.slice(0, limit).map((row) => summary(s, row)), next };
-            });
-        },
-
-        read(captureId) {
-            return guard((s): ChatHistoryReadResult => {
-                const row = s.capture.get(captureId) as StoredCaptureRow | undefined;
-                if (!row) {
-                    return { outcome: "missing" };
-                }
-                try {
-                    const envelope = compose(s, row);
-                    return { outcome: "ok", capture: summary(s, row), envelope, memoryRows: row.memoryRows === 1 };
-                } catch (error) {
-                    // A `SyntaxError` here is the capture row's own preview JSON, which does not parse.
-                    if (error instanceof CorruptCapture || error instanceof SyntaxError) {
-                        return { outcome: "corrupt" };
-                    }
-                    throw error;
-                }
             });
         },
 
@@ -2201,11 +2054,6 @@ export function createChatHistoryStore(options: {
                 write(() => s.setMeta.run(LAST_PASS_KEY, JSON.stringify(kept)));
                 return { outcome: "ok" } as const;
             });
-        },
-
-        lastPass() {
-            const answer = guard((s) => ({ outcome: "ok", value: readLastPass(s) }) as const);
-            return answer.outcome === "ok" ? answer.value : null;
         },
 
         readReferenceChunk(request) {

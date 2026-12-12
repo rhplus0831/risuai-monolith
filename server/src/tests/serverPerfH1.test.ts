@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { takeCapture } from "./chatHistoryFixtures.ts";
 import syncFs, {
     existsSync,
     mkdirSync,
@@ -373,9 +374,7 @@ it("shares live-chat inventory and evicts the exact shared-page prefix in bounde
     cleanups.push(() => db.close());
     const capture = (note: string) => {
         f.edit([{ op: "meta", set: { note } }]);
-        const result = h.history.examine("c", "k", "timed");
-        if (result.outcome !== "captured") throw new Error(JSON.stringify(result));
-        return result.capture.id;
+        return takeCapture(h.history, "c", "k").id;
     };
     const pinned = capture("pinned");
     expect(h.history.pin(pinned, true).outcome).toBe("ok");

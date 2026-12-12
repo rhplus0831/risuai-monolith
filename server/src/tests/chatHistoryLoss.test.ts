@@ -11,6 +11,7 @@ import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHisto
 import { createChatTrashPurge } from "../data/chatTrashPurge.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, ResourceBatchConflictError, type ResourceStore } from "../data/resourceStore.ts";
+import { captureMemoryRows, readCapture } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient } from "./testSupport.ts";
 
@@ -71,12 +72,6 @@ function captures(history: ChatHistoryStore, id = "k") {
     if (result.outcome === "missing") return [];
     if (result.outcome !== "ok") throw new Error(`listCaptures: ${result.outcome}`);
     return result.captures;
-}
-
-function readCapture(history: ChatHistoryStore, id: string) {
-    const result = history.read(id);
-    if (result.outcome !== "ok") throw new Error(`read: ${result.outcome}`);
-    return result;
 }
 
 function setUi(store: ResourceStore, data: Record<string, unknown>) {
@@ -187,7 +182,7 @@ it.each([
         const spare = captures(history, "spare");
         expect(spare).toHaveLength(1);
         expect(spare[0]).toMatchObject({ characterId: "c", chatId: "spare", reason: "beforeLoss" });
-        expect(readCapture(history, spare[0].id).envelope).toEqual(envelope(chat("spare")));
+        expect(await readCapture(history, spare[0].id)).toEqual(envelope(chat("spare")));
     }
 
     const saved = captures(history);
@@ -195,12 +190,12 @@ it.each([
     expect(beforeLoss).toEqual(affected.map((id) => ({ characterId: "c", chatId: id, data: chat(id) })));
     expect(saved).toHaveLength(2);
     expect(saved[0]).toMatchObject({ characterId: "c", chatId: "k", reason: "beforeLoss", messageCount: 3 });
-    expect(readCapture(history, saved[0].id)).toMatchObject({ memoryRows: true });
-    expect(readCapture(history, saved[0].id).envelope).toEqual({
+    expect(captureMemoryRows(history, saved[0].id)).toBe(1);
+    expect(await readCapture(history, saved[0].id)).toEqual({
         ...envelope(chat()),
         structuredMemory: [{ chatId: "k", pages: [page], events: [], threads: [], facts: [] }],
     });
-    expect(readCapture(history, original.id).envelope).toEqual(envelope(chat()));
+    expect(await readCapture(history, original.id)).toEqual(envelope(chat()));
     if (!operation.startsWith("character deletion")) {
         expect(captures(history, "spare")).toEqual([]);
         expect(readChat(store, "spare").data).toEqual(chat("spare"));
@@ -208,7 +203,7 @@ it.each([
     expect(loss.errors()).toBe(0);
 });
 
-it("does not duplicate already captured content even after its revision changes", () => {
+it("does not duplicate already captured content even after its revision changes", async () => {
     const { store, history } = fixture();
     expect(history.examine("c", "k", "timed").outcome).toBe("captured");
     const original = captures(history);
@@ -218,7 +213,7 @@ it("does not duplicate already captured content even after its revision changes"
     edit(store, [{ op: "replace", chat: replacement() }]);
     expect(readChat(store).data).toEqual(replacement());
     expect(captures(history)).toEqual(original);
-    expect(readCapture(history, original[0].id).envelope).toEqual(envelope(chat()));
+    expect(await readCapture(history, original[0].id)).toEqual(envelope(chat()));
 });
 
 it("writes setText and one-id removals without capturing them", () => {
@@ -233,7 +228,7 @@ it("writes setText and one-id removals without capturing them", () => {
     expect(captures(history)).toEqual([]);
 });
 
-it("excludes earlier operations of the same batch from the capture", () => {
+it("excludes earlier operations of the same batch from the capture", async () => {
     const { store, history, beforeLoss } = fixture();
     edit(store, [
         { op: "setText", id: "reply", text: "Uncommitted reply" },
@@ -246,7 +241,7 @@ it("excludes earlier operations of the same batch from the capture", () => {
     const saved = captures(history);
     expect(saved).toHaveLength(1);
     expect(saved[0].reason).toBe("beforeLoss");
-    expect(readCapture(history, saved[0].id).envelope).toEqual(envelope(chat()));
+    expect(await readCapture(history, saved[0].id)).toEqual(envelope(chat()));
 });
 
 it("rolls back an edit and replacement when reading capture settings fails", () => {
@@ -266,7 +261,7 @@ it("rolls back an edit and replacement when reading capture settings fails", () 
     expect(readChat(store)).toMatchObject({ revision, data: chat() });
 });
 
-it("keeps the capture and committed chat when a later operation conflicts", () => {
+it("keeps the capture and committed chat when a later operation conflicts", async () => {
     const { store, history } = fixture();
     const revision = store.chatRevision("c", "k");
     expect(() =>
@@ -279,7 +274,7 @@ it("keeps the capture and committed chat when a later operation conflicts", () =
     const saved = captures(history);
     expect(saved).toHaveLength(1);
     expect(saved[0].reason).toBe("beforeLoss");
-    expect(readCapture(history, saved[0].id).envelope).toEqual(envelope(chat()));
+    expect(await readCapture(history, saved[0].id)).toEqual(envelope(chat()));
 });
 
 it.each(["disabled", "closed", "unopenable"] as const)(
@@ -354,7 +349,7 @@ it("uses the server UI setting to capture multi-message removals only while enab
     const saved = captures(history);
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ characterId: "c", chatId: "k", reason: "beforeLoss" });
-    expect(readCapture(history, saved[0].id).envelope).toEqual(envelope(chat()));
+    expect(await readCapture(history, saved[0].id)).toEqual(envelope(chat()));
     expect(captures(history, "spare")).toEqual([]);
 
     await server.setEnabled(false);
@@ -390,7 +385,7 @@ it("commits writes despite failed or throwing examines, reports each error in ev
         errors += 1;
         for (let run = 0; run < 2; run++) {
             expect(await pass.run()).toMatchObject({ outcome: "ran", result: { hookErrors: errors, error: null } });
-            expect(history.lastPass()).toMatchObject({ hookErrors: errors, error: null });
+            expect(history.status()).toMatchObject({ lastPass: { hookErrors: errors, error: null } });
         }
     }
     expect(examine).toHaveBeenCalledTimes(2);
