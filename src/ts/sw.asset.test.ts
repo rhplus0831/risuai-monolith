@@ -270,6 +270,27 @@ describe("PWA direct asset requests", () => {
         expect(sw.fetch).toHaveBeenCalledTimes(3);
     });
 
+    it("uses the asset server clock on the 401 retry and when refreshing the cached token", async () => {
+        const sw = worker();
+        const keyPair = await generateKeyPair();
+        await storeKeyPair(sw.indexedDB, keyPair);
+        const serverNow = issuedAt + 600;
+        sw.fetch.mockResolvedValueOnce(
+            new Response(null, {
+                status: 401,
+                headers: { Date: new Date(serverNow * 1000).toUTCString() },
+            }),
+        );
+        await sw.respond(assetRequest());
+        await expectJwt(sw.token(1), keyPair, serverNow);
+        sw.setTime(issuedAt + 239);
+        await sw.respond(assetRequest());
+        expect(sw.token(2)).toBe(sw.token(1));
+        sw.setTime(issuedAt + 240);
+        await sw.respond(assetRequest());
+        await expectJwt(sw.token(3), keyPair, serverNow + 240);
+    });
+
     it("re-reads a replaced key on 401 and returns a second 401 without another retry", async () => {
         const sw = worker();
         const originalKey = await generateKeyPair();

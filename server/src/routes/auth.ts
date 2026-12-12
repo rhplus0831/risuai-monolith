@@ -41,7 +41,7 @@ export const MAX_AUTH_BODY_BYTES = 16 * 1024;
 
 const KNOWN_KEYS_KEY = "auth:keys";
 const PASSWORD_KEY = "auth:password";
-// exp is stamped by the browser's clock, so tolerate a clock running ahead. This generous bound
+// Clients without a server clock offset can run ahead of the server. This generous bound
 // only limits how long a token minted by a registered key can remain valid on this server.
 const MAX_JWT_FUTURE_SECONDS = 24 * 60 * 60;
 
@@ -215,6 +215,8 @@ export function createAuthStore(
             // Per request under repeated unauthorized calls: a debug line (`RISU_LOG_LEVEL=debug`).
             console.debug(body.log);
         }
+        // Also sent on the asset route's 401 so the worker can correct its clock before retrying.
+        c.header("Date", new Date().toUTCString());
         return c.json({ error: body.error }, body.status);
     }
 
@@ -236,6 +238,7 @@ export function createAuthStore(
         const limitBody = limitedBody(MAX_AUTH_BODY_BYTES);
 
         app.get("/api/test_auth", limiters.auth, async (c) => {
+            c.header("Date", new Date().toUTCString());
             if (bypass) {
                 return c.json({ status: "success" });
             }

@@ -19,6 +19,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it("supplies the server clock to the tab's sign-in check and the worker's asset retry", async () => {
+    const s = createTestServer();
+    onTestFinished(() => s.close());
+    const check = await s.app.request("/api/test_auth");
+    expect(check.headers.get("Date")).toBe(fixedTime.toUTCString());
+    const denied = await s.app.request(`/api/asset/${hex("assets/example.png")}`);
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("Date")).toBe(fixedTime.toUTCString());
+});
+
 it("accepts the worker's JWT for private asset bytes and rejects it after expiry", async () => {
     const keyPair = await webcrypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
         "sign",

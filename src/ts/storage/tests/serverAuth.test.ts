@@ -52,6 +52,11 @@ function jwtPublicKeyThumb(token: string): string {
     return `${payload.pub.x}.${payload.pub.y}`;
 }
 
+function jwtTimes(token: string) {
+    const { iat, exp } = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf-8"));
+    return [iat, exp];
+}
+
 let auth: FakeAuth;
 
 beforeEach(async () => {
@@ -147,6 +152,18 @@ async function checkedState(): Promise<boolean> {
 }
 
 describe("first run", () => {
+    it("uses the setup response clock for the first request after registration", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const serverNow = Date.UTC(2026, 1, 2, 3, 4, 5);
+        vi.setSystemTime(serverNow - 600_000);
+        const headers = { Date: new Date(serverNow).toUTCString() };
+        vi.mocked(fetch).mockResolvedValueOnce(Response.json({ status: "unset" }, { headers }));
+        prompts.answers = ["pw"];
+        await auth$.authFetch("/api/ping");
+        expect(prompts.asked).toEqual([lang$.language.setNodePassword]);
+        expect(jwtTimes(auth.calls.at(-1)!.auth!)).toEqual([serverNow / 1000, serverNow / 1000 + 300]);
+    });
+
     it("requests a secret input for the server password setup prompt", async () => {
         prompts.answers = ["pw"];
         await auth$.ensureAuth();
@@ -225,6 +242,28 @@ describe("first run", () => {
 });
 
 describe("existing server", () => {
+    it("checks a known browser again on server time before prompting a slow device", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const serverNow = Date.UTC(2026, 1, 2, 3, 4, 5);
+        vi.setSystemTime(serverNow - 600_000);
+        const headers = { Date: new Date(serverNow).toUTCString() };
+        vi.mocked(fetch)
+            .mockResolvedValueOnce(Response.json({ status: "incorrect" }, { headers }))
+            .mockResolvedValueOnce(Response.json({ status: "success" }, { headers }));
+
+        await Promise.all([auth$.ensureAuth(), auth$.ensureAuth()]);
+        expect(prompts.asked).toEqual([]);
+        expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toEqual(["/api/test_auth", "/api/test_auth"]);
+        const check = new Headers(vi.mocked(fetch).mock.calls[1][1].headers).get("risu-auth")!;
+        expect(jwtTimes(check)).toEqual([serverNow / 1000, serverNow / 1000 + 300]);
+
+        vi.setSystemTime(serverNow - 570_000);
+        await auth$.authFetch("/api/ping");
+        const expected = [serverNow / 1000 + 30, serverNow / 1000 + 330];
+        expect(jwtTimes(auth.calls[0].auth!)).toEqual(expected);
+        expect(jwtTimes(await auth$.getNodeServerProxyAuth())).toEqual(expected);
+    });
+
     it("retries authentication after a non-OK auth check instead of caching it as complete", async () => {
         auth.testAuthStatus = 429;
         await auth$.ensureAuth().catch(() => {});

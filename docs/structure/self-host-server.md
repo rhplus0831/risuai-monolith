@@ -244,7 +244,10 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 1. The tab keeps an ES256 key pair in IndexedDB. `runAuthCheck` in `src/ts/storage/serverAuth.ts` uses `/api/test_auth`
    to decide whether to set the password first or proceed to login. Login validates the P-256 public key before
    registering its hash. A malformed key returns 400.
-2. The tab's `createAuth` signs the JWT for authenticated HTTP and WebSocket upgrades. See `verifyJwt`, `failureBodies`,
+2. The tab uses the `Date` header on a completed check to offset its clock for five-minute JWTs. If the check says
+   `incorrect` and the clocks differ by at least that lifetime, the tab checks once more before prompting. The
+   [asset worker](build-test-platforms.md#direct-assets) learns its own offset from a 401 before its single retry.
+3. The tab's `createAuth` signs the JWT for authenticated HTTP and WebSocket upgrades. See `verifyJwt`, `failureBodies`,
    and `isAuthorizedToken` in `server/src/routes/auth.ts` for expiry checks and failures.
 
 ### Request bodies

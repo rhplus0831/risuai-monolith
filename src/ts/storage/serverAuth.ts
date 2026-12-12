@@ -14,6 +14,8 @@ import { readWithDeadline } from "./readDeadline";
  */
 
 const AUTH_CHECK_STEP_DEADLINE_MS = 20_000;
+const TOKEN_LIFETIME_SECONDS = 5 * 60;
+let serverClockOffsetMs = 0;
 
 function authCheckStep<T>(step: (signal: AbortSignal) => Promise<T>): Promise<T> {
     return readWithDeadline(AUTH_CHECK_STEP_DEADLINE_MS, "The server did not answer the sign-in check in time", step);
@@ -60,7 +62,7 @@ async function getKeyPair(signal?: AbortSignal): Promise<CryptoKeyPair> {
 async function createAuth(signal?: AbortSignal) {
     const keyPair = await getKeyPair(signal);
     signal?.throwIfAborted();
-    const date = Math.floor(Date.now() / 1000);
+    const iat = Math.floor((Date.now() + serverClockOffsetMs) / 1000);
 
     const header = {
         alg: "ES256",
@@ -69,8 +71,8 @@ async function createAuth(signal?: AbortSignal) {
     const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
     signal?.throwIfAborted();
     const payload = {
-        iat: date,
-        exp: date + 5 * 60, //5 minutes expiration
+        iat,
+        exp: iat + TOKEN_LIFETIME_SECONDS,
         pub: publicKey,
     };
     const sig = await crypto.subtle.sign(
@@ -83,7 +85,7 @@ async function createAuth(signal?: AbortSignal) {
     );
     const sigString = base64url(new Uint8Array(sig));
     const token = JSONStringlifyAndbase64Url(header) + "." + JSONStringlifyAndbase64Url(payload) + "." + sigString;
-    return { token, publicKey };
+    return { token, publicKey, iat };
 }
 
 function failedResponseMessage(text: string, fallback: () => string): string {
@@ -140,8 +142,8 @@ async function checkAuth() {
     await checking;
 }
 
-async function runAuthCheck() {
-    const { token, publicKey } = await authCheckStep(createAuth);
+async function testAuth() {
+    const { token, publicKey, iat } = await authCheckStep(createAuth);
     const { response, text } = await readAuthAnswer("/api/test_auth", { headers: { "risu-auth": token } });
     let status: unknown;
     try {
@@ -151,6 +153,19 @@ async function runAuthCheck() {
         throw failedResponseMessage(text, () => language.serverAuth.authenticationFailed(response.status));
     }
 
+    // Learn the offset only from a completed check. Missing or malformed dates leave the clock alone.
+    const date = response.headers.get("Date");
+    const serverTime = Date.parse(date ?? "");
+    const hasTime = Number.isFinite(serverTime) && new Date(serverTime).toUTCString() === date;
+    if (hasTime) serverClockOffsetMs = serverTime - Date.now();
+    const skewed = hasTime && Math.abs(serverTime / 1000 - iat) >= TOKEN_LIFETIME_SECONDS;
+    return { status, publicKey, skewed };
+}
+
+async function runAuthCheck() {
+    // A clock error can look like an unknown key. Retry only the probe, once, before asking for a password.
+    const first = await testAuth();
+    const { status, publicKey } = first.status === "incorrect" && first.skewed ? await testAuth() : first;
     if (status === "unset" || status === "incorrect") {
         const prompt = status === "unset" ? language.setNodePassword : language.inputNodePassword;
         const rawPassword = await alertInput(prompt, undefined, undefined, { secret: true });

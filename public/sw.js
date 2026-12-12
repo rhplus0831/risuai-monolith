@@ -35,6 +35,7 @@
 
 let cachedAssetAuth = null
 let assetAuthPromise = null
+let assetClockOffsetMs = 0
 const ASSET_DESTINATIONS = ['image', 'audio', 'video', 'track', 'style', 'font']
 
 try {
@@ -262,7 +263,7 @@ async function signAssetAuth(){
     if(!keyPair){
         return null
     }
-    const iat = Math.floor(Date.now() / 1000)
+    const iat = Math.floor((Date.now() + assetClockOffsetMs) / 1000)
     const header = { alg: 'ES256', typ: 'JWT' }
     const payload = {
         iat,
@@ -284,7 +285,7 @@ async function signAssetAuth(){
  * way nothing is reused, so the next load signs again.
  */
 async function getAssetAuth(){
-    if(cachedAssetAuth && Date.now() / 1000 < cachedAssetAuth.exp - 60){
+    if(cachedAssetAuth && (Date.now() + assetClockOffsetMs) / 1000 < cachedAssetAuth.exp - 60){
         return cachedAssetAuth
     }
     if(!assetAuthPromise){
@@ -343,6 +344,12 @@ async function fetchAsset(request){
     // A late failure must not discard a token another request has already refreshed.
     if(cachedAssetAuth === auth){
         cachedAssetAuth = null
+        // The worker signs independently of the tab. Correct its clock for the existing retry.
+        const date = response.headers.get('Date')
+        const serverTime = Date.parse(date ?? '')
+        if(Number.isFinite(serverTime) && new Date(serverTime).toUTCString() === date){
+            assetClockOffsetMs = serverTime - Date.now()
+        }
     }
     try {
         auth = await getAssetAuth()
