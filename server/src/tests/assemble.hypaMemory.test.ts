@@ -145,6 +145,33 @@ it.each([
     expect(chat.message.map((m) => m.data)).toEqual(messages.map((m) => m.data));
 });
 
+it.each([false, true])(
+    "HypaV3 snapshots memory without copying stored messages (writer lease %s)",
+    async (blocking) => {
+        const { run, chat } = contextAssembly({
+            hypaV3: true,
+            messages: fiveMessages,
+            memoryJob: {
+                ...selectOnlyJob,
+                preview: false,
+                input: true,
+                blockingReason: () => (blocking ? "requestTrigger" : null),
+                acquireWriter: async () => {
+                    chat.hypaV3Data = { summaries: [{ text: "New", chatMemos: ["m1", "m2"], isImportant: false }] };
+                    return { release() {} };
+                },
+            },
+        });
+        chat.hypaV3Data = { summaries: [{ text: "Old", chatMemos: ["m1"], isImportant: false }] };
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const { report } = await run();
+        expect(report.memory?.prepared).toBe(blocking ? 2 : 1);
+        expect(
+            clone.mock.calls.filter(([value]) => (value as Chat | undefined)?.message === chat.message),
+        ).toHaveLength(0);
+    },
+);
+
 it("keeps edited memory in select-only previews when its sources are behind a cutoff", async () => {
     const { host, run, chat } = contextAssembly({
         hypaV3: true,

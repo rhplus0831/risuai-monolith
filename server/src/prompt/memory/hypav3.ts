@@ -192,6 +192,11 @@ export interface HypaV3Prepared {
     readonly ledger: HypaV3Ledger;
 }
 
+/** Preparation reads only source ids and eligibility from the stored message list. */
+export type HypaV3Room = Readonly<Pick<Chat, "firstMessageDisabled" | "hypaV3Data">> & {
+    readonly message: readonly Pick<Message, "chatId" | "disabled">[];
+};
+
 /** A prepared step, or the settings error the step returns before reading anything. */
 export type HypaV3PrepareOutcome = { ok: true; prepared: HypaV3Prepared } | { ok: false; result: HypaV3Result };
 
@@ -444,7 +449,7 @@ export async function prepareHypaV3(
     chats: OpenAIChat[],
     currentTokens: number,
     maxContextTokens: number,
-    room: Chat,
+    room: HypaV3Room,
     tokenizer: MemoryTokenizer,
     options?: HypaV3PrepareOptions,
 ): Promise<HypaV3PrepareOutcome> {
@@ -472,11 +477,7 @@ export async function prepareHypaV3(
     const snapshot = structuredClone(room.hypaV3Data);
 
     // Load existing hypa data if available
-    const data: HypaV3Data = room.hypaV3Data
-        ? toHypaV3Data(room.hypaV3Data)
-        : {
-              summaries: [],
-          };
+    const data: HypaV3Data = snapshot ? toHypaV3Data(snapshot) : { summaries: [] };
 
     // Clean orphaned summaries
     if (!settings.preserveOrphanedMemory && options?.cleanup !== false) {
@@ -2570,7 +2571,7 @@ function toSerializableHypaV3Data(data: HypaV3Data): SerializableHypaV3Data {
     };
 }
 
-function cleanOrphanedSummary(room: Chat, chats: OpenAIChat[], data: HypaV3Data): void {
+function cleanOrphanedSummary(room: HypaV3Room, chats: OpenAIChat[], data: HypaV3Data): void {
     // Omitted history is a legacy call, not evidence that every stored message was deleted.
     const sources = Array.isArray(room.message)
         ? room.message.map((message) => message.chatId)

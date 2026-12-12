@@ -75,6 +75,7 @@ import {
     type HypaV3ExecutionResult,
     type HypaV3Prepared,
     type HypaV3PrepareOptions,
+    type HypaV3Room,
     type HypaV3SelectOptions,
     type HypaV3Selection,
     hypaV3SourceHash,
@@ -794,7 +795,7 @@ async function hypaV3Step(
         chats: OpenAIChat[];
         currentTokens: number;
         maxContextTokens: number;
-        room: Chat;
+        room: HypaV3Room;
         tokenizer: MemoryTokenizer;
         /** One per entry of `chats`, or null when they could not be aligned. */
         sources: HypaV3EntrySource[] | null;
@@ -843,10 +844,10 @@ async function hypaV3Step(
     const prepareOptions: HypaV3PrepareOptions | undefined = job?.tasks
         ? { responseCorrection: false, deferStored: true }
         : undefined;
-    const prepare = async (room: Chat) =>
+    const prepare = async (room: HypaV3Room) =>
         part(() => prepareHypaV3(memory, chats, currentTokens, maxContextTokens, room, tokenizer, prepareOptions));
     /** The chat as stored now (a lease holder's read of the memory the task may have written). */
-    const storedRoom = () => structuredClone(host.durableChat?.() ?? host.chat());
+    const storedRoom = (): HypaV3Room => host.durableChat?.() ?? host.chat();
 
     /** A selection; an experimental embedding queue's legacy notices also report as a `selection` run. */
     const select = async (
@@ -975,7 +976,7 @@ async function hypaV3Step(
     };
 
     /** Select-only from the memory stored in `room`: the stored summaries, the uncovered history trimmed. */
-    const selectOnly = async (room: Chat, correction?: string) => {
+    const selectOnly = async (room: HypaV3Room, correction?: string) => {
         const outcome = await prepare(room);
         if (!outcome.ok) {
             return { ok: false as const, error: outcome.result.error };
@@ -2025,9 +2026,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         input.stageTimings.stage1Duration = Date.now() - stage1Start;
         const stage2Start = Date.now();
         host.stage("memory");
-        // The algorithms count through the job's tokenizer and repair and extend the chat they are
-        // given: a detached copy (the result is saved below).
         const memoryTokenizer = { tokenizeChat };
+        // SupaMemory and V2 can modify their input. V3 snapshots its own memory data in prepareHypaV3.
         const detachedChat = () => structuredClone({ ...currentChat, message: durableMessages });
         const memory = host.memory;
         try {
@@ -2142,7 +2142,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     chats,
                     currentTokens,
                     maxContextTokens,
-                    room: detachedChat(),
+                    room: {
+                        message: durableMessages,
+                        firstMessageDisabled: currentChat.firstMessageDisabled,
+                        hypaV3Data: currentChat.hypaV3Data,
+                    },
                     tokenizer: memoryTokenizer,
                     sources,
                     historyStart,
