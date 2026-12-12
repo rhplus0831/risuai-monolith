@@ -337,17 +337,11 @@ function sanitizeResponsesContinuationItem(item: any): ResponseItem | null {
     return null;
 }
 
-function cloneResponsesBodyForRequest<T>(value: T): T {
-    if (typeof structuredClone === "function") {
-        return structuredClone(value);
-    }
-    return JSON.parse(JSON.stringify(value));
-}
-
 function toExternalResponsesBody(body: Record<string, any>): Record<string, any> {
-    const { __lastOutput: _internalLastOutput, ...externalBody } = body;
-    const requestBody = cloneResponsesBodyForRequest(externalBody);
-    if (requestBody.store === false && Array.isArray(requestBody.input)) {
+    const { __lastOutput: _internalLastOutput, ...requestBody } = body;
+    if (!Array.isArray(requestBody.input)) return requestBody;
+    // A tool follow-up only appends to input. Keep this send's list independent and share the immutable payloads.
+    if (requestBody.store === false) {
         requestBody.input = requestBody.input.flatMap((item: any) => {
             const sanitized = sanitizeResponsesContinuationItem(item);
             if (sanitized) {
@@ -362,6 +356,8 @@ function toExternalResponsesBody(body: Record<string, any>): Record<string, any>
             }
             return [item];
         });
+    } else {
+        requestBody.input = requestBody.input.slice();
     }
     return requestBody;
 }
@@ -430,19 +426,12 @@ async function buildResponsesBody(arg: RequestDataArgumentExtended): Promise<Rec
     return body;
 }
 
-class IncompleteResponseError extends ProviderResponseError {
-    readonly reason: string;
-    readonly partialText: string;
-    constructor(reason: string, partialText: string) {
-        super(`Incomplete response: ${reason}${partialText ? `\n${partialText}` : ""}`, { noRetry: true });
-        this.reason = reason;
-        this.partialText = partialText;
-    }
-}
-
 async function incompleteResponseError(data: any, arg: RequestDataArgumentExtended, fallback = "") {
-    const partialText = await extractResponsesText(data, { ...arg, extractJson: undefined });
-    return new IncompleteResponseError(data?.incomplete_details?.reason ?? "unknown", partialText || fallback);
+    const reason = data?.incomplete_details?.reason ?? "unknown";
+    const partialText = (await extractResponsesText(data, { ...arg, extractJson: undefined })) || fallback;
+    return new ProviderResponseError(`Incomplete response: ${reason}${partialText ? `\n${partialText}` : ""}`, {
+        noRetry: true,
+    });
 }
 
 function collectResponsesReasoningText(value: any): string[] {
@@ -756,6 +745,8 @@ function getResponsesTranStream(
     let reasoning = "";
     let lastExtraction: { source: string; value: string } | undefined;
     const calls: Record<string, ResponseFunctionCallItem> = {};
+    let callsChanged = false;
+    let emitted = false;
 
     const retainOutput = (item: any, position?: number) => {
         if (!item || !["reasoning", "message", "function_call"].includes(item.type)) return;
@@ -770,6 +761,7 @@ function getResponsesTranStream(
         if (existing >= 0 && existing !== index) delete state.output[existing];
         state.output[index] = { ...previous, ...item };
         if (item.type === "function_call") {
+            callsChanged = true;
             for (const key of [item.id, item.call_id, String(index)]) delete calls[key];
             const call = sanitizeResponsesContinuationItem(state.output[index]);
             if (call && "type" in call && call.type === "function_call") calls[call.call_id] = call;
@@ -795,7 +787,7 @@ function getResponsesTranStream(
             result = `<Thoughts>\n\n${reasoning}\n\n</Thoughts>\n${result}`;
         }
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
-            // Completion, [DONE] and EOF can all emit the same snapshot. Resolve its CBS path once.
+            // A tool-only update can repeat the answer. Resolve its CBS path once.
             if (lastExtraction?.source !== result) {
                 lastExtraction = { source: result, value: await extractJSON(result, arg.extractJson, arg.ctx) };
             }
@@ -806,6 +798,8 @@ function getResponsesTranStream(
             chunk["__tool_calls"] = JSON.stringify(calls);
         }
         controller.enqueue(chunk);
+        emitted = true;
+        callsChanged = false;
     };
 
     const applyEvent = async (event: any) => {
@@ -825,6 +819,7 @@ function getResponsesTranStream(
                 reasoning = event.text;
             }
         } else if (type === "response.function_call_arguments.delta") {
+            callsChanged = true;
             const key = event.call_id ?? event.item_id ?? event.output_index?.toString() ?? "0";
             calls[key] ??= { type: "function_call", call_id: event.call_id ?? key, name: "", arguments: "" };
             calls[key].arguments += event.delta ?? "";
@@ -861,7 +856,10 @@ function getResponsesTranStream(
             buffer = "";
         }
 
-        let emitted = false;
+        // Apply all events in order, then publish at most one cumulative snapshot per upstream read.
+        const previousText = text;
+        const previousReasoning = reasoning;
+        let received = false;
         for (const rawEvent of events) {
             const dataLines = rawEvent
                 .split(/\r?\n/)
@@ -871,20 +869,25 @@ function getResponsesTranStream(
                 continue;
             }
             const data = dataLines.join("\n");
-            if (data === "[DONE]") {
-                await emit(controller);
-                emitted = true;
-                continue;
-            }
             try {
-                await applyEvent(JSON.parse(data));
+                if (data !== "[DONE]") await applyEvent(JSON.parse(data));
             } catch (error) {
-                if (error instanceof ProviderResponseError || hasNoRetry(error)) throw error;
+                if (error instanceof ProviderResponseError || hasNoRetry(error)) {
+                    // Preserve partial output preceding a failure in the same read.
+                    if (received) await emit(controller);
+                    throw error;
+                }
             }
-            await emit(controller);
-            emitted = true;
+            received = true;
         }
-        return emitted;
+        if (
+            (!emitted && (received || final)) ||
+            callsChanged ||
+            previousText !== text ||
+            previousReasoning !== reasoning
+        ) {
+            await emit(controller);
+        }
     };
 
     return new TransformStream<Uint8Array, StreamResponseChunk>({
@@ -894,9 +897,7 @@ function getResponsesTranStream(
         },
         async flush(controller) {
             buffer += decoder.decode();
-            if (!(await processBufferedEvents(controller, true))) {
-                await emit(controller);
-            }
+            await processBufferedEvents(controller, true);
         },
     });
 }

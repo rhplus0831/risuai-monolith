@@ -202,6 +202,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - Server parsers produce cumulative `StreamResponseChunk` snapshots; `POST /api/llm/request` sends them as
   `set`/`append`/`remove` patches (legacy Ooba strings as `chunkText`), and `requestServer` rebuilds the snapshots. Job
   requests read the snapshots directly. Adapter comments own parser details.
+- OpenAI Chat and Responses combine events per read. Chat tool follow-ups keep reasoning out of assistant text and
+  replay it in `reasoning_content` when DeepSeek flags require it.
 - `extractJSON` in `server/src/llm/jsonSchema.ts` takes reply text, evaluates the CBS path once per parsed answer and
   follows dotted keys and array indices. It returns text, encoding selected objects and arrays as JSON. Claude applies
   Extract JSON to buffered and batch answers. Its HTTP stream keeps the raw text.

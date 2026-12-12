@@ -1003,17 +1003,8 @@ describe("the server provider adapters", () => {
                 },
             ],
             result: { type: "streaming" },
-            // One chunk per event: the text, the reasoning summary placed before it, the rest of
-            // the text, the completed event (its final text replaces the deltas, equal here), the
-            // `[DONE]` frame, and the flush at the end of the body.
-            chunks: [
-                { "0": "Hel" },
-                { "0": "<Thoughts>\n\nthinking\n\n</Thoughts>\nHel" },
-                { "0": thoughtful },
-                { "0": thoughtful },
-                { "0": thoughtful },
-                { "0": thoughtful },
-            ],
+            // All five events arrive in one read. The completion keeps the reasoning summary.
+            chunks: [{ "0": thoughtful }],
             // The transport's pre-fetch entry only (no "Streaming" placeholder).
             logs: [RESPONSES_URL],
         });

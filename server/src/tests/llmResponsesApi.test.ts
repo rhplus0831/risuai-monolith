@@ -686,6 +686,22 @@ describe("OpenAI Responses API helpers", () => {
         expect(preview.body.metadata.source).toBe("risu");
     });
 
+    it("isolates later input appends without deep-copying Responses bodies", () => {
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            for (const store of [false, true]) {
+                const item = { role: "user", content: [{ type: "input_text", text: "first" }] };
+                const body = { store, input: [item] };
+                const external = __testResponsesAPI.toExternalResponsesBody(body);
+                body.input.push(item);
+                expect(external).toEqual({ store, input: [item] });
+            }
+            expect(clone).toHaveBeenCalledTimes(0);
+        } finally {
+            clone.mockRestore();
+        }
+    });
+
     it("strips internal state and unencrypted reasoning while keeping self-contained encrypted reasoning", () => {
         const body: any = {
             model: "gpt-5",
@@ -1059,6 +1075,33 @@ describe("OpenAI Responses API helpers", () => {
         expect(proxyBody.temperature).toBe(0.5);
         expect(proxyBody.top_p).toBe(0.8);
         expect(proxyBody.top_logprobs).toBe(3);
+    });
+
+    it("coalesces Responses deltas per read and skips unchanged lifecycle events and EOF", async () => {
+        const frame = (payload: object) => `data: ${JSON.stringify(payload)}\n\n`;
+        const delta = (text: string) => frame({ type: "response.output_text.delta", delta: text });
+        const events = [
+            frame({ type: "response.created" }) + delta("A") + delta("B"),
+            frame({ type: "response.in_progress" }),
+            delta("C") +
+                frame({ type: "response.output_text.done", text: "ABC" }) +
+                frame({ type: "response.completed", response: { output_text: "ABC" } }),
+            "data: [DONE]\n\n",
+        ];
+        const chunks = await collectStream(
+            sseStream(events).pipeThrough(__testResponsesAPI.getResponsesTranStream(baseArg())),
+        );
+        expect(chunks).toEqual([{ "0": "AB" }, { "0": "ABC" }]);
+    });
+
+    it("publishes partial text before an error in the same read", async () => {
+        const reader = sseStream([
+            'data: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: {"type":"error","error":"stopped"}\n\n',
+        ])
+            .pipeThrough(__testResponsesAPI.getResponsesTranStream(baseArg()))
+            .getReader();
+        expect(await reader.read()).toEqual({ done: false, value: { "0": "partial" } });
+        await expect(reader.read()).rejects.toThrow("stopped");
     });
 
     it("parses split CRLF SSE chunks, final unterminated events, text deltas, and function call deltas", async () => {
