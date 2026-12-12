@@ -202,8 +202,10 @@ answer repairs the order through `repairCharacterOrder`, the `characterStore.sve
 - A chat whose `Chat.characterVersionId` names a `characterVersions` snapshot reads its owner under that snapshot's card
   in the tab as on the server ([effective character](server-generation.md#effective-character)). Snapshots are in no
   boot and no mirror: `characterVersions.svelte.ts` reads each by id on first use (`readRefs`, one read per id) into a
-  reactive cache. An entry is `ready`, `missing`, or `failed`; a failed read is never reported as a gone snapshot (its
-  retry rules are in the module header). Feed invalidation is in [live updates](live-updates.md#live-updates).
+  reactive cache. An entry is `ready`, `missing`, or `failed`. See [live updates](live-updates.md#live-updates) for feed
+  invalidation.
+- `readVersionRef` gives each snapshot read and each head lookup for an unlisted pin a 30 s deadline. A read failure,
+  including a timeout, never reports a gone snapshot. See the module header for retry rules.
 - `effectiveCharacter(ref?)` and `effectiveCharacterState` are the synchronous, reactive display reads: the head for a
   group, an unpinned chat, or no chat; a read-only view (`effectiveView`) for a pinned chat whose snapshot is loaded;
   the head as a display fallback while it loads or when it is gone. `settledEffectiveCharacter` answers nothing in those

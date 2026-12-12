@@ -109,6 +109,21 @@ async function boot() {
     return { ...b, versions, pin, remote, reads };
 }
 
+/** Captures the answer before a change and delivers it on release, even after an abort. */
+function holdNextRead(b: Awaited<ReturnType<typeof boot>>) {
+    const arrived = deferred<AbortSignal | null | undefined>();
+    const release = deferred();
+    transport.fetch = async (path, init) => {
+        if (path !== "/api/resources/read") return b.fake.fetch(path, init);
+        transport.fetch = b.fake.fetch;
+        const response = await b.fake.fetch(path, init);
+        arrived.resolve(init?.signal);
+        await release.promise;
+        return response;
+    };
+    return { arrived: arrived.promise, release: release.resolve };
+}
+
 beforeAll(() => warmMutationGraph(() => import("../characterVersions.svelte")), 60_000);
 beforeEach(() => {
     localStorage.clear();
@@ -235,20 +250,9 @@ describe("the chat's effective character", () => {
         async (event) => {
             const b = await boot();
             b.pin("v1");
-            const arrived = deferred();
-            const release = deferred();
-            let held = false;
-            transport.fetch = async (path, init) => {
-                const response = await b.fake.fetch(path, init);
-                if (!held && String(init?.body).includes('"characterVersions"')) {
-                    held = true;
-                    arrived.resolve();
-                    await release.promise;
-                }
-                return response;
-            };
+            const held = holdNextRead(b);
             const pending = b.versions.resolveEffectiveCharacter(refK);
-            await arrived.promise;
+            await held.arrived;
             if (event === "change") {
                 b.fake.set("characterVersions", "v1", snapshot("v1", "Fresh archive"));
                 b.remote("v1", b.fake.record("characterVersions", "v1")!.revision);
@@ -260,7 +264,7 @@ describe("the chat's effective character", () => {
                 );
                 b.remote("v1", null);
             }
-            release.resolve();
+            held.release();
             const resolved = await pending;
             if (event === "change") {
                 expect(resolved.character?.name).toBe("Fresh archive");
@@ -299,6 +303,44 @@ describe("the chat's effective character", () => {
         expect(alerts.error).not.toHaveBeenCalledWith(language.characterVersions.gone);
         transport.fetch = b.fake.fetch;
         expect((await b.versions.resolveEffectiveCharacter(refK)).character?.name).toBe("Archive");
+    });
+
+    it("releases Send and other waiters on a stalled snapshot and ignores its answer after a retry", async () => {
+        const b = await boot();
+        b.pin("v1");
+        const { loadOverrideOwner, overrideOwnerUnloaded } = await import("../../process/loreOverrides");
+        const held = holdNextRead(b);
+        const sending = loadOverrideOwner(refK);
+        const action = b.versions.resolveEffectiveCharacter(refK).catch((error: unknown) => error);
+        const signal = await held.arrived;
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(b.versions.effectiveCharacterState(refK).state).toBe("failed");
+        expect(signal?.aborted).toBe(true);
+        expect(b.reads()).toHaveLength(1);
+        await sending;
+        expect(await action).toBeInstanceOf(Error);
+        expect(overrideOwnerUnloaded(refK)).toBe(true);
+
+        b.fake.set("characterVersions", "v1", snapshot("v1", "Fresh archive"));
+        await loadOverrideOwner(refK);
+        expect(b.reads()).toHaveLength(2);
+        expect(b.versions.effectiveCharacter(refK)?.name).toBe("Fresh archive");
+        held.release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(b.versions.effectiveCharacter(refK)?.name).toBe("Fresh archive");
+    });
+
+    it("bounds an unlisted pin's head lookup and only reports deletion after an answer", async () => {
+        const b = await boot();
+        b.pin("unlisted");
+        const held = holdNextRead(b);
+        const action = b.versions.resolveEffectiveCharacter(refK).catch((error: unknown) => error);
+        const signal = await held.arrived;
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(signal?.aborted).toBe(true);
+        expect(await action).toBeInstanceOf(Error);
+        expect(await b.versions.resolveEffectiveCharacter(refK)).toEqual({ missingVersionId: "unlisted" });
+        held.release();
     });
 
     it("checks orphaned overrides against the pinned lore and refuses a gone snapshot before writes", async () => {

@@ -29,6 +29,7 @@ import {
     type AnyClientCharacter,
 } from "./characterStore.svelte";
 import { chatCharacterVersionId, currentChatRef, type ChatRef } from "./chatStore.svelte";
+import { readWithDeadline } from "./readDeadline";
 import { changeCharacterVersions, getResourceEpoch, readRefs } from "./resourceClient";
 
 /**
@@ -171,6 +172,17 @@ function prepareRecord(data: Record<string, unknown>): CharacterVersion {
     return data as unknown as CharacterVersion;
 }
 
+/** Bound each snapshot or head read before its answer can reach the cache, even if it ignores abort. */
+async function readVersionRef(
+    kind: typeof RESOURCE_KIND.characterVersions | typeof RESOURCE_KIND.characters,
+    id: string,
+) {
+    const answer = await readWithDeadline(30_000, "Character version read timed out", (signal) =>
+        readRefs([{ kind, id }], { signal }),
+    );
+    return answer.items.find((item) => item.kind === kind && item.id === id);
+}
+
 async function readEntry(id: string): Promise<CacheEntry> {
     for (let attempt = 0; ; attempt += 1) {
         const issuedAt = changeCount;
@@ -179,8 +191,7 @@ async function readEntry(id: string): Promise<CacheEntry> {
         const epoch = getResourceEpoch();
         let entry: CacheEntry;
         try {
-            const answer = await readRefs([{ kind: RESOURCE_KIND.characterVersions, id }]);
-            const item = answer.items.find((item) => item.kind === RESOURCE_KIND.characterVersions && item.id === id);
+            const item = await readVersionRef(RESOURCE_KIND.characterVersions, id);
             entry =
                 item && typeof item.revision === "string" && isPlainObject(item.data)
                     ? { state: "ready", epoch, revision: item.revision, record: prepareRecord(item.data) }
@@ -576,8 +587,7 @@ export type ResolvedEffectiveCharacter =
  * pin can reach the tab (a chat update) before the head record that lists its snapshot does.
  */
 async function serverListsVersion(chaId: string, versionId: string): Promise<boolean> {
-    const answer = await readRefs([{ kind: RESOURCE_KIND.characters, id: chaId }]);
-    const data = answer.items.find((item) => item.kind === RESOURCE_KIND.characters && item.id === chaId)?.data;
+    const data = (await readVersionRef(RESOURCE_KIND.characters, chaId))?.data;
     const versions = isPlainObject(data) ? data.versions : undefined;
     return Array.isArray(versions) && versions.some((version: { id?: unknown }) => version?.id === versionId);
 }
