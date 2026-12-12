@@ -7,11 +7,10 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat as ChatRecord } from "../../../shared/database.ts";
 import { runRegexScripts } from "../../../shared/scripts/regex.ts";
-import type { TransformContinueRequest, TransformRequest, TransformResponse } from "../../../shared/transform.ts";
+import type { TransformRequest, TransformResponse } from "../../../shared/transform.ts";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
-import { pluginHooks } from "src/ts/plugins/pluginHooks";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import {
     endServerJob,
@@ -41,14 +40,16 @@ let ref: { chaId: string; chatId: string };
 let stored: ChatRecord;
 let storedVersion: number;
 let requests: TransformRequest[];
-let continuations: TransformContinueRequest[];
-let answer: (body: TransformRequest, result: TransformResponse) => Response | Promise<Response>;
 
 // Only the transport runs this script, against its detached stored transcript. The real browser
 // CBS pre-pass and markdown parser cannot manufacture the history suffix asserted below.
 function serverDisplay(body: TransformRequest): TransformResponse {
+    // A remounted history row can send a digest in place of its source text.
+    const cached = body.targets.filter((target) => target.source === undefined);
+    const fresh = body.targets.filter((target) => target.source !== undefined);
     return {
-        results: body.targets.map((target) => ({
+        same: cached.map(({ id, knownKey }) => ({ id, key: knownKey! })),
+        results: fresh.map((target) => ({
             id: target.id,
             ok: true,
             text: runRegexScripts(
@@ -154,36 +155,17 @@ beforeEach(() => {
     selectChat(ref.chaId, ref.chatId);
     selectCharacter(ref.chaId);
     requests = [];
-    continuations = [];
-    answer = (_body, result) => Response.json(result);
-    const snapshots = new Map<string, TransformResponse>();
     vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
-        if (path === "/api/transform/continue") {
-            const body = JSON.parse(init!.body as string) as TransformContinueRequest;
-            continuations.push(body);
-            return Response.json(snapshots.get(body.snapshotId)!);
-        }
         expect(path).toBe("/api/transform");
         const body = JSON.parse(init!.body as string) as TransformRequest;
         expect(body.mode).toBe("editdisplay");
         requests.push(body);
-        const result = serverDisplay(body);
-        if (body.handlers) {
-            const snapshotId = `snapshot-${requests.length}`;
-            snapshots.set(snapshotId, result);
-            return answer(body, {
-                results: [],
-                snapshotId,
-                pending: body.targets.map((target) => ({ id: target.id, text: target.source })),
-            });
-        }
-        return answer(body, result);
+        return Response.json(serverDisplay(body));
     });
 });
 
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
-    pluginHooks.editdisplay.clear();
     endServerJob("continue-job");
     replaceFeedLocks([]);
     document.body.replaceChildren();
@@ -211,10 +193,10 @@ function renderTranscript() {
     });
     mounted.push(instance);
     flushSync();
-    const body = () => scroller.querySelector('[data-chat-id="row"] .chattext');
+    const body = (id = "row") => scroller.querySelector(`[data-chat-id="${id}"] .chattext`);
     return {
         body,
-        text: () => body()?.textContent?.trim(),
+        text: (id?: string) => body(id)?.textContent?.trim(),
         spinner: () => !!body()?.querySelector('[style*="animation: spin"]'),
         remove: async () => {
             mounted.splice(mounted.indexOf(instance), 1);
@@ -283,6 +265,7 @@ it("keeps a Half Streaming continue's previous reply in the same body until its 
     expect(findChat(ref)!.message[1].data).toBe("raw continuation");
     expect(transcript.body()).toBe(previousBody);
     expect(transcript.text()).toBe(previousText);
+    expect(targets().map((target) => target.source)).toEqual(["[row]"]);
     tail(4, "processed continuation", []);
     await drain();
     expect(isMessageLocked(ref, "row")).toBe(false);
@@ -310,6 +293,8 @@ it("holds an observer's whole reply across a hello and a remount and transforms 
     update("raw observer reply", lock);
     const first = renderTranscript();
     await drain();
+    const history = first.text("history");
+    expect(history).toBeTruthy();
     expect(first.spinner()).toBe(true);
     expect(targets()).toHaveLength(0);
     expect(streamingEntry(ref)).toBeNull();
@@ -318,6 +303,7 @@ it("holds an observer's whole reply across a hello and a remount and transforms 
     replaceFeedLocks([{ characterId: ref.chaId, id: ref.chatId, revision: revision(storedVersion), streaming: lock }]);
     const second = renderTranscript();
     await drain();
+    expect(second.text("history")).toBe(history);
     expect(second.spinner()).toBe(true);
     expect(targets()).toHaveLength(0);
 
@@ -325,5 +311,5 @@ it("holds an observer's whole reply across a hello and a remount and transforms 
     await drain();
     expect(second.spinner()).toBe(false);
     expect(second.text()).toBe("processed observer reply[stored history]");
-    expect(targets()).toHaveLength(1);
+    expect(targets().map((target) => target.source)).toEqual(["processed observer reply"]);
 });
