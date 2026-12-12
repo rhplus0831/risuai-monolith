@@ -1,8 +1,9 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
+import type { ResourceReadRequest } from "../shared/resources";
+import { expect, settle, test, type Page } from "./fixtures";
+import { cleanupCharacter, restoreRecords, serverChat, serverRecord, session, type Session } from "./multiClient";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
-import { openApp } from "../util/playwright/stack.mjs";
 
 // Lazy loading in the browser, against the isolated stack of `playwright.config.ts`. What only the
 // whole stack shows:
@@ -38,116 +39,60 @@ test.afterAll(async () => {
     await new Promise((resolve) => provider.close(resolve));
 });
 
-interface Session {
-    page: Page;
-    errors: string[];
-    /** The full chats, chat windows, and summary collections requested through `/api/resources/read`. */
-    reads: { chats: string[]; chatWindows: string[]; summaries: string[] }[];
-    /**
-     * The boot reads: `POST /api/resources/boot` (`bootCache.ts`) or its fallback, the plain
-     * `GET /api/resources`, each with what it asked for besides the records.
-     */
-    boots: { chats: boolean; chatSummaries: boolean }[];
-    batches: number;
-    api: (path: string, init?: { method?: string; body?: string }) => Promise<{ status: number; body: any }>;
-    open: () => Promise<void>;
-    setEpoch: (epoch: string | undefined) => void;
-}
-
-async function session(context: BrowserContext, baseURL: string): Promise<Session> {
-    const page = await context.newPage();
-    const s: Session = {
-        page,
-        errors: [],
-        reads: [],
-        boots: [],
-        batches: 0,
-        api: null as never,
-        open: null as never,
-        setEpoch: null as never,
-    };
-    page.on("pageerror", (error) => s.errors.push(String(error).slice(0, 300)));
-    let auth: string | null = null;
-    let epoch: string | null = null;
-    page.on("request", (request) => {
-        const headers = request.headers();
-        if (headers["risu-auth"]) auth = headers["risu-auth"];
-        if (headers["x-resource-epoch"]) epoch = headers["x-resource-epoch"];
+/** The boot cache request or its fallback, and the full chats and windows read after boot. */
+function trackReads(client: Session) {
+    const boots: { chats: boolean; chatSummaries: boolean }[] = [];
+    client.page.on("request", (request) => {
         const url = new URL(request.url());
         if (request.method() === "GET" && url.pathname === "/api/resources") {
-            s.boots.push({
+            boots.push({
                 chats: url.searchParams.get("chats") === "1",
                 chatSummaries: url.searchParams.get("chatSummaries") === "1",
             });
         }
         if (request.method() === "POST" && url.pathname === "/api/resources/boot") {
             const body = JSON.parse(request.postData() ?? "{}") as { chats?: unknown; chatSummaries?: unknown };
-            s.boots.push({ chats: body.chats !== undefined, chatSummaries: body.chatSummaries === true });
-        }
-        if (request.method() === "POST" && url.pathname === "/api/resources/read") {
-            const body = JSON.parse(request.postData() ?? "{}") as {
-                chats?: { characterId: string; id: string }[];
-                chatWindows?: { characterId: string; id: string }[];
-                chatSummaryCollections?: string[];
-            };
-            s.reads.push({
-                chats: (body.chats ?? []).map((entry) => `${entry.characterId}/${entry.id}`),
-                chatWindows: (body.chatWindows ?? []).map((entry) => `${entry.characterId}/${entry.id}`),
-                summaries: body.chatSummaryCollections ?? [],
-            });
-        }
-        if (request.method() === "POST" && url.pathname === "/api/resources/batch") {
-            s.batches += 1;
+            boots.push({ chats: body.chats !== undefined, chatSummaries: body.chatSummaries === true });
         }
     });
-    page.on("response", (response) => {
-        const value = response.headers()["x-resource-epoch"];
-        if (value) epoch = value;
-    });
-    s.open = async () => {
-        auth = null;
-        await openApp(page, baseURL);
-        for (let i = 0; i < 40 && !auth; i++) {
-            await page.waitForTimeout(250);
-        }
-        expect(auth, "the app sent an authenticated request").toBeTruthy();
-    };
-    s.api = async (path, init = {}) => {
-        const response = await fetch(baseURL + path, {
-            ...init,
-            headers: { "risu-auth": auth!, "x-resource-epoch": epoch!, "content-type": "application/json" },
-        });
-        return { status: response.status, body: await response.json().catch(() => null) };
-    };
-    s.setEpoch = (value) => {
-        if (value) epoch = value;
-    };
-    return s;
+    return { ...client, boots, reads: client.reads as ResourceReadRequest[] };
 }
 
+type TrackedSession = ReturnType<typeof trackReads>;
+
 const CHATS = ["big", ...Array.from({ length: 11 }, (_, i) => `s${i + 1}`)];
-const readChatRefs = (reads: Session["reads"]) => reads.flatMap((read) => [...read.chats, ...read.chatWindows]);
+const chatRefs = (chats: ResourceReadRequest["chats"] = []) =>
+    chats.map(({ characterId, id }) => `${characterId}/${id}`);
+const readChatRefs = (reads: ResourceReadRequest[]) =>
+    reads.flatMap((read) => [...chatRefs(read.chats), ...chatRefs(read.chatWindows)]);
 const message = (id: string, i: number) => ({
     role: i % 2 === 0 ? "user" : "char",
     data: `${id} message ${i}`,
     chatId: `${id}-m${i}`,
 });
 
-/** What the seed changes besides the character, to be restored at the end (the specs after this one share the store). */
-let seededRecords: { modelPresets: any; modelProfiles: any; providers: any } | null = null;
-
 /** Seeds the character with its twelve chats (`big`: 60 messages, the others 2) and the mock provider. */
-async function seed(s: Session): Promise<string> {
+async function seed(s: Session) {
     await s.open();
-    const ui = (await s.api("/api/resources/ui/main")).body;
+    // Leave the save loop for a same-origin page before reading seed revisions.
+    await s.page.goto("/manifest.json");
+    const [ui, order, modelPresets, modelProfiles, presets, personas, providers] = await Promise.all([
+        serverRecord(s, "ui"),
+        serverRecord<unknown[]>(s, "characterOrder"),
+        serverRecord(s, "modelPresets"),
+        serverRecord(s, "modelProfiles"),
+        serverRecord(s, "presets"),
+        serverRecord(s, "personas"),
+        serverRecord(s, "providers"),
+    ]);
     s.setEpoch(ui.epoch);
-    const order = (await s.api("/api/resources/characterOrder/main")).body;
-    const modelPresets = (await s.api("/api/resources/modelPresets/main")).body;
-    const modelProfiles = (await s.api("/api/resources/modelProfiles/main")).body;
-    const presets = (await s.api("/api/resources/presets/main")).body;
-    const personas = (await s.api("/api/resources/personas/main")).body;
-    const providers = (await s.api("/api/resources/providers/main")).body;
-    seededRecords = { modelPresets: modelPresets.data, modelProfiles: modelProfiles.data, providers: providers.data };
+    const restore = new Map<string, unknown>([
+        ["ui", ui.data],
+        ["characterOrder", order.data],
+        ["modelPresets", modelPresets.data],
+        ["modelProfiles", modelProfiles.data],
+        ["providers", providers.data],
+    ]);
     const chaId = randomUUID();
     const character = {
         name: `Lazy ${chaId.slice(0, 6)}`,
@@ -204,7 +149,7 @@ async function seed(s: Session): Promise<string> {
                     kind: "characterOrder",
                     id: "main",
                     baseRevision: order.revision,
-                    data: [...(Array.isArray(order.data) ? order.data : []), chaId],
+                    data: [...order.data, chaId],
                 },
             ],
             chats: CHATS.map((id) => ({
@@ -218,6 +163,8 @@ async function seed(s: Session): Promise<string> {
                             id,
                             name: id.toUpperCase(),
                             ...binding,
+                            memoryMode: "hypaV3",
+                            memoryEnabled: false,
                             message: Array.from({ length: id === "big" ? 60 : 2 }, (_, i) => message(id, i)),
                             ...(id === "s2" ? { folderId: "folder-1" } : {}),
                         },
@@ -227,7 +174,7 @@ async function seed(s: Session): Promise<string> {
         }),
     });
     expect(seeded.status, JSON.stringify(seeded.body)).toBe(200);
-    return chaId;
+    return { chaId, restore };
 }
 
 type Store = {
@@ -280,12 +227,36 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     browser,
     baseURL,
 }) => {
-    const a = await session(context, baseURL!);
-    const chaId = await seed(a);
+    const a = trackReads(await session(context, baseURL!));
+    const { chaId, restore } = await seed(a);
+    try {
+        const contextB = await browser.newContext();
+        try {
+            const b = trackReads(await session(contextB, baseURL!));
+            await checkLazyChats(a, b, chaId);
+        } finally {
+            await contextB.close();
+        }
+    } finally {
+        try {
+            await context.close();
+        } finally {
+            try {
+                provider.closeAllConnections();
+                // A failed assertion during the send can leave a job finishing its abort.
+                await expect(() => cleanupCharacter(a, chaId)).toPass({ timeout: 20_000 });
+            } finally {
+                await restoreRecords(a, restore);
+            }
+        }
+    }
+});
+
+async function checkLazyChats(a: TrackedSession, b: TrackedSession, chaId: string) {
     const ref = (chatId: string) => `${chaId}/${chatId}`;
     const expectWindowReads = (ids: string[]) => {
-        expect(a.reads.flatMap((read) => read.chats)).toEqual([]);
-        expect(a.reads.map((read) => read.chatWindows).filter((windows) => windows.length > 0)).toEqual(
+        expect(a.reads.flatMap((read) => chatRefs(read.chats))).toEqual([]);
+        expect(a.reads.map((read) => chatRefs(read.chatWindows)).filter((windows) => windows.length > 0)).toEqual(
             ids.map((id) => [ref(id)]),
         );
     };
@@ -294,7 +265,6 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     a.reads.length = 0;
     a.boots.length = 0;
     await a.open();
-    await settle(a.page);
     expect(a.boots.length).toBeGreaterThan(0);
     expect(a.boots.every((boot) => boot.chatSummaries && !boot.chats)).toBe(true);
     let view = await store(a.page, chaId);
@@ -302,18 +272,17 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(view.list[2]).toEqual({ id: "s2", name: "S2", folderId: "folder-1" });
     expect(view.loaded).toEqual([]);
     expect(readChatRefs(a.reads)).toEqual([]);
-    const batchesAtBoot = a.batches;
+    const batchesAtBoot = a.batches.length;
 
     // Selecting the character loads its selected chat only, and its button on the closed chat opens it.
     await a.page.locator(`[data-char-id="${chaId}"]`).first().click();
     await a.page.getByRole("button", { name: /Open most recent chat/ }).click();
     await a.page.locator(".default-chat-screen").waitFor({ timeout: 20_000 });
-    await a.page.waitForTimeout(500);
+    await expect(a.page.locator(".risu-chat[data-chat-id='big-m59']")).toBeVisible({ timeout: 20_000 });
     view = await store(a.page, chaId);
     expect(view.selected).toBe("big");
     expect(view.loaded).toEqual(["big"]);
     expectWindowReads(["big"]);
-    await expect(a.page.locator(".risu-chat[data-chat-id='big-m59']")).toBeVisible({ timeout: 20_000 });
 
     // A cold switch: the selection is immediate, the chat loads, the screen shows it.
     const cold = await selectChat(a.page, chaId, "s5");
@@ -329,27 +298,24 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
         await selectChat(a.page, chaId, id);
         await expect(a.page.locator(`.risu-chat[data-chat-id='${id}-m1']`)).toBeVisible({ timeout: 20_000 });
     }
-    await a.page.waitForTimeout(500);
+    await settle(a.page);
+    await expect.poll(async () => (await store(a.page, chaId)).loaded.length).toBe(9);
     view = await store(a.page, chaId);
     expect(view.selected).toBe("s11");
     expect(view.loaded).toContain("s11");
-    expect(view.loaded.length).toBe(9);
     expect(view.loaded).not.toContain("big");
     expect(view.list.map((entry) => entry.id)).toEqual(CHATS);
     expectWindowReads(["big", "s5", ...remainingChats]);
-    expect(a.batches).toBe(batchesAtBoot);
+    expect(a.batches).toHaveLength(batchesAtBoot);
 
     // A rename of a chat that is not loaded (the chat list's write): saved without reading the chat.
     expect(view.loaded).not.toContain("s1");
     a.reads.length = 0;
     await rename(a.page, chaId, "s1", "S1 renamed");
     await settle(a.page);
-    const saved = await a.api("/api/resources/read", {
-        method: "POST",
-        body: JSON.stringify({ chats: [{ characterId: chaId, id: "s1" }] }),
-    });
-    expect(saved.body.chats[0].data.name).toBe("S1 renamed");
-    expect(saved.body.chats[0].data.message).toHaveLength(2);
+    const saved = await serverChat(a, chaId, "s1");
+    expect(saved.data!.name).toBe("S1 renamed");
+    expect(saved.data!.message).toHaveLength(2);
     expect(readChatRefs(a.reads)).not.toContain(ref("s1"));
     view = await store(a.page, chaId);
     expect(view.loaded).not.toContain("s1");
@@ -357,10 +323,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
 
     // A second client: the boot shows the rename as a summary; a later rename converges live from the feed
     // entry's summary, without a load or a read of the character's summary list.
-    const contextB = await browser.newContext();
-    const b = await session(contextB, baseURL!);
     await b.open();
-    await settle(b.page);
     let viewB = await store(b.page, chaId);
     expect(viewB.loaded).toEqual([]);
     expect(viewB.list.find((entry) => entry.id === "s1")?.name).toBe("S1 renamed");
@@ -375,8 +338,8 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(viewB.loaded).toEqual([]);
     expect(viewB.list.find((entry) => entry.id === "s2")?.folderId).toBe("folder-1");
     expect(readChatRefs(b.reads)).toEqual([]);
-    expect(b.reads.some((read) => read.summaries.includes(chaId))).toBe(false);
-    expect(b.batches).toBe(0);
+    expect(b.reads.some((read) => read.chatSummaryCollections?.includes(chaId))).toBe(false);
+    expect(b.batches).toHaveLength(0);
 
     // A send while `big` is not loaded: the reply streams into the selected chat; `big` stays unloaded.
     await selectChat(a.page, chaId, "s3");
@@ -393,11 +356,8 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(view.selected).toBe("s3");
     expect(view.loaded).not.toContain("big");
     expect(readChatRefs(a.reads.slice(readsBeforeSend))).not.toContain(ref("big"));
-    const sent = await a.api("/api/resources/read", {
-        method: "POST",
-        body: JSON.stringify({ chats: [{ characterId: chaId, id: "s3" }] }),
-    });
-    const texts = sent.body.chats[0].data.message.map((entry: any) => entry.data);
+    const sent = await serverChat(a, chaId, "s3");
+    const texts = sent.data!.message.map((entry) => entry.data);
     expect(texts.slice(-2)).toEqual(["Send please", "Hello lazy reply."]);
     // The other client reaches the saved revision through the summary for an unloaded chat.
     await expect
@@ -409,7 +369,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
                 }, chaId),
             { timeout: 15_000 },
         )
-        .toBe(sent.body.chats[0].revision);
+        .toBe(sent.revision);
     expect((await store(b.page, chaId)).loaded).toEqual([]);
     expect(readChatRefs(b.reads)).toEqual([]);
 
@@ -443,50 +403,16 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     expect(mine.map((entry) => entry.chats.length).sort((x, y) => y - x)[0]).toBe(60);
     view = await store(a.page, chaId);
     expect(view.loaded).not.toContain("big");
-    await a.page.evaluate(async (id) => {
-        const { hypaV3ModalOpen } = await import("/src/ts/stores.svelte.ts");
-        const { changeChatTo } = await import("/src/ts/globalApi.svelte.ts");
-        hypaV3ModalOpen.set(true);
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        changeChatTo("big");
-    }, chaId);
-    await expect(a.page.locator(".risu-chat[data-chat-id='big-m59']")).toBeVisible({ timeout: 20_000 });
-    await a.page.waitForTimeout(500);
+    const modal = a.page.getByRole("heading", { name: "HypaV3", exact: true });
     await a.page.evaluate(async () => {
         const { hypaV3ModalOpen } = await import("/src/ts/stores.svelte.ts");
-        hypaV3ModalOpen.set(false);
+        hypaV3ModalOpen.set(true);
     });
+    await expect(modal).toBeVisible();
+    expect(await selectChat(a.page, chaId, "big")).toEqual({ selectedAtOnce: "big", loadedAtOnce: false });
+    await expect(a.page.locator(".risu-chat[data-chat-id='big-m59']")).toBeVisible({ timeout: 20_000 });
+    await expect(modal).toBeVisible();
 
     expect(a.errors).toEqual([]);
     expect(b.errors).toEqual([]);
-    await contextB.close();
-
-    // Cleanup: the character (its chats and order go with it), and the model and provider records
-    // as they were before the seed (the specs after this one share the store).
-    const record = (await a.api(`/api/resources/characters/${chaId}`)).body;
-    const modelPresetsNow = (await a.api("/api/resources/modelPresets/main")).body;
-    const modelProfilesNow = (await a.api("/api/resources/modelProfiles/main")).body;
-    const providersNow = (await a.api("/api/resources/providers/main")).body;
-    const removed = await a.api("/api/resources/batch", {
-        method: "POST",
-        body: JSON.stringify({
-            ops: [
-                { kind: "characters", id: chaId, baseRevision: record.revision, delete: true },
-                {
-                    kind: "modelPresets",
-                    id: "main",
-                    baseRevision: modelPresetsNow.revision,
-                    data: seededRecords!.modelPresets,
-                },
-                {
-                    kind: "modelProfiles",
-                    id: "main",
-                    baseRevision: modelProfilesNow.revision,
-                    data: seededRecords!.modelProfiles,
-                },
-                { kind: "providers", id: "main", baseRevision: providersNow.revision, data: seededRecords!.providers },
-            ],
-        }),
-    });
-    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
-});
+}
