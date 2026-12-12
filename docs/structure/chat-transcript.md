@@ -41,6 +41,9 @@
   `displayCbsReady` holds ([CBS caches](cbs-rendering/display.md#caches)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
   and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
+- `src/lib/ChatScreens/messageCopy.ts`: `copyMessage` starts the clipboard write in the row click. It supplies promised
+  data for Markdown, images and any pending raw-stream history read. Copy skips failed images. Cancel stops preparation.
+  After ten seconds the copy uses escaped text for HTML if the message text is ready.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
 
@@ -160,8 +163,9 @@
   stores. `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
 - `ChatBody.svelte.test.ts` settles mocked `ParseMarkdown` promises by text. Use `Chat.draft.test.ts` and `Chat.test.ts`
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
-  `Chat.controls.test.ts` covers the windowed display pre-pass, `finishedRows` admission, and icon markup parity with
-  the `@lucide/svelte` components. `Chats.rows.opening.svelte.test.ts` covers the per-frame arming of deferred rows.
+  `Chat.controls.test.ts` covers the windowed display pre-pass, `finishedRows` admission, clipboard timing and
+  cancellation, and icon markup parity with the `@lucide/svelte` components. `Chats.rows.opening.svelte.test.ts` covers
+  the per-frame arming of deferred rows.
 - `util/playwright/measureChats.mjs` measures production row counts, memory, and streaming cost.
 - `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints positions through openings, writes and streams.
   `probeEditorOpen.mjs` and `probePopupSave.mjs` in that directory assert position through inline and automatic popup

@@ -20,6 +20,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 
 import { language } from "src/lang";
+import { alertError, alertNormal } from "src/ts/alert";
 import * as parser from "src/ts/parser/parser.svelte";
 import * as globalApi from "src/ts/globalApi.svelte";
 import { addCharacter, characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
@@ -228,6 +229,7 @@ it.each(["own wait", "newer wait", "newer progress"] as const)(
         if (newer) alertStore.set(newer);
         rejectWrite(new Error("Clipboard rich content denied"));
         await vi.advanceTimersByTimeAsync(0);
+        expect(plainWrite).toHaveBeenCalledOnce();
         expect(plainWrite).toHaveBeenCalledWith(message);
         expect(alertStore.status()).toBe(newer);
     },
@@ -463,10 +465,11 @@ it("hydrates raw-stream copy before writing its CBS-expanded clipboard text", as
     await render("strong", { message: source, rawStreamingText: source, idx: 1, isOptimizedStreamingMessage: true });
     expect(fixture.fullReads()).toBe(0);
     const written = deferred<ClipboardItem[]>();
-    vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+    const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
         written.resolve(items);
     });
     target.querySelector<HTMLButtonElement>(".button-icon-copy")!.click();
+    expect(write).toHaveBeenCalledOnce();
     const items = await written.promise;
     expect(await (await items[0].getType("text/plain")).text()).toBe("Older user.");
     expect(fixture.fullReads()).toBe(1);
@@ -733,4 +736,159 @@ it("renders parsed HTML before, during, and after streaming and reparses the pre
     instance.updateRow({ message: continuation, rawStreamingText: continuation, isOptimizedStreamingMessage: true });
     await finishDisplay();
     expect(body()).toEqual(["<strong>Continuing</strong>", "<em>A reply</em> continues."]);
+});
+
+function clickCopy() {
+    target.querySelector<HTMLButtonElement>(".button-icon-copy")!.click();
+}
+
+function captureClipboard() {
+    const copied: { plain?: string; html?: string } = {};
+    const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async ([item]) => {
+        copied.plain = await (await item.getType("text/plain")).text();
+        copied.html = await (await item.getType("text/html")).text();
+    });
+    const fallback = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    return { copied, write, fallback };
+}
+
+it("starts both clipboard representations in the click while Markdown is still pending", async () => {
+    await render();
+    const parsing = deferred<string>();
+    vi.spyOn(parser, "ParseMarkdown").mockReturnValueOnce(parsing.promise);
+    const { write, copied, fallback } = captureClipboard();
+    clickCopy();
+    expect(write).toHaveBeenCalledOnce();
+    expect(copied.html).toBeUndefined();
+    parsing.resolve("<p>formatted</p>");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copied.plain).toBe(message);
+    expect(copied.html).toContain("formatted");
+    expect(fallback).not.toHaveBeenCalled();
+    expect(alertStore.status()).toBeNull();
+});
+
+it("finishes rich copy after image decode failure and still embeds the next image", async () => {
+    await render();
+    vi.spyOn(parser, "ParseMarkdown").mockResolvedValueOnce('<p>body</p><img src="/bad"><img src="/good">');
+    const fetchImage = vi.spyOn(globalApi, "fetchFileSrc").mockImplementation(async () => new Response("image"));
+    const release = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:bad").mockReturnValueOnce("blob:good");
+    vi.stubGlobal(
+        "Image",
+        class {
+            onload?: () => void;
+            onerror?: () => void;
+            set src(url: string) {
+                if (url === "blob:good") this.onload?.();
+                else this.onerror?.();
+            }
+        },
+    );
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+        drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/jpeg;base64,AQ==");
+    const { copied, fallback } = captureClipboard();
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(fetchImage).toHaveBeenCalledTimes(2);
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(release.mock.calls).toEqual([["blob:bad"], ["blob:good"]]);
+    expect(copied.html).toContain("body");
+    expect(copied.html).toContain("data:image/jpeg;base64,AQ==");
+    expect(copied.html).not.toContain("/bad");
+    expect(copied.plain).toBe(message);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(alertStore.status()).toBeNull();
+});
+
+it.each(["body", "portrait", "persona"])("bounds %s image reads even when the fetch ignores abort", async (kind) => {
+    if (kind === "portrait") updateCharacter(ref.chaId, { image: "/portrait" });
+    if (kind === "persona") {
+        settings.personas = [{ id: "me", name: "Persona", personaPrompt: "", icon: "/persona" }];
+        setChatMeta(ref, { personaId: "me" });
+    }
+    vi.spyOn(globalApi, "getFileSrc").mockImplementation(async (path) => path);
+    await render("off", { role: kind === "persona" ? "user" : "char" });
+    vi.spyOn(parser, "ParseMarkdown").mockResolvedValueOnce(kind === "body" ? '<img src="/body">' : "<p>text</p>");
+    const read = deferred<Response>();
+    const fetchImage = vi.spyOn(globalApi, "fetchFileSrc").mockReturnValue(read.promise);
+    const { copied, fallback, write } = captureClipboard();
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchImage).toHaveBeenCalledOnce();
+    expect(alertStore.status()?.type).toBe("wait");
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(alertStore.status()).toBeNull();
+    expect(fetchImage.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(copied.plain).toBe(message);
+    expect(copied.html).toContain(message);
+    expect(fallback).not.toHaveBeenCalled();
+    read.resolve(new Response("late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledOnce();
+});
+
+it("cancels the pending clipboard data without writing a fallback", async () => {
+    await render();
+    vi.spyOn(parser, "ParseMarkdown").mockResolvedValueOnce('<img src="/pending">');
+    const fetchImage = vi.spyOn(globalApi, "fetchFileSrc").mockReturnValue(new Promise<Response>(() => {}));
+    const { copied, fallback } = captureClipboard();
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(0);
+    const status = alertStore.status();
+    expect(status?.onCancel).toBeTypeOf("function");
+    status!.onCancel!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchImage.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(copied.html).toBeUndefined();
+    expect(fallback).not.toHaveBeenCalled();
+    expect(alertStore.status()).toBeNull();
+});
+
+it("does not replace a newer wait with a late rich copy success notice", async () => {
+    await render();
+    vi.mocked(alertNormal).mockClear();
+    const write = deferred<void>();
+    vi.spyOn(navigator.clipboard, "write").mockReturnValue(write.promise);
+    clickCopy();
+    const newer = { type: "wait", msg: "Loading chat" } as const;
+    alertStore.set(newer);
+    write.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(alertNormal).not.toHaveBeenCalled();
+    expect(alertStore.status()).toBe(newer);
+});
+
+it("reports a denied clipboard once after one plain fallback", async () => {
+    await render();
+    vi.mocked(alertError).mockClear();
+    vi.spyOn(navigator.clipboard, "write").mockRejectedValue(new Error("denied"));
+    const fallback = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(alertError).toHaveBeenCalledOnce();
+    expect(alertStore.status()).toBeNull();
+});
+
+it("reports a timeout before the raw stream has supplied any text", async () => {
+    const source = "{{previous_chat_log::0}}";
+    const fixture = await windowedRow(source);
+    const release = deferred<void>();
+    fixture.holdFullRead(() => release.promise);
+    await render("strong", { message: source, rawStreamingText: source, idx: 1, isOptimizedStreamingMessage: true });
+    const { copied, write, fallback } = captureClipboard();
+    vi.mocked(alertError).mockClear();
+    clickCopy();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(alertStore.status()).toBeNull();
+    expect(alertError).toHaveBeenCalledOnce();
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copied.plain).toBeUndefined();
+    expect(write).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
 });

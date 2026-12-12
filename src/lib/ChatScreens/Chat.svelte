@@ -101,21 +101,14 @@
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { tick } from "svelte";
     import { type CapturedTransform, rerenderMessage } from "src/ts/parser/transformClient";
-    import { escapeHtml } from "src/ts/parser/safeHtml";
+    import { copyMessage } from "./messageCopy";
     import {
         displayTransformMessageKey,
         displayTransformRetryRound,
         releaseDisplayTransformSource,
         showDisplayTransformSource,
     } from "src/ts/parser/displayTransformRecovery.svelte";
-    import {
-        aiLawApplies,
-        changeChatTo,
-        foldChatToMessage,
-        getFileSrc,
-        fetchFileSrc,
-        createChatCopyName,
-    } from "src/ts/globalApi.svelte";
+    import { aiLawApplies, changeChatTo, foldChatToMessage, createChatCopyName } from "src/ts/globalApi.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { longpress } from "src/ts/gui/longtouch";
     import { getModelInfo } from "src/ts/model/modellist";
@@ -144,16 +137,7 @@
     import { v4 as uuidv4, v4 } from "uuid";
     import { language } from "../../lang";
     import { isChatBusy } from "src/ts/process/chatStatus.svelte";
-    import {
-        alertConfirm,
-        alertSelect,
-        alertError,
-        alertInput,
-        alertNormal,
-        alertRequestData,
-        alertWait,
-        type alertData,
-    } from "../../ts/alert";
+    import { alertConfirm, alertSelect, alertError, alertInput, alertRequestData } from "../../ts/alert";
     import {
         ParseMarkdown,
         risuChatParser,
@@ -196,7 +180,7 @@
         setMessageText,
         selectedChat,
     } from "../../ts/storage/chatStore.svelte";
-    import { alertStore, HideIconStore, ReloadGUIPointer, SafeModeStore } from "../../ts/stores.svelte";
+    import { HideIconStore, ReloadGUIPointer, SafeModeStore } from "../../ts/stores.svelte";
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
     import ChatBody from "./ChatBody.svelte";
@@ -2243,299 +2227,26 @@
         <button
             class="flex items-center hover:text-blue-500 transition-colors button-icon-copy"
             onclick={async () => {
-                // Capture the row's persona and character avatar before parsing: navigation can
-                // change the selected chat while this copy is waiting.
-                const copyChat = displayedChat;
-                const copyUserName = getUserName(copyChat);
-                const copyUserIcon = getUserIcon(copyChat);
-                // The card the row's chat uses: a chat pinned to a character version copies with its
-                // snapshot's image, assets, and scripts, as the row shows them.
-                const copyCharacter = effectiveCharacter(copyChat ?? undefined);
-                const copyCharacterIcon = copyCharacter?.image ?? "";
-                const copyText = renderRawStreaming
-                    ? (await displayPrePass(rawStreamingText, "copy"))?.text
-                    : msgDisplay;
-                if (copyText === undefined) return;
-                if (window.navigator.clipboard.write) {
-                    let copyStatus: alertData | null = null;
-                    try {
-                        alertWait(language.loading, (status) => (copyStatus = status));
-                        const root = document.querySelector(":root") as HTMLElement;
-
-                        const parser = new DOMParser();
-                        const doc = parser.parseFromString(
-                            await ParseMarkdown(copyText, copyCharacter, "normal", idx, getCbsCondition()),
-                            "text/html",
-                        );
-
-                        doc.querySelectorAll("mark").forEach((el) => {
-                            const d = el.getAttribute("risu-mark");
-                            if (d === "quote1" || d === "quote2") {
-                                const newEle = document.createElement("div");
-                                newEle.textContent = el.textContent;
-                                newEle.setAttribute(
-                                    "style",
-                                    `background: transparent; color: ${root.style.getPropertyValue(
-                                        "--FontColorQuote" + d.slice(-1),
-                                    )};`,
-                                );
-                                el.replaceWith(newEle);
-                                return;
-                            }
-                        });
-                        doc.querySelectorAll("p").forEach((el) => {
-                            el.setAttribute("style", `color: ${root.style.getPropertyValue("--FontColorStandard")};`);
-                        });
-                        doc.querySelectorAll("em").forEach((el) => {
-                            el.setAttribute(
-                                "style",
-                                `font-style: italic; color: ${root.style.getPropertyValue("--FontColorItalic")};`,
-                            );
-                        });
-                        doc.querySelectorAll("strong").forEach((el) => {
-                            el.setAttribute(
-                                "style",
-                                `font-weight: bold; color: ${root.style.getPropertyValue("--FontColorBold")};`,
-                            );
-                        });
-                        doc.querySelectorAll("em strong").forEach((el) => {
-                            el.setAttribute(
-                                "style",
-                                `font-weight: bold; font-style: italic; color: ${root.style.getPropertyValue("--FontColorItalicBold")};`,
-                            );
-                        });
-                        doc.querySelectorAll("strong em").forEach((el) => {
-                            el.setAttribute(
-                                "style",
-                                `font-weight: bold; font-style: italic; color: ${root.style.getPropertyValue("--FontColorItalicBold")};`,
-                            );
-                        });
-
-                        const imgs = doc.querySelectorAll("img");
-                        for (const img of imgs) {
-                            img.setAttribute("alt", "from Risuai");
-                            const url = img.getAttribute("src");
-
-                            img.setAttribute(
-                                "style",
-                                `
-                        max-width: 100%;
-                        margin: 10px 0;
-                        border-radius: 8px;
-                        box-shadow: rgba(0,0,0,0.1) 0px 2px 8px;
-                        display: block;
-                        margin-left: auto;
-                        margin-right: auto;
-                    `,
-                            );
-
-                            if (
-                                url &&
-                                (url.startsWith("http://asset.localhost") ||
-                                    url.startsWith("https://asset.localhost") ||
-                                    url.startsWith("https://sv.risuai") ||
-                                    url.startsWith("data:") ||
-                                    url.startsWith("blob:") ||
-                                    url.startsWith("http") ||
-                                    url.startsWith("/"))
-                            ) {
-                                try {
-                                    let fetchUrl = url;
-                                    if (url.startsWith("/")) {
-                                        fetchUrl = window.location.origin + url;
-                                    }
-
-                                    const data = await fetchFileSrc(fetchUrl);
-                                    if (data.ok) {
-                                        const canvas = document.createElement("canvas");
-                                        const ctx = canvas.getContext("2d");
-                                        const imgElement = new Image();
-                                        imgElement.crossOrigin = "anonymous";
-                                        imgElement.src = await data.blob().then(
-                                            (b) =>
-                                                new Promise((resolve, reject) => {
-                                                    const reader = new FileReader();
-                                                    reader.onload = () => resolve(reader.result as string);
-                                                    reader.onerror = reject;
-                                                    reader.readAsDataURL(b);
-                                                }),
-                                        );
-                                        await new Promise((resolve) => {
-                                            imgElement.onload = resolve;
-                                        });
-                                        canvas.width = imgElement.width;
-                                        canvas.height = imgElement.height;
-                                        ctx.drawImage(imgElement, 0, 0);
-                                        const dataURL = canvas.toDataURL("image/jpeg", 0.6);
-                                        img.setAttribute("src", dataURL);
-                                    }
-                                } catch (error) {
-                                    console.error("Image error:", error);
-                                }
-                            }
-                        }
-
-                        let iconDataUrl = "";
-                        let hasValidImage = false;
-
-                        try {
-                            const iconImage = (await getFileSrc(copyCharacterIcon)) ?? "";
-
-                            if (
-                                iconImage &&
-                                (iconImage.startsWith("http://asset.localhost") ||
-                                    iconImage.startsWith("https://asset.localhost") ||
-                                    iconImage.startsWith("https://sv.risuai") ||
-                                    iconImage.startsWith("data:") ||
-                                    iconImage.startsWith("blob:") ||
-                                    iconImage.startsWith("http") ||
-                                    iconImage.startsWith("/"))
-                            ) {
-                                if (iconImage.startsWith("data:")) {
-                                    iconDataUrl = iconImage;
-                                    hasValidImage = true;
-                                } else {
-                                    const data = await fetchFileSrc(iconImage);
-                                    if (data.ok) {
-                                        const canvas = document.createElement("canvas");
-                                        const ctx = canvas.getContext("2d");
-                                        const img = new Image();
-                                        img.crossOrigin = "anonymous";
-                                        img.src = await data.blob().then(
-                                            (b) =>
-                                                new Promise((resolve, reject) => {
-                                                    const reader = new FileReader();
-                                                    reader.onload = () => resolve(reader.result as string);
-                                                    reader.onerror = reject;
-                                                    reader.readAsDataURL(b);
-                                                }),
-                                        );
-                                        await new Promise((resolve, reject) => {
-                                            img.onload = () => {
-                                                canvas.width = img.width;
-                                                canvas.height = img.height;
-                                                ctx.drawImage(img, 0, 0);
-                                                iconDataUrl = canvas.toDataURL("image/jpeg", 0.9);
-                                                hasValidImage = true;
-                                                resolve(true);
-                                            };
-                                            img.onerror = () => {
-                                                hasValidImage = false;
-                                                resolve(false);
-                                            };
-                                        });
-                                    }
-                                }
-                            }
-                        } catch (error) {
-                            console.error("Icon error:", error);
-                            hasValidImage = false;
-                        }
-
-                        const isUserMessage = role === "user";
-                        const displayName = isUserMessage ? copyUserName : name;
-                        const modelInfo = messageGenerationInfo?.model
-                            ? capitalize(getModelInfo(messageGenerationInfo.model).shortName)
-                            : isUserMessage
-                              ? "User"
-                              : "AI";
-
-                        let finalIconDataUrl = iconDataUrl;
-                        let finalHasValidImage = hasValidImage;
-
-                        if (isUserMessage) {
-                            finalHasValidImage = false;
-                            const userIcon = copyUserIcon;
-                            if (userIcon) {
-                                try {
-                                    const userIconSrc = await getFileSrc(userIcon);
-                                    if (
-                                        userIconSrc &&
-                                        (userIconSrc.startsWith("http://asset.localhost") ||
-                                            userIconSrc.startsWith("https://asset.localhost") ||
-                                            userIconSrc.startsWith("https://sv.risuai") ||
-                                            userIconSrc.startsWith("data:") ||
-                                            userIconSrc.startsWith("blob:") ||
-                                            userIconSrc.startsWith("http") ||
-                                            userIconSrc.startsWith("/"))
-                                    ) {
-                                        if (userIconSrc.startsWith("data:")) {
-                                            finalIconDataUrl = userIconSrc;
-                                            finalHasValidImage = true;
-                                        } else {
-                                            const data = await fetchFileSrc(userIconSrc);
-                                            if (data.ok) {
-                                                const canvas = document.createElement("canvas");
-                                                const ctx = canvas.getContext("2d");
-                                                const img = new Image();
-                                                img.crossOrigin = "anonymous";
-                                                img.src = await data.blob().then(
-                                                    (b) =>
-                                                        new Promise((resolve, reject) => {
-                                                            const reader = new FileReader();
-                                                            reader.onload = () => resolve(reader.result as string);
-                                                            reader.onerror = reject;
-                                                            reader.readAsDataURL(b);
-                                                        }),
-                                                );
-                                                await new Promise((resolve, reject) => {
-                                                    img.onload = () => {
-                                                        canvas.width = img.width;
-                                                        canvas.height = img.height;
-                                                        ctx.drawImage(img, 0, 0);
-                                                        finalIconDataUrl = canvas.toDataURL("image/jpeg", 0.9);
-                                                        finalHasValidImage = true;
-                                                        resolve(true);
-                                                    };
-                                                    img.onerror = () => {
-                                                        finalHasValidImage = false;
-                                                        resolve(false);
-                                                    };
-                                                });
-                                            }
-                                        }
-                                    }
-                                } catch (error) {
-                                    console.error("User icon error:", error);
-                                    finalHasValidImage = false;
-                                }
-                            }
-                        }
-
-                        const html = `<div style="font-family: 'Segoe UI', Roboto, Arial, sans-serif; color: ${root.style.getPropertyValue("--risu-theme-textcolor")}; line-height: 1.6; max-width: 600px; margin: 1rem auto; background: ${root.style.getPropertyValue("--risu-theme-bgcolor")}; border-radius: 12px; box-shadow: 0px 4px 12px rgba(0,0,0,0.15); overflow: hidden;">
-<div style="padding: 20px;">
-<div style="display: flex; flex-direction: column; align-items: center; margin-bottom: 1rem; text-align: center;">
-    ${finalHasValidImage ? `<img style="width: 80px; height: 80px; border-radius: 50%; border: 3px solid ${root.style.getPropertyValue("--risu-theme-darkborderc")}; margin-bottom: 0.75rem; object-fit: cover;" src="${finalIconDataUrl}" alt="profile">` : ""}
-    <h3 style="color: ${root.style.getPropertyValue("--risu-theme-textcolor")}; font-weight: 600; font-size: 1.5rem; margin: 0 0 0.5rem 0;">${escapeHtml(displayName)}</h3>
-    ${!isUserMessage ? `<span style="display: inline-block; border-radius: 16px; font-size: 0.8rem; padding: 0.25rem 0.75rem; background: ${root.style.getPropertyValue("--risu-theme-darkbg")}; color: ${root.style.getPropertyValue("--risu-theme-textcolor")}; border: 1px solid ${root.style.getPropertyValue("--risu-theme-darkborderc")};">${escapeHtml(modelInfo)}</span>` : ""}
-</div>
-<div style="border-top: 1px solid ${root.style.getPropertyValue("--risu-theme-darkborderc")}; padding-top: 1rem;">
-    ${doc.body.innerHTML}
-</div>
-<div style="text-align: center; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid ${root.style.getPropertyValue("--risu-theme-darkborderc")};">
-    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue("--risu-theme-textcolor2")}; opacity: 0.7;">From Risuai</span>
-</div>
-</div>
-</div>`;
-
-                        await window.navigator.clipboard.write([
-                            new ClipboardItem({
-                                "text/plain": new Blob([copyText], { type: "text/plain" }),
-                                "text/html": new Blob([html], { type: "text/html" }),
-                            }),
-                        ]);
-                        alertNormal(language.copied);
-                        return;
-                    } catch (e) {
-                        if (copyStatus) alertStore.clearStatus(copyStatus);
-                        window.navigator.clipboard.writeText(copyText).then(() => {
-                            setStatusMessage(language.copied);
-                        });
-                    }
-                }
-                window.navigator.clipboard.writeText(copyText).then(() => {
-                    setStatusMessage(language.copied);
+                // Capture this row's sender before parsing. Navigation can change the selected chat
+                // while the clipboard is waiting for the body or the pinned character's avatar.
+                const ref = displayedChat;
+                const card = effectiveCharacter(ref ?? undefined);
+                const user = role === "user";
+                const source = renderRawStreaming ? displayPrePass(rawStreamingText, "copy") : { text: msgDisplay };
+                if (!source) return;
+                const result = await copyMessage({
+                    text: source instanceof Promise ? source.then((value) => value?.text) : source.text,
+                    sender: user ? getUserName(ref) : name,
+                    icon: user ? getUserIcon(ref) : card?.image,
+                    model: user
+                        ? undefined
+                        : messageGenerationInfo?.model
+                          ? capitalize(getModelInfo(messageGenerationInfo.model).shortName)
+                          : "AI",
+                    render: (text, signal) =>
+                        ParseMarkdown(text, card, "normal", idx, getCbsCondition(), undefined, signal),
                 });
+                if (result === "plain") setStatusMessage(language.copied);
             }}
         >
             {@render lucideIcon("copy", 20)}

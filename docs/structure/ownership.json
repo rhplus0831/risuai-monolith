@@ -360,7 +360,10 @@
       "shared": true,
       "part": "original selection, exact-match targeting, deletion, and draft retention"
     },
-    { "match": "src/lib/ChatScreens/{messageEditPopup,messageSelection}.{ts,test.ts}", "guide": "chat-transcript" },
+    {
+      "match": "src/lib/ChatScreens/{messageCopy,messageEditPopup,messageSelection}.{ts,test.ts}",
+      "guide": "chat-transcript"
+    },
     {
       "match": "src/lib/Others/AlertComp.test.ts",
       "guide": "app-shell",
