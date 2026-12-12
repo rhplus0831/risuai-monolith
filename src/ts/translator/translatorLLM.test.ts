@@ -322,14 +322,17 @@ describe("rendered LLM request sharing", () => {
         const key = llmTranslationCacheKey(source);
         const row = (cacheOnly = false, regen = false) =>
             translateHTML(source, false, "", -1, regen, null, undefined, cacheOnly);
+        const expectListed = async (value: string) => {
+            expect(await searchLLMCache("Refused")).toEqual([{ key: source, value }]);
+            expect(await exportLLMCacheAsJSON()).toEqual({ [key]: value });
+        };
         const writes = vi.spyOn(LLMCacheStorage, "setItem").mockRejectedValue(new Error("Full"));
         succeed("Paid answer", "Repeated answer");
         expect(await row()).toBe("Paid answer");
         expect(await row()).toBe("Paid answer");
         expect(request.requestChatData).toHaveBeenCalledOnce();
         expect([await row(true), await getLLMCache(source)]).toEqual(["Paid answer", "Paid answer"]);
-        expect(await searchLLMCache("Refused")).toEqual([{ key: source, value: "Paid answer" }]);
-        expect(await exportLLMCacheAsJSON()).toEqual({ [key]: "Paid answer" });
+        await expectListed("Paid answer");
         await expect(writeLLMCacheEntry(key, "Edit")).rejects.toThrow("Full");
         expect(await row()).toBe("Paid answer");
 
@@ -341,6 +344,8 @@ describe("rendered LLM request sharing", () => {
             succeed("Regenerated");
             expect(await row(false, true)).toBe("Regenerated");
             expect(await getLLMCache(source)).toBe("Regenerated");
+            // On the second pass the previous edit is still on disk under the same key.
+            await expectListed("Regenerated");
             if (replacement === "Edit") await writeLLMCacheEntry(key, replacement);
             else await importLLMCacheFromJSON({ [key]: replacement });
             expect(await getLLMCache(source)).toBe(replacement);
@@ -351,6 +356,7 @@ describe("rendered LLM request sharing", () => {
         for (let i = 0; i < 129; i++) await translateHTML("Entry " + i, false, "", -1);
         expect([await getLLMCache("Entry 0"), await getLLMCache("Entry 1")]).toEqual([null, "Answer"]);
         await clearLLMCache();
+        expect(await getLLMCache("Entry 1")).toBeNull();
         expect(await row(true)).toBe(source);
     });
 
@@ -664,17 +670,20 @@ describe("the LLM translation", () => {
         expect(alerts.alertError).not.toHaveBeenCalled();
     });
 
-    it("translates only from the cache while a chat is generating, with the context read once", async () => {
-        let release = sending();
-        await expect(translateHTML("Hello", false, "", -1)).resolves.toBe("Hello");
-        expect(request.requestChatData).not.toHaveBeenCalled();
+    it("serves only matching cached translations while a chat is generating", async () => {
+        const releaseCold = sending();
+        try {
+            await expect(translateHTML("Hello", false, "", -1)).resolves.toBe("Hello");
+            expect(request.requestChatData).not.toHaveBeenCalled();
+        } finally {
+            releaseCold();
+        }
 
-        release();
         succeed("D", "FINAL");
         await expect(translateHTML("Hello", false, "", -1)).resolves.toBe("FINAL");
         expect(request.requestChatData).toHaveBeenCalledTimes(2);
 
-        release = sending();
+        const releaseWarm = sending();
         try {
             await expect(translateHTML("Hello", false, "", -1)).resolves.toBe("FINAL");
             expect(request.requestChatData).toHaveBeenCalledTimes(2);
@@ -683,7 +692,7 @@ describe("the LLM translation", () => {
             await expect(translateHTML("Hello", false, "", -1)).resolves.toBe("Hello");
             expect(request.requestChatData).toHaveBeenCalledTimes(2);
         } finally {
-            release();
+            releaseWarm();
         }
     });
 });
