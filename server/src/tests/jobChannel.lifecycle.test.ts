@@ -355,7 +355,7 @@ describe("the hub: owner absence", () => {
         h.attached.value = false;
         absentSince = h.clock.value;
         link.ownerChanged();
-        h.clock.value += 119_999;
+        await h.tick(119_999);
         link.expireOverdue();
         h.attached.value = true;
         absentSince = null;
@@ -365,9 +365,12 @@ describe("the hub: owner absence", () => {
         // The old absence wakeup must not end a request after the owner returned.
         await h.tick(1);
         expect(await h.state(pending)).toBe("pending");
-        h.clock.value = request.deadline;
-        h.answer(link, request.id);
+        expect(h.ofType("cancel")).toEqual([]);
+        await h.tick(request.deadline - h.clock.value - 1);
+        expect(await h.state(pending)).toBe("pending");
+        await h.tick(1);
         expect(await h.state(pending)).toMatchObject({ outcome: "timedOut" });
+        expect(h.ofType("cancel").map((event) => event.id)).toEqual([request.id]);
     });
 
     it("settles the same client's ownerless queued chat roots but keeps a delivered callback's drain hold", async () => {
