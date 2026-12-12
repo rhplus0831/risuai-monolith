@@ -35,8 +35,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   `getMany` returns independent vectors in input order, with null for each miss. The cache keeps recently used decoded
   vectors by key digest and batches SQLite reads and overdue `used_at` updates. Its header documents both bounds.
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
-  define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
-  to loopback without redirects for the send probe.
+  define queue, loading, and memory limits. The worker reuses one pipeline across consecutive calls with the same task
+  and model. It disposes the pipeline on a switch or inference failure. Its `none` network mode preserves cache reads
+  and restricts fetches to loopback without redirects for the send probe.
 - `createTransformers` `evictModelCache` runs after each task and in storage maintenance (`server/src/app.ts`). It skips
   loaded, running and queued models. Model directories that individually fit the LRU budget
   (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`, default 2 GiB) compete for that space. For larger models it keeps only the most
@@ -114,7 +115,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 ## Tests
 
 - Focused:
-  - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers}.test.ts` for the server.
+  - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers,transformersWorker}.test.ts` for the
+    server.
   - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
     requests.
   - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's extractor cache and recovery after

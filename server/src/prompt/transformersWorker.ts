@@ -10,9 +10,8 @@ import type { TransformersRequest, TransformersResponse, TransformersTask } from
  * its answer's `error`, and the process exits when the server's channel closes.
  */
 
-type Disposable = { dispose(): Promise<unknown> };
-type Extractor = Disposable &
-    ((texts: string[], options: { pooling: "mean"; normalize: boolean }) => Promise<{ data: Float32Array }>);
+type PipelineTask = "feature-extraction" | "summarization" | "image-to-text" | "text-generation";
+type Pipeline = ((...args: unknown[]) => Promise<unknown>) & { dispose(): Promise<unknown> };
 
 const SUMMARIZER_MODEL = "Xenova/distilbart-cnn-6-6";
 const CAPTION_MODEL = "Xenova/vit-gpt2-image-captioning";
@@ -41,33 +40,44 @@ function transformers(): Promise<TransformersModule> {
     return loaded;
 }
 
-// The embedding pipeline stays loaded between calls and is replaced when the model changes, as the
-// client's `runEmbedding` keeps it.
-let extractor: Extractor | null = null;
-let extractorModel = "";
+// The parent serializes tasks and ends the process when idle. Keep only the last successful
+// pipeline, releasing it before loading another task or model, even if disposal itself fails.
+let current: { task: PipelineTask; model: string; pipe: Pipeline; reused: boolean } | undefined;
 
-async function disposeExtractor(): Promise<void> {
-    const current = extractor;
-    extractor = null;
-    extractorModel = "";
-    if (current) {
-        await current.dispose();
-    }
+async function disposePipeline(): Promise<void> {
+    const previous = current;
+    current = undefined;
+    await previous?.pipe.dispose();
 }
 
 /**
- * The weights are the 8-bit ones (`dtype: "q8"`): the browser's default on its `wasm` device and what
- * the client's `runEmbedding` asks for; Node's default is `fp32`, about three times the memory.
+ * Embeddings, summaries and captions use the browser's 8-bit weights. Generation uses the Node
+ * default (`fp32`, `onnx/model.onnx`): the catalogue's generation models publish no
+ * `model_quantized.onnx`, which is why they do not load in the browser at all.
  */
-async function embed(texts: string[], model: string): Promise<Float32Array[]> {
-    const { pipeline } = await transformers();
-    if (!extractor || extractorModel !== model) {
-        await disposeExtractor();
-        extractor = (await pipeline("feature-extraction", model, { dtype: "q8" })) as unknown as Extractor;
-        extractorModel = model;
+async function withPipeline<T>(
+    task: PipelineTask,
+    model: string,
+    run: (pipe: Pipeline, module: TransformersModule) => Promise<T>,
+): Promise<T> {
+    const module = await transformers();
+    if (current?.task === task && current.model === model) {
+        current.reused = true;
+    } else {
+        await disposePipeline();
+        const pipe = await module.pipeline(task, model, task === "text-generation" ? {} : { dtype: "q8" });
+        current = { task, model, pipe: pipe as unknown as Pipeline, reused: false };
     }
-    const result = await extractor(texts, { pooling: "mean", normalize: true });
-    const data = result.data;
+    try {
+        return await run(current.pipe, module);
+    } catch (error) {
+        await disposePipeline();
+        throw error;
+    }
+}
+
+async function embed(pipe: Pipeline, texts: string[]): Promise<Float32Array[]> {
+    const { data } = (await pipe(texts, { pooling: "mean", normalize: true })) as { data: Float32Array };
     const lenPerText = data.length / texts.length;
     const vectors: Float32Array[] = [];
     for (let i = 0; i < texts.length; i++) {
@@ -77,36 +87,12 @@ async function embed(texts: string[], model: string): Promise<Float32Array[]> {
     return vectors;
 }
 
-/**
- * A summarization, captioning, or generation pipeline is made for one call and disposed after it (the
- * client makes one per call too), and the embedding pipeline is disposed first: two models are not
- * held at once. The summarizer and the captioner load their 8-bit weights. A generation model loads
- * the package's default for Node (`fp32`, `onnx/model.onnx`): the catalogue's generation models
- * publish no `model_quantized.onnx`, which is why they do not load in the browser at all.
- */
-async function withPipeline<T>(
-    task: "summarization" | "image-to-text" | "text-generation",
-    model: string,
-    run: (pipe: (...args: unknown[]) => Promise<unknown>, module: TransformersModule) => Promise<T>,
-): Promise<T> {
-    const module = await transformers();
-    await disposeExtractor();
-    const pipe = (await module.pipeline(
-        task,
-        model,
-        task === "text-generation" ? {} : { dtype: "q8" },
-    )) as unknown as Disposable & ((...args: unknown[]) => Promise<unknown>);
-    try {
-        return await run(pipe, module);
-    } finally {
-        await pipe.dispose();
-    }
-}
-
 async function handle(task: TransformersTask): Promise<Omit<TransformersResponse & { ok: true }, "id" | "ok">> {
     switch (task.kind) {
         case "embed":
-            return { vectors: await embed(task.texts, task.model) };
+            return {
+                vectors: await withPipeline("feature-extraction", task.model, (pipe) => embed(pipe, task.texts)),
+            };
         case "summarize":
             return {
                 text: await withPipeline("summarization", SUMMARIZER_MODEL, async (pipe) => {
@@ -140,7 +126,11 @@ async function handle(task: TransformersTask): Promise<Omit<TransformersResponse
 const send = (response: TransformersResponse) => {
     // The server went away between the task and its answer: nothing to tell.
     if (process.connected) {
-        process.send!({ ...response, loadedModels: extractorModel ? [extractorModel] : [] });
+        process.send!({
+            ...response,
+            loadedModels: current ? [current.model] : [],
+            reusedPipeline: current?.reused ?? false,
+        });
     }
 };
 
