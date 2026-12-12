@@ -3017,28 +3017,11 @@ export function createResourceStore(options: {
 
         /** Cold checkpoint data: writes count toward snapshots without publishing chat changes. */
         checkpoints: {
-            readFloor(...args: Parameters<typeof checkpointTables.readFloor>) {
-                assertOpen();
-                return checkpointTables.readFloor(...args);
-            },
             save(...args: Parameters<typeof checkpointTables.save>) {
                 assertWritable();
                 return transactionInScope(() => {
                     const result = checkpointTables.save(...args);
                     if (result) {
-                        countWrite();
-                    }
-                    return result;
-                });
-            },
-            prune(...args: Parameters<typeof checkpointTables.prune>) {
-                assertWritable();
-                return transactionInScope(() => {
-                    const result = checkpointTables.prune(...args);
-                    if (result.deleted > 0) {
-                        countWrite();
-                    }
-                    if (result.pagesRemoved > 0) {
                         countWrite();
                     }
                     return result;

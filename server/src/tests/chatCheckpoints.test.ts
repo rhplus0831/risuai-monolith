@@ -13,6 +13,7 @@ import { COUNT_USER_TURNS_SQL } from "../data/chatStore.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import {
+    type CheckpointTransaction,
     createResourceStore,
     ResourceConflictError,
     type ResourceStore,
@@ -78,6 +79,20 @@ const save = (store: ResourceStore, name = "Checkpoint", kind: "manual" | "auto"
     expect(saved).not.toBeNull();
     return saved!;
 };
+function pruneAuto(store: ResourceStore, keep: number) {
+    let result: ReturnType<CheckpointTransaction["prune"]> | undefined;
+    store.applyChanges(
+        {},
+        {
+            inTransaction: {
+                before(tx) {
+                    result = tx.prune("c", "k", "auto", keep);
+                },
+            },
+        },
+    );
+    return result;
+}
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** Choose boundaries independently of the page cutter; all test ranges below are explicit. */
@@ -466,7 +481,7 @@ describe("chat checkpoints", () => {
             const removed =
                 action === "delete"
                     ? store.checkpoints.delete("c", "k", first.id, first.revision)
-                    : store.checkpoints.prune("c", "k", "auto", 0);
+                    : pruneAuto(store, 0);
             expect(removed).toEqual({ deleted: action === "delete" ? true : 1, pagesRemoved: 2 });
             expect(pages(db)).toEqual(
                 Object.fromEntries(
@@ -577,7 +592,7 @@ describe("chat checkpoints", () => {
 
             const result =
                 action === "prune"
-                    ? store.checkpoints.prune("c", "k", "auto", 0)
+                    ? pruneAuto(store, 0)
                     : store.checkpoints.delete("c", "k", target.id, target.revision);
             expect(result).toEqual({ deleted: action === "prune" ? 1 : true, pagesRemoved: 2 });
             expect(store.checkpoints.list("c", "k")).toEqual([]);
@@ -940,7 +955,9 @@ describe("chat checkpoints", () => {
         const safety = save(store, "Safety", "safety");
         // Every save has the same controlled timestamp; insertion order must still decide newest.
         expect(store.checkpoints.list("c", "k")).toEqual([safety, ...autos.toReversed(), manual]);
-        store.checkpoints.prune("c", "k", "auto", 2);
+        const before = store.writeCount();
+        expect(pruneAuto(store, 2)).toEqual({ deleted: 2, pagesRemoved: 2 });
+        expect(store.writeCount()).toBe(before + 2);
         expect(store.checkpoints.list("c", "k")).toEqual([safety, autos[3], autos[2], manual]);
         expect(pages(db)).not.toHaveProperty(sha256(JSON.stringify("Auto note 0")));
         expect(pages(db)).not.toHaveProperty(sha256(JSON.stringify("Auto note 1")));
@@ -1207,7 +1224,7 @@ it("restores a captured version pin by owner-list membership, including a listed
 });
 
 it("checks saved overrides against the current card after the captured pin leaves the owner's list", () => {
-    const { store } = fileStore();
+    const { store, db } = fileStore();
     seed(store);
     const version = { id: "v1", label: "Original", characterVersion: "1", createdAt: 1 };
     store.put(characters, "c", { chaId: "c", versions: [version] }, store.revisionOf(characters, "c"));
@@ -1229,7 +1246,7 @@ it("checks saved overrides against the current card after the captured pin leave
         status: 409,
         body: { error: "chatLoreOverrideOrphaned", entries: [{ id: "owner-gate", name: "Owner gate" }] },
     });
-    expect(store.checkpoints.readFloor("c", "k")).toBeNull();
+    expect(db.prepare("SELECT revision FROM chatRestoreFloors").all()).toEqual([]);
     store.put(characters, "c", { chaId: "c", globalLore: [{ id: "owner-gate" }] }, store.revisionOf(characters, "c"));
     expect(loadCheckpoint(store, saved.id).status).toBe(200);
     const restored = store.chatMeta("c", "k")!.data;

@@ -437,6 +437,19 @@ describe("POST /api/resources/batch with chats", () => {
                     chatOrders: [{ characterId: "c", baseRevision: tokens.order, ids: ["k"] }],
                 },
             ],
+            [
+                "a patch + 4,999 operations in another chat + a reorder",
+                {
+                    chats: [
+                        group("k", tokens.chat, [{ op: "patchMessage", id: "a", unset: ["name"] }]),
+                        group("new", null, [
+                            { op: "create", chat: { name: "New", note: "", localLore: [], message: [] } },
+                            ...meta(4998),
+                        ]),
+                    ],
+                    chatOrders: [{ characterId: "c", baseRevision: tokens.order, ids: ["new", "k"] }],
+                },
+            ],
             ["5,001 malformed groups", { chats: Array.from({ length: 5001 }, () => 1) }],
         ] as [string, unknown][]) {
             const r = await post(s, body);

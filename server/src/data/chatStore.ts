@@ -1452,14 +1452,6 @@ export function prepareChatOrders(raw: unknown): PreparedChatOrder[] {
     });
 }
 
-/** Number of operations a prepared chat change counts toward the batch cap. */
-export function countChatOperations(
-    groups: readonly PreparedChatGroup[],
-    orders: readonly PreparedChatOrder[],
-): number {
-    return groups.reduce((total, group) => total + group.ops.length, 0) + orders.length;
-}
-
 type ChatRow = { seq: number; revision: number; meta: string; trashedAt: number | null };
 /** A chat as a summary read selects it: no metadata, with its joined `chatSummaries` columns (null: no row). */
 type ChatSummaryRow = {

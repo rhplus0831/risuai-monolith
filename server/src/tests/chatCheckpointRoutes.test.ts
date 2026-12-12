@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CheckpointSummary } from "../../../shared/chatCheckpoints.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -6,12 +8,13 @@ import type { Chat, Message } from "../../../shared/database.ts";
 import type { GenerationKind } from "../../../shared/jobs.ts";
 import { createChangeFeed, type ChangeFeedEvent } from "../data/changeFeed.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore, type ChatInvalidation } from "../data/resourceStore.ts";
+import type { ChatInvalidation } from "../data/resourceStore.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
+import { counter, fileStore, kinds, registerChatStoreHooks, tempDir } from "./chatStoreHarness.ts";
 import { memoryKinds, memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient, json, type ResourceTestClient, type TestServerOptions } from "./testSupport.ts";
 
+registerChatStoreHooks();
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -101,10 +104,12 @@ async function bindChat(s: ResourceTestClient) {
 }
 
 function storeFixture() {
-    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const dir = tempDir();
     const feed = createChangeFeed();
-    const store = createResourceStore({ file: ":memory:", kinds, feed });
-    cleanups.push(() => store.close());
+    const store = fileStore(dir, "live.sqlite", feed);
+    const db = new DatabaseSync(join(dir, "live.sqlite"), { readOnly: true });
+    cleanups.push(() => db.close());
+    const floors = () => db.prepare("SELECT revision FROM chatRestoreFloors").all();
     store.put(kinds.get("characters")!, ref.characterId, { chaId: ref.characterId }, null);
     store.applyChanges({ chats: [group(null, [{ op: "create", chat: initial }])] });
     const events: ChangeFeedEvent[] = [];
@@ -119,7 +124,7 @@ function storeFixture() {
     const checkpoint = (name = "Fork", kind: "manual" | "safety" = "manual") =>
         store.checkpoints.save(ref.characterId, ref.chatId, name, kind)!;
     const request = (id: string) => ({ epoch: store.epoch(), body: { ...ref, id, chatBaseRevision: revision() } });
-    return { store, events, notices, revision, write, chat, service, checkpoint, request };
+    return { store, events, notices, revision, write, chat, service, checkpoint, request, floors };
 }
 
 describe("chat checkpoint routes", () => {
@@ -635,7 +640,7 @@ describe("checkpoint load transactions", () => {
         );
         expect(t.store.checkpoints.list(ref.characterId, ref.chatId)).toHaveLength(4);
         expect(t.store.checkpoints.compose(ref.characterId, ref.chatId, older[0].id)).toBeNull();
-        expect(t.store.checkpoints.readFloor(ref.characterId, ref.chatId)).toBe(Number(revision.split(":").at(-1)));
+        expect(t.floors()).toEqual([{ revision: counter(revision) }]);
         expect(t.store.checkpoints.readPolicy(ref.characterId, ref.chatId)).toEqual({
             autoEvery: 4,
             autoKeep: 2,
@@ -697,7 +702,7 @@ describe("checkpoint load transactions", () => {
         const state = () => ({
             chat: t.chat(),
             memory: memory(),
-            floor: t.store.checkpoints.readFloor(ref.characterId, ref.chatId),
+            floors: t.floors(),
             checkpoints: t.store.checkpoints.list(ref.characterId, ref.chatId),
             policy: t.store.checkpoints.readPolicy(ref.characterId, ref.chatId),
             writes: t.store.writeCount(),
@@ -788,7 +793,7 @@ describe("checkpoint load transactions", () => {
             ).toThrow(/synchronous/);
             expect(t.chat()).toEqual(before);
             expect(t.store.checkpoints.list(ref.characterId, ref.chatId)).toEqual([]);
-            expect(t.store.checkpoints.readFloor(ref.characterId, ref.chatId)).toBeNull();
+            expect(t.floors()).toEqual([]);
             expect(t.store.writeCount()).toBe(count);
         }
         for (const write of [

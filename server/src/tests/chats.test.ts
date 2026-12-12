@@ -3,12 +3,7 @@ import { describe, expect, it } from "vitest";
 import { CHAT_META_FORBIDDEN_KEYS, MAX_TOOL_CALL_RECORD_BYTES } from "../../../shared/chats.ts";
 import { MAX_OOC_EXCHANGE_BYTES, MAX_OOC_EXCHANGES, OOC_LOG_CONCURRENCY_SLACK } from "../../../shared/ooc.ts";
 import { assertPatchableMetaKeys, normalizeChatMeta, normalizeMessage, normalizeMessageList } from "../data/chats.ts";
-import {
-    countChatOperations,
-    type PreparedChatGroup,
-    prepareChatGroups,
-    prepareChatOrders,
-} from "../data/chatStore.ts";
+import { type PreparedChatGroup, prepareChatGroups, prepareChatOrders } from "../data/chatStore.ts";
 import { ResourceValidationError } from "../data/resourceStore.ts";
 import { convertUpstreamDatabase } from "../data/upstream/importDatabase.ts";
 
@@ -540,9 +535,10 @@ describe("prepareChatGroups", () => {
     });
 });
 
-describe("prepareChatOrders and countChatOperations", () => {
-    it("checks the reorder envelopes and counts nested ops and reorders toward the batch cap", () => {
+describe("prepareChatOrders", () => {
+    it("checks reorder envelopes and preserves nested operations and reorders in a mixed batch", () => {
         expect(prepareChatOrders(undefined)).toEqual([]);
+        expect(prepareChatOrders([])).toEqual([]);
         expect(prepareChatOrders([{ characterId: "c", baseRevision: "e:1:1", ids: ["a", "b"] }])).toEqual([
             { characterId: "c", baseRevision: "e:1:1", ids: ["a", "b"] },
         ]);
@@ -579,8 +575,8 @@ describe("prepareChatOrders and countChatOperations", () => {
             { characterId: "c", chatId: "k2", baseRevision: "e:1:1", ops: [{ op: "delete" }] },
         ]);
         const orders = prepareChatOrders([{ characterId: "c", baseRevision: "e:1:1", ids: ["k"] }]);
-        expect(countChatOperations(groups, orders)).toBe(4);
-        expect(countChatOperations([], [])).toBe(0);
+        expect(groups.map((group) => group.ops.map((op) => op.op))).toEqual([["create", "meta"], ["delete"]]);
+        expect(orders).toEqual([{ characterId: "c", baseRevision: "e:1:1", ids: ["k"] }]);
     });
 });
 
@@ -743,9 +739,9 @@ describe("patchMessage and meta.mergeUnset", () => {
         expect(prepare({ op: "patchMessage", id: "a", set: nested }).ops[0]).toMatchObject({
             set: { generationInfo: { ["__proto__"]: { x: 1 } }, constructor: "own" },
         });
-        expect(
-            countChatOperations(prepareChatGroups([group([{ op: "patchMessage", id: "a", unset: ["name"] }])]), []),
-        ).toBe(1);
+        expect(prepare({ op: "patchMessage", id: "a", unset: ["name"] }).ops).toEqual([
+            { op: "patchMessage", id: "a", set: {}, unset: ["name"] },
+        ]);
     });
 
     it("refuses a malformed patchMessage, in the documented order, with the group and op index", () => {

@@ -260,7 +260,6 @@ export function createCheckpointTables(
             "ON CONFLICT (chatSeq) DO UPDATE SET autoEvery = excluded.autoEvery, " +
             "autoKeep = excluded.autoKeep, lastAutoTurns = excluded.lastAutoTurns",
     );
-    const selectFloor = db.prepare("SELECT revision FROM chatRestoreFloors WHERE chatSeq = ?");
     const upsertFloor = db.prepare(
         "INSERT INTO chatRestoreFloors (chatSeq, revision) VALUES (?, ?) " +
             "ON CONFLICT (chatSeq) DO UPDATE SET revision = excluded.revision " +
@@ -397,12 +396,6 @@ export function createCheckpointTables(
     }
 
     return {
-        /** The restore barrier's numeric revision, or null for a chat without one. */
-        readFloor(characterId: string, chatId: string): number | null {
-            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
-            return chat ? ((selectFloor.get(chat.seq) as { revision: number } | undefined)?.revision ?? null) : null;
-        },
-
         /** Copies the chat's current revision into its restore barrier, never lowering an existing one. */
         setFloor(characterId: string, chatId: string): boolean {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
