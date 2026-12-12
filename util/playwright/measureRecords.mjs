@@ -253,9 +253,8 @@ try {
     });
 
     // 2. The preset reorder (50 presets).
-    await menu("Chat Bot").click();
-    await page.waitForTimeout(500);
-    await page.getByRole("button", { name: "Presets", exact: true }).first().click();
+    await menu("Prompt").click();
+    await page.locator('div:has(> span:text-is("Prompt Preset")) button:has(svg.lucide-list)').click();
     await page.locator('[role="listitem"]').nth(49).waitFor({ timeout: 10_000 });
     before = batches();
     const reorders = [];
@@ -264,7 +263,11 @@ try {
             const items = document.querySelectorAll('[role="listitem"]');
             const [from, to] = run % 2 === 0 ? [0, 49] : [48, 0];
             const transfer = new DataTransfer();
-            transfer.setData("application/x-risu-preset-drag", String(from));
+            // The drag carries the preset's stable ID. Have the picker populate it before timing the drop.
+            const source = document.querySelectorAll("button.draggable-preset")[from];
+            source.dispatchEvent(
+                new DragEvent("dragstart", { dataTransfer: transfer, bubbles: true, cancelable: true }),
+            );
             const start = performance.now();
             items[to].dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
             return window.__time(start);
