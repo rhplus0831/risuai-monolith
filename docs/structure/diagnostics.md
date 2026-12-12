@@ -144,7 +144,7 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
   `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing. On open the store
-  upgrades the single-id list indexes to omit missing ids and use SQLite's rowid for paging.
+  upgrades the single and paired chat indexes to omit missing ids and use SQLite's rowid for paging.
 - Version 1 keeps existing inline prompts in `requests`. New prompts live in `request_prompts` so summary updates avoid
   rewriting them. Their bytes still count toward each request and deleting the request removes its prompt. Details and
   shares read both formats. A downgraded server can display only inline prompts.

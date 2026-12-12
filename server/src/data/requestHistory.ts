@@ -759,7 +759,6 @@ export function createRequestHistory(options: {
                 open.exec("ALTER TABLE requests ADD COLUMN interceptions INTEGER");
             }
             open.exec("CREATE INDEX IF NOT EXISTS requests_job ON requests (job_id, seq)");
-            open.exec("CREATE INDEX IF NOT EXISTS requests_chat ON requests (cha_id, chat_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_status ON requests (status, seq)");
             // Keep large prompts off mutable summary pages. Leaving the old column in place avoids
             // copying existing history on open. An older server can read the summaries but only inline prompts.
@@ -782,18 +781,18 @@ export function createRequestHistory(options: {
                     "cha_id TEXT, chat_id TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, status TEXT NOT NULL, " +
                     "error_stage TEXT, reason TEXT, timing TEXT)",
             );
-            open.exec("CREATE INDEX IF NOT EXISTS jobs_chat ON jobs (cha_id, chat_id, seq)");
-            // Lone filters still need indexed paging. Exclude missing ids, and use the index's
-            // implicit rowid for seq (INTEGER PRIMARY KEY). Replace older full indexes once.
+            // Both lists accept either id or the pair. Index only rows that can match each
+            // filter and page by implicit rowid (seq). Replace older full indexes once.
             for (const table of ["requests", "jobs"]) {
                 const indexes = open.prepare(`PRAGMA index_list(${table})`).all();
-                for (const [suffix, column] of [
-                    ["character", "cha_id"],
-                    ["chat_id", "chat_id"],
+                for (const [suffix, definition] of [
+                    ["character", "(cha_id) WHERE cha_id IS NOT NULL"],
+                    ["chat_id", "(chat_id) WHERE chat_id IS NOT NULL"],
+                    ["chat", "(cha_id, chat_id) WHERE cha_id IS NOT NULL AND chat_id IS NOT NULL"],
                 ]) {
                     const name = `${table}_${suffix}`;
                     if (indexes.some((index) => index.name === name && !index.partial)) open.exec(`DROP INDEX ${name}`);
-                    open.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} (${column}) WHERE ${column} IS NOT NULL`);
+                    open.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} ${definition}`);
                 }
             }
             open.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)").run(SCHEMA_VERSION);

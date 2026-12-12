@@ -518,7 +518,32 @@ it.each([false, true])(
     },
 );
 
-// SRV1-11: exercise all filter shapes, then explain exactly what list/listJobs executed.
+it("keeps only chat keys in partial history indexes on new and upgraded files", () => {
+    const file = path.join(directory(), "requests.sqlite");
+    const db = new DatabaseSync(file);
+    cleanups.push(() => db.close());
+    for (const state of ["fresh", "upgraded"]) {
+        createRequestHistory({ file }).close();
+        for (const table of ["requests", "jobs"]) {
+            const index = `${table}_chat`;
+            expect(db.prepare(`PRAGMA index_list(${table})`).all(), state).toContainEqual(
+                expect.objectContaining({ name: index, partial: 1 }),
+            );
+            expect(
+                db
+                    .prepare(`PRAGMA index_info(${index})`)
+                    .all()
+                    .map((key) => key.name),
+                state,
+            ).toEqual(["cha_id", "chat_id"]);
+            if (state === "fresh") {
+                db.exec(`DROP INDEX ${index}; CREATE INDEX ${index} ON ${table} (cha_id, chat_id, seq)`);
+            }
+        }
+    }
+});
+
+// Exercise all filter shapes, then explain exactly what list/listJobs executed.
 it("uses indexed request/job filters with and without cursors and paginates exact descending matches", () => {
     const file = path.join(directory(), "requests.sqlite");
     const history = createRequestHistory({ file });
@@ -528,8 +553,8 @@ it("uses indexed request/job filters with and without cursors and paginates exac
     const rows = Array.from({ length: 12 }, (_, i) => ({
         id: `r${i}`,
         seq: i + 1,
-        chaId: i % 2 ? "c" : "other",
-        chatId: i % 3 ? "k" : "other",
+        chaId: i === 2 ? null : i % 2 ? "c" : "other",
+        chatId: i === 3 ? null : i % 3 ? "k" : "other",
         jobId: i % 2 ? "job" : "other",
         status: i % 2 ? "success" : "error",
     }));
@@ -579,6 +604,10 @@ it("uses indexed request/job filters with and without cursors and paginates exac
         const detail = plan(db, query);
         expect(detail).toMatch(/SEARCH (requests|jobs) USING (?:COVERING )?INDEX/);
         expect(detail).not.toMatch(/SCAN (requests|jobs)\b/);
+        expect(detail).not.toContain("TEMP B-TREE");
+        if (query.sql.includes("cha_id = :chaId") && query.sql.includes("chat_id = :chatId")) {
+            expect(detail).toContain("cha_id=? AND chat_id=?");
+        }
     }
 });
 
