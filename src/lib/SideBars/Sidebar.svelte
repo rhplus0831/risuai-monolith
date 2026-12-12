@@ -130,8 +130,6 @@
     function memoryCountOf(status: ChatStatus | null, chaIds: readonly string[]): MemoryCount | null {
         return status === "memory" ? groupMemoryCount(memoryProgress, chaIds) : null;
     }
-    let sideBarMode = $state(0);
-    let editMode = $state(false);
     let menuMode = $state(0);
     let devTool = $state(false);
     // The DevTool view shows in place of the chat and character tabs: a request for one of them
@@ -145,8 +143,6 @@
 
     function reseter() {
         menuMode = 0;
-        sideBarMode = 0;
-        editMode = false;
         settingsOpen.set(false);
         CharEmotion.set({});
     }
@@ -488,7 +484,6 @@
 {#if settings.ui.menuSideBar}
     <div
         class="h-full w-20 min-w-20 flex-col items-center overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
-        class:editMode
         class:risu-sub-sidebar={$sideBarClosing}
         class:risu-sub-sidebar-close={$sideBarClosing}
         class:hidden
@@ -575,7 +570,6 @@
 {:else}
     <div
         class="h-full w-20 min-w-20 flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
-        class:editMode
         class:risu-sub-sidebar={$sideBarClosing}
         class:risu-sub-sidebar-close={$sideBarClosing}
         class:hidden
@@ -720,9 +714,7 @@
                     }}
                     ondragenter={preventAll}
                 >
-                    <SidebarIndicator
-                        isActive={char.type === "normal" && currentCharacter?.chaId === char.chaId && sideBarMode !== 1}
-                    />
+                    <SidebarIndicator isActive={char.type === "normal" && currentCharacter?.chaId === char.chaId} />
                     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                     <div
                         class="relative"
@@ -968,9 +960,7 @@
                                     }}
                                     ondragenter={preventAll}
                                 >
-                                    <SidebarIndicator
-                                        isActive={currentCharacter?.chaId === char2.chaId && sideBarMode !== 1}
-                                    />
+                                    <SidebarIndicator isActive={currentCharacter?.chaId === char2.chaId} />
                                     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
                                     <div
                                         class="relative"
@@ -1204,59 +1194,55 @@
     >
         <!-- <button class="border-none bg-transparent p-0 text-textcolor"><X /></button> -->
     </button>
-    {#if sideBarMode === 0}
-        {#if currentCharacter === undefined || $settingsOpen}
-            <div>
-                <h1 class="text-xl">Welcome to RisuAI!</h1>
-                <span class="text-xs text-textcolor2">Select a bot to start chatting</span>
-            </div>
-        {:else if currentCharacter?.chaId === "§playground"}
-            <SideChatList chara={currentCharacter} />
-        {:else}
-            <div
-                class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex"
+    {#if currentCharacter === undefined || $settingsOpen}
+        <div>
+            <h1 class="text-xl">Welcome to RisuAI!</h1>
+            <span class="text-xs text-textcolor2">Select a bot to start chatting</span>
+        </div>
+    {:else if currentCharacter?.chaId === "§playground"}
+        <SideChatList chara={currentCharacter} />
+    {:else}
+        <div class="w-full h-8 min-h-8 border-l border-b border-r border-selected relative bottom-6 rounded-b-md flex">
+            <button
+                onclick={() => {
+                    devTool = false;
+                    botMakerMode.set(false);
+                }}
+                class="grow border-r border-r-selected rounded-bl-md"
+                class:text-textcolor2={$botMakerMode || devTool}>{language.Chat}</button
             >
+            <button
+                onclick={() => {
+                    devTool = false;
+                    botMakerMode.set(true);
+                }}
+                class="grow rounded-br-md"
+                class:text-textcolor2={!$botMakerMode || devTool}>{language.character}</button
+            >
+            {#if settings.ui.enableDevTools}
                 <button
                     onclick={() => {
-                        devTool = false;
-                        botMakerMode.set(false);
+                        devTool = true;
                     }}
-                    class="grow border-r border-r-selected rounded-bl-md"
-                    class:text-textcolor2={$botMakerMode || devTool}>{language.Chat}</button
+                    class="border-l border-l-selected rounded-br-md px-1"
+                    class:text-textcolor2={!devTool}
                 >
-                <button
-                    onclick={() => {
-                        devTool = false;
-                        botMakerMode.set(true);
-                    }}
-                    class="grow rounded-br-md"
-                    class:text-textcolor2={!$botMakerMode || devTool}>{language.character}</button
-                >
-                {#if settings.ui.enableDevTools}
-                    <button
-                        onclick={() => {
-                            devTool = true;
-                        }}
-                        class="border-l border-l-selected rounded-br-md px-1"
-                        class:text-textcolor2={!devTool}
-                    >
-                        <WrenchIcon size={18} />
-                    </button>
-                {/if}
-            </div>
-            {#if devTool}
-                {#if devToolScreen.component}
-                    <devToolScreen.component />
-                {/if}
-            {:else if $botMakerMode}
-                {#if characterEditor.component}
-                    <characterEditor.component />
-                {/if}
-            {:else if selection.chatOpen}
-                <OpenChatPanel chara={currentCharacter} />
-            {:else}
-                <SideChatList chara={currentCharacter} />
+                    <WrenchIcon size={18} />
+                </button>
             {/if}
+        </div>
+        {#if devTool}
+            {#if devToolScreen.component}
+                <devToolScreen.component />
+            {/if}
+        {:else if $botMakerMode}
+            {#if characterEditor.component}
+                <characterEditor.component />
+            {/if}
+        {:else if selection.chatOpen}
+            <OpenChatPanel />
+        {:else}
+            <SideChatList chara={currentCharacter} />
         {/if}
     {/if}
 </div>
@@ -1284,9 +1270,6 @@
 {/if}
 
 <style>
-    .editMode {
-        min-width: 6rem;
-    }
     @keyframes sidebar-transition {
         from {
             width: 0rem;

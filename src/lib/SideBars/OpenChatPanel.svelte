@@ -2,7 +2,6 @@
     import ChatMemoryPanel from "./ChatMemoryPanel.svelte";
     import { ArrowLeftIcon } from "@lucide/svelte";
     import { language } from "src/lang";
-    import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
     import { setChatOpen } from "src/ts/storage/selection.svelte";
     import ChatBindingPanel from "./ChatBindingPanel.svelte";
@@ -24,11 +23,6 @@
      * capture the ref at mount (the header, the author note) are keyed by it, so another chat gets new ones.
      */
 
-    interface Props {
-        chara: AnyClientCharacter;
-    }
-
-    let { chara }: Props = $props();
     const currentChat = $derived(selectedChat());
     const currentRef = $derived(currentChatRef());
 </script>
@@ -64,5 +58,5 @@
         {/key}
     {/if}
 
-    <Toggles {chara} chatRef={currentRef} />
+    <Toggles chatRef={currentRef} />
 </div>

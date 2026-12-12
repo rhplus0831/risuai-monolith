@@ -43,16 +43,14 @@ const mounted: ReturnType<typeof mount>[] = [];
 function render(chatRef: ChatRef | null = { chaId: "c", chatId: "k" }, presets = true) {
     const target = document.createElement("div");
     document.body.appendChild(target);
-    // The selected character's record, as `CharConfig.svelte` passes it (a writable wrapper).
-    const chara = selectedCharacter()!;
-    mounted.push(mount(Toggles, { target, props: { chara, chatRef, presets } }));
+    mounted.push(mount(Toggles, { target, props: { chatRef, presets } }));
     flushSync();
     /** The checkbox of the label that carries `name`, or none. */
     const checkbox = (name: string) => {
         const label = [...target.querySelectorAll("label")].find((entry) => entry.textContent?.includes(name));
         return label?.querySelector<HTMLInputElement>("input[type=checkbox]") ?? null;
     };
-    return { target, chara, checkbox };
+    return { target, checkbox };
 }
 
 beforeEach(() => {
@@ -262,7 +260,7 @@ describe("per-chat prompt toggles", () => {
             settings.globalChatVariables = { ...legacy };
             setChatMeta(ref, { GLGlobalVariables: { toggle_title: "selected chat title" } });
             if (state === "unloaded") unload();
-            const { target, chara, checkbox } = render(state === "null" ? null : ref);
+            const { target, checkbox } = render(state === "null" ? null : ref);
             const fieldset = target.querySelector("fieldset")!;
             expect(fieldset.disabled).toBe(true);
             // The four toggle controls; the preset panel's select sits in the same disabled fieldset.
@@ -279,7 +277,7 @@ describe("per-chat prompt toggles", () => {
             flushSync();
             expect(settings.ui.jailbreakToggle).toBe(true);
             expect(checkbox(language.chatMemory.enabled)).toBeNull();
-            expect(chara.supaMemory).toBeUndefined();
+            expect(selectedCharacter()!.supaMemory).toBeUndefined();
             expect(settings.globalChatVariables).toEqual(legacy);
         },
     );

@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { settings, activePreset } from "src/ts/storage/settingsViews.svelte";
     import { parseToggleSyntax, type sidebarToggle, type sidebarToggleGroup } from "src/ts/util";
     import { language } from "src/lang";
@@ -35,12 +34,11 @@
      */
 
     interface Props {
-        chara?: AnyClientCharacter;
         chatRef: ChatRef | null;
         presets?: boolean;
     }
 
-    let { chara = $bindable(), chatRef, presets = true }: Props = $props();
+    let { chatRef, presets = true }: Props = $props();
 
     const chat = $derived(chatRef ? findChat(chatRef) : undefined);
     const loaded = $derived(chat !== undefined);
@@ -200,12 +198,12 @@
 {/snippet}
 
 <!-- A control fills the row beside its name, and wraps below when less than its basis is left. -->
-{#snippet toggles(items: sidebarToggle[], reverse: boolean = false)}
+{#snippet toggles(items: sidebarToggle[])}
     {#each items as toggle, index}
         {#if toggle.type === "group" && toggle.children.length > 0}
             <div class="w-full">
                 <Accordion styled name={toggle.value}>
-                    {@render toggles((toggle as sidebarToggleGroup).children, reverse)}
+                    {@render toggles((toggle as sidebarToggleGroup).children)}
                 </Accordion>
             </div>
         {:else if toggle.type === "select"}
@@ -266,7 +264,7 @@
         {:else if toggle.type === "divider"}
             <!-- Prevent multiple dividers appearing in a row -->
             {#if index === 0 || items[index - 1]?.type !== "divider" || items[index - 1]?.value !== toggle.value}
-                <div class="w-full min-h-5 flex gap-2 mt-2 items-center" class:justify-end={!reverse}>
+                <div class="w-full min-h-5 flex gap-2 mt-2 items-center justify-end">
                     {#if toggle.value}
                         <span class="shrink-0">{toggle.value}</span>
                     {/if}
@@ -277,7 +275,6 @@
             <div class="w-full flex mt-2 items-center">
                 <CheckInput
                     check={valueOf(`toggle_${toggle.key}`) === "1"}
-                    {reverse}
                     name={toggle.value}
                     onChange={(check) => write(`toggle_${toggle.key}`, check ? "1" : "0")}
                 >

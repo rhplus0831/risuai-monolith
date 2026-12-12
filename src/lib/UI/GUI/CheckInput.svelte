@@ -2,12 +2,10 @@
     interface Props {
         check?: boolean;
         disabled?: boolean;
-        indeterminate?: boolean;
         onChange?: (check: boolean) => any;
         margin?: boolean;
         name?: string;
         hiddenName?: boolean;
-        reverse?: boolean;
         className?: string;
         grayText?: boolean;
         children?: import("svelte").Snippet;
@@ -16,12 +14,10 @@
     let {
         check = $bindable(),
         disabled = false,
-        indeterminate = false,
         onChange = (check: boolean) => {},
         margin = true,
         name = "",
         hiddenName = false,
-        reverse = false,
         className = "",
         grayText = false,
         children,
@@ -37,15 +33,11 @@
     aria-describedby="{name} {check ? 'abled' : 'disabled'}"
     aria-labelledby="{name} {check ? 'abled' : 'disabled'}"
 >
-    {#if reverse}
-        <span>{name} {@render children?.()}</span>
-    {/if}
     <input
         class="hidden"
         type="checkbox"
         {disabled}
-        {indeterminate}
-        aria-checked={indeterminate ? "mixed" : check}
+        aria-checked={check}
         alt={name}
         bind:checked={
             () => check ?? false,
@@ -57,7 +49,6 @@
             if (!disabled) onChange(check);
             // A controlled checkbox may decline a change or wait for confirmation.
             event.currentTarget.checked = !!check;
-            event.currentTarget.indeterminate = indeterminate;
         }}
         aria-describedby="{name} {check ? 'abled' : 'disabled'}"
         aria-labelledby="{name} {check ? 'abled' : 'disabled'}"
@@ -70,9 +61,7 @@
         aria-describedby="{name} {check ? 'abled' : 'disabled'}"
         aria-labelledby="{name} {check ? 'abled' : 'disabled'}"
     >
-        {#if indeterminate}
-            <span class="w-3 h-0.5 bg-textcolor"></span>
-        {:else if check}
+        {#if check}
             <svg
                 xmlns="http://www.w3.org/2000/svg"
                 fill="none"
@@ -85,7 +74,7 @@
             </svg>
         {/if}
     </span>
-    {#if !hiddenName && !reverse}
+    {#if !hiddenName}
         <span>{name} {@render children?.()}</span>
     {/if}
 </label>
