@@ -42,10 +42,8 @@ export type SettingType =
     | "slider" // Slider (SliderInput)
     | "select" // Dropdown (SelectInput)
     | "segmented" // Sliding segmented control (SegmentedControl)
-    | "color" // Color picker (ColorInput)
     | "header" // Section header (h2, span, warning)
     | "button" // Action button (Button)
-    | "accordion" // Collapsible section (Accordion)
     | "custom"; // Custom component from registry
 
 /**
@@ -89,7 +87,6 @@ export interface SettingOptions {
     disableable?: boolean; // Allow -1000 to disable
     customText?: string | ((value: number) => string); // Custom display text for slider
     multiple?: number; // Multiplier for display value
-    nullable?: boolean; // Allow null for color inputs
 
     // select
     selectOptions?: SelectOption[];
@@ -105,10 +102,6 @@ export interface SettingOptions {
 
     // header
     level?: "h2" | "span" | "warning";
-
-    // accordion
-    styled?: boolean; // Use styled accordion
-    children?: SettingItem[]; // Nested items inside accordion
 }
 
 /**
@@ -142,7 +135,7 @@ export interface SettingItem {
     /**
      * Root field name for binding (a section field, a forwarded preset field by its root name, a
      * persona alias, or a collection), resolved through the settings views (`readEditedRoot`).
-     * Only for input types (check, text, number, textarea, slider, select, color)
+     * Only for input types (check, text, number, textarea, slider, select, segmented)
      */
     bindKey?: SettingsRootKey;
 

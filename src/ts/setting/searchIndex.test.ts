@@ -35,7 +35,7 @@ import { changeLanguage } from "src/lang";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../shared/presets.ts";
 import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
 import { SETTINGS_PAGES } from "../router/routes";
-import { MODEL_PROFILES_SETTINGS_MENU } from "../settingsMenu";
+import { MODEL_PROFILES_SETTINGS_MENU, PROMPT_SETTINGS_MENU } from "../settingsMenu";
 import { deleteModelProfile } from "../storage/collectionStore.svelte";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
 import { activeMainProfile, activeModelPreset, activePreset, settings } from "../storage/settingsViews.svelte";
@@ -111,8 +111,8 @@ afterEach(async () => {
 });
 
 describe("SETTING_LOCATIONS", () => {
-    it("gives every non-header, non-accordion item exactly one location, and names only real items", () => {
-        const items = getFullSettingsData().filter((item) => item.type !== "header" && item.type !== "accordion");
+    it("gives every non-header item exactly one location, and names only real items", () => {
+        const items = getFullSettingsData().filter((item) => item.type !== "header");
         const ids = SETTING_LOCATIONS.map((location) => location.itemId);
         expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
         expect([...ids].sort()).toEqual(items.map((item) => item.id).sort());
@@ -228,6 +228,18 @@ describe("searchSettings", () => {
             available: true,
             profileId: "pa",
         });
+    });
+
+    it("finds both context overrides on Prompt's Parameters tab, even while the size is hidden", () => {
+        const target = { menu: PROMPT_SETTINGS_MENU, tab: 1 };
+        for (const query of ["context", "override"]) {
+            expect(hit(query, "params.maxContextOverride"), query).toMatchObject({ target, available: true });
+            expect(hit(query, "params.maxContextOverrideSize"), query).toMatchObject({
+                target,
+                available: false,
+                reason: "hidden",
+            });
+        }
     });
 
     it("matches a Korean label and its initial consonants under Korean, and still the English label", async () => {

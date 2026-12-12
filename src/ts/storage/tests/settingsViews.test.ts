@@ -349,17 +349,6 @@ function realCtx(): SettingContext {
     } as unknown as SettingContext;
 }
 
-/** Every registry item, accordion children included. */
-function registryItems(): SettingItem[] {
-    const out: SettingItem[] = [];
-    const visit = (item: SettingItem) => {
-        out.push(item);
-        item.options?.children?.forEach(visit);
-    };
-    getFullSettingsData().forEach(visit);
-    return out;
-}
-
 /** What the records hold for an item's binding (the walk the registry made over the removed facade). */
 function recordRead(item: SettingItem): unknown {
     const [first, ...rest] = (item.bindPath ?? item.bindKey!).split(".");
@@ -1020,7 +1009,7 @@ describe("scopedPresetRoot (a request's captured pair)", () => {
 
 describe("the registry over the views", () => {
     it("every item's bindKey and bindPath root is a name the views serve", () => {
-        const bound = registryItems().filter((item) => item.bindKey || item.bindPath);
+        const bound = getFullSettingsData().filter((item) => item.bindKey || item.bindPath);
         expect(bound.length).toBeGreaterThan(100);
         for (const item of bound) {
             const root = (item.bindPath ?? item.bindKey!).split(".")[0];
@@ -1032,7 +1021,7 @@ describe("the registry over the views", () => {
         boot({ deeplOptions: { key: "dk", freeApi: false }, deeplXOptions: { url: "u", token: "t" } });
         const ctx = realCtx();
         const llmSecretFields = new Set<string>(SECTION_FIELDS.llmSecrets);
-        const bound = registryItems().filter((item) => !item.getValue && (item.bindKey || item.bindPath));
+        const bound = getFullSettingsData().filter((item) => !item.getValue && (item.bindKey || item.bindPath));
         for (const item of bound) {
             expect(getSettingValue(item, ctx), item.id).toEqual(recordRead(item));
         }
@@ -1047,9 +1036,7 @@ describe("the registry over the views", () => {
                     ? !current
                     : item.type === "number" || item.type === "slider"
                       ? (typeof current === "number" ? current : 0) + 7
-                      : item.type === "color"
-                        ? "#123456"
-                        : `value-of-${item.id}`;
+                      : `value-of-${item.id}`;
             // The registry write without the item's side effect (a language download, a CSS update).
             setSettingValue({ ...item, onChange: undefined }, value, ctx);
             expect(recordRead(item), item.id).toEqual(value);

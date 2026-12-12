@@ -28,7 +28,7 @@ vi.mock("../../process/modules", () => ({
 vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
 
 import { changeLanguage, language } from "src/lang";
-import type { SettingContext, SettingItem } from "../../setting/types";
+import type { SettingContext, SettingItem, SettingSection } from "../../setting/types";
 import type { Database } from "../database.svelte";
 import { changeToModelPreset, changeToPreset } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
@@ -41,7 +41,6 @@ import { selectCharacter, selection, selectModelPreset, selectPersona, selectPre
 import { installFlatDatabase, installFlatDatabaseWithChats } from "./installFlatDatabase";
 import { normalizeModelPresets, normalizeModelProfiles } from "../../../../shared/presets.ts";
 import SettingCheck from "src/lib/Setting/Wrappers/SettingCheck.svelte";
-import SettingColor from "src/lib/Setting/Wrappers/SettingColor.svelte";
 import SettingNumber from "src/lib/Setting/Wrappers/SettingNumber.svelte";
 import SettingSelect from "src/lib/Setting/Wrappers/SettingSelect.svelte";
 import SettingSlider from "src/lib/Setting/Wrappers/SettingSlider.svelte";
@@ -49,6 +48,8 @@ import SettingText from "src/lib/Setting/Wrappers/SettingText.svelte";
 import SettingTextarea from "src/lib/Setting/Wrappers/SettingTextarea.svelte";
 import SettingSegmented from "src/lib/Setting/Wrappers/SettingSegmented.svelte";
 import SettingRenderer from "src/lib/Setting/SettingRenderer.svelte";
+import SettingsSections from "src/lib/Setting/SettingsSections.svelte";
+import CustomTextThemeEditor from "src/lib/Setting/Pages/Display/CustomTextThemeEditor.svelte";
 import { activeMainProfile, activeModelPreset, activePreset, settings } from "../settingsViews.svelte";
 import { accessibilitySettingsItems } from "../../setting/accessibilitySettingsData";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
@@ -131,7 +132,6 @@ function boot() {
                 temperature: 80,
                 maxResponse: 500,
                 mainPrompt: "main a",
-                customPromptTemplateToggle: "#112233",
             },
             {
                 id: "b",
@@ -139,7 +139,6 @@ function boot() {
                 temperature: 50,
                 maxResponse: 555,
                 mainPrompt: "main b",
-                customPromptTemplateToggle: "#445566",
             },
         ],
         modelPresets: normalizeModelPresets([
@@ -695,26 +694,37 @@ describe("SettingSelect", () => {
     });
 });
 
-describe("SettingColor", () => {
-    it("shows the selected preset's color, writes a typed hex synchronously, and follows a switch", () => {
-        const color = item({ type: "color", bindKey: "customPromptTemplateToggle" });
-        const { query } = render(SettingColor, { item: color, ctx: ctx() });
+it("shows Display's saved text color, writes a typed hex once and follows a UI record replacement", () => {
+    const theme = (FontColorStandard: string): Database["customTextTheme"] => ({
+        FontColorStandard,
+        FontColorItalic: "#112244",
+        FontColorBold: "#112255",
+        FontColorItalicBold: "#112266",
+        FontColorQuote1: "#112277",
+        FontColorQuote2: "#112288",
+    });
+    applyRaw("ui", { textTheme: "custom", customTextTheme: theme("#112233") });
+    const writes = vi.fn();
+    setRecordWriteListener(writes);
+    try {
+        const { query } = render(CustomTextThemeEditor, {});
         const swatch = () => query<HTMLDivElement>("label div[style]").getAttribute("style");
         expect(swatch()).toContain("#112233");
-        expect(color.onChange).not.toHaveBeenCalled();
+        expect(writes).not.toHaveBeenCalled();
 
         const hex = query<HTMLInputElement>('input[aria-label="hex color"]');
         typeInto(hex, "#778899");
         flushSync();
-        expect(preset("a").customPromptTemplateToggle).toBe("#778899");
-        expect(preset("b").customPromptTemplateToggle).toBe("#445566");
-        expect(color.onChange).toHaveBeenCalledTimes(1);
+        expect(recordData("ui")).toHaveProperty("customTextTheme", theme("#778899"));
+        expect(writes.mock.calls).toEqual([["ui"]]);
 
-        changeToPreset("b");
+        applyRaw("ui", { textTheme: "custom", customTextTheme: theme("#445566") });
         flushSync();
         expect(swatch()).toContain("#445566");
-        expect(color.onChange).toHaveBeenCalledTimes(1);
-    });
+        expect(writes).toHaveBeenCalledTimes(1);
+    } finally {
+        setRecordWriteListener(null);
+    }
 });
 
 describe("SettingSegmented", () => {
@@ -905,7 +915,7 @@ describe("SettingSegmented", () => {
 it("omits wrapper-owned row and field margins while preserving item classes", () => {
     const wrappers = [
         [SettingCheck, item({ type: "check", bindKey: "useInstructPrompt" }), "mt-2"],
-        [SettingColor, item({ type: "color", bindKey: "customPromptTemplateToggle" }), "mt-2"],
+        [SettingTextarea, item({ type: "textarea", bindKey: "mainPrompt" }), "mt-4"],
         [SettingSelect, item({ type: "select", bindKey: "instructChatTemplate" }), "mt-4"],
         [SettingNumber, item({ type: "number", bindKey: "maxResponse" }), "mb-4"],
         [SettingSlider, item({ type: "slider", bindKey: "temperature", options: { min: 0, max: 200 } }), "mb-4"],
@@ -929,27 +939,30 @@ it("omits wrapper-owned row and field margins while preserving item classes", ()
 describe("SettingRenderer", () => {
     const byId = (items: SettingItem[], id: string) => items.find((entry) => entry.id === id)!;
 
-    it("labels every item anchor with its spacing kind, inside an accordion too", () => {
-        const { query } = render(SettingRenderer, {
-            items: [
-                item({ type: "check", bindKey: "useInstructPrompt", id: "check" }),
+    it("labels row, block and field anchors inside a collapsible section", () => {
+        const { query } = render(SettingsSections, {
+            sections: [
                 {
-                    id: "accordion",
-                    type: "accordion",
-                    fallbackLabel: "More settings",
-                    options: { children: [item({ type: "number", bindKey: "maxResponse", id: "number" })] },
+                    id: "legacy",
+                    labelKey: "settingsSectionLegacy",
+                    collapsible: true,
+                    items: [
+                        item({ type: "check", bindKey: "useInstructPrompt", id: "check" }),
+                        { type: "header", id: "heading", fallbackLabel: "More settings" },
+                        item({ type: "number", bindKey: "maxResponse", id: "number" }),
+                    ],
                 },
-            ],
+            ] satisfies SettingSection[],
         });
 
-        query<HTMLButtonElement>('[data-setting-id="accordion"] button[aria-expanded="false"]').click();
+        query<HTMLButtonElement>('[data-settings-section="legacy"] button[aria-expanded="false"]').click();
         flushSync();
 
-        expect({
-            check: query('[data-setting-id="check"]').getAttribute("data-spacing-kind"),
-            accordion: query('[data-setting-id="accordion"]').getAttribute("data-spacing-kind"),
-            number: query('[data-setting-id="accordion"] [data-setting-id="number"]').getAttribute("data-spacing-kind"),
-        }).toEqual({ check: "row", accordion: "block", number: "field" });
+        const kind = (id: string) =>
+            query(`[data-settings-section="legacy"] [data-setting-id="${id}"]`).getAttribute("data-spacing-kind");
+        expect(kind("check")).toBe("row");
+        expect(kind("heading")).toBe("block");
+        expect(kind("number")).toBe("field");
     });
 
     it("shows a stored budget as Adaptive on adaptive-only models and as Budget on budget-capable models without rewriting the preset", () => {

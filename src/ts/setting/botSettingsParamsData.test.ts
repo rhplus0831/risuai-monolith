@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { presetFieldOwner } from "../storage/tests/presetFieldOwner";
 import { forwardedPresetField } from "../storage/settingsViews.svelte";
 import { allBasicParameterItems, modelParameterItems } from "./botSettingsParamsData";
-import { getFullSettingsData } from "./searchIndex";
 import type { SettingContext, SettingItem } from "./types";
 
 // The Model page renders `modelParameterItems` and the Prompt page's Parameters tab renders
@@ -35,10 +34,6 @@ describe("the parameter items by page", () => {
             bound.filter((item) => ownerOf(item) === "model" || ownerOf(item) === "profile").map((item) => item.id),
         ).toEqual([]);
     });
-
-    it("keeps the moved item in the settings search", () => {
-        expect(getFullSettingsData("context").map((item) => item.id)).toContain("params.maxContext");
-    });
 });
 
 // The prompt preset's context size override on the Parameters tab: a check item over the preset's
@@ -54,7 +49,7 @@ describe("the context size override items", () => {
         return { preset, modelProfile, ctx: { preset, modelProfile } as unknown as SettingContext };
     }
 
-    it("sits after the response size, binds prompt fields only, and is searchable", () => {
+    it("sits after the response size and binds prompt fields only", () => {
         const ids = allBasicParameterItems.map((item) => item.id);
         expect(ids.indexOf("params.maxContextOverride")).toBe(ids.indexOf("params.maxResponse") + 1);
         expect(ids.indexOf("params.maxContextOverrideSize")).toBe(ids.indexOf("params.maxContextOverride") + 1);
@@ -64,12 +59,6 @@ describe("the context size override items", () => {
         expect(size.bindKey).toBe("maxContextOverrideSize");
         expect(ownerOf(size)).toBe("prompt");
         expect(size.options).toEqual({ min: 0 });
-        for (const query of ["context", "override"]) {
-            expect(
-                getFullSettingsData(query).map((item) => item.id),
-                query,
-            ).toEqual(expect.arrayContaining(["params.maxContextOverride", "params.maxContextOverrideSize"]));
-        }
     });
 
     it("ticking the box with an unset size copies the main profile's size into the preset; the size item shows only while on", () => {

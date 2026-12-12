@@ -8,10 +8,8 @@ import SettingTextarea from "src/lib/Setting/Wrappers/SettingTextarea.svelte";
 import SettingSlider from "src/lib/Setting/Wrappers/SettingSlider.svelte";
 import SettingSelect from "src/lib/Setting/Wrappers/SettingSelect.svelte";
 import SettingSegmented from "src/lib/Setting/Wrappers/SettingSegmented.svelte";
-import SettingColor from "src/lib/Setting/Wrappers/SettingColor.svelte";
 import SettingHeader from "src/lib/Setting/Wrappers/SettingHeader.svelte";
 import SettingButton from "src/lib/Setting/Wrappers/SettingButton.svelte";
-import SettingAccordion from "src/lib/Setting/Wrappers/SettingAccordion.svelte";
 import SettingCustom from "src/lib/Setting/Wrappers/SettingCustom.svelte";
 
 type WrapperComponent = Component<{ item: SettingItem; ctx: SettingContext }>;
@@ -26,9 +24,7 @@ export const settingRegistry: Record<SettingType, WrapperComponent> = {
     slider: SettingSlider,
     select: SettingSelect,
     segmented: SettingSegmented,
-    color: SettingColor,
     header: SettingHeader,
     button: SettingButton,
-    accordion: SettingAccordion,
     custom: SettingCustom,
 };

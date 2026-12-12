@@ -31,7 +31,6 @@
      */
     const spacingKinds: Record<SettingType, "row" | "field" | "block"> = {
         check: "row",
-        color: "row",
         number: "field",
         slider: "field",
         text: "field",
@@ -41,7 +40,6 @@
         textarea: "field",
         header: "block",
         button: "block",
-        accordion: "block",
         custom: "block",
     };
 

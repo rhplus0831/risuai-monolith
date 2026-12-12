@@ -64,7 +64,7 @@ import { checkCondition, getLabel, languageText, resolveLanguageText, sectionHas
  * Settings locations and ranked search, with no runes or DOM work. Locations reuse the pages' header
  * arrays, leaf arrays, and sections: adding a leaf item to its section's `itemsById` list indexes it.
  * A new leaf array/page needs `placeItems`/`placeSections`; `src/ts/setting/searchIndex.test.ts` checks
- * every catalog item except headers/accordions has exactly one location.
+ * every catalog item except headers has exactly one location.
  */
 
 type Language = typeof languageEnglish;
@@ -139,7 +139,7 @@ const sectionPlaces: SectionPlace[] = [];
 
 function placeItems(items: readonly SettingItem[], place: Omit<SettingLocation, "itemId">): void {
     for (const item of items) {
-        if (item.type === "header" || item.type === "accordion") continue;
+        if (item.type === "header") continue;
         locations.push({ itemId: item.id, ...place });
     }
 }
@@ -189,7 +189,7 @@ placeSections(memorySettingsSections, { menu: MEMORY_SETTINGS_MENU });
 placeItems(voiceSettingsItems, { menu: VOICE_SETTINGS_MENU });
 placeItems(languageSettingsItems, { menu: 10 });
 
-/** Every non-header, non-accordion registry item's one location, from the rendered arrays in page order. */
+/** Every non-header registry item's one location, from the rendered arrays in page order. */
 export const SETTING_LOCATIONS: readonly SettingLocation[] = locations;
 
 const locationById = new Map(locations.map((location) => [location.itemId, location]));
@@ -280,11 +280,9 @@ function bestMatch(texts: readonly string[], query: PreparedQuery): number {
 /** Page/tab/section labels and items' own labels outrank item keyword/containing-section matches. */
 const LABEL_RANK = MATCH_SCORE.exact;
 
-/**
- * Each leaf item once, in search tie-break order. Search uses the unfiltered catalog.
- */
-export function getFullSettingsData(searchTerm = "") {
-    const full = accessibilitySettingsItems.concat(
+/** Each leaf item once, in search tie-break order. */
+export function getFullSettingsData() {
+    return accessibilitySettingsItems.concat(
         advancedSettingsItems,
         modelParameterItems,
         basicParameterItems,
@@ -304,15 +302,6 @@ export function getFullSettingsData(searchTerm = "") {
         storageSettingsItems,
         deviceLinkSettingsItems,
     );
-
-    if (!searchTerm) return full;
-
-    const lowerSearch = searchTerm.toLowerCase();
-    return full.filter((item) => {
-        const label = getLabel(item).toLowerCase();
-        const keywords = item.keywords?.map((k) => k.toLowerCase()) || [];
-        return label.includes(lowerSearch) || keywords.some((k) => k.includes(lowerSearch));
-    });
 }
 
 interface Candidate {
@@ -322,7 +311,7 @@ interface Candidate {
 
 /**
  * The hits for `query`, best first, at most `SETTING_HIT_LIMIT`: the navigation pages and the Model
- * tabs, the section titles, and every registry item but headers and accordions. An item matches on
+ * tabs, the section titles, and every registry item but headers. An item matches on
  * its label (current language and English), its keywords, and its section's title; equal scores
  * keep that order. `ctx` is the context the pages render with; a Connections item is checked
  * against the main slot's profile instead, and a hit whose own or parents' condition fails stays

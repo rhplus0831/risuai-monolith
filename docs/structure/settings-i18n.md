@@ -32,9 +32,9 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Settings search and jumps
 
-- `src/ts/setting/searchIndex.ts`: `SETTING_LOCATIONS`, `settingLocation`, `SettingOpener`, `SettingHit`,
-  `getFullSettingsData`, `searchSettings` and `SETTING_HIT_LIMIT`. See its module header for placement and
-  `searchSettings` for the `src/ts/util/koreanSearch.ts` `matchText` ranking contract.
+- `src/ts/setting/searchIndex.ts` supplies the full catalog through `getFullSettingsData()` and ranks queries through
+  `searchSettings` (`src/ts/util/koreanSearch.ts` `matchText`, `SETTING_HIT_LIMIT`). See its module header for placement
+  and `SETTING_LOCATIONS`, `settingLocation`, `SettingOpener` and `SettingHit` for destinations.
 - `src/ts/setting/settingJump.svelte.ts`: `openSetting` (the in-app deep link, from a `SettingHit`), `jumpVersion`,
   `currentJump`, `finishJump`, `scrollToSetting`, `scrollToSection`, `SETTING_HIGHLIGHT_MS`, `requestDisplayTab` and
   `takeRequestedDisplayTab`.
@@ -53,8 +53,8 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Renderers and credential links
 
-- `src/lib/Setting/SettingRenderer.svelte` (items to wrappers, the `data-setting-id` anchor) and
-  `src/lib/Setting/SettingsSections.svelte` (`SettingSection[]`, the `data-settings-section` anchor).
+- `src/lib/Setting/SettingRenderer.svelte` renders individual items (`data-setting-id`).
+  `src/lib/Setting/SettingsSections.svelte` renders groups (`data-settings-section`) and their optional accordions.
 - For item spacing, see `spacingKinds` and the `data-spacing-kind` rule in `SettingRenderer.svelte`.
 - `src/lib/Setting/Wrappers/Setting*.svelte`: registry controls. See `updateSettingValue` in `src/ts/setting/utils.ts`
   for function-binding writes and [Invariants](#invariants) for normalization and unavailable choices.
