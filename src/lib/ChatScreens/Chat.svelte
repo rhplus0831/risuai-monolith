@@ -2248,7 +2248,6 @@
                     messageData={message}
                     chatRef={displayedChat}
                     messageId={editorMessageId}
-                    chatIndex={idx}
                     {bodyRoot}
                     blockEditEnabled={settings.ui.enableBlockPartialEdit}
                     dragEditEnabled={settings.ui.enableDragPartialEdit}

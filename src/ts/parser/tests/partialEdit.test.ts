@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findAllOriginalRangesFromHtml, findAllOriginalRangesFromText, replaceRange } from "../partialEdit";
 
 /*
@@ -42,6 +42,17 @@ describe("findAllOriginalRangesFromText occurrences", () => {
             [15, 20, "Hello"],
         ]);
         expect(replaceRange(original, matches[1], "EDIT")).toBe("<p>Hello</p><p>EDIT</p>");
+    });
+
+    it("matches ruby and media in place without serializing the block", () => {
+        const block = document.createElement("p");
+        block.innerHTML = "Hi <ruby><em>漢</em>字<rp>(</rp><rt>かんじ</rt><rp>)</rp></ruby><audio></audio>!";
+        const serialize = vi.spyOn(block, "outerHTML", "get");
+        const source = "Hi {{ruby::漢字::かんじ}}!";
+        const matches = findAllOriginalRangesFromHtml(source, block);
+        expect(spans(source, matches)).toEqual([[0, source.length, source]]);
+        expect(matches[0].method).toBe("exact");
+        expect(serialize).not.toHaveBeenCalled();
     });
 
     it("caps the answer at maxResults from the start of the line", () => {

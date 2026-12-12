@@ -82,7 +82,6 @@ function render(props: {
             chatRef: props.chatRef,
             messageId: props.chatRef ? "reply" : undefined,
             messageData: source,
-            chatIndex: 0,
             bodyRoot,
             blockEditEnabled: true,
             dragEditEnabled: props.dragEditEnabled ?? false,
@@ -237,7 +236,26 @@ afterEach(async () => {
 });
 
 describe("PartialEditController block hover", () => {
-    it("clones and measures an unchanged paragraph once across ten frames, and checks its text again when it changes", () => {
+    it.each(["editor", "chooser"])("leaves block contents in place when cancelling the %s", async (modal) => {
+        const ui = render({
+            source: modal === "editor" ? SOURCE : SOURCE + " " + SOURCE,
+            html: `<p><video></video>${SOURCE}</p>`,
+        });
+        const video = ui.block.firstChild;
+        const capture = vi.spyOn(ui.block, "innerHTML", "get");
+        const restore = vi.spyOn(ui.block, "innerHTML", "set");
+        await ui.start("edit");
+        expect(ui.query(modal === "editor" ? ".partial-edit-modal" : ".partial-match-selection-modal")).not.toBeNull();
+        ui.query<HTMLButtonElement>(".partial-edit-cancel-btn")!.click();
+        flushSync();
+        expect(ui.query(".partial-edit-overlay")).toBeNull();
+        expect(capture).not.toHaveBeenCalled();
+        expect(restore).not.toHaveBeenCalled();
+        expect(ui.block.firstChild).toBe(video);
+        expect(ui.saved).toEqual([]);
+    });
+
+    it("measures a stable block once across ten frames, skips nested button text and never clones media", () => {
         const frames = new Map<number, FrameRequestCallback>();
         let nextFrameId = 0;
         vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -246,7 +264,10 @@ describe("PartialEditController block hover", () => {
         });
         vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
 
-        const ui = render({ html: "<p><em>Hello world</em></p>", hovered: (root) => root.querySelector("em")! });
+        const ui = render({
+            html: "<p><audio></audio><em>Hello world</em><button><b>Play</b></button></p>",
+            hovered: (root) => root.querySelector("em")!,
+        });
         const paragraph = ui.block.closest("p")!;
         // happy-dom has no layout. Give the paragraph a rectangle, then count calls through that stub.
         paragraph.getBoundingClientRect = () => new DOMRect(100, 100, 300, 100);
@@ -265,14 +286,14 @@ describe("PartialEditController block hover", () => {
 
         for (let i = 0; i < 10; i++) move(i);
 
-        expect(clone).toHaveBeenCalledTimes(1);
+        expect(clone).not.toHaveBeenCalled();
         expect(rect).toHaveBeenCalledTimes(1);
         expect(ui.query<HTMLElement>(".partial-edit-btn-wrapper")!.style.display).toBe("flex");
 
         // The pointer still hits the same child and paragraph, but the cached positive result is now stale.
         ui.block.textContent = "   ";
         move(10);
-        expect(clone).toHaveBeenCalledTimes(2);
+        expect(clone).not.toHaveBeenCalled();
         expect(ui.query<HTMLElement>(".partial-edit-btn-wrapper")!.style.display).toBe("none");
     });
 });

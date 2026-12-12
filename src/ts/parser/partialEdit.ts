@@ -49,31 +49,26 @@ export interface FindRangeOptions {
     contextMaxChars?: number;
 }
 
-function htmlToPlain(htmlOrFragment: string | HTMLElement): string {
-    let html = "";
-    if (typeof htmlOrFragment === "string") {
-        html = htmlOrFragment;
-    } else if (htmlOrFragment?.outerHTML) {
-        html = htmlOrFragment.outerHTML;
-    } else if (htmlOrFragment?.innerHTML) {
-        html = htmlOrFragment.innerHTML;
-    } else {
-        return "";
+// Read rendered text in place. Cloning or reparsing a block can start loading its media again.
+function blockText(root: Element, selector: string, replacement?: (element: Element) => string): string {
+    if (!root.querySelector(selector)) return root.textContent ?? "";
+
+    let text = "";
+    const nodes = Array.from(root.childNodes).reverse();
+    while (nodes.length) {
+        const node = nodes.pop()!;
+        if (node.nodeType === Node.TEXT_NODE) {
+            text += node.textContent;
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+            const element = node as Element;
+            if (element.matches(selector)) {
+                text += replacement?.(element) ?? "";
+                continue;
+            }
+            for (let child = element.lastChild; child; child = child.previousSibling) nodes.push(child);
+        }
     }
-
-    const div = document.createElement("div");
-    div.innerHTML = html;
-
-    // Convert ruby tags: <ruby>base<rt>ruby</rt></ruby> → "base(ruby)"
-    div.querySelectorAll("ruby").forEach((rb) => {
-        const base = rb.cloneNode(true) as HTMLElement;
-        base.querySelectorAll("rt, rp").forEach((n) => n.remove());
-        const rt = rb.querySelector("rt")?.textContent || "";
-        const text = `${base.textContent || ""}${rt ? `(${rt})` : ""}`;
-        rb.replaceWith(document.createTextNode(text));
-    });
-
-    return div.textContent || "";
+    return text;
 }
 
 /**
@@ -966,11 +961,14 @@ export function findAllOriginalRangesFromText(
  */
 export function findAllOriginalRangesFromHtml(
     originalMd: string,
-    replacedHtml: string | HTMLElement,
+    block: HTMLElement,
     opts: FindRangeOptions = {},
 ): RangeResultWithContext[] {
-    const plain = htmlToPlain(replacedHtml);
-    if (!plain) return [];
+    const plain = blockText(block, "ruby", (ruby) => {
+        const base = blockText(ruby, "rt, rp");
+        const reading = ruby.querySelector("rt")?.textContent;
+        return reading ? `${base}(${reading})` : base;
+    });
     return findAllOriginalRangesFromText(originalMd, plain, opts);
 }
 

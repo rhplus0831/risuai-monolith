@@ -45,7 +45,7 @@ async function openEditor() {
     mounted.push(
         mount(PartialEditController, {
             target,
-            props: { messageData: "Hello world", chatIndex: 0, bodyRoot, blockEditEnabled: true },
+            props: { messageData: "Hello world", bodyRoot, blockEditEnabled: true },
             events: { save: (event: CustomEvent<SaveEvent>) => saved.push(event.detail) },
         }),
     );

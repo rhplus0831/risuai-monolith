@@ -37,7 +37,6 @@
 
     interface Props {
         messageData: string;
-        chatIndex: number;
         chatRef?: ChatRef | null;
         messageId?: string;
         bodyRoot: HTMLElement | null;
@@ -54,7 +53,6 @@
 
     let {
         messageData = $bindable(""),
-        chatIndex,
         chatRef = null,
         messageId,
         bodyRoot,
@@ -90,8 +88,6 @@
     type PartialEditTarget = "original" | "translation";
     type MatchingState = {
         mode: MatchingMode;
-        targetElement: HTMLElement | null;
-        originalHTML: string;
         foundMatches: RangeResultWithContext[];
         selectedRange: RangeResult | null;
         sourceType: PartialEditTarget;
@@ -104,8 +100,6 @@
     function createMatchingState(): MatchingState {
         return {
             mode: null,
-            targetElement: null,
-            originalHTML: "",
             foundMatches: [],
             selectedRange: null,
             sourceType: "original",
@@ -147,9 +141,13 @@
         const cached = textContentCache.get(el);
         if (cached && cached.text === text) return cached.result;
 
-        const clone = el.cloneNode(true) as HTMLElement;
-        clone.querySelectorAll("button").forEach((btn) => btn.remove());
-        const result = !!clone.textContent?.trim();
+        // Stop at the first nonblank text node outside buttons, without cloning media.
+        const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT, (node) => {
+            if (!node.textContent?.trim()) return NodeFilter.FILTER_SKIP;
+            const button = node.parentElement?.closest("button");
+            return button && el.contains(button) ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT;
+        });
+        const result = !!walker.nextNode();
         textContentCache.set(el, { text, result });
         return result;
     }
@@ -335,8 +333,6 @@
         if (typeof elementOrText === "string") {
             nextState.foundMatches = findAllOriginalRangesFromText(sourceData, elementOrText, options);
         } else {
-            nextState.targetElement = elementOrText;
-            nextState.originalHTML = elementOrText.innerHTML;
             nextState.foundMatches = findAllOriginalRangesFromHtml(sourceData, elementOrText, options);
         }
 
@@ -425,15 +421,6 @@
         }
     }
 
-    // Cancel match selection (restore HTML if in edit mode)
-    function cancelMatchSelection() {
-        if (matchingState.mode === "edit" && matchingState.targetElement && matchingState.originalHTML) {
-            matchingState.targetElement.innerHTML = matchingState.originalHTML;
-        }
-
-        resetMatchingState();
-    }
-
     /** A translation write through `saveTranslation` is running: the save and delete controls wait for it. */
     let writingTranslation = false;
 
@@ -505,14 +492,6 @@
         }
     }
 
-    // Cancel editing
-    function handleCancel() {
-        if (matchingState.targetElement && matchingState.originalHTML) {
-            matchingState.targetElement.innerHTML = matchingState.originalHTML;
-        }
-        closeEdit();
-    }
-
     // Close edit mode
     function closeEdit() {
         draftSession?.close();
@@ -574,7 +553,7 @@
             return;
         }
         if (e.key === "Escape") {
-            handleCancel();
+            closeEdit();
         } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
             handleSave();
         }
@@ -807,10 +786,10 @@
     });
 </script>
 
-{#snippet MatchSelectionModal(mode: MatchingMode, matches: RangeResultWithContext[], title: string)}
+{#snippet MatchSelectionModal(matches: RangeResultWithContext[], title: string)}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="partial-edit-overlay" {@attach backdropDismiss(() => cancelMatchSelection())}>
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => resetMatchingState())}>
         <div class="partial-match-selection-modal">
             <div class="match-selection-header">
                 <span class="match-selection-title">{title}</span>
@@ -850,7 +829,7 @@
                 {/each}
             </div>
             <div class="partial-edit-buttons">
-                <button type="button" class="partial-edit-cancel-btn" onclick={cancelMatchSelection}>
+                <button type="button" class="partial-edit-cancel-btn" onclick={resetMatchingState}>
                     <XIcon size={14} />
                     <span>{language.cancel}</span>
                 </button>
@@ -927,16 +906,16 @@
 
 <!-- Match selection modal (shared for edit/delete) -->
 {#if matchingState.mode === "edit"}
-    {@render MatchSelectionModal("edit", matchingState.foundMatches, language.partialEdit.selectMatch)}
+    {@render MatchSelectionModal(matchingState.foundMatches, language.partialEdit.selectMatch)}
 {:else if matchingState.mode === "delete"}
-    {@render MatchSelectionModal("delete", matchingState.foundMatches, language.partialEdit.selectDeleteMatch)}
+    {@render MatchSelectionModal(matchingState.foundMatches, language.partialEdit.selectDeleteMatch)}
 {/if}
 
 <!-- Edit modal (shown only during edit) -->
 {#if isEditing && matchingState.selectedRange}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="partial-edit-overlay" {@attach backdropDismiss(() => handleCancel())}>
+    <div class="partial-edit-overlay" {@attach backdropDismiss(() => closeEdit())}>
         <div class="partial-edit-modal">
             <div class="partial-edit-header">
                 <span class="partial-edit-title">{language.partialEdit.editModalTitle}</span>
@@ -986,7 +965,7 @@
                 <button
                     type="button"
                     class="partial-edit-cancel-btn"
-                    onclick={handleCancel}
+                    onclick={closeEdit}
                     title={language.partialEdit.cancelShortcut}
                 >
                     <XIcon size={14} />
