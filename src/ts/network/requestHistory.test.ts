@@ -7,6 +7,7 @@ vi.mock("../storage/serverAuth", async () =>
 );
 
 import {
+    listRequestHistory,
     listRequestHistoryJobs,
     readRequestHistory,
     readRequestHistoryJob,
@@ -66,6 +67,17 @@ it("forwards the detail read signal to the authenticated request", async () => {
     await rejected;
 });
 
+it("forwards status and page size with the request cursor while omitting empty filters", async () => {
+    const page = { items: [], next: null };
+    deps.authFetch.mockResolvedValueOnce(Response.json(page));
+    await expect(
+        listRequestHistory({ cursor: "42", limit: 2, status: "error", jobId: "", chatId: null }),
+    ).resolves.toEqual(page);
+    expect(deps.authFetch).toHaveBeenCalledExactlyOnceWith("/api/request-history?cursor=42&limit=2&status=error", {
+        cache: "no-store",
+    });
+});
+
 describe("the job reads", () => {
     it("lists the jobs with the present filters only", async () => {
         const page = { items: [], next: null };
@@ -77,6 +89,9 @@ describe("the job reads", () => {
         expect(deps.authFetch).toHaveBeenLastCalledWith("/api/request-history/jobs?cursor=12&chaId=c+d", {
             cache: "no-store",
         });
+        deps.authFetch.mockResolvedValueOnce(Response.json(page));
+        await listRequestHistoryJobs({ limit: 1 });
+        expect(deps.authFetch).toHaveBeenLastCalledWith("/api/request-history/jobs?limit=1", { cache: "no-store" });
     });
 
     it("reads one job by its encoded id, null for a 404, and throws the server's error otherwise", async () => {
