@@ -686,6 +686,23 @@ describe("stored summary projections", () => {
         expect(reads).toEqual([]);
     });
 
+    it("serves current metadata when a missing projection cannot be written and repairs it on the next read", () => {
+        const { store, db } = summaryFile();
+        seedProjection(store);
+        olderWriter(db);
+        db.exec(`DELETE FROM chatSummaries;
+            CREATE TRIGGER refuse_repair BEFORE INSERT ON chatSummaries
+            BEGIN SELECT RAISE(ABORT, 'summary repair refused'); END`);
+        const read = () => store.readRefs([], { chatSummaries: [{ characterId: "c", id: "k" }] }).chatSummaries![0];
+        const current = { name: "Older writer", folderId: "moved", revision: store.chatRevision("c", "k") };
+        expect(read()).toMatchObject(current);
+        expect(storedProjection(db)).toBeUndefined();
+
+        db.exec("DROP TRIGGER refuse_repair");
+        expect(read()).toMatchObject(current);
+        expectStoredProjection(db);
+    });
+
     it("keeps a stale projection behind message writes and publishes the current metadata", () => {
         const feed = createChangeFeed();
         const events: Extract<ChangeFeedEvent, { type: "change" }>[] = [];
