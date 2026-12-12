@@ -174,9 +174,10 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   value a write leaves as it is stays as stored, malformed or not. A malformed map raises `ResourceValidationError` and
   holds the chat's queued writes behind the [refusal banner](resource-sync.md#refusals-and-quarantine).
 - A group without `create`, `replace`, `patchLore`, `selectCandidate` or a reroll rollback, whose `meta` ops name at
-  most 100 identifier keys, reads and writes only those keys (`readMetaFields`, the `fields` form of `ChatMetaWrite`,
-  `json_set`/`json_remove`). Normalization sees only the named fields, unread fields stay as stored, and the summary
-  projection is patched from its stored row. Other groups parse and rewrite the whole metadata.
+  most 100 identifier keys, reads those keys once and carries their normalized values between ops (`readMetaFields`, the
+  `fields` form of `ChatMetaWrite`, `json_set`/`json_remove`). A single-entry `toolCalls` merge into an existing map
+  reads, validates, writes and diffs only that entry. Unread fields stay as stored, and the summary projection is
+  patched from its stored row. Other groups fetch the original metadata lazily and rewrite it in full on change.
 - [Own chat changes](live-update-feed.md#own-chat-changes) and [feed entries](live-update-feed.md#feed-chat-entries)
   stay out of the HTTP results.
 - Checkpoint load (`checkpointService.ts` `load`) checks for [orphaned overrides](chat-checkpoints.md#chat-checkpoints)
