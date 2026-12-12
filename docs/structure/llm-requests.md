@@ -185,8 +185,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `requestChatDataOuter` and `requestChatData` for their retry budget, the server's preview exclusion and how `escape`
   can turn a provider stream into a buffered answer. A rejection changes the response to a failure with the same
   attempt's metadata. A job's terminal request error can then name the last attempt's history row.
-- The chat reply's stream: `runSpeaker` (`server/src/prompt/runner.ts`, header step 4) checks a stream read to its end,
-  on the last snapshot's first value before `removeIncompleteResponse` and without a continue's prefix. A rejected full
+- When a reply stream ends, `runSpeaker` (`server/src/prompt/runner.ts`, header step 4) checks the first choice in the
+  last snapshot containing text, before `removeIncompleteResponse` and without a continue's prefix. A rejected full
   stream (its text was shown) fails like a read failure: its text is stored, an in-place reroll gets its previous
   candidate back, and the job ends with a request-stage error carrying the rejection and the request's id, without a
   retry or `risuerror` text.
@@ -203,7 +203,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `set`/`append`/`remove` patches (legacy Ooba strings as `chunkText`), and `requestServer` rebuilds the snapshots. Job
   requests read the snapshots directly. Adapter comments own parser details.
 - OpenAI Chat and Responses combine events per read. Chat tool follow-ups keep reasoning out of assistant text and
-  replay it in `reasoning_content` when DeepSeek flags require it.
+  replay it in `reasoning_content` when DeepSeek flags require it. Once the stream parser separates reasoning, quoted
+  `<Thoughts>` tags in the answer remain part of the assistant text.
 - `extractJSON` in `server/src/llm/jsonSchema.ts` takes reply text, evaluates the CBS path once per parsed answer and
   follows dotted keys and array indices. It returns text, encoding selected objects and arrays as JSON. Claude applies
   Extract JSON to buffered and batch answers. Its HTTP stream keeps the raw text.

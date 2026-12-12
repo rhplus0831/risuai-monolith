@@ -186,9 +186,9 @@ memory step recovered from or outlived replaces no later error.
 
 ### Streamed and buffered replies
 
-- `readReply` hands each raw first value to `createOutputMeter` before punctuation trimming or a continue's prefix; an
-  unchanged trimmed text sends no `chunk`. See `createOutputMeter` for count scheduling and failure handling. The
-  registry publishes the estimate on the feed ([generation channels](#generation-channels)).
+- `readReply` skips `__` metadata and sends the first raw choice to `createOutputMeter` before punctuation trimming or a
+  continue's prefix. Unchanged trimmed text sends no `chunk`. The registry publishes the meter's estimate on the feed
+  ([generation channels](#generation-channels)).
 - In `runSpeaker`, the reply alone can request Half Streaming through `forceStreaming`. See `runPromptJob` and
   `readReply` for checkpoints and `openDeferredRow` for when a quiet reply gets a row. A quiet new reply sends no
   `accepted` for that row, so it keeps the progress estimate. A continue or in-place reroll reuses its locked row.

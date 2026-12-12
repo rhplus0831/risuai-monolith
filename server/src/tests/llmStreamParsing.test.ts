@@ -389,8 +389,15 @@ describe("OpenAI deltas and tool metadata", () => {
         for (const message of replayed) expect(message).not.toHaveProperty("reasoning_content");
     });
 
-    it("replays DeepSeek reasoning in its own field and preserves the rendered answer", async () => {
-        const delta = { content: "<think>plan</think>reply", tool_calls: [callDelta("{}")] };
+    it.each([
+        { source: "inline", fields: { content: "<think>plan</think>reply" }, answer: "reply" },
+        {
+            source: "structured",
+            fields: { reasoning_content: "plan", content: "Literal <Thoughts>quoted</Thoughts> text" },
+            answer: "Literal <Thoughts>quoted</Thoughts> text",
+        },
+    ])("replays $source DeepSeek reasoning separately without changing the answer", async ({ fields, answer }) => {
+        const delta = { ...fields, tool_calls: [callDelta("{}")] };
         const run = await start(
             "gpt4o",
             (round) => response([frame(round === 1 ? { choices: [{ delta }] } : openai("done"))]),
@@ -402,8 +409,8 @@ describe("OpenAI deltas and tool metadata", () => {
                 },
             },
         );
-        expect((await drain(run.stream))[0]).toEqual({ "0": "<Thoughts>\nplan\n</Thoughts>\nreply" });
-        expect(run.requests[1].messages.at(-2)).toMatchObject({ content: "reply", reasoning_content: "plan" });
+        expect((await drain(run.stream))[0]).toEqual({ "0": "<Thoughts>\nplan\n</Thoughts>\n" + answer });
+        expect(run.requests[1].messages.at(-2)).toMatchObject({ content: answer, reasoning_content: "plan" });
     });
 
     it("parses a streamed JSON answer once across partial reads, finish, usage and DONE", async () => {

@@ -1327,8 +1327,11 @@ function wrapToolStream(
                             (arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingToggle) &&
                                 db.deepseekThinkingType === "enabled");
 
-                        if (shouldPassDeepSeekReasoning) {
-                            const extracted = extractThoughts(content);
+                        if (shouldPassDeepSeekReasoning && __reasoning) {
+                            // The parser already separated reasoning. The answer can quote literal Thoughts tags.
+                            assistantReasoningContent = __reasoning;
+                        } else if (shouldPassDeepSeekReasoning) {
+                            const extracted = extractThoughts(answer);
                             assistantContent = extracted.content;
                             assistantReasoningContent = extracted.reasoningContent;
                         }

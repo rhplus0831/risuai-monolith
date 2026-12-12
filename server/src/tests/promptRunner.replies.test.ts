@@ -329,6 +329,7 @@ describe("Half Streaming", () => {
             onTestFinished(() => count.mockRestore());
             for (const [index, primary] of snapshots.entries()) {
                 h.controller.enqueue({
+                    __usage: JSON.stringify({ completion_tokens: index }),
                     primary,
                     alternative: index === snapshots.length - 1 ? "Last alternative." : "Earlier alternative.",
                 });
@@ -760,7 +761,7 @@ describe("isolated reply alternatives", () => {
         await patchSection("memoryTranslateMedia", media);
     });
 
-    function samples(streaming: boolean) {
+    function samples(streaming: boolean, extra = true) {
         const upstream = vi.spyOn(server.context.llmRequests, "runInJob").mockImplementationOnce(async () => {
             await socketOpen;
             return streaming
@@ -768,7 +769,12 @@ describe("isolated reply alternatives", () => {
                       type: "streaming",
                       result: new ReadableStream<Record<string, string>>({
                           start(controller) {
-                              controller.enqueue({ "0": "raw A", "1": "raw B" });
+                              controller.enqueue({
+                                  "0": "raw A",
+                                  ...(extra ? { "1": "raw B" } : {}),
+                                  __usage: JSON.stringify({ completion_tokens: 2 }),
+                              });
+                              controller.enqueue({ __usage: JSON.stringify({ completion_tokens: 3 }) });
                               controller.close();
                           },
                       }),
@@ -783,6 +789,19 @@ describe("isolated reply alternatives", () => {
         });
         onTestFinished(() => upstream.mockRestore());
     }
+
+    it("keeps a single streamed reply without candidates when the provider includes usage", async () => {
+        const chaId = await seedCharacter({
+            name: "Stream usage",
+            messages: [{ role: "user", chatId: "u", data: "Question." }],
+        });
+        samples(true, false);
+        const result = await job("send", chaId);
+        expect(result.terminal?.type).toBe("done");
+        const reply = (await readChat(chaId)).data.message.at(-1);
+        expect(reply.data).toBe("raw A");
+        expect(reply.candidates).toBeUndefined();
+    });
 
     it("transforms both completed stream candidates exactly once and persists the alternative as text only", async () => {
         const chaId = await seedCharacter({

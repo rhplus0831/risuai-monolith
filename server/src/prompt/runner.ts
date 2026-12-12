@@ -2082,7 +2082,7 @@ async function runSpeaker(arg: {
             let rejection: string | null = null;
             if (job.kind !== "previewPrompt") {
                 try {
-                    rejection = responseRejection(read.lastChunk[Object.keys(read.lastChunk)[0]] ?? "", requestDb, {
+                    rejection = responseRejection(read.choices[0] ?? "", requestDb, {
                         mode: "model",
                         continue: arg.continueSend,
                     });
@@ -2296,7 +2296,7 @@ async function runSpeaker(arg: {
             if (rejections > 0) checkpointRetriedModel();
             result = stream.result;
             replyId = messageId;
-            captureAlternatives(Object.values(stream.lastChunk).slice(1), streamTarget.prefix, true);
+            captureAlternatives(stream.choices.slice(1), streamTarget.prefix, true);
 
             // `editoutput` once, on the completed text (per chunk in the tab; the Safety Contract).
             const processed = await scripts.process(
@@ -2722,7 +2722,7 @@ async function runSpeaker(arg: {
 }
 
 /**
- * Reads a streaming reply to its end, an abort, or a read failure: each chunk's first value is passed
+ * Reads a streaming reply to its end, an abort, or a read failure. Each snapshot's first choice goes
  * to `onRaw` before trimming or adding the continue's prefix. With `removeIncompleteResponse` it is
  * trimmed by `trimUntilPunctuation`, then combined with `prefix` and trimmed. Unless `quiet`, the text
  * is sent as a `chunk` and text not yet stored is checkpointed `CHECKPOINT_INTERVAL_MS` after the last
@@ -2732,7 +2732,7 @@ async function runSpeaker(arg: {
  * again either; the read's first chunk is always sent, and a text that shrinks is a change. A quiet
  * read calls neither publication callback, starts no checkpoint timer, and keeps sequence 0; `onRaw`
  * and the returned text are unchanged. Returns the text, the newest published chunk's sequence, the
- * last chunk, and the read failure (an abort, or a checkpoint that failed, is one).
+ * last raw choices, and the read failure (an abort, or a checkpoint that failed, is one).
  */
 async function readReply(
     job: RunningJob,
@@ -2749,19 +2749,19 @@ async function readReply(
     text: string;
     result: string;
     seq: number;
-    lastChunk: StreamResponseChunk;
+    choices: string[];
     error?: string;
     /** The failure's stage: a checkpoint's (`persist`) or the read's (`request`, with its provider code). */
     failure?: GenerationFailure;
 }> {
     const reader = stream.getReader();
     let text = options.prefix.trim();
-    /** The client's `result`: the newest chunk's first value (trimmed to punctuation), without the prefix. */
+    /** The newest snapshot's first choice (trimmed to punctuation), without the prefix. */
     let chunkResult = "";
     let seq = 0;
     /** The text of the newest chunk sent; undefined until the first one, which is sent whatever its text. */
     let sentText: string | undefined;
-    let lastChunk: StreamResponseChunk = {};
+    const choices: string[] = [];
     let lastCheckpoint = Date.now();
     let checkpointed = 0;
     let checkpointError: unknown = null;
@@ -2793,10 +2793,17 @@ async function readReply(
     try {
         while (!job.signal.aborted && checkpointError === null) {
             const read = await reader.read();
-            const chunk = typeof read.value === "string" ? { "0": read.value } : read.value;
+            const chunk: StreamResponseChunk | undefined =
+                typeof read.value === "string" ? { "0": read.value } : read.value;
             if (chunk) {
-                lastChunk = chunk;
-                let result = lastChunk[Object.keys(lastChunk)[0]] ?? "";
+                // Usage and other adapter metadata can accompany the choices in the final snapshot.
+                let count = 0;
+                for (const key of Object.keys(chunk)) {
+                    if (!key.startsWith("__")) choices[count++] = chunk[key];
+                }
+                if (!count) continue;
+                choices.length = count;
+                let result = choices[0] ?? "";
                 options.onRaw?.(result);
                 if (options.removeIncompleteResponse) {
                     result = trimUntilPunctuation(result);
@@ -2817,8 +2824,8 @@ async function readReply(
             throw checkpointError;
         }
         return job.signal.aborted
-            ? { text, result: chunkResult, seq, lastChunk, error: "request aborted" }
-            : { text, result: chunkResult, seq, lastChunk };
+            ? { text, result: chunkResult, seq, choices, error: "request aborted" }
+            : { text, result: chunkResult, seq, choices };
     } catch (error) {
         const failure: GenerationFailure =
             error === checkpointError
@@ -2830,7 +2837,7 @@ async function readReply(
             text,
             result: chunkResult,
             seq,
-            lastChunk,
+            choices,
             error: error instanceof Error ? error.message : String(error),
             failure,
         };
