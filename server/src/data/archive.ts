@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import { encodeAssetRecordHeader } from "../../../shared/assetBatch.ts";
 
@@ -117,11 +119,23 @@ export async function readRecord(handle: FileHandle, record: ArchiveRecord): Pro
     return data;
 }
 
-/** Copies one record's bytes into a new file (`wx`: it must not exist). */
-export async function copyRecordToFile(handle: FileHandle, record: ArchiveRecord, target: string): Promise<void> {
+/** Digest of the bytes copied into an exclusively created asset, bound to that file through install. */
+export type StagedAssetVerification = {
+    stat: Pick<BigIntStats, "size" | "mtimeNs" | "ctimeNs" | "ino" | "dev">;
+    hashHex: string;
+};
+
+/** Copies one record into a new file (`wx`), optionally hashing its chunks for a content-named asset. */
+export async function copyRecordToFile(
+    handle: FileHandle,
+    record: ArchiveRecord,
+    target: string,
+    hashContents = false,
+): Promise<StagedAssetVerification | null> {
     const out = await fs.open(target, "wx");
     try {
-        const chunk = Buffer.alloc(1024 * 1024);
+        const hash = hashContents ? createHash("sha256") : null;
+        const chunk = Buffer.alloc(Math.min(record.length, 1024 * 1024));
         let done = 0;
         while (done < record.length) {
             const want = Math.min(chunk.length, record.length - done);
@@ -133,8 +147,13 @@ export async function copyRecordToFile(handle: FileHandle, record: ArchiveRecord
             while (written < bytesRead) {
                 written += (await out.write(chunk, written, bytesRead - written)).bytesWritten;
             }
+            hash?.update(chunk.subarray(0, bytesRead));
             done += bytesRead;
         }
+        if (!hash) return null;
+        const { size, mtimeNs, ctimeNs, ino, dev } = await out.stat({ bigint: true });
+        if (size !== BigInt(record.length)) return null;
+        return { stat: { size, mtimeNs, ctimeNs, ino, dev }, hashHex: hash.digest("hex") };
     } finally {
         await out.close();
     }

@@ -87,7 +87,9 @@ Realm bodies capped at 4 KiB).
 - The export accepts an optional boolean `partial`. The [client](backup-sync-hub.md#flows) sends `true` for profile
   assets and omits it for a full export. Explicit `false` also requests a full export. Other values return 400.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
-  records the failed verification. Repair of an existing asset requires matching bytes.
+  records the failed verification. Repair of an existing asset requires matching bytes. The importer hashes content
+  while copying each named asset and reuses the digest only when the staged file's identity, size, mtime and ctime still
+  match at install.
 - Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named
   assets after selection, and release it during finalization. Upstream keeps the hold across prepare, staging and
   download. The [asset mark](assets.md#asset-mark) treats these holds as roots.
@@ -257,9 +259,10 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   deleted. Decision: Asset Lifecycle D3, archive.
 - A restore keeps four things on the serving thread: the install's SQL copy, one synchronous transaction that blocks
   every request for its length, reads included (and leaves a WAL about the size of the database for the checkpoint after
-  it); the safety snapshot's `backupTo`; the asset links; and the re-hash, whose chunks yield. The install's time grows
-  with the store and the longest chat ([measured](../reports/measurements/server/server-measurements-2026-11-01.md)).
-  Decision: Server Byte Budgets D5, archive.
+  it); the safety snapshot's `backupTo`; the asset links; and the staged database re-hash, whose chunks yield. The
+  install's time grows with the store and the longest chat
+  ([measured](../reports/measurements/server/server-measurements-2026-11-01.md)). Decision: Server Byte Budgets D5,
+  archive.
 - See `validateRunner.ts`, `importRunner.ts` and `exportRunner.ts` for the scope of the restore and upstream worker heap
   limits. One row far larger than the limit can abort the whole process
   ([observed](../reports/measurements/server/server-measurements-2026-11-01.md)): the store and epoch stay as they were,

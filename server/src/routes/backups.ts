@@ -13,6 +13,7 @@ import {
     MAX_ARCHIVE_RECORD_BYTES,
     MAX_ARCHIVE_RECORDS,
     readRecord,
+    type StagedAssetVerification,
 } from "../data/archive.ts";
 import { mkdirDurable, syncDir, syncFile } from "../data/durableWrite.ts";
 import { runExportScrubWorker } from "../data/exportScrub/runner.ts";
@@ -590,8 +591,13 @@ export function registerBackupRoutes(
                                 );
                             }
                             const staged = path.join(importStaging, `asset-${index}`);
-                            await copyRecordToFile(importHandle, asset.record, staged);
-                            return staged;
+                            const verification = await copyRecordToFile(
+                                importHandle,
+                                asset.record,
+                                staged,
+                                contentNameHash(asset.record.name) !== null,
+                            );
+                            return { staged, verification };
                         },
                     })),
                 });
@@ -608,7 +614,28 @@ export function registerBackupRoutes(
 }
 
 /** One asset of an import: its file under `save/assets`, and how to get its staged copy (removed after placing). */
-export type RestoreAsset = { target: string; stage(): Promise<string> };
+export type RestoreAsset = {
+    target: string;
+    stage(): Promise<string | { staged: string; verification: StagedAssetVerification | null }>;
+};
+
+/** Reuse the copy's digest only for the same unmodified file, including after an upstream review. */
+async function verifyAssetCopy(staged: string, copy: StagedAssetVerification | null) {
+    if (copy) {
+        const stat = await fs.lstat(staged, { bigint: true });
+        const { size, mtimeNs, ctimeNs, ino, dev } = copy.stat;
+        if (
+            stat.isFile() &&
+            stat.size === size &&
+            stat.mtimeNs === mtimeNs &&
+            stat.ctimeNs === ctimeNs &&
+            stat.ino === ino &&
+            stat.dev === dev
+        )
+            return copy;
+    }
+    return hashAssetFile(staged);
+}
 
 /** Only a damaged content-named file is repaired; every other existing path, including a directory, is kept. */
 async function assetCopyDecision(target: string): Promise<{
@@ -659,9 +686,10 @@ export async function restoreValidated(arg: {
             skipped += 1;
             continue;
         }
-        const staged = await asset.stage();
+        const copy = await asset.stage();
+        const { staged, verification: digest } = typeof copy === "string" ? { staged: copy, verification: null } : copy;
         try {
-            const verification = expectedHex === null ? null : await hashAssetFile(staged);
+            const verification = expectedHex === null ? null : await verifyAssetCopy(staged, digest);
             if (action === "repair" && verification?.hashHex !== expectedHex) {
                 // The archive's copy is no better than the file in place.
                 skipped += 1;

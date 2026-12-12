@@ -10,6 +10,7 @@ import type { WorkerOptions } from "node:worker_threads";
 import sharp from "sharp";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
+import { assetVerification } from "../http/assetVerification.ts";
 import { MAX_ARCHIVE_RECORDS } from "../data/archive.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -649,6 +650,30 @@ describe("POST /api/backups/import", () => {
             (await target.put("characters", "q", { baseRevision: null, data: character("q") }, oldEpoch)).status,
         ).toBe(412);
         expect((await target.put("characters", "q", { baseRevision: null, data: character("q") })).status).toBe(200);
+    });
+
+    it("verifies added and repaired content while copying each archive record once", async () => {
+        const s = await defaultServer();
+        const bytes = "a".repeat(1024 * 1024 + 17);
+        const named = (text: string) => `assets/${createHash("sha256").update(text).digest("hex")}.png`;
+        const repaired = named(bytes),
+            added = named(""),
+            mismatch = named("other");
+        const archive = archiveOf(await databaseBytes(s), { [repaired]: bytes, [added]: "", [mismatch]: "wrong" });
+        await writeAsset(s, repaired, "broken");
+        const opened = vi.spyOn(fs, "open");
+        const response = await importArchive(s, archive);
+        expect(await response.json()).toMatchObject({ assetsWritten: 3, assetsSkipped: 0 });
+        for (const key of [repaired, added, mismatch]) {
+            const file = path.join(s.savePath, key);
+            const stat = await fs.stat(file, { bigint: true });
+            expect(assetVerification.lookupVerification(file, stat)).toBe(key === mismatch ? "mismatch" : "verified");
+        }
+        expect(readFileSync(path.join(s.savePath, repaired), "utf8")).toBe(bytes);
+        const rereads = opened.mock.calls.filter(
+            ([file, flags]) => path.basename(String(file)).startsWith("asset-") && flags !== "wx" && flags !== "r+",
+        );
+        expect(rereads).toHaveLength(0);
     });
 
     it("replaces a content-named asset that does not hold its bytes when the archive's copy does, and keeps every other existing file", async () => {
