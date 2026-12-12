@@ -1,3 +1,4 @@
+import { observeMessagePositions } from "./observeMessagePositions";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
@@ -324,6 +325,7 @@ describe("a job's chat patch", () => {
 
     it("keeps an in-place reroll indexed while applying raw checkpoints and the whole final candidate row", async () => {
         const { fake, sync, chat, apply, chunk, accepted, patchEvent, row, serverWrite, text } = await boot();
+        const measurePositions = await observeMessagePositions();
         serverWrite([{ op: "patchMessage", id: "c", set: { role: "char" } }]);
         chat.acceptRemoteChat(fake.chat("c", "k")!);
         const candidates = [
@@ -340,11 +342,11 @@ describe("a job's chat patch", () => {
             { op: "begin", id: "c", generationId: "g" },
         ]);
         expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-        const positions = chat.messagePositionStats();
+        const positions = measurePositions();
         const validate = () => {
-            expect(chat.messagePositionStats().lookups).toBeGreaterThan(positions.lookups);
+            expect(measurePositions().lookups).toBeGreaterThan(positions.lookups);
             expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-            expect(chat.messagePositionStats().builds).toBe(positions.builds);
+            expect(measurePositions().builds).toBe(positions.builds);
         };
         apply(
             "J",
@@ -355,9 +357,9 @@ describe("a job's chat patch", () => {
                 messages: [{ after: "b", message: row("c") }],
             }),
         );
-        const beforeAccepted = chat.messagePositionStats();
+        const beforeAccepted = measurePositions();
         apply("J", accepted("J", "g", "c"));
-        expect(chat.messagePositionStats()).toEqual({
+        expect(measurePositions()).toEqual({
             builds: beforeAccepted.builds,
             lookups: beforeAccepted.lookups + 1,
         });

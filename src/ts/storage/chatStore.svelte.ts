@@ -16,6 +16,7 @@ import {
     type ChatMemorySummary,
     type ChatMemoryInput,
 } from "../../../shared/chatMemory.ts";
+import { MessagePositions } from "./messagePositions";
 import { chatMemorySettings } from "./chatMemory.svelte";
 import { untrack } from "svelte";
 import { createSubscriber, SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -755,20 +756,7 @@ function bumpChatMembership(chaId: string) {
     index?.notify?.();
 }
 
-type MessagePositionIndex = {
-    positions: Map<string, number>;
-    trackMissing: () => void;
-    notifyMissing?: () => void;
-};
-// Misses trust this index: every id/order change must drop it or extend it and notify its miss readers.
-const messagePositions = new Map<string, MessagePositionIndex>();
-let messagePositionBuilds = 0;
-let messagePositionLookups = 0;
-
-/** Counts index builds and lookups so tests can check work without timing it. */
-export function messagePositionStats(): Readonly<{ builds: number; lookups: number }> {
-    return { builds: messagePositionBuilds, lookups: messagePositionLookups };
-}
+const messagePositions = new MessagePositions();
 
 /** The selected chat id per character (this tab; reactive). */
 const chosen: Record<string, string> = $state({});
@@ -1435,54 +1423,6 @@ function heldChat(ref: ChatRef): Chat | undefined {
     return holdingAt(ref.chaId)?.chats[slot(ref.chatId)];
 }
 
-function dropMessagePositions(key: string) {
-    const index = messagePositions.get(key);
-    messagePositions.delete(key);
-    index?.notifyMissing?.();
-}
-
-function buildMessagePositions(key: string, chat: DeepReadonly<Chat>): MessagePositionIndex {
-    const positions = new Map<string, number>();
-    // A hit depends only on its row, even when it is the read that builds the index.
-    untrack(() => chat.message.forEach((message, position) => positions.set(message.chatId!, position)));
-    const index: MessagePositionIndex = {
-        positions,
-        trackMissing: createSubscriber((update) => {
-            // Cache invalidation may run within a reactive caller. Notify without reading a signal
-            // into that caller or writing tracked state during a derived/template evaluation.
-            index.notifyMissing = () => untrack(update);
-            return () => {
-                index.notifyMissing = undefined;
-            };
-        }),
-    };
-    dropMessagePositions(key);
-    messagePositions.set(key, index);
-    messagePositionBuilds += 1;
-    return index;
-}
-
-/** A cached miss subscribes to structural changes; a stale hit rebuilds once and validates again. */
-function positionOf(key: string, chat: DeepReadonly<Chat>, id: string): number {
-    messagePositionLookups += 1;
-    let index = messagePositions.get(key);
-    const built = index === undefined;
-    index ??= buildMessagePositions(key, chat);
-    let position = index.positions.get(id);
-    if (position !== undefined && chat.message[position]?.chatId === id) {
-        return position;
-    }
-    if (position !== undefined && !built) {
-        index = buildMessagePositions(key, chat);
-        position = index.positions.get(id);
-        if (position !== undefined && chat.message[position]?.chatId === id) {
-            return position;
-        }
-    }
-    index.trackMissing();
-    return -1;
-}
-
 /** Whether the mirror holds the chat body. A partial window counts as loaded. */
 function isLoaded(ref: ChatRef): boolean {
     return heldChat(ref) !== undefined;
@@ -1606,7 +1546,7 @@ function entryAt(chaId: string, id: string): ChatEntry | undefined {
 /** Puts a chat into a character's list at `index` (loaded and a member); returns the held copy. */
 function insertChat(chaId: string, index: number, chat: Chat): Chat {
     const holding = holdingOf(chaId);
-    dropMessagePositions(keyOf(chaId, chat.id!));
+    messagePositions.drop(keyOf(chaId, chat.id!));
     loadedKeys.add(keyOf(chaId, chat.id!));
     holding.chats[slot(chat.id!)] = chat;
     delete holding.summaries[slot(chat.id!)];
@@ -1619,7 +1559,7 @@ function insertChat(chaId: string, index: number, chat: Chat): Chat {
 /** Puts a chat into a character's list at `index` as its summary (not loaded). */
 function insertSummary(chaId: string, index: number, id: string, meta: ChatEntryMeta) {
     const holding = holdingOf(chaId);
-    dropMessagePositions(keyOf(chaId, id));
+    messagePositions.drop(keyOf(chaId, id));
     loadedKeys.delete(keyOf(chaId, id));
     holding.summaries[slot(id)] = meta;
     delete holding.chats[slot(id)];
@@ -1640,7 +1580,7 @@ function removeChat(chaId: string, chatId: string) {
         bumpChatMembership(chaId);
     }
     loadedKeys.delete(keyOf(chaId, chatId));
-    dropMessagePositions(keyOf(chaId, chatId));
+    messagePositions.drop(keyOf(chaId, chatId));
     delete holding.chats[slot(chatId)];
     delete holding.summaries[slot(chatId)];
     dirtyOrderJournal(chaId, "latest");
@@ -1651,7 +1591,7 @@ function removeChat(chaId: string, chatId: string) {
 function dropHeld(chaId: string) {
     for (const id of holdingAt(chaId)?.ids ?? []) {
         loadedKeys.delete(keyOf(chaId, id));
-        dropMessagePositions(keyOf(chaId, id));
+        messagePositions.drop(keyOf(chaId, id));
     }
     delete held[slot(chaId)];
     bumpChatMembership(chaId);
@@ -1666,12 +1606,12 @@ function setChatList(chaId: string, entries: readonly ChatEntry[]) {
     const holding = holdingOf(chaId);
     for (const id of holding.ids) {
         loadedKeys.delete(keyOf(chaId, id));
-        dropMessagePositions(keyOf(chaId, id));
+        messagePositions.drop(keyOf(chaId, id));
     }
     const chats: Record<string, Chat> = {};
     const summaries: Record<string, ChatEntryMeta> = {};
     for (const entry of entries) {
-        dropMessagePositions(keyOf(chaId, entry.id));
+        messagePositions.drop(keyOf(chaId, entry.id));
         if (entry.chat) {
             chats[slot(entry.id)] = entry.chat;
             loadedKeys.add(keyOf(chaId, entry.id));
@@ -1724,7 +1664,7 @@ function carrySourcePreviews(current: Chat, next: Chat, base: string, revision: 
 /** The held row by id. Only bookmark and memo previews may display a detached row awaiting revalidation. */
 export function heldMessageById(ref: ChatRef, id: string, mode?: "preview"): DeepReadonly<Message> | undefined {
     const chat = heldChat(ref);
-    const held = chat?.message[positionOf(keyOf(ref.chaId, ref.chatId), chat, id)];
+    const held = chat?.message[messagePositions.positionOf(keyOf(ref.chaId, ref.chatId), chat, id)];
     if (held || !chat) return held;
     if (!chatCoordinates(ref)?.partial) return;
     const cached = sourceRows.get(chat);
@@ -1745,7 +1685,7 @@ export function isChatMessageMissing(ref: ChatRef, id: string): boolean {
 /** The message's current position in the held chat, or -1 when either is absent. */
 export function messagePositionOf(ref: ChatRef, id: string): number {
     const chat = heldChat(ref);
-    return chat ? positionOf(keyOf(ref.chaId, ref.chatId), chat, id) : -1;
+    return chat ? messagePositions.positionOf(keyOf(ref.chaId, ref.chatId), chat, id) : -1;
 }
 
 function requireChat(ref: ChatRef): Chat {
@@ -2612,7 +2552,8 @@ function showStreamText(target: ChatRef & { messageId: string }) {
         return;
     }
     const chat = heldChat(target);
-    const message = chat?.message[positionOf(keyOf(target.chaId, target.chatId), chat, target.messageId)];
+    const message =
+        chat?.message[messagePositions.positionOf(keyOf(target.chaId, target.chatId), chat, target.messageId)];
     if (message && message.data !== entry.text) {
         message.data = entry.text;
         changed(keyOf(target.chaId, target.chatId));
@@ -2660,7 +2601,7 @@ export function applyServerGeneration(
         return false;
     }
     const chat = heldChat(ref);
-    const message = chat?.message[positionOf(keyOf(ref.chaId, ref.chatId), chat, update.messageId)];
+    const message = chat?.message[messagePositions.positionOf(keyOf(ref.chaId, ref.chatId), chat, update.messageId)];
     if (!message) {
         return false;
     }
@@ -2805,7 +2746,7 @@ export function detachServerJob(jobId: string) {
         if (entry.seq >= 0 && (seq === undefined || entry.seq > seq)) {
             const stored = storedGenerationText.get(messageKey);
             const chat = heldChat({ chaId, chatId });
-            const message = chat?.message[positionOf(key, chat, messageId)];
+            const message = chat?.message[messagePositions.positionOf(key, chat, messageId)];
             if (message && stored?.generationId === entry.generationId && stored.seq === seq) {
                 if (message.data !== stored.text) {
                     message.data = stored.text;
@@ -3324,7 +3265,7 @@ function settleJobHydration(
             // buffer whatever its claim; the watermark above keeps a covering copy shown), and the
             // buffer starts as the mirror's text.
             const chat = heldChat({ chaId: server.characterId, chatId: server.id });
-            const message = chat?.message[positionOf(key, chat, entry.messageId)];
+            const message = chat?.message[messagePositions.positionOf(key, chat, entry.messageId)];
             if (
                 message &&
                 serverGenerations.get(messageKey)?.generationId !== entry.generationId &&
@@ -3349,7 +3290,7 @@ function settleJobHydration(
             const seq = mark?.generationId === entry.generationId ? mark.seq : undefined;
             const messageId = messageKey.slice(prefix.length);
             const chat = heldChat({ chaId: server.characterId, chatId: server.id });
-            const message = chat?.message[positionOf(key, chat, messageId)];
+            const message = chat?.message[messagePositions.positionOf(key, chat, messageId)];
             const previous = storedGenerationText.get(messageKey);
             const text = !storedText
                 ? message?.data
@@ -3442,7 +3383,7 @@ function keepStreamedRows(ref: ChatRef, data: Chat, job?: ChatHydrationJob) {
             isRetiredGeneration(buffer.generationId)
         )
             continue;
-        const held = current?.message[positionOf(key, current, id!)];
+        const held = current?.message[messagePositions.positionOf(key, current, id!)];
         if (held && held.data === buffer.text && isEqual(held, { ...raw, data: buffer.text }))
             data.message[index] = held;
     }
@@ -3490,7 +3431,7 @@ function applyChatHydration(
         if (keepsProjection("hypaV3Data", heldData, copy.hypaV3Data)) {
             copy.hypaV3Data = heldData;
         }
-        dropMessagePositions(key);
+        messagePositions.drop(key);
         holdingOf(server.characterId).chats[slot(server.id)] = copy;
         noteWindow(ref, projected.window);
         if (projected.window && (projected.window.hasOlder || projected.window.hasNewer)) {
@@ -3585,7 +3526,7 @@ function applyChatWindowHydration(
                 copy.hypaV3Data = heldData;
             }
         }
-        dropMessagePositions(key);
+        messagePositions.drop(key);
         holding.chats[slot(server.id)] = copy;
         if (current && (window.hasOlder || window.hasNewer)) {
             carrySourcePreviews(current, heldChat(ref)!, heldRevision, server.revision);
@@ -3729,7 +3670,7 @@ function resolveJobChatPatch(
         const { id, streamed } = entry;
         const buffer = serverGenerations.get(messageKeyOf(ref, id));
         const active = streaming.get(id);
-        const row = chat.message[positionOf(key, chat, id)];
+        const row = chat.message[messagePositions.positionOf(key, chat, id)];
         if (
             !job ||
             !row ||
@@ -3846,7 +3787,7 @@ function stagedRowDiffs(
     for (const diff of diffs) {
         if (!isPlainRecord(diff) || typeof diff.id !== "string" || named.has(diff.id)) return null;
         named.add(diff.id);
-        const position = positionOf(key, chat, diff.id);
+        const position = messagePositions.positionOf(key, chat, diff.id);
         if (position < 0) return null;
         const held = chat.message[position];
         const unset: string[] = [];
@@ -3934,7 +3875,7 @@ function installChatPatch(
         chat.message.length !== start + tail.length ||
         tail.some((message, index) => chat.message[start + index]?.chatId !== message.chatId)
     ) {
-        dropMessagePositions(keyOf(patch.characterId, patch.id));
+        messagePositions.drop(keyOf(patch.characterId, patch.id));
     }
     for (const { position, message } of rowsBeforeTail)
         if (!isEqual(chat.message[position], message)) chat.message[position] = message;
@@ -4610,7 +4551,7 @@ onCharacterSelectionChanged(() => loadSelectedChat());
 // Messages and metadata
 
 function indexOfMessage(ref: ChatRef, chat: Chat, id: string): number {
-    return positionOf(keyOf(ref.chaId, ref.chatId), chat, id);
+    return messagePositions.positionOf(keyOf(ref.chaId, ref.chatId), chat, id);
 }
 
 /** An owned copy of an anchor (a caller may reuse its object). */
@@ -4636,7 +4577,7 @@ export function appendMessage(
     const chat = requireChat(ref);
     const messages = clone<Message[]>(Array.isArray(input) ? input : [input as DeepReadonly<Message>]);
     const key = keyOf(ref.chaId, ref.chatId);
-    const index = messagePositions.get(key) ?? buildMessagePositions(key, chat);
+    const index = messagePositions.get(key) ?? messagePositions.build(key, chat);
     prepareMessages(messages, index.positions);
     const anchor = ownAnchor(options.anchor ?? { end: true });
     let position: number;
@@ -4659,7 +4600,7 @@ export function appendMessage(
         messages.forEach((message, offset) => index.positions.set(message.chatId!, position + offset));
         index.notifyMissing?.();
     } else {
-        dropMessagePositions(key);
+        messagePositions.drop(key);
     }
     changed(key);
     enqueueLocalEdit(ref, { op: "append", messages: clone(messages), anchor }, { absent: true });
@@ -4689,7 +4630,7 @@ export function replaceMessage(ref: ChatRef, input: DeepReadonly<Message>) {
     planChatRefusalRelease(ref);
     const before = { value: clone(chat.message[index]) };
     chat.message[index] = message;
-    dropMessagePositions(keyOf(ref.chaId, ref.chatId));
+    messagePositions.drop(keyOf(ref.chaId, ref.chatId));
     changed(keyOf(ref.chaId, ref.chatId));
     enqueueLocalEdit(ref, { op: "setMessage", message: clone(message) }, before);
 }
@@ -5057,7 +4998,7 @@ function applyRemoval(ref: ChatRef, chat: Chat, present: readonly string[], mark
     }
     adjustWindowCount(ref, write - chat.message.length);
     chat.message.length = write;
-    dropMessagePositions(keyOf(ref.chaId, ref.chatId));
+    messagePositions.drop(keyOf(ref.chaId, ref.chatId));
     changed(keyOf(ref.chaId, ref.chatId));
     enqueueLocalEdit(ref, { op: "remove", ids: [...removing], ...mark }, before);
     if (removing.size > 0) {
@@ -5109,7 +5050,7 @@ export function restoreUnsentRemoval(
     restored.forEach((message) => dropInvalidTranslation(message));
     for (const message of restored) chat.message.push(message);
     adjustWindowCount(ref, restored.length);
-    dropMessagePositions(key);
+    messagePositions.drop(key);
     changed(key);
     staleChats.add(key);
     if (entry.ops.length === 0 && !entry.create && !entry.resend && !inflight.has(key)) {
@@ -5631,7 +5572,7 @@ export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
     delete chat.activeStreamingDisplayOptimizationMode;
     planChatRefusalRelease(ref);
     settleHypaV3Data(keyOf(ref.chaId, ref.chatId), chat, heldChat(ref), chat.memoryMode);
-    dropMessagePositions(keyOf(ref.chaId, ref.chatId));
+    messagePositions.drop(keyOf(ref.chaId, ref.chatId));
     const retained = new Set(chat.message.map((message) => message.chatId));
     const removesCandidates = heldChat(ref)!.message.some(
         (message) =>
@@ -6221,7 +6162,7 @@ export function assembleChats(
         delete held[key];
         bumpChatMembership(key.slice(1));
     }
-    for (const key of messagePositions.keys()) dropMessagePositions(key);
+    messagePositions.clear();
     loadedKeys.clear();
     pins.clear();
     lastUse.clear();
@@ -6754,7 +6695,7 @@ export function normalizeNewCharacter(chaId: string, indexHint?: number) {
         insertChat(chaId, 0, { id: uuidv4(), message: [], note: "", name: "Chat 1", localLore: [] });
     }
     for (const chat of chatsOf(chaId)) {
-        dropMessagePositions(keyOf(chaId, chat.id!));
+        messagePositions.drop(keyOf(chaId, chat.id!));
         prepareChatInput(chat, character);
         chat.message ??= [];
         prepareMessages(chat.message);
@@ -7323,7 +7264,7 @@ function adoptCandidateRows(group: SentChatGroup, result: ChatGroupResult, previ
     let updated = false;
     let queuedChanged = false;
     for (const correction of result.candidateRows) {
-        const message = chat.message[positionOf(group.key, chat, correction.id)];
+        const message = chat.message[messagePositions.positionOf(group.key, chat, correction.id)];
         if (!message) continue;
         if (correction.cleared) {
             clearCandidateSnapshots(message);
@@ -7617,7 +7558,7 @@ function adoptMessageIds(group: SentChatGroup, ids: readonly string[]) {
     }
     const ref = { chaId: group.characterId, chatId: group.chatId };
     const chat = heldChat(ref);
-    dropMessagePositions(group.key);
+    messagePositions.drop(group.key);
     const firstRename = new Map([...renames].map(([id, values]) => [id, values[0]]));
     if (chat) {
         for (const message of chat.message) {
@@ -8195,7 +8136,7 @@ function applyRemoteChat(server: RemoteChat, preserveTail = false) {
                 : preserveTail
                   ? projectChatTail(ref, server.data)
                   : { data: server.data, window: undefined };
-            dropMessagePositions(key);
+            messagePositions.drop(key);
             holdingOf(server.characterId).chats[slot(server.id)] = ownChatRead(copy.data, heldChat(ref));
             noteWindow(ref, copy.window);
             if (!server.window && copy.window && (copy.window.hasOlder || copy.window.hasNewer)) {
@@ -9778,7 +9719,7 @@ function installRead(
     } else {
         staleChats.delete(key);
     }
-    dropMessagePositions(key);
+    messagePositions.drop(key);
     holding.chats[slot(id)] = chat;
     noteWindow(ref, window);
     delete holding.summaries[slot(id)];
@@ -10148,7 +10089,7 @@ export async function loadChatWindow(
             recordChatInstall(key);
         }
         holdChatRevision(key, answer.revision);
-        dropMessagePositions(key);
+        messagePositions.drop(key);
         noteWindow(ref, {
             startIndex,
             totalMessages: answer.totalMessages,
@@ -10263,7 +10204,7 @@ export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<C
                     recordChatInstall(key);
                 }
                 holdChatRevision(key, answer.revision);
-                dropMessagePositions(key);
+                messagePositions.drop(key);
                 noteWindow(ref, {
                     startIndex: answer.startIndex,
                     totalMessages: answer.totalMessages,
@@ -10402,7 +10343,7 @@ export function trimLoadedChats(trimNoticed = false) {
             const [chaId, id] = key.split("\u0000");
             const ref = { chaId, chatId: id };
             if (!heldChat(ref) || !isMember(ref)) {
-                dropMessagePositions(key);
+                messagePositions.drop(key);
                 loadedKeys.delete(key);
                 continue;
             }
@@ -10417,7 +10358,7 @@ export function trimLoadedChats(trimNoticed = false) {
         for (const { chaId, id } of candidates.slice(0, candidates.length - MAX_LOADED_CHATS)) {
             const holding = holdingAt(chaId)!;
             holding.summaries[slot(id)] = metaOf(holding.chats[slot(id)]);
-            dropMessagePositions(keyOf(chaId, id));
+            messagePositions.drop(keyOf(chaId, id));
             delete holding.chats[slot(id)];
             loadedKeys.delete(keyOf(chaId, id));
         }

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { observeMessagePositions } from "src/ts/storage/tests/observeMessagePositions";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
@@ -303,7 +304,7 @@ it("waits for the full transcript before enabling summary reroll or showing the 
     );
 });
 
-it("checks covered messages through one shared index and follows missing or removed IDs", () => {
+it("checks covered messages through one shared index and follows missing or removed IDs", async () => {
     const messages = Array.from({ length: 16 }, (_, i) => ({ role: "user" as const, data: "test", chatId: "m" + i }));
     const rows = Array.from({ length: 4 }, (_, i) => ({
         ...summaries()[0],
@@ -314,12 +315,12 @@ it("checks covered messages through one shared index and follows missing or remo
         message: messages,
         hypaV3Data: { summaries: rows },
     });
-    const before = chatStore.messagePositionStats();
+    const measurePositions = await observeMessagePositions();
     const { target } = open(withData);
-    const after = chatStore.messagePositionStats();
-    expect(after.builds - before.builds).toBe(1);
+    const after = measurePositions();
+    expect(after.builds).toBe(1);
     // One lookup per covered message and one for the footer.
-    expect(after.lookups - before.lookups).toBe(messages.length + 1);
+    expect(after.lookups).toBe(messages.length + 1);
     const disabled = () =>
         [...target.querySelectorAll<HTMLButtonElement>("button:has(.lucide-refresh-cw)")].map(
             (button) => button.disabled,

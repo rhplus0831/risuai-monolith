@@ -436,7 +436,7 @@
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,networkDeltaClient.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {
@@ -623,7 +623,7 @@
       "guide": "llm-credentials"
     },
     {
-      "match": "src/ts/storage/{chatEdits,chatFieldDraft.svelte,localLoreDraft.svelte,loreOverridesDraft.svelte,messageEditorDrafts.svelte}.ts",
+      "match": "src/ts/storage/{chatEdits,chatFieldDraft.svelte,localLoreDraft.svelte,loreOverridesDraft.svelte,messageEditorDrafts.svelte,messagePositions}.ts",
       "guide": "chat-store"
     },
     { "match": "src/ts/storage/tests/editChat.ts", "guide": "chat-store" },

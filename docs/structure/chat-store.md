@@ -69,9 +69,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### By-id ops
 
-- By-id reads and writes share `positionOf`'s index with translation and the transcript through `heldMessageById` and
-  `messagePositionOf`. `appendMessage` extends the index for tail inserts and drops it for inserts that shift existing
-  rows. Both paths notify readers of cached misses.
+- By-id reads and writes share the `MessagePositions.positionOf` index (`src/ts/storage/messagePositions.ts`) with
+  translation and the transcript through `heldMessageById` and `messagePositionOf`. `appendMessage` extends the index
+  for tail inserts and drops it for inserts that shift existing rows. Both paths notify readers of cached misses.
 - Which ops apply on a stale revision and which need the current one is the `ChatOp` contract in `shared/chats.ts`,
   enforced by the server ([chat writes](server-resources.md#chat-writes-and-checkpoints)) and the
   [restore floor](chat-checkpoints.md#restore-floor). A `remove` may carry `retract`,

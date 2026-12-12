@@ -1,3 +1,4 @@
+import { observeMessagePositions } from "./observeMessagePositions";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../../shared/chats.ts";
@@ -963,8 +964,9 @@ describe("feed patches through the tab save adapter", () => {
     it("applies successive row diffs without reads or rebuilding positions, then applies mixed whole rows and metadata", async () => {
         const prefix = "x".repeat(100 * 1024) + "😀";
         const b = await boot({ messages: [m("a", "A"), { ...m("b", prefix, "char"), saying: "gone" }, m("c", "C")] });
+        const measurePositions = await observeMessagePositions();
         expect(b.chat.messagePositionOf(refK, "b")).toBe(1);
-        const positions = b.chat.messagePositionStats();
+        const positions = measurePositions();
         const generationInfo = { model: "remote", outputTokens: 34 };
         const steps: { ops: ChatOp[]; row: Message }[] = [
             {
@@ -996,7 +998,7 @@ describe("feed patches through the tab save adapter", () => {
             expect(b.chat.heldChatRevision(refK)).toBe(entry.revision);
             expect(b.chat.isChatBehind(refK)).toBe(false);
             expect(b.chat.messagePositionOf(refK, "b")).toBe(1);
-            expect(b.chat.messagePositionStats().builds).toBe(positions.builds);
+            expect(measurePositions().builds).toBe(positions.builds);
             await b.sync.flushResources();
             await vi.advanceTimersByTimeAsync(1500);
             expect(reads(b)).toEqual([]);

@@ -1,3 +1,4 @@
+import { observeMessagePositions } from "./observeMessagePositions";
 import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageTranslation } from "../../../../shared/database.ts";
@@ -676,22 +677,18 @@ describe("message positions", () => {
 
     afterEach(() => vi.unstubAllGlobals());
 
-    const since = (chat: ChatModule, before: ReturnType<ChatModule["messagePositionStats"]>) => {
-        const after = chat.messagePositionStats();
-        return { builds: after.builds - before.builds, lookups: after.lookups - before.lookups };
-    };
-
     it("appends a hook's fresh tail messages with one position build and ordered anchors", async () => {
         const { chat, ref, take } = await boot();
+        const measurePositions = await observeMessagePositions();
         const baseline = chat.captureChatBaseline(ref);
         const added = Array.from({ length: 8 }, (_, index) => m(`new-${index}`, `New ${index}`));
         const result = clone(baseline.chat);
         result.message.push(...added);
-        const before = chat.messagePositionStats();
+        const before = measurePositions();
 
         chat.applyChatResult(baseline, result);
 
-        expect(since(chat, before).builds).toBeLessThanOrEqual(1);
+        expect(measurePositions(before).builds).toBeLessThanOrEqual(1);
         expect(chat.findChat(ref)!.message).toEqual([...baseline.chat.message, ...added]);
         expect(take().groups.map((group) => group.ops)).toEqual([
             added.map((message, index) => ({
@@ -704,25 +701,26 @@ describe("message positions", () => {
 
     it("caches repeated misses and finds ids after append, insertion and rename", async () => {
         const { chat, ref } = await boot();
-        const before = chat.messagePositionStats();
+        const measurePositions = await observeMessagePositions();
+        const before = measurePositions();
         for (let repeat = 0; repeat < 4; repeat++) {
             expect(chat.messagePositionOf(ref, "new-tail")).toBe(-1);
             expect(chat.heldMessageById(ref, "new-tail")).toBeUndefined();
         }
-        expect(since(chat, before).builds).toBeLessThanOrEqual(1);
+        expect(measurePositions(before).builds).toBeLessThanOrEqual(1);
 
         chat.appendMessage(ref, m("new-tail", "Tail"));
         expect(chat.messagePositionOf(ref, "new-tail")).toBe(3);
         expect(chat.heldMessageById(ref, "new-tail")).toEqual(m("new-tail", "Tail"));
 
-        const cached = chat.messagePositionStats();
+        const cached = measurePositions();
         for (const id of ["inserted", "renamed"]) {
             for (let repeat = 0; repeat < 4; repeat++) {
                 expect(chat.messagePositionOf(ref, id)).toBe(-1);
                 expect(chat.heldMessageById(ref, id)).toBeUndefined();
             }
         }
-        expect(since(chat, cached).builds).toBe(0);
+        expect(measurePositions(cached).builds).toBe(0);
         chat.appendMessage(ref, m("inserted", "Between A and B"), { anchor: { after: "a" } });
         expect(chat.messagePositionOf(ref, "inserted")).toBe(1);
         expect(chat.heldMessageById(ref, "inserted")).toEqual(m("inserted", "Between A and B"));
@@ -806,21 +804,22 @@ describe("message positions", () => {
         "shares one lazy index across 200 streamed tail updates in a %i-message chat",
         async (count) => {
             const { chat, ref, server } = await boot();
-            const before = chat.messagePositionStats();
+            const measurePositions = await observeMessagePositions();
+            const before = measurePositions();
             chat.replaceChat(ref, {
                 ...clone(chat.findChat(ref)!),
                 message: Array.from({ length: count }, (_, index) => m(`row-${index}`, `text-${index}`, "char")),
             });
-            expect(since(chat, before)).toEqual({ builds: 0, lookups: 0 });
+            expect(measurePositions(before)).toEqual({ builds: 0, lookups: 0 });
             const messageId = `row-${count - 1}`;
             expect(
                 chat.applyServerGeneration(ref, { jobId: "J", messageId, generationId: "g", text: "reply-0", seq: 0 }),
             ).toBe(true);
-            expect(since(chat, before).builds).toBe(1);
+            expect(measurePositions(before).builds).toBe(1);
 
             // A burst shares the stream buffer; later updates each get their own controlled frame.
             for (let seq = 1; seq < 200; seq++) {
-                const lookups = chat.messagePositionStats().lookups;
+                const lookups = measurePositions().lookups;
                 const applied =
                     seq % 2 === 0
                         ? chat.applyServerGeneration(ref, {
@@ -841,14 +840,14 @@ describe("message positions", () => {
                               text: `reply-${seq}`,
                           });
                 expect(applied).toBe(true);
-                expect(chat.messagePositionStats().lookups).toBeGreaterThan(lookups);
+                expect(measurePositions().lookups).toBeGreaterThan(lookups);
                 if (seq < 10) {
                     expect(chat.findChat(ref)!.message[count - 1].data).toBe("reply-0");
                     expect(frames).toHaveLength(1);
                 } else {
-                    const beforeFrame = chat.messagePositionStats();
+                    const beforeFrame = measurePositions();
                     frames.shift()!(0);
-                    expect(since(chat, beforeFrame).builds).toBe(0);
+                    expect(measurePositions(beforeFrame).builds).toBe(0);
                     expect(chat.findChat(ref)!.message[count - 1].data).toBe(`reply-${seq}`);
                 }
             }
@@ -856,53 +855,55 @@ describe("message positions", () => {
             expect(chat.messagePositionOf(ref, messageId)).toBe(count - 1);
             expect(chat.heldMessageById(ref, messageId)).toMatchObject({ chatId: messageId, data: "reply-199" });
             expect(chat.findChat(ref)!.message[count - 2].data).toBe(`text-${count - 2}`);
-            expect(since(chat, before).builds).toBe(1);
+            expect(measurePositions(before).builds).toBe(1);
         },
     );
 
     it("keeps the index across a tail append and rebuilds once after removal and chat replacement", async () => {
         const { chat, ref } = await boot();
+        const measurePositions = await observeMessagePositions();
         const stream = (seq: number, text: string, jobId = "J", generationId = "g") =>
             chat.applyServerGeneration(ref, { jobId, generationId, messageId: "c", seq, text });
-        const before = chat.messagePositionStats();
+        const before = measurePositions();
         expect(stream(0, "first")).toBe(true);
-        expect(since(chat, before).builds).toBe(1);
+        expect(measurePositions(before).builds).toBe(1);
 
         chat.appendMessage(ref, m("d", "D"));
-        const appended = chat.messagePositionStats();
+        const appended = measurePositions();
         expect(stream(1, "after append")).toBe(true);
         frames.shift()!(0);
         expect(chat.messagePositionOf(ref, "c")).toBe(2);
         expect(chat.heldMessageById(ref, "c")!.data).toBe("after append");
         expect(chat.findChat(ref)!.message[3].data).toBe("D");
-        expect(since(chat, appended).builds).toBe(0);
+        expect(measurePositions(appended).builds).toBe(0);
 
         chat.removeMessagesUnasked(ref, ["a"]);
-        const removed = chat.messagePositionStats();
+        const removed = measurePositions();
         expect(stream(2, "after removal")).toBe(true);
         frames.shift()!(0);
         expect(chat.messagePositionOf(ref, "c")).toBe(1);
         expect(texts(chat.findChat(ref))).toEqual(["B", "after removal", "D"]);
-        expect(since(chat, removed).builds).toBe(1);
-        const missing = chat.messagePositionStats();
+        expect(measurePositions(removed).builds).toBe(1);
+        const missing = measurePositions();
         expect(chat.messagePositionOf(ref, "a")).toBe(-1);
-        expect(since(chat, missing)).toEqual({ builds: 0, lookups: 1 });
+        expect(measurePositions(missing)).toEqual({ builds: 0, lookups: 1 });
 
         chat.endServerJob("J");
         chat.replaceChat(ref, {
             ...clone(chat.findChat(ref)!),
             message: [m("b", "replacement B"), m("c", "replacement C", "char"), m("d", "replacement D")],
         });
-        const replaced = chat.messagePositionStats();
+        const replaced = measurePositions();
         expect(stream(0, "after replacement", "J2", "g2")).toBe(true);
         expect(chat.messagePositionOf(ref, "c")).toBe(1);
         expect(chat.heldMessageById(ref, "c")!.data).toBe("after replacement");
         expect(texts(chat.findChat(ref))).toEqual(["replacement B", "after replacement", "replacement D"]);
-        expect(since(chat, replaced).builds).toBe(1);
+        expect(measurePositions(replaced).builds).toBe(1);
     });
 
     it("shares one rebuilt index with job hydration and patch tails while restoring newer streamed text", async () => {
         const { chat, ref, server } = await boot();
+        const measurePositions = await observeMessagePositions();
         for (const messageId of ["a", "c"]) {
             chat.applyServerGeneration(ref, {
                 jobId: "J",
@@ -921,11 +922,11 @@ describe("message positions", () => {
                 ops: [{ op: "meta", set: { note: "server note" } }],
             },
         ]);
-        const hydrated = chat.messagePositionStats();
+        const hydrated = measurePositions();
         expect(chat.hydrateChat(server.chat("c", "k")!, { jobId: "J", streaming })).toBe(true);
         expect(texts(chat.findChat(ref))).toEqual(["live-a", "B", "live-c"]);
-        expect(since(chat, hydrated).builds).toBe(1);
-        expect(since(chat, hydrated).lookups).toBeGreaterThanOrEqual(2);
+        expect(measurePositions(hydrated).builds).toBe(1);
+        expect(measurePositions(hydrated).lookups).toBeGreaterThanOrEqual(2);
 
         const baseRevision = chat.heldChatRevision(ref)!;
         server.chatBatch([
@@ -936,7 +937,7 @@ describe("message positions", () => {
                 ops: [{ op: "append", messages: [m("d", "D")], anchor: { end: true } }],
             },
         ]);
-        const patched = chat.messagePositionStats();
+        const patched = measurePositions();
         expect(
             chat.hydrateChatPatch(
                 {
@@ -950,15 +951,16 @@ describe("message positions", () => {
                 { jobId: "J", streaming },
             ),
         ).toBe("applied");
-        expect(since(chat, patched).builds).toBe(1);
+        expect(measurePositions(patched).builds).toBe(1);
         expect(chat.messagePositionOf(ref, "d")).toBe(3);
         expect(chat.heldMessageById(ref, "c")!.data).toBe("live-c");
         expect(texts(chat.findChat(ref))).toEqual(["live-a", "B", "live-c", "D"]);
-        expect(since(chat, patched).builds).toBe(1);
+        expect(measurePositions(patched).builds).toBe(1);
     });
 
     it("rebuilds once after normalizing a new character's message ids", async () => {
         const { chat, records } = await boot();
+        const measurePositions = await observeMessagePositions();
         const refN = { chaId: "n", chatId: "new-chat" };
         chat.installCharacterChats(
             "n",
@@ -980,10 +982,10 @@ describe("message positions", () => {
         );
         records.insertCharacterRecords([{ chaId: "n", name: "N" }]);
         expect(chat.messagePositionOf(refN, "stable")).toBe(0);
-        const before = chat.messagePositionStats();
+        const before = measurePositions();
         chat.normalizeNewCharacter("n");
         expect(chat.messagePositionOf(refN, "stable")).toBe(0);
-        expect(since(chat, before).builds).toBe(1);
+        expect(measurePositions(before).builds).toBe(1);
         expect(chat.heldMessageById(refN, "dup")!.data).toBe("First duplicate");
         const normalized = chat.findChat(refN)!;
         const renamed = normalized.message[2].chatId!;
@@ -991,13 +993,14 @@ describe("message positions", () => {
         expect(chat.messagePositionOf(refN, renamed)).toBe(2);
         expect(chat.heldMessageById(refN, renamed)!.data).toBe("Second duplicate");
         expect(chat.heldMessageById(refN, normalized.message[3].chatId!)!.data).toBe("Missing id");
-        expect(since(chat, before).builds).toBe(1);
+        expect(measurePositions(before).builds).toBe(1);
     });
 
     it.each(["create", "replace"] as const)(
         "rebuilds once when a server %s acknowledgment adopts a renamed message id",
         async (op) => {
             const { chat, ref, take, ack, server } = await boot();
+            const measurePositions = await observeMessagePositions();
             const target = op === "create" ? { chaId: "c", chatId: "new-chat" } : ref;
             const data = {
                 id: target.chatId,
@@ -1014,18 +1017,18 @@ describe("message positions", () => {
             expect(renamed).not.toBe("optimistic");
             expect(chat.messagePositionOf(target, "stable")).toBe(0);
             expect(chat.heldMessageById(target, "optimistic")!.data).toBe("Renamed row");
-            const before = chat.messagePositionStats();
+            const before = measurePositions();
             ack(work, result);
             // This unchanged id must also see the structural invalidation.
             expect(chat.messagePositionOf(target, "stable")).toBe(0);
-            expect(since(chat, before).builds).toBe(1);
+            expect(measurePositions(before).builds).toBe(1);
             expect(chat.messagePositionOf(target, renamed)).toBe(1);
             expect(chat.heldMessageById(target, renamed)).toMatchObject({ chatId: renamed, data: "Renamed row" });
-            const edited = chat.messagePositionStats();
+            const edited = measurePositions();
             chat.setMessageText(target, renamed, "Edited under adopted id");
-            expect(since(chat, edited).builds).toBe(0);
+            expect(measurePositions(edited).builds).toBe(0);
             expect(chat.heldMessageById(target, renamed)!.data).toBe("Edited under adopted id");
-            expect(since(chat, before).builds).toBe(1);
+            expect(measurePositions(before).builds).toBe(1);
             expect(chat.messagePositionOf(target, "optimistic")).toBe(-1);
         },
     );

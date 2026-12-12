@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { observeMessagePositions } from "src/ts/storage/tests/observeMessagePositions";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat, MessageTranslation } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -203,27 +204,28 @@ afterEach(() => {
 describe("heldMessage", () => {
     it("shares the position index and returns the current row after insertion, replacement and removal", async () => {
         const { chat, stored } = await boot();
-        const before = chat.messagePositionStats();
+        const measurePositions = await observeMessagePositions();
+        const before = measurePositions();
         expect(stored.heldMessage(ref, "a")).toMatchObject({ chatId: "a", data: "A" });
         expect(stored.heldMessage(ref, "b")).toMatchObject({ chatId: "b", data: "B" });
-        expect(chat.messagePositionStats().builds).toBe(before.builds + 1);
+        expect(measurePositions().builds).toBe(before.builds + 1);
 
         chat.appendMessage(ref, { role: "user", chatId: "x", data: "Inserted" }, { anchor: { start: true } });
-        const inserted = chat.messagePositionStats();
+        const inserted = measurePositions();
         expect(stored.heldMessage(ref, "a")).toMatchObject({ chatId: "a", data: "A" });
         expect(chat.messagePositionOf(ref, "a")).toBe(1);
-        expect(chat.messagePositionStats().builds).toBe(inserted.builds + 1);
+        expect(measurePositions().builds).toBe(inserted.builds + 1);
 
         chat.replaceMessage(ref, { role: "char", chatId: "a", data: "Replacement" });
-        const replaced = chat.messagePositionStats();
+        const replaced = measurePositions();
         expect(stored.heldMessage(ref, "a")).toMatchObject({ chatId: "a", data: "Replacement" });
-        expect(chat.messagePositionStats().builds).toBe(replaced.builds + 1);
+        expect(measurePositions().builds).toBe(replaced.builds + 1);
 
         chat.removeMessagesUnasked(ref, ["a"]);
-        const removed = chat.messagePositionStats();
+        const removed = measurePositions();
         expect(stored.heldMessage(ref, "a")).toBeUndefined();
         expect(stored.heldMessage(ref, "b")).toMatchObject({ chatId: "b", data: "B" });
-        expect(chat.messagePositionStats().builds).toBe(removed.builds + 1);
+        expect(measurePositions().builds).toBe(removed.builds + 1);
     });
 });
 

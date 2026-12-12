@@ -1,3 +1,4 @@
+import { observeMessagePositions } from "src/ts/storage/tests/observeMessagePositions";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { bootMutations, plain, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
@@ -143,9 +144,10 @@ describe("candidate switching through the save adapter", () => {
 
     it("queues one stable-id switch with the mirror revision, applies it optimistically, and preserves the server's newer variable edit", async () => {
         const { fake, chat, sync, switchCandidate, row } = await boot();
+        const measurePositions = await observeMessagePositions();
         const revision = row().candidatesRevision!;
         expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-        const positions = chat.messagePositionStats();
+        const positions = measurePositions();
         fake.chatBatch([
             {
                 characterId: "c",
@@ -158,9 +160,9 @@ describe("candidate switching through the save adapter", () => {
         const pending = switchCandidate(refK, "c", "first");
         try {
             expect(row()).toMatchObject({ data: "First", selected: 0, candidatesRevision: revision + 1 });
-            expect(chat.messagePositionStats()).toEqual({ builds: positions.builds, lookups: positions.lookups + 1 });
+            expect(measurePositions()).toEqual({ builds: positions.builds, lookups: positions.lookups + 1 });
             expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-            expect(chat.messagePositionStats().builds).toBe(positions.builds);
+            expect(measurePositions().builds).toBe(positions.builds);
             expect(plain(chat.findChat(refK)!.scriptstate)).toEqual({ $x: "1", $foreign: "1" });
             await vi.advanceTimersByTimeAsync(0);
             expect(fake.batchBodies().flatMap((body) => body.chats.flatMap((group: any) => group.ops))).toEqual([
@@ -185,6 +187,7 @@ describe("candidate switching through the save adapter", () => {
 
     it("switches to the previous candidate through the screen callback without rebuilding message positions", async () => {
         const { fake, chat, row } = await boot();
+        const measurePositions = await observeMessagePositions();
         let controls: { unReroll: () => Promise<void> } | undefined;
         const children = ["Chat", "Chats", "Suggestion", "CreatorQuote", "ContextMeter"].map(
             (name) => `../../lib/ChatScreens/${name}.svelte`,
@@ -211,12 +214,12 @@ describe("candidate switching through the save adapter", () => {
             flushSync();
             expect(controls).toBeDefined();
             expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-            const positions = chat.messagePositionStats();
+            const positions = measurePositions();
             const pending = controls!.unReroll();
             expect(row()).toMatchObject({ data: "First", selected: 0 });
-            expect(chat.messagePositionStats()).toEqual({ builds: positions.builds, lookups: positions.lookups + 1 });
+            expect(measurePositions()).toEqual({ builds: positions.builds, lookups: positions.lookups + 1 });
             expect(["a", "b", "c"].map((id) => chat.messagePositionOf(refK, id))).toEqual([0, 1, 2]);
-            expect(chat.messagePositionStats().builds).toBe(positions.builds);
+            expect(measurePositions().builds).toBe(positions.builds);
             await pending;
             expect(fake.batchBodies().flatMap((body) => body.chats.flatMap((group: any) => group.ops))).toEqual([
                 { op: "selectCandidate", messageId: "c", candidateId: "first", expect: { candidatesRevision: 1 } },
