@@ -1052,9 +1052,11 @@ it("shares one walk of the characters' chats across reactive memory health reade
     }
 });
 
-it("reuses pinned chat keys when opening a chat or renaming an unrelated chat", async () => {
+it("keeps pinned health when switching chats and ignores a rename of the closed chat", async () => {
     await enableMemory();
     view(a);
+    chat.setChatMeta(other, { pinned: true });
+    status.noteMemoryHealth(other, { ...healthy, storedStale: 1 });
     status.noteJobDone(b, { ...error, code: "memoryRequiredOverCap" });
     const { createProbe } = await import("../storage/tests/reactiveProbe.svelte");
     const reader = createProbe(() => status.memoryHealthStates());
@@ -1062,9 +1064,14 @@ it("reuses pinned chat keys when opening a chat or renaming an unrelated chat", 
 
     chat.selectChat(b.chaId, b.chatId);
     flushSync();
-    chat.setChatMeta(other, { name: "renamed" });
+    const switched = new Map([
+        [keyB, "requiredOverCap"],
+        [keyOther, "staleEvents"],
+    ]);
+    expect(reader.seen.at(-1)).toEqual(switched);
+    chat.setChatMeta(a, { name: "renamed" });
     flushSync();
-    expect(reader.seen).toEqual([new Map(), new Map([[keyB, "requiredOverCap"]])]);
+    expect(reader.seen).toEqual([new Map([[keyOther, "staleEvents"]]), switched]);
 });
 
 it("reads the open chat's health again when a memory task it saw running ends, and answers the facts it holds", async () => {
