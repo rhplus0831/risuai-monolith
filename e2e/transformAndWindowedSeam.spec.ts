@@ -462,8 +462,17 @@ test("a v3 display handler reuses unchanged reloads and invalidates after a plug
             await settle(page);
             const unchanged = observed.exchanges.length;
             await page.reload();
-            await observed.wait(ids(0, 30), unchanged);
-            expectHits(observed, unchanged);
+            // Boot can paint the eight newest rows while the plugin guest is starting.
+            // Those transforms have a different cache key. Verify the full 30-row set with the handler.
+            const registered = () =>
+                observed.exchanges.findIndex(({ request }, i) => i >= unchanged && !!request.handlers);
+            await expect.poll(registered, { timeout: 30_000 }).toBeGreaterThanOrEqual(unchanged);
+            const withHandler = registered();
+            const previews = observed.exchanges.slice(unchanged, withHandler).flatMap(({ request }) => request.targets);
+            expect(previews.length).toBeLessThanOrEqual(8);
+            for (const target of previews) expect(ids(22, 30)).toContain(target.messageId);
+            await observed.wait(ids(0, 30), withHandler);
+            expectHits(observed, withHandler);
             for (const id of ids(0, 30)) await expect(row(page, id)).toContainText("Plugin=FIRST");
 
             await home(page);
