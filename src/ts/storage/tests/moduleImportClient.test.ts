@@ -100,33 +100,45 @@ describe("importModuleOverServer", () => {
 
     it.each([0, 2])("streams %i progress lines and a UTF-8 result using the original Blob once", async (count) => {
         let controller!: ReadableStreamDefaultController<Uint8Array>;
-        const body = new ReadableStream<Uint8Array>({ start: (value) => (controller = value) });
+        let nextRead = deferred();
+        // Disable prefetch so the next pull signals that the reader needs another line, even if it skipped progress.
+        const body = new ReadableStream<Uint8Array>(
+            { start: (value) => (controller = value), pull: () => nextRead.resolve() },
+            { highWaterMark: 0 },
+        );
         vi.mocked(authFetch).mockResolvedValue(new Response(body));
         const file = new Blob(["opaque file bytes"]);
         const onProgress = vi.fn();
-        let settled = false;
-        const importing = importModuleOverServer(file, { onProgress }).finally(() => (settled = true));
+        const importing = importModuleOverServer(file, { onProgress });
+        const outcome = importing.then(
+            (answer) => ({ answer }),
+            (error: unknown) => ({ error }),
+        );
 
-        for (let done = 1; done <= count; done++) {
-            // A progress line straddles chunks; its callback must run before the result is available.
-            const received = deferred();
-            onProgress.mockImplementationOnce(() => received.resolve());
-            const bytes = encoder.encode(line({ done, total: count }));
-            controller.enqueue(bytes.slice(0, 5));
-            controller.enqueue(bytes.slice(5));
-            await received.promise;
-            expect(onProgress).toHaveBeenCalledTimes(done);
-            expect(onProgress).toHaveBeenNthCalledWith(done, done, count);
-            expect(settled).toBe(false);
+        try {
+            for (let done = 1; done <= count; done++) {
+                const bytes = encoder.encode(line({ done, total: count }));
+                controller.enqueue(bytes.slice(0, 5));
+                controller.enqueue(bytes.slice(5));
+                const early = await Promise.race([nextRead.promise, outcome]);
+                if (early && "error" in early) throw early.error;
+                expect(early, "Import finished before its result line").toBeUndefined();
+                expect(onProgress).toHaveBeenCalledTimes(done);
+                expect(onProgress).toHaveBeenNthCalledWith(done, done, count);
+                nextRead = deferred();
+            }
+
+            const answer = { ...result, assetsWritten: count };
+            const bytes = encoder.encode(line(answer));
+            const split = bytes.indexOf(encoder.encode("모")[0]) + 1;
+            controller.enqueue(bytes.slice(0, split));
+            controller.enqueue(bytes.slice(split));
+            controller.close();
+            expect(await importing).toEqual(answer);
+        } finally {
+            controller.error(new Error("Import fixture closed"));
+            await outcome;
         }
-
-        const answer = { ...result, assetsWritten: count };
-        const bytes = encoder.encode(line(answer));
-        const split = bytes.indexOf(encoder.encode("모")[0]) + 1;
-        controller.enqueue(bytes.slice(0, split));
-        controller.enqueue(bytes.slice(split));
-        controller.close();
-        expect(await importing).toEqual(answer);
         expect(onProgress).toHaveBeenCalledTimes(count);
         expect(authFetch).toHaveBeenCalledTimes(1);
         const [url, init] = vi.mocked(authFetch).mock.calls[0];
