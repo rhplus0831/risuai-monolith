@@ -8,7 +8,6 @@ import {
     STRUCTURED_MEMORY_LIMITS,
     isWriterRun,
     sealHypaV3Data,
-    type MemoryFact,
     type MemoryPage,
     type MemoryRun,
 } from "../../../shared/structuredMemory.ts";
@@ -22,6 +21,7 @@ import {
     ResourceValidationError,
 } from "../data/resourceStore.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
+import { memoryFact } from "./memoryFixtures.ts";
 import {
     auxiliaryRun,
     characters,
@@ -1809,20 +1809,9 @@ it("replaces legacy writer indexes once and excludes compact runs from writer qu
 });
 
 it("restores a legacy four-table memory snapshot lacking memory_facts tables and counts unsupportedFacts in health", async () => {
-    const { store, db, dir } = fileStore();
+    const { store, dir } = fileStore();
     seed(store);
-    const fact = (id: string, extra: Partial<MemoryFact> = {}): MemoryFact => ({
-        id,
-        fact: `Fact ${id}`,
-        visibility: "common",
-        holders: [],
-        quote: `Fact ${id}`,
-        provenance: ["z"],
-        sources: [],
-        locked: false,
-        updatedAt: 1,
-        ...extra,
-    });
+    const fact = (id: string) => ({ ...memoryFact(id), provenance: ["z"] });
     const rev1 = write(store, contents(store).revision, { ...records(["z"]), facts: [fact("supported")] });
     const snapshot = path.join(dir, "legacy-snapshot.sqlite");
     await store.backupTo(snapshot);
@@ -1835,7 +1824,7 @@ it("restores a legacy four-table memory snapshot lacking memory_facts tables and
     expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).not.toHaveProperty("unsupportedFacts");
 
     const rev2 = write(store, contents(store).revision, {
-        facts: [fact("supported"), fact("orphan", { unsupported: true })],
+        facts: [fact("supported"), { ...fact("orphan"), unsupported: true }],
     });
     expect(rev2).not.toBe(rev1);
     expect(store.memory.readHealth([{ characterId: "c", chatId: "k" }])[0]).toMatchObject({ unsupportedFacts: 1 });

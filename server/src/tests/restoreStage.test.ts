@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { MEMORY_RECORD_KINDS } from "../../../shared/structuredMemory.ts";
 import { createCheckpointService } from "../data/checkpointService.ts";
 import { createKindRegistry, type ResourceKind } from "../data/kinds.ts";
 import {
@@ -15,7 +16,13 @@ import {
     type ResourceStore,
 } from "../data/resourceStore.ts";
 import { stageValidatedSnapshot, verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
-import { memoryKinds, memoryRecords, memoryTables, writeMemory } from "./memoryFixtures.ts";
+import {
+    memoryFact,
+    memoryKinds,
+    memoryRecords,
+    memoryTables as requiredMemoryTables,
+    writeMemory,
+} from "./memoryFixtures.ts";
 import { INJECTED_COPY_FAILURE, installSnapshot, readSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
 
 const characters: ResourceKind = { name: "characters", schemaVersion: 1, normalize: (v) => v };
@@ -383,11 +390,18 @@ it("refuses a staged header with an unsupported version even when its report mat
     }
 });
 
+const memoryTables = [...requiredMemoryTables, "memory_facts"];
+
+function nativeMemoryRecords(ids: string[], title?: string) {
+    const records = memoryRecords(ids, title);
+    return { ...records, facts: records.pages.map(({ id, title }) => memoryFact(id, `${title} fact ${id}`)) };
+}
+
 async function memoryFixture() {
     const base = fixture();
     const store = createResourceStore({ file: base.source, kinds });
-    const initial = memoryRecords(["z", "a"]);
-    const updated = memoryRecords(["z"], "Updated z");
+    const initial = nativeMemoryRecords(["z", "a"]);
+    const updated = nativeMemoryRecords(["z"], "Updated z");
     const source = path.join(base.dir, "memory-snapshot.sqlite");
     try {
         for (const id of ["z", "a"]) writeMemory(store, id, id, initial);
@@ -404,7 +418,7 @@ function seedLiveMemory(store: ResourceStore) {
     store.applyChanges({
         chats: [{ characterId: "old", chatId: "old", baseRevision: null, ops: [{ op: "create", chat: {} }] }],
     });
-    writeMemory(store, "old", "old", memoryRecords(["live-only"]));
+    writeMemory(store, "old", "old", nativeMemoryRecords(["live-only"]));
 }
 
 function readMemory(store: ResourceStore, characterId = "z", chatId = "z") {
@@ -604,7 +618,7 @@ it("restores an old snapshot with the entire memory table group absent", async (
     }
 });
 
-it.each(memoryTables)("refuses a partial memory group missing %s", async (table) => {
+it.each(requiredMemoryTables)("refuses a partial memory group missing %s", async (table) => {
     const { source, output } = await memoryFixture();
     const db = new DatabaseSync(source);
     db.exec(`DROP TABLE ${table}`);
@@ -664,6 +678,8 @@ it("replaceAll leaves no memory rows belonging to replaced chats", async () => {
 it("maps memory rows to restored chats' fresh seqs with their storage order and revisions", async () => {
     const { dir, source, output, initial, updated } = await memoryFixture();
     const report = await stageValidatedSnapshot(source, output, kinds);
+    const stagedFacts = "SELECT chatSeq, id, visibility, data FROM memory_facts ORDER BY chatSeq, seq";
+    expect(rows(output, stagedFacts)).toEqual(rows(source, stagedFacts));
     const file = path.join(dir, "live.sqlite");
     const store = createResourceStore({ file, kinds });
     try {
@@ -677,7 +693,7 @@ it("maps memory rows to restored chats' fresh seqs with their storage order and 
             const revision = `${epoch}:${seq}:${id === "z" ? 2 : 1}`;
             const contents = store.memory.readContents(id, id)!;
             expect(contents.revision).toBe(revision);
-            for (const kind of memoryKinds) {
+            for (const kind of MEMORY_RECORD_KINDS) {
                 expect(contents[kind].map((record) => record.id)).toEqual(["z", "a"]);
                 const expected = id === "z" ? [updated[kind][0], initial[kind][1]] : initial[kind];
                 for (const record of expected) {
@@ -692,7 +708,7 @@ it("maps memory rows to restored chats' fresh seqs with their storage order and 
             { chatSeq: chats[0].seq, revision: 2 },
             { chatSeq: chats[1].seq, revision: 1 },
         ]);
-        for (const kind of memoryKinds) {
+        for (const kind of MEMORY_RECORD_KINDS) {
             expect(rows(file, `SELECT chatSeq, id FROM memory_${kind} ORDER BY chatSeq, seq`)).toEqual(
                 chats.flatMap(({ seq }) => [
                     { chatSeq: seq, id: "z" },
@@ -853,6 +869,7 @@ it("rolls memory rows back with the chats and epoch when install fails after cop
         const before = memoryTables.map((table) => rows(file, `SELECT * FROM ${table} ORDER BY rowid`));
         const chats = rows(file, "SELECT * FROM chats ORDER BY seq");
         const contents = store.memory.readContents("old", "old");
+        expect(contents?.facts.map(({ id }) => id)).toEqual(["live-only"]);
         const epoch = store.epoch();
         const writes = store.writeCount();
         expect(() => withFailingInstallCopy(() => store.replaceAll(output, report))).toThrow(INJECTED_COPY_FAILURE);

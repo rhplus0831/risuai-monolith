@@ -1,13 +1,28 @@
 // Shared fixtures for the tests that restore structured memory (not a test file itself).
 import { messageSourceHash, type MemoryEventWrite, type MemoryChanges } from "../data/memoryStore.ts";
-import type { MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
+import type { MemoryFact, MemoryPage, MemoryRun, MemoryThread } from "../../../shared/structuredMemory.ts";
 import type { ContextReport } from "../../../shared/contextReport.ts";
 import type { Message } from "../../../shared/database.ts";
 import { memoryAnchorState } from "../../../shared/structuredMemory.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 
+/** The original snapshot group. Older snapshots can omit the separate facts table. */
 export const memoryKinds = ["pages", "events", "threads", "runs"] as const;
 export const memoryTables = ["memory_state", "memory_pages", "memory_events", "memory_threads", "memory_runs"];
+
+export function memoryFact(id: string, fact = `Fact ${id}`): MemoryFact {
+    return {
+        id,
+        fact,
+        visibility: "common",
+        holders: [],
+        quote: fact,
+        provenance: [],
+        sources: [],
+        locked: false,
+        updatedAt: 1,
+    };
+}
 
 /** The same ids in different tables are independent records. */
 export function memoryRecords(ids: string[], title = "Saved 한글 😀") {
