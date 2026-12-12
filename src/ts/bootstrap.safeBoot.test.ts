@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { deferred } from "./storage/tests/fakeResourceServer";
 import { warmModules } from "./storage/tests/mutationStoresHarness";
 import { StoreBackedServer } from "./storage/tests/storeBackedServer";
+import { safeStructuredClone } from "./polyfill";
 import { SAFE_BOOT_KEY, SAFE_BOOT_SETTLE_MS } from "./safeBoot";
 
 // Safe boot through the real `loadData` (`app-shell.md` Boot and Safe boot): the attempt is counted
@@ -100,6 +101,8 @@ beforeAll(
 
 beforeEach(() => {
     vi.resetModules();
+    // main.ts installs the clone before locale loading. Each teardown clears the setup's global stubs.
+    vi.stubGlobal("safeStructuredClone", safeStructuredClone);
     localStorage.clear();
     sessionStorage.clear();
     originalServiceWorker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");

@@ -8,22 +8,8 @@ const { order, read, start } = vi.hoisted(() => ({
     start: vi.fn(),
 }));
 
-vi.mock("./ts/diagnostics/collector", async () => {
-    order.push("collector module");
-    return (await import("./ts/diagnostics/tests/collectorMock")).createCollectorMock({
-        startDiagnosticsCollector: () => order.push("collector start"),
-    });
-});
 vi.mock("./ts/diagnostics/browserLog", () => ({ startBrowserLog: () => order.push("log start") }));
 vi.mock("./ts/diagnostics/trafficMeter", () => ({ startTrafficMeter: () => order.push("meter start") }));
-vi.mock("./ts/storage/bootCache", () => {
-    order.push("data module");
-    return { indexedDbBootCacheStore: vi.fn(), loadBootSnapshot: read };
-});
-vi.mock("./startApp", () => {
-    order.push("startApp module");
-    return { startApp: start };
-});
 vi.mock("./ts/alert", () => {
     throw new Error("Boot data must not import the UI");
 });
@@ -42,6 +28,22 @@ beforeEach(() => {
     start.mockReset();
     order.length = 0;
     vi.stubGlobal("__NODE__", true);
+
+    // resetModules keeps resolved mock factories. Record module evaluation afresh for each page.
+    vi.doMock("./ts/diagnostics/collector", async () => {
+        order.push("collector module");
+        return (await import("./ts/diagnostics/tests/collectorMock")).createCollectorMock({
+            startDiagnosticsCollector: () => order.push("collector start"),
+        });
+    });
+    vi.doMock("./ts/storage/bootCache", () => {
+        order.push("data module");
+        return { indexedDbBootCacheStore: vi.fn(), loadBootSnapshot: read };
+    });
+    vi.doMock("./startApp", () => {
+        order.push("startApp module");
+        return { startApp: start };
+    });
 });
 
 afterEach(() => {
