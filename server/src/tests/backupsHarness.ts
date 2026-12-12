@@ -119,8 +119,10 @@ const materialized = new Set(DEFAULT_RESOURCE_KINDS.filter((k) => k.materialize)
 export const writtenRows = <T extends { kind: string }>(rows: readonly T[]) =>
     rows.filter((r) => !materialized.has(r.kind));
 
-export function defer() {
+/** Pass the test signal for holds that would otherwise block server teardown on timeout. */
+export function defer(signal?: AbortSignal) {
     let resolve!: () => void;
     const promise = new Promise<void>((r) => (resolve = r));
+    signal?.addEventListener("abort", () => resolve(), { once: true });
     return { promise, resolve };
 }

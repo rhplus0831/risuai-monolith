@@ -106,6 +106,31 @@ function holdScrubs() {
     };
 }
 
+/** Hold the copy until the export has actually queued, even if creating its staging folder yields. */
+function holdExportCopy(s: ResourceTestClient, signal: AbortSignal) {
+    const holding = defer(signal);
+    const queued = defer();
+    const { snapshots } = s.context;
+    const exclusive = snapshots.exclusive;
+    const lock = exclusive(() => holding.promise);
+    vi.spyOn(snapshots, "exclusive").mockImplementationOnce(<T>(fn: () => Promise<T>) => {
+        const pending = exclusive(fn);
+        queued.resolve();
+        return pending;
+    });
+    return {
+        async wait(exporting: Promise<unknown>) {
+            expect(await Promise.race([queued.promise.then(() => "queued"), exporting.then(() => "finished")])).toBe(
+                "queued",
+            );
+        },
+        release() {
+            holding.resolve();
+            return lock;
+        },
+    };
+}
+
 const { defaultServer } = createBackupHarness();
 
 describe("POST /api/backups/export", () => {
@@ -422,7 +447,7 @@ describe("POST /api/backups/export", () => {
         expect(readdirSync(tmpDir(s))).toEqual([]);
     });
 
-    it("`partial: true` follows the snapshot it archives, not the state before a concurrent image change", async () => {
+    it("includes an image changed while the partial export queues for its database copy", async ({ signal }) => {
         const s = await defaultServer();
         const revision = await s.create(
             "characters",
@@ -431,22 +456,31 @@ describe("POST /api/backups/export", () => {
         );
         await writeAsset(s, "assets/old.png", "OLD");
         await writeAsset(s, "assets/new.png", "NEW");
-        // The image changes before the export snapshots the store (another tab, a job, a plugin).
-        const res = await s.put("characters", "alice", {
-            baseRevision: revision,
-            data: stored("alice", { name: "Alice", image: "assets/new.png" }),
-        });
-        expect(res.status).toBe(200);
-        const records = parseArchive(await exportArchive(s, { partial: true }));
+        const copy = holdExportCopy(s, signal);
+        const exporting = exportArchive(s, { partial: true });
+        let archive: Uint8Array;
+        try {
+            await copy.wait(exporting);
+            const res = await s.put("characters", "alice", {
+                baseRevision: revision,
+                data: stored("alice", { name: "Alice", image: "assets/new.png" }),
+            });
+            expect(res.status).toBe(200);
+        } finally {
+            await copy.release();
+            archive = await exporting;
+        }
+        const records = parseArchive(archive);
+        const extracted = path.join(s.rootDir, "partial.sqlite");
+        writeFileSync(extracted, records[1].data);
+        const alice = readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
+        expect(JSON.parse(alice.text).image).toBe("assets/new.png");
         expect(JSON.parse(records[0].data.toString("utf-8"))).toMatchObject({
             partial: true,
             assets: ["assets/new.png"],
             missing: [],
         });
-        const extracted = path.join(s.rootDir, "partial.sqlite");
-        writeFileSync(extracted, records[1].data);
-        const alice = readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
-        expect(JSON.parse(alice.text).image).toBe("assets/new.png");
+        expect(records.slice(2)).toEqual([{ name: "assets/new.png", data: Buffer.from("NEW") }]);
     });
 
     it("fails the download when a listed asset disappears after the manifest was fixed, and cleans up", async () => {
@@ -495,42 +529,28 @@ describe("POST /api/backups/export", () => {
         },
     );
 
-    it("cleans up an export the client abandoned during preparation, and keeps shutdown waiting until then", async () => {
+    it("keeps shutdown waiting for an export abandoned before its database copy", async ({ signal }) => {
         const s = await defaultServer();
-        const holding = defer();
-        const entered = defer();
-        const lock = s.context.snapshots.exclusive(async () => {
-            entered.resolve();
-            await holding.promise;
-        });
-        await entered.promise;
-        const queued = defer();
-        const exclusive = s.context.snapshots.exclusive;
-        vi.spyOn(s.context.snapshots, "exclusive").mockImplementation(<T>(fn: () => Promise<T>) => {
-            const pending = exclusive(fn);
-            queued.resolve();
-            return pending;
-        });
+        const copy = holdExportCopy(s, signal);
         const controller = new AbortController();
         const pending = s.request(
             "/api/backups/export",
             { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: controller.signal },
             null,
         );
-        // The directory can be visible before makeStaging returns. Wait until preparation has
-        // actually queued its backup; an earlier abort skips the queue and removes staging.
-        await queued.promise;
-        controller.abort();
-        await nextTurn();
-        // Preparation is still queued behind the lock: nothing is removed under it, and the lifetime is held.
-        expect(readdirSync(tmpDir(s))).toHaveLength(1);
         let stopped = false;
-        const stopping = s.context.snapshots.stop().then(() => (stopped = true));
-        await nextTurn();
-        expect(stopped).toBe(false);
-
-        holding.resolve();
-        await lock;
+        let stopping: Promise<boolean>;
+        try {
+            await copy.wait(pending);
+            controller.abort();
+            await nextTurn();
+            expect(readdirSync(tmpDir(s))).toHaveLength(1);
+            stopping = s.context.snapshots.stop().then(() => (stopped = true));
+            await nextTurn();
+            expect(stopped).toBe(false);
+        } finally {
+            await copy.release();
+        }
         const res = await pending;
         expect(res.status).toBe(400);
         expect(await res.json()).toEqual({ error: "Request aborted" });
