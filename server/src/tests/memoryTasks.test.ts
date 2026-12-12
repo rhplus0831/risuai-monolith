@@ -134,6 +134,25 @@ describe("a task's chat memory connection", () => {
 
 describe("a hand-off's run", () => {
     it.each([false, true])(
+        "stops saving and requesting summaries when the chat turns memory off (experimental=%s)",
+        async (useExperimentalImpl) => {
+            const t = harness({ hypaSettings: { useExperimentalImpl, summarizationMaxConcurrent: 1 } });
+            const terminal = t.nextTerminal("k1");
+            handOff(t, "k1", { entries: 4 });
+            const request = await t.provider.request(0);
+            t.write("k1", [{ op: "meta", set: { memoryEnabled: false } }]);
+            request.answer("Obsolete summary");
+            const status = await Promise.race([
+                terminal.then((event) => event.status),
+                t.provider.request(1).then(() => ({ state: "unexpectedProviderRequest" })),
+            ]);
+            expect(status).toMatchObject({ state: "skipped", reason: "memoryOff", done: 0 });
+            expect(t.summaries("k1")).toEqual([]);
+            expect(t.provider.requests).toHaveLength(1);
+        },
+    );
+
+    it.each([false, true])(
         "reads the full chat once per window when rechecking the accepted prefix (early edit: %s)",
         async (editFirst) => {
             const t = harness();

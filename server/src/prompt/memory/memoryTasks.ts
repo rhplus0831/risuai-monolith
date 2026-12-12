@@ -341,9 +341,10 @@ const statusKind = (input: Pick<AnyMemoryTaskInput, "kind">) =>
  *   chat as stored and saved at once: a `meta` write merged onto the stored value, on the admitted
  *   revision (a recreated chat conflicts) and the input's epoch, refused (`writeSkipped`) when the
  *   source generation moved, the merge refuses, the guard drops the value, or the write conflicts.
- *   Each further window and commit checks the stored algorithm; a mismatch latches `notHypaV3`,
- *   cancels queued calls and drains active ones before ending skipped. Then the new summaries'
- *   vectors are warmed (also the saved prefix of a provider failure); a warming failure keeps them.
+ *   Each further window and commit checks the stored chat switch and algorithm. Turning memory off
+ *   (`memoryOff`) or changing algorithms (`notHypaV3`) cancels queued calls and drains active ones
+ *   before ending skipped. Otherwise the task warms the saved summaries' vectors, including a saved
+ *   prefix on provider failure. A warming failure keeps the summaries.
  * - Structured Memory work: the fresh scope's chat and the stored events give the windows below the
  *   ceiling: an automatic task's is the input's, the only thing it takes from the hand-off; a manual
  *   task's is `through`, inclusive, else `writerCeiling` of that chat, else the input's, since a
@@ -1075,11 +1076,16 @@ export function createMemoryTasks(deps: {
         task.total = plan.llmCalls;
         publishRunning(task);
 
-        // A mode mismatch stops admission and saves, but leaves active experimental requests to
-        // return through the executor's drain. Only then may endRunning abort the task's signal.
-        let modeChanged = false;
-        const shouldStop = (chat?: ChatMemoryInput) =>
-            (modeChanged ||= storedAlgorithm(input, chat) !== "hypaMemoryV3");
+        // Latch the first refusal while the executor drains active experimental requests.
+        let stopReason: "memoryOff" | "notHypaV3" | undefined;
+        const shouldStop = (chat?: ChatMemoryInput) => {
+            if (stopReason) return true;
+            const { chaId, chatId } = input.chatRef;
+            const current = chat ?? store.chatMeta(chaId, chatId)?.data;
+            if (current?.memoryEnabled === false) stopReason = "memoryOff";
+            else if (storedAlgorithm(input, current) !== "hypaMemoryV3") stopReason = "notHypaV3";
+            return stopReason !== undefined;
+        };
         const execution = await executeHypaV3Plan(host, prepared, plan, {
             shouldStop,
             progress: (done, total) => {
@@ -1091,7 +1097,7 @@ export function createMemoryTasks(deps: {
         });
         live(task);
         if (shouldStop()) {
-            endRunning(task, "skipped", { reason: "notHypaV3" });
+            endRunning(task, "skipped", { reason: stopReason });
             return;
         }
 

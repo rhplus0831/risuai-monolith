@@ -170,11 +170,11 @@ separate 30 s limit on the flush wait and a 30 s request and body limit after si
 previous fence while the shared save continues. A request timeout frees the slot and leaves Start `uncertain` until feed
 reconciliation or a live retry answer. The server answers `running` for a live task. Cancelling nothing is a no-op.
 
-The `createMemoryTasks` comment lists the start checks, including Plugin-model refusals, and HypaV3's algorithm recheck
-at each window and commit (`notHypaV3`). `requireStructured` does the same for Structured Memory
-(`notStructuredMemory`). A mode change that resolves to the same algorithm leaves queued work valid because
-`memorySettingsFingerprint` hashes resolved settings. See the [writer task](structured-memory/writer.md#the-writer-task)
-for recording and page-update fences.
+The `createMemoryTasks` comment lists the start checks, including Plugin-model refusals. At each window and commit,
+HypaV3 stops if the chat switched memory off (`memoryOff`) or changed algorithms (`notHypaV3`). `requireStructured`
+rechecks the algorithm for Structured Memory (`notStructuredMemory`). A mode change that resolves to the same algorithm
+leaves queued work valid because `memorySettingsFingerprint` hashes resolved settings. See the
+[writer task](structured-memory/writer.md#the-writer-task) for recording and page-update fences.
 
 ### Progress and the stop control
 
