@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChannelHub } from "../../../server/src/jobs/channel.ts";
 import { MAX_PROVIDER_TEXT_CHARS, type GenerationChannelEvent } from "../../../shared/jobs.ts";
+import type { ChatOutputListener } from "../plugins/pluginHooks";
 import type { ChannelTransport } from "./jobChannel";
 import {
     EPOCH,
@@ -124,59 +125,55 @@ describe("the reply tail's callbacks", () => {
         );
     });
 
-    // `chatOutput` walks the live listener set as the tab's own send does (a listener an earlier one
-    // removed does not run, one it added does), gives each listener a plain copy of the speaker and
-    // the chat as they are then with indices looked up again, logs a throw, and answers `true`.
     it("chatOutput runs the live listener set in order with fresh copies and indices, logs a throw, and answers true", async () => {
-        const chat = deps.chats.c.chats[0] as { message: { chatId: string }[] };
-        const original = [...chat.message];
-        const calls: { name: string; messages: number; messageIndex: number; chatIndex: number }[] = [];
-        const listener = (name: string, effect?: () => void) => (arg: unknown) => {
-            const {
-                chat: seen,
-                messageIndex,
-                chatIndex,
-            } = arg as {
-                chat: { message: unknown[] };
-                messageIndex: number;
-                chatIndex: number;
+        const messages = deps.chats.c.chats[0].message!;
+        characterStore.updateCharacter("c", { tags: ["live"] });
+        const calls: { name: string; ids: string[]; tag: string; messageIndex: number; chatIndex: number }[] = [];
+        const listener =
+            (name: string, effect?: ChatOutputListener): ChatOutputListener =>
+            (arg) => {
+                const { char, chat, messageIndex, chatIndex } = arg;
+                const ids = chat.message.map(({ chatId }: { chatId: string }) => chatId);
+                calls.push({ name, ids, tag: char.tags[0], messageIndex, chatIndex });
+                return effect?.(arg);
             };
-            calls.push({ name, messages: seen.message.length, messageIndex, chatIndex });
-            effect?.();
-        };
-        try {
-            const second = listener("second");
-            const third = listener("third");
-            const first = listener("first", () => {
-                hooks.chatOutput.delete(second);
-                hooks.chatOutput.add(() => {
-                    calls.push({ name: "throws", messages: -1, messageIndex: -1, chatIndex: -1 });
-                    throw new Error("listener broke");
-                });
-                hooks.chatOutput.add(third);
-                // The chat changes under the later listeners: a message inserted before the reply.
-                chat.message.unshift({ chatId: "m0" });
-            });
-            hooks.chatOutput.add(first);
-            hooks.chatOutput.add(second);
-            send(callback("out", "chatOutput", { messageId: "m2", speakerId: "c" }));
-            await pump();
-            expect(calls).toEqual([
-                { name: "first", messages: 2, messageIndex: 1, chatIndex: 0 },
-                { name: "throws", messages: -1, messageIndex: -1, chatIndex: -1 },
-                { name: "third", messages: 3, messageIndex: 2, chatIndex: 0 },
-            ]);
-            expect(tx.answers).toEqual([{ type: "answer", id: "out", outcome: "answered", value: true }]);
-            expect(deps.contexts).toEqual([hookContext("out"), hookContext("out"), hookContext("out")]);
-            // The copies are plain (not the live records): a listener's edit of its copy changes nothing.
-            expect(chat.message.map((message) => message.chatId)).toEqual(["m0", "m1", "m2"]);
-            // A speaker the tab no longer has fails the callback as a hook failure.
-            send(callback("gone", "chatOutput", { messageId: "m2", speakerId: "nobody" }));
-            await pump();
-            expect(tx.answers[1]).toEqual(failed("hook", "The chat the output listeners run for is gone"));
-        } finally {
-            chat.message.splice(0, chat.message.length, ...original);
-        }
+        const failure = new Error("listener broke");
+        const second = listener("second");
+        const first = listener("first", ({ chat, char }) => {
+            hooks.chatOutput.delete(second);
+            hooks.chatOutput.add(
+                listener("throws", () => {
+                    throw failure;
+                }),
+            );
+            hooks.chatOutput.add(listener("third"));
+
+            // Only the live insertion should reach later listeners and move the reply index.
+            chat.message[0].chatId = "private message";
+            char.tags[0] = "private tag";
+            messages.unshift({ chatId: "m0" });
+        });
+        hooks.chatOutput.add(first);
+        hooks.chatOutput.add(second);
+        send(callback("out", "chatOutput", { messageId: "m2", speakerId: "c" }));
+        await pump();
+
+        const later = { ids: ["m0", "m1", "m2"], tag: "live", messageIndex: 2, chatIndex: 0 };
+        expect(calls).toEqual([
+            { name: "first", ids: ["m1", "m2"], tag: "live", messageIndex: 1, chatIndex: 0 },
+            { name: "throws", ...later },
+            { name: "third", ...later },
+        ]);
+        expect(messages.map(({ chatId }) => chatId)).toEqual(later.ids);
+        expect(characterStore.findCharacter("c")).toMatchObject({ tags: ["live"] });
+        expect(console.error).toHaveBeenCalledWith(failure);
+        expect(tx.answers).toEqual([{ type: "answer", id: "out", outcome: "answered", value: true }]);
+        expect(deps.contexts).toEqual([hookContext("out"), hookContext("out"), hookContext("out")]);
+
+        // A speaker the tab no longer has fails the callback as a hook failure.
+        send(callback("gone", "chatOutput", { messageId: "m2", speakerId: "nobody" }));
+        await pump();
+        expect(tx.answers[1]).toEqual(failed("hook", "The chat the output listeners run for is gone"));
     });
 
     // The listeners a server job skipped while the tab was away (`done.skipped`) run late for each
