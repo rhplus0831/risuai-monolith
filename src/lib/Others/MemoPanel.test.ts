@@ -8,6 +8,7 @@ import { language } from "src/lang";
 import { alertConfirm, alertSelect, alertError, doingAlert, terminalNotice } from "src/ts/alert";
 import * as jumps from "src/ts/messageSearch.svelte";
 import { hostMode } from "src/ts/network/remoteHost";
+import * as parser from "src/ts/parser/parser.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import * as selection from "src/ts/storage/selection.svelte";
@@ -283,6 +284,24 @@ it("renders memo formatting when the Markdown checkbox is enabled and keeps the 
 
     click(button(labels.edit));
     expect(editor().value).toBe(text);
+});
+
+it("keeps rendered Markdown when pinning a card and reparses only a changed card", () => {
+    install({ original, other });
+    settings.ui.memoMarkdown = true;
+    const parse = vi.spyOn(parser, "parseMarkdownSafe");
+    open();
+    expect(parse).toHaveBeenCalledTimes(2);
+    parse.mockClear();
+
+    click(button(labels.pin, 1));
+    expect(button(labels.unpin)).toBeDefined();
+    expect(parse).not.toHaveBeenCalled();
+
+    chatStore.mergeChatMeta(ref, "memos", { other: { ...other, text: "**Changed**" } });
+    flushSync();
+    expect(dialog()?.querySelector("strong")?.textContent).toBe("Changed");
+    expect(parse).toHaveBeenCalledOnce();
 });
 
 it("strips script, style, form and link markup from Markdown memo cards", () => {

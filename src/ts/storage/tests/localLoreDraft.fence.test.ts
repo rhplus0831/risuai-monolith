@@ -156,6 +156,34 @@ describe("localLoreDraft's write fence", () => {
         expect(mocks.alertError).toHaveBeenCalledTimes(1);
     });
 
+    it("does not serialize an unchanged draft when generation progress changes", () => {
+        useLocalLoreDraft();
+        flushSync();
+        const job = { jobId: "preview", characterId: ref.chaId, chatId: ref.chatId };
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+            for (const at of [1, 2, 3]) {
+                noteGenerationFrame({
+                    ...job,
+                    state: "running",
+                    kind: "preview",
+                    clientId: "other-tab",
+                    startedAt: 1,
+                    at,
+                });
+                flushSync();
+            }
+            noteGenerationFrame({ ...job, state: "ended" });
+            flushSync();
+            const copies = stringify.mock.calls.filter(
+                ([value]) => Array.isArray(value) && value[0]?.content === "first",
+            );
+            expect(copies).toHaveLength(0);
+        } finally {
+            stringify.mockRestore();
+        }
+    });
+
     it("refuses lore changes while a foreign preview runs and saves again after its end", () => {
         const draft = useLocalLoreDraft();
         const job = { jobId: "preview", characterId: ref.chaId, chatId: ref.chatId };

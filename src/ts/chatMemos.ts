@@ -4,7 +4,7 @@ import type { Chat, ChatMemo, Message } from "../../shared/database.ts";
 import type { DeepReadonly } from "../../shared/readonly.ts";
 import { chatWindow, findChat, heldMessageById, mergeChatMeta, type ChatRef } from "./storage/chatStore.svelte";
 
-export type ChatMemoItem = { id: string; memo: DeepReadonly<ChatMemo> };
+export type ChatMemoItem = { readonly id: string; readonly memo: DeepReadonly<ChatMemo> };
 
 export type ChatMemoWriteResult =
     | { ok: true; id: string }
@@ -16,10 +16,19 @@ export type ChatMemoSourceLine =
 
 type MemoMap = DeepReadonly<Chat["memos"]>;
 
+// A merge retains the other cards' live memo objects. Keep their keyed panel items stable too.
+const memoItems = new WeakMap<DeepReadonly<ChatMemo>, ChatMemoItem>();
+
 /** Reads the held memos reactively, ordered by pin, newest creation time, then ascending id. */
 export function listChatMemos(ref: ChatRef): ChatMemoItem[] {
     return Object.entries(findChat(ref)?.memos ?? {})
-        .map(([id, memo]) => ({ id, memo }))
+        .map(([id, memo]) => {
+            const item = memoItems.get(memo);
+            if (item?.id === id) return item;
+            const next = Object.freeze({ id, memo });
+            memoItems.set(memo, next);
+            return next;
+        })
         .sort(
             (a, b) =>
                 Number(b.memo.pinned === true) - Number(a.memo.pinned === true) ||

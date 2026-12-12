@@ -68,12 +68,12 @@ export function createChatFieldDraft<T>(
             $effect(() => {
                 const text = JSON.stringify($state.snapshot(draft.value));
                 const ref = currentChatRef();
-                const fenced = ref !== null && loreWriteFenced(ref);
                 untrack(() => {
                     if (text === synced || !ref || `${ref.chaId}\u0000${ref.chatId}` !== draft.key) {
                         return;
                     }
-                    if (fenced) {
+                    // Check at the write. Progress frames alone must not resnapshot the draft.
+                    if (loreWriteFenced(ref)) {
                         alertError(language.chatGenerating);
                         draft.value = JSON.parse(synced);
                         return;
