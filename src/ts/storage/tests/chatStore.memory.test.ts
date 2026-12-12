@@ -1,7 +1,8 @@
+import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
-import { setupChatStoreTests, boot, clone, ids, type ServerHolder } from "./chatStoreHarness";
+import { setupChatStoreTests, boot, clone, ids, texts, type ServerHolder } from "./chatStoreHarness";
 
 // The chat mutation module (`chatStore.svelte.ts`) on a fresh module graph per test, against the real
 // server store in memory. Covers chat memory modes, cited message deletion, and Structured Memory
@@ -20,14 +21,6 @@ vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).crea
 setupChatStoreTests(serverHolder);
 
 describe("deleting cited messages", () => {
-    function deferred<T>() {
-        let resolve!: (value: T) => void;
-        const promise = new Promise<T>((done) => {
-            resolve = done;
-        });
-        return { promise, resolve };
-    }
-
     it("removes cited messages from the captured chat after selection changes during the coverage read", async () => {
         const { server, chat, ref, selection, take, commit } = await boot();
         const branch = { chaId: "c", chatId: "j" };
@@ -86,8 +79,9 @@ describe("deleting cited messages", () => {
         expect(server.texts("c", "j")).toEqual(["A", "B", "C"]);
     });
 
-    it("removes every confirmed id when a jump moves one outside the held rows", async () => {
-        const { server, chat, ref, commit } = await boot();
+    async function pendingRemoval() {
+        const fixture = await boot();
+        const { server, chat, ref } = fixture;
         const { settings } = await import("../settingsViews.svelte");
         settings.ui.memoryAlgorithmType = "structuredMemory";
         const { alertConfirm } = await import("../../alert");
@@ -110,22 +104,55 @@ describe("deleting cited messages", () => {
             question.resolve();
             return decision.promise;
         });
+        chat.removeMessages(ref, ["b", "c"]);
+        await question.promise;
+        expect(chat.hasChatPin(ref)).toBe(true);
+        return { ...fixture, decision };
+    }
+
+    it("removes every confirmed id when a jump moves one outside the held rows", async () => {
+        const { server, chat, ref, commit, decision } = await pendingRemoval();
         const removed = deferred<readonly string[]>();
-        const stop = chat.onMessagesRemoved((removal) => {
-            if ("ids" in removal) removed.resolve(removal.ids);
-        });
-        try {
-            chat.removeMessages(ref, ["b", "c"]);
-            await question.promise;
-            expect(await chat.loadChatWindow(ref, { startIndex: 0, limit: 2 })).toBe(true);
-            expect(ids(chat.findChat(ref))).toEqual(["a", "b"]);
-            decision.resolve(true);
-            expect(await removed.promise).toEqual(["b", "c"]);
-            expect(commit().work.groups[0].ops).toEqual([{ op: "remove", ids: ["b", "c"], retract: true }]);
-            expect(server.texts("c", "k")).toEqual(["A"]);
-        } finally {
-            stop();
-        }
+        onTestFinished(
+            chat.onMessagesRemoved((removal) => {
+                if ("ids" in removal) removed.resolve(removal.ids);
+            }),
+        );
+        expect(await chat.loadChatWindow(ref, { startIndex: 0, limit: 2 })).toBe(true);
+        expect(ids(chat.findChat(ref))).toEqual(["a", "b"]);
+        decision.resolve(true);
+        expect(await removed.promise).toEqual(["b", "c"]);
+        expect(commit().work.groups[0].ops).toEqual([{ op: "remove", ids: ["b", "c"], retract: true }]);
+        expect(server.texts("c", "k")).toEqual(["A"]);
+    });
+
+    it("ignores a confirmation when a replacement chat reuses the same message ids", async () => {
+        const { server, chat, ref, decision } = await pendingRemoval();
+        const replacement = server.chat("c", "k")!;
+        replacement.data.message[1].data = "New owner's message";
+        chat.assembleChats([{ chaId: "c" }], [replacement], [server.order("c")!]);
+        decision.resolve(true);
+        await vi.dynamicImportSettled();
+
+        expect(texts(chat.findChat(ref))).toEqual(["A", "New owner's message", "C"]);
+        expectNoChatWork(chat);
+    });
+
+    it("refuses the entire confirmed deletion if one message became locked during the prompt", async () => {
+        const { chat, ref, decision } = await pendingRemoval();
+        const { alertError } = await import("../../alert");
+        const { language } = await import("src/lang");
+        vi.mocked(alertError).mockClear();
+        chat.noteRemoteStreaming([
+            { characterId: "c", id: "k", streaming: [{ messageId: "c", generationId: "g", seq: 0 }] },
+        ]);
+        decision.resolve(true);
+        await vi.dynamicImportSettled();
+
+        expect(ids(chat.findChat(ref))).toEqual(["a", "b", "c"]);
+        expectNoChatWork(chat);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+        expect(chat.hasChatPin(ref)).toBe(false);
     });
 
     it("asks before deleting cited messages, preserves a declined delete, and deletes unmarked when coverage fails", async () => {
@@ -164,6 +191,8 @@ describe("deleting cited messages", () => {
                       )
                     : fetch(path, init),
             );
+            const removed = deferred<void>();
+            onTestFinished(chat.onMessagesRemoved(() => removed.resolve()));
             expect(chat.removeMessages(ref, ["a"])).toBeUndefined();
             expect(ids(chat.findChat(ref))).toEqual(["a", "b", "c"]);
             if (answer !== "failed read") {
@@ -173,10 +202,8 @@ describe("deleting cited messages", () => {
                 expect(take().groups).toEqual([]);
                 decision.resolve(answer === "confirmed");
             }
-            // The read may still be running with no question to wait on; a decision leaves only microtasks.
-            if (answer === "failed read")
-                await vi.waitFor(() => expect(ids(chat.findChat(ref))).toEqual(["b", "c"]), { timeout: 10_000 });
-            await vi.dynamicImportSettled();
+            if (answer === "declined") await vi.dynamicImportSettled();
+            else await removed.promise;
             expect(ids(chat.findChat(ref)), answer).toEqual(answer === "declined" ? ["a", "b", "c"] : ["b", "c"]);
             expect(
                 take().groups.map(({ ops }) => ops),
