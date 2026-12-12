@@ -24,7 +24,7 @@
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
     import { translateHTML } from "src/ts/translator/translator";
     import { alertConfirm } from "src/ts/alert";
-    import { currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
     import { capturePluginContext } from "src/ts/plugins/apiV3/pluginContext";
     import type {
         SummaryItemState,
@@ -94,6 +94,9 @@
         translationRef: null,
         rerolledTranslationRef: null,
         chatMemoRefs: null,
+        // A new copy discards all previews, including those waiting for a response.
+        hasPreview: () =>
+            !!(translation || rerolled || rerolledTranslation || isTranslating || isRerolling || isTranslatingRerolled),
     });
 
     let isTranslating = $state(false);
@@ -104,7 +107,11 @@
     let rerolledTranslation = $state<string | null>(null);
 
     $effect.pre(() => {
-        summaryItemStateMap.set(summary, summaryItemState);
+        const current = summary;
+        summaryItemStateMap.set(current, summaryItemState);
+        return () => {
+            summaryItemStateMap.delete(current);
+        };
     });
 
     $effect.pre(() => {
@@ -164,8 +171,8 @@
     function isOrphan(): boolean {
         if (!transcriptComplete) return false;
         const char = currentCharacter;
-        const chat = selectedChat();
-        if (!chat) {
+        const ref = currentChatRef();
+        if (!ref || !findChat(ref)) {
             // The selected chat is loading (the modal closes over it).
             return false;
         }
@@ -175,7 +182,7 @@
                 // Check first message exists
                 if (!getFirstMessage()) return true;
             } else {
-                if (chat.message.findIndex((m) => m.chatId === chatMemo) === -1) return true;
+                if (messagePositionOf(ref, chatMemo) === -1) return true;
             }
         }
 
@@ -217,7 +224,8 @@
     async function getMessageFromChatMemo(chatMemo: string | null): Promise<DeepReadonly<Message> | null> {
         if (!transcriptComplete) return null;
         const char = currentCharacter;
-        const chat = selectedChat();
+        const ref = currentChatRef();
+        const chat = ref && findChat(ref);
         if (!chat) {
             return null;
         }
@@ -232,7 +240,7 @@
             if (!firstMessage) return null;
             msg = { role: "char", data: firstMessage };
         } else {
-            msgIndex = chat.message.findIndex((m) => m.chatId === chatMemo);
+            msgIndex = messagePositionOf(ref, chatMemo);
             if (msgIndex === -1) return null;
             msg = chat.message[msgIndex];
         }

@@ -289,6 +289,36 @@ it("waits for the full transcript before enabling summary reroll or showing the 
     );
 });
 
+it("checks covered messages through one shared index and follows missing or removed IDs", () => {
+    const messages = Array.from({ length: 16 }, (_, i) => ({ role: "user" as const, data: "test", chatId: "m" + i }));
+    const rows = Array.from({ length: 4 }, (_, i) => ({
+        ...summaries()[0],
+        chatMemos: messages.slice(4 * i, 4 * i + 4).map((message) => message.chatId),
+    }));
+    chatStore.replaceChat(withData, {
+        ...findChat(withData)!,
+        message: messages,
+        hypaV3Data: { summaries: rows },
+    });
+    const before = chatStore.messagePositionStats();
+    const { target } = open(withData);
+    const after = chatStore.messagePositionStats();
+    expect(after.builds - before.builds).toBe(1);
+    // One lookup per covered message and one for the footer.
+    expect(after.lookups - before.lookups).toBe(messages.length + 1);
+    const disabled = () =>
+        [...target.querySelectorAll<HTMLButtonElement>("button:has(.lucide-refresh-cw)")].map(
+            (button) => button.disabled,
+        );
+    expect(disabled()).toEqual([false, false, false, false]);
+    chatStore.removeMessages(withData, ["m8"]);
+    flushSync();
+    expect(disabled()).toEqual([false, false, true, false]);
+    chatStore.appendMessage(withData, messages[8]);
+    flushSync();
+    expect(disabled()).toEqual([false, false, false, false]);
+});
+
 it("keeps a previous chat's failed transcript load out of the newly selected chat", async () => {
     vi.useFakeTimers();
     releases.push(() => vi.useRealTimers());
@@ -569,6 +599,42 @@ describe("HypaV3Modal's summary identity after deletion", () => {
         target.querySelector<HTMLButtonElement>("button.border-secondary-600")!.click();
         flushSync();
     }
+
+    it("reuses unchanged rows through consecutive external appends without retaining a pending delete", async () => {
+        const modal = open(withData);
+        const { target } = modal;
+        const editors = () => [...target.querySelectorAll("textarea")];
+        const previous = editors();
+        let answer!: (value: boolean) => void;
+        mocks.alertConfirm.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+        buttonWithIcon(row(target, "one"), "trash-2").click();
+        let remounts = 0;
+        for (const size of [3, 4]) {
+            setChatMeta(withData, { hypaV3Data: { summaries: four().slice(0, size), categories: [] } });
+            flushSync();
+            const current = editors();
+            remounts += previous.filter((editor, i) => current[i] !== editor).length;
+            previous.push(current.at(-1)!);
+        }
+        answer(true);
+        await tick();
+        expect(storedSummaries(withData)).toEqual(["one", "two", "three", "four"]);
+        expect(remounts).toBe(0);
+        modal.type("edited");
+        expect(storedSummaries(withData)).toEqual(["edited", "two", "three", "four"]);
+    });
+
+    it("discards a row's reroll preview when another writer replaces the copy", async () => {
+        const { target } = open(withData);
+        const first = row(target, "one");
+        vi.mocked(summarize).mockResolvedValueOnce("rerolled");
+        buttonWithIcon(first, "refresh-cw").click();
+        for (let i = 0; i < 6; i++) await tick();
+        expect(first.querySelectorAll("textarea")).toHaveLength(2);
+        setChatMeta(withData, { hypaV3Data: { summaries: four(), categories: [] } });
+        flushSync();
+        expect(row(target, "one").querySelectorAll("textarea")).toHaveLength(1);
+    });
 
     it("keeps later selections on their summaries and drops a deleted selection after Delete this", async () => {
         const target = openFour();

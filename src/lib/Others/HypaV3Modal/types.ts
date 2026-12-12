@@ -14,6 +14,7 @@ export interface SummaryItemState {
     translationRef: HTMLTextAreaElement;
     rerolledTranslationRef: HTMLTextAreaElement;
     chatMemoRefs: HTMLButtonElement[];
+    hasPreview: () => boolean;
 }
 
 export interface ExpandedMessageState {

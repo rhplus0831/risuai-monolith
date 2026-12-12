@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { selectedChat } from "src/ts/storage/chatStore.svelte";
+    import { currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { type SerializableHypaV3Data, getCurrentHypaV3Preset } from "src/ts/process/memory/hypav3";
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
@@ -23,7 +23,8 @@
     async function getNextSummarizationTarget(): Promise<DeepReadonly<Message> | null> {
         if (!transcriptComplete) return null;
         const char = currentCharacter;
-        const chat = selectedChat();
+        const ref = currentChatRef();
+        const chat = ref && findChat(ref);
         if (!chat) {
             // The selected chat is loading.
             return null;
@@ -34,7 +35,7 @@
         if (hypaV3Data.summaries.length > 0) {
             const lastSummary = hypaV3Data.summaries.at(-1);
             const lastMemo = summaryMemos(lastSummary).at(-1);
-            const lastMessageIndex = chat.message.findIndex((m) => m.chatId === lastMemo);
+            const lastMessageIndex = lastMemo == null ? -1 : messagePositionOf(ref, lastMemo);
 
             if (lastMessageIndex !== -1) {
                 const next = chat.message[lastMessageIndex + 1] ?? null;

@@ -81,6 +81,7 @@
 
     const currentCharacter = $derived(selectedCharacter());
     const currentChat = $derived(selectedChat());
+    const taskRef = $derived(currentChatRef());
     /**
      * The selected chat's memory data as the chat holds it (read-only). A projection, which a chat can
      * still hold after another algorithm was selected, is no data here: the first edit is a real write.
@@ -126,6 +127,31 @@
         };
     }
 
+    // Keep DOM keys separate from the copy's object identities. A saved copy must still
+    // invalidate pending confirmations and force bulk actions to re-resolve their targets.
+    const rowKeys = new WeakMap<SerializableSummary, symbol>();
+    function rowKey(summary: SerializableSummary) {
+        let key = rowKeys.get(summary);
+        if (!key) {
+            key = Symbol();
+            rowKeys.set(summary, key);
+        }
+        return key;
+    }
+
+    // Only transfer keys between matching positions. Duplicate or missing memo lists are legal.
+    function reuseRows(previous: SerializableSummary[]) {
+        hypaV3Data.summaries.forEach((summary, i) => {
+            const before = previous[i];
+            if (!before || before.text !== summary.text || summaryItemStateMap.get(before)?.hasPreview()) return;
+            const memos = summaryMemos(before);
+            const next = summaryMemos(summary);
+            if (memos.length === next.length && memos.every((id, index) => id === next[index])) {
+                rowKeys.set(summary, rowKey(before));
+            }
+        });
+    }
+
     // Initial values; the effects below keep both in step afterwards.
     let hypaV3Data = $state<SerializableHypaV3Data>(
         untrack(() =>
@@ -135,12 +161,18 @@
         ),
     );
     let syncedHypaV3Text = untrack(() => JSON.stringify($state.snapshot(chatHypaV3Data)));
+    const chatKey = $derived(taskRef && chatStatusKey(taskRef));
+    let syncedChatKey = untrack(() => chatKey);
     $effect.pre(() => {
+        const key = chatKey;
         const text = JSON.stringify($state.snapshot(chatHypaV3Data));
         untrack(() => {
-            if (text !== syncedHypaV3Text) {
+            if (text !== syncedHypaV3Text || key !== syncedChatKey) {
+                const previous = hypaV3Data.summaries;
                 syncedHypaV3Text = text;
                 hypaV3Data = text === undefined ? emptyHypaV3Data() : JSON.parse(text);
+                if (key === syncedChatKey) reuseRows(previous);
+                syncedChatKey = key;
                 bulkEditState.selectedSummaries = new Set();
                 closeTagManager();
             }
@@ -191,7 +223,6 @@
     }
 
     // The selected chat's background memory task: its status line and the manual controls.
-    const taskRef = $derived(currentChatRef());
     const transcript = memoryTranscriptGate(() => taskRef, chatStore);
     const taskStatus = $derived(taskRef ? memoryTaskStatus(taskRef) : null);
     const taskLive = $derived(taskStatus?.state === "queued" || taskStatus?.state === "running");
@@ -1206,7 +1237,7 @@
                 {/if}
 
                 <!-- Summaries List -->
-                {#each hypaV3Data.summaries as summary, i (summary)}
+                {#each hypaV3Data.summaries as summary, i (rowKey(summary))}
                     {#if isSummaryVisible(i)}
                         <!-- Summary Item  -->
                         <ModalSummaryItem
