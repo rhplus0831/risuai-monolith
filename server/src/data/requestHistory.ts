@@ -673,9 +673,9 @@ export function createRequestHistory(options: {
             getJob: open.prepare(`SELECT ${JOB_COLUMNS} FROM jobs WHERE id = ?`),
             jobBytes: open.prepare(`SELECT ${JOB_BYTES_SQL} AS bytes FROM jobs WHERE id = ?`),
             jobTotals: open.prepare(`SELECT COUNT(*) AS rows, COALESCE(SUM(${JOB_BYTES_SQL}), 0) AS bytes FROM jobs`),
-            // Everything from the row `limit` places below the newest one down.
+            // Walk just the excess rows from the oldest end, usually one per admission.
             pruneJobs: open.prepare(
-                `DELETE FROM jobs WHERE seq <= (SELECT seq FROM jobs ORDER BY seq DESC LIMIT 1 OFFSET ?)
+                `DELETE FROM jobs WHERE seq IN (SELECT seq FROM jobs ORDER BY seq LIMIT ?)
                     RETURNING ${JOB_BYTES_SQL} AS bytes`,
             ),
             pruneJobBytes: open.prepare(
@@ -850,7 +850,7 @@ export function createRequestHistory(options: {
             let jobRows = totalJobRows;
             let jobBytes = totalJobBytes;
             if (jobRows > limit) {
-                const removed = s.pruneJobs.all(limit) as { bytes: number | bigint }[];
+                const removed = s.pruneJobs.all(jobRows - limit) as { bytes: number | bigint }[];
                 for (const row of removed) {
                     jobRows--;
                     jobBytes -= Number(row.bytes);

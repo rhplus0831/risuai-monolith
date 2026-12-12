@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import zlib from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { COMPRESS_MIN_BYTES } from "../http/compressedJson.ts";
@@ -30,7 +30,7 @@ import { createResourceTestClient, createSigner, TEST_INDEX_HTML, type ResourceT
 // body limit's 413). The settings: `requestHistoryContent` read when a request begins (a new install
 // starts off; off makes the new row a summary while an older row keeps its content; a record written
 // without it reads as off),
-// `requestHistoryLimit` read at every prune (a cap of 10 prunes at the next write, a value under 10
+// `requestHistoryLimit` cached between provider writes and restores (lowering prunes, a value under 10
 // reads as 10, a record written without it reads as 1,000). The observer's throwing content getter is
 // in `requestCapture.test.ts`, the store's own rules in `requestHistory.test.ts`.
 
@@ -562,6 +562,40 @@ describe("the settings", () => {
         expect(history.get(again)).toMatchObject({ content: false });
         expect(history.get(off)).toMatchObject({ content: false });
         expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("reuses the row cap across history writes until provider settings change", async () => {
+        const { requestHistory: history } = (await server()).context;
+        history.pruneNow();
+        const get = vi.spyOn(StatementSync.prototype, "get");
+        try {
+            history.beginJob({ id: "job", kind: "send", chaId: null, chatId: null });
+            history.begin(row("request", { jobId: "job", content: false }));
+            history.describe("request", { modelId: "model" });
+            history.firstByte("request", 101);
+            history.finish("request", { status: "success" });
+            history.finishJob("job", { status: "done" });
+            expect(get.mock.calls.filter(([kind]) => kind === "providers")).toHaveLength(0);
+        } finally {
+            get.mockRestore();
+        }
+        expect(history.getJob("job")?.status).toBe("done");
+        expect(history.get("request")).toMatchObject({ status: "success", firstByteAt: 101, modelId: "model" });
+    });
+
+    it("uses the restored limit on the first history write in a new epoch", async () => {
+        const s = await server();
+        await setProviders(s, { requestHistoryLimit: 10 });
+        const snapshot = await s.context.snapshots.snapshotNow();
+        await setProviders(s, { requestHistoryLimit: 20 });
+        begin(
+            s,
+            Array.from({ length: 11 }, (_, i) => String(i)),
+        );
+        expect(s.context.requestHistory.stats().rows).toBe(11);
+        expect((await s.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" })).status).toBe(200);
+        begin(s, ["new"]);
+        expect(s.context.requestHistory.stats().rows).toBe(10);
     });
 
     it("requestHistoryLimit prunes immediately when lowered, clamps values under 10 to 10, and defaults to 1,000", async () => {

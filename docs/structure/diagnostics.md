@@ -147,9 +147,9 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   rewriting them. Their bytes still count toward each request and deleting the request removes its prompt. Details and
   shares read both formats. A downgraded server can display only inline prompts.
 - The module header of `server/src/data/requestHistory.ts` and `pruneTo` own the caps, the in-memory totals that skip a
-  prune within them, and which table is pruned. `server/src/app.ts` calls `pruneNow` when the providers record changes,
-  after an epoch change, and in [storage maintenance](self-host-server.md#storage-maintenance), which also vacuums and
-  checkpoints the file.
+  prune within them, and which table is pruned. `server/src/app.ts` caches the row cap until a providers write or epoch
+  change. Both invalidate it immediately and call `pruneNow` (deferred after an epoch change).
+  [Storage maintenance](self-host-server.md#storage-maintenance) also prunes, vacuums and checkpoints the file.
 - The `interceptions` count from `requestChatDataMain` is summary metadata. It survives disabled content capture and
   goes into support shares. The viewer's expanded row shows a positive count as "Inserted prompts".
 - The diagnostics root defaults to `diagnostics/` under the configured save directory. `RISU_DIAGNOSTICS_DIR` resolves

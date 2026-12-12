@@ -574,22 +574,23 @@ export function createServerContext(options: {
     vectorCache.sync(resources.epoch());
     // The LLM request history: diagnostic data in a file of its own, in no snapshot (they copy only
     // `resources.sqlite`) or archive; a restore, an import, or a maintenance leaves it as it is. Its
-    // two settings are `providers` fields, read where they apply: the row cap at every prune (a read
-    // that throws skips that prune), content capture when a request begins. A record or field not
-    // there yet reads as its default.
+    // two settings are `providers` fields. Sample content when a request begins. Cache just the row
+    // cap until a provider write or restore. A failed read skips one prune and retries on the next.
     const providersKind = resourceKinds.get(RESOURCE_KIND.providers);
     const readProviders = (): Record<string, unknown> | undefined =>
         providersKind
             ? (resources.get(providersKind, SINGLETON_RESOURCE_ID)?.data as Record<string, unknown> | undefined)
             : undefined;
+    let historyLimit: number | undefined;
     const requestHistory = createRequestHistory({
         file: path.join(savePath, "data", "request-history.sqlite"),
         maxBytes: parseRequestHistoryMaxBytes(process.env.RISU_REQUEST_HISTORY_MAX_BYTES),
-        limit: () => clampRequestHistoryLimit(readProviders()?.requestHistoryLimit),
+        limit: () => (historyLimit ??= clampRequestHistoryLimit(readProviders()?.requestHistoryLimit)),
     });
     changeFeed.subscribe((event) => {
         if (event.type === "epoch") {
             // Restore installs validated rows without reading their bodies on its commit path.
+            historyLimit = undefined;
             setTimeout(() => {
                 if (!shuttingDown) requestHistory.pruneNow();
             }, 0).unref?.();
@@ -597,6 +598,7 @@ export function createServerContext(options: {
             event.type === "change" &&
             event.changes.resources.some((change) => change.kind === RESOURCE_KIND.providers)
         ) {
+            historyLimit = undefined;
             requestHistory.pruneNow();
         }
     });
