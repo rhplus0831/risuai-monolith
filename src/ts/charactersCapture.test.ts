@@ -537,10 +537,24 @@ it("masks names across inline formatting and in alt and title text, keeping para
 it.each([
     { dialog: "format", answers: [""] },
     { dialog: "persona", answers: ["2", "1", ""] },
-])("cancels chat export when the $dialog choice is dismissed", async ({ answers }) => {
-    const { characters, downloads } = await boot();
+])("cancels export at the $dialog dialog without reading memory or expanding the partial chat", async ({ answers }) => {
+    const { characters, chat, fake, downloads } = await boot();
+    const ref = { chaId: "c", chatId: "k" };
+    expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
+    const before = plain(chat.chatWindow(ref));
+    expect(before).toMatchObject({ startIndex: 1, hasOlder: true, hasNewer: false });
+    fake.requests.length = 0;
     for (const answer of answers) alerts.select.mockResolvedValueOnce(answer);
-    await characters.exportChat({ chaId: "c", chatId: "k" });
+
+    await characters.exportChat(ref);
+
+    expect(alerts.select).toHaveBeenCalledTimes(answers.length);
+    const reads = fake.requests.filter(
+        ({ path }) => path === "/api/resources/read" || path.startsWith("/api/memory/structured/"),
+    );
+    expect(reads).toEqual([]);
+    expect(chat.chatWindow(ref)).toEqual(before);
+    expect(chat.findChat(ref)?.message.map(({ chatId }) => chatId)).toEqual(["b", "c"]);
     expect(downloads).toHaveLength(0);
     expect(alerts.normal).not.toHaveBeenCalled();
     expect(alerts.error).not.toHaveBeenCalled();
