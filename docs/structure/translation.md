@@ -73,6 +73,8 @@
   `setChatTranslationSettings`, `initialChatTranslation`, `importedChatTranslation`.
 - `shared/translation/chatSettings.ts`: shared chat-list fields, defaults and preset fallback;
   `CHAT_TRANSLATION_FIELD_TYPES`, `readChatTranslationSettings`, `resolveTranslatorPreset`, `selectedTranslatorPreset`.
+- `src/ts/translator/translationSlots.ts`: `createTranslationSlots` creates separate FIFO queues for rendered producers
+  and stored requests in the tab.
 - `src/ts/translator/storedTranslation.svelte.ts`: tab requests, display choices and edit sessions;
   `usesStoredTranslation`, `freshTranslation`, `heldMessage`, `requestStoredTranslation`, `followStoredTranslations`,
   `isStoredTranslationPending`, `storedTranslationChoice`, `setStoredTranslationChoice`, `beginStoredTranslationEdit`,
@@ -154,19 +156,22 @@
    tab's committed text. `waitForResourceFlush` bounds the wait to 30 seconds. A timeout stops the request while the
    shared save continues. Generation locks (`GenerationBlockedError`), discarded chat work and refused chat or
    chat-order drafts also stop the request.
-3. After saving, a changed source reports `translationSourceChanged`; changed display ids report `chatBinding.mismatch`.
-   The epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
-   `server/src/translation/runner.ts`, using the body/answer contract in `shared/translation/route.ts`. See
-   `requestStoredTranslation` for the exchange deadline and epoch-mismatch handling. The server run is detached from the
-   tab's exchange.
-4. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
+3. Manual requests after saving and send hand-offs share a FIFO queue. Each tab admits two stored exchanges at a time to
+   leave room for other HTTP/1.1 traffic. The 21-minute deadline includes queueing, authentication and the response
+   body. Expired requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
+4. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
+   display ids and `translationEditPreserved` if a forced replacement would overwrite an intervening hand edit. The
+   epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
+   `server/src/translation/runner.ts` with the contract in `shared/translation/route.ts`. The server run is detached
+   from the tab. See `requestStoredTranslation` for epoch-mismatch handling.
+5. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
    retrying admission after an older source's run. An unforced request for a stale hand-edited translation gets 409
    `staleEditedTranslation`; the tab confirms and retries forced, and a follow reports `translationEditStale`.
-5. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
+6. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
    changed source found there ends the run as `ignored` with no further provider call; a newer-source request ends the
    old run at once and then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
    store refuses a `setTranslation` op for a trashed chat. See [chat trash](chat-checkpoints.md#chat-trash).
-6. A successful `setTranslation` publishes a `chats` resource event. The tab shows the held record as it refreshes;
+7. A successful `setTranslation` publishes a `chats` resource event. The tab shows the held record as it refreshes;
    `isTranslateMessageAnswer` validates the HTTP answer for `heldCatchesUp`, which bounds the refresh wait.
 
 The write carries the translation the run started from (`expectTranslation`). A changed source hash or changed stored

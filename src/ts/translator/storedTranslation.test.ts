@@ -432,7 +432,7 @@ describe("requestStoredTranslation: the request and the wait", () => {
         expect(hoisted.alerts.error).not.toHaveBeenCalled();
     });
 
-    it("bounds the whole exchange at 21 minutes (two server deadlines: a request behind an older text's run waits for both), authentication included, and a request authenticated after the deadline is not sent", async () => {
+    it("bounds the whole exchange at 21 minutes including authentication and skips dispatch after the deadline", async () => {
         vi.useFakeTimers();
         const { stored } = await boot();
         let beforeDispatch: (() => void) | undefined;
@@ -451,6 +451,114 @@ describe("requestStoredTranslation: the request and the wait", () => {
         expect(hoisted.alerts.error).toHaveBeenCalledTimes(1);
         expect(hoisted.alerts.error).toHaveBeenCalledWith(`${language.translationFailed}: No answer in time`);
         expect(() => beforeDispatch!()).toThrow(/No answer in time/);
+    });
+});
+
+describe("stored translation admission", () => {
+    const requestedIds = () => fetchCalls.map(({ init }) => JSON.parse(init.body as string).messageId);
+    const ignored = () => json(200, { outcome: "ignored", translation: null });
+
+    it("shares two slots across manual requests and follows, releasing in FIFO order after the body but before refresh", async () => {
+        vi.useFakeTimers();
+        const { stored, hydrate } = await boot();
+        const body = deferred<unknown>();
+        const second = deferred<Response>();
+        const third = deferred<Response>();
+        const fourth = deferred<Response>();
+        const follow = { report: vi.fn() };
+        const response = json(200, {});
+        vi.spyOn(response, "json").mockReturnValue(body.promise);
+        const responses = [Promise.resolve(response), second.promise, third.promise, fourth.promise];
+        answerWith((_, index) => responses[index] ?? Promise.resolve(ignored()));
+        const a = stored.requestStoredTranslation(ref, "a", { force: true });
+        const b = stored.requestStoredTranslation(ref, "b", { force: false });
+        await vi.advanceTimersByTimeAsync(0);
+        stored.followStoredTranslations(ref, ["c", "d", "e"], follow);
+        const c = stored.requestStoredTranslation(ref, "c", { force: false });
+        expect(stored.requestStoredTranslation(ref, "c", { force: true })).toBe(c);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedIds()).toEqual(["a", "b"]);
+        expect(stored.isStoredTranslationPending(ref, "e")).toBe(true);
+
+        const translation = tr("ㄱ", "A");
+        body.resolve({ outcome: "applied", translation });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedIds()).toEqual(["a", "b", "c"]);
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(true);
+        second.reject(new Error("closed"));
+        await expect(b).resolves.toBe(false);
+        expect(requestedIds()).toEqual(["a", "b", "c", "d"]);
+        fourth.resolve(ignored());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedIds()).toEqual(["a", "b", "c", "d", "e"]);
+        third.resolve(ignored());
+        await expect(c).resolves.toBe(false);
+        expect(hydrate("a", translation)).toBe(true);
+        await vi.advanceTimersByTimeAsync(100);
+        await expect(a).resolves.toBe(true);
+        expect(follow.report).not.toHaveBeenCalled();
+        expect(stored.isStoredTranslationPending(ref, "e")).toBe(false);
+    });
+
+    it("rechecks the saved source and display ids after waiting behind hand-offs", async () => {
+        vi.useFakeTimers();
+        const { stored, chat, selection } = await boot();
+        const gate = deferred<void>();
+        answerWith(async () => {
+            await gate.promise;
+            return ignored();
+        });
+        stored.followStoredTranslations(ref, ["first", "second"], { report: vi.fn() });
+        const a = stored.requestStoredTranslation(ref, "a", { force: true });
+        const b = stored.requestStoredTranslation(ref, "b", { force: false });
+        await vi.advanceTimersByTimeAsync(0);
+        chat.setMessageText(ref, "a", "Changed while waiting");
+        selection.selectPersona("u2");
+        gate.resolve();
+        await expect(Promise.all([a, b])).resolves.toEqual([false, false]);
+        expect(requestedIds()).toEqual(["first", "second"]);
+        expect(hoisted.alerts.error.mock.calls).toEqual([
+            [language.translationSourceChanged],
+            [language.chatBinding.mismatch],
+        ]);
+        expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+        expect(stored.isStoredTranslationPending(ref, "b")).toBe(false);
+    });
+
+    it("does not force a queued replacement over a hand edit received in the meantime", async () => {
+        vi.useFakeTimers();
+        const { stored, hydrate } = await boot({ translation: tr("first edit", "A", { edited: true }) });
+        const gate = deferred<void>();
+        answerWith(async () => {
+            await gate.promise;
+            return ignored();
+        });
+        stored.followStoredTranslations(ref, ["first", "second"], { report: vi.fn() });
+        const work = stored.requestStoredTranslation(ref, "a", { force: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(hydrate("a", tr("second edit", "A", { edited: true }))).toBe(true);
+        gate.resolve();
+        await expect(work).resolves.toBe(false);
+        expect(requestedIds()).toEqual(["first", "second"]);
+        expect(hoisted.alerts.error).toHaveBeenCalledExactlyOnceWith(language.translationEditPreserved);
+    });
+
+    it("expires queued work within the exchange deadline without sending it, leaving both slots available", async () => {
+        vi.useFakeTimers();
+        const { stored } = await boot();
+        const follow = { report: vi.fn() };
+        answerWith(() => new Promise<Response>(() => {}));
+        stored.followStoredTranslations(ref, ["a", "b", "c", "d", "e"], follow);
+        await vi.advanceTimersByTimeAsync(21 * 60 * 1000);
+        expect(requestedIds()).toEqual(["a", "b"]);
+        expect(fetchCalls.every(({ init }) => init.signal?.aborted)).toBe(true);
+        expect(follow.report).toHaveBeenCalledTimes(5);
+        expect(stored.isStoredTranslationPending(ref, "e")).toBe(false);
+        answerWith(async () => ignored());
+        stored.followStoredTranslations(ref, ["d", "e"], follow);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedIds()).toEqual(["a", "b", "d", "e"]);
+        expect(stored.isStoredTranslationPending(ref, "d")).toBe(false);
     });
 });
 

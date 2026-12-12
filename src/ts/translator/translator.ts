@@ -21,6 +21,7 @@ import { currentChatRef, type ChatRef } from "../storage/chatStore.svelte";
 import { get } from "svelte/store";
 import { type customscript } from "../storage/database.svelte";
 import type { TranslatorPreset } from "./presets";
+import { createTranslationSlots } from "./translationSlots";
 import { chatTranslatorPreset, currentTranslatorPreset, globalTranslatorPreset } from "./chatTranslation.svelte";
 import type { TranslatorStep } from "../../../shared/settings.ts";
 import {
@@ -122,43 +123,7 @@ export const LLMCacheStorage = localforage.createInstance({
 let waitTrans = 0;
 
 const MAX_TRANSLATION_WORKERS = 10;
-let translationWorkers = 0;
-const translationWaiters = new Set<() => void>();
-
-function releaseTranslationSlot(): void {
-    const next = translationWaiters.values().next().value;
-    if (next) next();
-    else translationWorkers -= 1;
-}
-
-/** FIFO permits for rendered producers; admission is synchronous, and abort only withdraws a queued acquisition. */
-function acquireTranslationSlot(signal: AbortSignal): Promise<() => void> {
-    signal.throwIfAborted();
-    if (translationWorkers < MAX_TRANSLATION_WORKERS) {
-        translationWorkers += 1;
-        return Promise.resolve(releaseTranslationSlot);
-    }
-    return new Promise((resolve, reject) => {
-        let waiting = true;
-        const remove = () => {
-            if (!waiting) return false;
-            waiting = false;
-            translationWaiters.delete(grant);
-            signal.removeEventListener("abort", onAbort);
-            return true;
-        };
-        const grant = () => {
-            if (remove()) {
-                resolve(releaseTranslationSlot);
-            }
-        };
-        const onAbort = () => {
-            if (remove()) reject(signal.reason);
-        };
-        translationWaiters.add(grant);
-        signal.addEventListener("abort", onAbort, { once: true });
-    });
-}
+const acquireTranslationSlot = createTranslationSlots(MAX_TRANSLATION_WORKERS);
 
 /** Cache hits and joins take no permit; a new rendered producer holds one until it settles. */
 function translateWithSlot(

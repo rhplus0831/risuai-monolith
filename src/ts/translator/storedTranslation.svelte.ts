@@ -1,3 +1,4 @@
+import isEqual from "lodash/isEqual";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { MessageTranslation } from "../../../shared/database.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
@@ -26,6 +27,7 @@ import { flushResources, GenerationBlockedError } from "../storage/resourceSync.
 import { authFetch } from "../storage/serverAuth";
 import { settings } from "../storage/settingsViews.svelte";
 import sendSound from "../../etc/send.mp3";
+import { createTranslationSlots } from "./translationSlots";
 
 /**
  * The tab side of the stored translation: with the LLM translator on
@@ -36,10 +38,9 @@ import sendSound from "../../etc/send.mp3";
  * refresh brings up to date, and the request stays pending until it does (bounded).
  */
 
-/**
- * How long the tab waits for an answer: the server's 10-minute deadline twice (a request for a text
- * that a run in flight no longer matches waits for that run, then translates), plus transport.
- */
+// Each POST stays open for the run. Leave room for saves, reads and renders on HTTP/1.1.
+const acquireStoredSlot = createTranslationSlots(2);
+/** One deadline for the queue, authentication and response, including the body. */
 const ANSWER_TIMEOUT_MS = 21 * 60 * 1000;
 /** How long a request stays pending after its answer, waiting for the chat refresh to bring the translation. */
 const SYNC_WAIT_MS = 15 * 1000;
@@ -108,7 +109,8 @@ export function setStoredTranslationChoice(ref: ChatRef, messageId: string, show
  * Alerts on failure; resolves true when the translation is stored (and held, unless the refresh is
  * still late).
  *
- * The exchange has one tab-only 21-minute bound, including authentication and the body.
+ * Manual requests and follows share two slots per tab. The 21-minute exchange deadline includes
+ * waiting for a slot, authentication and the response body.
  * Authentication that finishes after the exchange deadline does not dispatch the request.
  * It carries the resource epoch, and a 412 with
  * `error: "EpochMismatch"` delegates to restore handling without another alert. Leaving the tab
@@ -176,13 +178,16 @@ async function runRequest(
         }
         return false;
     }
+    let sourceHash: string | undefined;
+    let handEdit: MessageTranslation | undefined;
     if (!follow) {
         const message = heldMessage(ref, messageId);
         if (!message) {
             return false;
         }
-        const sourceHash = translationSourceHash(message.data);
-        if (!force && message.translation?.edited === true && message.translation.sourceHash !== sourceHash) {
+        sourceHash = translationSourceHash(message.data);
+        if (message.translation?.edited) handEdit = { ...message.translation };
+        if (!force && handEdit && handEdit.sourceHash !== sourceHash) {
             if (!(await alertConfirm(language.translationReplaceEdited))) return false;
             force = true;
         }
@@ -207,15 +212,6 @@ async function runRequest(
             );
             return false;
         }
-        const saved = heldMessage(ref, messageId);
-        if (heldChatRevision(ref) === null || !saved || translationSourceHash(saved.data) !== sourceHash) {
-            alertError(language.translationSourceChanged);
-            return false;
-        }
-        if (!sameIds(ids, chatDisplayIds(ref))) {
-            alertError(language.chatBinding.mismatch);
-            return false;
-        }
     }
 
     const body: TranslateMessageBody = {
@@ -227,30 +223,51 @@ async function runRequest(
         personaId: ids.personaId,
         force,
     };
-    // This tab's wait, bounded as a whole (authentication, the request, and the body): the run goes
-    // on on the server. A request whose authentication ends after the deadline is not sent.
+    const epoch = getResourceEpoch();
     const deadline = Date.now() + ANSWER_TIMEOUT_MS;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("No answer in time")), ANSWER_TIMEOUT_MS);
-    });
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => controller.abort(new Error("No answer in time")), ANSWER_TIMEOUT_MS);
+    let release: (() => void) | undefined;
     let response: Response;
     let answer: unknown = null;
     let dispatchRefusal: string | null = null;
     try {
+        release = await acquireStoredSlot(signal);
+        signal.throwIfAborted();
+        if (Date.now() >= deadline) throw new Error("No answer in time");
+        // A source edit or binding change can happen during either the save or the queue wait.
+        if (!follow) {
+            const saved = heldMessage(ref, messageId);
+            if (heldChatRevision(ref) === null || !saved || translationSourceHash(saved.data) !== sourceHash) {
+                alertError(language.translationSourceChanged);
+                return false;
+            }
+            if (force && saved.translation?.edited && !isEqual(saved.translation, handEdit)) {
+                alertError(language.translationEditPreserved);
+                return false;
+            }
+            if (!sameIds(ids, chatDisplayIds(ref))) {
+                alertError(language.chatBinding.mismatch);
+                return false;
+            }
+        }
+        const expired = new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
         const exchange = (async () => {
             const sent = await authFetch(
                 TRANSLATE_MESSAGE_PATH,
                 {
                     method: "POST",
-                    headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
+                    headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: epoch },
                     body: JSON.stringify(body),
                     cache: "no-store",
-                    signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS),
+                    signal,
                 },
                 {
                     beforeDispatch: () => {
-                        if (Date.now() > deadline) {
+                        if (Date.now() >= deadline) {
                             throw new Error("No answer in time");
                         }
                         dispatchRefusal = auxRequestRefusal();
@@ -272,6 +289,7 @@ async function runRequest(
         return false;
     } finally {
         clearTimeout(timer);
+        release?.();
     }
     const refusal = (typeof answer === "object" && answer !== null ? answer : {}) as {
         error?: unknown;
