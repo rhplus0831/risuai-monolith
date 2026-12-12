@@ -370,7 +370,7 @@ it("keeps the chosen pane during automatic Evidence missing selection and advanc
     expect(sentEdits()).toEqual([]);
 });
 
-it("folds the newest valid report's slots in both views of its verified character page", async () => {
+it("hides the latest verified character slots in Read and folds them in Manage", async () => {
     install([message("older", "char"), message("latest", "char"), message("invalid", "char")]);
     const state = serveMemory();
     state.page.type = "character";
@@ -424,7 +424,7 @@ it("folds the newest valid report's slots in both views of its verified characte
     expect(query("[data-memory-page-slots]")).toBeNull();
 });
 
-it("does not search older reports for slots when the newest valid report predates them", async () => {
+it("clears the slots shown in Manage when a newer valid report has none", async () => {
     install([message("older", "char"), message("latest", "char")]);
     const state = serveMemory();
     state.page.type = "character";
@@ -433,11 +433,18 @@ it("does not search older reports for slots when the newest valid report predate
     patchMessage(ref, "older", {
         generationInfo: { context: context({ ...memory, items: [{ ...item, slots: { included: ["inventory"] } }] }) },
     });
-    patchMessage(ref, "latest", { generationInfo: { context: context({ ...memory, items: [item] }) } });
     await open();
     click('[data-memory-page="p"]');
     await settle();
+    await choosePageView("manage");
+    expect(query("[data-memory-slots-included]")?.textContent).toContain(
+        language.structuredMemory.pages.headings.inventory,
+    );
+
+    patchMessage(ref, "latest", { generationInfo: { context: context({ ...memory, items: [item] }) } });
+    await settle();
     expect(query("[data-memory-page-detail]")?.textContent).toContain(state.page.title);
+    expect(pageViewButton("manage")?.getAttribute("aria-pressed")).toBe("true");
     expect(query("[data-memory-page-slots]")).toBeNull();
 });
 

@@ -133,11 +133,11 @@ function serveRebuildContents() {
 it("sends the rebuild identity captured before confirmation and refreshes after a conflict", async () => {
     const state = serveRebuildContents();
     state.rebuild = { runId: "first", mode: "rebuild", done: 1, total: 3, resumable: true };
-    const fetch = io.authFetch.getMockImplementation()!;
-    const abandon = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ reason: "changed" }, { status: 409 }));
-    io.authFetch.mockImplementation((url, init, options) =>
-        url.endsWith("/rebuild/abandon") ? abandon(url, init, options) : fetch(url, init, options),
-    );
+    const replacement = { runId: "replacement", mode: "rebuild" as const, done: 2, total: 5, resumable: true };
+    serveResponseAt("/api/memory/structured/c/k/rebuild/abandon", () => {
+        state.rebuild = { ...replacement, done: 3 };
+        return Response.json({ reason: "changed" }, { status: 409 });
+    });
 
     await open();
     const progress = () => query("[data-memory-rebuild-progress]")?.textContent;
@@ -146,14 +146,18 @@ it("sends the rebuild identity captured before confirmation and refreshes after 
     vi.mocked(alertConfirm).mockReturnValueOnce(confirmation.promise);
     press("[data-memory-rebuild-abandon]");
     expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(language.structuredMemory.rebuild.abandonConfirm.rebuild);
-    expect(abandon).not.toHaveBeenCalled();
 
-    state.rebuild = { runId: "replacement", mode: "rebuild", done: 2, total: 3, resumable: true };
+    state.rebuild = replacement;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(progress()).toBe(language.structuredMemory.rebuild.progress(2, 5));
+    expect(reads("rebuild/abandon")).toHaveLength(0);
+
     confirmation.resolve(true);
     await settle();
 
-    expect(abandon.mock.calls.map(([, init]) => init?.body)).toEqual([JSON.stringify({ runId: "first" })]);
-    expect(progress()).toBe(language.structuredMemory.rebuild.progress(2, 3));
+    expect(reads("rebuild/abandon").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ runId: "first" }]);
+    expect(progress()).toBe(language.structuredMemory.rebuild.progress(3, 5));
     expect(alertToast).not.toHaveBeenCalled();
 });
 
