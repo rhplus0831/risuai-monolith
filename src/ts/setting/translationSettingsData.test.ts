@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The Translation page's items (`translation.md`): `lang.llmTranslationTarget` is shown for the LLM
 // translator only; `legacyTranslation` for every translator but the LLM one on `"message"` (it
@@ -17,7 +17,6 @@ vi.mock("../process/modules", () => ({
     getModuleAssets: vi.fn(() => []),
     getModuleRegexScripts: vi.fn(() => []),
 }));
-vi.mock("../util", () => ({ sleep: vi.fn(async () => undefined), selectFileByDom: vi.fn() }));
 vi.mock("../translator/translator", () => ({
     exportLLMCacheAsJSON: vi.fn(),
     importLLMCacheFromJSON: vi.fn(),
@@ -26,6 +25,9 @@ vi.mock("../translator/translator", () => ({
 
 import { translatorHistoryMaxTokens } from "../../../shared/translation/historySlots.ts";
 import { languageEnglish } from "src/lang/en";
+import { alertConfirm, alertError } from "../alert";
+import { initializeRecords, resetRecords } from "../storage/records.svelte";
+import { importLLMCacheFromJSON } from "../translator/translator";
 import { translationSettingsItems } from "./translationSettingsData";
 import type { SettingContext, SettingItem } from "./types";
 import { getSettingValue, updateSettingValue } from "./utils";
@@ -118,6 +120,30 @@ describe("the Translation page's stored-translation items", () => {
             }
         }
     });
+});
+
+describe("translation cache import", () => {
+    it.each(["translation_cache.json", "Cache.Json"])(
+        "imports %s through the filtered picker after confirmation",
+        async (name) => {
+            initializeRecords({ ui: { allowAllExtentionFiles: false } });
+            onTestFinished(resetRecords);
+            vi.mocked(alertConfirm).mockClear().mockResolvedValueOnce(true);
+            vi.mocked(importLLMCacheFromJSON).mockClear().mockResolvedValueOnce({ count: 1, failed: 0 });
+            const cache = { greeting: "Hello" };
+            const pending = item("lang.importCache").options!.onClick!();
+            const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+            const file = new File([JSON.stringify(cache)], name);
+            Object.defineProperty(input, "files", { value: [file] });
+            input.dispatchEvent(new Event("change"));
+            await pending;
+
+            expect(input.accept).toBe(".json");
+            expect(alertConfirm).toHaveBeenCalledOnce();
+            expect(importLLMCacheFromJSON).toHaveBeenCalledExactlyOnceWith(cache);
+            expect(alertError).not.toHaveBeenCalled();
+        },
+    );
 });
 
 // The history slots' budget, `lang.translatorHistoryMaxTokens`, a number item shown for the LLM

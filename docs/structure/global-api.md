@@ -27,6 +27,9 @@
 - `src/ts/util.ts`: DOM file pickers (`selectSingleFile`, `selectMultipleFile`, `selectFileByDom`,
   `selectSingleFileHandle`, `selectMultipleFileHandles`) and DPoP key storage (`openKeypairStoreDB`, `saveKeypairStore`,
   `getKeypairStore`).
+- Pass lowercase extensions without a leading dot to the pickers. `selectFileByDom` adds the dots for `accept` and
+  lowercases extensions when filtering. Callers still receive the original filenames. The allow-all setting, iOS and a
+  leading `"*"` bypass the filter.
 - `getNodetextToSentence` flattens a rendered paragraph to Markdown-like text for `translateHTML`'s
   [combine translation](translation.md#translator). Its comment covers the line break after a `<br>`.
 - `encodeMultilangString` prepends `data.xx` once, skips `xx` in the section loop and empty sections, and ignores
@@ -163,8 +166,9 @@
   `pnpm --silent test:agent --e2e e2e/terminalNotice.spec.ts e2e/welcomeAndChatSettings.spec.ts e2e/personaBinding.spec.ts e2e/pluginSandbox.spec.ts`.
   They cover terminal acknowledgement, Iris persistence, the sidebar's chat options entry, and the alert layer above a
   full-screen plugin. No focused tests here are tagged slow.
-- Most `src/ts/util.ts` helpers lack focused tests, including the multi-file pickers and the IndexedDB DPoP keypair
-  store.
+- `multisend.test.ts` covers picking multiple attachments and `translationSettingsData.test.ts` covers the JSON cache
+  picker. Most `src/ts/util.ts` helpers lack focused tests, including `selectMultipleFileHandles` and the IndexedDB DPoP
+  keypair store.
 - Not tested in browser: status replacement during the gap between queued dialogs and native file-picker cancellation.
 
 ## Known Hazards
