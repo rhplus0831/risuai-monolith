@@ -1285,11 +1285,24 @@ describe("the boot over the IndexedDB cache", () => {
         ]);
     });
 
-    it("every call closes its connection: a foreign upgrade after a boot is not blocked", async () => {
-        const server = seededServer();
+    it("closes each connection immediately after load, write and clear and allows a later upgrade", async () => {
+        const open = vi.spyOn(indexedDB, "open");
+        const expectClosed = () => {
+            const db = (open.mock.results.at(-1)!.value as IDBOpenDBRequest).result;
+            // A later upgrade also asks open connections to close via versionchange.
+            expect(() => db.transaction("records")).toThrow(expect.objectContaining({ name: "InvalidStateError" }));
+            open.mockClear();
+        };
         const store = cacheStore();
-        await (await loadBootSnapshot(depsFor(server, store))).commit();
-        await loadBootSnapshot(depsFor(server, store));
+        const boot = await loadBootSnapshot(depsFor(seededServer(), store));
+        expectClosed();
+        await boot.commit();
+        expectClosed();
+        const contents = await store.load();
+        expectClosed();
+        expect(await store.clear(contents.meta!.generation)).toBe("cleared");
+        expectClosed();
+
         const blocked = vi.fn();
         const version = await new Promise<number>((resolve, reject) => {
             const request = indexedDB.open(DB_NAME, DB_VERSION + 1);
