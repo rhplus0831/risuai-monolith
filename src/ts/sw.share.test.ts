@@ -32,6 +32,17 @@ type WorkerGlobals = {
     clearTimeout?: (id: unknown) => void;
 };
 
+/** Register both ports before the client can throw or a message assertion can fail. */
+class WorkerMessageChannel extends MessageChannel {
+    constructor() {
+        super();
+        onTestFinished(() => {
+            this.port1.close();
+            this.port2.close();
+        });
+    }
+}
+
 function worker(windows: FakeWindow[] = [], globals: WorkerGlobals = {}) {
     const entries = new Map<string, Response>();
     const cacheKey = (url: Request | URL | string) => (url instanceof Request ? url.url : String(url));
@@ -77,7 +88,7 @@ function worker(windows: FakeWindow[] = [], globals: WorkerGlobals = {}) {
         File,
         URL,
         Uint8Array,
-        MessageChannel,
+        MessageChannel: WorkerMessageChannel,
         setTimeout,
         clearTimeout,
         ...(globals.indexedDB !== undefined ? { indexedDB: globals.indexedDB, IDBKeyRange } : {}),
@@ -290,7 +301,6 @@ describe("notification click", () => {
             expect.any(MessagePort),
         ]);
         const port: MessagePort = target.postMessage.mock.calls[0][1][0];
-        onTestFinished(() => port.close());
         return { target, sw, port, done };
     }
 
