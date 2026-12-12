@@ -575,7 +575,7 @@ describe("the settings", () => {
             history.firstByte("request", 101);
             history.finish("request", { status: "success" });
             history.finishJob("job", { status: "done" });
-            expect(get.mock.calls.filter(([kind]) => kind === "providers")).toHaveLength(0);
+            expect(get.mock.calls.filter(([kind]: unknown[]) => kind === "providers")).toHaveLength(0);
         } finally {
             get.mockRestore();
         }
