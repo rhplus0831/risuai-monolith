@@ -73,7 +73,7 @@ export type BufferedResponse =
           model?: string;
       };
 
-/** The serializable fields of the client's `requestDataArgument`. */
+/** Serializable request fields accepted by the server, including fields used only by server jobs. */
 export type RequestArgs = {
     formated: OpenAIChat[];
     bias: { [key: number]: number };

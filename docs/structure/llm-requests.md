@@ -161,7 +161,7 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - The server dispatches through `resolveRequestModel` and `requestChatDataMain`. A named `profileId` takes precedence
   over `staticModel` and preset slots on both runtimes. The server applies the prompt-preset context override only in
   `model` mode with no `profileId` and with the main-slot profile resolved.
-- Both dispatchers request streaming when `forceStreaming` is set or when both `providers.useStreaming` and
+- The server dispatcher requests streaming when `forceStreaming` is set or when both `providers.useStreaming` and
   `useStreaming` are on. Adapters can still answer buffered. Half Streaming forces only the job's reply, with Response
   Streaming off. `previewPrompt` and OobaLegacy are excluded. See
   [streamed and buffered replies](server-generation.md#streamed-and-buffered-replies).
@@ -183,9 +183,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 ### Response checks
 
 - Both outer loops call `responseRejection` on buffered successes after escaping and the after-request replacers. See
-  `requestChatDataOuter` and `requestChatData` for their retry budget, preview exclusions, and how `escape` can turn a
-  provider stream into a buffered answer. A rejection changes the response to a failure with the same attempt's
-  metadata. A job's terminal request error can then name the last attempt's history row.
+  `requestChatDataOuter` and `requestChatData` for their retry budget, the server's preview exclusion and how `escape`
+  can turn a provider stream into a buffered answer. A rejection changes the response to a failure with the same
+  attempt's metadata. A job's terminal request error can then name the last attempt's history row.
 - The chat reply's stream: `runSpeaker` (`server/src/prompt/runner.ts`, header step 4) checks a stream read to its end,
   on the last snapshot's first value before `removeIncompleteResponse` and without a continue's prefix. A rejected full
   stream (its text was shown) fails like a read failure: its text is stored, an in-place reroll gets its previous

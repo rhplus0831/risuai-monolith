@@ -62,29 +62,18 @@ import { requestServer } from "./transport";
  * the current selection after deletion. Local adapter preparation mutates the supplied request argument.
  */
 
-/** A tool name paired with its serialized argument text. */
-export type ToolCall = {
-    name: string;
-    arguments: string;
-};
-
 /** An HTML export can also pin its tab callbacks to the displayed chat, without sending a chat request. */
 export type ChatlessRequestIds = ChatContextIds | (ChatContextIds & FixedPluginTarget);
 
 interface requestDataArgument {
     formated: OpenAIChat[];
     bias: { [key: number]: number };
-    biasString?: [string, number][];
     currentChar?: ClientCharacter;
     temperature?: number;
     maxTokens?: number;
-    PresensePenalty?: number;
-    frequencyPenalty?: number;
     useStreaming?: boolean;
     forceStreaming?: boolean;
     isGroupChat?: boolean;
-    continue?: boolean;
-    chatId?: string;
     /** The chat the request is for (request triggers run on it; default: the selected chat). */
     chatRef?: ChatRef | null;
     /**
@@ -99,9 +88,6 @@ interface requestDataArgument {
     chatOwner?: string;
     noMultiGen?: boolean;
     schema?: string;
-    extractJson?: string;
-    imageResponse?: boolean;
-    previewBody?: boolean;
     staticModel?: string;
     /** A model profile the request runs on instead of its mode's slot (`RequestArgs.profileId`). */
     profileId?: string;
@@ -123,14 +109,12 @@ interface requestDataArgument {
     /** The selection captured for MCP discovery when a request names no chat. */
     toolChatRef?: ChatRef | null;
     allowConfiguredTools?: boolean;
-    rememberToolUsage?: boolean;
     blockPlugins?: boolean;
 }
 
 /** Mutable local-adapter arguments augmented with resolved model, detached profile, preset scope, and defaults. */
 export interface RequestDataArgumentExtended extends requestDataArgument {
     aiModel?: string;
-    multiGen?: boolean;
     abortSignal?: AbortSignal;
     modelInfo?: LLMModel;
     /** Detached slot profile; undefined uses schema defaults for a bare/static request. */
@@ -192,10 +176,9 @@ export interface StreamResponseChunk {
  * checks run here in the tab, around each `requestChatDataMain` attempt. The character's `request`
  * trigger runs only for a server job's requests (`server/src/llm/outer.ts`); the tab's own requests go out without it.
  * The response checks (`responseRejection` of `shared/llm/responseChecks.ts`: a banned script of `banCharacterset`,
- * then the minimum length of the request's kind, which a continue request skips) read a buffered success after
+ * then the minimum length of the request's kind) read a buffered success after
  * escaping and the after-replacers. A rejected answer becomes an ordinary failure with the rejection as its text, so
- * it uses one retry of `requestRetrys` and is returned once they run out. A `previewBody` request skips the checks:
- * its success is a redacted request body or a diagnostic, not an answer. A `multiline` answer is not checked.
+ * it uses one retry of `requestRetrys` and is returned once they run out. A `multiline` answer is not checked.
  * `escape` clears `useStreaming` and `forceStreaming`. A plugin provider can return a stream regardless: with `escape`
  * that stream is read to its last snapshot and continues as a buffered success (escaping, after-replacers, response
  * checks) or, for a stream error, as an ordinary failure. Without `escape` a stream returns as it is, unchecked.
@@ -529,9 +512,9 @@ async function requestPinnedChatData(
             }
         }
 
-        if (da.type === "success" && !arg.previewBody) {
+        if (da.type === "success") {
             const { result, ...fields } = da;
-            const rejection = responseRejection(result, settings.providers, { mode: model, continue: arg.continue });
+            const rejection = responseRejection(result, settings.providers, { mode: model });
             if (rejection !== null) {
                 da = { ...fields, type: "fail", result: rejection };
             }
@@ -802,16 +785,8 @@ export async function requestChatDataMain(
         model,
     ).formated;
     targ.maxTokens = arg.maxTokens ?? (scopedPresetRoot(scope, "maxResponse") as number);
-    targ.bias = arg.bias;
-    targ.currentChar = arg.currentChar;
-    targ.useStreaming = arg.forceStreaming ? true : settings.providers.useStreaming && arg.useStreaming;
-    targ.continue = arg.continue ?? false;
-    targ.biasString = arg.biasString ?? [];
-    targ.multiGen =
-        settings.providers.genTime > 1 && targ.aiModel.startsWith("gpt") && !arg.continue && !arg.noMultiGen;
     targ.abortSignal = abortSignal;
     targ.mode = model;
-    targ.extractJson = arg.extractJson ?? (scopedPresetRoot(scope, "extractJson") as string);
 
     const format = targ.modelInfo.format;
 
@@ -862,15 +837,6 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
         const formated = arg.formated;
         const maxTokens = arg.maxTokens;
         const providerFunction = pluginHooks.providers.get(model);
-
-        if (arg.previewBody) {
-            return {
-                type: "success",
-                result: JSON.stringify({
-                    error: "Plugin is not supported in preview mode",
-                }),
-            };
-        }
 
         const d = providerFunction
             ? await invokeHook(
@@ -991,14 +957,6 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     const realModel = (arg.modelInfo.internalID || aiModel.split(":::")[1])?.replace(/^hf:::/, "");
     const prompt = await applyChatTemplate(formated, { profile: arg.modelProfile ?? null, characterName, userName });
 
-    if (arg.previewBody) {
-        return {
-            type: "success",
-            result: JSON.stringify({
-                error: "Preview body is not supported for WebLLM",
-            }),
-        };
-    }
     const ooba = scopedPresetRoot(arg.presetScope, "ooba") as typeof activePreset.ooba;
     const transformersParams = {
         ...sampling,
