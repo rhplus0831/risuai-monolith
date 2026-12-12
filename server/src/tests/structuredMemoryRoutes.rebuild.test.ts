@@ -635,6 +635,82 @@ it.each(["memoryRecord", "memoryRebuild"] as const)(
     },
 );
 
+it.each(["fresh", "backfill"] as const)("reads only the bodies needed to preview and start a %s run", async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const s = await server({ memoryTaskOptions: { now: () => 1 } });
+    const context = bindChat(s);
+    s.store.applyChanges({
+        chats: [
+            {
+                characterId,
+                chatId,
+                baseRevision: context.chatRevision,
+                ops: [{ op: "meta", set: { memoryMode: "structuredMemory", memoryEnabled: true } }],
+            },
+        ],
+    });
+    context.chatRevision = s.store.chatRevision(characterId, chatId)!;
+    s.write({
+        pages: [page("live"), { ...page("trash"), trashedAt: 1 }],
+        events: [event("old")],
+        threads: [{ id: "thread", title: "Promise", who: [], state: "open" }],
+        facts: [
+            {
+                id: "fact",
+                fact: "Gate",
+                visibility: "common",
+                holders: [],
+                quote: "Gate",
+                provenance: [],
+                sources: [],
+                locked: true,
+                updatedAt: 1,
+            },
+        ],
+    });
+    const tasks = s.context.memoryTasks!;
+    const ref = { chaId: characterId, chatId };
+    const lease = await tasks.acquireSummaryWriter(ref, "inspect-staging");
+    const kinds = ["pages", "events", "threads", "facts"];
+    const needed = mode === "fresh" ? 0 : 1;
+    try {
+        const cost = observeMemoryRows(kinds);
+        try {
+            expect(await answer(await s.request(`${base}/cost?mode=${mode}&turns=1`))).toMatchObject({ calls: 1 });
+            expect.soft(cost.bodies).toEqual({ pages: 0, events: needed, threads: 0, facts: 0 });
+            expect.soft(cost.metadata).toEqual({ pages: 0, events: needed, threads: 0, facts: 0 });
+        } finally {
+            cost.restore();
+        }
+        const start = observeMemoryRows(kinds);
+        try {
+            const accepted = await answer(
+                await s.json("/api/generations", {
+                    kind: "command",
+                    clientId: "tab",
+                    context,
+                    command: { type: "memoryRebuild", mode, turns: 1 },
+                }),
+            );
+            await s.context.generationJobs.drain();
+            expect(s.context.generationJobs.status(accepted.jobId, "tab")?.terminal).toMatchObject({ type: "done" });
+            expect(start.bodies).toEqual({ pages: needed, events: needed, threads: 0, facts: 0 });
+        } finally {
+            start.restore();
+        }
+        const staged = readRecordSet(s.store.memory.rebuild.staged, characterId, chatId);
+        expect(staged).toMatchObject({
+            pages: mode === "fresh" ? [] : [page("live")],
+            events: [],
+            threads: [],
+            facts: [],
+        });
+    } finally {
+        tasks.cancel(ref);
+        lease.release();
+    }
+});
+
 it("refuses held rebuild starts and resumes through the same job admission as record now and still abandons", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const s = await server({ memoryTaskOptions: { now: () => 1 } });

@@ -1010,8 +1010,8 @@ export function rebuildCost(
         requireEffectiveCharacter(store, { characters: charactersKind, versions: versionsKind }, chaId, chat),
         chat,
     );
-    const listed = store.memory.readContents(chaId, chatId)?.events ?? [];
-    const events = listed.flatMap(({ id }) => store.memory.readRecord(chaId, chatId, "events", id)?.data ?? []);
+    const events: MemoryEvent[] = [];
+    if (mode !== "fresh") store.memory.forEachEvent(chaId, chatId, (event) => events.push(event));
     const anchored = anchoredMessages(chat.message);
     const confirmed = rebuildTurns(anchored, screening);
     const plan = rebuildEntryPlan(
@@ -1122,6 +1122,28 @@ export async function memoryWorkCost(
 
 const refusal = (message: string) => new GenerationRunnerError(409, message, { stage: "setup" });
 
+/** A fresh plan needs only the chat's existence. Backfill needs citations and live pages for its cast. */
+function rebuildInputs(
+    memory: ResourceStore["memory"],
+    characterId: string,
+    chatId: string,
+    mode: StructuredMemoryRebuildMode,
+): RebuildRecords | null {
+    if (mode === "fresh") {
+        return memory.readRevision(characterId, chatId) === null ? null : { pages: [], events: [], threads: [] };
+    }
+    if (mode === "backfill") {
+        return (
+            memory.readContents(characterId, chatId, {
+                kinds: [],
+                bodies: ["pages", "events"],
+                promptOnly: true,
+            })?.bodies ?? null
+        );
+    }
+    return readRecordSet(memory, characterId, chatId);
+}
+
 /**
  * The `memoryRebuild` command: a person's start or resume of a chat's rebuild. A job because it brings the
  * tab's context, the chat's slot, and the whole of admission, and because the service keeps no input across
@@ -1194,7 +1216,7 @@ export async function runMemoryRebuild(
             throw refusal("This chat already holds a rebuild");
         }
         const { mode, turns } = command;
-        const records = readRecordSet(store.memory, characterId, chatId);
+        const records = rebuildInputs(store.memory, characterId, chatId, mode);
         const settings = writerSettingsForDb(scope.db);
         const { screening, omitUserMessages } = settings;
         const plan = rebuildPlan({
