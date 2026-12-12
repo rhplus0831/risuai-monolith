@@ -306,6 +306,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - The `cachePoint` entries come from [assembly](chat-pipeline.md#invariants) and the
   [Structured Memory writer](structured-memory/writer.md#a-writer-run), which marks only the leading system message of
   its default prompts.
+- Claude replays remembered calls in assistant turns only when the request declares tools after parameter overrides. A
+  tab tool's own failure becomes a redacted error result. Protocol and cancellation failures stop the request. For
+  native Bedrock, the job body interceptor runs before signing. Previews skip the interceptor.
 - A Claude tool loop whose first request had a marker moves one continuation marker onto the newest `tool_result` each
   round. The Claude adapter keeps one text block per prompt entry and drops blank appended text, so a moving marker
   never regroups the prefix before it.

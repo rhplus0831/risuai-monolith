@@ -8,6 +8,8 @@ import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.
 import { NANOGPT_MESSAGES_ENDPOINT } from "../../../shared/llm/providers/nanogpt.ts";
 import { defaultCredentialKey } from "./credentials.ts";
 import { getClaudeCacheControls, limitCacheControls } from "./claudeObserver.ts";
+import type { RPCToolCallContent } from "../../../shared/llm/request.ts";
+import { toolInputObject } from "./toolHistory.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
 import { deferFirstByte, textifyReadableStream, type BufferedFetchResult } from "./transport.ts";
 import { replaceAsync, simplifySchema, sleep, toolRetryDelay } from "./util.ts";
@@ -18,6 +20,7 @@ import {
     applyAdditionalParameters,
     applyParameters,
     getAdditionalParameters,
+    hasNoRetry,
     providerFailureOptions,
 } from "./shared.ts";
 
@@ -77,6 +80,7 @@ interface Claude3ToolUseBlock {
 interface Claude3ToolResponseBlock {
     type: "tool_result";
     tool_use_id: string;
+    is_error?: true;
     content: Claude3ContentBlock[];
     cache_control?: {
         type: "ephemeral";
@@ -94,6 +98,54 @@ interface Claude3Chat {
 interface Claude3ExtendedChat {
     role: "user" | "assistant";
     content: Claude3ContentBlock[] | string;
+}
+
+function toolResultBlock(block: RPCToolCallContent): Claude3ContentBlock {
+    if (block.type === "text") return { type: "text", text: block.text };
+    if (block.type === "image") {
+        return {
+            type: "image",
+            source: { type: "base64", media_type: block.mimeType, data: block.data },
+        };
+    }
+    return { type: "text", text: "Unsupported tool response type: " + block.type };
+}
+
+async function answerTool(
+    arg: RequestDataArgumentExtended,
+    call: Claude3ToolUseBlock,
+): Promise<Claude3ToolResponseBlock> {
+    arg.ctx.tools.attempt?.();
+    let used: RPCToolCallContent[];
+    try {
+        used = await arg.ctx.tools.call(call.name, call.input);
+    } catch (error) {
+        // A tool's own error is an answer. A cancelled request or a failed callback protocol must stop the loop.
+        if (
+            arg.ctx.signal.aborted ||
+            arg.abortSignal?.aborted ||
+            hasNoRetry(error) ||
+            (error as { name?: string })?.name === "AbortError"
+        ) {
+            throw error;
+        }
+        const message = arg.ctx.redactText(error instanceof Error ? error.message : String(error));
+        return {
+            type: "tool_result",
+            tool_use_id: call.id,
+            is_error: true,
+            content: [{ type: "text", text: "Tool call failed: " + message }],
+        };
+    }
+
+    if (arg.rememberToolUsage) {
+        arg.additionalOutput ??= "";
+        arg.additionalOutput += await arg.ctx.tools.encode({
+            call: { id: call.id, name: call.name, arg: call.input },
+            response: used,
+        });
+    }
+    return { type: "tool_result", tool_use_id: call.id, content: used.map(toolResultBlock) };
 }
 
 function normalizeThinkingSampling(body: any) {
@@ -138,6 +190,25 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             }
         }
     }
+
+    // Resolve tool overrides before replay. Native Bedrock has no generated tools, but an explicit override can supply them.
+    const bedrock = arg.modelInfo.format === LLMFormat.AWSBedrockClaude && aiModel !== "reverse_proxy";
+    const toolFields: { tools?: unknown } = {};
+    if (!bedrock && arg.tools?.length) {
+        toolFields.tools = arg.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: simplifySchema(tool.inputSchema),
+        }));
+    }
+    const additionalParams: [string, string][] = [];
+    const toolOverrides: [string, string][] = [];
+    for (const pair of getAdditionalParameters(db, aiModel)) {
+        if (pair[0] === "tools" || pair[0].startsWith("tools.")) toolOverrides.push(pair);
+        else additionalParams.push(pair);
+    }
+    applyAdditionalParameters(toolFields, {}, toolOverrides);
+    const canReplay = Array.isArray(toolFields.tools) && toolFields.tools.length > 0;
 
     const claudeChat: Claude3Chat[] = [];
     let systemPrompt: Claude3TextBlock[] = [];
@@ -187,10 +258,13 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
 
         // Replay remembered tool exchanges before the remaining prose, then mark the completed turn's last block.
         const turns: Claude3Chat[] = [];
-        const text = await replaceAsync(chat.content, /<tool_call>(.*?)<\/tool_call>/g, async (_match, encoded) => {
+        const text = await replaceAsync(chat.content, /<tool_call>(.*?)<\/tool_call>/g, async (match, encoded) => {
+            if (chat.role !== "assistant") return match;
+            if (!canReplay) return "";
             try {
                 const parsed = await arg.ctx.tools.decode(encoded);
-                if (parsed?.call && parsed?.response) {
+                const input = toolInputObject(parsed?.call?.arg);
+                if (parsed?.call && parsed?.response && input) {
                     turns.push(
                         {
                             role: "assistant",
@@ -199,7 +273,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                                     type: "tool_use",
                                     id: parsed.call.id,
                                     name: parsed.call.name,
-                                    input: parsed.call.arg,
+                                    input,
                                 },
                             ],
                         },
@@ -209,20 +283,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                                 {
                                     type: "tool_result",
                                     tool_use_id: parsed.call.id,
-                                    content: parsed.response.map((block): Claude3ContentBlock => {
-                                        if (block.type === "text") return { type: "text", text: block.text };
-                                        if (block.type === "image") {
-                                            return {
-                                                type: "image",
-                                                source: {
-                                                    type: "base64",
-                                                    media_type: block.mimeType,
-                                                    data: block.data,
-                                                },
-                                            };
-                                        }
-                                        return { type: "text", text: `Unsupported tool response type: ${block.type}` };
-                                    }),
+                                    content: parsed.response.map(toolResultBlock),
                                 },
                             ],
                         },
@@ -231,7 +292,9 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             } catch {}
             return "";
         });
-        if (text !== "" || (content.length === 0 && turns.length === 0)) {
+        // Stored markers include trailing line breaks. Do not turn them into blank assistant text.
+        const markerOnly = text !== chat.content && !text.trim();
+        if (!markerOnly && (text !== "" || (content.length === 0 && turns.length === 0))) {
             appendBlocks(content, [{ type: "text", text }]);
         }
         if (content.length > 0) turns.push({ role: chat.role, content });
@@ -268,14 +331,14 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
                 break;
         }
     }
-    if (claudeChat.length === 0 && systemPrompt.length === 0) {
-        return { type: "fail", result: "No input" };
-    }
     if (claudeChat.length === 0) {
         for (const block of systemPrompt) {
             await addClaudeChat({ role: "user", content: block.text, cache: !!block.cache_control });
         }
         systemPrompt = [];
+    }
+    if (claudeChat.length === 0) {
+        return { type: "fail", result: "No input" };
     }
     if (claudeChat[0].role !== "user") {
         claudeChat.unshift({ role: "user", content: [{ type: "text", text: "Start" }] });
@@ -285,6 +348,7 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         {
             model: nanogpt ? db.nanogptRequestModel || arg.modelInfo.internalID : arg.modelInfo.internalID,
             messages: claudeChat,
+            ...toolFields,
             ...(systemPrompt.length > 0 ? { system: systemPrompt } : {}),
             max_tokens: maxTokens,
             stream: useStreaming ?? false,
@@ -327,13 +391,11 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
 
     normalizeThinkingSampling(body);
 
-    const bedrock = arg.modelInfo.format === LLMFormat.AWSBedrockClaude;
-    const additionalParams = getAdditionalParameters(arg.ctx.db, aiModel);
     const hasCustomAnthropicBeta = additionalParams.some(([key]) => {
         return key.startsWith("header::") && key.slice("header::".length).toLocaleLowerCase() === "anthropic-beta";
     });
 
-    if (bedrock && aiModel !== "reverse_proxy") {
+    if (bedrock) {
         function getCredentialParts(key: string) {
             const [accessKeyId, secretAccessKey, region] = key.split(":");
 
@@ -384,13 +446,15 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         normalizeThinkingSampling(params);
         limitCacheControls(params);
 
+        // Intercept once, before the signature binds the exact JSON sent by the transport.
+        const payload = arg.previewBody ? params : (await arg.ctx.intercept(params, "anthropic_bedrock")) || params;
         const rq = new HttpRequest({
             method: "POST",
             protocol: "https:",
             hostname: host,
             path: `/model/${awsModel}/invoke${stream ? "-with-response-stream" : ""}`,
             headers: bedrockHeaders,
-            body: JSON.stringify(params),
+            body: JSON.stringify(payload),
         });
 
         const signer = new SignatureV4({
@@ -415,11 +479,10 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
 
         const res = await arg.ctx.transport.fetchBuffered(url, {
             method: "POST",
-            body: params,
+            body: payload,
             headers: signed.headers,
             plainFetchForce: true,
             chatId: arg.chatId,
-            interceptor: "anthropic_bedrock",
         });
 
         if (!res.ok) {
@@ -503,16 +566,6 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
 
     if (db.usePlainFetch) {
         headers["anthropic-dangerous-direct-browser-access"] = "true";
-    }
-
-    if (arg.tools && arg.tools.length > 0) {
-        body.tools = arg.tools.map((v) => {
-            return {
-                name: v.name,
-                description: v.description,
-                input_schema: simplifySchema(v.inputSchema),
-            };
-        });
     }
 
     if (additionalParams.length > 0) {
@@ -1185,50 +1238,7 @@ async function requestClaudeHTTP(
                 }
 
                 if (content.type === "tool_use") {
-                    arg.ctx.tools.attempt?.();
-                    const used = await arg.ctx.tools.call(content.name, content.input);
-                    const r: Claude3ToolResponseBlock = {
-                        type: "tool_result",
-                        tool_use_id: content.id,
-                        content: used.map((v) => {
-                            switch (v.type) {
-                                case "text": {
-                                    return {
-                                        type: "text",
-                                        text: v.text,
-                                    };
-                                }
-                                case "image": {
-                                    return {
-                                        type: "image",
-                                        source: {
-                                            type: "base64",
-                                            media_type: v.mimeType,
-                                            data: v.data,
-                                        },
-                                    };
-                                }
-                                default: {
-                                    return {
-                                        type: "text",
-                                        text: `Unsupported tool response type: ${v.type}`,
-                                    };
-                                }
-                            }
-                        }),
-                    };
-                    response.content.push(r);
-                    if (arg.rememberToolUsage) {
-                        arg.additionalOutput ??= "";
-                        arg.additionalOutput += await arg.ctx.tools.encode({
-                            call: {
-                                id: content.id,
-                                name: content.name,
-                                arg: content.input,
-                            },
-                            response: used,
-                        });
-                    }
+                    response.content.push(await answerTool(arg, content));
                 }
 
                 (messages[messages.length - 1] as Claude3Chat).content.push(content);

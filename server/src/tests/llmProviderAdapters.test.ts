@@ -1453,6 +1453,7 @@ describe("the server provider adapters", () => {
                     forceReplaceUrl: "https://mock.test/v1/messages",
                 },
             },
+            tools: [ROLL_DICE],
             known: {
                 call1: {
                     call: { id: "tool-1", name: "rollDice", arg: { sides: 6 } },

@@ -43,7 +43,7 @@ export function serializeToolSchemas(
         return null;
     }
     let format = resolved.modelInfo.format;
-    // Native Bedrock returns before anthropic.ts assigns body.tools; its proxy does not.
+    // Native Bedrock omits generated descriptors. Its proxy uses the Messages tool list.
     if (format === LLMFormat.AWSBedrockClaude && resolved.aiModel !== "reverse_proxy") {
         return null;
     }
@@ -86,7 +86,7 @@ export function serializeToolSchemas(
         case LLMFormat.Anthropic:
         case LLMFormat.AnthropicLegacy:
         case LLMFormat.NanoGPTMessages:
-            // Mirrors anthropic.ts requestClaude's body.tools = arg.tools.map(...) assignment.
+            // Mirrors requestClaude's generated tool fields before additional parameters.
             return JSON.stringify(
                 descriptors.map((tool) => ({
                     name: tool.name,
