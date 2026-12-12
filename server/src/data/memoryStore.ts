@@ -660,6 +660,70 @@ export function snapshotRunIndexesSql(): string {
 }
 
 /**
+ * Only index the last chat to cross the receipt limit. TEMP triggers keep the candidate rows current
+ * through writes, restores and rollbacks. A different chat or another connection's commit needs a fresh
+ * scan. Include unreadable rows so a failed JSON read still blocks eviction.
+ */
+function prepareReceiptProtection(db: DatabaseSync) {
+    const candidate = (data: string) =>
+        `CASE WHEN json_valid(${data}) THEN json_type(${data}, '$.pendingPatch.runId') = 'text' ELSE 1 END`;
+    const track = `INSERT INTO memory_patch_receipts SELECT new.seq
+        WHERE EXISTS (SELECT 1 FROM memory_receipt_chat WHERE chatSeq = new.chatSeq)
+            AND ${candidate("new.data")};`;
+    const forget = "DELETE FROM memory_patch_receipts WHERE eventSeq = old.seq;";
+    db.exec(`
+        CREATE TEMP TABLE memory_receipt_chat (chatSeq INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+        CREATE TEMP TABLE memory_patch_receipts (eventSeq INTEGER PRIMARY KEY);
+        CREATE TEMP TRIGGER memory_receipt_insert AFTER INSERT ON main.memory_events BEGIN ${track} END;
+        CREATE TEMP TRIGGER memory_receipt_update AFTER UPDATE ON main.memory_events BEGIN ${forget} ${track} END;
+        CREATE TEMP TRIGGER memory_receipt_delete AFTER DELETE ON main.memory_events BEGIN ${forget} END;`);
+    const version = db.prepare("PRAGMA data_version");
+    const indexed = db.prepare("SELECT 1 FROM memory_receipt_chat WHERE chatSeq = ? AND version = ?");
+    const remember = db.prepare("INSERT INTO memory_receipt_chat VALUES (?, ?)");
+    const scan = db.prepare(`INSERT INTO memory_patch_receipts SELECT seq FROM memory_events
+        WHERE chatSeq = ? AND ${candidate("data")}`);
+    const patches = db.prepare(`SELECT json_extract(e.data, '$.pendingPatch.runId') AS id
+        FROM memory_patch_receipts p CROSS JOIN memory_events e ON e.seq = p.eventSeq`);
+    const cursor = db.prepare(
+        "SELECT CASE WHEN octet_length(meta) <= 65536 THEN meta END AS key FROM chats WHERE seq = ?",
+    );
+    const damaged = db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)");
+    const texts = db.prepare(`SELECT value FROM chats, json_tree(chats.meta)
+        WHERE chats.seq = ? AND json_tree.type = 'text'`);
+    // One small metadata value, keyed by its exact stored text so edits and rollbacks cannot reuse stale ids.
+    let cached: { key: string; ids: string[] } | undefined;
+    return (seq: number): Set<string> | null => {
+        const key = cursor.get(seq)?.key;
+        let ids = cached && cached.key === key ? cached.ids : undefined;
+        if (!ids) {
+            if (damaged.get(seq)) return null;
+            ids = texts.all(seq).map(({ value }) => String(value));
+            cached = typeof key === "string" ? { key, ids } : undefined;
+        }
+        const current = Number(version.get()?.data_version);
+        if (!indexed.get(seq, current)) {
+            db.exec("DELETE FROM memory_receipt_chat; DELETE FROM memory_patch_receipts;");
+            scan.run(seq);
+            remember.run(seq, current);
+        }
+        const protectedIds = new Set(ids);
+        for (const { id } of patches.iterate()) protectedIds.add(String(id));
+        return protectedIds;
+    };
+}
+
+function prepareReceiptRollup(db: DatabaseSync) {
+    return {
+        previous: db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?"),
+        summary: prepareRunSummary(db, "AND id IN (SELECT value FROM json_each(?))"),
+        save: db.prepare(
+            "INSERT INTO memory_run_rollups VALUES (?, ?) ON CONFLICT(chatSeq) DO UPDATE SET data = excluded.data",
+        ),
+        remove: db.prepare("DELETE FROM memory_runs WHERE chatSeq = ? AND id IN (SELECT value FROM json_each(?))"),
+    };
+}
+
+/**
  * One set of record tables with every rule a write over them follows: the live tables and a rebuild's
  * staged ones are two of these, so the two cannot differ in a rule. Every statement is built from
  * `descriptions`, and the caller owns the counter the revision moves in.
@@ -812,14 +876,17 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         return rows;
     }
 
+    const protection = descriptions === MEMORY_TABLES ? prepareReceiptProtection(db) : null;
+    const hasRollups = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'");
+    let rollup: ReturnType<typeof prepareReceiptRollup> | undefined;
+
     /** Keep recent settled receipts and roll older usage into bounded persistent aggregates. */
     function pruneRunReceipts(seq: number): void {
-        if (descriptions !== MEMORY_TABLES) return;
-        if (!beyondReceiptLimit.get(seq, maxRunReceipts)) return;
-        // A damaged cursor cannot safely authorize eviction; ordinary small writes read no chat metadata.
-        if (db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)").get(seq)) return;
+        if (!protection || !beyondReceiptLimit.get(seq, maxRunReceipts)) return;
+        const protectedIds = protection(seq);
+        if (!protectedIds) return;
         const retry = latestRetry.get(seq) as { id: string } | undefined;
-        const protectedIds = new Set<string>(retry ? [retry.id] : []);
+        if (retry) protectedIds.add(retry.id);
         const recentWriters = writerStatus.all(
             seq,
             STRUCTURED_MEMORY_LIMITS.consecutiveFailures,
@@ -829,43 +896,22 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             const recorded = latestRecordedWriter.get(seq) as { id: string } | undefined;
             if (recorded) protectedIds.add(recorded.id);
         }
-        // Cursor, active and retry references in chat metadata remain usable even beyond the cap.
-        for (const row of db
-            .prepare(
-                `SELECT value FROM chats, json_tree(chats.meta)
-            WHERE chats.seq = ? AND json_tree.type = 'text'`,
-            )
-            .all(seq))
-            protectedIds.add(String(row.value));
         for (const row of protectedRuns.all(seq)) protectedIds.add(String(row.id));
-        for (const row of db
-            .prepare(
-                `SELECT json_extract(data, '$.pendingPatch.runId') AS id FROM memory_events
-            WHERE chatSeq = ? AND json_type(data, '$.pendingPatch.runId') = 'text'`,
-            )
-            .all(seq))
-            protectedIds.add(String(row.id));
         const evicted = (
             oldReceipts.all(seq, JSON.stringify([...protectedIds]), maxRunReceipts) as { id: string }[]
         ).map((row) => row.id);
         if (!evicted.length) return;
         const encoded = JSON.stringify(evicted);
-        openMemoryRollups(db);
-        const previous = db.prepare("SELECT data FROM memory_run_rollups WHERE chatSeq = ?").get(seq);
+        // The first eviction can roll back the table creation as well as its contents.
+        if (!hasRollups.get()) openMemoryRollups(db);
+        rollup ??= prepareReceiptRollup(db);
+        const previous = rollup.previous.get(seq);
         const aggregate = mergeRunAggregates([
             ...(previous ? (JSON.parse(String(previous.data)) as RunAggregate[]) : []),
-            ...(prepareRunSummary(db, "AND id IN (SELECT value FROM json_each(?))").all(
-                seq,
-                encoded,
-            ) as RunAggregate[]),
+            ...(rollup.summary.all(seq, encoded) as RunAggregate[]),
         ]);
-        db.prepare(
-            "INSERT INTO memory_run_rollups VALUES (?, ?) ON CONFLICT(chatSeq) DO UPDATE SET data = excluded.data",
-        ).run(seq, JSON.stringify(aggregate));
-        db.prepare("DELETE FROM memory_runs WHERE chatSeq = ? AND id IN (SELECT value FROM json_each(?))").run(
-            seq,
-            encoded,
-        );
+        rollup.save.run(seq, JSON.stringify(aggregate));
+        rollup.remove.run(seq, encoded);
     }
     /**
      * Strips `input` and `patchInput` from runs found by `selectRunsHoldingPrompts` in the partial
@@ -1017,7 +1063,9 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
             }
             if (options.pruneRunPrompts === true) {
                 pruneRunPrompts(seq);
-            } else if (kinds.some((change) => change.kind === "runs")) {
+            } else if (
+                kinds.some(({ kind, records, removed }) => kind === "runs" && (records.length || removed.length))
+            ) {
                 pruneRunReceipts(seq);
             }
             return revision;

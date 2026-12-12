@@ -81,7 +81,9 @@ walk reads them.
 - `memory_run_rollups` (`chatSeq` primary key, `data`) holds a chat's usage totals of evicted run receipts.
   `openMemoryRollups` creates it on first use. `pruneRunReceipts` rolls up older settled runs beyond `maxRunReceipts`
   (500). It protects pending runs, the latest writer retry and recorded writer run, the five latest recorded or failed
-  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
+  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`. TEMP triggers maintain
+  the patch candidates for the last chat checked over the cap. Switching chats or an external commit rebuilds them. One
+  metadata walk is reusable for identical stored text up to 64 KiB.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
 - `MEMORY_TABLE_COLUMNS` lists the columns of `memory_state`, `memory_pages`, `memory_events`, `memory_threads` and
