@@ -268,12 +268,16 @@ describe("PlaygroundSubtitle", () => {
         expect.soft(codes.size).toBe(99);
         // Exercise the real language-to-token lookup with synthetic ids, without downloading model weights.
         for (const language of codes) {
-            const tokens = whisper._retrieve_init_tokens({
-                is_multilingual: true,
-                language,
-                lang_to_id: { [`<|${language}|>`]: 1 },
-                task_to_id: { transcribe: 2 },
-            } as Parameters<typeof whisper._retrieve_init_tokens>[0]);
+            const config = whisper._prepare_generation_config(
+                {
+                    is_multilingual: true,
+                    language,
+                    lang_to_id: { [`<|${language}|>`]: 1 },
+                    task_to_id: { transcribe: 2 },
+                },
+                {},
+            );
+            const tokens = whisper._retrieve_init_tokens(config);
             expect(tokens).toEqual([1, 2]);
         }
         // The general translation picker still offers languages outside Whisper's vocabulary.
