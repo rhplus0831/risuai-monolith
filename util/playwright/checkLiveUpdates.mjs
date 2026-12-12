@@ -92,7 +92,7 @@ const waitFor = async (fn, ms = 15000) => {
 try {
     const contextA = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const contextB = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const blocked = [...(await isolateContext(contextA)), ...(await isolateContext(contextB))];
+    const blocked = [await isolateContext(contextA), await isolateContext(contextB)];
     const pageErrors = [];
     const requests = [];
     let auth = null;
@@ -515,7 +515,7 @@ try {
     }
 
     const denied = await stack.deniedEgress();
-    const unexpected = unexpectedEgress(blocked, denied);
+    const unexpected = unexpectedEgress(blocked.flat(), denied);
     check("no unexpected outbound request", unexpected.length === 0, unexpected);
     check("no page error", pageErrors.length === 0, pageErrors);
 } catch (error) {
