@@ -58,6 +58,23 @@ function announceChat({ fake, sync }: Harness) {
     });
 }
 
+async function holdListRefresh({ fake, sync, chat }: Pick<Harness, "fake" | "sync" | "chat">) {
+    fake.chatBatch([
+        {
+            characterId: "c",
+            chatId: "remote",
+            baseRevision: null,
+            ops: [{ op: "create", chat: { id: "remote", name: "Remote", note: "", localLore: [], message: [] } }],
+        },
+    ]);
+    const held = holdRead(fake);
+    chat.createChat("c", { id: "local", name: "Local", note: "", localLore: [], message: [] });
+    await sync.flushResources();
+    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+    expect(held.started).toBe(true);
+    return held;
+}
+
 /** A response latch at the same HTTP boundary as the other adapter suites. */
 function holdRead(fake: StoreBackedServer) {
     let release!: () => void;
@@ -116,19 +133,7 @@ afterEach(() => {
 describe("background resource refreshes", () => {
     it("refreshes only the chat summary collection and keeps a pending reorder; hydration still reads the character", async () => {
         const { fake, chat, sync, character } = await boot();
-        fake.chatBatch([
-            {
-                characterId: "c",
-                chatId: "remote",
-                baseRevision: null,
-                ops: [{ op: "create", chat: { id: "remote", name: "Remote", note: "", localLore: [], message: [] } }],
-            },
-        ]);
-        const held = holdRead(fake);
-        chat.createChat("c", { id: "local", name: "Local", note: "", localLore: [], message: [] });
-        await sync.flushResources();
-        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
-        expect(held.started).toBe(true);
+        const held = await holdListRefresh({ fake, sync, chat });
         expect(reads(fake).map(({ body }) => ({ refs: body.refs, lists: body.chatSummaryCollections }))).toEqual([
             { refs: [], lists: ["c"] },
         ]);
@@ -157,6 +162,24 @@ describe("background resource refreshes", () => {
         const hydration = reads(fake).filter(({ body }) => body.chatSummaryCollections?.includes("c"));
         expect(hydration.map(({ body }) => body.refs)).toEqual([[{ kind: "characters", id: "c" }]]);
         expect(chat.chatSummaryList("c").map((entry) => entry.id)).toEqual(["remote", "local", "j", "k"]);
+    });
+
+    it("waits for a character write to settle before retrying a stale list response", async () => {
+        const { fake, chat, sync, character } = await boot();
+        const held = await holdListRefresh({ fake, sync, chat });
+        fake.holdNextBatchResponse = true;
+        character("c").name = "changed";
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(fake.releaseBatchResponse).not.toBeNull();
+        held.release();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(reads(fake)).toHaveLength(1);
+        expect(chat.chatSummaryList("c").map(({ id }) => id)).not.toContain("remote");
+        fake.releaseBatchResponse!();
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(reads(fake)).toHaveLength(2);
+        expect(chat.chatSummaryList("c").map(({ id }) => id)).toContain("remote");
+        expect(fake.record("characters", "c")!.data.name).toBe("changed");
     });
 
     it("saves a name-only whole-row edit of a candidate reply without a whole-chat read", async () => {

@@ -1836,14 +1836,18 @@ function hasPendingWork(): boolean {
     );
 }
 
+function canRefreshCharacter(id: string) {
+    return !writingCharacters.has(id) && (!hydrate.has(id) || !isCharacterStreamedHere(id));
+}
+
 function hasRefreshWork(): boolean {
+    for (const id of hydrate) if (canRefreshCharacter(id)) return true;
+    for (const id of listRefresh) if (canRefreshCharacter(id)) return true;
     return (
         (!inFlight &&
             !characterTrashWrite &&
             [...characterTrashReadbacks].some((id) => !inDoubt.has(characterKey(id)))) ||
-        [...hydrate].some((id) => !isCharacterStreamedHere(id)) ||
-        listRefresh.size > 0 ||
-        [...parkedListRefresh].some((id) => findMirrorCharacter(id)) ||
+        [...parkedListRefresh].some((id) => canRefreshCharacter(id) && findMirrorCharacter(id)) ||
         hasRemoteWork() ||
         deferredReloads().length > 0 ||
         hasIdleRefresh()
@@ -2028,6 +2032,7 @@ function fenceCharacterWrites(ops: readonly PendingOp[], work: ChatWork, enterin
 }
 
 function fenceCharacterWriteIds(ids: Iterable<string>, entering: boolean) {
+    let wake = false;
     for (const id of ids) {
         characterWriteSerials.set(id, (characterWriteSerials.get(id) ?? 0) + 1);
         const count = (writingCharacters.get(id) ?? 0) + (entering ? 1 : -1);
@@ -2035,8 +2040,10 @@ function fenceCharacterWriteIds(ids: Iterable<string>, entering: boolean) {
             writingCharacters.set(id, count);
         } else {
             writingCharacters.delete(id);
+            if (hydrate.has(id) || listRefresh.has(id) || parkedListRefresh.has(id)) wake = true;
         }
     }
+    if (wake) scheduleRefresh(0);
 }
 
 /**
@@ -4985,11 +4992,7 @@ function refreshCharacter(id: string): Promise<boolean> {
         return existing;
     }
     const purpose = hydrate.has(id) ? "hydrate" : "listRefresh";
-    if (
-        halted ||
-        (!hydrate.has(id) && !listRefresh.has(id)) ||
-        (purpose === "hydrate" && isCharacterStreamedHere(id))
-    ) {
+    if (halted || (!hydrate.has(id) && !listRefresh.has(id)) || !canRefreshCharacter(id)) {
         return Promise.resolve(false);
     }
     const request = readCharacter(id, purpose)
