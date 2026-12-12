@@ -5,7 +5,8 @@ import { plainClone } from "../../../shared/presets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { isArchivedGroup } from "./archivedGroup";
-import { characterList } from "./characterStore.svelte";
+import { characterList, type AnyClientCharacter } from "./characterStore.svelte";
+import { characterData, hasRecord, recordData } from "./records.svelte";
 import { characterLastChattedAt, chatSummaryList, withChatsCopy } from "./chatStore.svelte";
 import {
     isForwardedPresetRoot,
@@ -33,9 +34,13 @@ import {
  * `__proto__` key stays data.
  */
 export function rootSnapshot(): Record<string, unknown> {
+    return settingsSnapshot(SETTINGS_ROOT_KEYS);
+}
+
+function settingsSnapshot(keys: readonly string[]): Record<string, unknown> {
     return untrack(() => {
         const snapshot: Record<string, unknown> = {};
-        for (const key of SETTINGS_ROOT_KEYS) {
+        for (const key of keys) {
             snapshot[key] = plainClone(readSettingsRoot(key));
         }
         snapshot.botPresetsId = selectedPresetIndex();
@@ -92,7 +97,14 @@ export function buildDatabaseSubset(
 ): Record<string, unknown> {
     return untrack(() => {
         const captured = chats === "full" && characterIds !== undefined ? new Set(characterIds) : undefined;
-        const characters = pluginCharacterList().filter((character) => !captured || captured.has(character.chaId));
+        // Copy directly from live state. Reading through the write-through wrappers would retain a
+        // wrapper for every nested object visited while building these detached snapshots.
+        const characters =
+            captured || keys.includes("characters")
+                ? (characterData() as unknown as AnyClientCharacter[]).filter(
+                      (character) => !isArchivedGroup(character) && (!captured || captured.has(character.chaId)),
+                  )
+                : [];
         const membership = captured ? new Set(characters.map((character) => character.chaId)) : undefined;
         const subset: Record<string, unknown> = {};
         for (const key of keys) {
@@ -115,16 +127,25 @@ export function buildDatabaseSubset(
                 subset[key] = selectedPersonaIndex();
                 continue;
             }
+            if (
+                key === "pluginCustomStorage" ||
+                key === "modules" ||
+                key === "plugins" ||
+                key === "personas" ||
+                key === "enabledModules"
+            ) {
+                const kind = key === "pluginCustomStorage" ? "pluginStorage" : key;
+                const data = hasRecord(kind) ? recordData(kind) : undefined;
+                subset[key] = kind === "pluginStorage" ? plainClone(data) : $state.snapshot(data);
+                continue;
+            }
             const value =
                 scope !== null && isForwardedPresetRoot(key)
                     ? readPresetFieldOf(scope, key)
                     : isSettingsRootKey(key)
                       ? readSettingsRoot(key)
                       : undefined;
-            subset[key] =
-                key === "pluginCustomStorage"
-                    ? plainClone(value)
-                    : $state.snapshot(key === "characterOrder" ? pluginCharacterOrder(value, membership) : value);
+            subset[key] = $state.snapshot(key === "characterOrder" ? pluginCharacterOrder(value, membership) : value);
         }
         return subset;
     });
@@ -191,19 +212,20 @@ const auxiliarySecretFields: ReadonlySet<string> = new Set(SECTION_FIELDS.secret
  * masks URL credentials in retained endpoint settings.
  */
 export function buildSettingsReport(): Record<string, unknown> {
-    const report = rootSnapshot();
-    for (const key of Object.keys(report)) {
+    const keys = SETTINGS_ROOT_KEYS.filter((key) => {
         const lower = key.toLowerCase();
-        if (
-            REPORT_REMOVED_KEYS.has(key) ||
-            llmSecretFields.has(key) ||
-            auxiliarySecretFields.has(key) ||
-            lower.includes("key") ||
-            lower.includes("proxy") ||
-            lower.includes("hypa")
-        ) {
-            delete report[key];
-        } else if (lower.endsWith("url") && typeof report[key] === "string") {
+        return (
+            !REPORT_REMOVED_KEYS.has(key) &&
+            !llmSecretFields.has(key) &&
+            !auxiliarySecretFields.has(key) &&
+            !lower.includes("key") &&
+            !lower.includes("proxy") &&
+            !lower.includes("hypa")
+        );
+    });
+    const report = settingsSnapshot(keys);
+    for (const key of keys) {
+        if (key.toLowerCase().endsWith("url") && typeof report[key] === "string") {
             report[key] = redactUrlCredentials(report[key]);
         }
     }

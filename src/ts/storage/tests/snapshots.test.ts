@@ -45,6 +45,8 @@ import { normalizeModelPresets, normalizeModelProfiles, plainClone } from "../..
 import { characterList } from "../characterStore.svelte";
 import { findChat } from "../chatStore.svelte";
 import { resetRecords, setRecordWriteListener } from "../records.svelte";
+import * as records from "../records.svelte";
+import * as views from "../settingsViews.svelte";
 import { selection, selectLoreBookPage, selectPersona, selectPreset } from "../selection.svelte";
 import {
     activeMainProfile,
@@ -309,6 +311,38 @@ describe("rootSnapshot", () => {
 });
 
 describe("buildDatabaseSubset (the plugin getDatabase)", () => {
+    it("keeps absent and non-record collection values undefined as the settings views do", () => {
+        records.initializeRecords({ plugins: null, personas: false, pluginStorage: null });
+        const copy = buildDatabaseSubset(["modules", "plugins", "personas", "pluginCustomStorage"], null);
+        expect(copy).toStrictEqual({
+            modules: undefined,
+            plugins: undefined,
+            personas: undefined,
+            pluginCustomStorage: undefined,
+        });
+    });
+
+    it("copies current character and collection state without acquiring write-through wrappers", ({
+        onTestFinished,
+    }) => {
+        boot();
+        characterList()[0].name = "Changed";
+        settings.personas[0].name = "New name";
+        const characters = vi.spyOn(records, "trackedCharacters");
+        const collections = vi.spyOn(records, "trackedRecord");
+        onTestFinished(() => {
+            characters.mockRestore();
+            collections.mockRestore();
+        });
+        const copy = buildDatabaseSubset(
+            ["characters", "modules", "plugins", "personas", "pluginCustomStorage"],
+            null,
+        ) as AnyRecord;
+        expect(copy.characters[0].name).toBe("Changed");
+        expect(copy.personas[0].name).toBe("New name");
+        expect([characters.mock.calls.length, collections.mock.calls.length]).toEqual([0, 0]);
+    });
+
     it("answers every allowed key: the characters with their chats (archived groups left out, also from the order), the persona index, the selected preset's fields, and the rest by root name", () => {
         boot();
         selectPersona("p2");
@@ -395,6 +429,14 @@ describe("buildDatabaseSubset (the plugin getDatabase)", () => {
 });
 
 describe("buildSettingsReport", () => {
+    it("skips excluded settings before reading and copying them", ({ onTestFinished }) => {
+        boot();
+        const reads = vi.spyOn(views, "readSettingsRoot");
+        onTestFinished(() => reads.mockRestore());
+        buildSettingsReport();
+        expect(reads.mock.calls.filter(([key]) => componentDropped(key)).length).toBe(0);
+    });
+
     it("removes header overrides and endpoint credentials from the bug report", () => {
         const additionalParams = [
             ["Header::X-Custom", "private header"],
