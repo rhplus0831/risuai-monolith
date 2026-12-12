@@ -737,6 +737,35 @@ describe("what the server adds to the algorithms", () => {
     describe("SupaMemory chunks", () => {
         const cold = scenarios.find(({ name }) => name === "supa-cold-overflow")!;
 
+        it("stores growing legacy Hypa chunks once and resumes a shorter history at its own checkpoint", async () => {
+            async function advance(supaMemoryData: string, i: number, chunk: string, tail = `m${i}`) {
+                const scenario = { ...cold, summaries: [chunk, "Consolidated."] };
+                const result = await supaMemory(
+                    { ...hostOf(scenario, createWorld(scenario)), tokenize: async () => 5 },
+                    [...makeChats(i), { role: "user", content: "Next.", memo: tail }],
+                    300 + (i - 1) * 100,
+                    300,
+                    { supaMemoryData } as Chat,
+                    cold.char,
+                    { tokenizeChat: async (chat) => (chat.memo === "hypaMemory" ? 0 : 100) },
+                    { asHyper: true },
+                );
+                expect(result.error).toBeUndefined();
+                expect(result.lastId).toBe(tail);
+                return result.memory!;
+            }
+            let memory = "";
+            const chunks = Array.from({ length: 12 }, (_, i) => `Chapter ${i}.`);
+            for (const [i, chunk] of chunks.entries()) memory = await advance(memory, i + 1, chunk);
+            const rows = (text: string) => JSON.parse(text.slice("hypa:\n".length)) as { id: string; hypa: string[] }[];
+            const checkpoints = rows(memory);
+            expect(checkpoints.map((row) => row.id)).toEqual(chunks.map((_, i) => `m${i + 1}`).reverse());
+            expect(checkpoints[0].hypa).toEqual(chunks);
+            expect(checkpoints.flatMap((row) => row.hypa)).toHaveLength(chunks.length);
+            const resumed = await advance(memory, 5, "Replacement.", "new");
+            expect(rows(resumed)[0].hypa).toEqual([...chunks.slice(0, 4), "Replacement."]);
+        });
+
         it("writes no cursor if dropping the examples alone makes history fit exactly", async () => {
             const example: OpenAIChat = { role: "assistant", content: "Example dialogue. ".repeat(10) };
             const outcome = await runServer({

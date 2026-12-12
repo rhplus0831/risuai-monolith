@@ -1,6 +1,7 @@
 <script module lang="ts">
     import { characterList, selectedCharacter, findCharacter } from "src/ts/storage/characterStore.svelte";
     import type { Chat as ChatRecord } from "../../../shared/database.ts";
+    import { selectLegacyHypa } from "../../../shared/legacyHypa.ts";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
 
@@ -37,7 +38,7 @@
         try {
             const entries: unknown = JSON.parse(data.slice(newline + 1));
             if (Array.isArray(entries)) {
-                const usable = entries.filter((entry) => kept(entry?.id));
+                const usable = selectLegacyHypa(entries, (entry) => kept(entry?.id));
                 if (!usable.length) delete branch.supaMemoryData;
                 else if (usable.length !== entries.length) branch.supaMemoryData = `hypa:\n${JSON.stringify(usable)}`;
             }

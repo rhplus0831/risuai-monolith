@@ -583,7 +583,7 @@
       "shared": true,
       "part": "HypaModel and the Voyage model tables"
     },
-    { "match": "shared/{chatMemory,taskRateLimiter,hypaV3Presets}.ts", "guide": "memory" },
+    { "match": "shared/{chatMemory,taskRateLimiter,hypaV3Presets,legacyHypa}.ts", "guide": "memory" },
     { "match": "src/ts/process/transformers{,.test}.ts", "guide": "embeddings" },
     { "match": "src/ts/process/{memoryTasks.svelte,webllm}.ts", "guide": "memory" },
     { "match": "src/ts/storage/chatMemory.svelte.ts", "guide": "memory" },

@@ -2,6 +2,7 @@
     import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../shared/llm/credentialSlots.ts";
     import { auxSecretSet } from "src/ts/storage/auxSecrets";
     import { auxFetchJson } from "src/ts/network/auxFetch";
+    import { expandLegacyHypa } from "../../../shared/legacyHypa.ts";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { chatCharacterVersionId, chatList, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
@@ -2003,7 +2004,7 @@
                 margin="both"
                 autocomplete="off"
                 readonly={!!fence}
-                bind:value={() => currentChat.supaMemoryData, setSupaMemoryData}
+                bind:value={() => expandLegacyHypa(currentChat.supaMemoryData), setSupaMemoryData}
             ></TextAreaInput>
         {/if}
 

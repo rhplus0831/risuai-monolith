@@ -23,6 +23,7 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 - `server/src/prompt/memory/{supaMemory,hypav2,hanurai}.ts`: `supaMemory` (including `asHyper` and the stored format),
   `hypaMemoryV2` (including `convertOldToNewHypaV2Data`), and `hanuraiMemory`.
+- `shared/legacyHypa.ts` handles legacy HypaMemory checkpoints, branch selection and expansion for editors and exports.
 - `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
   (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
 - `src/ts/process/memory/hypav3.ts`: `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
@@ -127,6 +128,11 @@ stored plain SupaMemory text, so neither overwrites the other's summary. Both mo
 message. A chunk can exceed its size limit to take an oversized first entry of any role and include a greeting without a
 message id. A new chunk requires a remaining message id for its cursor. If the history cannot fit even after
 consolidation and no such boundary exists, the step fails without a write.
+
+Legacy HypaMemory keeps every cursor in its newest-first `hypa:` array. On a summary write an older checkpoint whose
+chunks exactly match the beginning of a newer full row can store `hypaPrefix` and an empty `hypa` array. Its chunks are
+that many entries from the nearest newer full row. A branch restores a lost source before trimming cursors. The text
+editor, chat files and compatible database exports expand these prefixes into independent arrays.
 
 SupaMemory strips provider `<Thoughts>` blocks from `subModel` answers before checking or storing a chunk or a
 consolidation. A blank answer, either format refusal, or an exhausted HypaV2 retry returns an error before assembly

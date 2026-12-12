@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { Script } from "node:vm";
 import { CHARACTER_TTS_CREDENTIAL_TYPES } from "../../../../shared/llm/credentialSlots.ts";
+import { expandLegacyHypa } from "../../../../shared/legacyHypa.ts";
 import { chatMemoryAlgorithm, chatMemoryEnabled, type ChatMemorySettings } from "../../../../shared/chatMemory.ts";
 import type {
     Chat,
@@ -1309,6 +1310,7 @@ function upstreamChat(
         addEntry(report.excluded, "message-candidates", [], candidates);
     }
     chat.message = message;
+    if (typeof chat.supaMemoryData === "string") chat.supaMemoryData = expandLegacyHypa(chat.supaMemoryData);
     if (isPlainObject(chat.GLGlobalVariables) && Object.keys(chat.GLGlobalVariables).length > 0) {
         chat.useLocallySetGlobalVariables = true;
     }

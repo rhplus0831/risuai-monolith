@@ -1,5 +1,6 @@
 import type { Chat, character } from "../../../../shared/database.ts";
 import { removeThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
+import { selectLegacyHypa, type LegacyHypaEntry } from "../../../../shared/legacyHypa.ts";
 import { summaryMessages } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { stringlizeChat } from "../../llm/stringlize.ts";
@@ -31,7 +32,7 @@ type SupaResult = {
  * `Chat.supaMemoryData` (read from `room`, returned as `memory`) is one of two texts, told apart by
  * its first line: SupaMemory's `lastId + "\n" + summary` (the id of the message the next run resumes
  * at, normally the first one left unsummarized, since a read drops the chats before it; then the
- * summary), or HypaMemory's `"hypa:\n"` followed by the JSON of `HypaData[]` (newest first). When
+ * summary), or HypaMemory's `"hypa:\n"` followed by the JSON of `LegacyHypaEntry[]` (newest first). When
  * the count exceeds the context, each mode refuses the other's text with an error, preserving the
  * stored summary. Nothing is summarized, and no `memory` is returned, while the count fits the context.
  */
@@ -79,7 +80,7 @@ export async function supaMemory(
         let supaMemory = "";
         let hypaChunks: string[] = [];
         let lastId = "";
-        let HypaData: HypaData[] = [];
+        let checkpoints: LegacyHypaEntry[] = [];
         let exhaustedCursor = false;
         const durablePositions = Array.isArray(room.message)
             ? new Map(
@@ -98,9 +99,9 @@ export async function supaMemory(
         };
 
         if (room.supaMemoryData && room.supaMemoryData.length > 4) {
-            const splited = room.supaMemoryData.split("\n");
-            let id = splited.splice(0, 1)[0];
-            const data = splited.join("\n");
+            const newline = room.supaMemoryData.indexOf("\n");
+            const id = newline < 0 ? room.supaMemoryData : room.supaMemoryData.slice(0, newline);
+            const data = newline < 0 ? "" : room.supaMemoryData.slice(newline + 1);
 
             if (id.startsWith("hypa:")) {
                 if (!arg.asHyper) {
@@ -110,8 +111,8 @@ export async function supaMemory(
                         error: "SupaMemory: Data saved in hypaMemory, loaded as SupaMemory.",
                     };
                 }
-                HypaData = JSON.parse(data.trim());
-                if (!Array.isArray(HypaData)) {
+                checkpoints = JSON.parse(data.trim());
+                if (!Array.isArray(checkpoints)) {
                     return {
                         currentTokens: currentTokens,
                         chats: chats,
@@ -120,10 +121,10 @@ export async function supaMemory(
                 }
 
                 let indexSelected = -1;
-                for (let j = 0; j < HypaData.length; j++) {
-                    const cursor = cursorIndex(HypaData[j].id);
+                for (let j = 0; j < checkpoints.length; j++) {
+                    const cursor = cursorIndex(checkpoints[j].id);
                     if (cursor < 0) continue;
-                    lastId = HypaData[j].id;
+                    lastId = checkpoints[j].id;
                     exhaustedCursor = cursor === chats.length;
                     for (const chat of chats.slice(0, cursor)) {
                         currentTokens -= await tokenizer.tokenizeChat(chat);
@@ -141,8 +142,12 @@ export async function supaMemory(
                     };
                 }
 
-                supaMemory = HypaData[indexSelected].supa;
-                hypaChunks = HypaData[indexSelected].hypa;
+                const selected = checkpoints[indexSelected];
+                supaMemory = selected.supa;
+                hypaChunks =
+                    selected.hypaPrefix === undefined
+                        ? selected.hypa
+                        : selectLegacyHypa(checkpoints, (entry) => entry === selected)[0].hypa;
             } else {
                 const cursor = cursorIndex(id);
                 exhaustedCursor = cursor === chats.length;
@@ -417,21 +422,16 @@ export async function supaMemory(
                 });
             }
 
-            if (HypaData[0] && HypaData[0].id === lastId) {
-                HypaData[0].hypa = hypaChunks;
-                HypaData[0].supa = supaMemory;
-            } else {
-                HypaData.unshift({
-                    id: lastId,
-                    hypa: hypaChunks,
-                    supa: supaMemory,
-                });
-            }
-
             return {
                 currentTokens: currentTokens,
                 chats: chats,
-                memory: exhaustedCursor ? room.supaMemoryData : "hypa:\n" + JSON.stringify(HypaData, null, 2),
+                memory: exhaustedCursor
+                    ? room.supaMemoryData
+                    : saveLegacyHypa(checkpoints, {
+                          id: lastId,
+                          hypa: hypaChunks,
+                          supa: supaMemory,
+                      }),
                 lastId: lastId,
             };
         }
@@ -449,4 +449,32 @@ export async function supaMemory(
     };
 }
 
-type HypaData = { id: string; supa: string; hypa: string[] };
+/** Compact only exact prefixes. Every full row, including an imported one, can start a new history. */
+function saveLegacyHypa(entries: LegacyHypaEntry[], newest: LegacyHypaEntry): string {
+    const previous = entries[0];
+    if (previous?.id === newest.id) {
+        newest = { ...previous, ...newest };
+        entries = selectLegacyHypa(entries, (entry) => entry !== previous);
+    }
+
+    let source = newest.hypa;
+    for (const entry of entries) {
+        if (entry?.hypaPrefix !== undefined) continue;
+        const chunks = entry?.hypa;
+        if (!Array.isArray(chunks)) {
+            source = [];
+            continue;
+        }
+        if (
+            chunks.length &&
+            chunks.length <= source.length &&
+            chunks.every((chunk, index) => chunk === source[index])
+        ) {
+            entry.hypaPrefix = chunks.length;
+            entry.hypa = [];
+        } else {
+            source = chunks;
+        }
+    }
+    return "hypa:\n" + JSON.stringify([newest, ...entries], null, 2);
+}

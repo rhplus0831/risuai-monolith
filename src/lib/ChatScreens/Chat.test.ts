@@ -573,7 +573,8 @@ const branchButton = (row: ReturnType<typeof render>) => menuButton(row, languag
 describe("branch memory cursors", () => {
     const earlier = { id: "a", supa: "Before A", hypa: [] };
     const later = { id: "b", supa: "Before B", hypa: [] };
-    const legacy = (...rows: (typeof earlier)[]) => "hypa:\n" + JSON.stringify(rows);
+    const legacy = (...rows: { id: string; supa: string; hypa: string[]; hypaPrefix?: number }[]) =>
+        "hypa:\n" + JSON.stringify(rows);
 
     it.each([
         ["drops a SupaMemory cursor after the cut", "b", "b\nLater", undefined],
@@ -581,6 +582,12 @@ describe("branch memory cursors", () => {
         ["keeps the greeting cursor", "firstMessage", "firstMessage\nIntro", "firstMessage\nIntro"],
         ["keeps the new chat cursor", "NewChat", "NewChat\nIntro", "NewChat\nIntro"],
         ["keeps only reachable legacy HypaMemory entries", "b", legacy(later, earlier), legacy(earlier)],
+        [
+            "restores a legacy HypaMemory prefix before dropping its source checkpoint",
+            "b",
+            legacy({ ...later, hypa: ["first", "second"] }, { ...earlier, hypaPrefix: 1 }),
+            legacy({ ...earlier, hypa: ["first"] }),
+        ],
         ["drops legacy HypaMemory when no cursor survives", "b", legacy(later), undefined],
     ] as const)("%s", async (_label, lastMemory, supaMemoryData, expected) => {
         vi.useFakeTimers();

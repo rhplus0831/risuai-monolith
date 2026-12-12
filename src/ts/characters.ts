@@ -7,6 +7,7 @@ import { saveImage, type character, type Chat, type ChatFolder, defaultSdDataFun
 import { plainClone } from "../../shared/presets.ts";
 import { normalizeIdList } from "../../shared/ids.ts";
 import { withoutCandidateCheckpoints } from "../../shared/rerollCandidates.ts";
+import { expandLegacyHypa } from "../../shared/legacyHypa.ts";
 import { normalizeLegacyChatMemos } from "../../shared/chatMemos.ts";
 import { greetingText } from "../../shared/greetings.ts";
 import type { StructuredMemoryFileEntry, StructuredMemoryFileRecords } from "../../shared/structuredMemory.ts";
@@ -379,6 +380,9 @@ export async function exportChat(target: string | ChatRef) {
             }
         } finally {
             release();
+        }
+        if (chat.supaMemoryData && (mode === "0" || (mode === "2" && !anonymous))) {
+            chat.supaMemoryData = expandLegacyHypa(chat.supaMemoryData);
         }
         const fileMemory = memory && exportChatMemory(chat, memory);
         // The exported chat's persona name and render context, read now: it need not be the selected
@@ -831,6 +835,7 @@ export async function exportAllChats() {
         const structuredMemory: StructuredMemoryFileEntry[] = [];
         let withoutRecords = 0;
         for (const chat of allChats) {
+            if (chat.supaMemoryData) chat.supaMemoryData = expandLegacyHypa(chat.supaMemoryData);
             const memory = await readStructuredMemoryFile({ chaId, chatId: chat.id });
             const { entry, failed } = exportChatMemory(chat, memory);
             if (entry) {

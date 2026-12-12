@@ -171,7 +171,7 @@ const generatedSummary = "latest-message\nGenerated summary";
 const initialRevision = "11111111-2222-4333-8444-555555555555:1:1";
 const jobRevision = "11111111-2222-4333-8444-555555555555:1:2";
 
-function mountMemorySettings(chaId: string, algorithm: "supaMemory" | "hypaV2") {
+function mountMemorySettings(chaId: string, algorithm: "supaMemory" | "hypaV2", supaMemoryData = originalSummary) {
     const chat = { chaId, chatId: "memory-chat" };
     installFlatDatabaseWithChats({
         characters: [
@@ -186,7 +186,7 @@ function mountMemorySettings(chaId: string, algorithm: "supaMemory" | "hypaV2") 
                         note: "",
                         localLore: [],
                         message: [],
-                        supaMemoryData: originalSummary,
+                        supaMemoryData,
                     },
                 ],
             }),
@@ -216,6 +216,17 @@ function mountSupaMemory(chaId: string) {
     };
     return { ...editor, input, edit };
 }
+
+it("opens legacy HypaMemory checkpoints for independent edits without rewriting stored prefixes", () => {
+    const latest = { id: "b", supa: "Recent", hypa: ["first", "next"] };
+    const older = { id: "a", supa: "Earlier", hypa: [] };
+    const memory = "hypa:\n" + JSON.stringify([latest, { ...older, hypaPrefix: 1 }]);
+    const { chat, target, workQueued } = mountMemorySettings("hypa", "supaMemory", memory);
+    const editor = [...target.querySelectorAll("textarea")].find((field) => field.value.startsWith("hypa:"))!;
+    expect(JSON.parse(editor.value.slice("hypa:\n".length))).toEqual([latest, { ...older, hypa: ["first"] }]);
+    expect(findChat(chat)?.supaMemoryData).toBe(memory);
+    expect(workQueued()).toBe(false);
+});
 
 it("shows the job's summary in the open SupaMemory editor after an unseen memory write", async () => {
     const { chat, input, edit } = mountSupaMemory("stale-supa");

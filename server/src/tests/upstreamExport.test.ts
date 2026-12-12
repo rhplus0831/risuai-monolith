@@ -1119,6 +1119,18 @@ describe("Structured Memory export", () => {
     });
 });
 
+it("exports complete legacy HypaMemory arrays for older checkpoints", async () => {
+    const newest = { id: "b", supa: "Recent", hypa: ["first", "next"] };
+    const previous = { id: "a", supa: "Earlier", hypa: [] };
+    const supaMemoryData = "hypa:\n" + JSON.stringify([newest, { ...previous, hypaPrefix: 1 }]);
+    const snapshot = await snapshotOf((w) => {
+        w.put("characters", "legacy", { chaId: "legacy", type: "character", name: "Legacy" });
+        w.chat("legacy", "history", { name: "history", message: [], supaMemoryData });
+    });
+    const data = chatsOf(exportOf(snapshot).db, "Legacy")[0].supaMemoryData as string;
+    expect(JSON.parse(data.slice("hypa:\n".length))).toEqual([newest, { ...previous, hypa: ["first"] }]);
+});
+
 it("exports each owner's resolved memory switch and strips the four chat-only settings", async () => {
     const memory = {
         memoryMode: "structuredMemory",
