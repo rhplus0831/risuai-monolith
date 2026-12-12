@@ -6,7 +6,8 @@ import {
     ModuleImportRequestError,
 } from "../moduleImportClient";
 import { authFetch } from "../serverAuth";
-import { deferred } from "../../checkpoints/tests/checkpointServer";
+import { ServerImportCancelledError } from "../serverImportClient";
+import { deferred } from "./fakeResourceServer";
 
 vi.mock("../serverAuth", async () => (await import("./serverAuthMock")).createServerAuthMock());
 
@@ -34,19 +35,30 @@ describe("importModuleOverServer", () => {
             const rejected = vi.fn();
             const importing = importModuleOverServer(new Blob(), { signal: controller.signal }).catch(rejected);
 
+            const cancel = vi.fn();
+            let response: Response | undefined;
             if (phase !== "headers") {
-                const body = new ReadableStream({
+                const body = new ReadableStream<Uint8Array>({
                     start(stream) {
                         stream.enqueue(encoder.encode(phase === "result before EOF" ? line(result) : '{"error":'));
                     },
+                    cancel,
                 });
-                headers.resolve(new Response(body, { status: phase === "refusal body" ? 413 : 200 }));
+                response = new Response(body, { status: phase === "refusal body" ? 413 : 200 });
+                headers.resolve(response);
             }
             await vi.advanceTimersByTimeAsync(0);
             expect(rejected).not.toHaveBeenCalled();
+            if (response) expect(response.body!.locked).toBe(true);
+
             controller.abort();
             await vi.advanceTimersByTimeAsync(0);
-            expect(rejected).toHaveBeenCalledOnce();
+            expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.any(ServerImportCancelledError));
+            if (response) {
+                // The server never supplies EOF. Cancelling must also release the outstanding reader.
+                expect(cancel).toHaveBeenCalledOnce();
+                expect(response.body!.locked).toBe(false);
+            }
             await importing;
         },
     );
@@ -97,10 +109,13 @@ describe("importModuleOverServer", () => {
 
         for (let done = 1; done <= count; done++) {
             // A progress line straddles chunks; its callback must run before the result is available.
+            const received = deferred();
+            onProgress.mockImplementationOnce(() => received.resolve());
             const bytes = encoder.encode(line({ done, total: count }));
             controller.enqueue(bytes.slice(0, 5));
             controller.enqueue(bytes.slice(5));
-            await vi.waitFor(() => expect(onProgress).toHaveBeenCalledTimes(done));
+            await received.promise;
+            expect(onProgress).toHaveBeenCalledTimes(done);
             expect(onProgress).toHaveBeenNthCalledWith(done, done, count);
             expect(settled).toBe(false);
         }
