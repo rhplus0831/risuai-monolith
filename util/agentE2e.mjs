@@ -32,6 +32,7 @@ export const EVERY_SPEC_FILES = new Set([
     "playwright.config.ts",
     "util/playwright/globalSetup.mjs",
     "util/playwright/stack.mjs",
+    "server/src/main.ts", // The stack launches this file in a separate Node process.
     "vite.config.ts",
     "index.html",
     "pnpm-lock.yaml",

@@ -164,10 +164,13 @@ describe("selectSpecs", () => {
         expect(result.unnamed).toEqual(["src/ts/index.ts"]);
     });
 
-    it("selects every spec for a change to the harness every spec runs on", () => {
-        const result = selectSpecs({ specs, changed: ["playwright.config.ts"], tracked });
-        expect(result.selected).toHaveLength(specs.length);
-    });
+    it.each(["playwright.config.ts", "server/src/main.ts"])(
+        "selects every spec when the shared stack's %s changes",
+        (changed) => {
+            const result = selectSpecs({ specs, changed: [changed], tracked });
+            expect(result.selected).toEqual(specs.map(({ file }) => ({ file, because: [changed] })));
+        },
+    );
 
     it.each(["e2e/multiClient", "e2e/multiClient.ts", "e2e/multiClient.svelte.ts", "e2e/multiClient/index.ts"])(
         "selects only the importer when %s changes or is deleted",
