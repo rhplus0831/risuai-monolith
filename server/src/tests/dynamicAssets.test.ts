@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { createScriptCache, type RegexScriptMode } from "../../../shared/scripts/regex.ts";
 import type { character, customscript } from "../../../shared/database.ts";
 import { createVectorCache } from "../data/vectorCache.ts";
-import { createEmbeddings } from "../prompt/embeddings.ts";
+import { createEmbeddings, type EmbeddingEnv, HypaProcesser } from "../prompt/embeddings.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { createScriptProcessor, runScriptTail } from "../prompt/scripts.ts";
 import type { RunSetup } from "../jobs/runSetup.ts";
@@ -35,7 +35,8 @@ function fixture(
         triggerscript: [],
         chats: [{ id: "k", message: [] }],
     } as unknown as character;
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
+    const { signal } = controller;
     const embed = vi.fn(async (inputs: string[]) => inputs.map((s) => new Float32Array(s === "sad" ? [0, 1] : [1, 0])));
     const cache = createVectorCache({ file: ":memory:", now: () => 0 });
     onTestFinished(() => cache.close());
@@ -52,13 +53,12 @@ function fixture(
             throw new Error("Unexpected network");
         },
     });
-    const embeddings = vi.fn(() =>
-        service.forJob({
-            db: { hypaModel: "MiniLM", hypaCustomSettings: { url: "", key: "", model: "" }, voyageApiKey: "" },
-            supaMemoryKey: "",
-            signal,
-        }),
-    );
+    const db: EmbeddingEnv["db"] = {
+        hypaModel: "MiniLM",
+        hypaCustomSettings: { url: "", key: "", model: "" },
+        voyageApiKey: "",
+    };
+    const embeddings = vi.fn(() => service.forJob({ db, supaMemoryKey: "", signal }));
     const setup = {
         scope: {
             characterId: "c",
@@ -86,6 +86,19 @@ function fixture(
         deps,
         embed,
         embeddings,
+        db,
+        controller,
+        vectors: cache,
+        fresh: (text: string, mode: RegexScriptMode = "editoutput") =>
+            runScriptTail(
+                { ...deps, cache: createScriptCache(), assetMatches: new Map() },
+                char,
+                text,
+                mode,
+                -1,
+                {},
+                () => {},
+            ),
         run: (text: string, mode: RegexScriptMode) => runScriptTail(deps, char, text, mode, -1, {}, () => {}),
     };
 }
@@ -104,6 +117,43 @@ function recordScriptDispatches() {
 }
 
 describe("dynamic assets in the server script tail", () => {
+    it("shares a unique match across independent output and display runs", async () => {
+        const f = fixture([], {}, { module: [] });
+        f.deps.setup.scope.db.modules[0].assets = [["smile", "smile.png", "png"]];
+        f.embed.mockImplementation(async (inputs) =>
+            inputs.map((text) => new Float32Array(text.startsWith("sm") ? [1, 0] : [0, 1])),
+        );
+        const reads = vi.spyOn(f.vectors, "getMany");
+        const searches = vi.spyOn(HypaProcesser.prototype, "similaritySearchScored");
+        onTestFinished(() => searches.mockRestore());
+        for (const mode of ["editoutput", "editoutput", "editdisplay", "editdisplay"] as const) {
+            expect(await f.fresh("{{img::smil}}", mode)).toBe("{{img::smile}}");
+        }
+        expect({
+            vectorKeys: reads.mock.calls.flatMap(([keys]) => keys).length,
+            rankings: searches.mock.calls.length,
+        }).toEqual({ vectorKeys: 4, rankings: 1 });
+
+        f.deps.setup.scope.db.modules[0].assets = [["smiling", "smiling.png", "png"]];
+        expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+        f.db.hypaModel = "nomic";
+        expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+        f.vectors.clear();
+        expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+        expect(searches).toHaveBeenCalledTimes(4);
+        f.controller.abort(new Error("cancelled"));
+        await expect(f.fresh("{{img::smil}}")).rejects.toThrow("cancelled");
+    });
+
+    it("keeps the processor's tie order as a partially cached asset list warms", async () => {
+        const f = fixture();
+        expect(await f.fresh("{{img::hapy}}")).toBe("{{img::happy}}");
+        f.char.additionalAssets = [...f.char.additionalAssets!, ["glad", "glad.png", "png"]];
+        // Newly embedded names precede hits. With all names warm the original order wins.
+        expect(await f.fresh("{{img::hapy}}")).toBe("{{img::glad}}");
+        expect(await f.fresh("{{img::hapy}}")).toBe("{{img::happy}}");
+    });
+
     it.each(["editoutput", "editdisplay"] as const)(
         "skips workers for other stages' scripts in %s while applying and caching dynamic assets",
         async (mode) => {

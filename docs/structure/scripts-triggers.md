@@ -166,8 +166,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   Lua's stored values and [reroll in place](server-generation.md#reroll-in-place) for variable restore and rollback. V2
   display and request setters write to temporary variables (`createTriggerRuntime`).
 - `runScriptTail` filters preset, character, then module scripts by mode. With no scripts of that mode it skips the
-  worker and still runs the dynamic-asset stage. The final-text and dynamic-asset caches belong to one send job or
-  transform target. Pure `editprocess` worker results also enter the server-wide `createSharedScriptCache`
+  worker and still runs the dynamic-asset stage. Each job or transform target keeps its own final texts and asset
+  matches. The [embedding service](embeddings.md#state) also shares unique best matches across runs. Pure `editprocess`
+  worker results enter the server-wide `createSharedScriptCache`
   ([process memory](server-generation.md#process-memory)). See `runScriptTail` for purity, cache hits and effect replay.
 - An `editprocess` run stays pure while its only host calls are `parse` on CBS-free text (`isCbsPlainText`), which still
   runs the fence and the CBS budget; a CBS parse, `@@repeat_back` or an effect makes it impure for good.

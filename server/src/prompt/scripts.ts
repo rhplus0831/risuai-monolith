@@ -19,7 +19,7 @@ import type { MessageGuard } from "../jobs/generationLock.ts";
 import { asScript, moduleTriggers, type RunSetup, untilAborted } from "../jobs/runSetup.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import type { ScriptWorkerPool } from "../scripts/workerPool.ts";
-import { HypaProcesser } from "./embeddings.ts";
+import { embeddingSpaceKey, HypaProcesser } from "./embeddings.ts";
 import { createStringCache } from "./stringCache.ts";
 
 /** The script modes the server runs on a send (`editoutput` on the completed reply). */
@@ -126,6 +126,39 @@ export async function runLuaEdit<T>(
     return data;
 }
 
+/** One lazy document set per run. Only the winning index is shared across runs. */
+function createAssetSearch(setup: RunSetup, names: string[]) {
+    const { nativeCtx } = setup;
+    const { services } = setup.bindings;
+    const env = services.embeddings(nativeCtx);
+    const catalog = createHash("sha256").update(JSON.stringify([env.generation, embeddingSpaceKey(env), names]));
+    let processer: HypaProcesser | undefined;
+
+    return async (name: string) => {
+        env.signal.throwIfAborted();
+        const key = catalog.copy().update(name, "utf16le").digest("hex");
+        const cache = env.generation === env.cache.generation() ? env.assetMatches : undefined;
+        const hit = cache?.get(key);
+        if (hit !== undefined) {
+            services.fence(nativeCtx);
+            return names[Number(hit)];
+        }
+        if (!processer) {
+            processer = new HypaProcesser(env);
+            await processer.addText(names);
+            services.fence(nativeCtx);
+        }
+        const ranked = await processer.similaritySearchScored(name);
+        services.fence(nativeCtx);
+        const best = ranked[0]?.[0];
+        // Newly embedded documents precede cached ones. A tie can change winners once all names are warm.
+        if (best && ranked.every(([, score], i) => i === 0 || score < ranked[0][1])) {
+            cache?.set(key, String(names.indexOf(best)));
+        }
+        return best;
+    };
+}
+
 /**
  * The client's dynamic-asset step of `processScriptFull` (`db.dynamicAssets`: an asset name the
  * character does not have is replaced by the nearest one it has, by embedding), with the client's
@@ -139,8 +172,7 @@ async function applyDynamicAssets(
     input: string,
     mode: string,
 ): Promise<string> {
-    const { scope, bindings, nativeCtx } = setup;
-    const { services } = bindings;
+    const { scope } = setup;
     let data = input;
     const db = scope.db;
     if (!(db.dynamicAssets && char.type === "character" && char.additionalAssets && char.additionalAssets.length > 0)) {
@@ -157,7 +189,7 @@ async function applyDynamicAssets(
         }
     }
 
-    let processer: HypaProcesser | undefined;
+    let search: ReturnType<typeof createAssetSearch> | undefined;
     const matches = data.matchAll(assetRegex);
 
     for (const match of matches) {
@@ -168,14 +200,8 @@ async function applyDynamicAssets(
             if (assetMatches.has(cacheKey)) {
                 data = data.replaceAll(match[0], `{{${type}::${assetMatches.get(cacheKey)}}}`);
             } else if (!assetNames.includes(assetName)) {
-                if (!processer) {
-                    processer = new HypaProcesser(services.embeddings(nativeCtx));
-                    await processer.addText(assetNames);
-                    services.fence(nativeCtx);
-                }
-                const searched = await processer.similaritySearch(assetName);
-                services.fence(nativeCtx);
-                const bestMatch = searched[0];
+                search ??= createAssetSearch(setup, assetNames);
+                const bestMatch = await search(assetName);
                 if (bestMatch) {
                     data = data.replaceAll(match[0], `{{${type}::${bestMatch}}}`);
                     assetMatches.set(cacheKey, bestMatch);

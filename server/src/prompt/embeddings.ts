@@ -15,6 +15,7 @@ import {
 import { type BatchResult, TaskCanceledError, TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import type { CachedVector, VectorCache } from "../data/vectorCache.ts";
 import { createRedactor } from "../llm/redact.ts";
+import { createStringCache } from "./stringCache.ts";
 import type { TransformersService } from "./transformers.ts";
 
 /**
@@ -86,6 +87,8 @@ export type EmbeddingEnv = {
     transformers: EmbeddingTransformers;
     /** Shared by every env from one service; omitted by standalone embedding envs. */
     flights?: EmbeddingFlights;
+    /** Winning asset indexes by digest of the vector generation, embedding space, ordered names and query. */
+    assetMatches?: ReturnType<typeof createStringCache>;
     signal: AbortSignal;
     fetchImpl: typeof fetch;
     /** Removes the embedding keys from a text. */
@@ -111,6 +114,7 @@ export function createEmbeddings(options: {
     fetchImpl?: typeof fetch;
 }): EmbeddingsService {
     const flights: EmbeddingFlights = new Map();
+    const assetMatches = createStringCache({ maxBytes: 1024 ** 2 });
     return {
         forJob({ db, supaMemoryKey, signal }) {
             // A value of whitespace only is no credential (no request sends it), and as a secret it would
@@ -126,6 +130,7 @@ export function createEmbeddings(options: {
                 cache: options.cache,
                 generation: options.cache.generation(),
                 flights,
+                assetMatches,
                 transformers: {
                     ...options.transformers,
                     async runEmbedding(texts, model, signal = env.signal, kind = "query") {
@@ -742,8 +747,12 @@ function resolveCustomEmbeddingUrl(customEmbeddingUrl: string): string {
     return url.href;
 }
 
-/** The embedding space shared by document and query keys; credentials never enter it. */
-function embeddingSpaceKey(env: EmbeddingEnv, model: HypaModel, customEmbeddingUrl: string): string {
+/** The embedding space shared by document and query keys. Defaults match the automatic HypaProcesser. */
+export function embeddingSpaceKey(
+    env: EmbeddingEnv,
+    model: HypaModel = env.db.hypaModel || "MiniLM",
+    customEmbeddingUrl = env.db.hypaCustomSettings?.url?.trim() || "",
+): string {
     if (model !== "custom") return model;
     const customModel = env.db.hypaCustomSettings?.model?.trim();
     const suffix = customModel ? `-${customModel}` : "";
