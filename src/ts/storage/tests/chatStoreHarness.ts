@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { createChatSaveCycle } from "./chatStoreSave";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -67,19 +68,7 @@ export async function boot(existing?: StoreBackedServer) {
     chat.initializeChats();
     const ref = { chaId: "c", chatId: "k" };
     const character = () => characterStore.characterList()[0] as any;
-    const take = () => chat.takeChatWork(new Set());
-    /** The request body as the save loop sends it (`groupId` and `retry` included). */
-    const bodyOf = (work: ChatModule["takeChatWork"] extends (...args: any) => infer R ? R : never) => {
-        const body = chat.chatWorkBody(work);
-        return {
-            chats: body.chats.map((text) => JSON.parse(text)),
-            chatOrders: body.chatOrders.map((text) => JSON.parse(text)),
-        };
-    };
-    const apply = (work: ChatModule["takeChatWork"] extends (...args: any) => infer R ? R : never) =>
-        work.groups.length + work.orders.length === 0
-            ? { results: [], chats: [], chatOrders: [] }
-            : server.store.applyChanges(bodyOf(work));
+    const { take, bodyOf, apply, ack, applyAndAck } = createChatSaveCycle(chat, server.store);
     /**
      * Applies the work as a server that remembers no group id does (the id was dropped, or the
      * chat's list of ids moved past it), so a resend meets the ordinary checks instead of the
@@ -91,15 +80,6 @@ export async function boot(existing?: StoreBackedServer) {
             ...body,
             chats: body.chats.map(({ groupId: _groupId, retry: _retry, ...group }) => group),
         });
-    };
-    const ack = (work: ReturnType<typeof take>, result: ReturnType<typeof apply>) =>
-        chat.ackChatWork(work, result.chats, result.chatOrders);
-    /** One save cycle: take, apply on the server, acknowledge. */
-    const commit = () => {
-        const work = take();
-        const result = apply(work);
-        const refresh = ack(work, result);
-        return { work, result, refresh };
     };
     /** A cycle whose request conflicts: recover as the save loop does (chat reads, then collection reads). */
     const recover = (work: ReturnType<typeof take>) => {
@@ -145,7 +125,7 @@ export async function boot(existing?: StoreBackedServer) {
         apply,
         applyForgotten,
         ack,
-        commit,
+        commit: () => applyAndAck(take()),
         recover,
         open,
     };

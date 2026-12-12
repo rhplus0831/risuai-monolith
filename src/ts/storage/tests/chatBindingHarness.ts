@@ -1,6 +1,7 @@
 import { expect } from "vitest";
 import type { ChatBindingFields } from "../../../../shared/chatBinding.ts";
 import type { ChatModule } from "./chatStoreHarness";
+import { createChatSaveCycle } from "./chatStoreSave";
 import type { StoreBackedServer } from "./storeBackedServer";
 
 export const ref = (chatId: string, chaId = "c") => ({ chaId, chatId });
@@ -27,19 +28,11 @@ export const bindingChat = (characterId: string, id: string, binding: ChatBindin
 
 /** Save the current test's chat work through the same serialized groups and orders as the save loop. */
 export function bindingPersistence(chat: ChatModule, server: StoreBackedServer) {
-    const take = () => chat.takeChatWork(new Set());
+    const { take, applyAndAck } = createChatSaveCycle(chat, server.store);
     const commit = () => {
         const work = take();
         expect(work.groups.length).toBeLessThanOrEqual(1);
-        const body = chat.chatWorkBody(work);
-        const receipt =
-            work.groups.length + work.orders.length === 0
-                ? { chats: [], chatOrders: [] }
-                : server.store.applyChanges({
-                      chats: body.chats.map((text) => JSON.parse(text)),
-                      chatOrders: body.chatOrders.map((text) => JSON.parse(text)),
-                  });
-        chat.ackChatWork(work, receipt.chats, receipt.chatOrders);
+        applyAndAck(work);
         return work.groups[0]?.ops ?? [];
     };
     const summaryOf = (chaId: string, chatId: string) =>
