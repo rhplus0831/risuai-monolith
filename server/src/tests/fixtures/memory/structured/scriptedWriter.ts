@@ -195,7 +195,8 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         const threads = rows<ThreadRow>(slice(user, "Open threads:\n", "\n\nKnown facts:\n"));
         // The story quotes its messages verbatim, so the tags between their sentences are left out.
         const recorded = slice(user, "Messages to record:\n", null).replace(QUOTE_TAG_MARK, "");
-        const ids = [...recorded.matchAll(/^\[m:([^\]]+)\] /gm)].map((match) => match[1]);
+        const labels = [...recorded.matchAll(/^\[m:([^\]]+)\] /gm)];
+        const ids = labels.map((match) => match[1]);
         const turnNumbers = new Set(ids.map((id) => turnOfMessageId(id)));
         if (ids.length === 0 || turnNumbers.size !== 1 || turnNumbers.has(null)) {
             throw new ScriptedRequestMismatch(`An analysis window spans ${JSON.stringify(ids)}, not one turn`);
@@ -205,9 +206,15 @@ export function createScriptedChat(options: { story?: Story; clock?: { now: numb
         if (!turn) {
             throw new ScriptedRequestMismatch(`No story turn ${turnNumber}`);
         }
-        for (const text of ids.map((id) => (id === turn.userId ? turn.user : id === turn.charId ? turn.char : null))) {
-            if (text === null || !recorded.includes(text)) {
-                throw new ScriptedRequestMismatch(`The analysis prompt of turn ${turn.turn} lacks its message text`);
+        if (!ids.includes(turn.charId)) {
+            throw new ScriptedRequestMismatch(`The analysis prompt of turn ${turn.turn} lacks its reply`);
+        }
+        for (const [index, label] of labels.entries()) {
+            const id = label[1];
+            const text = id === turn.userId ? turn.user : id === turn.charId ? turn.char : null;
+            const row = recorded.slice(label.index + label[0].length, labels[index + 1]?.index);
+            if (text === null || !row.includes(text)) {
+                throw new ScriptedRequestMismatch(`The analysis prompt of turn ${turn.turn} lacks the text of ${id}`);
             }
         }
         const byTitle = new Map<string, string>();

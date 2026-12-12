@@ -387,14 +387,19 @@ describe("structured memory evaluation", () => {
                 }),
             });
         const analysisFrame = "You keep the memory of a long roleplay.";
-        const window = `Pages:\n(none)\n\nScene:\n(none)\n\nOpen threads:\n(none)\n\nKnown facts:\n(none)\n\nBefore these messages:\n(none)\n\nMessages to record:\n[m:${entry.userId}] user: ${entry.user}\n[m:${entry.charId}] assistant: ${entry.char}`;
-        await expect(request(analysisFrame, window.replace(entry.char, "wrong text"))).rejects.toBeInstanceOf(
-            ScriptedRequestMismatch,
-        );
+        const window = `Pages:\n(none)\n\nScene:\n(none)\n\nOpen threads:\n(none)\n\nKnown facts:\n(none)\n\nBefore these messages:\n(none)\n\nMessages to record:\n`;
+        const analyze = (...rows: string[]) => request(analysisFrame, window + rows.join("\n\n"));
+        const user = `[m:${entry.userId}] user:\n${entry.user}`;
+        const reply = `[m:${entry.charId}] assistant:\n${entry.char}`;
+        const wrongReply = reply.replace(entry.char, "wrong text");
+        await expect(analyze(user, wrongReply)).rejects.toBeInstanceOf(ScriptedRequestMismatch);
+        await expect(analyze(user)).rejects.toBeInstanceOf(ScriptedRequestMismatch);
+        await expect(analyze(`${user}\n${entry.char}`, wrongReply)).rejects.toBeInstanceOf(ScriptedRequestMismatch);
         await expect(request("Unrecognized prompt", "hello")).rejects.toBeInstanceOf(ScriptedRequestMismatch);
         await expect(chat.fetchImpl("https://unexpected.invalid")).rejects.toBeInstanceOf(ScriptedRequestMismatch);
         expect(chat.calls).toEqual([]);
-        await request(analysisFrame, window);
+        // The real writer may omit user messages, but the reply still supplies its own evidence.
+        await expect(analyze(reply)).resolves.toMatchObject({ ok: true });
         const patchFrame = "You keep the pages of a long roleplay's memory. Update them";
         const target = entry.patches[0];
         const page = { id: "p", type: "note", title: target.title, sections: [], notShown: [] };
