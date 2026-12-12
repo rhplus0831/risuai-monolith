@@ -724,10 +724,14 @@ it("keeps stored version 1 sources and their accepted source state active during
     );
 });
 
-it("makes a version 2 event stale when only its source speaker changes", () => {
+it.each([2, 3])("makes a version %i event stale when only its source speaker changes", (version) => {
     const { store } = fileStore();
     seed(store);
     const original: Message = { ...chat.message[0], role: "char", saying: "member-a" };
+    // This plain text has the same digest in both formats. Seed the stored bytes independently.
+    const digest = createHash("sha256")
+        .update(JSON.stringify([original.role, original.data, original.saying]))
+        .digest("hex");
     store.applyChanges({
         chats: [group(store.chatRevision("c", "k"), [{ op: "setMessage", message: original }])],
     });
@@ -735,7 +739,7 @@ it("makes a version 2 event stale when only its source speaker changes", () => {
         events: [
             {
                 ...records(["cited"]).events[0],
-                sources: [{ messageId: "m", index: 0, hash: messageSourceHash(original) }],
+                sources: [{ messageId: "m", index: 0, hash: `v${version}:${digest}` }],
             },
         ],
     });
