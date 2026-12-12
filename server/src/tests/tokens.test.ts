@@ -595,8 +595,8 @@ describe("createTokenCounter", () => {
                 expect(work() - before).toBeLessThan((length - capacity) * 1.25);
                 expect(work() - before).toBeGreaterThanOrEqual(length - capacity);
             }
-            // The evicted prefix can become the entire active history. Repeated visits must admit it again.
-            const prefix = texts.slice(0, length - capacity);
+            // Even if the prefix fills every slot, two shorter scans must readmit its evicted texts.
+            const prefix = texts.slice(0, capacity);
             for (let pass = 0; pass < 2; pass++) await scan(prefix);
             const before = work();
             expect(await scan(prefix)).toEqual(first.slice(0, prefix.length));

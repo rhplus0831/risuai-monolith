@@ -128,7 +128,9 @@ function countCacheForScans(capacity: number) {
     let latest: Entry | undefined;
     let evicted: Uint16Array | undefined;
     const passMask = 0b11;
-    let pass = 1;
+    // Start at the first hit or matching hint after an eviction. Counting the initial fill as visits
+    // would delay readmission by a scan when history shrinks to exactly the cache capacity.
+    let pass = 0;
     let remaining = counts.capacity;
 
     // Each visit moves an entry to the front. Until a pass ends, the next eviction is always unvisited.
@@ -145,7 +147,10 @@ function countCacheForScans(capacity: number) {
         get(key: string) {
             if (latest?.key === key) return latest.count;
             const entry = counts.get(key);
-            if (entry) visit(entry);
+            if (entry && evicted) {
+                pass ||= 1;
+                visit(entry);
+            }
             return entry?.count;
         },
         set(key: string, count: number) {
@@ -163,9 +168,12 @@ function countCacheForScans(capacity: number) {
             const slot = hash % evicted.length;
             const hint = (hash >>> 16) & ~passMask;
             const last = evicted[slot];
-            if (hint !== 0 && (last & ~passMask) === hint && (last & passMask) !== pass) {
-                evicted[slot] = hint | pass;
-                return;
+            if (hint !== 0 && (last & ~passMask) === hint) {
+                pass ||= 1;
+                if ((last & passMask) !== pass) {
+                    evicted[slot] = hint | pass;
+                    return;
+                }
             }
             const removed = counts.setpop(previous.key, previous);
             visit(previous);
