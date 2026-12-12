@@ -221,7 +221,9 @@ during the run can leave the prompt stale.
 See `assembleAnalysisPrompt`/`parseCustomFrame` for prompts and [fine-tuning](read.md#prompt-fine-tuning),
 `parseAnalysis`/`admitAnalysis` for admission, and `castSlice`/`planPages` for cast and page identity. Planning and
 admission precede target selection. `commitPages` groups page, scene and link changes by id. Writer cast and retrieval
-share `pageNamedInTexts`, which strips single-line and multiline CBS comments before matching titles or aliases.
+share `pageNamedInTexts`, which strips single-line and multiline CBS comments before matching titles or aliases. The
+analysis cast marks the section or entry supplying the latest state with `lastState: true` and keeps the longer of its
+two excerpt limits. Only a state outside the displayed rows gets a separate `lastState` string.
 
 `prompts.ts` lists frames with `keyLineGuidance` and `withOwnerInstructions`. The default-prompts endpoint returns
 frames with slots. Custom frames get these rules through `{{slot::rules}}`. Slot filling follows ChatML and CBS.

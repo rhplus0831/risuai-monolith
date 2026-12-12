@@ -286,11 +286,11 @@ it("includes non-character entries in castSlice/lastState, remaps target history
     });
 
     const cast = castSlice([item], []);
+    expect(JSON.stringify(cast).split("Carries the key")).toHaveLength(2);
     expect(cast).toEqual([
         expect.objectContaining({
             id: "key",
-            lastState: "Carries the key",
-            entries: [{ slot: "holders", label: "Ada", text: "Carries the key" }],
+            entries: [{ slot: "holders", label: "Ada", text: "Carries the key", lastState: true }],
         }),
     ]);
 

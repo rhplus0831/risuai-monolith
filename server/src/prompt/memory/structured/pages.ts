@@ -92,10 +92,11 @@ export type AliasSeed = {
 
 /** A page as the analysis prompt lists it. */
 export type CastRow = Pick<MemoryPage, "id" | "type" | "title" | "aliases"> & {
-    lastState: string;
-    sections: { heading: string; summary: string }[];
+    /** Fallback for a state outside the bounded section and entry lists. */
+    lastState?: string;
+    sections: { heading: string; summary: string; lastState?: true }[];
     relationships?: { target: string; standing: string }[];
-    entries?: { slot: string; label: string; text: string }[];
+    entries?: { slot: string; label: string; text: string; lastState?: true }[];
 };
 
 /** What becomes of a recording's candidates against the records as they stand now. */
@@ -307,23 +308,6 @@ function tiedNames(keys: readonly string[], seeds: readonly AliasSeed[]): Set<st
     return tied;
 }
 
-/** A page's current state, newest standard prose, or newest unsuppressed entry. */
-function lastState({ sections, type, entries }: MemoryPage): string {
-    if (!isFreeHeadingPageType(type) && type !== "scene")
-        sections = sections.filter(({ heading }) => isPageProseSlot(type, heading));
-    const section =
-        sections.find(({ heading }) => heading === "currentState") ??
-        sections.toSorted((a, b) => b.updatedAt - a.updatedAt)[0];
-    return (
-        section?.body ??
-        entries
-            ?.filter((entry) => entry.slot === "condition" && !entry.suppressed)
-            .toSorted((a, b) => b.updatedAt - a.updatedAt)[0]?.text ??
-        entries?.filter((entry) => !entry.suppressed).toSorted((a, b) => b.updatedAt - a.updatedAt)[0]?.text ??
-        ""
-    );
-}
-
 function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow {
     const { id, type, title, aliases, sections } = page;
     const relationships = PAGE_SLOT_SCHEMAS[type].hasRelationships
@@ -336,41 +320,56 @@ function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow
                   standing: clampText(rel.standing, LIMITS.promptSectionSummaryChars),
               }))
         : [];
-    const entries =
-        allowedEntrySlots(type).length > 0
-            ? (page.entries ?? [])
-                  .filter((entry) => !entry.suppressed && entry.text.trim() !== "")
-                  .toSorted(
-                      (a, b) =>
-                          Number(b.slot === "condition") - Number(a.slot === "condition") || b.updatedAt - a.updatedAt,
-                  )
-                  .slice(0, 12)
-                  .map(({ slot, label, text }) => ({
-                      slot,
-                      label: clampText(label, LIMITS.labelChars),
-                      text: clampText(text, LIMITS.promptSectionSummaryChars),
-                  }))
-            : [];
+    const prose = sections.filter(
+        ({ heading }) => isFreeHeadingPageType(type) || type === "scene" || isPageProseSlot(type, heading),
+    );
+    const ordered = (page.entries ?? [])
+        .filter((entry) => !entry.suppressed)
+        .sort((a, b) => Number(b.slot === "condition") - Number(a.slot === "condition") || b.updatedAt - a.updatedAt);
+    // Mark the current state, newest prose or highest-priority entry in place, preserving its longer excerpt.
+    const stateSection =
+        prose.find(({ heading }) => heading === "currentState") ??
+        prose.toSorted((a, b) => b.updatedAt - a.updatedAt).at(0);
+    const stateEntry = stateSection ? undefined : ordered.at(0);
+    const shown = prose.slice(0, LIMITS.sectionsPerPage);
+    const listed = allowedEntrySlots(type).length
+        ? ordered.filter((entry) => entry.text.trim() !== "").slice(0, 12)
+        : [];
+    const omitted =
+        stateSection && !shown.includes(stateSection)
+            ? stateSection.body
+            : stateEntry && !listed.includes(stateEntry)
+              ? stateEntry.text
+              : undefined;
+    const entries = listed.map((entry) => ({
+        slot: entry.slot,
+        label: clampText(entry.label, LIMITS.labelChars),
+        text: clampText(
+            entry.text,
+            entry === stateEntry ? LIMITS.promptPageStateChars : LIMITS.promptSectionSummaryChars,
+        ),
+        ...(entry === stateEntry ? { lastState: true as const } : {}),
+    }));
     return {
         id,
         type,
         title: clampText(title, LIMITS.labelChars),
         aliases: aliases.slice(0, LIMITS.aliasesPerPage).map((alias) => clampText(alias, LIMITS.labelChars)),
-        lastState: clampText(lastState(page), LIMITS.promptPageStateChars),
+        ...(omitted ? { lastState: clampText(omitted, LIMITS.promptPageStateChars) } : {}),
         ...(relationships.length ? { relationships } : {}),
         ...(type === "character" || entries.length > 0 ? { entries } : {}),
-        sections: sections
-            .filter(({ heading }) => isFreeHeadingPageType(type) || type === "scene" || isPageProseSlot(type, heading))
-            .slice(0, LIMITS.sectionsPerPage)
-            .map(({ heading, body }) => ({
-                heading: clampText(heading, LIMITS.labelChars),
-                summary: clampText(
-                    body,
-                    type === "character" && heading === "identity"
-                        ? LIMITS.promptIdentitySummaryChars
-                        : LIMITS.promptSectionSummaryChars,
-                ),
-            })),
+        sections: shown.map((section) => ({
+            heading: clampText(section.heading, LIMITS.labelChars),
+            summary: clampText(
+                section.body,
+                type === "character" && section.heading === "identity"
+                    ? LIMITS.promptIdentitySummaryChars
+                    : section === stateSection
+                      ? LIMITS.promptPageStateChars
+                      : LIMITS.promptSectionSummaryChars,
+            ),
+            ...(section === stateSection ? { lastState: true as const } : {}),
+        })),
     };
 }
 

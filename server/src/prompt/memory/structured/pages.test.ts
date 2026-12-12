@@ -989,17 +989,38 @@ it("keeps a page's newest links at the cap and moves a repeated link to the newe
     expect(unchanged.has("same")).toBe(false);
 });
 
-it("shows a character's identity in the cast past the other sections' summary clamp", () => {
+it("shows state once in its cast summary and keeps the longer character identity excerpt", () => {
     const long = "i".repeat(LIMITS.promptIdentitySummaryChars + 50);
     const hero = page("hero", { type: "character", contextMode: "always" });
-    hero.sections = ["identity", "currentState"].map((heading) => ({ ...hero.sections[0], heading, body: long }));
+    hero.sections = ["identity", "currentState"].map((heading) => ({
+        ...hero.sections[0],
+        heading,
+        body: heading + long,
+    }));
     const place = page("place", { contextMode: "always" });
-    place.sections = [{ ...place.sections[0], heading: "overview", body: long }];
-    const summaries = castSlice([hero, place], []).map(({ sections }) => sections.map(({ summary }) => summary.length));
+    place.sections = [
+        { ...place.sections[0], heading: "overview", body: long },
+        { ...place.sections[0], heading: "currentState", body: "Harbor " + long },
+    ];
+    const cast = castSlice([hero, place], []);
+    const summaries = cast.map(({ sections }) => sections.map(({ summary }) => summary.length));
     expect(summaries).toEqual([
-        [LIMITS.promptIdentitySummaryChars, LIMITS.promptSectionSummaryChars],
-        [LIMITS.promptSectionSummaryChars],
+        [LIMITS.promptIdentitySummaryChars, LIMITS.promptPageStateChars],
+        [LIMITS.promptSectionSummaryChars, LIMITS.promptPageStateChars],
     ]);
+    expect(cast[0].sections[1]).toMatchObject({ lastState: true });
+    expect(cast[1].sections[1]).toMatchObject({ lastState: true });
+    expect(JSON.stringify(cast).split("Harbor ")).toHaveLength(2);
+    const note = page("note", { type: "note", contextMode: "always" });
+    note.sections = Array.from({ length: LIMITS.sectionsPerPage + 1 }, (_, i) => ({
+        ...note.sections[0],
+        heading: `Note ${i}`,
+        body: `State ${i}`,
+        updatedAt: i,
+    }));
+    const [capped] = castSlice([note], []);
+    expect(capped.sections).toHaveLength(LIMITS.sectionsPerPage);
+    expect(capped.lastState).toBe(note.sections.at(-1)!.body);
 });
 
 it("checks a held or proposed name against seeds once across live pages and other held candidates", () => {
