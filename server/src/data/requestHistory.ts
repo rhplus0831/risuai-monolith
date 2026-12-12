@@ -384,6 +384,10 @@ const SUMMARY_COLUMNS =
     "interceptions, started_at, first_byte_at, completed_at, status, http_status, provider_code, error IS NOT NULL AS has_error, " +
     "request_bytes, response_bytes, content, exchange_count, exchanges_stored, truncation, shared_at, bytes";
 
+// Existing v1 rows keep their inline prompt. Only detail reads need to look up newer prompts.
+const RECORD_COLUMNS = `${SUMMARY_COLUMNS}, error, CASE WHEN content = 1 THEN
+    COALESCE(requests.prompt, (SELECT prompt FROM request_prompts WHERE request_seq = requests.seq)) END AS prompt`;
+
 function nullableNumber(value: number | bigint | null): number | null {
     return value === null ? null : Number(value);
 }
@@ -615,19 +619,24 @@ export function createRequestHistory(options: {
         return {
             insert: open.prepare(
                 "INSERT INTO requests (id, job_id, source, mode, cha_id, chat_id, message_id, model_id, profile_id, profile_name, provider, " +
-                    "interceptions, started_at, status, content, prompt, truncation, bytes) " +
+                    "interceptions, started_at, status, content, truncation, bytes) " +
                     "VALUES (:id, :jobId, :source, :mode, :chaId, :chatId, :messageId, :modelId, :profileId, :profileName, :provider, " +
-                    ":interceptions, :startedAt, 'pending', :content, :prompt, :truncation, :bytes) ON CONFLICT(id) DO NOTHING",
+                    ":interceptions, :startedAt, 'pending', :content, :truncation, :bytes) ON CONFLICT(id) DO NOTHING",
             ),
             row: open.prepare(
                 "SELECT seq, status, content, exchange_count, exchanges_stored, truncation, bytes, " +
-                    "model_id, profile_id, profile_name, provider, interceptions, prompt IS NULL AS no_prompt FROM requests WHERE id = ?",
+                    "model_id, profile_id, profile_name, provider, interceptions FROM requests WHERE id = ?",
             ),
             describe: open.prepare(
                 "UPDATE requests SET model_id = :modelId, profile_id = :profileId, profile_name = :profileName, provider = :provider, " +
                     "interceptions = :interceptions, truncation = :truncation, bytes = :bytes WHERE seq = :seq",
             ),
-            setPrompt: open.prepare("UPDATE requests SET prompt = ?, truncation = ?, bytes = ? WHERE seq = ?"),
+            awaitingPrompt: open.prepare(
+                "SELECT seq, truncation, bytes FROM requests WHERE id = ? AND status = 'pending' AND content = 1 " +
+                    "AND prompt IS NULL AND NOT EXISTS (SELECT 1 FROM request_prompts WHERE request_seq = requests.seq)",
+            ),
+            insertPrompt: open.prepare("INSERT INTO request_prompts (request_seq, prompt) VALUES (?, ?)"),
+            countPrompt: open.prepare("UPDATE requests SET truncation = ?, bytes = ? WHERE seq = ?"),
             firstByte: open.prepare(
                 "UPDATE requests SET first_byte_at = ? WHERE id = ? AND status = 'pending' AND first_byte_at IS NULL",
             ),
@@ -644,7 +653,7 @@ export function createRequestHistory(options: {
                     "truncation = :truncation, bytes = :bytes WHERE seq = :seq",
             ),
             list: filteredList("requests", SUMMARY_COLUMNS),
-            get: open.prepare(`SELECT ${SUMMARY_COLUMNS}, error, prompt FROM requests WHERE id = ?`),
+            get: open.prepare(`SELECT ${RECORD_COLUMNS} FROM requests WHERE id = ?`),
             exchanges: open.prepare(
                 "SELECT url, header, body, response, success, status, date, response_type FROM exchanges WHERE request_seq = ? ORDER BY idx",
             ),
@@ -679,17 +688,16 @@ export function createRequestHistory(options: {
             jobSize: open.prepare(
                 "SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests WHERE job_id = ?",
             ),
-            jobRecords: open.prepare(
-                `SELECT ${SUMMARY_COLUMNS}, error, prompt FROM requests WHERE job_id = ? ORDER BY seq`,
-            ),
+            jobRecords: open.prepare(`SELECT ${RECORD_COLUMNS} FROM requests WHERE job_id = ? ORDER BY seq`),
             jobShared: open.prepare("SELECT id FROM requests WHERE job_id = ? AND shared_at IS NOT NULL"),
             jobUnshare: open.prepare("UPDATE requests SET shared_at = NULL WHERE job_id = ?"),
             loneShared: open.prepare(
                 "SELECT id FROM requests WHERE id = ? AND job_id IS NULL AND shared_at IS NOT NULL",
             ),
             loneUnshare: open.prepare("UPDATE requests SET shared_at = NULL WHERE id = ? AND job_id IS NULL"),
-            oldest: open.prepare("SELECT seq, bytes FROM requests ORDER BY seq ASC LIMIT 64"),
-            remove: open.prepare("DELETE FROM requests WHERE seq = ?"),
+            removeOldest: open.prepare(
+                "DELETE FROM requests WHERE seq = (SELECT MIN(seq) FROM requests) RETURNING bytes",
+            ),
             totals: open.prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests"),
         };
     }
@@ -748,6 +756,12 @@ export function createRequestHistory(options: {
             open.exec("CREATE INDEX IF NOT EXISTS requests_character ON requests (cha_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_chat_id ON requests (chat_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_status ON requests (status, seq)");
+            // Keep large prompts off mutable summary pages. Leaving the old column in place avoids
+            // copying existing history on open. An older server can read the summaries but only inline prompts.
+            open.exec(
+                "CREATE TABLE IF NOT EXISTS request_prompts (" +
+                    "request_seq INTEGER PRIMARY KEY REFERENCES requests (seq) ON DELETE CASCADE, prompt TEXT NOT NULL)",
+            );
             open.exec(
                 "CREATE TABLE IF NOT EXISTS exchanges (" +
                     "request_seq INTEGER NOT NULL REFERENCES requests (seq) ON DELETE CASCADE, idx INTEGER NOT NULL, " +
@@ -849,20 +863,15 @@ export function createRequestHistory(options: {
             let rows = totalRows;
             let bytes = totalBytes;
             while (requestsOver && (rows > limit || bytes > maxBytes)) {
-                const oldest = s.oldest.all() as { seq: number | bigint; bytes: number | bigint }[];
-                if (oldest.length === 0) {
+                // Reading the next row's byte count can walk a large inline prompt in a v1 file.
+                const removed = s.removeOldest.get() as { bytes: number | bigint } | undefined;
+                if (!removed) {
                     rows = 0;
                     bytes = 0;
                     break;
                 }
-                for (const row of oldest) {
-                    s.remove.run(row.seq);
-                    rows--;
-                    bytes -= Number(row.bytes);
-                    if (rows <= limit && bytes <= maxBytes) {
-                        break;
-                    }
-                }
+                rows--;
+                bytes -= Number(removed.bytes);
             }
             return { rows, bytes, jobRows, jobBytes };
         });
@@ -894,7 +903,6 @@ export function createRequestHistory(options: {
         profile_name: string | null;
         provider: string | null;
         interceptions: number | bigint | null;
-        no_prompt: number | bigint;
     };
 
     type RecordRow = SummaryRow & { error: string | null; prompt: string | null };
@@ -978,20 +986,21 @@ export function createRequestHistory(options: {
                     bytes += utf8(value);
                 }
                 const startedAt = int(summary.startedAt) ?? int(now()) ?? 0;
-                const changes = transaction(
-                    (s) =>
-                        s.insert.run({
-                            id,
-                            ...fields,
-                            interceptions: size(summary.interceptions),
-                            startedAt,
-                            content: summary.content ? 1 : 0,
-                            prompt,
-                            truncation: truncationJson,
-                            bytes,
-                        }).changes,
-                );
-                if (Number(changes) !== 1) {
+                const created = transaction((s) => {
+                    const { changes, lastInsertRowid } = s.insert.run({
+                        id,
+                        ...fields,
+                        interceptions: size(summary.interceptions),
+                        startedAt,
+                        content: summary.content ? 1 : 0,
+                        truncation: truncationJson,
+                        bytes,
+                    });
+                    if (Number(changes) !== 1) return false;
+                    if (prompt !== null) s.insertPrompt.run(lastInsertRowid, prompt);
+                    return true;
+                });
+                if (!created) {
                     return false;
                 }
                 totalRows++;
@@ -1005,14 +1014,8 @@ export function createRequestHistory(options: {
         setPrompt(id, text) {
             const added = guard(null as number | null, () =>
                 transaction((s) => {
-                    const row = s.row.get(id) as StateRow | undefined;
-                    if (
-                        !row ||
-                        row.status !== "pending" ||
-                        Number(row.content) !== 1 ||
-                        Number(row.no_prompt) !== 1 ||
-                        typeof text !== "string"
-                    ) {
+                    const row = s.awaitingPrompt.get(id) as Pick<StateRow, "seq" | "truncation" | "bytes"> | undefined;
+                    if (!row || typeof text !== "string") {
                         return null;
                     }
                     const truncation = parseTruncation(row.truncation);
@@ -1022,7 +1025,8 @@ export function createRequestHistory(options: {
                     }
                     const truncationJson = truncationText(truncation);
                     const added = bounded.bytes + utf8(truncationJson) - utf8(row.truncation);
-                    s.setPrompt.run(bounded.text, truncationJson, Number(row.bytes) + added, row.seq);
+                    s.insertPrompt.run(row.seq, bounded.text);
+                    s.countPrompt.run(truncationJson, Number(row.bytes) + added, row.seq);
                     return added;
                 }),
             );

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     clampRequestHistoryLimit,
@@ -287,8 +287,8 @@ describe("the rows", () => {
     it("ignores a duplicate begin, an empty id, and an id over 256 bytes; a finish with an unknown status", () => {
         const store = open();
         store.begin(row("r1", { source: "send" }));
-        store.begin(row("r1", { source: "memory", jobId: "late" }));
-        expect(store.get("r1")).toMatchObject({ source: "send", jobId: null });
+        store.begin(row("r1", { source: "memory", jobId: "late", prompt: [1] }));
+        expect(store.get("r1")).toMatchObject({ source: "send", jobId: null, prompt: null });
         expect(store.stats().rows).toBe(1);
         store.begin(row(""));
         store.begin(row("x".repeat(REQUEST_HISTORY_BOUNDS.id + 1)));
@@ -703,6 +703,28 @@ describe("the caps", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it.each(["count", "bytes"])("reads only the evicted row's size when one request exceeds the %s cap", (cap) => {
+        const store = open();
+        const prompt = "x".repeat(8 * KIB);
+        for (let i = 0; i < 65; i++) store.begin(row(String(i), { prompt }));
+        const before = store.stats();
+        const oldest = store.get("0")!;
+        const all = vi.spyOn(StatementSync.prototype, "all");
+        const get = vi.spyOn(StatementSync.prototype, "get");
+        try {
+            store.setLimits(cap === "count" ? { limit: 64 } : { maxBytes: before.bytes - 1 });
+            // Count SQLite result rows for this prune alone, including DELETE ... RETURNING.
+            const rows = [...all.mock.results, ...get.mock.results].flatMap(({ value }) => value ?? []);
+            expect(rows).toHaveLength(1);
+        } finally {
+            get.mockRestore();
+            all.mockRestore();
+        }
+        expect(store.stats()).toEqual({ rows: 64, bytes: before.bytes - oldest.bytes });
+        expect(store.get("0")).toBeNull();
+        expect(store.get("1")?.prompt).toBe(JSON.stringify(prompt));
+    });
+
     it("removes the oldest rows under the byte cap, an exchange or an oversized row pushing them out", () => {
         const store = open({ maxBytes: 1000, limit: () => 100 });
         const small = row("b1", { source: "", mode: "", content: false });
@@ -836,10 +858,10 @@ describe("the lifecycle", () => {
             );
             legacy
                 .prepare(
-                    "INSERT INTO requests (id, source, mode, started_at, completed_at, status, content, bytes) " +
-                        "VALUES ('old', 'send', 'main', 100, 200, 'success', 0, ?)",
+                    "INSERT INTO requests (id, job_id, source, mode, started_at, completed_at, status, content, prompt, bytes) " +
+                        "VALUES ('old', 'j', 'send', 'main', 100, 200, 'success', 1, '[1]', ?)",
                 )
-                .run(beginBytes(row("old", { content: false })));
+                .run(beginBytes(row("old", { jobId: "j", prompt: [1] })));
         } finally {
             legacy.close();
         }
@@ -853,17 +875,31 @@ describe("the lifecycle", () => {
             startedAt: 100,
             completedAt: 200,
             status: "success",
-            content: false,
+            content: true,
+            prompt: "[1]",
             interceptions: null,
         });
         store.begin(row("new", { content: false }));
         store.describe("new", { modelId: "gpt-5", interceptions: 2 });
         store.finish("new", { status: "success" });
+        store.begin(row("captured", { jobId: "j" }));
+        store.setPrompt("captured", "[2]");
+        store.finish("captured", { status: "success" });
+        const stats = store.stats();
         store.close();
 
         const reopened = open({ file, now: () => 400 });
         expect(reopened.get("new")).toMatchObject({ id: "new", interceptions: 2, content: false, status: "success" });
+        expect(reopened.readShare({ jobId: "j" }, stats.bytes)).toMatchObject({
+            status: "ok",
+            records: [
+                { id: "old", prompt: "[1]" },
+                { id: "captured", prompt: "[2]" },
+            ],
+        });
+        expect(reopened.stats()).toEqual(stats);
         expect(reopened.list().items.map(({ id, interceptions }) => ({ id, interceptions }))).toEqual([
+            { id: "captured", interceptions: null },
             { id: "new", interceptions: 2 },
             { id: "old", interceptions: null },
         ]);
@@ -1188,18 +1224,27 @@ describe("the reads and the bulk writes", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
-    it("prunes the exchanges with their rows", () => {
+    it("prunes prompts and exchanges with their rows and clears retained content on deleteAll", () => {
         const file = tempFile();
         const store = open({ file, limit: () => REQUEST_HISTORY_MIN_LIMIT });
-        store.begin(row("first"));
+        store.begin(row("first", { prompt: [1] }));
         store.exchange("first", entry());
-        for (let i = 2; i <= 11; i++) {
+        store.begin(row("r2", { prompt: [2] }));
+        for (let i = 3; i <= 11; i++) {
             store.begin(row(`r${i}`));
         }
+        store.setPrompt("r3", "[3]");
         expect(store.get("first")).toBeNull();
         const check = new DatabaseSync(file);
-        expect(check.prepare("SELECT COUNT(*) AS n FROM exchanges").get()).toEqual({ n: 0 });
-        check.close();
+        try {
+            expect(check.prepare("SELECT COUNT(*) AS n FROM exchanges").get()).toEqual({ n: 0 });
+            const prompts = check.prepare("SELECT prompt FROM request_prompts ORDER BY request_seq");
+            expect(prompts.all()).toEqual([{ prompt: "[2]" }, { prompt: "[3]" }]);
+            expect(store.deleteAll()).toBe(10);
+            expect(prompts.all()).toEqual([]);
+        } finally {
+            check.close();
+        }
     });
 
     it("sets and clears sharedAt on a deduplicated id list, counting the rows found", () => {
@@ -1271,6 +1316,31 @@ describe("setPrompt", () => {
         const rows = store.list({ limit: 200 }).items;
         expect(store.stats()).toEqual({ rows: rows.length, bytes: rows.reduce((sum, item) => sum + item.bytes, 0) });
         expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("writes the same WAL bytes for later request updates regardless of prompt size", () => {
+        function updateBytes(length: number) {
+            const store = open({ now: () => 100 });
+            const prompt = "x".repeat(length);
+            store.begin(row("r"));
+            store.setPrompt("r", prompt);
+            store.checkpointWal();
+            expect(store.storageMetrics()?.walBytes).toBe(0);
+            store.describe("r", { modelId: "m", provider: "p" });
+            store.firstByte("r", 200);
+            store.exchange("r", entry());
+            store.exchange("r", entry());
+            store.finish("r", { status: "success", completedAt: 300 });
+            expect(store.get("r")).toMatchObject({
+                prompt,
+                modelId: "m",
+                firstByteAt: 200,
+                exchangeCount: 2,
+                status: "success",
+            });
+            return store.storageMetrics()!.walBytes;
+        }
+        expect(updateBytes(512 * KIB)).toBe(updateBytes(1));
     });
 
     it("prunes after the write: a prompt that takes the history over its byte cap evicts the oldest row", () => {

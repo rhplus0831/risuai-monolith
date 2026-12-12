@@ -143,6 +143,9 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
   `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
+- Version 1 keeps existing inline prompts in `requests`. New prompts live in `request_prompts` so summary updates avoid
+  rewriting them. Their bytes still count toward each request and deleting the request removes its prompt. Details and
+  shares read both formats. A downgraded server can display only inline prompts.
 - The module header of `server/src/data/requestHistory.ts` and `pruneTo` own the caps, the in-memory totals that skip a
   prune within them, and which table is pruned. `server/src/app.ts` calls `pruneNow` when the providers record changes,
   after an epoch change, and in [storage maintenance](self-host-server.md#storage-maintenance), which also vacuums and
