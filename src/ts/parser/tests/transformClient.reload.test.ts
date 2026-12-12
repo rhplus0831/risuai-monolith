@@ -9,11 +9,10 @@ import {
     flush,
     type Handler,
 } from "./transformClientHarness";
-import { IDBDatabase, IDBFactory } from "fake-indexeddb";
-import { setImmediate } from "node:timers";
+import { setupTransformIndexedDB } from "./transformIndexedDb";
 import type { RisuPlugin } from "../../../../shared/plugins";
 import type { TransformMode } from "../../../../shared/transform";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const mocks = await vi.hoisted(async () => {
     const { createTransformClientMocks } = await import("./transformClientHarness");
@@ -227,54 +226,9 @@ describe("persisted message display round trips", () => {
         cache: typeof import("../transformResults");
         resources: typeof import("../../storage/resourceClient");
     };
-    type DiskRow = {
-        identity: string;
-        key: string;
-        source: string;
-        text: string;
-        message: string;
-        epoch: string;
-        used: number;
-    };
-    const originalIndexedDB = globalThis.indexedDB;
-    let factory: IDBFactory;
-    let pages: Page[];
-    let pending: Set<Promise<void>>;
-    function track(target: IDBRequest | IDBTransaction, events: string[]) {
-        let finish!: () => void;
-        const done = new Promise<void>((resolve) => (finish = resolve));
-        pending.add(done);
-        const complete = () => {
-            pending.delete(done);
-            finish();
-        };
-        for (const event of events) target.addEventListener(event, complete, { once: true });
-    }
-    async function drainDisk() {
-        for (let i = 0; i < 100; i++) {
-            await Promise.all([...pending]);
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            if (!pending.size) return;
-        }
-        throw new Error("IndexedDB did not become idle after 100 transaction barriers");
-    }
-    const value = <T>(request: IDBRequest<T>) =>
-        new Promise<T>((resolve, reject) => {
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = () => reject(request.error);
-        });
-    async function rows() {
-        const db = await value(factory.open("risu-transform-results", 2));
-        try {
-            if (!db.objectStoreNames.contains("entries")) return [] as DiskRow[];
-            const tx = db.transaction("entries", "readonly");
-            const result = await value<DiskRow[]>(tx.objectStore("entries").getAll());
-            await drainDisk();
-            return result;
-        } finally {
-            db.close();
-        }
-    }
+    const { drain: drainDisk, disk, trackPage, onNextTransaction } = setupTransformIndexedDB();
+    const rows = async () => (await disk()).rows;
+
     async function boot(): Promise<Page> {
         vi.resetModules();
         const client = await import("../transformClient");
@@ -282,7 +236,7 @@ describe("persisted message display round trips", () => {
         const resources =
             await vi.importActual<typeof import("../../storage/resourceClient")>("../../storage/resourceClient");
         const page = { client, cache, resources };
-        pages.push(page);
+        trackPage(cache);
         resources.setResourceEpoch("E");
         return page;
     }
@@ -317,34 +271,6 @@ describe("persisted message display round trips", () => {
                 }),
             ),
         },
-    });
-
-    beforeEach(() => {
-        vi.useRealTimers();
-        // fake-indexeddb schedules work with real setImmediate; only production clocks are fake.
-        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-        vi.setSystemTime(1_700_000_000_000);
-        factory = new IDBFactory();
-        pages = [];
-        pending = new Set();
-        vi.stubGlobal("indexedDB", factory);
-        const open = factory.open.bind(factory);
-        vi.spyOn(factory, "open").mockImplementation((...args) => {
-            const request = open(...args);
-            track(request, ["success", "error"]);
-            return request;
-        });
-        const transaction = IDBDatabase.prototype.transaction;
-        vi.spyOn(IDBDatabase.prototype, "transaction").mockImplementation(function (...args) {
-            const tx = transaction.apply(this, args);
-            track(tx, ["complete", "abort"]);
-            return tx;
-        });
-    });
-    afterEach(async () => {
-        for (const page of pages) page.cache.stopTransformResultsPersistence();
-        await drainDisk();
-        vi.stubGlobal("indexedDB", originalIndexedDB);
     });
 
     it.each(["no hooks", "owned hooks"] as const)(
@@ -426,6 +352,8 @@ describe("persisted message display round trips", () => {
             await drainDisk();
             const before = await rows();
             expect(before).toHaveLength(1);
+            const writing = deferred<void>();
+            onNextTransaction(() => writing.resolve());
             page.cache.replaceTransformResult(
                 "in-flight",
                 undefined,
@@ -433,8 +361,7 @@ describe("persisted message display round trips", () => {
                 { key: "pending", source: "raw", text: "must not land" },
                 true,
             );
-            // scheduleFlush starts its transaction in a microtask; IDB requests finish on a later task.
-            await Promise.resolve();
+            await writing.promise;
             if (stop === "epochMismatch") page.resources.epochMismatch("F");
             else page.resources.setResourceEpoch("");
             page.cache.replaceTransformResult(
