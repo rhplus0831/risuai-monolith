@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, settle, test, type Page } from "./fixtures";
-import { cleanupCharacter, restoreRecords, serverRecord, session } from "./multiClient";
+import { restoreRecords, serverRecord, session } from "./multiClient";
+import { cleanupFixture, cleanupSeedCharacter } from "./tests/fixtureCleanup";
 import { openApp } from "../util/playwright/stack.mjs";
 
 // The components read the selected character as `$derived(selectedCharacter())` and the list as
@@ -69,35 +70,30 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
         ["ui", ui.data],
         ["characterOrder", order.data],
     ]);
-    const ids = await page.evaluate(async () => {
-        const { characterList } = await import("/src/ts/storage/characterStore.svelte.ts");
-        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
-        const { createNewCharacter } = await import("/src/ts/characters.ts");
-        const byId = (chaId: string) => characterList().find((entry) => entry.chaId === chaId)!;
-        const made: Record<string, string> = {};
-        for (const name of ["Alpha", "Beta", "Gamma"]) {
-            made[name] = createNewCharacter();
-            byId(made[name]).name = name;
-        }
-        settings.ui.didFirstSetup = true;
-        settings.ui.showFolderName = true;
-        return made as { Alpha: string; Beta: string; Gamma: string };
-    });
+    const ids = { Alpha: randomUUID(), Beta: randomUUID(), Gamma: randomUUID() };
+    let seeded = false;
     try {
+        await page.evaluate(async (ids) => {
+            const { addCharacter } = await import("/src/ts/storage/characterStore.svelte.ts");
+            const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
+            const { createBlankChar } = await import("/src/ts/characters.ts");
+            for (const [name, chaId] of Object.entries(ids)) {
+                addCharacter({ ...createBlankChar(), chaId, name });
+            }
+            settings.ui.didFirstSetup = true;
+            settings.ui.showFolderName = true;
+        }, ids);
         await settle(page);
+        seeded = true;
         await checkReaders(page, baseURL!, errors, ids, order.data);
         expect(errors).toEqual([]);
         expect(blocked.filter((href) => !/fonts\.g|cdn\.jsdelivr/.test(href))).toEqual([]);
     } finally {
-        try {
-            await context.close();
-        } finally {
-            try {
-                for (const id of Object.values(ids)) await cleanupCharacter(client, id);
-            } finally {
-                await restoreRecords(client, restore);
-            }
-        }
+        await cleanupFixture(
+            () => context.close(),
+            ...Object.values(ids).map((id) => () => cleanupSeedCharacter(client, id, seeded)),
+            () => restoreRecords(client, restore),
+        );
     }
 });
 

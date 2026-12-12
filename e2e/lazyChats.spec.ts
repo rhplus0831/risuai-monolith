@@ -1,8 +1,9 @@
 import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import type { ResourceReadRequest } from "../shared/resources";
-import { expect, settle, test, type Page } from "./fixtures";
-import { cleanupCharacter, restoreRecords, serverChat, serverRecord, session, type Session } from "./multiClient";
+import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
+import { restoreRecords, serverChat, serverRecord, session, type Session, type SharedRecords } from "./multiClient";
+import { cleanupFixture, cleanupSeedCharacter } from "./tests/fixtureCleanup";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 
 // Lazy loading in the browser, against the isolated stack of `playwright.config.ts`. What only the
@@ -71,7 +72,7 @@ const message = (id: string, i: number) => ({
 });
 
 /** Seeds the character with its twelve chats (`big`: 60 messages, the others 2) and the mock provider. */
-async function seed(s: Session) {
+async function seed(s: Session, chaId: string, restore: SharedRecords) {
     await s.open();
     // Leave the save loop for a same-origin page before reading seed revisions.
     await s.page.goto("/manifest.json");
@@ -85,14 +86,11 @@ async function seed(s: Session) {
         serverRecord(s, "providers"),
     ]);
     s.setEpoch(ui.epoch);
-    const restore = new Map<string, unknown>([
-        ["ui", ui.data],
-        ["characterOrder", order.data],
-        ["modelPresets", modelPresets.data],
-        ["modelProfiles", modelProfiles.data],
-        ["providers", providers.data],
-    ]);
-    const chaId = randomUUID();
+    restore.set("ui", ui.data);
+    restore.set("characterOrder", order.data);
+    restore.set("modelPresets", modelPresets.data);
+    restore.set("modelProfiles", modelProfiles.data);
+    restore.set("providers", providers.data);
     const character = {
         name: `Lazy ${chaId.slice(0, 6)}`,
         firstMessage: "Hello greeting",
@@ -173,7 +171,6 @@ async function seed(s: Session) {
         }),
     });
     expect(seeded.status, JSON.stringify(seeded.body)).toBe(200);
-    return { chaId, restore };
 }
 
 type Store = {
@@ -227,27 +224,28 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
     baseURL,
 }) => {
     const a = trackReads(await session(context, baseURL!));
-    const { chaId, restore } = await seed(a);
+    const chaId = randomUUID();
+    const restore: SharedRecords = new Map();
+    let seeded = false;
+    let contextB: BrowserContext | undefined;
     try {
-        const contextB = await browser.newContext();
-        try {
-            const b = trackReads(await session(contextB, baseURL!));
-            await checkLazyChats(a, b, chaId);
-        } finally {
-            await contextB.close();
-        }
+        await seed(a, chaId, restore);
+        seeded = true;
+        contextB = await browser.newContext();
+        const b = trackReads(await session(contextB, baseURL!));
+        await checkLazyChats(a, b, chaId);
     } finally {
-        try {
-            await context.close();
-        } finally {
-            try {
-                provider?.closeAllConnections();
+        await cleanupFixture(
+            () => contextB?.close(),
+            () => context.close(),
+            () => provider?.closeAllConnections(),
+            async () => {
+                if (!restore.size) return;
                 // A failed assertion during the send can leave a job finishing its abort.
-                await expect(() => cleanupCharacter(a, chaId)).toPass({ timeout: 20_000 });
-            } finally {
-                await restoreRecords(a, restore);
-            }
-        }
+                await expect(() => cleanupSeedCharacter(a, chaId, seeded)).toPass({ timeout: 20_000 });
+            },
+            () => restoreRecords(a, restore),
+        );
     }
 });
 
