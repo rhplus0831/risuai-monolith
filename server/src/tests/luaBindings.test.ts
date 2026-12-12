@@ -1866,6 +1866,27 @@ describe("Lua full-chat updates", () => {
         expect(result).toEqual([{ ...messages[1], data: "Edited reply." }]);
     });
 
+    it.each([
+        { path: "live chat", working: false },
+        { path: "trigger working copy", working: true },
+    ])("normalizes roles and missing text before matching full-chat rows on the $path", async ({ working }) => {
+        const result = await update(
+            `setFullChat(id, {
+                {id = "question", role = "user"},
+                {role = "assistant", data = "Untouched reply."},
+                {data = 42},
+                {role = "other", data = false}
+            })`,
+            working,
+        );
+        expect(result).toEqual([
+            { ...messages[0], data: "" },
+            messages[1],
+            { chatId: expect.any(String), role: "char", data: "42" },
+            { chatId: expect.any(String), role: "char", data: "false" },
+        ]);
+    });
+
     it("prefers id over chatId and falls back to chatId after the id match is used", async () => {
         const result = await update(`setFullChat(id, {
             {id = "reply", chatId = "question", role = "char", data = "Edited reply."},

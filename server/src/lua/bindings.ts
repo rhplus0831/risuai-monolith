@@ -849,7 +849,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                   time: message.time ?? 0,
               }
             : null;
-    type FullChatItem = { id?: unknown; chatId?: unknown; role: unknown; data: unknown };
+    const roleOf = (role: unknown): "user" | "char" => (role === "user" ? "user" : "char");
+    type FullChatItem = { id?: unknown; chatId?: unknown; role?: unknown; data?: unknown };
     const fullChatMessages = (stored: Message[], values: FullChatItem[]) => {
         const byId = new Map(stored.filter((message) => message.chatId).map((message) => [message.chatId!, message]));
         const used = new Set<Message>();
@@ -859,8 +860,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             return message && !used.has(message) ? message : undefined;
         };
         return values.map((value, index): Message => {
-            const role = value.role as Message["role"];
-            const data = luaText(value.data);
+            const role = roleOf(value.role);
+            const data = luaText(value.data) ?? "";
             // `id` first, then `chatId`, then the position.
             let message = unused(value.id) ?? unused(value.chatId);
             if (!message) {
@@ -876,7 +877,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             return message.role === role && message.data === data ? message : { ...message, role, data };
         });
     };
-    const roleOf = (role: unknown): "user" | "char" => (role === "user" ? "user" : "char");
     /** The client's `replaceCopyMessage`: the copy's message objects may be shared, so they are replaced. */
     const replaceCopyMessage = (chat: Chat, index: number, message: Message) => {
         chat.message[index < 0 ? chat.message.length + index : index] = message;

@@ -195,7 +195,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - The job's `MAX_TRIGGER_EFFECTS` limit of 100,000 applies across nested runs and ends privileged recursion. The effect
   loop in `createTriggerRuntime` fences cancellation and yields after 50 ms so aborts and pending I/O can run.
 - Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
-  `fullChatMessages` in `server/src/lua/bindings.ts` to retain stored metadata when matching rows. A positional match
+  `fullChatMessages` in `server/src/lua/bindings.ts` to retain stored metadata when matching rows. Before matching, a
+  role other than `user` becomes `char` and missing data becomes empty text, as for `addChat`. A positional match
   requires equal role and text. Unmatched input rows get fresh ids, and omitted rows are removed.
 - Each live Lua run reads the chat through one view captured at its start (`withChatReadView`, entered by `runLua`).
   Indexes resolve against that view plus the run's own accepted writes. Indexed setters refuse with a warning when the
