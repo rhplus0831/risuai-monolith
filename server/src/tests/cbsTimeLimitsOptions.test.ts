@@ -51,15 +51,20 @@ describe("serverCbsLimits", () => {
     });
 });
 
-describe.each<{ time: ServerCbsTimeLimits; expected: RegExp }>([
+describe.each<{ time: ServerCbsTimeLimits; expected: RegExp; permanent: boolean }>([
     // The template allowance is the smaller: the parse ends on it.
-    { time: { templateMs: 4321, jobMs: 7654 }, expected: /^CBS limit reached: one template took more than 4321 ms/ },
+    {
+        time: { templateMs: 4321, jobMs: 7654 },
+        expected: /^CBS limit reached: one template took more than 4321 ms/,
+        permanent: true,
+    },
     // The job allowance is the smaller: the parse ends on what is left of it.
     {
         time: { templateMs: 7654, jobMs: 4321 },
         expected: /^CBS limit reached: the templates took more than 4321 ms in all/,
+        permanent: false,
     },
-])("a server with cbsTimeLimits $time", ({ time, expected }) => {
+])("a server with cbsTimeLimits $time", ({ time, expected, permanent }) => {
     let client: ResourceTestClient;
     let ids = { presetId: "", modelPresetId: "", personaId: "" };
     let unregister: () => void = () => {};
@@ -188,8 +193,17 @@ describe.each<{ time: ServerCbsTimeLimits; expected: RegExp }>([
                 targets: [{ id: "t", kind: "text", sourceId: "c", chatIndex: -1, source: "plain text" }],
             });
             expect(res.status, await res.clone().text()).toBe(200);
-            const body = (await res.json()) as { results: { id: string; ok: boolean; error?: string }[] };
-            expect(body.results).toEqual([{ id: "t", ok: false, error: expect.stringMatching(expected) }]);
+            const body = (await res.json()) as {
+                results: { id: string; ok: boolean; error?: string; permanent?: true }[];
+            };
+            expect(body.results).toEqual([
+                {
+                    id: "t",
+                    ok: false,
+                    error: expect.stringMatching(expected),
+                    ...(permanent ? { permanent: true } : {}),
+                },
+            ]);
             expect(body.results[0].error).toMatch(/\(Owner\)$/);
         } finally {
             restore();
