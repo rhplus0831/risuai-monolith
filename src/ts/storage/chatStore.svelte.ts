@@ -1467,12 +1467,12 @@ function positionOf(key: string, chat: DeepReadonly<Chat>, id: string): number {
     return -1;
 }
 
-/** Whether a member chat is loaded (its whole chat is held, not only its summary). */
+/** Whether the mirror holds the chat body. A partial window counts as loaded. */
 function isLoaded(ref: ChatRef): boolean {
     return heldChat(ref) !== undefined;
 }
 
-/** Whether every member chat of a character is loaded (true when it holds none). */
+/** Whether all selected members (all chats or just active ones) have complete histories and metadata. */
 export function chatsLoaded(chaId: string, activeOnly = false): boolean {
     const holding = holdingAt(chaId);
     return (
@@ -3993,20 +3993,6 @@ function applyRemoteChatPatch(
     return true;
 }
 
-/**
- * The mirror's messages from `start` on with a patch applied (the messages before `start` stay), or
- * null when it does not fit. Only the end of the list is read: back from the last message to the
- * first one the patch touches (its first row's `after`, or a removed message), since a patch's rows
- * come in stored order and never move a message. Not fitting: no first anchor in the list, a
- * message without an id or with a repeated one in the part read, a null `after` on a row other
- * than the first, a patch row that is not a message,
- * names a removed id, or comes twice, an `after` that is neither a message kept nor an earlier
- * inserted row, a row of an existing message that is not right after its `after`, or a length that
- * is not the patch's `count`. Incoming rows are copied unless already owned by this patch. Owned
- * rows have new objects and owned changed fields, but may share unchanged values with outgoing held
- * rows. Every other message keeps its object. The part before `start` is the held copy at the patch's
- * base, which the patch says is unchanged.
- */
 /** A tail slice's count is local; revision and publication counts remain global. */
 function localWindowPatch(chat: Chat, patch: ChatPatch): ChatPatch | null {
     const state = windowStates.get(chat);
@@ -4022,6 +4008,20 @@ function localWindowPatch(chat: Chat, patch: ChatPatch): ChatPatch | null {
     return state && !state.hasNewer ? { ...patch, count: patch.count - state.startIndex } : patch;
 }
 
+/**
+ * The mirror's messages from `start` on with a patch applied (the messages before `start` stay), or
+ * null when it does not fit. Only the end of the list is read: back from the last message to the
+ * first one the patch touches (its first row's `after`, or a removed message), since a patch's rows
+ * come in stored order and never move a message. Not fitting: no first anchor in the list, a
+ * message without an id or with a repeated one in the part read, a null `after` on a row other
+ * than the first, a patch row that is not a message,
+ * names a removed id, or comes twice, an `after` that is neither a message kept nor an earlier
+ * inserted row, a row of an existing message that is not right after its `after`, or a length that
+ * is not the patch's `count`. Incoming rows are copied unless already owned by this patch. Owned
+ * rows have new objects and owned changed fields, but may share unchanged values with outgoing held
+ * rows. Every other message keeps its object. The part before `start` is the held copy at the patch's
+ * base, which the patch says is unchanged.
+ */
 function patchedTail(
     current: readonly Message[],
     patch: ChatPatch | null,
@@ -5493,17 +5493,17 @@ export function mergeChatMeta(
     enqueueLocalEdit(ref, op, before);
 }
 
-/**
- * Replaces a whole chat (fields and messages); needs the chat's current revision on the server.
- * Refused while a generation runs in the chat (the server treats it as a manual write of every
- * message, which would close the generation's fence).
- */
+/** Reject a partial window. The caller handles a missing chat. */
 function assertCompleteChat(ref: ChatRef) {
     const chat = heldChat(ref);
     if (chat && !isCompleteChat(chat))
         throw new Error("Load the complete chat before reading or replacing its whole state");
 }
 
+/**
+ * Replace all fields and messages of a complete chat at its current server revision.
+ * A running generation prevents replacement because the write covers every message.
+ */
 export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
     assertCompleteChat(ref);
     const character = requireCharacter(ref.chaId);
@@ -8039,8 +8039,8 @@ function discardChatWork(key: string, seq: number) {
 }
 
 /**
- * Replaces a chat in the mirror with the server's copy and discards its local work. A chat that is
- * gone on the server is removed (a character left without chats gets a new one).
+ * Discard local work and apply the server copy. If the server removed the character's only
+ * remaining chat, the mirror keeps it marked absent until a refreshed list supplies its replacement.
  */
 export function acceptRemoteChat(
     server: RemoteChat,
@@ -9477,14 +9477,15 @@ export async function readDetachedChatRows(
     }
 }
 
-/** Reads a character's summary list and applies it as a live update (fenced on the owner's lifetime). */
 const summaryReads = new Map<string, { lifetime: string; promise: Promise<void> }>();
 
+/** Reload a held chat. For an absent or unloaded entry, refresh the character's summary list. */
 export async function refreshChatEntry(ref: ChatRef) {
     if (isLoaded(ref) && !isChatKnownAbsent(ref)) await loadChat(ref);
     else await readSummaryList(ref.chaId, lifetimeOf(ref.chaId));
 }
 
+/** Share an in-flight summary read only within the same character lifetime. */
 function readSummaryList(chaId: string, lifetime: string): Promise<void> {
     const running = summaryReads.get(chaId);
     if (running?.lifetime === lifetime) return running.promise;
@@ -9495,6 +9496,7 @@ function readSummaryList(chaId: string, lifetime: string): Promise<void> {
     return promise;
 }
 
+/** Apply the list as a live update if the owner still exists in the lifetime that requested it. */
 async function fetchSummaryList(chaId: string, lifetime: string) {
     const revisions = heldChatRevisionsByCharacter([chaId]).get(chaId)!;
     const read = await deadlineChatRead((signal) => readRefs([], { chatSummaryCollections: [chaId], signal }));
