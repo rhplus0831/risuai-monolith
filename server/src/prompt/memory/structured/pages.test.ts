@@ -633,6 +633,59 @@ it("trashes and restores a whole page without changing its references or content
     expect(related.participants).toEqual(["source"]);
 });
 
+it("looks up note headings without rescanning target sections and preserves source order", () => {
+    let reads = 0;
+    const base = page("note").sections[0];
+    const target = Array.from({ length: 12 }, (_, i) => ({
+        ...base,
+        get heading() {
+            reads++;
+            return `Heading ${i}`;
+        },
+    }));
+    const source = Array.from({ length: 12 }, (_, i) => ({ ...base, heading: `Heading ${i + 11}`, body: "Added" }));
+    const merged = applyPageTool(
+        toolRecords([
+            page("target", { type: "note", sections: target }),
+            page("source", { type: "note", sections: source }),
+        ]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        { now: 200, newId: () => "merge-history" },
+    ).shown!;
+    expect(reads).toBeLessThanOrEqual(6 * target.length);
+    expect(merged.sections.map(({ heading }) => heading)).toEqual(Array.from({ length: 23 }, (_, i) => `Heading ${i}`));
+    expect(merged.sections[11].body).toBe(`${base.body}\n\nAdded`);
+});
+
+it("redirects repeated references to a single relationship without searching the linked page for every join", () => {
+    let reads = 0;
+    const rel = (id: string, pageId: string): MemoryRelationship => ({
+        id,
+        get target() {
+            reads++;
+            return { kind: "page" as const, pageId };
+        },
+        standing: "Ally",
+        locked: false,
+        updatedAt: 1,
+        provenance: [],
+        sources: [],
+    });
+    const others = Array.from({ length: 12 }, (_, i) => rel(`other-${i}`, `page-${i}`));
+    const redirected = Array.from({ length: 12 }, (_, i) => rel(`ally-${i}`, "source"));
+    const linked = page("linked", { type: "character", relationships: [...others, ...redirected] });
+    const result = applyPageTool(
+        toolRecords([page("target", { type: "character" }), page("source", { type: "character" }), linked]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        { now: 200, newId: () => "merge-history" },
+    );
+    const changed = result.changes.pages!.find(({ id }) => id === "linked")!;
+    expect(reads).toBeLessThanOrEqual(8 * linked.relationships!.length);
+    expect(changed.relationships).toHaveLength(others.length + 1);
+    expect(changed.relationships!.at(-1)).toMatchObject({ id: "ally-0", target: { pageId: "target" } });
+    expect(changed.history.map(({ relationshipId }) => relationshipId)).toEqual(redirected.map(({ id }) => id));
+});
+
 it("merges references onto the target and trashes the source with an eventless history blocker", () => {
     const source = page("source", { title: "Old Port" });
     const target = page("target", { title: "Harbor" });

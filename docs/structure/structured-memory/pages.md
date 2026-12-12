@@ -87,10 +87,13 @@ wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` 
 `mergedPages` remaps `scene.placePageId` when merging the linked location. Historical runs and the
 `MemoryEvent.speakerId` restored from legacy group chats keep their original references.
 
-Entry merges join duplicate slot/label keys, preserve evidence and marks, enforce `entriesPerPage`, and leave
-`entryId`/`entryBefore` history. Page links to the source remap on every live page; self-links on the target clear. Both
-the merge target's own `entryBefore.targetPageId` snapshots and other live pages' entry snapshots remap or clear, so a
-later revert cannot reconnect an entry to the trashed source.
+A merge matches each source section against the first original target section with that heading. Entries match by slot
+and label. Relationships match by target. Both join the first matching row, including rows moved earlier. A distinct
+addition past `sectionsPerPage`, `entriesPerPage` or `relationshipsPerPage` stops the merge before the write.
+
+Entry merges preserve evidence and marks and leave `entryId`/`entryBefore` history. Page links to the source remap on
+every live page. Self-links on the target clear. The merge also updates `entryBefore.targetPageId` snapshots on the
+target and other live pages so a later revert cannot reconnect an entry to the trashed source.
 
 Entries and relationships follow the same conflict rules, including relationships on other pages that now point to the
 same target. A sole locked or user-corrected side wins a text conflict and retains its lock setting. If both or neither

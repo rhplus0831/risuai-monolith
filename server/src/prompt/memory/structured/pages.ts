@@ -1949,6 +1949,14 @@ function remappedRelationship(
         : rel;
 }
 
+/** Once a distinct row is added, subsequent joins cannot shrink the result. */
+function checkMergeLimit(field: "sections" | "entries" | "relationships", count: number): void {
+    const limit = LIMITS[`${field}PerPage` as const];
+    if (count > limit) {
+        throw new MemoryPageToolRefusal("invalid", `The merged page would have more than ${limit} ${field}`);
+    }
+}
+
 /**
  * `source` merged into `target`, both live pages of one type that is not the scene. The target takes the source's title
  * and aliases as aliases, its links, and its grade only when the target has none;
@@ -1967,11 +1975,12 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     if (source.type !== target.type) {
         throw new MemoryPageToolRefusal("invalid", "Only pages of one type can be merged");
     }
-    const entrySlots = new Set([...(source.entries ?? []), ...(target.entries ?? [])].map(({ slot }) => slot));
-    const lockedEntrySlot = [...target.sections, ...source.sections].find(
-        ({ heading, locked }) => locked && entrySlots.has(heading),
-    );
-    if (lockedEntrySlot) {
+    checkMergeLimit("entries", target.entries?.length ?? 0);
+    const entrySlots = new Set<string>();
+    for (const item of target.entries ?? []) entrySlots.add(item.slot);
+    for (const item of source.entries ?? []) entrySlots.add(item.slot);
+    const lockedEntrySlot = (section: MemorySection) => section.locked && entrySlots.has(section.heading);
+    if (entrySlots.size && (target.sections.some(lockedEntrySlot) || source.sections.some(lockedEntrySlot))) {
         throw new MemoryPageToolRefusal("invalid", "The legacy section for this entry slot is locked");
     }
     const structuredRelationships =
@@ -1983,70 +1992,68 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         target = convertLegacyRelationshipsSection(target, livePages, stamp.newId);
     }
     const entries: MemoryPageHistoryEntry[] = [];
+    const keepSection = ({ heading }: MemorySection) =>
+        !entrySlots.has(heading) && (!structuredRelationships || heading !== "relationships");
+    // A section joins only an original target heading. Entries and relationships can also join moved rows.
+    const targetSections: MemorySection[] = [];
+    const original = new Map<string, MemorySection>();
+    for (const section of target.sections) {
+        if (!keepSection(section)) continue;
+        checkMergeLimit("sections", targetSections.length + 1);
+        targetSections.push(section);
+        const { heading } = section;
+        if (!original.has(heading)) original.set(heading, section);
+    }
     const joined = new Map<string, MemorySection>();
     const moved: MemorySection[] = [];
     for (const section of source.sections) {
-        if (entrySlots.has(section.heading) || (structuredRelationships && section.heading === "relationships"))
-            continue;
-        const own = target.sections.find(({ heading }) => heading === section.heading);
+        if (!keepSection(section)) continue;
+        const own = original.get(section.heading);
         if (own) {
             joined.set(own.heading, joinedSection(own, section, stamp.now));
             entries.push(toolEntry(stamp, own.heading, sectionSnapshot(own), "merge"));
         } else {
+            checkMergeLimit("sections", targetSections.length + moved.length + 1);
             moved.push(section);
             entries.push(toolEntry(stamp, section.heading, null, "merge"));
         }
     }
-    const sections = [
-        ...target.sections
-            .filter(
-                (section) =>
-                    !entrySlots.has(section.heading) &&
-                    (!structuredRelationships || section.heading !== "relationships"),
-            )
-            .map((section) => joined.get(section.heading) ?? section),
-        ...moved,
-    ];
-    if (sections.length > LIMITS.sectionsPerPage) {
-        throw new MemoryPageToolRefusal(
-            "invalid",
-            `The merged page would have more than ${LIMITS.sectionsPerPage} sections`,
-        );
-    }
+    const sections = [...targetSections.map((section) => joined.get(section.heading) ?? section), ...moved];
     const relationships: MemoryRelationship[] = [];
     if (structuredRelationships) {
+        const byTarget = new Map<string, number>();
         for (const rel of target.relationships ?? []) {
             const mapped = remappedRelationship(rel, sourceId, targetId, target.title);
             if (mapped.target.kind === "page" && mapped.target.pageId === targetId) {
                 entries.push(relationshipToolEntry(stamp, rel.id, rel, "merge"));
             } else {
+                checkMergeLimit("relationships", relationships.length + 1);
+                const key = relationshipTargetKey(mapped.target);
+                if (!byTarget.has(key)) byTarget.set(key, relationships.length);
                 relationships.push(mapped);
             }
         }
         for (const rel of source.relationships ?? []) {
             const mapped = remappedRelationship(rel, sourceId, targetId, target.title);
             if (mapped.target.kind === "page" && mapped.target.pageId === targetId) continue;
-            const index = relationships.findIndex(
-                (own) => relationshipTargetKey(own.target) === relationshipTargetKey(mapped.target),
-            );
-            const own = relationships[index];
-            if (own) {
+            const key = relationshipTargetKey(mapped.target);
+            const index = byTarget.get(key);
+            if (index !== undefined) {
+                const own = relationships[index];
                 relationships[index] = joinedRelationship(own, mapped, stamp.now);
                 entries.push(relationshipToolEntry(stamp, own.id, own, "merge"));
             } else {
+                checkMergeLimit("relationships", relationships.length + 1);
+                byTarget.set(key, relationships.length);
                 relationships.push(mapped);
                 entries.push(relationshipToolEntry(stamp, mapped.id, null, "merge"));
             }
         }
-        if (relationships.length > LIMITS.relationshipsPerPage) {
-            throw new MemoryPageToolRefusal(
-                "invalid",
-                `The merged page would have more than ${LIMITS.relationshipsPerPage} relationships`,
-            );
-        }
     }
     const structuredEntries = source.entries !== undefined || target.entries !== undefined;
     const pageEntries: MemoryPageEntry[] = [];
+    const bySlotAndLabel = new Map<string, number>();
+    const entryIds = new Set<string>();
     const remapEntry = (entry: MemoryPageEntry): MemoryPageEntry => {
         const mapped = { ...entry, ...(entry.targetPageId === sourceId ? { targetPageId: targetId } : {}) };
         if (mapped.targetPageId === targetId) delete mapped.targetPageId;
@@ -2054,34 +2061,36 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     };
     for (const item of target.entries ?? []) {
         const mapped = remapEntry(item);
+        const key = pageEntryKey(mapped.slot, mapped.label);
+        if (!bySlotAndLabel.has(key)) bySlotAndLabel.set(key, pageEntries.length);
+        entryIds.add(mapped.id);
         pageEntries.push(mapped);
         if (mapped.targetPageId !== item.targetPageId)
             entries.push(entryToolEntry(stamp, item.id, item.slot, item, "merge"));
     }
     for (const item of source.entries ?? []) {
         const mapped = remapEntry(item);
-        const index = pageEntries.findIndex(
-            (own) => pageEntryKey(own.slot, own.label) === pageEntryKey(mapped.slot, mapped.label),
-        );
-        const own = pageEntries[index];
-        if (own) {
+        const key = pageEntryKey(mapped.slot, mapped.label);
+        const index = bySlotAndLabel.get(key);
+        if (index !== undefined) {
+            const own = pageEntries[index];
             pageEntries[index] = joinedEntry(own, mapped, stamp.now);
             entries.push(entryToolEntry(stamp, own.id, own.slot, own, "merge"));
         } else {
-            const moved = pageEntries.some((entry) => entry.id === mapped.id)
-                ? { ...mapped, id: stamp.newId() }
-                : mapped;
+            checkMergeLimit("entries", pageEntries.length + 1);
+            const moved = entryIds.has(mapped.id) ? { ...mapped, id: stamp.newId() } : mapped;
+            bySlotAndLabel.set(key, pageEntries.length);
+            entryIds.add(moved.id);
             pageEntries.push(moved);
             entries.push(entryToolEntry(stamp, moved.id, moved.slot, null, "merge"));
         }
     }
-    if (pageEntries.length > LIMITS.entriesPerPage)
-        throw new MemoryPageToolRefusal(
-            "invalid",
-            `The merged page would have more than ${LIMITS.entriesPerPage} entries`,
-        );
-    for (const section of target.sections.filter(({ heading }) => entrySlots.has(heading)))
-        entries.push(toolEntry(stamp, section.heading, sectionSnapshot(section), "merge"));
+    if (entrySlots.size) {
+        for (const section of target.sections) {
+            if (entrySlots.has(section.heading))
+                entries.push(toolEntry(stamp, section.heading, sectionSnapshot(section), "merge"));
+        }
+    }
     target = {
         ...target,
         history: target.history.map((historyRow) => {
@@ -2096,7 +2105,7 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     const merged: MemoryPage = {
         ...target,
         aliases: withAliases(target, [source.title, ...source.aliases]),
-        sections: sections.filter(({ heading }) => !entrySlots.has(heading)),
+        sections,
         ...(structuredEntries ? { entries: pageEntries } : {}),
         ...(structuredRelationships ? { relationships } : {}),
         links: [...new Set([...target.links, ...source.links].map((id) => (id === sourceId ? targetId : id)))].filter(
@@ -2122,18 +2131,22 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         let relationships: MemoryRelationship[] | undefined;
         let history = page.history;
         if (redirected?.length) {
-            relationships = page.relationships!.filter((rel) => !redirected.includes(rel));
+            relationships = page.relationships!.filter(
+                ({ target }) => target.kind !== "page" || target.pageId !== sourceId,
+            );
+            // Every redirect names the same target. The first one supplies the row if none exists yet.
+            let index = relationships.findIndex(({ target }) => target.kind === "page" && target.pageId === targetId);
             for (const rel of redirected) {
                 const mapped = remappedRelationship(rel, sourceId, targetId, merged.title);
-                const index = relationships.findIndex(
-                    (own) => relationshipTargetKey(own.target) === relationshipTargetKey(mapped.target),
-                );
-                if (index === -1) relationships.push(mapped);
-                else
+                if (index === -1) {
+                    index = relationships.length;
+                    relationships.push(mapped);
+                } else {
                     relationships[index] = {
                         ...joinedRelationship(relationships[index], mapped, stamp.now),
                         target: mapped.target,
                     };
+                }
             }
             // A redirect replaces its row and a join replaces both originals, even though one id survives.
             const unchanged = new Set(relationships);

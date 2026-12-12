@@ -547,6 +547,43 @@ export function rebuildWindow(
 const sourceIds = ({ sources }: Pick<MemoryEvent, "sources">) =>
     storedMemorySources(sources).map(({ messageId }) => messageId);
 
+/** The first marked row in live order wins, even if the staged id and key name different rows. */
+function restoreMarkedRows<T extends { id: string }>(
+    staged: readonly T[],
+    marked: readonly T[],
+    keyOf: (row: T) => string,
+) {
+    if (marked.length === 0) return { rows: [...staged], kept: new Set<string>(), replaced: new Set<string>() };
+    const byId = new Map<string, number>();
+    const byKey = new Map<string, number>();
+    marked.forEach((row, index) => {
+        const key = keyOf(row);
+        if (!byId.has(row.id)) byId.set(row.id, index);
+        if (!byKey.has(key)) byKey.set(key, index);
+    });
+    const kept = new Set(byId.keys());
+    const replaced = new Set(kept);
+    const restored = new Set<string>();
+    const rows: T[] = [];
+    for (const row of staged) {
+        const index = Math.min(byId.get(row.id) ?? marked.length, byKey.get(keyOf(row)) ?? marked.length);
+        const match = marked[index];
+        if (!match) {
+            rows.push(row);
+            continue;
+        }
+        replaced.add(row.id);
+        if (!restored.has(match.id)) {
+            restored.add(match.id);
+            rows.push(match);
+        }
+    }
+    for (const row of marked) {
+        if (!restored.has(row.id)) rows.push(row);
+    }
+    return { rows, kept, replaced };
+}
+
 /** `staged` with its sections a person marked on `live` put back whole, each with that heading's history. */
 function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
     const marked = new Map(live.sections.filter(sectionMarked).map((section) => [section.heading, section]));
@@ -562,44 +599,25 @@ function withMarkedSections(staged: MemoryPage, live: MemoryPage): MemoryPage {
         !lockedLegacyRelationships &&
         (staged.relationships !== undefined || markedRelationships.length > 0);
     const { relationships: stagedRelationships, ...stagedBase } = staged;
-    const keptRelIds = new Set(markedRelationships.map(({ id }) => id));
-    const replacedRelIds = new Set(keptRelIds);
-    const restoredRelIds = new Set<string>();
-    const relationships = (stagedRelationships ?? []).flatMap((rel) => {
-        const markedRel = markedRelationships.find(
-            (own) => own.id === rel.id || relationshipTargetKey(own.target) === relationshipTargetKey(rel.target),
-        );
-        if (!markedRel) return [rel];
-        replacedRelIds.add(rel.id);
-        if (restoredRelIds.has(markedRel.id)) return [];
-        restoredRelIds.add(markedRel.id);
-        return [markedRel];
-    });
-    relationships.push(...markedRelationships.filter(({ id }) => !restoredRelIds.has(id)));
+    const {
+        rows: relationships,
+        kept: keptRelIds,
+        replaced: replacedRelIds,
+    } = restoreMarkedRows(stagedRelationships ?? [], markedRelationships, (rel) => relationshipTargetKey(rel.target));
     if (hasStructuredRelationships) marked.delete("relationships");
-    const keptEntryIds = new Set(markedEntries.map(({ id }) => id));
-    const replacedEntryIds = new Set(keptEntryIds);
-    const restoredEntryIds = new Set<string>();
-    let entries = (staged.entries ?? []).flatMap((entry) => {
-        const own = markedEntries.find(
-            (item) =>
-                item.id === entry.id || pageEntryKey(item.slot, item.label) === pageEntryKey(entry.slot, entry.label),
-        );
-        if (!own) return [entry];
-        replacedEntryIds.add(entry.id);
-        if (restoredEntryIds.has(own.id)) return [];
-        restoredEntryIds.add(own.id);
-        return [own];
-    });
-    entries.push(...markedEntries.filter(({ id }) => !restoredEntryIds.has(id)));
+    const {
+        rows: restoredEntries,
+        kept: keptEntryIds,
+        replaced: replacedEntryIds,
+    } = restoreMarkedRows(staged.entries ?? [], markedEntries, (entry) => pageEntryKey(entry.slot, entry.label));
     const droppedEntryIds = new Set(
-        entries
+        restoredEntries
             .filter(({ id }) => !keptEntryIds.has(id))
             .toSorted((a, b) => a.updatedAt - b.updatedAt || a.id.localeCompare(b.id))
-            .slice(0, Math.max(0, entries.length - LIMITS.entriesPerPage))
+            .slice(0, Math.max(0, restoredEntries.length - LIMITS.entriesPerPage))
             .map(({ id }) => id),
     );
-    entries = entries.filter(({ id }) => !droppedEntryIds.has(id));
+    const entries = restoredEntries.filter(({ id }) => !droppedEntryIds.has(id));
     const entrySlots = new Set(entries.map(({ slot }) => slot));
     for (const slot of entrySlots) marked.delete(slot);
     const written = new Set(staged.sections.map(({ heading }) => heading));

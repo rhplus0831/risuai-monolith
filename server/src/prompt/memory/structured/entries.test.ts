@@ -2,7 +2,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import * as memory from "../../../../../shared/structuredMemory.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import {
     MEMORY_PACKAGE_VERSION,
@@ -667,19 +668,141 @@ it("preserves uniqueness, capacity, and link consistency across reconcile, inher
     expect(flagged[0]?.entries?.[0].unsupported).toBe(true);
 });
 
-it("refuses merging character pages when either holds a locked legacy section in a structured entry slot while allowing disjoint slots, empty entries, legacy merges, unlocked conversions, and note pages", () => {
-    const mergeRecords = (pages: MemoryPage[]) => ({
-        pages: () => pages,
-        page: (id: string) => pages.find((p) => p.id === id),
-        events: () => [],
-        threads: () => [],
-        facts: () => [],
-    });
-    const mergeStamp = () => {
-        let seq = 0;
-        return { now: 300, newId: () => `merge-${++seq}` };
-    };
+const mergeRecords = (pages: MemoryPage[]) => ({
+    pages: () => pages,
+    page: (id: string) => pages.find((p) => p.id === id),
+    events: () => [],
+    threads: () => [],
+    facts: () => [],
+});
+const mergeStamp = () => {
+    let seq = 0;
+    return { now: 300, newId: () => `merge-${++seq}` };
+};
 
+const pairedRows = (id: string, name: string, locked = false) => ({
+    item: entry(id, "inventory", name, id, { locked }),
+    rel: {
+        id,
+        target: { kind: "name" as const, name },
+        standing: id,
+        locked,
+        updatedAt: 10,
+        provenance: [],
+        sources: [],
+    },
+});
+
+function pairedPage(id: string, rows: ReturnType<typeof pairedRows>[]) {
+    return charPage(id, id, {
+        sections: [],
+        entries: rows.map(({ item }) => item),
+        relationships: rows.map(({ rel }) => rel),
+    });
+}
+
+function countMatchingKeys() {
+    const item = vi.spyOn(memory, "pageEntryKey");
+    const rel = vi.spyOn(memory, "relationshipTargetKey");
+    onTestFinished(() => {
+        item.mockRestore();
+        rel.mockRestore();
+    });
+    return { item, rel };
+}
+
+it("matches each merge key once and joins later source rows to the first matching row", () => {
+    const target = Array.from({ length: 12 }, (_, i) => pairedRows(`target-${i}`, `Name ${i}`));
+    const source = [pairedRows("first", "  NAME  8 "), pairedRows("moved", "Guest"), pairedRows("second", "guest")];
+    // Relationship targets can repeat in a restored page. Entry ids can repeat across pages.
+    target[10].rel.target.name = "Name 8";
+    source[2].item = entry("target-5", "inventory", "Badge", "Gold");
+    const calls = countMatchingKeys();
+    const merged = applyPageTool(
+        mergeRecords([pairedPage("source", source), pairedPage("target", target)]),
+        { kind: "merge", sourceId: "source", targetId: "target" },
+        mergeStamp(),
+    ).shown!;
+    expect(merged.entries).toHaveLength(target.length + 2);
+    expect(merged.relationships).toHaveLength(target.length + 1);
+    expect(merged.entries![8].text).toBe("target-8\n[disputed] first");
+    expect(merged.relationships![8].standing).toBe("target-8\n[disputed] first");
+    expect(merged.relationships![10]).toEqual(target[10].rel);
+    expect(merged.entries!.at(-1)!).toMatchObject({ label: "Badge", id: expect.not.stringMatching(/^target-5$/) });
+    expect(merged.relationships!.at(-1)!.standing).toBe("moved\n[disputed] second");
+    for (const spy of [calls.item, calls.rel])
+        expect(spy.mock.calls.length).toBeLessThanOrEqual(target.length + source.length);
+});
+
+it.each(["entries", "relationships"] as const)(
+    "stops building a merge when the next distinct row exceeds the %s cap",
+    (field) => {
+        const cap = field === "entries" ? LIMITS.entriesPerPage : LIMITS.relationshipsPerPage;
+        const target = pairedPage(
+            "target",
+            Array.from({ length: cap }, (_, i) => pairedRows(`t${i}`, `Name ${i}`)),
+        );
+        const source = pairedPage("source", [
+            pairedRows("same", "NAME 0"),
+            pairedRows("over", "Extra"),
+            pairedRows("skip", "Another"),
+        ]);
+        const other = field === "entries" ? "relationships" : "entries";
+        delete target[other];
+        delete source[other];
+        const newId = vi.fn(() => "history");
+        expect(() =>
+            applyPageTool(
+                mergeRecords([source, target]),
+                { kind: "merge", sourceId: "source", targetId: "target" },
+                { now: 300, newId },
+            ),
+        ).toThrow(`more than ${cap} ${field}`);
+        expect(newId).toHaveBeenCalledTimes(1);
+    },
+);
+
+it("restores the earliest marked row matching either id or key in one pass per page", () => {
+    const live = Array.from({ length: 12 }, (_, i) => pairedRows(`row-${i}`, `Name ${i}`, true));
+    const staged = [
+        pairedRows("row-9", "  NAME  3 "),
+        pairedRows("row-4", "Name 8"),
+        pairedRows("row-3", "Renamed"),
+        pairedRows("new", "New"),
+        ...live.slice(5, 9),
+    ];
+    const calls = countMatchingKeys();
+    const swapped = rebuildChanges(
+        "rebuild",
+        { pages: [pairedPage("ada", live)], events: [], threads: [] },
+        {
+            pages: [pairedPage("ada", staged)],
+            events: [{ ...memoryRecords(["s1"]).events[0], createdRevision: 1 }],
+            threads: [],
+        },
+    )!.pages![0];
+    const expected = [
+        "row-3",
+        "row-4",
+        "new",
+        "row-5",
+        "row-6",
+        "row-7",
+        "row-8",
+        "row-0",
+        "row-1",
+        "row-2",
+        "row-9",
+        "row-10",
+        "row-11",
+    ];
+    expect(swapped.entries?.map(({ id }) => id)).toEqual(expected);
+    expect(swapped.relationships?.map(({ id }) => id)).toEqual(expected);
+    for (const spy of [calls.item, calls.rel])
+        expect(spy.mock.calls.length).toBeLessThanOrEqual(live.length + staged.length);
+});
+
+it("refuses merging character pages when either holds a locked legacy section in a structured entry slot while allowing disjoint slots, empty entries, legacy merges, unlocked conversions, and note pages", () => {
     const legacyLockedGoals = charPage("locked-goals", "Ada Legacy", {
         sections: [sec("identity", "Courier"), sec("goals", "- Guard the gate", true)],
     });

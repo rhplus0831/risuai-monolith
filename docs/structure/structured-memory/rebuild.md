@@ -118,7 +118,9 @@ swap, so a retraction during the run counts. `swappedEvent` owns the transfer of
 adoption lineage, including lineage through a retracted overlap. Corrected title and summary cross verbatim; several
 overlapping corrections are joined in live storage order, so writer length targets never shorten a person's text.
 
-After restoring marked entries at the swap, `withMarkedSections` drops the oldest unmarked staged entries and their
+At the swap, `restoreMarkedRows` matches each staged row by id or by key (slot and label for entries, target for
+relationships). If these identify different marked rows, the first in live order wins. Unmatched marked rows follow in
+live order. After restoring marked entries, `withMarkedSections` drops the oldest unmarked staged entries and their
 history when necessary to stay within `entriesPerPage`, and drops stale legacy `relationships` sections and legacy
 history whenever structured relationships exist while protecting locked legacy sections and leaving `note` pages
 untouched. Retained marked entries are never discarded for capacity.
