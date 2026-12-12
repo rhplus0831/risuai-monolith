@@ -8,11 +8,11 @@ import { untrack } from "svelte";
  * next update a first count again; after `dispose` (unmount) no result is applied.
  */
 
-/** The quiet period before a count of a later input, unless `delayMs` overrides it. */
+/** The quiet period before a count of a later input. */
 export const TOKEN_COUNT_DELAY_MS = 400;
 
 /**
- * Runs first immediately or via scheduleFirst, then after delayMs of quiet; aborts and ignores superseded runs, and
+ * Runs first immediately or via scheduleFirst, then after 400 ms of quiet. Aborts and ignores superseded runs, and
  * keeps the last result on failure unless onError handles it. The count runs untracked, so the caller's input (what
  * it passes to `update`) is the only reactive dependency.
  */
@@ -21,7 +21,6 @@ export function createTokenCountField<I, R = number>(options: {
     apply: (result: R) => void;
     onError?: (error: unknown) => void;
     same?: (a: I, b: I) => boolean;
-    delayMs?: number;
     scheduleFirst?: (run: () => void) => () => void;
 }) {
     const same = options.same ?? Object.is;
@@ -83,7 +82,7 @@ export function createTokenCountField<I, R = number>(options: {
                 void execute();
             }
         } else {
-            timer = setTimeout(() => void execute(), options.delayMs ?? TOKEN_COUNT_DELAY_MS);
+            timer = setTimeout(() => void execute(), TOKEN_COUNT_DELAY_MS);
         }
     }
 
