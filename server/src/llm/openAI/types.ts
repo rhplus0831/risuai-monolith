@@ -97,10 +97,6 @@ export interface ToolCall {
 }
 
 export interface OpenAIChatFull extends OpenAIChat {
-    function_call?: {
-        name: string;
-        arguments: string;
-    };
     tool_calls?: ToolCall[];
 }
 
@@ -116,12 +112,6 @@ export interface OpenAIChatExtra {
     prefix?: boolean;
     reasoning_content?: string;
     cachePoint?: boolean;
-    function?: {
-        name: string;
-        description?: string;
-        parameters: any;
-        strict: boolean;
-    };
     tool_call_id?: string;
     tool_calls?: ToolCall[];
 }

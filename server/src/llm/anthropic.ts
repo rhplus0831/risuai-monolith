@@ -1281,8 +1281,6 @@ async function requestClaudeHTTP(
                 }
                 resText += "\n{{redacted_thinking}}\n";
             }
-            if (content.type === "tool_use") {
-            }
         }
 
         if (thinking) {

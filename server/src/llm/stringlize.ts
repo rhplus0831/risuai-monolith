@@ -30,17 +30,11 @@ const userStrings = ["user", "human", "input", "inst", "instruction"];
 function toTitleCase(s: string) {
     return s[0].toUpperCase() + s.slice(1).toLowerCase();
 }
-export function getStopStrings(ctx: TextContext, suggesting: boolean = false) {
+export function getStopStrings(ctx: TextContext) {
     const db = ctx.db;
-    let { userPrefix, seperator } = db.ooba.formating;
-    if (!seperator) {
-        seperator = "\n";
-    }
+    const { userPrefix } = db.ooba.formating;
     const { username } = db;
     const stopStrings = ["GPT4 User", "</s>", "<|end", "<|im_end", userPrefix, `${username}:`];
-    if (suggesting) {
-        stopStrings.push("\n\n");
-    }
     for (const user of userStrings) {
         for (const u of [user.toLowerCase(), user.toUpperCase(), user.replace(/\w\S*/g, toTitleCase)]) {
             stopStrings.push(`${u}:`);

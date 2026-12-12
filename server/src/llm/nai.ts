@@ -57,8 +57,6 @@ export function stringlizeNAIChat(formated: OpenAIChat[], char: string, continue
     return res;
 }
 
-export type { NAISettings } from "../../../shared/settings.ts";
-
 /** Token sequences sent as NovelAI's `parameters.bad_words_ids` by server/src/llm/request.ts. */
 export const NovelAIBadWordIds = [
     [60],

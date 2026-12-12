@@ -38,12 +38,7 @@ export async function replaceAsync(
     return string.replace(regexp, () => replacements[i++]);
 }
 
-export function simplifySchema(
-    schema: any,
-    args: {
-        upperType?: boolean;
-    } = {},
-) {
+export function simplifySchema(schema: any) {
     if (!schema || typeof schema !== "object") {
         return schema;
     }
@@ -63,14 +58,14 @@ export function simplifySchema(
     if (schema.type === "object") {
         result.properties = {};
         for (const key in schema.properties) {
-            result.properties[key] = simplifySchema(schema.properties[key], args);
+            result.properties[key] = simplifySchema(schema.properties[key]);
         }
         if (schema.required && schema.required.length > 0) {
             result.required = schema.required;
         }
     }
     if (schema.type === "array") {
-        result.items = simplifySchema(schema.items, args);
+        result.items = simplifySchema(schema.items);
     }
 
     if (schema.type === "string" && schema.enum && schema.enum.length > 0) {
@@ -106,7 +101,7 @@ export function simplifySchema(
     }
 
     if (schema.anyOf && schema.anyOf.length > 0) {
-        result.anyOf = schema.anyOf.map((v: any) => simplifySchema(v, args));
+        result.anyOf = schema.anyOf.map(simplifySchema);
     }
 
     return result;

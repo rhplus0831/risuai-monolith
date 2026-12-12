@@ -656,17 +656,6 @@ async function requestGoogle(
         (arg.modelInfo.format === LLMFormat.GoogleCloud || arg.modelInfo.format === LLMFormat.VertexAIGemini) &&
         arg.useStreaming
     ) {
-        if (arg.previewBody) {
-            return {
-                type: "success",
-                result: JSON.stringify({
-                    url: url,
-                    body: body,
-                    headers: headers,
-                }),
-            };
-        }
-
         const f = await arg.ctx.transport.fetchStream(url, {
             headers: headers,
             body: JSON.stringify(body),

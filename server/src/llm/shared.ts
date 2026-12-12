@@ -1,10 +1,10 @@
-// Port of `src/ts/process/request/shared.ts`: the database is the request's (`db` parameters).
+// Server provider parameters come from the request's database (`db` parameters).
 import { parseAdditionalParamJsonValue } from "./additionalParams.ts";
 import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
 import { resolveReasoningEffort } from "../../../shared/llm/thinkingResolver.ts";
-import type { ModelModeExtended, RequestArgs } from "../../../shared/llm/request.ts";
+import type { RequestArgs } from "../../../shared/llm/request.ts";
 import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
 import type { StreamFetchArgs, Transport } from "./transport.ts";
 
@@ -22,7 +22,7 @@ import type { StreamFetchArgs, Transport } from "./transport.ts";
  * here; provider-specific wire parsing stays in the adapters, with user-facing strings in server/src/llm/messages.ts.
  */
 
-export type { LLMParameter, ModelModeExtended };
+export type { LLMParameter };
 
 const permanentProviderStatuses = new Set([400, 401, 403, 404, 405, 413, 422]);
 const permanentProviderCodes = new Set([
@@ -291,8 +291,8 @@ export function applyAdditionalParameters<T extends Record<string, any>>(
 }
 
 /**
- * The same rule as `src/ts/process/request/shared.ts` `applyParameters`, over the request's `db`: the caller's
- * parameters from the preset for every mode, never its stored `seperateParameters` fields.
+ * Applies the adapter's selected parameters from the request's preset for every mode. As in the tab's
+ * sampling subset (`src/ts/process/request/shared.ts`), stored `seperateParameters` fields are ignored.
  */
 export function applyParameters(
     data: Record<string, any>,

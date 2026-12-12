@@ -1035,7 +1035,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
     let blockingUrl = arg.customURL || db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate");
     let bodyTemplate: { [key: string]: any } = {};
     const prompt = applyChatTemplate(formated, arg.ctx);
-    let stopStrings = getStopStrings(arg.ctx, false);
+    let stopStrings = getStopStrings(arg.ctx);
     if (db.localStopStrings) {
         stopStrings = await parseStopStrings(arg, db.localStopStrings);
     }
@@ -1210,7 +1210,7 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     const aiModel = arg.aiModel;
     const maxTokens = arg.maxTokens;
     const prompt = applyChatTemplate(formated, arg.ctx);
-    let stopStrings = getStopStrings(arg.ctx, false);
+    let stopStrings = getStopStrings(arg.ctx);
     if (db.localStopStrings) {
         stopStrings = await parseStopStrings(arg, db.localStopStrings);
     }
