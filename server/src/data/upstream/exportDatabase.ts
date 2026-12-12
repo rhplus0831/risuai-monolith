@@ -1165,12 +1165,12 @@ function upstreamCharacters(
         const ids = (orders.get(chaId) ?? [...stored.keys()]).filter((id) => stored.has(id));
         const chats = ids.map((id) => {
             const row = stored.get(id)!;
-            const metadata = JSON.parse(row.meta);
+            const metadata = JSON.parse(row.meta) as Root;
             memoryEnabled ||= chatMemoryEnabled(metadata, owner, memorySettings);
             const projected = chatMemoryAlgorithm(memorySettings, metadata) === STRUCTURED_MEMORY_ALGORITHM;
             const messages = (messagesBySeq.get(row.seq) ?? []).sort((a, b) => a.position - b.position);
             const chat = upstreamChat(
-                row.meta,
+                metadata,
                 messages,
                 projected ? memoryOf(row.seq, name) : undefined,
                 `characters[${name}]`,
@@ -1260,13 +1260,12 @@ function projectUpstreamMemory(
  * the chat, as metatron does), and `lastDate` at least as recent as its newest message.
  */
 function upstreamChat(
-    metaText: string,
+    chat: Root,
     rows: readonly { data: string }[],
     memory: UpstreamChatMemory | undefined,
     path: string,
     report: UpstreamExportReport,
 ): Chat {
-    const chat = JSON.parse(metaText) as Root;
     const stripped = METATRON_CHAT_FIELDS.filter((field) => Object.hasOwn(chat, field));
     for (const field of stripped) {
         delete chat[field];

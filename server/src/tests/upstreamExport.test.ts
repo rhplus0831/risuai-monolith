@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
@@ -493,6 +493,18 @@ describe("buildUpstreamDatabase: HypaV3 budgets", () => {
 });
 
 describe("buildUpstreamDatabase: characters and chats", () => {
+    it("parses each chat's metadata once for memory settings and projection", async () => {
+        const snapshot = await snapshotOf();
+        const metadata = new Set(snapshot.chats.map((row) => row.meta));
+        const parse = vi.spyOn(JSON, "parse");
+        try {
+            exportOf(snapshot);
+            expect(parse.mock.calls.filter(([text]) => metadata.has(text))).toHaveLength(snapshot.chats.length);
+        } finally {
+            parse.mockRestore();
+        }
+    });
+
     it("reports skipped checkpoint counts without loading payloads and omits a zero count", async () => {
         const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
         const store = createResourceStore({ file: ":memory:", kinds, now: () => NOW });
