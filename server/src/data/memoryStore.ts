@@ -688,11 +688,11 @@ function prepareReceiptProtection(db: DatabaseSync) {
     const patches = db.prepare(`SELECT json_extract(e.data, '$.pendingPatch.runId') AS id
         FROM memory_patch_receipts p CROSS JOIN memory_events e ON e.seq = p.eventSeq`);
     const cursor = db.prepare(
-        "SELECT CASE WHEN octet_length(meta) <= 65536 THEN meta END AS key FROM chats WHERE seq = ?",
+        "SELECT CASE WHEN octet_length(meta) <= 65536 THEN meta END AS key FROM chatMetadata WHERE chatSeq = ?",
     );
-    const damaged = db.prepare("SELECT 1 FROM chats WHERE seq = ? AND NOT json_valid(meta)");
-    const texts = db.prepare(`SELECT value FROM chats, json_tree(chats.meta)
-        WHERE chats.seq = ? AND json_tree.type = 'text'`);
+    const damaged = db.prepare("SELECT 1 FROM chatMetadata WHERE chatSeq = ? AND NOT json_valid(meta)");
+    const texts = db.prepare(`SELECT value FROM chatMetadata, json_tree(chatMetadata.meta)
+        WHERE chatMetadata.chatSeq = ? AND json_tree.type = 'text'`);
     // One small metadata value, keyed by its exact stored text so edits and rollbacks cannot reuse stale ids.
     let cached: { key: string; ids: string[] } | undefined;
     return (seq: number): Set<string> | null => {

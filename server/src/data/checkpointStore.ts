@@ -206,7 +206,7 @@ export function createCheckpointTables(
 ) {
     db.exec(CHECKPOINT_SCHEMA_SQL);
     const selectChat = db.prepare("SELECT seq, revision FROM chats WHERE characterId = ? AND id = ?");
-    const selectChatMeta = db.prepare("SELECT meta FROM chats WHERE seq = ?");
+    const selectChatMeta = db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?");
 
     // Only staging a capture and composing a restore need the full chat metadata.
     function readChatMeta(seq: number) {
