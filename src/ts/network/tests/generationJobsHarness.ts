@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { NO_GENERATION_HOOKS } from "../../../../shared/jobs.ts";
+import { captureResumeListeners } from "./eventSocket";
 import type { GenerationJobsTransportStubs } from "./generationJobsTransportMocks";
 
 export const EPOCH = "11111111-2222-4333-8444-555555555555";
@@ -83,6 +84,7 @@ export const startFollow: Transport["followGenerationJob"] = (jobId, onEvent, op
 };
 
 export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
+    let removeListeners: () => void;
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         vi.resetModules();
@@ -95,6 +97,8 @@ export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
         stubs.registeredHooks.mockResolvedValue(NO_GENERATION_HOOKS);
         client = await import("../../storage/resourceClient");
         client.setResourceEpoch(EPOCH);
+        // Each module import registers page lifecycle handlers before the first follow starts.
+        removeListeners = captureResumeListeners("pagehide", "pageshow");
         transport = await import("../generationJobs");
     });
 
@@ -102,6 +106,7 @@ export function setupGenerationJobsTests(stubs: GenerationJobsTransportStubs) {
         for (const follow of startedFollows.splice(0)) {
             follow.close();
         }
+        removeListeners();
         vi.useRealTimers();
         vi.restoreAllMocks();
         vi.clearAllMocks();

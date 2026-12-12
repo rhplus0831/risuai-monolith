@@ -46,13 +46,14 @@ export class FakeSocket {
 }
 
 /** A reset liveness module leaves its page-level listeners behind even after its last unsubscribe. */
-export function captureResumeListeners() {
+export function captureResumeListeners(...additionalEvents: string[]) {
+    const events = new Set(["online", "resume", "visibilitychange", ...additionalEvents]);
     const targets: EventTarget[] = [window, document];
     const registrations = targets.map((target) => ({ target, add: vi.spyOn(target, "addEventListener") }));
     return () => {
         for (const { target, add } of registrations) {
             for (const [type, listener, options] of add.mock.calls) {
-                if (type === "online" || type === "resume" || type === "visibilitychange") {
+                if (events.has(type)) {
                     target.removeEventListener(type, listener, options);
                 }
             }
