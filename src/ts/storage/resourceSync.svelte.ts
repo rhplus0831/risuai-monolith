@@ -99,6 +99,7 @@ import {
     characterFieldStamp,
     itemFieldStamp,
     patchRawCharacter,
+    patchRawItems,
     patchRawPluginStorage,
     pluginStorageRevision,
     recordData,
@@ -5714,9 +5715,9 @@ export function reconcileRemote(listing: ResourceRevisionListing, replayChanges?
  * quarantined and job-blocked records still refuse that echo. A validated nested-only pluginStorage
  * patch on a proven clean mirror installs fresh dictionaries and splices held entry texts, preserving
  * parts for the next update (`applyPluginStorageEntryPatch`). Otherwise a character's field patch
- * goes in raw (`patchRawCharacter`: no mark, no echo); another mirrored record patch (except
- * write-only kinds) is applied to a detached copy of the held text, then through `applyToMirror` as a read
- * would. Its saved text is projected from the mirror afterwards. A waiting notice the update covers
+ * goes in raw (`patchRawCharacter`: no mark, no echo). Collection patches retain eligible unchanged
+ * items (`applyCollectionPatch`) or install a detached copy as a read would. Their saved text is
+ * projected from the mirror afterwards. A waiting notice the update covers
  * is settled, and the remote-change listeners hear of every changed field. Returns false, changing
  * nothing, for anything else (another
  * kind or patch form, another base, a local change, a malformed patch or one naming a field twice, a
@@ -5770,7 +5771,7 @@ function applyRemotePatch(ref: {
         changed =
             ref.kind === RESOURCE_KIND.characters
                 ? applyCharacterPatch(ref.id, patch)
-                : applyCollectionPatch(ref.kind, ref.id, held.text, patch);
+                : applyCollectionPatch(ref.kind, ref.id, held, patch);
         if (changed === null) {
             return false;
         }
@@ -6032,17 +6033,17 @@ function matchesPatchRevision(patch: RecordPatch, revision: string): boolean {
 }
 
 /**
- * A detached server record reconstructed from held text with the kind's field, dictionary-entry,
- * or item-key rules. This whole-record path also handles in-doubt echoes and plugin storage patches
- * without entry admission. Unknown members and malformed or inapplicable patches require a whole read.
+ * Reconstruct the server record from held text with the kind's field, dictionary-entry or item-key
+ * rules. Only a clean same-order item patch can supply live elements for reuse. In-doubt echoes
+ * and conflicts always get detached data. Malformed or inapplicable patches require a whole read.
  */
 function patchedRecord(
     kind: string,
     heldText: string,
     patch: RecordPatch,
+    reuse?: { kind: CachedItemKind; parts: Extract<RecordParts, { type: "items" }> },
 ): Record<string, unknown> | Record<string, unknown>[] | null {
     try {
-        const value: unknown = JSON.parse(heldText);
         const copy = structuredClone(patch) as Record<string, unknown>;
         if (!isPlainObject(copy)) {
             return null;
@@ -6071,8 +6072,20 @@ function patchedRecord(
             ) {
                 return null;
             }
-            return applyItemPatch(value, checkItemPatch(copy, key), key);
+            const checked = checkItemPatch(copy, key);
+            if (reuse) {
+                // Parse just the items receiving field changes. Full replacements arrive detached
+                // in the patch, and every other proxy stays at its original position.
+                const live = recordData<Record<string, unknown>[]>(reuse.kind)!;
+                const changed = new Set(checked.changes.map((change) => change.id));
+                const base = reuse.parts.items.map(({ id, start, end }, index) =>
+                    changed.has(id) ? JSON.parse(heldText.slice(start, end)) : live[index],
+                );
+                return applyItemPatch(base, checked, key);
+            }
+            return applyItemPatch(JSON.parse(heldText), checked, key);
         }
+        const value: unknown = JSON.parse(heldText);
         if (
             !isPlainObject(value) ||
             !isPlainObject(copy.set) ||
@@ -6095,13 +6108,26 @@ function patchedRecord(
     }
 }
 
-/** Apply a detached patch result through exactly the same mirror path as a whole read. */
-function applyCollectionPatch(kind: string, id: string, heldText: string, patch: RecordPatch): boolean | null {
-    const data = patchedRecord(kind, heldText, patch);
+/** Preserve unchanged items only when admission just projected a cacheable, matching list.
+ * Reorders use fresh data so a retained index wrapper follows its path across a server install. */
+function applyCollectionPatch(kind: string, id: string, held: Persisted, patch: RecordPatch): boolean | null {
+    const reuse =
+        (kind === RESOURCE_KIND.modules || kind === RESOURCE_KIND.presets) &&
+        itemTexts.has(kind) &&
+        held.parts?.type === "items" &&
+        !Object.hasOwn(patch, "order")
+            ? ({ kind, parts: held.parts } as const)
+            : undefined;
+    const data = patchedRecord(kind, held.text, patch, reuse);
     if (data === null) {
         return null;
     }
-    applyToMirror(kind, id, data);
+    if (reuse && Array.isArray(data)) {
+        patchRawItems(reuse.kind, data);
+        if (reuse.kind === RESOURCE_KIND.presets) reconcileSelection();
+    } else {
+        applyToMirror(kind, id, data);
+    }
     return true;
 }
 
@@ -6126,6 +6152,12 @@ function canApplyRemote(key: string, entry: { kind: string; id: string; blockedL
         return entry.kind === RESOURCE_KIND.characters
             ? !findMirrorCharacter(entry.id)
             : isAbsentMirroredSingleton(entry);
+    }
+    if (entry.kind === RESOURCE_KIND.modules || entry.kind === RESOURCE_KIND.presets) {
+        const local = collectionProjection(entry.kind);
+        if (!local || local.text !== held.text) return false;
+        held.parts = local.parts;
+        return true;
     }
     const local = projectRecord(entry.kind, entry.id);
     if (isWriteOnlyKind(entry.kind)) {

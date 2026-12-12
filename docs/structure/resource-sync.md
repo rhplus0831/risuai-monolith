@@ -395,8 +395,10 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
 
 ## Invariants
 
-- Apply a server copy through `applyRaw`, `applyRawCharacter` or `patchRawCharacter` without marking a local edit.
-  Advance the saved baseline with the adoption so key-order differences do not cause an echo write.
+- Apply a server copy through `applyRaw`, `patchRawItems`, `applyRawCharacter` or `patchRawCharacter` without marking a
+  local edit. Advance the saved baseline with the adoption so key-order differences do not cause an echo write.
+  `applyCollectionPatch` reuses unedited modules and presets only for a clean, cacheable list without an order change.
+  Reorders install fresh data so retained wrappers follow the same paths as a whole read.
 - Every mutation carries the loaded epoch; after a restore every write is refused until the page reloads.
 - `pluginStorage` serializes straight from the proxy: `$state.snapshot` drops an own `__proto__` key.
 - A remote `plugins` list applied through `applyToMirror` or `acceptRemote` calls `notePluginArgumentListChange`, so

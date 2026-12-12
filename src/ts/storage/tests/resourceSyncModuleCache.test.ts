@@ -15,7 +15,7 @@ import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 // only that field; a reorder, a deletion with the UI's self-assignment, and an insertion reuse every
 // text; the mutation module's writes; a list with repeated ids (sent whole, texts still reused); state
 // shared between two modules (the cache off until the server's copy arrives, the edits still saved);
-// and another tab's item patch applied from the feed (fresh identities, the next save a patch again).
+// and another tab's item patch applied from the feed (untouched fields reused, the next save a patch again).
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -215,6 +215,37 @@ describe("prompt preset field reuse", () => {
         (edited.promptTemplate![0] as { text: string }).text = "nested";
         await settle();
         expect(templates.map(serialized)).toEqual([1, 0, 0]);
+        expect(plain(settings.presets)).toEqual(fake.record("presets", "main")!.data);
+        expect(reports()).toBe(0);
+    });
+
+    it("retains unedited templates across a remote patch and saves the next nested edit", async () => {
+        const { fake, records, settings, serialized, settle, reports, ops } = await boot(presets());
+        const live = () => records.recordData<ReturnType<typeof presets>>("presets")!;
+        const retained = settings.presets[0].promptTemplate!;
+        const revision = fake.store.applyChanges({
+            ops: [
+                {
+                    kind: fake.kind("presets"),
+                    id: "main",
+                    baseRevision: fake.record("presets", "main")!.revision,
+                    patch: { changes: [{ id: "pb", set: { name: "Remote" } }] },
+                },
+            ],
+        }).results[0].revision!;
+        expect(live()[1].name).toBe("Remote");
+        expect([0, 2].map((index) => serialized(live()[index].promptTemplate))).toEqual([0, 0]);
+        (retained[0] as { text: string }).text = "local";
+        await settle();
+        expect(ops()).toEqual([
+            expect.objectContaining({
+                baseRevision: revision,
+                patch: {
+                    items: [],
+                    changes: [{ id: "pa", set: { promptTemplate: plain(retained) }, remove: [] }],
+                },
+            }),
+        ]);
         expect(plain(settings.presets)).toEqual(fake.record("presets", "main")!.data);
         expect(reports()).toBe(0);
     });
@@ -432,23 +463,34 @@ describe("soundness", () => {
         noNotice();
     });
 
-    it("another tab's item patch gives the list fresh identities; the next local save is a patch of the edited field only", async () => {
-        const { fake, settings, byId, ops, reads, serialized, agree, settle, patchModules, noNotice } = await boot();
+    it("another tab's item patch reuses untouched modules and keeps the next local patch narrow", async () => {
+        const { fake, records, settings, byId, live, ops, reads, serialized, agree, settle, patchModules, noNotice } =
+            await boot();
         const before = byId("m1");
+        const held = JSON.stringify(live());
+        const deliver = fake.onFeed!;
+        fake.onFeed = null;
         patchModules({ changes: [{ id: "m2", set: { name: "Remote" } }] });
+        const parse = vi.spyOn(JSON, "parse");
+        fake.onFeed = deliver;
+        deliver(fake.feedEvents.at(-1)!);
+        const after = byId("m1");
+        expect({
+            parsedLists: parse.mock.calls.filter(([text]) => text === held).length,
+            untouchedFields: serialized(after.assets) + serialized(after.lorebook),
+        }).toEqual({ parsedLists: 0, untouchedFields: 0 });
+        expect(after).toBe(before);
+        expect(byId("m2").name).toBe("Remote");
         await settle();
         expect(reads()).toBe(0);
         expect(fake.batchCount()).toBe(0);
-        const after = byId("m1");
-        expect(after).not.toBe(before);
         agree();
 
-        // The replaced list was projected once when the patch was applied (its new identities): the
-        // save after the edit serializes only `lorebook`.
+        // The save after the edit serializes only `lorebook`.
         settings.modules[0].lorebook[0].content = "after remote";
         await settle();
-        expect(serialized(before.assets)).toBe(0);
-        expect(serialized(after.assets)).toBe(1);
+        expect(serialized(after.lorebook)).toBe(1);
+        expect(serialized(after.assets)).toBe(0);
         expect(ops()[0].patch).toEqual({
             items: [],
             changes: [{ id: "m1", set: { lorebook: lore("after remote", "two") }, remove: [] }],
@@ -456,9 +498,15 @@ describe("soundness", () => {
         agree();
         fake.requests.length = 0;
 
+        // A saved edit must keep its stamp. Renewing it would make moduleFieldPlain read
+        // the untouched raw target behind the Svelte proxy and lose the saved lore edit.
+        const stamp = records.moduleItemFieldStamp(after, "lorebook");
+        patchModules({ changes: [{ id: "m2", set: { name: "Remote again" } }] });
+        expect(records.moduleItemFieldStamp(byId("m1"), "lorebook")).toBe(stamp);
+        expect(records.moduleFieldPlain(settings.modules[0], "lorebook")[0].content).toBe("after remote");
         settings.modules[0].name = "M1";
         await settle();
-        expect(serialized(after.assets)).toBe(1);
+        expect(serialized(after.assets)).toBe(0);
         expect(ops()[0].patch.changes).toEqual([{ id: "m1", set: { name: "M1" }, remove: [] }]);
         agree();
         noNotice();

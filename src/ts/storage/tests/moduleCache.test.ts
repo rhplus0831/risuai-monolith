@@ -209,7 +209,7 @@ describe("module membership cache", () => {
             check(["b"]);
             records.replaceRecord("modules", [module("a")]);
             check(["a"]);
-            // applyRaw is also the final boundary of a remote item patch.
+            // A server reorder installs fresh modules through applyRaw.
             records.applyRaw("modules", [module("off"), module("b")]);
             check(["b"]);
             c.updateModule("off", { namespace: "a" });

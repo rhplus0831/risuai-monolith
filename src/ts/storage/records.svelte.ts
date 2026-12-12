@@ -716,12 +716,25 @@ export function recordData<T = unknown>(kind: RecordKind): T | undefined {
  * lists are frozen in place, `freezeAssetList`).
  */
 export function applyRaw(kind: RecordKind, data: unknown) {
-    bumpEpoch(metaOf(kind));
     if (hasItemStamps(kind)) {
         renewStamps(metaOf(kind));
     }
+    installRaw(kind, data);
+}
+
+/**
+ * A clean list after a same-order feed patch. Fresh items are detached JSON. Untouched items
+ * keep their live proxies and stamps, including local field edits saved before this patch.
+ * Advance the wrapper epoch and module revisions just as for a whole replacement.
+ */
+export function patchRawItems(kind: "modules" | "presets", data: Record<string, unknown>[]) {
+    installRaw(kind, data);
+}
+
+function installRaw(kind: RecordKind, data: unknown) {
+    bumpEpoch(metaOf(kind));
     if (kind === "modules") {
-        // The data is detached JSON this layer now owns: its asset lists are frozen in place.
+        // freezeModuleAssets skips retained state and freezes only fresh module data.
         if (Array.isArray(data) && !(STATE in data) && !nodeOf.has(data)) {
             for (const element of data) {
                 freezeModuleAssets(element);
