@@ -232,9 +232,8 @@ describe("createMcpRegistry", () => {
 });
 
 describe("createJobTools", () => {
-    const identity = { characterId: "c", chatId: "k", presetId: "p", personaId: "u" };
     function ctxOf(signal = new AbortController().signal): HostContext {
-        return { identity, access: "lowLevel", signal, regex: async () => ({ value: false }) } as HostContext;
+        return { access: "lowLevel", signal, regex: async () => ({ value: false }) };
     }
     function fakeJob(
         options: {
@@ -1432,7 +1431,6 @@ describe("the bindings' ask with a withdrawing signal", () => {
             engineCharacterId: "c",
         });
         const ctx: HostContext = {
-            identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
             access: "lowLevel",
             signal: new AbortController().signal,
             regex: async () => ({ value: false }),

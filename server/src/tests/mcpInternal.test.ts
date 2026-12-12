@@ -318,7 +318,6 @@ function setup(options: { attached?: boolean; embeddings?: EmbeddingsService; le
         ...(options.embeddings ? { embeddings: options.embeddings } : {}),
     });
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal: new AbortController().signal,
         regex: async () => ({ value: false }),

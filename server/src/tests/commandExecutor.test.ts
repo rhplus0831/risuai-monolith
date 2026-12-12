@@ -143,7 +143,6 @@ function setup(options: { type?: "character" | "group"; globalLore?: character["
         engineCharacterId: "c",
     });
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal: job.signal,
         regex: async () => ({ value: false }),

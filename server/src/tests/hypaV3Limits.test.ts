@@ -16,6 +16,7 @@ import { hypaMemoryV3 } from "../prompt/memory/hypav3.ts";
 import { createSharedScriptCache } from "../prompt/scripts.ts";
 import type { RegexOp, RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // A HypaV3 preset cannot hang or stall the server. The shared constructor (and through it the
 // server normalizer) defaults invalid batch sizes, query counts, request limits,
@@ -401,7 +402,7 @@ describe("summary chunk separator", () => {
                 const pool = createScriptWorkerPool({ rootDir: REPO_ROOT, size: 1, maxSize: 1 });
                 try {
                     // Booted before the measured part, which the chunking budget also covers.
-                    await pool.warm();
+                    await warmScriptWorkers(pool);
                     // The host's adapter owns the deadline: 100 ms here instead of the production 1,000 ms.
                     const p = probe((op) => pool.regex(op, { deadlineMs: 100 }));
                     const started = performance.now();

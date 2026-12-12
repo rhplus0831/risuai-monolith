@@ -293,7 +293,7 @@ export async function runScriptTail(
                 }
             };
         const result = await scriptWorkers.runScripts(
-            { data, scripts, mode, chatID, identity: nativeCtx.identity },
+            { data, scripts, mode, chatID },
             {
                 signal: nativeCtx.signal,
                 host: {

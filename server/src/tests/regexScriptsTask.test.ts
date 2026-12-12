@@ -5,6 +5,7 @@ import type { customscript } from "../../../shared/database.ts";
 import type { RegexScriptEffect } from "../../../shared/scripts/regex.ts";
 import { createScriptWorkerPool, type RegexScriptsHost } from "../scripts/workerPool.ts";
 import { UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // The regex script engine as a worker task (`workerPool.ts` `runScripts`, `worker.ts`
 // `REGEX_SCRIPTS_MODE`) under the real workers: the synchronous hosts (`parse` on the replaced text,
@@ -17,7 +18,6 @@ import { UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 // `regex.test.ts`; the send that runs this task in `promptRunner.test.ts`.
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
-const identity = { characterId: "c", chatId: "k", presetId: "p", personaId: null };
 const MIB = 1024 * 1024;
 const script = (fields: Partial<customscript>): customscript => ({
     comment: "",
@@ -32,7 +32,7 @@ const script = (fields: Partial<customscript>): customscript => ({
 // Booted once, with ten-minute allowances: the subjects here are the caps and the host order, not
 // the CPU allowance or a regex deadline.
 const pool = createScriptWorkerPool({ rootDir: REPO_ROOT, size: 1, ...UNHURRIED_SCRIPT_WORKERS });
-beforeAll(() => pool.warm(), 60_000);
+beforeAll(() => warmScriptWorkers(pool), 60_000);
 afterAll(async () => {
     await pool.dispose();
 });
@@ -59,7 +59,7 @@ function recordingHost(over: Partial<RegexScriptsHost> = {}) {
     return { host, calls, effects };
 }
 const run = (data: string, scripts: customscript[], host: RegexScriptsHost, signal?: AbortSignal) =>
-    pool.runScripts({ data, scripts, mode: "editprocess", chatID: 1, identity }, { host, signal });
+    pool.runScripts({ data, scripts, mode: "editprocess", chatID: 1 }, { host, signal });
 
 describe("the regex scripts task", () => {
     it("runs the scripts in order with the hosts answered on the main thread, each effect once where it matched", async () => {

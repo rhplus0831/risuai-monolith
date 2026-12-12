@@ -15,6 +15,7 @@ import { findOrphanedOverrides, mergeOwnerLore, offOverrideIds } from "../../../
 import type { RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 /**
  * The shared lore activation (`shared/lore/activation.ts`) under plain Node, with
@@ -1401,7 +1402,7 @@ describe("with the script worker pool as the regex host", () => {
         bootMs: UNHURRIED_SCRIPT_WORKERS.bootMs,
         regexDeadlineMs: UNHURRIED_SCRIPT_WORKERS.regexDeadlineMs,
     });
-    beforeAll(() => pool.warm(), 60_000);
+    beforeAll(() => warmScriptWorkers(pool), 60_000);
     afterAll(() => pool.dispose());
 
     /** `deadlineFor`: a pattern's own deadline (none: the pool's). */

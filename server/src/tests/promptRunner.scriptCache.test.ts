@@ -43,7 +43,6 @@ function fixture(scripts: customscript[]) {
         bindings: { evaluator, services: { fence() {}, liveChat: () => chat } },
         nativeCtx: {
             signal: new AbortController().signal,
-            identity: { characterId: "c", chatId: chat.id, presetId: null, personaId: null },
         },
         check,
     } as unknown as RunSetup;

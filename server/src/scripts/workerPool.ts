@@ -43,7 +43,7 @@ import {
  *   thread's synchronous answers and the spawned regexes, and terminates the worker past the run's
  *   CPU budget plus a grace (the runtime's hook stops ordinary runaways earlier, without a
  *   termination). A Lua task also has a wall cap, and a regex task a deadline. A terminated or
- *   crashed worker fails its tasks, aborts its outstanding host calls, and is replaced.
+ *   crashed worker fails its tasks, aborts its outstanding host calls, and is replaced on demand.
  * - `size` workers stay once started; while every worker is busy the pool grows to `maxSize`, and a
  *   worker above `size` exits after `idleMs` idle. The queue holds at most `MAX_QUEUED_TASKS`.
  */
@@ -68,10 +68,7 @@ const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
     stackSizeMb: 4,
 };
 
-export type LuaIdentity = LuaRunInput["identity"];
-
 export type HostContext = {
-    identity: LuaIdentity;
     /** What the call's first argument (the access key) grants in this run. */
     access: HostAccess;
     /** Aborted when the task is aborted or ends, or its worker dies. */
@@ -157,7 +154,6 @@ type Slot = {
     syncFlag: Int32Array;
     ready: boolean;
     bootTimer: NodeJS.Timeout | null;
-    readyWaiters: Set<(error?: Error) => void>;
     top: TopTask | null;
     dispatched: boolean;
     subs: Map<number, { settle: (result: RegexOpResult) => void; timer: NodeJS.Timeout }>;
@@ -325,7 +321,6 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
     let disposing: Promise<void> | null = null;
     // Set before `dispose` kills anything, so no kill in it replaces its worker.
     let disposed = false;
-    let warmed = false;
     const stats = { spawned: 0, terminated: 0 };
 
     /** The time the worker spent blocked on a synchronous call: never past the worker's own timeout. */
@@ -376,7 +371,6 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
             syncFlag,
             ready: false,
             bootTimer: null,
-            readyWaiters: new Set(),
             top: null,
             dispatched: false,
             subs: new Map(),
@@ -405,16 +399,11 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         return slot;
     }
 
-    /** Settles readiness and drops its timer, so idle workers do not keep the process alive. */
-    function settleReady(slot: Slot, error?: Error): void {
+    function clearBootTimer(slot: Slot): void {
         if (slot.bootTimer) {
             clearTimeout(slot.bootTimer);
             slot.bootTimer = null;
         }
-        for (const waiter of slot.readyWaiters) {
-            waiter(error);
-        }
-        slot.readyWaiters.clear();
     }
 
     function post(slot: Slot, message: ToWorker): void {
@@ -453,7 +442,7 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         }
         slot.dead = true;
         slots.delete(slot);
-        settleReady(slot, reason === "dispose" ? undefined : new Error(error));
+        clearBootTimer(slot);
         stats.terminated++;
         // Read before the worker goes: a terminated worker has no utilization to read.
         const top = slot.top;
@@ -490,16 +479,6 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
             });
         }
         if (!disposed && reason !== "idle") {
-            // A warm pool replaces a worker that had booted, so the next task finds warm engines.
-            // A worker that died booting is not replaced ahead of demand, so a broken setup does
-            // not loop.
-            if (warmed && slot.ready && slots.size < size) {
-                try {
-                    spawn();
-                } catch {
-                    // The next task reports the failure.
-                }
-            }
             pump();
         }
     }
@@ -653,7 +632,6 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
 
     function contextFor(slot: Slot, top: LuaTop, access: HostAccess, signal: AbortSignal, sync: boolean): HostContext {
         return {
-            identity: top.task.identity,
             access,
             signal,
             regex: (op: RegexOp) => {
@@ -783,7 +761,7 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         switch (message.type) {
             case "ready":
                 slot.ready = true;
-                settleReady(slot);
+                clearBootTimer(slot);
                 if (slot.top) {
                     dispatch(slot, slot.top);
                 }
@@ -920,13 +898,13 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
          * `cpuMs` of the worker's own time. A failure is reported, never thrown.
          */
         async runScripts(
-            input: RegexScriptsInput & { identity: LuaIdentity; cpuMs?: number },
+            input: RegexScriptsInput & { cpuMs?: number },
             run: { host: RegexScriptsHost; signal?: AbortSignal },
         ): Promise<RegexScriptsResult> {
-            const { identity, cpuMs, ...data } = input;
+            const { cpuMs, ...data } = input;
             const { host } = run;
             const result = await api.runLua(
-                { code: "", mode: REGEX_SCRIPTS_MODE, data, identity, cpuMs: cpuMs ?? regexScriptsCpuMs },
+                { code: "", mode: REGEX_SCRIPTS_MODE, data, cpuMs: cpuMs ?? regexScriptsCpuMs },
                 {
                     signal: run.signal,
                     host: {
@@ -975,61 +953,6 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         /** A new aggregate Lua budget of `luaBudgetMs` for one job's runs to share. */
         createBudget(): LuaBudget {
             return createLuaBudget(luaBudgetMs);
-        },
-
-        /** Waits for `size` ready workers, including those already booting; disposal resolves it. */
-        warm(): Promise<void> {
-            const promise = new Promise<void>((resolve, reject) => {
-                if (disposed) {
-                    resolve();
-                    return;
-                }
-                warmed = true;
-                while (slots.size < size) {
-                    spawn();
-                }
-                const waiting = new Map<Slot, (error?: Error) => void>();
-                const finish = (error?: Error) => {
-                    for (const [slot, waiter] of waiting) {
-                        slot.readyWaiters.delete(waiter);
-                        if (slot.readyWaiters.size === 0) {
-                            slot.bootTimer?.unref();
-                        }
-                    }
-                    waiting.clear();
-                    if (error) {
-                        reject(error);
-                    } else {
-                        resolve();
-                    }
-                };
-                const warmSlots = [...slots].sort((a, b) => Number(b.ready) - Number(a.ready)).slice(0, size);
-                for (const slot of warmSlots) {
-                    if (slot.ready) {
-                        continue;
-                    }
-                    const waiter = (error?: Error) => {
-                        if (error) {
-                            finish(error);
-                            return;
-                        }
-                        waiting.delete(slot);
-                        if (waiting.size === 0) {
-                            finish();
-                        }
-                    };
-                    waiting.set(slot, waiter);
-                    slot.readyWaiters.add(waiter);
-                    // Awaiting readiness keeps Node alive only until ready, failure, or disposal.
-                    slot.bootTimer?.ref();
-                }
-                if (waiting.size === 0) {
-                    finish();
-                }
-            });
-            // Fire-and-forget callers are safe, while awaiting the original promise still throws.
-            void promise.catch(() => {});
-            return promise;
         },
 
         stats: () => ({

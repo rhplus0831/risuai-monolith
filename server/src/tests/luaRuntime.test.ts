@@ -446,9 +446,8 @@ LuaFactory.prototype.createEngine = async function (...args) {
 const runtime = createLuaRuntime({ jsonLua: readFileSync(${JSON.stringify(path.join(REPO_ROOT, "public/lua/json.lua"))}, "utf8") });
 // As worker.ts does: a wasmoon promise step that errors belongs to the active run.
 process.on("unhandledRejection", (reason) => { if (!runtime.reportFault(reason)) throw reason; });
-const identity = { characterId: null, chatId: null, presetId: null, personaId: null };
 const hooks = { aborted: () => false, log: () => {}, callSync: () => null, callAsync: async () => { await new Promise((r) => setTimeout(r, 2)); return "x"; } };
-const run = (code, cpuMs = 3000) => runtime.run({ identity, code, mode: "probe", cpuMs, asyncHost: ["slowHost"] }, hooks);
+const run = (code, cpuMs = 3000) => runtime.run({ code, mode: "probe", cpuMs, asyncHost: ["slowHost"] }, hooks);
 await runtime.warm();
 const net = [];
 const afterWarm = adds - removes;

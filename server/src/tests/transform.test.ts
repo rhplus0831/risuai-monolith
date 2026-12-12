@@ -10,6 +10,7 @@ import { llmSecretSiblings } from "../../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // The script transform (`POST /api/transform`, `POST /api/transform/continue`;
 // `server/src/routes/transform.ts`, `server/src/prompt/transform.ts`) end to end in process, with the
@@ -223,7 +224,7 @@ beforeAll(async () => {
         cbsTimeLimits: UNHURRIED_CBS,
         generationEffectClock: () => 0,
     });
-    await server.context.scriptWorkers.warm();
+    await warmScriptWorkers(server.context.scriptWorkers, 2);
     signer = await createSigner();
     await server.app.request("/api/login", json({ password: "pw", publicKey: signer.publicJwk }));
     epoch = (await api("/api/resources/ui")).body.epoch;

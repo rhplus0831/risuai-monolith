@@ -20,6 +20,7 @@ import {
     type ScriptWorkerPool,
 } from "../scripts/workerPool.ts";
 import { allowListenerOrigin, createTestServer } from "./testSupport.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 /**
  * The script worker pool under the real `worker.ts` workers. A worker's Lua budget is its thread's
@@ -30,7 +31,6 @@ import { allowListenerOrigin, createTestServer } from "./testSupport.ts";
  * budget, a long real wait, or the throughput of a full queue is tagged `slow`.
  */
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
-const identity = { characterId: "c1", chatId: "chat1", presetId: "p1", personaId: null };
 const REDOS = { op: "test" as const, pattern: "(a+)+$", flags: "", input: "a".repeat(40) + "b" };
 /** A C-level runaway: `string.find` with a pathological pattern never returns to the Lua hook. */
 const C_RUNAWAY = `("a"):rep(30000):find(("a-"):rep(20) .. "b")`;
@@ -52,7 +52,6 @@ end
 const task = (code: string, mode = "probe", extra: Partial<LuaTask> = {}): LuaTask => ({
     code,
     mode,
-    identity,
     cpuMs: LONG_MS,
     ...extra,
 });
@@ -135,7 +134,7 @@ describe("the shared pool", () => {
     const single = makePool({ size: 1, maxSize: 1, watchdogGraceMs: LONG_MS, abortGraceMs: LONG_MS });
     // The production graces, for the slow cases whose subject is a small real budget.
     const defaults = makePool({ size: 1, maxSize: 1 });
-    beforeAll(() => Promise.all([pool.warm(), single.warm()]), BOOT_TIMEOUT_MS);
+    beforeAll(() => Promise.all([warmScriptWorkers(pool, 2), warmScriptWorkers(single)]), BOOT_TIMEOUT_MS);
     afterAll(() => Promise.all([pool.dispose(), single.dispose(), defaults.dispose()]));
 
     it("only stops sending when stopChat receives the run's safe key", async () => {
@@ -392,7 +391,7 @@ describe("the shared pool", () => {
     describe("budget and execution state", () => {
         // A short grace, so the C-level loop is cut soon after its 300 ms allowance.
         const watchdog = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 100 });
-        beforeAll(() => watchdog.warm(), BOOT_TIMEOUT_MS);
+        beforeAll(() => warmScriptWorkers(watchdog), BOOT_TIMEOUT_MS);
         afterAll(() => watchdog.dispose());
 
         it("stops a top-level runaway and a handler runaway at the per-run budget without a termination", async () => {
@@ -578,7 +577,15 @@ describe("the shared pool", () => {
         // Two workers each: one is killed, the other serves the case's other run.
         const owners = makePool({ size: 2, maxSize: 2 });
         const killed = makePool({ size: 2, maxSize: 2 });
-        beforeAll(() => Promise.all([abortGrace.warm(), owners.warm(), killed.warm()]), BOOT_TIMEOUT_MS);
+        beforeAll(
+            () =>
+                Promise.all([
+                    warmScriptWorkers(abortGrace),
+                    warmScriptWorkers(owners, 2),
+                    warmScriptWorkers(killed, 2),
+                ]),
+            BOOT_TIMEOUT_MS,
+        );
         afterAll(() => Promise.all([abortGrace.dispose(), owners.dispose(), killed.dispose()]));
 
         it("returns an already-aborted signal without a run", async () => {
@@ -643,7 +650,6 @@ describe("the shared pool", () => {
             });
             await entered;
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-            let disposing: Promise<void> | undefined;
             try {
                 // Nothing yields from the abort on, so the worker's own stop cannot reach this thread:
                 // only the grace's timer ends the run.
@@ -653,11 +659,8 @@ describe("the shared pool", () => {
                 vi.advanceTimersByTime(1);
                 expect(abortGrace.stats().terminated).toBe(before + 1);
             } finally {
-                // The warm pool's replacement holds a faked boot timer: dispose before restoring.
-                disposing = abortGrace.dispose();
                 vi.useRealTimers();
             }
-            await disposing;
             expect(await run).toMatchObject({ aborted: true, error: "request aborted", res: undefined });
         });
 
@@ -938,7 +941,7 @@ describe("the shared pool", () => {
     describe("transport and caps", () => {
         // A one-slot pool the queue-cap case disposes with its queue full.
         const queueCap = makePool({ size: 1, maxSize: 1 });
-        beforeAll(() => queueCap.warm(), BOOT_TIMEOUT_MS);
+        beforeAll(() => warmScriptWorkers(queueCap), BOOT_TIMEOUT_MS);
         afterAll(() => queueCap.dispose());
 
         it("fails only the call for a host answer that cannot cross, with no unhandled rejection", async () => {
@@ -1151,7 +1154,7 @@ describe("the shared pool", () => {
 
     describe("egress through the pool", () => {
         const capped = makePool({ size: 1, maxSize: 1, sleepCaps: { perCallMs: 200, perRunMs: 600 } });
-        beforeAll(() => capped.warm(), BOOT_TIMEOUT_MS);
+        beforeAll(() => warmScriptWorkers(capped), BOOT_TIMEOUT_MS);
         afterAll(() => capped.dispose());
 
         it("gives request to low-level runs only, through the guard and the pool's own window", async () => {
@@ -1232,7 +1235,7 @@ describe("the shared pool", () => {
 describe("the watchdog on a controlled busy time", () => {
     const graced = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 50, syncHostTimeoutMs: LONG_MS });
     const givingUp = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 100, syncHostTimeoutMs: 30_000 });
-    beforeAll(() => Promise.all([graced.warm(), givingUp.warm()]), BOOT_TIMEOUT_MS);
+    beforeAll(() => Promise.all([warmScriptWorkers(graced), warmScriptWorkers(givingUp)]), BOOT_TIMEOUT_MS);
     afterAll(() => Promise.all([graced.dispose(), givingUp.dispose()]));
     afterEach(() => {
         vi.useRealTimers();
@@ -1278,7 +1281,7 @@ describe("the watchdog on a controlled busy time", () => {
     });
 
     it("charges the next run in full when an aborted run's synchronous host answers late", async () => {
-        await graced.warm();
+        await warmScriptWorkers(graced);
         const { spawned, terminated } = graced.stats();
         const controller = new AbortController();
         const entered = deferred<void>();
@@ -1362,9 +1365,8 @@ describe("the watchdog on a controlled busy time", () => {
             mkdirSync(path.join(server.rootDir, "public"));
             symlinkSync(path.join(REPO_ROOT, "public/lua"), path.join(server.rootDir, "public/lua"), "dir");
             const pool = server.context.scriptWorkers;
-            let disposing: Promise<void> | undefined;
             try {
-                await pool.warm();
+                await warmScriptWorkers(pool, 2);
                 const watched = heldHost();
                 const { run, setActive } = runOnControlledClock(
                     pool,
@@ -1393,12 +1395,9 @@ describe("the watchdog on a controlled busy time", () => {
                 expect(pool.stats().terminated).toBe(2);
                 expect(await aborted).toMatchObject({ aborted: true, error: "request aborted", res: undefined });
             } finally {
-                // The replacements hold boot timers on whichever clock was faked: dispose before restoring.
-                disposing = pool.dispose();
                 vi.useRealTimers();
+                await server.close();
             }
-            await disposing;
-            await server.close();
         },
     );
 });
@@ -1498,7 +1497,6 @@ describe("worker readiness", { timeout: BOOT_TIMEOUT_MS }, () => {
             const budget = createLuaBudget(1000);
             const bootError = "Script worker did not start within 1 ms";
             try {
-                const warming = pool.warm().catch((error: unknown) => error);
                 const held =
                     kind === "regex"
                         ? pool.regex(simpleRegex)
@@ -1513,7 +1511,6 @@ describe("worker readiness", { timeout: BOOT_TIMEOUT_MS }, () => {
                     expect(result).not.toHaveProperty("timedOut");
                     expect(budget).toMatchObject({ usedMs: 0, reservedMs: 0 });
                 }
-                expect(await warming).toMatchObject({ message: bootError });
 
                 // Keep the parent clock still while the replacement boots on this new demand.
                 expect(await pool.regex(simpleRegex)).toEqual({ value: true });
@@ -1525,53 +1522,63 @@ describe("worker readiness", { timeout: BOOT_TIMEOUT_MS }, () => {
         },
     );
 
-    it("waits for all warm workers, including a repeated warm during boot, and clears their boot caps", async () => {
+    it("holds concurrent tasks through startup and clears both workers' boot caps", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const pool = makePool({ size: 2, maxSize: 2, bootMs: 100 });
         try {
             let resolved = 0;
-            const first = pool.warm().then(() => resolved++);
-            const repeated = pool.warm().then(() => resolved++);
+            const runs = Array.from({ length: 3 }, () =>
+                pool.regex(simpleRegex, SANE).then((result) => {
+                    resolved++;
+                    return result;
+                }),
+            );
             // Flush promises without yielding to the workers' ready messages.
             await Promise.resolve();
             expect(resolved).toBe(0);
-            expect(pool.stats()).toMatchObject({ workers: 2, spawned: 2, terminated: 0 });
-            await Promise.all([first, repeated]);
+            expect(pool.stats()).toMatchObject({ workers: 2, busy: 2, queued: 1, spawned: 2, terminated: 0 });
+            expect(await Promise.all(runs)).toEqual([{ value: true }, { value: true }, { value: true }]);
             vi.advanceTimersByTime(100);
-            expect(resolved).toBe(2);
-            expect(pool.stats()).toMatchObject({ workers: 2, busy: 0, spawned: 2, terminated: 0 });
+            expect(resolved).toBe(3);
+            expect(pool.stats()).toMatchObject({ workers: 2, busy: 0, queued: 0, spawned: 2, terminated: 0 });
         } finally {
             await pool.dispose();
         }
     });
 
-    it("rejects an awaited warm on broken setup and handles a fire-and-forget warm rejection", async () => {
-        const root = mkdtempSync(path.join(os.tmpdir(), "risu-warm-no-json-lua-"));
+    it("reports a broken setup without an unhandled rejection and recovers when the library appears", async () => {
+        const root = mkdtempSync(path.join(os.tmpdir(), "risu-missing-json-lua-"));
         const pool = makePool({ rootDir: root, size: 1, maxSize: 1 });
         try {
-            await expect(pool.warm()).rejects.toThrow(/json\.lua not found/);
-            void pool.warm();
+            expect(await pool.regex(simpleRegex, SANE)).toEqual({
+                error: expect.stringMatching(/json\.lua not found/),
+            });
+            void pool.regex(simpleRegex, SANE);
             // Let Node report any unhandled rejection to the suite's process listener.
             await nextTurn();
             expect(unhandled).toEqual([]);
             expect(pool.stats()).toMatchObject({ workers: 0, spawned: 0 });
+            mkdirSync(path.join(root, "public"));
+            symlinkSync(path.join(REPO_ROOT, "public/lua"), path.join(root, "public/lua"), "dir");
+            expect(await pool.regex(simpleRegex, SANE)).toEqual({ value: true });
+            expect(pool.stats()).toMatchObject({ workers: 1, spawned: 1 });
         } finally {
             await pool.dispose();
             rmSync(root, { recursive: true, force: true });
         }
     });
 
-    it("resolves warm and fails a held regex on disposal during boot, then warms without spawning", async () => {
+    it("fails held, queued and subsequent tasks on disposal during boot without spawning again", async () => {
         const pool = makePool({ size: 1, maxSize: 1 });
-        let ready = false;
-        const warming = pool.warm().then(() => (ready = true));
         const held = pool.regex(simpleRegex);
+        const queued = pool.runLua(task("function probe() return 1 end"));
+        expect(pool.stats()).toMatchObject({ workers: 1, busy: 1, queued: 1 });
         // Dispose before yielding to any worker message.
         await pool.dispose();
-        expect(ready).toBe(true);
-        await warming;
-        expect(await held).toEqual({ error: "The script workers are disposed" });
-        await expect(pool.warm()).resolves.toBeUndefined();
+        const error = "The script workers are disposed";
+        expect(await held).toEqual({ error });
+        expect(await queued).toMatchObject({ error, cpuMs: 0 });
+        expect(await pool.regex(simpleRegex)).toEqual({ error });
         expect(pool.stats()).toMatchObject({ workers: 0, busy: 0, spawned: 1, terminated: 1 });
     });
 
@@ -1607,7 +1614,15 @@ describe("pool lifecycle", () => {
     const disposedAfterWarm = makePool({ size: 2, maxSize: 2 });
     const disposedBusy = makePool({ size: 1, maxSize: 1 });
     const replacing = makePool({ size: 1, maxSize: 1 });
-    beforeAll(() => Promise.all([disposedAfterWarm.warm(), disposedBusy.warm(), replacing.warm()]), BOOT_TIMEOUT_MS);
+    beforeAll(
+        () =>
+            Promise.all([
+                warmScriptWorkers(disposedAfterWarm, 2),
+                warmScriptWorkers(disposedBusy),
+                warmScriptWorkers(replacing),
+            ]),
+        BOOT_TIMEOUT_MS,
+    );
     afterAll(() => Promise.all([disposedAfterWarm.dispose(), disposedBusy.dispose(), replacing.dispose()]));
 
     it(
@@ -1664,7 +1679,7 @@ describe("pool lifecycle", () => {
         },
     );
 
-    it("leaves no worker behind when disposed after warm()", async () => {
+    it("leaves no worker behind when disposed with two idle workers", async () => {
         expect(disposedAfterWarm.stats()).toMatchObject({ workers: 2, busy: 0, spawned: 2, terminated: 0 });
         const first = disposedAfterWarm.dispose();
         expect(disposedAfterWarm.dispose()).toBe(first);
@@ -1688,19 +1703,20 @@ describe("pool lifecycle", () => {
     });
 
     it(
-        "replaces a terminated worker when the pool is warm",
+        "replaces a terminated worker to serve the next queued task",
         // The replacement's boot is the subject.
         { timeout: BOOT_TIMEOUT_MS },
         async () => {
             // REDOS never ends, so the short deadline is certain to kill the worker.
-            expect(await replacing.regex(REDOS, { deadlineMs: 100 })).toEqual({
+            const runaway = replacing.regex(REDOS, { deadlineMs: 100 });
+            const queued = replacing.regex({ op: "test", pattern: "a", flags: "", input: "a" }, SANE);
+            expect(replacing.stats()).toMatchObject({ workers: 1, busy: 1, queued: 1 });
+            expect(await runaway).toEqual({
                 error: "Regex timed out",
                 timedOut: true,
             });
-            expect(replacing.stats()).toMatchObject({ workers: 1, spawned: 2, terminated: 1 });
-            expect(await replacing.regex({ op: "test", pattern: "a", flags: "", input: "a" }, SANE)).toEqual({
-                value: true,
-            });
+            expect(replacing.stats()).toMatchObject({ workers: 1, queued: 0, spawned: 2, terminated: 1 });
+            expect(await queued).toEqual({ value: true });
         },
     );
 
@@ -1731,7 +1747,7 @@ describe("pool lifecycle", () => {
                     `import { createScriptWorkerPool } from ${JSON.stringify(path.join(REPO_ROOT, "server/src/scripts/workerPool.ts"))};
 const pool = createScriptWorkerPool({ rootDir: ${JSON.stringify(REPO_ROOT)} });
 const regex = await pool.regex({ op: "test", pattern: "a", flags: "", input: "a" });
-const lua = await pool.runLua({ identity: { characterId: null, chatId: null, presetId: null, personaId: null }, code: "function probe(id) return 'ran' end", mode: "probe" });
+const lua = await pool.runLua({ code: "function probe(id) return 'ran' end", mode: "probe" });
 console.log(JSON.stringify({ regex, lua: lua.res }));
 `,
                 );

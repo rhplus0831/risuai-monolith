@@ -311,6 +311,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 ## Tests
 
+- The pool starts and replaces workers on demand. For timed cases, `warmScriptWorkers` in
+  `server/src/tests/warmScriptWorkers.ts` runs concurrent regex probes before measurement.
 - Regex and the worker boundary run with
   `pnpm --silent test:agent server/src/tests/{regex,regexScriptsTask,scriptWorker,scriptWorkerOptions}.test.ts src/ts/translator/edittransRegex.test.ts`.
 - For triggers, permissions, Lua and command dispatch, use

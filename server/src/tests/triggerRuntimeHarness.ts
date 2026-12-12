@@ -207,7 +207,6 @@ export function harness(options: {
         },
     };
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal: controller.signal,
         regex: async (op) => {

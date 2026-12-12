@@ -25,6 +25,7 @@ import {
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 
 import { harness, type Harness } from "./transformServiceHarness.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // The script transform's service (`server/src/prompt/transform.ts`) and its cache
 // (`server/src/prompt/transformCache.ts`) on a real resource store, with script workers the test
@@ -2181,7 +2182,7 @@ describe("shared display scopes", () => {
                 }),
             );
         try {
-            await pool.warm();
+            await warmScriptWorkers(pool);
             for (const ids of [
                 [1, 2, 3],
                 [3, 2, 1],
@@ -2282,7 +2283,7 @@ describe("guarded display reads", () => {
             luaBudgetMs: allowance,
             syncHostTimeoutMs: allowance,
         });
-        await pool.warm();
+        await warmScriptWorkers(pool);
         service = createTransformService({ ...h.deps, scriptWorkers: pool });
         return h.request("row", {
             mode: "editdisplay",

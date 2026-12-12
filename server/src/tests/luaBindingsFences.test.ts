@@ -29,6 +29,7 @@ import {
 import { createScriptWorkerPool, type HostContext } from "../scripts/workerPool.ts";
 import { waitFor } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // The bindings' cancellation fences on their asynchronous continuations, with the production
 // bindings over a real store and a fake job, and a suspendable token counter and file check: lore
@@ -212,7 +213,6 @@ function setup(
     const bindings = createLuaBindings(deps);
     const host = new AbortController();
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal: host.signal,
         regex: async () => ({ value: false }),
@@ -311,7 +311,7 @@ describe("Lua and command history during a reroll", () => {
         maxSize: 1,
         ...UNHURRIED_SCRIPT_WORKERS,
     });
-    beforeAll(() => pool.warm());
+    beforeAll(() => warmScriptWorkers(pool));
     afterAll(() => pool.dispose());
 
     function history(reroll = true, stored = messages) {
@@ -329,7 +329,6 @@ describe("Lua and command history during a reroll", () => {
     async function editRequest(h: ReturnType<typeof history>, body: string) {
         const result = await pool.runLua(
             {
-                identity: h.ctx.identity,
                 mode: "editRequest",
                 data: "[]",
                 code: `listenEdit("editRequest", function(id, data) ${body} end)`,
@@ -348,7 +347,6 @@ describe("Lua and command history during a reroll", () => {
         ]);
         const result = await pool.runLua(
             {
-                identity: h.ctx.identity,
                 mode: "editOutput",
                 data: "target",
                 meta: { index: 1 },
@@ -822,7 +820,7 @@ describe("Lua and command history during a reroll", () => {
 
 describe("the bindings' fences", () => {
     it("stops an unfinished host call on normal Lua return without failing the next handler", async () => {
-        const { bindings, ctx, deps, callbacks } = setup({ image: "assets/pic.png", inlay: true });
+        const { bindings, deps, callbacks } = setup({ image: "assets/pic.png", inlay: true });
         const check = gate<boolean>();
         stat.impl = () => check.wait();
         const image = vi.spyOn(bindings.host.async!, "getCharacterImageMain");
@@ -834,7 +832,7 @@ describe("the bindings' fences", () => {
         });
         const run = (body: string) =>
             pool.runLua(
-                { identity: ctx.identity, mode: "onButtonClick", code: `function onButtonClick(id) ${body} end` },
+                { mode: "onButtonClick", code: `function onButtonClick(id) ${body} end` },
                 { host: bindings.host },
             );
         try {

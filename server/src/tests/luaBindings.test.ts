@@ -617,7 +617,6 @@ describe("the lore reader binding", () => {
                         engineCharacterId: "c",
                     });
                     const ctx: HostContext = {
-                        identity: context,
                         access: "safe",
                         signal,
                         regex: async () => ({ value: false }),
@@ -723,7 +722,6 @@ describe("the lore reader binding", () => {
         } as unknown as JobScope;
         const signal = new AbortController().signal;
         const ctx: HostContext = {
-            identity: { characterId: owner.chaId, chatId: chat.id, presetId: "p", personaId: "u" },
             access: "safe",
             signal,
             regex: async () => ({ value: false }),
@@ -833,7 +831,6 @@ function imageAssetFixture(method: (typeof imageMethods)[number], answerStoredIm
         write: (build) => store.applyChanges(build() as never, { epoch: store.epoch(), changes: true }),
     };
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal,
         regex: async () => ({ value: false }),
@@ -1138,7 +1135,6 @@ it.each(["getCharacterImageMain", "getPersonaImageMain", "generateImageMain"] as
                 engineCharacterId: "c",
             });
             const ctx: HostContext = {
-                identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
                 access: "lowLevel",
                 signal,
                 regex: async () => ({ value: false }),

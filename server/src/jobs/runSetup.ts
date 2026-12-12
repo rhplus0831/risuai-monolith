@@ -360,9 +360,7 @@ export function createRunSetup(
         ...(deps.cbsTimeLimits ? { cbsTimeLimits: deps.cbsTimeLimits } : {}),
     });
     const { services } = bindings;
-    const identity = { characterId, chatId, presetId: scope.promptPreset.id, personaId: scope.effectivePersona.id };
     const nativeCtx: HostContext = {
-        identity,
         access: "lowLevel",
         signal: state.runSignal,
         regex: (op: RegexOp) => untilAborted(deps.scriptWorkers.regex(op), state.runSignal),
@@ -382,7 +380,6 @@ export function createRunSetup(
                     code,
                     mode: options.mode,
                     lowLevelAccess: options.lowLevelAccess,
-                    identity,
                     ...(options.data !== undefined ? { data: options.data } : {}),
                     ...(options.meta !== undefined ? { meta: options.meta } : {}),
                 },

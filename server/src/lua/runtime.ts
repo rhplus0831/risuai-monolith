@@ -34,13 +34,6 @@ export const LUA_BUDGET_MESSAGE = "Lua CPU budget exceeded (timeout)";
 const HOOK_INSTRUCTION_COUNT = 1000;
 const LUA_MASK_COUNT = 8;
 
-export type LuaIdentity = {
-    characterId: string | null;
-    chatId: string | null;
-    presetId: string | null;
-    personaId: string | null;
-};
-
 /** What a host call's first argument grants, from the run's access keys (`scriptings.ts` id sets). */
 export type HostAccess = "safe" | "lowLevel" | "editDisplay" | null;
 
@@ -52,7 +45,6 @@ export type LuaRunInput = {
     /** JSON measured by the pool, ready for the edit or form dispatcher. */
     serialized?: { value?: string; meta: string };
     lowLevelAccess?: boolean;
-    identity: LuaIdentity;
     /** The CPU budget of this run (at most the per-run limit, less when the job's budget is low). */
     cpuMs: number;
     /** Host functions the caller serves, by name: awaited (`fn(...):await()`) or synchronous. */

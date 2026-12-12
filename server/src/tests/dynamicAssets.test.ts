@@ -76,7 +76,7 @@ function fixture(
                 enabledModules: sources.module ? ["regex-module"] : [],
             },
         },
-        nativeCtx: { signal, identity: { characterId: "c", chatId: "k", presetId: null, personaId: null } },
+        nativeCtx: { signal },
         check() {},
         bindings: { evaluator: { risuChatParser: (s: string) => s }, services: { embeddings, fence() {} } },
     } as unknown as RunSetup;

@@ -14,7 +14,6 @@ import { createLuaRuntime, LUA_BUDGET_MESSAGE, type LuaRunHooks } from "../lua/r
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const BOOT_TIMEOUT_MS = 60_000;
-const identity = { characterId: null, chatId: null, presetId: null, personaId: null };
 /** An allowance no run below reaches. */
 const LONG_MS = 1_000_000;
 
@@ -65,7 +64,6 @@ describe("the charge of a run", () => {
             };
             const out = await runtime.run(
                 {
-                    identity,
                     mode: "probe",
                     cpuMs: LONG_MS,
                     asyncHost: ["spend"],
@@ -98,7 +96,7 @@ describe("the charge of a run", () => {
     ])("keeps timeout text in a handler error separate from CPU exhaustion (%#)", async (code) => {
         busyClock();
         const out = await runtime.run(
-            { identity, mode: "probe", cpuMs: LONG_MS, code },
+            { mode: "probe", cpuMs: LONG_MS, code },
             { aborted: () => false, log: () => {}, callAsync: async () => null, callSync: () => null },
         );
         expect(out.failedAt).toBe("dispatch");
@@ -111,7 +109,7 @@ describe("the charge of a run", () => {
         async (next) => {
             const clock = busyClock();
             const out = await runtime.run(
-                { identity, mode: "probe", cpuMs: 10, code: `function probe() logMain("spend") ${next} end` },
+                { mode: "probe", cpuMs: 10, code: `function probe() logMain("spend") ${next} end` },
                 {
                     aborted: () => false,
                     log: () => clock.advance(11),
@@ -130,7 +128,7 @@ describe("the charge of a run", () => {
             // Busy time before the run is the thread's history, none of it the run's.
             clock.advance(50_000);
             const out = await runtime.run(
-                { identity, mode: "probe", cpuMs: LONG_MS, code: "function probe(id) return 'plain' end" },
+                { mode: "probe", cpuMs: LONG_MS, code: "function probe(id) return 'plain' end" },
                 { aborted: () => false, log: () => {}, callAsync: async () => null, callSync: () => null },
             );
             expect(out.error).toBeUndefined();

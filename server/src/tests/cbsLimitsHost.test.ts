@@ -380,7 +380,6 @@ function bindingsSetup(options: { desc?: string; triggerscript?: triggerscript[]
             onFatal: (error) => fatal.push(error),
         });
     const ctx: HostContext = {
-        identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
         access: "lowLevel",
         signal: new AbortController().signal,
         regex: async () => ({ value: false }),
@@ -568,7 +567,6 @@ describe("the native effect loop", () => {
             calc: () => 0,
         } as unknown as LuaBindingServices;
         const ctx: HostContext = {
-            identity: { characterId: "c", chatId: "k", presetId: "p", personaId: "u" },
             access: "lowLevel",
             signal: controller.signal,
             regex: async () => ({ value: false }),

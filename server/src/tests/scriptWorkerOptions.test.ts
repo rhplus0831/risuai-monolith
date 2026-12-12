@@ -8,6 +8,7 @@ import { createLuaRuntime, type LuaRunInput } from "../lua/runtime.ts";
 import type { RegexOp, ToWorker } from "../scripts/worker.ts";
 import { createScriptWorkerPool, type LuaHost, type LuaTask } from "../scripts/workerPool.ts";
 import { createTestServer } from "./testSupport.ts";
+import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 // The pool's configurable default limits (`ScriptWorkerPoolOptions` `luaCpuMs`, `regexScriptsCpuMs`,
 // `regexDeadlineMs`, `luaBudgetMs`, and with `bootMs` through `createServerContext`'s
@@ -19,7 +20,6 @@ import { createTestServer } from "./testSupport.ts";
 // hardening and prelude chunks run fewer instructions than the count hook's interval.
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
-const identity = { characterId: "c1", chatId: "chat1", presetId: "p1", personaId: null };
 /** A grace, boot cap, or deadline no case reaches. */
 const LONG_MS = 60_000;
 const BOOT_TIMEOUT_MS = 60_000;
@@ -30,7 +30,7 @@ const LUA_BUDGET_MS = 7654;
 const OK = "function probe(id) return 'ok' end";
 const SANE: RegexOp = { op: "test", pattern: "b$", flags: "", input: "ab" };
 
-const task = (code: string, extra: Partial<LuaTask> = {}): LuaTask => ({ code, mode: "probe", identity, ...extra });
+const task = (code: string, extra: Partial<LuaTask> = {}): LuaTask => ({ code, mode: "probe", ...extra });
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -94,7 +94,7 @@ describe("a pool's configured default limits", () => {
         regexDeadlineMs: REGEX_DEADLINE_MS,
         luaBudgetMs: LUA_BUDGET_MS,
     });
-    beforeAll(() => pool.warm(), BOOT_TIMEOUT_MS);
+    beforeAll(() => warmScriptWorkers(pool), BOOT_TIMEOUT_MS);
     afterAll(() => pool.dispose());
 
     it("a Lua task crosses with luaCpuMs unless it names its own allowance", async () => {
@@ -108,7 +108,7 @@ describe("a pool's configured default limits", () => {
 
     it("a regex script run crosses with regexScriptsCpuMs unless it names its own allowance", async () => {
         const host = { parse: (text: string) => text, repeatBack: () => "", effect: () => {} };
-        const input = { data: "ab", scripts: [], mode: "editprocess" as const, chatID: 1, identity };
+        const input = { data: "ab", scripts: [], mode: "editprocess" as const, chatID: 1 };
         const defaulted = await postedLuaInputs(() => pool.runScripts(input, { host }));
         expect(defaulted.result).toEqual({ data: "ab" });
         expect(defaulted.inputs.map((posted) => posted.cpuMs)).toEqual([REGEX_SCRIPTS_CPU_MS]);
@@ -140,10 +140,7 @@ describe("a pool's configured default limits", () => {
         const data = 'a "quoted" line';
         const encode = vi.spyOn(JSON, "stringify");
         try {
-            const result = await pool.runScripts(
-                { data, scripts: [], mode: "editprocess", chatID: 1, identity },
-                { host },
-            );
+            const result = await pool.runScripts({ data, scripts: [], mode: "editprocess", chatID: 1 }, { host });
             const resultEncodes = encode.mock.calls.filter(([value]) => value === data).length;
             expect(result).toEqual({ data });
             expect(resultEncodes).toBe(0);
@@ -202,7 +199,7 @@ it(
             const counts = [boots.mock.calls.length];
             for (let i = 0; i < 2; i++) {
                 const result = await runtime.run(
-                    { identity, mode: "probe", cpuMs: LONG_MS, code: "function probe() n = (n or 0) + 1 return n end" },
+                    { mode: "probe", cpuMs: LONG_MS, code: "function probe() n = (n or 0) + 1 return n end" },
                     { aborted: () => false, log: () => {}, callAsync: async () => null, callSync: () => null },
                 );
                 expect(result.res).toBe(1);
@@ -237,7 +234,7 @@ describe("the edit hook payload", () => {
         function json.encode(value) logMain("encode") return encode(value) end
         return json`,
     });
-    beforeAll(() => Promise.all([pool.warm(), runtime.warm()]), BOOT_TIMEOUT_MS);
+    beforeAll(() => Promise.all([warmScriptWorkers(pool), runtime.warm()]), BOOT_TIMEOUT_MS);
     afterAll(() => pool.dispose());
 
     it("serializes the prompt once and runs top-level code without a Lua JSON round trip for an unrelated hook", async () => {
@@ -314,7 +311,7 @@ describe("the server context's pool", () => {
         // The pool resolves `json.lua` under the server's root at its first spawn.
         mkdirSync(path.join(server.rootDir, "public"));
         symlinkSync(path.join(REPO_ROOT, "public/lua"), path.join(server.rootDir, "public/lua"), "dir");
-        bootDelays = (await armedDelays(() => server.context.scriptWorkers.warm())).delays;
+        bootDelays = (await armedDelays(() => warmScriptWorkers(server.context.scriptWorkers, 2))).delays;
     }, BOOT_TIMEOUT_MS);
     afterAll(() => server.close());
 

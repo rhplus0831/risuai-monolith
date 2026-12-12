@@ -13,7 +13,6 @@ import { createLuaBudget, createScriptWorkerPool, type LuaHost, type LuaTask } f
 type Check = { name: string; ok: boolean; ms: number; detail: unknown };
 
 const rootDir = process.argv[2] ?? process.cwd();
-const identity = { characterId: "c1", chatId: "chat1", presetId: "p1", personaId: null };
 const checks: Check[] = [];
 const ASYNC = `
 function slowDone(ms)
@@ -37,7 +36,6 @@ async function check(name: string, run: () => Promise<{ ok: boolean; detail: unk
 const task = (code: string, mode = "probe", extra: Partial<LuaTask> = {}): LuaTask => ({
     code,
     mode,
-    identity,
     ...extra,
 });
 const timed = async <T>(fn: () => Promise<T>): Promise<[T, number]> => {
@@ -264,24 +262,20 @@ try {
         return { ok: r.res === "truetruetruefalse" && ms >= 6000 && ms < 7500, detail: { ...brief(r), ms } };
     });
 
-    await check("stopChat, return false, the log sink, and the identity", async () => {
+    await check("stopChat, return false, the log sink, and host access", async () => {
         const logs: string[] = [];
-        let seen: unknown = null;
+        let access: string | null = null;
         const host: LuaHost = {
             log: (value) => logs.push(value),
-            sync: { who: (_args, ctx) => ((seen = ctx.identity), "ok") },
+            sync: { who: (_args, ctx) => (access = ctx.access) },
         };
         const a = await pool.runLua(task(`function onInput(id) log({ n = 1 }) who(id) stopChat(id) end`, "input"), {
             host,
         });
         const b = await pool.runLua(task("function onOutput(id) return false end", "output"));
         return {
-            ok:
-                a.stopSending &&
-                b.stopSending &&
-                logs[0] === '{"n":1}' &&
-                JSON.stringify(seen) === JSON.stringify(identity),
-            detail: { a: a.stopSending, b: b.stopSending, logs, seen },
+            ok: a.stopSending && b.stopSending && logs[0] === '{"n":1}' && access === "safe",
+            detail: { a: a.stopSending, b: b.stopSending, logs, access },
         };
     });
 
@@ -652,15 +646,20 @@ try {
         };
     });
 
-    await check("dispose after warm leaves no worker behind", async () => {
-        const warmPool = createScriptWorkerPool({ rootDir, size: 2, maxSize: 2 });
-        warmPool.warm();
-        await warmPool.runLua(task("function probe(id) return 1 end"));
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await warmPool.dispose();
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        const stats = warmPool.stats();
-        return { ok: stats.workers === 0 && stats.spawned === stats.terminated, detail: stats };
+    await check("dispose leaves no idle workers behind", async () => {
+        const pair = createScriptWorkerPool({ rootDir, size: 2, maxSize: 2 });
+        const probe = () => pair.runLua(task("function probe(id) return 1 end"));
+        const results = await Promise.all([probe(), probe()]);
+        await pair.dispose();
+        const stats = pair.stats();
+        return {
+            ok:
+                results.every((result) => result.res === 1) &&
+                stats.workers === 0 &&
+                stats.spawned === 2 &&
+                stats.terminated === 2,
+            detail: stats,
+        };
     });
 
     await check("a runaway after a synchronous timeout is still charged", async () => {
