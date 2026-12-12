@@ -617,17 +617,22 @@ describe("inlays and the image view", () => {
                 },
             });
             providerState.answers = [{ chunks: ['A <ImgGen="cat"> and {{ImgGen="dog"}} end.'] }];
+            const placeholder = "A [Generating...] and [Generating...] end.";
             const asked: unknown[] = [];
             const { events, terminal } = await job(
                 "send",
                 chaId,
                 {},
                 {
-                    answerCallback: (event) => {
+                    answerCallback: async (event) => {
                         asked.push(event.payload);
-                        return event.payload.prompt === "best, cat"
-                            ? { outcome: "answered", value: { id: "inlay-cat" } }
-                            : { outcome: "failed", failure: "hook", error: "no image" };
+                        if (event.payload.prompt === "best, cat") {
+                            // Hold the first answer until a separate read sees both pending images.
+                            expect(texts(await readChat(chaId))).toEqual(["user:q", `char:${placeholder}`]);
+                            expect(asked).toHaveLength(1);
+                            return { outcome: "answered", value: { id: "inlay-cat" } };
+                        }
+                        return { outcome: "failed", failure: "hook", error: "no image" };
                     },
                 },
             );
@@ -639,9 +644,9 @@ describe("inlays and the image view", () => {
             ]);
             const chat = await readChat(chaId);
             expect(texts(chat)).toEqual(["user:q", "char:A {{inlay::inlay-cat}} and  end."]);
-            // The placeholder text was stored before the images were asked for.
+            // The owner also saw the placeholders in a chat update.
             const generating = chatRecords(events).map((event) => storedText(event, chat.data.message[1].chatId));
-            expect(generating).toContain("A [Generating...] and [Generating...] end.");
+            expect(generating).toContain(placeholder);
             expect(await clientSetText(chaId, chat.data.message[1].chatId, "edited by the tab")).toBe(200);
         },
         SLOW,

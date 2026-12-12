@@ -426,49 +426,52 @@ export function createPromptTailHarness() {
         const ws = new WebSocket(url);
         let timer: ReturnType<typeof setTimeout> | undefined;
         let closedEarly = false;
+        const closed = new Promise<void>((resolve) => {
+            ws.onclose = () => resolve();
+        });
         const ended = new Promise<void>((resolve, reject) => {
-            timer = setTimeout(resolve, 45_000);
-            ws.onmessage = (message) => {
-                const event = JSON.parse(String(message.data));
-                if (event.type === "ping") {
-                    return;
-                }
-                events.push(event);
-                ownerEventAdded();
-                if (!closedEarly && options.closeOn?.(event)) {
-                    closedEarly = true;
-                    ws.onclose = () => releaseProvider();
-                    ws.close();
-                    clearTimeout(timer);
-                    resolve();
-                    return;
-                }
-                if (event.type === "callback") {
-                    const answer = options.answerCallback?.(event) ?? { outcome: "answered", value: true };
-                    void Promise.resolve(answer).then((fields) => {
+            timer = setTimeout(() => reject(new Error("Timed out waiting for the job terminal")), 45_000);
+            ws.onopen = opened;
+            ws.onerror = () => reject(new Error("Job owner socket failed"));
+            ws.onmessage = async (message) => {
+                try {
+                    const event = JSON.parse(String(message.data));
+                    if (event.type === "ping") return;
+                    events.push(event);
+                    ownerEventAdded();
+                    if (options.closeOn?.(event)) {
+                        closedEarly = true;
+                        resolve();
+                        return;
+                    }
+                    if (event.type === "callback") {
+                        const fields = (await options.answerCallback?.(event)) ?? { outcome: "answered", value: true };
                         if (ws.readyState === WebSocket.OPEN) {
                             ws.send(JSON.stringify({ type: "answer", id: event.id, ...fields }));
                         }
-                    }, reject);
-                }
-                if (event.type === "done" || event.type === "error") {
-                    clearTimeout(timer);
-                    resolve();
+                    }
+                    if (event.type === "done" || event.type === "error") resolve();
+                } catch (error) {
+                    reject(error);
                 }
             };
         });
-        await new Promise<void>((resolve) => {
-            ws.onopen = () => {
-                opened();
-                resolve();
-            };
-            ws.onerror = () => {
-                opened();
-                resolve();
-            };
-        });
-        await ended;
-        ws.close();
+        try {
+            await ended;
+        } catch (error) {
+            // A failed callback fixture must leave the shared tab free for the next test.
+            const jobs = server.context.generationJobs;
+            jobs.abort(jobId, "tab");
+            for (const event of callbacks(events)) jobs.callbackDrained(jobId, "tab", event.id);
+            await jobs.drain();
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            opened();
+            ws.close();
+            await closed;
+            releaseProvider();
+        }
         if (closedEarly) {
             // No owner to receive the terminal: the status carries it once the job ended.
             let status: any = null;
