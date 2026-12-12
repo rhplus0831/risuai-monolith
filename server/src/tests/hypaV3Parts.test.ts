@@ -43,9 +43,8 @@ import {
 // position: standard executes the windows before a failed or exhausted one and reports the count
 // before the failure; experimental subtracts every planned window before its batch, reports planning
 // exhaustion before any request, and keeps only the consecutive successes. Beyond the fixture: a
-// window with nothing to summarize, an out-of-order batch under concurrency, the prepared state and
-// the execution staying unchanged by the later parts, the stored value's snapshot, and the count
-// subtracted one window at a time.
+// window with nothing to summarize, the prepared state and the execution staying unchanged by
+// the later parts, the stored value's snapshot, and the count subtracted one window at a time.
 
 /** `runHypaV3Fixture` on a fresh world, as `memoryAlgorithms.test.ts` runs it. */
 async function runComposed(scenario: Scenario): Promise<{ result: HypaV3Result; world: World }> {
@@ -379,76 +378,6 @@ describe("beyond the fixture", () => {
         expect(result.error).toBeUndefined();
         expect(result.chats.slice(1)).toEqual(scenario.chats.slice(6));
         expect(world.log.requests).toHaveLength(1);
-    });
-
-    it("experimental discards a later window's success when an earlier window fails", async () => {
-        // A smaller context plans three windows, summarized at once; the answers arrive third, first,
-        // then the failing second.
-        const scenario: Scenario = {
-            ...scenarioNamed("v3exp-batch-partial-failure"),
-            name: "v3exp-out-of-order-batch",
-            preset: { ...scenarioNamed("v3exp-batch-partial-failure").preset, summarizationMaxConcurrent: 3 },
-            maxContextTokens: 320,
-            summaries: ["Batch summary one.", { fail: "the summary model is down" }, "Batch summary three."],
-        };
-        const releases = new Map<number, () => void>();
-        let started: () => void = () => {};
-        const allStarted = new Promise<void>((resolve) => {
-            started = resolve;
-        });
-        const hold = (index: number) =>
-            new Promise<void>((resolve) => {
-                releases.set(index, resolve);
-                if (releases.size === 3) {
-                    started();
-                }
-            });
-        const world = createWorld(scenario);
-        const host = hostOf(scenario, world, { hold });
-        const chats = structuredClone(scenario.chats);
-        const outcome = await prepareHypaV3(
-            host,
-            chats,
-            await defaultCurrentTokens(chats),
-            scenario.maxContextTokens,
-            {} as never,
-            {
-                tokenizeChat,
-            },
-        );
-        if (!outcome.ok) throw new Error(outcome.result.error);
-        const plan = await planHypaV3Summaries(outcome.prepared);
-        expect(plan.llmCalls).toBe(3);
-
-        const answers: string[] = [];
-        const request = host.request;
-        host.request = async (...args) => {
-            const answer = await request(...args);
-            if (answer.type === "success") answers.push(answer.result);
-            return answer;
-        };
-        const { store, checkpoint } = fakeStore(outcome.prepared.snapshot);
-        const running = executeHypaV3Plan(host, outcome.prepared, plan, { checkpoint });
-        await allStarted;
-        expect(world.log.requests).toHaveLength(3);
-        for (const index of [2, 0, 1]) {
-            releases.get(index)!();
-            await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-        const execution = await running;
-
-        expect(execution.endReason).toBe("providerFailed");
-        if (execution.endReason !== "providerFailed") throw new Error("unreachable");
-        expect(execution.failedWindow).toBe(1);
-        expect(execution.error).toBe("[HypaV3] Summarization failed: Error: the summary model is down");
-        expect(answers).toEqual(["Batch summary three.", "Batch summary one."]);
-        expect(store.value?.summaries.map(({ text }) => text)).toEqual(["Batch summary one."]);
-        expect(execution.completed.map(({ window }) => window)).toEqual([plan.windows[0]]);
-        expect(execution.completed).toHaveLength(1);
-        expect(execution.cursor).toBe(plan.windows[0].scanEnd);
-        expect(execution.data.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
-        // The closing progress notice follows the batch.
-        expect(world.log.progress.at(-1)).toEqual({ open: false, miniMsg: "", msg: "", subMsg: "" });
     });
 
     it("the later parts leave the prepared state and the execution unchanged, and selecting twice gives the same result", async () => {

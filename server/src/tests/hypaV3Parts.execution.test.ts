@@ -541,21 +541,32 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
         const { hold, allStarted, release } = holds(3);
         const { world, host, prepared, plan } = await setUp(scenario, { hold });
         expect(plan.llmCalls).toBe(3);
+        const answers: string[] = [];
+        const request = host.request;
+        host.request = async (...args) => {
+            const answer = await request(...args);
+            if (answer.type === "success") answers.push(answer.result);
+            return answer;
+        };
         const { store, checkpoint } = fakeStore(prepared.snapshot);
         const running = executeHypaV3Plan(host, prepared, plan, { checkpoint });
         await allStarted;
-        expect(store.commits).toBe(0);
+        expect.soft(store.commits).toBe(0);
         await release(2);
-        expect(store.commits).toBe(0);
+        expect.soft(store.commits).toBe(0);
         await release(0);
-        expect(store.commits).toBe(1);
+        expect.soft(store.commits).toBe(1);
         await release(1);
         const execution = await running;
-        expect(execution.endReason).toBe("providerFailed");
-        if (execution.endReason !== "providerFailed") throw new Error("unreachable");
-        expect(execution.failedWindow).toBe(1);
-        expect(execution.completed).toHaveLength(1);
-        expect(execution.completed.map((executed) => executed.summary?.text)).toEqual(["Batch summary one."]);
+        expect(answers).toEqual(["Batch summary three.", "Batch summary one."]);
+        expect(execution).toMatchObject({
+            endReason: "providerFailed",
+            failedWindow: 1,
+            error: "[HypaV3] Summarization failed: Error: the summary model is down",
+            completed: [{ window: plan.windows[0], summary: { text: "Batch summary one." } }],
+            cursor: plan.windows[0].scanEnd,
+        });
+        expect(execution.data.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
         expect(store.value!.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
         expect(store.checkpoints).toHaveLength(1);
         expect(world.log.requests).toHaveLength(3);
