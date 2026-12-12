@@ -1,5 +1,6 @@
 import { v4 as uuid } from "uuid";
 import type { ChatBaseline } from "../../storage/chatStore.svelte";
+import { utf8ByteLength } from "../../storage/utf8ByteLength";
 
 export type PluginWriteOptions = { readToken?: string };
 export type PluginWriteResult = { applied: boolean; conflicts: string[] };
@@ -23,23 +24,23 @@ export type PluginReadBaseline = Readonly<{
     revision?: string | null;
     chatTokens?: Readonly<Record<string, string>>;
 }>;
-export type CapturedPluginRead = Readonly<{ token: string; baseline: PluginReadBaseline }>;
+export type CapturedPluginRead = Readonly<
+    Pick<PluginReadBaseline, "instance" | "kind" | "resourceId" | "chaId"> & {
+        token: string;
+        baseline: PluginReadBaseline;
+    }
+>;
 
 // Bound total retained JSON bytes, including field names and provenance, across all API instances.
 const MAX_BYTES = 32 * 1024 * 1024;
 /**
- * Each read keeps an immutable serialized snapshot (`read` as a JSON string) until a setter first
- * captures its token; that capture replaces the string with the frozen copy, which every later
- * capture returns. `bytes` is the serialized size either way.
+ * A captured read pins its immutable snapshot even if it is evicted during consent. Its identity
+ * fields stay available without materializing the body. `bytes` is the serialized size either way.
  */
-const retained = new Map<
-    string,
-    { token: string; instance: object; bytes: number; read: string | CapturedPluginRead }
->();
+const retained = new Map<string, { bytes: number; read: CapturedPluginRead }>();
 const instances = new WeakSet<object>();
 const consumed = new WeakSet<CapturedPluginRead>();
 let retainedBytes = 0;
-const encoder = new TextEncoder();
 
 function drop(token: string) {
     const entry = retained.get(token);
@@ -61,7 +62,7 @@ export function openPluginReads(instance: object) {
 
 export function revokePluginReads(instance: object) {
     instances.delete(instance);
-    for (const [token, entry] of retained) if (entry.instance === instance) drop(token);
+    for (const [token, entry] of retained) if (entry.read.instance === instance) drop(token);
 }
 
 /**
@@ -72,34 +73,41 @@ export function rememberPluginRead(baseline: PluginReadBaseline): string {
     const token = uuid();
     const { instance, ...data } = baseline;
     if (!instances.has(instance)) return token;
-    const json = JSON.stringify(data);
-    const bytes = encoder.encode(json).byteLength + token.length + 128;
+    let snapshot: string | PluginReadBaseline = JSON.stringify(data);
+    const bytes = utf8ByteLength(snapshot) + token.length + 128;
     if (bytes > MAX_BYTES) return token;
     while (retainedBytes + bytes > MAX_BYTES) drop(retained.keys().next().value!);
-    retained.set(token, { token, instance, bytes, read: json });
+    const read: CapturedPluginRead = Object.freeze({
+        token,
+        instance,
+        kind: data.kind,
+        resourceId: data.resourceId,
+        chaId: data.chaId,
+        get baseline(): PluginReadBaseline {
+            if (typeof snapshot === "string") {
+                const parsed: Omit<PluginReadBaseline, "instance"> = JSON.parse(snapshot);
+                snapshot = Object.freeze({ ...freeze(parsed), instance });
+            }
+            return snapshot;
+        },
+    });
+    retained.set(token, { bytes, read });
     retainedBytes += bytes;
     return token;
 }
 
 /**
  * Capture before awaiting consent. Eviction during that wait does not replace the captured read. The
- * first capture of a token builds its frozen copy; every later capture returns that same object.
+ * first use of the body builds its frozen copy, shared across all captures.
  */
 export function capturePluginRead(instance: object, token: unknown): CapturedPluginRead | undefined {
     if (typeof token !== "string") return;
-    const entry = retained.get(token);
-    // A read of another instance, or of a revoked one, is refused before its snapshot is parsed.
-    if (!entry || !instances.has(instance) || entry.instance !== instance) return;
-    if (typeof entry.read === "string")
-        entry.read = Object.freeze({
-            token: entry.token,
-            baseline: Object.freeze({ ...freeze(JSON.parse(entry.read)), instance: entry.instance }),
-        });
-    return pluginReadAvailable(instance, entry.read) ? entry.read : undefined;
+    const read = retained.get(token)?.read;
+    return read && pluginReadAvailable(instance, read) ? read : undefined;
 }
 
 export function pluginReadAvailable(instance: object, read: CapturedPluginRead): boolean {
-    return instances.has(instance) && read.baseline.instance === instance && !consumed.has(read);
+    return instances.has(instance) && read.instance === instance && !consumed.has(read);
 }
 
 /** Refusals never consume a read, and consuming an older token never deletes a newer read. */

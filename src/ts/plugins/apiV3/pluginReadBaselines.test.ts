@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as sizing from "../../storage/utf8ByteLength";
 import {
     capturePluginRead,
     consumePluginRead,
@@ -35,11 +36,22 @@ function baseline(owner: object): PluginReadBaseline {
 
 // Control the byte charge, as hostApiChats does, without allocating multi-megabyte fixtures.
 const MiB = 1024 * 1024;
-const encodedSize = (bytes: number) => ({ byteLength: bytes }) as ReturnType<TextEncoder["encode"]>;
 
 afterEach(() => {
     for (const owner of instances.splice(0)) revokePluginReads(owner);
     vi.restoreAllMocks();
+});
+
+it("charges exact UTF-8 bytes without allocating a second copy of the snapshot", () => {
+    const read = { ...baseline(instance()), snapshot: { text: "hello é서울😀" } };
+    const { instance: owner, ...data } = read;
+    const expected = new TextEncoder().encode(JSON.stringify(data)).length;
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    const measure = vi.spyOn(sizing, "utf8ByteLength");
+    const token = rememberPluginRead(read);
+    expect(encode).not.toHaveBeenCalled();
+    expect(measure).toHaveReturnedWith(expected);
+    expect(capturePluginRead(owner, token)?.baseline.snapshot).toEqual(read.snapshot);
 });
 
 it("returns one frozen baseline for every capture of a token and shares consumption across captures", () => {
@@ -64,11 +76,11 @@ it("returns one frozen baseline for every capture of a token and shares consumpt
 it("rejects foreign reads and revokes captured and uncaptured reads, releasing both byte charges", () => {
     const owner = instance();
     const other = instance();
-    vi.spyOn(TextEncoder.prototype, "encode")
-        .mockReturnValueOnce(encodedSize(MiB))
-        .mockReturnValueOnce(encodedSize(15 * MiB))
-        .mockReturnValueOnce(encodedSize(15 * MiB))
-        .mockReturnValueOnce(encodedSize(17 * MiB));
+    vi.spyOn(sizing, "utf8ByteLength")
+        .mockReturnValueOnce(MiB)
+        .mockReturnValueOnce(15 * MiB)
+        .mockReturnValueOnce(15 * MiB)
+        .mockReturnValueOnce(17 * MiB);
     const survivor = rememberPluginRead(baseline(other));
     const capturedToken = rememberPluginRead(baseline(owner));
     const uncapturedToken = rememberPluginRead(baseline(owner));
@@ -91,7 +103,7 @@ it("rejects foreign reads and revokes captured and uncaptured reads, releasing b
 it("keeps FIFO eviction across captures and gives oversized reads no authority", () => {
     const owner = instance();
     const other = instance();
-    const size = vi.spyOn(TextEncoder.prototype, "encode").mockReturnValue(encodedSize(10 * MiB));
+    const size = vi.spyOn(sizing, "utf8ByteLength").mockReturnValue(10 * MiB);
     const oldest = rememberPluginRead(baseline(owner));
     const second = rememberPluginRead(baseline(other));
     const third = rememberPluginRead(baseline(owner));
@@ -103,7 +115,7 @@ it("keeps FIFO eviction across captures and gives oversized reads no authority",
     expect(capturePluginRead(owner, third)).toBeDefined();
     expect(capturePluginRead(other, fourth)).toBeDefined();
 
-    size.mockReturnValueOnce(encodedSize(32 * MiB + 1));
+    size.mockReturnValueOnce(32 * MiB + 1);
     const oversized = rememberPluginRead(baseline(owner));
     expect(oversized).toEqual(expect.any(String));
     expect(oversized.length).toBeGreaterThan(0);

@@ -103,8 +103,9 @@
 - `pluginReadBaselines.ts` keeps a read keyed by token and owned by the API instance that read it (`readOwner` in
   `makeRisuaiAPIV3`), under one byte budget across instances that evicts the oldest reads. `rememberPluginRead` keeps
   nothing for an unopened or revoked instance or for a read larger than the whole budget; its token authorizes no write.
-  An unload callback revokes that instance's reads (`revokePluginReads`). See the comments on `retained`,
-  `rememberPluginRead` and `capturePluginRead` for the serialized form and the frozen copy built at first capture.
+  An unload callback revokes that instance's reads (`revokePluginReads`).
+- `capturePluginRead` shares an immutable identity and builds the frozen snapshot on first use. Unchanged chat lists can
+  consume each supplied chat's read without parsing its body.
 
 ## Coupling
 

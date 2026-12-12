@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type M
 import type { ChatGroup, ChatOrderChange } from "../../../../shared/chats";
 import type { Chat } from "../../../../shared/database";
 import type { ResourceBatchOp } from "../../../../shared/resources";
+import * as sizing from "../../storage/utf8ByteLength";
 
 // The character records hold no chats, so the v3 host builds the legacy shape at the boundary and
 // the setters load chats before reconciling changes.
@@ -685,9 +686,7 @@ describe("retained plugin chat reads", () => {
         const api = await makeApi();
         const copy = await api.getChatFromIndex(0, 0);
         // Exercise the byte budget without allocating a giant chat fixture.
-        const size = vi
-            .spyOn(TextEncoder.prototype, "encode")
-            .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+        const size = vi.spyOn(sizing, "utf8ByteLength").mockReturnValueOnce(32 * 1024 * 1024 - 256);
         await api.getChatFromIndex(0, 1);
         size.mockRestore();
         chatStore.setMessageText(refK, "a", "concurrent");
@@ -1244,9 +1243,7 @@ describe("setter targets across dbWrite consent", () => {
         const pending = api.setChatToIndex(0, 0, copy, {});
         await consent.shown();
         try {
-            const size = vi
-                .spyOn(TextEncoder.prototype, "encode")
-                .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+            const size = vi.spyOn(sizing, "utf8ByteLength").mockReturnValueOnce(32 * 1024 * 1024 - 256);
             try {
                 await api.getChatFromIndex(0, 1);
             } finally {
@@ -1403,6 +1400,21 @@ describe("setter targets across dbWrite consent", () => {
             expect(settings.modelProfiles.find(({ id }) => id === "b")?.maxContext).toBe(2000);
             expect(characterList().map(({ chaId, name }) => [chaId, name])).toEqual([["c", "C written"]]);
             expect(chatIds("d")).toEqual([]);
+        },
+    );
+
+    it.each(["setDatabase", "setDatabaseLite"])(
+        "%s consumes unchanged chats without parsing their retained bodies",
+        async (setter) => {
+            const api = await makeApi();
+            const copy = await api.getChar();
+            expect(copy.chats).toHaveLength(2);
+            copy.name = "Renamed";
+            const parse = vi.spyOn(JSON, "parse");
+            const result = await api[setter]({ characters: [copy] }, {});
+            expect(result.applied).toBe(true);
+            expect(parse.mock.calls.filter(([value]) => value.includes('"kind":"chat","resourceId":'))).toHaveLength(0);
+            expect(characterList()[0].name).toBe("Renamed");
         },
     );
 
@@ -1693,9 +1705,7 @@ describe("plugin write safety", () => {
                 }
             }
             if (state === "evicted") {
-                const size = vi
-                    .spyOn(TextEncoder.prototype, "encode")
-                    .mockReturnValueOnce({ byteLength: 32 * 1024 * 1024 - 256 } as ReturnType<TextEncoder["encode"]>);
+                const size = vi.spyOn(sizing, "utf8ByteLength").mockReturnValueOnce(32 * 1024 * 1024 - 256);
                 await api.getChatFromIndex(0, 0);
                 size.mockRestore();
             }

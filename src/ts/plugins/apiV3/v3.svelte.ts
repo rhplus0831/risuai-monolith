@@ -2492,11 +2492,7 @@ function captureCharacterWrite(safety: PluginWriteSafety, char: any, options?: P
         const chatRead = capturePluginRead(safety.instance, token);
         if (token !== undefined && typeof chat.id === "string") captured.knownChatIds.add(chat.id);
         if (chatRead) {
-            if (
-                chatRead.baseline.kind !== "chat" ||
-                chatRead.baseline.resourceId !== chat.id ||
-                chatRead.baseline.chaId !== char.chaId
-            )
+            if (chatRead.kind !== "chat" || chatRead.resourceId !== chat.id || chatRead.chaId !== char.chaId)
                 captured.invalidChatIdentity = true;
             else captured.chats.set(chat.id, chatRead);
         }
