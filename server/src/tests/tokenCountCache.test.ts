@@ -114,33 +114,36 @@ describe("createTokenCountCache", () => {
         expect(cache.get("k10")).toBe(10);
     });
 
-    it("trims a file over a lowered bound at startup, in transactions of at most the row budget", () => {
+    it.each([5, 9, 13, 17, 21])("keeps the startup trim within its row budget when deletion %i fails", (failAt) => {
         const file = tempFile();
+        // Even after five four-row commits, reopening still needs to trim to nine.
+        const initialRows = 31;
         let clock = 0;
         const first = open({ file, now: () => clock++ });
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < initialRows; i++) {
             first.set(`k${i}`, i);
         }
         first.close();
         const options = { file, maxRows: 10, trimRowsPerSet: 4 };
-        // Refuse the fifth oldest row. At least one earlier batch must already be durable.
+        // The stored counts are zero-based in eviction order. Interrupt a different batch on each fresh file.
         const db = new DatabaseSync(file);
         try {
-            db.exec(`CREATE TRIGGER interrupt_trim BEFORE DELETE ON counts WHEN OLD.count = 4
+            db.exec(`CREATE TRIGGER interrupt_trim BEFORE DELETE ON counts WHEN OLD.count = ${failAt - 1}
                 BEGIN SELECT RAISE(ABORT, 'interrupted trim'); END`);
             open(options).close();
-            const remaining = storedRows(file);
-            expect(remaining).toBeLessThan(30);
-            expect(remaining).toBeGreaterThanOrEqual(26);
+            // At most three earlier deletions can share a four-row transaction with the refused one.
+            const committed = initialRows - Number(storedRows(file));
+            expect(committed).toBeGreaterThanOrEqual(failAt - options.trimRowsPerSet);
+            expect(committed).toBeLessThan(failAt);
             db.exec("DROP TRIGGER interrupt_trim");
         } finally {
             db.close();
         }
         const second = open(options);
         expect(storedRows(file)).toBe(9);
-        expect(second.get("k20")).toBeNull();
-        expect(second.get("k21")).toBe(21);
-        expect(second.get("k29")).toBe(29);
+        expect(second.get("k21")).toBeNull();
+        expect(second.get("k22")).toBe(22);
+        expect(second.get("k30")).toBe(30);
     });
 
     it("serves and stores nothing when the file cannot be opened, without throwing", () => {
