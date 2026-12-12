@@ -101,12 +101,11 @@
 
 /**
  * Inlay asset shape returned by `risuai.readInlay`.
- * `data` is a base64 data-URI string (e.g. `"data:image/png;base64,iVBORw0..."`).
  */
 interface InlayAssetForPlugin {
     /** Creation time in milliseconds since the Unix epoch, if recorded. */
     created?: number;
-    /** Base64 data-URI string (`data:<mime>;base64,...`) */
+    /** Stored signature text, or a base64 data URI for an image, video or audio file. */
     data: string;
     /** File extension without leading dot (e.g. `"png"`, `"webp"`, `"mp3"`) */
     ext: string;
@@ -1268,8 +1267,8 @@ interface ProviderArguments {
     top_k: number;
     /** Top-P sampling */
     top_p: number;
-    /** Generation mode */
-    mode: string;
+    /** The host always passes the API version 'v3' to provider callbacks. */
+    mode: 'v3';
 }
 
 /**
@@ -1294,11 +1293,21 @@ type ProviderFunction = (
  * Provider options
  */
 interface ProviderOptions {
-    /** Tokenizer name (e.g., 'gpt-4') */
+    /** Tokenizer name (e.g. 'cl100k_base') used only when the tab supplies token settings for the legacy 'custom' model. */
     tokenizer?: string;
-    /** Custom tokenizer function */
+    /** Retained for compatibility. The host never calls this function. The 'custom' tokenizer uses 'cl100k_base'. */
     tokenizerFunc?: (content: string) => number[] | Promise<number[]>;
 }
+
+/** A standalone model request returns a result object, including on model failure. */
+type PluginModelResponse = {
+    model?: string;
+    special?: { emotion?: string };
+} & (
+    | { type: 'success' | 'fail'; result: string; noRetry?: boolean; failByServerError?: boolean }
+    | { type: 'streaming'; result: ReadableStream<Record<string, string>> }
+    | { type: 'multiline'; result: ['user' | 'char', string][] }
+);
 
 // ============================================================================
 // Risuai Global API
@@ -1394,6 +1403,8 @@ interface RisuaiPluginAPI {
 
     /**
      * Gets the current character, retaining instance-bound read tokens under a shared byte budget.
+     * A chat-bound hook uses its target character and reports its chat as `chatPage`. Outside a hook,
+     * a chat instance uses its fixed chat and the main instance follows the tab selection.
      * Chats include readable, read-only `memos`, the person's own notes (see getChatFromIndex).
      * @returns Current character object
      *
@@ -1471,7 +1482,9 @@ interface RisuaiPluginAPI {
     getChatFromIndex(characterIndex: number, chatIndex: number): Promise<PluginRead<any>|null>;
 
     /**
-     * Parses Risu CBS macros using the currently selected character and active chat.
+     * Parses Risu CBS macros for the active hook's character and chat, with its captured presets and persona.
+     * Outside a chat-bound hook, a chat instance uses its fixed chat and the main instance uses the
+     * tab selection at call time. A missing target rejects the call.
      * Set processRegex to also run the editprocess script pipeline after CBS parsing.
      * The pipeline runs on the server (regex scripts and Lua; it writes nothing to the chat)
      * with the tab's plugin editprocess handlers between its two calls; for a chat not yet
@@ -1697,9 +1710,10 @@ interface RisuaiPluginAPI {
     // ========== Color Scheme APIs ==========
 
     /**
-     * Change to a preset color scheme by name.
-     * Available presets: 'default', 'dark', 'light', 'cherry', 'galaxy', 'nature', 'realblack', 'monokai-light', 'monokai-black'
-     * @param name - Preset color scheme name
+     * Select a preset or use 'custom' for the saved custom scheme. Unknown names leave the scheme unchanged.
+     * Presets are 'default', 'dark', 'light', 'cherry', 'galaxy', 'nature', 'ocean', 'aurora', 'twilight',
+     * 'realblack', 'monokai-light', 'monokai-black', 'sky-light', 'sage-light', 'lavender-light', 'slate-light' and 'lite'.
+     * @param name - Color scheme name
      * Read-only transform/display continuations warn and return undefined without writing or throwing.
      */
     changeColorScheme(name: string): Promise<void>;
@@ -2031,7 +2045,7 @@ interface RisuaiPluginAPI {
      *
      * Modes:
      * - 'display': Modify text before displaying to user
-     * - 'output': Modify text before sending to AI
+     * - 'output': Transform the completed model reply, after streaming if enabled
      * - 'input': Modify user input
      * - 'process': Process text during generation
      *
@@ -2112,9 +2126,10 @@ interface RisuaiPluginAPI {
      * The listener runs once per output event after streaming completes, after the
      * existing Lua `output` trigger has finished, and after host-side output
      * transformations such as inlay screen processing have been written to the chat.
-     * Listeners are awaited sequentially and receive the same event snapshot. A slow
-     * listener delays the remaining chat flow. To run background work without
-     * blocking, fire off an async function without awaiting it inside the listener.
+     * The host awaits each listener in order. Each gets a fresh snapshot reflecting
+     * saves awaited by earlier listeners. A slow listener delays the remaining chat flow.
+     * To run background work without blocking, start an async function without
+     * awaiting it inside the listener.
      *
      * The listener receives plain snapshots of `char` and the committed chat,
      * matching the convention of `getCharacterFromIndex` / `getChatFromIndex`.
@@ -2205,11 +2220,11 @@ interface RisuaiPluginAPI {
     // ========== Asset Management ==========
 
     /**
-     * Reads an image asset
-     * @param path - Asset path
-     * @returns Image data
+     * Reads an image asset. The call rejects if the filename contains a slash or backslash.
+     * @param path - Required filename, optionally prefixed with `assets/`
+     * @returns Image bytes, or null for a missing or empty asset
      */
-    readImage(path?: string): Promise<any>;
+    readImage(path: string): Promise<Uint8Array | null>;
 
     /**
      * Reads an inlay asset (image / audio / video / signature) attached by the
@@ -2217,10 +2232,10 @@ interface RisuaiPluginAPI {
      * text via the `{{inlayed::<uuid>}}` placeholder
      * (`getChatFromIndex(...).message[i].data`).
      *
-     * Returns `null` if no asset exists for that UUID.
+     * Requires `inlay` permission. Returns `null` if access is denied or the asset is missing.
      *
      * @param id - Inlay UUID
-     * @returns Asset with `data` as a base64 data-URI string, or `null`
+     * @returns Asset with stored signature text or a base64 media data URI, or `null`
      *
      * @example
      * ```typescript
@@ -2302,16 +2317,14 @@ interface RisuaiPluginAPI {
     offStorageDiscarded(listener: (event: StorageDiscardedEvent) => void | Promise<void>): Promise<void>;
 
     /**
-     * Gets the fetch logs
-     * @returns Array of fetch log entries or null if consent not given
-    */
+     * Gets this tab's fetch logs.
+     * @returns Log entries or null if `fetchLogs` permission is denied
+     */
     getFetchLogs(): Promise<{
         url: string;
-        body: string;
-        status?: number;
-        response?: string;
-        error?: string;
-        timestamp: number;
+        body: string | undefined;
+        status: number | undefined;
+        response: string;
     }[]|null>;
 
     /**
@@ -2391,19 +2404,20 @@ interface RisuaiPluginAPI {
      *   plugin-provided `pluginmodel:::` models, the legacy `custom` model, and
      *   reverse-proxy profiles using that format. Default is false to guard against
      *   accidental IPC loops; opting in makes loop avoidance the plugin's responsibility.
-     * @returns The model's response, which may be a string or a stream depending on the mode
+     * @returns An object with `type` and `result`. Success and failure carry text, `streaming` carries
+     * a stream of cumulative response snapshots, and `multiline` carries role/text pairs.
      */
     runLLMModel(options: {
         messages: any[];
         staticModel?: string;
         mode: string;
         allowPlugins?: boolean;
-    }): Promise<any>;
+    }): Promise<PluginModelResponse>;
 
     /**
      * Sends a chat message as if it were sent by the user, triggering the normal chat processing flow.
      * Read-only transform/display continuations warn and return false without writing or throwing.
-     * Inside a hook it sends in the hook's chat, else in the selected chat. Throws "A chat is already in
+     * Targets the hook's chat, the instance's fixed chat or the tab selection, in that order. Throws "A chat is already in
      * progress" while that chat generates or a job callback (a hook or a provider) runs in this tab.
      * @param message - The chat message to send, if string is a blank message, it will trigger the send action without adding a new message.
      * @returns Whether the send ran; false without the permission, or when the send was refused, failed, or stopped.

@@ -386,6 +386,33 @@ describe("the guest bridge's data copies", () => {
             await risuai.saveSecretHeader('key', ['value']);
             // @ts-expect-error The runtime accepts only key and value.
             await risuai.saveSecretHeader('key', 'Bearer', 'value');
+            // @ts-expect-error Reading an image requires a filename.
+            await risuai.readImage();
+            const bytes: Uint8Array | null = await risuai.readImage("assets/photo.png");
+            const logs = await risuai.getFetchLogs();
+            logs?.push({ url: '', body: undefined, response: '', status: undefined });
+            for (const entry of logs ?? []) {
+                const response: string = entry.response;
+                const status: number | undefined = entry.status;
+                // @ts-expect-error The host omits the log date.
+                entry.timestamp;
+                // @ts-expect-error The host exposes no error field.
+                entry.error;
+            }
+            await risuai.addProvider('test', async ({ mode }) => {
+                const version: 'v3' = mode;
+                return { success: true, content: '' };
+            });
+            const reply = await risuai.runLLMModel({ messages: [], mode: 'model' });
+            // @ts-expect-error Even a buffered reply wraps the text in a result object.
+            const raw: string = reply;
+            if (reply.type === 'streaming') {
+                const stream: ReadableStream<Record<string, string>> = reply.result;
+            } else if (reply.type === 'multiline') {
+                const lines: ['user' | 'char', string][] = reply.result;
+            } else {
+                const text: string = reply.result;
+            }
             const root = await risuai.getRootDocument();
             if (!root) return;
             const pending: Promise<SafeElement> = root.createElement('div');

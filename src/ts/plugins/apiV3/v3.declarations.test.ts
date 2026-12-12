@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { colorSchemeList } from "src/ts/gui/colorscheme";
 import type { RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginInstanceRecord, makeRisuaiAPIV3 } from "./v3.svelte";
@@ -119,6 +120,12 @@ describe("plugin v3 declarations", () => {
         expect(preview, "the summaries overload exposes lastMessagePreview").toBeDefined();
         expect(preview!.flags & ts.SymbolFlags.Optional).toBe(ts.SymbolFlags.Optional);
         expect(checker.typeToString(memberType(preview!))).toBe("string | undefined");
+    });
+
+    it("documents every color scheme the host accepts", () => {
+        const method = declaredInterface("RisuaiPluginAPI").getProperty("changeColorScheme")!;
+        const docs = ts.displayPartsToString(method.getDocumentationComment(checker));
+        expect(docs.match(/[\w-]+/g)).toEqual(expect.arrayContaining([...colorSchemeList, "custom"]));
     });
 
     it("matches the guest root methods and initialized properties", () => {
