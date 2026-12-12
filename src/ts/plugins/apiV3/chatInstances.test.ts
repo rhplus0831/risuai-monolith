@@ -1,8 +1,9 @@
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RisuPlugin } from "../../../../shared/plugins";
 import { acceptRemoteChat, forgetCharacterChats } from "../../storage/chatStore.svelte";
 import { installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
-import { jobHooks } from "../pluginHooks";
+import { jobHooks, type FingerprintedHook } from "../pluginHooks";
 import { reloadPluginsWhenIdle } from "../plugins.svelte";
 import { ControlledSandbox, guestStartup, sandboxes } from "./tests/controlledSandbox";
 import {
@@ -334,6 +335,45 @@ it("unloads a failed guest, clears its registrations and refuses later starts", 
     expect(send.instances[0].record.hooks.editoutput.size).toBe(0);
     expect(getChatInstance(plugin.name, a)).toBeUndefined();
     expect(ensureChatInstances(b).instances).toEqual([]);
+});
+
+it("replaces every sandbox on reload but reuses hook digests for unchanged scripts and languages", async () => {
+    const first = { ...plugin, name: "First", script: "const a = 1;" };
+    const second = { ...plugin, name: "Second", script: "const b = 2;" };
+    const register = (guests = sandboxes.slice(-2)) => {
+        for (const guest of guests) guest.api.addRisuScriptHandler("display", () => "");
+        return Array.from(
+            jobHooks("editdisplay"),
+            (hook: FingerprintedHook) => hook.transformFingerprint?.scriptDigest,
+        );
+    };
+    await loadV3Plugins([plugin, first, second]);
+    const mains = sandboxes.slice(-2);
+    await ensureChatInstances(a).wait;
+    const original = register(mains);
+    expect(original).toHaveLength(2);
+    for (const value of original) expect(value).toMatch(/^[a-f0-9]{64}$/);
+    const previous = [...sandboxes];
+    expect(previous).toHaveLength(6);
+
+    const digest = vi.spyOn(Sha256.prototype, "digestSync");
+    await loadV3Plugins([{ ...first }, { ...second }]);
+    for (const guest of previous) expect(guest.terminate).toHaveBeenCalledOnce();
+    expect(sandboxes).toHaveLength(8);
+    expect(register()).toEqual(original);
+    expect(digest).not.toHaveBeenCalled();
+
+    await loadV3Plugins([
+        { ...first, script: "const a = 3;" },
+        { ...second, scriptLanguage: "typescript" },
+    ]);
+    const changed = register();
+    expect(changed).toHaveLength(2);
+    for (const value of changed) {
+        expect(value).toMatch(/^[a-f0-9]{64}$/);
+        expect(original).not.toContain(value);
+    }
+    expect(digest).toHaveBeenCalledTimes(2);
 });
 
 it("defers reload through a chat binding and pending sandbox work, then replaces only the main guest", async () => {

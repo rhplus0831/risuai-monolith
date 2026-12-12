@@ -151,9 +151,9 @@ Chat-bound hook runners hand off their captured or supplied context through `inv
   identity, per-target results and errors, and the deadline. A timeout leaves a running handler in its context until it
   settles.
 - The `handlers` value sent to the server is a reload-stable fingerprint over the mode's ordered hooks (`handlerSet`).
-  `capturePluginIdentity` digests the script and language once per load. The main and chat instances share that
-  fingerprint and a separate lazy script hash for permission checks. `recordHookOwner` in
-  `src/ts/plugins/pluginHooks.ts` records the per-mode ordinal.
+  `capturePluginIdentity` reuses a digest across reloads for the same name, script and language. Main and chat instances
+  share it and a per-load lazy hash for permission checks. `recordHookOwner` in `src/ts/plugins/pluginHooks.ts` records
+  the per-mode ordinal.
 - Batches also key the document-local callback list, so a render after a plugin reload never joins work holding the old
   wrappers. What the fingerprint leaves out is in [author hooks](../plugin-api/hooks.md#script-handlers).
 - Tab `requestChatData` runs the before-request replacers on the prompt and the after-request replacers on a buffered

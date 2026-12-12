@@ -1107,18 +1107,27 @@ const forgetPluginPermissions = (pluginName: string) => {
 
 const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
 
-/** Share both hashes for the life of a main instance and its chat instances. Grants are still checked on demand. */
+type ScriptFingerprint = Pick<RisuPlugin, "script" | "scriptLanguage"> & { scriptDigest: string };
+
+function fingerprintScript(script: string, language: RisuPlugin["scriptLanguage"], previous?: ScriptFingerprint) {
+    if (previous && previous.script === script && previous.scriptLanguage === language) return previous.scriptDigest;
+    const hookHash = new Sha256();
+    hookHash.update(JSON.stringify([script, language ?? "javascript"]));
+    return Array.from(hookHash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Reuse only the hook fingerprint across reloads. The permission hash stays local to a main instance and its chats. */
 function capturePluginIdentity(
     { name, script }: Pick<RisuPlugin, "name" | "script">,
     language: RisuPlugin["scriptLanguage"],
+    previous?: ScriptFingerprint,
 ) {
-    const hookHash = new Sha256();
-    hookHash.update(JSON.stringify([script, language ?? "javascript"]));
     let permission: Promise<string> | undefined;
     return {
         name,
         script,
-        scriptDigest: Array.from(hookHash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+        scriptLanguage: language,
+        scriptDigest: fingerprintScript(script, language, previous),
         permissionHash: () =>
             (permission ??= scriptHash(script).catch((error) => {
                 permission = undefined;
@@ -3408,9 +3417,9 @@ const mainRole: PluginInstanceRole = { kind: "main" };
  * Creates one instance's API over its record: the record's context owner, the registry its script
  * handlers, replacers and chat listeners go to, and its unload callbacks. Wrapped hooks consume
  * `invokeHook`'s handoff before awaiting and keep it on this owner's stack until settlement, and
- * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record. The loaded
- * script and language are hashed once per load; each script hook keeps its first ordinal in
- * each mode for transform fingerprints. `role` selects the main profile unless given (`PluginInstanceRole`).
+ * are recorded with the owner (`recordHookOwner`). Reloading creates a fresh record even when the
+ * script fingerprint matches. Each script hook keeps its first ordinal in each mode for transform
+ * fingerprints. `role` selects the main profile unless given (`PluginInstanceRole`).
  */
 export const makeRisuaiAPIV3 = (
     iframe: HTMLIFrameElement,
@@ -5660,9 +5669,11 @@ provideJobChatInstances({ wanted: chatInstancesWanted, ensure: ensureChatInstanc
 export async function loadV3Plugins(plugins: RisuPlugin[]) {
     pluginLoadsRunning++;
     try {
+        const fingerprints = new Map<string, ScriptFingerprint>();
         await Promise.all(
-            [...v3PluginInstances].map(async (instance) => {
-                await unloadV3Plugin(instance.name);
+            [...v3PluginInstances].map(async ({ name, script, scriptLanguage, scriptDigest }) => {
+                fingerprints.set(name, { script, scriptLanguage, scriptDigest });
+                await unloadV3Plugin(name);
             }),
         );
 
@@ -5678,7 +5689,7 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
         }
         pluginEventListeners.length = 0;
 
-        const loadPromises = plugins.map((plugin) => executePluginV3(plugin));
+        const loadPromises = plugins.map((plugin) => executePluginV3(plugin, fingerprints.get(plugin.name)));
         await Promise.all(loadPromises);
     } finally {
         pluginLoadsRunning--;
@@ -5689,7 +5700,7 @@ export async function loadV3Plugins(plugins: RisuPlugin[]) {
  * Starts at most one sandbox per internal name. Resolution means the iframe was installed, not
  * that guest startup settled; boot observes `SandboxHost.startup` separately.
  */
-export async function executePluginV3(plugin: RisuPlugin) {
+export async function executePluginV3(plugin: RisuPlugin, previous?: ScriptFingerprint) {
     const executableScript =
         plugin.scriptLanguage === "typescript"
             ? await (await import("./transpiler")).pluginCodeTranspiler(plugin.script)
@@ -5702,7 +5713,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
     iframe.style.display = "none";
     document.body.appendChild(iframe);
     // Both the API and instance retain the script actually loaded, even if settings change later.
-    const identity = capturePluginIdentity(plugin, plugin.scriptLanguage);
+    const identity = capturePluginIdentity(plugin, plugin.scriptLanguage, previous);
     const record = createPluginInstanceRecord();
     const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity, record));
     host.onActivityChanged?.(() => {
