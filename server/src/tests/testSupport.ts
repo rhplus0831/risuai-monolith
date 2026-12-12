@@ -19,8 +19,9 @@ import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
 import type { MemoryTaskLimits } from "../prompt/memory/memoryTasks.ts";
 import type { ScriptWorkerTimingOptions } from "../scripts/workerPool.ts";
 import { allowTestLoopbackOrigin } from "../../../vitest.testNetwork.ts";
+import { waitFor } from "./waitFor.ts";
 
-export { allowTestLoopbackOrigin };
+export { allowTestLoopbackOrigin, waitFor };
 
 export const TEST_INDEX_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body></body></html>';
 
@@ -425,26 +426,6 @@ export function allowListenerOrigin(server: LoopbackListener): string {
     };
     server.once("close", unregister);
     return origin;
-}
-
-/**
- * Polls `condition` (awaited when it returns a promise) every `stepMs` until it holds. Without
- * `timeoutMs` there is no polling deadline of its own: the test's Vitest timeout reports a condition
- * that never holds as a failure, and a stall that only delays it fails nothing. A cap is for
- * slow-tier tests only; it yields one event-loop turn (`setImmediate`) and re-checks before it throws.
- */
-export async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs?: number, stepMs = 10) {
-    const deadline = timeoutMs === undefined ? Infinity : Date.now() + timeoutMs;
-    while (!(await condition())) {
-        if (Date.now() > deadline) {
-            await new Promise((resolve) => setImmediate(resolve));
-            if (await condition()) {
-                return;
-            }
-            throw new Error("waitFor: condition not met in time");
-        }
-        await new Promise((resolve) => setTimeout(resolve, stepMs));
-    }
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

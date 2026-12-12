@@ -1,4 +1,5 @@
-import { afterAll, afterEach, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { afterAll, afterEach, aroundEach, vi } from "vitest";
 import { installSelectiveModuleReset } from "./vitest.resetModules.ts";
 import { testNetwork } from "./vitest.testNetwork.ts";
 
@@ -86,6 +87,33 @@ function installHappyDomNodeNameShim(win: (Window & typeof globalThis) | undefin
 
 // `vi.resetModules()` keeps `node_modules` and `shared/` modules evaluated (see the file).
 installSelectiveModuleReset();
+
+// Server testSupport.waitFor also loads in plain Node. Keep Vitest out of that graph and
+// retain the caller's signal across concurrent tests and vi.resetModules().
+if (!globalThis.window) {
+    const polling = new AsyncLocalStorage<() => AbortSignal>();
+    const finished = AbortSignal.abort();
+    Reflect.set(globalThis, Symbol.for("risu.test.pollSignal"), () => polling.getStore()?.());
+    aroundEach(async (runTest, { signal }) => {
+        // Vitest can retry a timed-out test with the previous attempt's already-aborted signal.
+        const parent = signal.aborted ? undefined : signal;
+        let end: AbortController | undefined;
+        let current: AbortSignal | undefined;
+        const forWait = () => {
+            if (current) return current;
+            end = new AbortController();
+            current = parent ? AbortSignal.any([parent, end.signal]) : end.signal;
+            return current;
+        };
+        try {
+            await polling.run(forWait, runTest);
+        } finally {
+            // A late continuation might even start its first poll after teardown.
+            current ??= parent?.aborted ? parent : finished;
+            end?.abort();
+        }
+    }, 0);
+}
 
 await installTestNetworkGuard();
 
