@@ -159,7 +159,8 @@ fallback, `fileSources` in `src/ts/globalApi.svelte.ts` tracks pins and holds. S
 ### Thumbnail cache
 
 Derived WebP entries and deterministic original-image decisions survive restart under `cache/thumbnails/`, outside asset
-listing, exports, snapshots and restore. See `server/src/http/assetThumbnails.ts` `createThumbnailService` for cache
+listing, exports, snapshots and restore. A requested size that would produce a long side over WebP's 16,383-pixel limit
+gets an original-image marker for that size. See `server/src/http/assetThumbnails.ts` `createThumbnailService` for cache
 identity and source-handle ownership, and `removeKey` and `sweep` for cleanup. The default LRU limits are 256 MiB and
 4,000 entries, including original-image markers; `maxBytes` and `maxEntries` override them. Mutable storage writes
 invalidate that key's entries, and [storage maintenance](self-host-server.md#storage-maintenance) repeats the sweep

@@ -372,6 +372,35 @@ describe("asset thumbnails", () => {
         expect(loader).not.toHaveBeenCalled();
     });
 
+    it("caches originals only for sizes whose long side would exceed WebP's limit", async () => {
+        const observed = encoder();
+        const s = await server({ loadSharp: observed.loadSharp });
+        for (const [key, width, height, size] of [
+            ["assets/wide.png", 16_448, 257, 256],
+            ["assets/tall.png", 513, 16_416, 512],
+        ] as const) {
+            await s.write(key, await png(width, height));
+            await redirect(await s.read(key, {}, size), key);
+            const marker = entryName(key, await sourceStat(s, key), size, "orig");
+            expect(await fs.readFile(cacheFile(s, marker))).toEqual(Buffer.alloc(0));
+        }
+        expect(observed.encode).not.toHaveBeenCalled();
+        const smaller = await s.read("assets/tall.png", {}, 256);
+        expect(await sharp(Buffer.from(await smaller.arrayBuffer())).metadata()).toMatchObject({
+            format: "webp",
+            width: 256,
+            height: 8192,
+        });
+        const boundary = "assets/boundary-wide.png";
+        await s.write(boundary, await png(16_447, 257));
+        const webp = await s.read(boundary);
+        expect(await sharp(Buffer.from(await webp.arrayBuffer())).metadata()).toMatchObject({
+            format: "webp",
+            width: 16_383,
+            height: 256,
+        });
+    });
+
     it("uses verified or full-stat variant validators without matching originals, other sizes, or other versions", async () => {
         const s = await server();
         const bytes = await png();

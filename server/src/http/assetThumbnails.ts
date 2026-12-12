@@ -25,6 +25,7 @@ import { isMissingFileError } from "./recordStream.ts";
 export { THUMBNAIL_VERSION } from "../../../shared/assetThumbnails.ts";
 const MAX_INPUT_BYTES = 32n * 1024n * 1024n;
 const MAX_INPUT_PIXELS = 40_000_000;
+const MAX_WEBP_DIMENSION = 16_383;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const ENTRY_NAME = /^([0-9a-f]{64})-w(256|512)-v([1-9]\d*)-(\d+--?\d+-\d+-\d+)\.(webp|orig)$/;
 
@@ -182,8 +183,9 @@ async function sourceBytes({ handle, stat }: ThumbnailRequest["source"]): Promis
  * `get` decides `original` (an `.orig` marker, cached like a WebP) for an empty source or one over
  * `MAX_INPUT_BYTES`, one that is not a PNG, JPEG, GIF, WebP, or AVIF by its signature or that sharp
  * reports as an unsupported format or over its pixel limit, one over `MAX_INPUT_PIXELS`, an animated
- * one (`pages > 1`, or a PNG with `acTL` before its first `IDAT`), and one whose short side is at most
- * the requested size. Otherwise the WebP's short side is that size. An encoder that fails to load is
+ * one (`pages > 1`, or a PNG with `acTL` before its first `IDAT`), one whose short side is at most the
+ * requested size, or one whose resized long side exceeds WebP's dimension limit. Otherwise the WebP's
+ * short side is the requested size. An encoder that fails to load is
  * remembered, so every later generation rejects with `ThumbnailsUnavailable`; a full wait queue rejects
  * with `ThumbnailBusy`. No failure writes a cache entry.
  */
@@ -377,11 +379,13 @@ export function createThumbnailService(options: ThumbnailOptions & { savePath: s
         if (!width || !height) {
             throw new Error("Thumbnail source has no image dimensions");
         }
+        const shortSide = Math.min(width, height);
         if (
             width * height > MAX_INPUT_PIXELS ||
             (pages ?? 1) > 1 ||
             isAnimatedPng(bytes) ||
-            Math.min(width, height) <= size
+            shortSide <= size ||
+            Math.round((Math.max(width, height) * size) / shortSide) > MAX_WEBP_DIMENSION
         ) {
             return publish(key, base, null);
         }
