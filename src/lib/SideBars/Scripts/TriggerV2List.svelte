@@ -40,8 +40,8 @@
      *
      * `deleteEffect`, `copyEffect`, `getInsertIndent`, and `getBlockRange` must keep paired
      * `v2EndIndent` entries and indentation intact through block edits, copies, and moves.
-     * Saving a new `v2If`, `v2IfAdvanced`, `v2Loop`, `v2Else`, or `v2LoopNTimes` generates its
-     * closing `v2EndIndent` at indent + 1, with `endOfLoop` for either loop type.
+     * Saving an If or loop generates its closing `v2EndIndent` at indent + 1, with `endOfLoop`
+     * for either loop type. The If form's `addElse` creates a paired `v2Else` and its closing row.
      */
 
     interface Props {
@@ -567,21 +567,43 @@
         }
     });
 
-    $effect(() => {
-        if (menuMode === 0 && selectedIndex >= 0 && value && value.length > selectedIndex) {
-            setTimeout(() => updateGuideLines(), 10);
-            setTimeout(() => updateGuideLines(), 50);
-        }
-    });
-
-    $effect(() => {
-        if (selectedIndex >= 0 && value && value[selectedIndex]?.effect) {
-            value[selectedIndex].effect.length;
-            if (menuMode === 0) {
-                setTimeout(() => updateGuideLines(), 10);
-                setTimeout(() => updateGuideLines(), 100);
+    // Find each opener's next matching close once, including for incomplete or nested blocks.
+    const guideBlocks = $derived.by(() => {
+        const closes = new Map<number, number>();
+        const blocks: { start: number; end: number; indent: number }[] = [];
+        for (let i = selectedEffects.length - 1; i >= 0; i--) {
+            const effect = selectedEffects[i] as triggerEffectV2;
+            if (effect?.type === "v2EndIndent") {
+                closes.set(effect.indent, i);
+            } else if (opensBlock(effect?.type)) {
+                const indent = effectDisplayIndent(effect.indent);
+                const end = closes.get(indent + 1);
+                if (end !== undefined) blocks.push({ start: i, end, indent });
             }
         }
+        return blocks.reverse();
+    });
+
+    type GuideLine = { indent: number; top: number; bottom: number };
+    let guideLines = $state.raw<GuideLine[]>([]);
+    // Measure after the list's DOM updates. All blocks share the same scroll origin.
+    $effect(() => {
+        const pane = menu0Container;
+        if (!pane) return;
+        void guideLineKey;
+        const lines: GuideLine[] = [];
+        if (guideBlocks.length) {
+            const origin = pane.getBoundingClientRect().top - pane.scrollTop;
+            for (const { start, end, indent } of guideBlocks) {
+                const first = effectElements[start]?.getBoundingClientRect();
+                const last = effectElements[end]?.getBoundingClientRect();
+                if (!first?.width || !first.height || !last?.width || !last.height) continue;
+                const top = first.bottom - origin;
+                const bottom = last.top - origin + last.height / 2;
+                if (bottom > top) lines.push({ indent, top, bottom });
+            }
+        }
+        guideLines = lines;
     });
 
     const getFilteredTriggers = () => {
@@ -742,12 +764,6 @@
                     target: "",
                     sourceType: "value",
                     source: "",
-                };
-                break;
-            case "v2Else":
-                editTrigger = {
-                    type: "v2Else",
-                    indent: 0,
                 };
                 break;
             case "v2Loop":
@@ -2862,46 +2878,16 @@
                                 }
                             }}
                         >
-                            {#key guideLineKey}
-                                {#each selectedEffects as effect, i}
-                                    {#if opensBlock(effect?.type)}
-                                        {@const blockIndent = effectDisplayIndent((effect as triggerEffectV2).indent)}
-                                        {@const endIndex = selectedEffects.findIndex(
-                                            (e, idx) =>
-                                                idx > i && e?.type === "v2EndIndent" && e.indent === blockIndent + 1,
-                                        )}
-                                        {#if endIndex !== -1 && effectElements[i] && effectElements[endIndex] && menu0Container}
-                                            {@const startElement = effectElements[i]}
-                                            {@const endElement = effectElements[endIndex]}
-                                            {@const startRect = startElement.getBoundingClientRect()}
-                                            {@const endRect = endElement.getBoundingClientRect()}
-                                            {@const containerRect = menu0Container.getBoundingClientRect()}
-                                            {#if startRect.width > 0 && endRect.width > 0 && startRect.height > 0 && endRect.height > 0}
-                                                {@const startTop =
-                                                    startRect.bottom - containerRect.top + menu0Container.scrollTop}
-                                                {@const endTop =
-                                                    endRect.top -
-                                                    containerRect.top +
-                                                    menu0Container.scrollTop +
-                                                    endRect.height * 0.5}
-                                                {#if endTop > startTop}
-                                                    <div
-                                                        class="absolute w-px bg-gray-600 opacity-40"
-                                                        style="left: {0.5 +
-                                                            blockIndent * 1}rem; top: {startTop}px; height: {endTop -
-                                                            startTop}px;"
-                                                    ></div>
-                                                    <div
-                                                        class="absolute h-px bg-gray-600 opacity-40"
-                                                        style="left: {0.5 +
-                                                            blockIndent * 1}rem; top: {endTop}px; width: 0.5rem;"
-                                                    ></div>
-                                                {/if}
-                                            {/if}
-                                        {/if}
-                                    {/if}
-                                {/each}
-                            {/key}
+                            {#each guideLines as { indent, top, bottom }}
+                                <div
+                                    class="absolute w-px bg-gray-600 opacity-40"
+                                    style="left: {0.5 + indent}rem; top: {top}px; height: {bottom - top}px;"
+                                ></div>
+                                <div
+                                    class="absolute h-px bg-gray-600 opacity-40"
+                                    style="left: {0.5 + indent}rem; top: {bottom}px; width: 0.5rem;"
+                                ></div>
+                            {/each}
 
                             {#each selectedEffects as effect, i}
                                 <div

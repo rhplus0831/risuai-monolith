@@ -91,6 +91,10 @@ it("cancels a V2 import when selection changes while the file is being read", as
         { comment: "a event", type: "manual", conditions: [], effect: [] },
     ];
     flushSync();
+    // The first V2 selection starts the editor import.
+    expect(button(language.edit)).toBeUndefined();
+    await vi.dynamicImportSettled();
+    flushSync();
     button(language.edit).click();
     flushSync();
     const before = scripts();

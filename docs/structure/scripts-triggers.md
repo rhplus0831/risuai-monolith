@@ -40,7 +40,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `server/src/prompt/commands.ts` executes trigger slash commands (`createCommandExecutor`). Both use
   `isRetiredMultisend` from `shared/slashCommands.ts`.
 - `src/lib/SideBars/Scripts/RegexData.svelte`, `src/lib/SideBars/Scripts/RegexList.svelte`: the regex editor.
-- `src/lib/SideBars/Scripts/TriggerList.svelte`: picks the editor mode (v2 or Lua); `triggerLegacyUnsupported`.
+- `src/lib/SideBars/Scripts/TriggerList.svelte` selects v2 or Lua, shows `triggerLegacyUnsupported` for legacy triggers
+  and loads the v2 editor on first use through `lazyComponent`.
 - `src/lib/SideBars/Scripts/TriggerV2List.svelte`: the v2 editor. `effectCategories`, `checkSupported`,
   `makeDefaultEditType`, and the block helpers `deleteEffect`, `copyEffect`, `getInsertIndent`, `getBlockRange`.
 - `src/lib/SideBars/Scripts/triggerEffectDisplay.ts`: the v2 effect list's summary markup (`formatEffectDisplay`, given
@@ -168,7 +169,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `edittrans`. Other `edittrans` changes refresh immediately. Name changes keep the rows mounted.
 - V2 JSON uploads reject the whole file if an effect lacks a nonempty string type or supplies a nonnumeric indent.
   Stored rows without a usable type stay removable. The editor suspends effect moves and clipboard operations for that
-  trigger until those rows are removed. Summaries, closing rows and guides use `effectDisplayIndent`.
+  trigger until those rows are removed. Summaries, closing rows and guides use `effectDisplayIndent`. The editor matches
+  each block to the next closing row at its body indent and measures the guides after DOM updates.
 - `leaveEffectList` captures both panes' scroll positions before the palette or edit form replaces them. Switching
   triggers resets the effect pane.
 - Runtime variables live under `chat.scriptstate["$" + key]`. See `chatVarText` in `server/src/lua/bindings.ts` for

@@ -1,3 +1,9 @@
+<script module lang="ts">
+    import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
+
+    const v2Editor = lazyComponent(() => import("./TriggerV2List.svelte"));
+</script>
+
 <script lang="ts">
     import type { triggerscript } from "src/ts/storage/database.svelte";
     import { language } from "src/lang";
@@ -6,7 +12,6 @@
     import Button from "src/lib/UI/GUI/Button.svelte";
     import { openURL } from "src/ts/globalApi.svelte";
     import { hubURL } from "src/ts/characterCards";
-    import TriggerV2List from "./TriggerV2List.svelte";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import { onDestroy } from "svelte";
 
@@ -123,7 +128,9 @@
         }}>{language.helpBlock}</Button
     >
 {:else if value?.[0]?.effect?.[0]?.type === "v2Header"}
-    <TriggerV2List bind:value {lowLevelAble} {popupEditorContext} />
+    {#if v2Editor.component}
+        <v2Editor.component bind:value {lowLevelAble} {popupEditorContext} />
+    {/if}
 {:else if value && value.length > 0}
     <span class="text-draculared">{language.triggerLegacyUnsupported}</span>
 {/if}

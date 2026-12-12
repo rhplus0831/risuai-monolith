@@ -135,6 +135,47 @@ it.each([null, { indent: 1 }, { type: 5, indent: 1 }])(
     },
 );
 
+it("measures nested guides once per selection, effect insertion and resize", async () => {
+    const props = openTriggerEditor(
+        { comment: "Empty", type: "manual", conditions: [], effect: [] },
+        {
+            comment: "Nested",
+            type: "manual",
+            conditions: [],
+            effect: [
+                { type: "v2Loop", indent: 0 },
+                { type: "v2Loop", indent: 1 },
+                { type: "v2EndIndent", indent: 2, endOfLoop: true },
+                { type: "v2EndIndent", indent: 1, endOfLoop: true },
+            ],
+        },
+    );
+    await vi.runAllTimersAsync();
+    const pane = button("...")!.parentElement!;
+    const bounds = vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 10, 200, 200));
+    vi.spyOn(HTMLButtonElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLButtonElement,
+    ) {
+        const index = [...pane.querySelectorAll("button.text-purple-500")].indexOf(this);
+        return new DOMRect(0, 10 + index * 20, 200, 20);
+    });
+    async function checkGuides(heights: string[]) {
+        flushSync();
+        await vi.runAllTimersAsync();
+        flushSync();
+        const guides = pane.querySelectorAll<HTMLDivElement>("div.absolute.w-px");
+        expect([...guides].map((guide) => guide.style.height)).toEqual(heights);
+        expect.soft(bounds).toHaveBeenCalledTimes(1);
+        bounds.mockClear();
+    }
+    click(button("Nested")!);
+    await checkGuides(["50px", "10px"]);
+    props.value[2].effect.splice(2, 0, { type: "v2Comment", value: "Note", indent: 2 });
+    await checkGuides(["70px", "30px"]);
+    window.dispatchEvent(new Event("resize"));
+    await checkGuides(["70px", "30px"]);
+});
+
 it("restores the trigger and effect list positions on returning from the palette and resets effects for another trigger", () => {
     openTriggerEditor(
         { comment: "First", type: "manual", conditions: [], effect: [] },
@@ -242,6 +283,24 @@ it("keeps a blank Run Trigger target inert when an unnamed trigger receives a na
     flushSync();
     expect(props.value[1].comment).toBe("Reset");
     expect(props.value[2].effect[0]).toMatchObject({ target: "" });
+});
+
+it("creates an Else block through the If form", () => {
+    const props = openTriggerEditor({ comment: "Branch", type: "manual", conditions: [], effect: [] });
+    const add = button("...")!;
+    click(add);
+    click(add);
+    expect(button(language.triggerDesc.v2Else)).toBeUndefined();
+    click(button(language.triggerDesc.v2IfAdvanced)!);
+    document.querySelector<HTMLInputElement>(`input[alt="${language.triggerInputLabels.addElse}"]`)!.click();
+    flushSync();
+    click(button("Save")!);
+    expect(props.value[1].effect).toMatchObject([
+        { type: "v2IfAdvanced", indent: 0 },
+        { type: "v2EndIndent", indent: 1 },
+        { type: "v2Else", indent: 0 },
+        { type: "v2EndIndent", indent: 1 },
+    ]);
 });
 
 it.each(["paste", "palette"])(
