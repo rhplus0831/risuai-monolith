@@ -224,24 +224,15 @@ export function createCommandExecutor(host: CommandHost) {
                 } catch {}
                 return pipe;
             }
-            case "setvar": {
-                const value = arg;
-                // Merged into the variables as stored at the write.
-                services.writeChat((chat) => {
-                    const scriptstate = { ...(chat.scriptstate ?? {}) };
-                    scriptstate["$" + namedArg["key"]] = value;
-                    return [{ op: "meta", set: { scriptstate } }];
-                }, ctx);
-                return "";
-            }
+            case "setvar":
             case "addvar": {
-                const value = arg;
+                const key = "$" + namedArg["key"];
+                // Read and merge at the write boundary, including after a retry.
                 services.writeChat((chat) => {
-                    const scriptstate = { ...(chat.scriptstate ?? {}) };
-                    scriptstate["$" + namedArg["key"]] = (
-                        Number(scriptstate["$" + namedArg["key"]]) + Number(value)
-                    ).toString();
-                    return [{ op: "meta", set: { scriptstate } }];
+                    const stored = chat.scriptstate?.[key];
+                    const value = commandName === "addvar" ? (Number(stored) + Number(arg)).toString() : arg;
+                    if (stored === value) return null;
+                    return [{ op: "meta", set: { scriptstate: { ...chat.scriptstate, [key]: value } } }];
                 }, ctx);
                 return "";
             }

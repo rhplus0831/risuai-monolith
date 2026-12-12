@@ -273,6 +273,18 @@ describe("the command executor", () => {
         expect(s.texts()).toEqual(expected);
     });
 
+    it("keeps the chat revision for equal variable commands and advances it for a change", async () => {
+        const s = setup();
+        await s.run("/setvar key=n 2");
+        const revision = s.read().revision;
+        const write = vi.spyOn(s.store, "applyChanges");
+        expect(await s.run("/setvar key=n 2 | /addvar key=n 0 | /getvar key=n")).toBe("2");
+        expect(write).not.toHaveBeenCalled();
+        expect(s.read().revision).toBe(revision);
+        expect(await s.run("/addvar key=n 1 | /getvar key=n")).toBe("3");
+        expect(s.read().revision).not.toBe(revision);
+    });
+
     it("merges `/setvar` and `/addvar` into the variables as stored at the write, keeping a key added during a question, and `/getvar` reads it", async () => {
         const s = setup();
         s.state.answer = async () => {
