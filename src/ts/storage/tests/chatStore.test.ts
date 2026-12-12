@@ -60,7 +60,6 @@ describe("loading chat summaries", () => {
         "keeps the server tail activity (%s) across an older window and eviction",
         async (time) => {
             const { chat, server, ref, commit } = await boot();
-            onTestFinished(() => server.close());
             chat.replaceChat(ref, {
                 ...chat.findChat(ref)!,
                 message: Array.from({ length: 120 }, (_, index) => ({
@@ -117,7 +116,6 @@ describe("loading chat summaries", () => {
 
     it("shares a single body request between concurrent callers for the same chat", async () => {
         const { chat, server, ref } = await boot();
-        onTestFinished(() => server.close());
         assembleSummaries(chat, server);
         expect(chat.findChat(ref)).toBeUndefined();
         const { read, release } = holdChatRead(server);
@@ -135,7 +133,6 @@ describe("loading chat summaries", () => {
 
     it.each(["direct", "joined"])("keeps an earlier owner's %s read out of a reassembled summary", async (mode) => {
         const { chat, server, ref } = await boot();
-        onTestFinished(() => server.close());
         assembleSummaries(chat, server);
         const { read, release } = holdChatRead(server);
 
@@ -154,7 +151,6 @@ describe("loading chat summaries", () => {
 
     it.each(["reset", "reopen", "add"])("rechecks the list after completing a held window (%s)", async (change) => {
         const { chat, server, ref, character } = await boot();
-        onTestFinished(() => server.close());
         expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
         const { read, release } = holdChatRead(server);
         const loading = chat.loadChats("c");
@@ -188,7 +184,6 @@ describe("loading chat summaries", () => {
 
     it("retries a missing body reply overtaken by a newer trash revision without dropping the member", async () => {
         const { chat, server, ref, commit } = await boot();
-        onTestFinished(() => server.close());
         chat.createChat("c", { id: "j", name: "Sibling", note: "", localLore: [], message: [] });
         commit();
         assembleSummaries(chat, server);
@@ -222,7 +217,6 @@ describe("loading chat summaries", () => {
 
     it("loads a body only once it covers the receipt for a summary edit saved on a stale base", async () => {
         const { chat, server, ref, commit } = await boot();
-        onTestFinished(() => server.close());
         assembleSummaries(chat, server);
         const baseRevision = server.chat("c", "k")!.revision;
         server.chatBatch([
@@ -247,7 +241,6 @@ describe("loading chat summaries", () => {
 
     it("loads messages while preserving an in-flight rename and pin removal from the summary", async () => {
         const { chat, server, ref, take, apply, ack } = await boot();
-        onTestFinished(() => server.close());
         const baseRevision = server.chat("c", "k")!.revision;
         server.chatBatch([
             { characterId: "c", chatId: "k", baseRevision, ops: [{ op: "meta", set: { pinned: true } }] },
@@ -274,32 +267,28 @@ describe("idle refresh work", () => {
     it("reports work exactly when a loaded or summary refresh is eligible", async () => {
         for (const state of ["unmarked", "loaded", "summary", "inflight"] as const) {
             const { chat, server, ref, take } = await boot();
-            try {
-                if (state === "summary") {
-                    const read = server.store.readKinds([server.kind("characters")], { chatSummaries: true });
-                    chat.assembleChats([{ chaId: "c" }], read.chatSummaries!, read.chatOrders!);
-                }
-                if (state === "inflight") {
-                    chat.setChatMeta(ref, { note: "saving" });
-                    expect(take().groups).toHaveLength(1);
-                }
-                if (state !== "unmarked") expect(chat.markChatStale(ref)).toBe(true);
-
-                // Probe first: the full-list readers must not settle anything on its behalf.
-                const hasWork = chat.hasIdleRefresh();
-                const chats = chat.idleChatRefreshes();
-                const summaries = chat.idleSummaryRefreshes();
-                expect(chats, state).toEqual(state === "loaded" ? [ref] : []);
-                expect(summaries, state).toEqual(state === "summary" ? ["c"] : []);
-                expect(hasWork, state).toBe(chats.length > 0 || summaries.length > 0);
-            } finally {
-                server.close();
+            if (state === "summary") {
+                const read = server.store.readKinds([server.kind("characters")], { chatSummaries: true });
+                chat.assembleChats([{ chaId: "c" }], read.chatSummaries!, read.chatOrders!);
             }
+            if (state === "inflight") {
+                chat.setChatMeta(ref, { note: "saving" });
+                expect(take().groups).toHaveLength(1);
+            }
+            if (state !== "unmarked") expect(chat.markChatStale(ref)).toBe(true);
+
+            // Probe first: the full-list readers must not settle anything on its behalf.
+            const hasWork = chat.hasIdleRefresh();
+            const chats = chat.idleChatRefreshes();
+            const summaries = chat.idleSummaryRefreshes();
+            expect(chats, state).toEqual(state === "loaded" ? [ref] : []);
+            expect(summaries, state).toEqual(state === "summary" ? ["c"] : []);
+            expect(hasWork, state).toBe(chats.length > 0 || summaries.length > 0);
         }
     });
 
     it("drops answered notices even when another stale chat makes the probe return early", async () => {
-        const { chat, server, ref, take, apply, ack, commit } = await boot();
+        const { chat, ref, take, apply, ack, commit } = await boot();
         const other = { chaId: "c", chatId: "j" };
         chat.createChat("c", { id: "j", name: "J", message: [] } as any);
         commit();
@@ -315,14 +304,12 @@ describe("idle refresh work", () => {
 
         expect(chat.chatNoticeSeq(ref)).toBe(0);
         expect(chat.idleChatRefreshes()).toEqual([other]);
-        server.close();
     });
 });
 
 describe("chat membership", () => {
     it("rejects a collection captured before permanent deletion of a chat with a sibling", async () => {
         const { chat, server, ref, commit } = await boot();
-        onTestFinished(() => server.close());
         chat.createChat("c", { id: "j", name: "Sibling", note: "", localLore: [], message: [] });
         commit();
         const marked = trashOnServer(server, ref);
@@ -387,7 +374,6 @@ describe("chat membership", () => {
         chat.installCharacterChats("c", [input("recreated")] as any, character());
         expect((await chat.ensureChatLoaded(at("recreated")))?.id).toBe("recreated");
         expect(await chat.ensureChatLoaded(at("replacement"))).toBeUndefined();
-        server.close();
     });
 
     it("updates reactive refresh readers after a same-length membership replacement", async () => {
@@ -417,7 +403,6 @@ describe("chat membership", () => {
             expect(chat.idleSummaryRefreshes()).toEqual(["c"]);
         } finally {
             probe.dispose();
-            server.close();
         }
     });
 });
@@ -1005,7 +990,6 @@ describe("mirror and queue", () => {
 describe("taking chat work", () => {
     it("keeps the newer text edit last when an unsent save is requeued", async () => {
         const { chat, server, ref, take, commit } = await boot();
-        onTestFinished(() => server.close());
         chat.setMessageText(ref, "a", "Earlier edit");
         const unsent = take();
         chat.setMessageText(ref, "a", "Later edit");

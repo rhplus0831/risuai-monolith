@@ -9,9 +9,7 @@ const { serverHolder } = vi.hoisted(() => ({
 }));
 
 vi.mock("../serverAuth", async () =>
-    (await import("./serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init) => serverHolder.current!.fetch(path, init),
-    }),
+    (await import("./chatStoreDependencyMocks")).createChatStoreAuthMock(serverHolder),
 );
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
@@ -142,10 +140,6 @@ describe("windowed chat open, ownership transfer, and lazy heavy metadata", () =
 describe("recovery of held chat windows", () => {
     setupChatStoreTests(serverHolder);
     beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
-    afterEach(() => {
-        serverHolder.current?.close();
-        serverHolder.current = null;
-    });
 
     async function windowed(start = 100, end = 300, meta: Partial<Omit<Chat, "message">> = {}, spareChats = 0) {
         const server = await StoreBackedServer.create();
@@ -600,8 +594,7 @@ describe("recovery of held chat windows", () => {
 
     it("counts optimistic append, removal and restoration in tail and middle-window coordinates", async () => {
         for (const end of [200, 300]) {
-            const h = await windowed(100, end);
-            const { chat, ref, server } = h;
+            const { chat, ref } = await windowed(100, end);
             const expected = (totalMessages: number) => ({ startIndex: 100, totalMessages, partial: true });
             expect(chat.chatCoordinates(ref)).toEqual(expected(300));
             chat.appendMessage(ref, { chatId: "local", role: "user", data: "Local" });
@@ -614,13 +607,11 @@ describe("recovery of held chat windows", () => {
             expect(chat.chatCoordinates(ref)).toEqual(expected(299));
             expect(chat.restoreUnsentRemoval(ref, chat.chatOwnerToken(ref.chaId), `m${end - 2}`, removed)).toBe(true);
             expect(chat.chatCoordinates(ref)).toEqual(expected(301));
-            server.close();
-            serverHolder.current = null;
         }
     });
 
     it("distinguishes unloaded OOC anchors from gone ones and counts messages beyond the held window", async () => {
-        const { chat, ref, server } = await windowed(100, 200);
+        const { chat, ref } = await windowed(100, 200);
         const { oocAnchorKnowledge, oocAnchorExists, oocMessagesAfterAnchor } =
             await import("../../ooc/oocSession.svelte");
         chat.setChatMeta(ref, { oocSegment: { id: "segment", anchorMessageId: "m50" } });
@@ -636,8 +627,6 @@ describe("recovery of held chat windows", () => {
         chat.setChatMeta(ref, { oocSegment: { id: "segment", anchorMessageId: null } });
         expect(oocMessagesAfterAnchor(ref)).toBe(301);
         // A complete transcript can establish absence, rather than merely an unloaded position.
-        server.close();
-        serverHolder.current = null;
         const complete = await windowed(0, 300);
         const fullOoc = await import("../../ooc/oocSession.svelte");
         complete.chat.setChatMeta(complete.ref, { oocSegment: { id: "segment", anchorMessageId: "missing" } });

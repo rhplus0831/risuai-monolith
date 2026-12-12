@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, vi } from "vitest";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -19,10 +19,15 @@ export const texts = (chat: { message: readonly { data: string }[] } | undefined
  * Boots the module the way `loadData` does against `server` (a character `c` with chat `k` holding
  * messages a, b, c unless the server already has data): read, seed, assemble, select.
  */
-export async function boot(server?: StoreBackedServer) {
+export async function boot(existing?: StoreBackedServer) {
     vi.resetModules();
-    server ??= await StoreBackedServer.create();
+    const server = existing ?? (await StoreBackedServer.create());
     serverHolder.current = server;
+    // A test may reboot the same server or switch to another one before it finishes.
+    onTestFinished(() => {
+        if (serverHolder.current === server) serverHolder.current = null;
+        server.close();
+    });
     const characters = server.kind("characters");
     if (!server.record("characters", "c")) {
         server.store.applyChanges({

@@ -744,7 +744,7 @@ describe("message positions", () => {
         { placement: "at the tail", anchor: undefined, expectedPosition: 3 },
         { placement: "between a and b", anchor: { after: "a" }, expectedPosition: 1 },
     ])("updates reactive reads when a missing id is inserted $placement", async ({ anchor, expectedPosition }) => {
-        const { chat, ref, server } = await boot();
+        const { chat, ref } = await boot();
         const { createProbe } = await import("./reactiveProbe.svelte");
         const { flushSync } = await import("svelte");
         // Start with a cached index so the reads depend on the miss itself.
@@ -771,7 +771,6 @@ describe("message positions", () => {
             derivedPosition.dispose();
             position.dispose();
             row.dispose();
-            server.close();
         }
     });
 
