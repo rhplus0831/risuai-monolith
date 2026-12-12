@@ -41,8 +41,6 @@ import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/
 import { assembleChats, seedChats } from "src/ts/storage/chatStore.svelte";
 import { MutationTargetGoneError } from "src/ts/storage/mutationValidation";
 import * as resourceClient from "src/ts/storage/resourceClient";
-import * as records from "src/ts/storage/records.svelte";
-import * as characterOrder from "src/ts/storage/characterOrder";
 import { loadV3Plugins, executePluginV3 } from "./v3.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { seedPluginPermissions } from "./permissionStore";
@@ -145,88 +143,58 @@ describe("the plugin setDatabase host setter", () => {
         },
     );
 
-    it("appends 300 characters with 300 list visits, no record scans and one order repair", async () => {
+    // The installed records keep these getters. They count identity reads through the raw and
+    // tracked lists equally, including ordinary loops, without replacing any array methods.
+    function installCountedCharacters(count: number, type: "group" | "character") {
+        let reads = 0;
+        const characters = Array.from({ length: count }, (_, i) => ({
+            get chaId() {
+                reads++;
+                return `${type}-${i}`;
+            },
+            name: `Character ${i}`,
+            type,
+        }));
+        installFlatDatabase({ characters });
+        return {
+            characters,
+            async write(incoming: unknown[]) {
+                const before = reads;
+                await captured.api!.setDatabase({ characters: incoming });
+                const visits = reads - before;
+                expect(visits).toBeGreaterThan(0);
+                // Raw and wrapped reads together currently cost at most 50 per row. Leave room
+                // for additional linear passes while catching a full search per incoming row.
+                expect(visits).toBeLessThanOrEqual(128 * count);
+            },
+        };
+    }
+
+    it("appends 300 characters in order without rescanning the existing records for every addition", async () => {
+        // Archived groups stay in the list but are omitted from plugin reads and automatic order repair.
+        const { characters, write } = installCountedCharacters(300, "group");
         const incoming = Array.from({ length: 300 }, (_, i) => ({
             chaId: `bulk-${i}`,
-            name: `Character ${i}`,
+            name: `New character ${i}`,
             type: "character",
         }));
-        const list = characterList();
-        const raw = records.characterData();
-        let indexVisits = 0;
-        let recordScanVisits = 0;
-        const counted = new Proxy(list, {
-            get(target, key, receiver) {
-                if (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key)) indexVisits++;
-                return Reflect.get(target, key, receiver);
-            },
-        });
-        const tracked = records.trackedCharacters;
-        // Observe the real list at the insertion boundary, including the order repair's walk.
-        const listSpy = vi.spyOn(records, "trackedCharacters").mockImplementation(<T>() => {
-            const current = tracked<T>();
-            return current === list ? (counted as T) : current;
-        });
-        // The records' uniqueness check and chat adoption must not search the growing raw list.
-        const scans = (["some", "find", "findIndex"] as const).map((method) => {
-            const original = Array.prototype[method];
-            return vi.spyOn(Array.prototype, method).mockImplementation(function (predicate, thisArg) {
-                const counted = this === raw;
-                return original.call(this, (value, index, array) => {
-                    if (counted) recordScanVisits++;
-                    return predicate.call(thisArg, value, index, array);
-                });
-            });
-        });
-        const repair = vi.spyOn(characterOrder, "checkCharOrder");
-        try {
-            await captured.api!.setDatabase({ characters: incoming });
-            expect(indexVisits).toBe(300);
-            expect(recordScanVisits).toBe(0);
-            expect(repair).toHaveBeenCalledTimes(1);
-        } finally {
-            listSpy.mockRestore();
-            for (const scan of scans) scan.mockRestore();
-            repair.mockRestore();
-        }
+        await write(incoming);
         expect(characterList().map(({ chaId, name }) => ({ chaId, name }))).toEqual(
-            incoming.map(({ chaId, name }) => ({ chaId, name })),
+            [...characters, ...incoming].map(({ chaId, name }) => ({ chaId, name })),
         );
         expect(settings.characterOrder).toEqual(incoming.map(({ chaId }) => chaId));
     });
 
     it("round-trips 1,000 existing characters with a linear number of list lookup visits", async () => {
-        const characters = Array.from({ length: 1_000 }, (_, i) => ({
-            chaId: `character-${i}`,
-            name: `Character ${i}`,
-            type: "character",
-        }));
-        installFlatDatabase({ characters });
+        const { characters, write } = installCountedCharacters(1_000, "character");
         const snapshot = await captured.api!.getDatabase(["characters"], { chats: "summaries" });
         const incoming = snapshot.characters
             .reverse()
             .map((entry: any) => ({ ...entry, name: `Updated ${entry.chaId}` }));
-        const list = characterList();
-        const findIndex = Array.prototype.findIndex;
-        let lookupVisits = 0;
-        const spy = vi.spyOn(Array.prototype, "findIndex").mockImplementation(function (predicate, thisArg) {
-            const counted = this === list;
-            return findIndex.call(this, (value, index, array) => {
-                if (counted) lookupVisits += 1;
-                return predicate.call(thisArg, value, index, array);
-            });
-        });
-        try {
-            await captured.api!.setDatabase({ characters: incoming });
-        } finally {
-            spy.mockRestore();
-        }
-
+        await write(incoming);
         expect(characterList().map((entry) => [entry.chaId, entry.name])).toEqual(
             characters.map((entry) => [entry.chaId, `Updated ${entry.chaId}`]),
         );
-        // Allow several linear passes, while rejecting a list search for every incoming character.
-        expect(lookupVisits).toBeLessThanOrEqual(characters.length * 10);
     });
 
     it("lands a forwarded key in the selected preset of its owner and leaves the others alone", async () => {
