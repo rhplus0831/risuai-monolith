@@ -46,6 +46,14 @@ describe("getNodetextToSentence", () => {
 });
 
 describe("replacePlaceholders", () => {
+    it("inserts dollar sequences in character and persona names literally", () => {
+        const character = "Alice $1 $& $` $' $$";
+        const persona = "Bob $1 $& $` $' $$";
+        records.initializeRecords({ personas: [{ id: "persona", name: persona }] });
+
+        expect(util.replacePlaceholders("{{char}} and <USER>", character)).toBe(`${character} and ${persona}`);
+    });
+
     it("uses the supplied name for every char marker, falling back to the selected name or an empty string", () => {
         records.initializeRecords({ characters: [{ chaId: "selected", type: "character", name: "Selected" }] });
         selection.selectCharacter("selected");

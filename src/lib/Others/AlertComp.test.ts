@@ -557,7 +557,11 @@ it("offers only tokens, metadata and the saved prompt in the generation info dia
         message: {
             role: "char",
             data: "Reply",
-            promptInfo: { promptText: [{ role: "user", content: "Saved prompt" }] },
+            // Imported messages can carry malformed entries alongside valid ones.
+            promptInfo: {
+                promptToggles: [null, { key: "Style", value: "Short" }],
+                promptText: [null, { role: "user", content: "Saved prompt" }],
+            },
         },
     });
     await showAlert();
@@ -577,6 +581,8 @@ it("offers only tokens, metadata and the saved prompt in the generation info dia
     expect(panel.textContent).toContain("reply-id");
     prompt.click();
     await tick();
+    expect(panel.textContent).toContain("Style");
+    expect(panel.textContent).toContain("Short");
     expect(panel.textContent).toContain("Saved prompt");
     tokens.click();
     await tick();

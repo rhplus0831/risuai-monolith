@@ -92,9 +92,10 @@ export async function selectMultipleFile(ext: string[]) {
 /** Replaces character markers with the supplied name, selected name, or ""; replaces user markers and removes set/get-var markers. */
 export const replacePlaceholders = (msg: string, name?: string) => {
     const charName = name ?? selectedCharacter()?.name ?? "";
+    const userName = getUserName();
     return msg
-        .replace(/({{char}})|({{Char}})|(<Char>)|(<char>)/gi, charName)
-        .replace(/({{user}})|({{User}})|(<User>)|(<user>)/gi, getUserName())
+        .replace(/{{char}}|<char>/gi, () => charName)
+        .replace(/{{user}}|<user>/gi, () => userName)
         .replace(/(\{\{((set)|(get))var::.+?\}\})/gu, "");
 };
 

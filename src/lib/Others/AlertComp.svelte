@@ -729,20 +729,32 @@
                     {#if !promptInfo || Object.keys(promptInfo).length === 0}
                         <div class="text-gray-300 text-lg mt-2">{language.promptInfoEmptyMessage}</div>
                     {:else}
+                        {@const toggles = Array.isArray(promptInfo.promptToggles)
+                            ? promptInfo.promptToggles.filter(
+                                  (row) => typeof row?.key === "string" && typeof row.value === "string",
+                              )
+                            : []}
+                        {@const blocks = Array.isArray(promptInfo.promptText)
+                            ? promptInfo.promptText.filter(
+                                  (row) => typeof row?.role === "string" && typeof row.content === "string",
+                              )
+                            : []}
                         <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
                             <span class="text-blue-500">Preset Name</span>
-                            <span class="text-blue-500 justify-self-end">{promptInfo.promptName}</span>
+                            <span class="text-blue-500 justify-self-end"
+                                >{typeof promptInfo.promptName === "string" ? promptInfo.promptName : ""}</span
+                            >
                             <span class="text-purple-500">Toggles</span>
                             <div
                                 class="col-span-2 max-h-32 overflow-y-auto border border-stone-500 rounded-sm p-2 bg-gray-900"
                             >
-                                {#if (promptInfo.promptToggles ?? []).length === 0}
+                                {#if !toggles.length}
                                     <div class="text-gray-500 italic text-center py-4">
                                         {language.promptInfoEmptyToggle}
                                     </div>
                                 {:else}
                                     <div class="grid grid-cols-2 gap-y-2 gap-x-4">
-                                        {#each promptInfo.promptToggles ?? [] as toggle}
+                                        {#each toggles as toggle}
                                             <span class="text-gray-200 truncate">{toggle.key}</span>
                                             <span class="text-gray-200 justify-self-end truncate">{toggle.value}</span>
                                         {/each}
@@ -753,12 +765,12 @@
                             <div
                                 class="col-span-2 max-h-80 overflow-y-auto border border-stone-500 rounded-sm p-4 bg-gray-900"
                             >
-                                {#if !promptInfo.promptText}
+                                {#if !blocks.length}
                                     <div class="text-gray-500 italic text-center py-4">
                                         {language.promptInfoEmptyText}
                                     </div>
                                 {:else}
-                                    {#each promptInfo.promptText as block}
+                                    {#each blocks as block}
                                         <div class="mb-2">
                                             <div class="font-bold text-gray-600">{block.role}</div>
                                             <pre

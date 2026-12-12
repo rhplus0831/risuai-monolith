@@ -39,6 +39,7 @@ import {
     LocalWriter,
     addFetchLog,
     appendFetchLog,
+    assetKey,
     getFetchData,
     getFetchLogs,
     globalFetch,
@@ -101,6 +102,13 @@ function deferred<T>() {
     });
     return { promise, resolve };
 }
+
+it("assetKey accepts bare extensions and filenames and defaults an omitted name to png", async () => {
+    const data = new Uint8Array();
+    expect(await assetKey(data, "id", "webp")).toBe("assets/id.webp");
+    expect(await assetKey(data, "id", "card.photo.webp")).toBe("assets/id.webp");
+    expect(await assetKey(data, "id")).toBe("assets/id.png");
+});
 
 it("AppendableBuffer appends after a full deappend and preserves retained bytes and absolute offsets", () => {
     const buffer = new AppendableBuffer();

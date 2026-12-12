@@ -82,8 +82,11 @@
 - `src/ts/sourcemap.ts`'s `translateStackTrace` resolves original stack positions. `src/ts/licenses.ts`'s
   `CCLicenseData` maps Creative Commons licenses. `src/ts/util/inlayTokens.ts` re-exports `replaceInlayTokens` from
   `shared/inlayTokens.ts`, which HypaV3 summaries use to replace inlay tokens.
-- `shared/textHash.ts`: `textHash` specifies the hash and encodings. Preserve its output for the completion notification
-  tag in `shared/notifications.ts` and `historyDigest` in `shared/contextReport.ts`.
+- `shared/textHash.ts`: preserve the output of `textHash` and incremental `TextHash` for completion notification tags
+  (`shared/notifications.ts`), `historyDigest` (`shared/contextReport.ts`), stored translation `sourceHash`
+  (`shared/translation/hash.ts`) and stored chapter marks (`memoryChapterMark` in `shared/structuredMemory.ts`). The tab
+  (`src/ts/storage/chatStore.svelte.ts`) and server (`server/src/data/chatStore.ts`) must also agree on the base text
+  hash for `setText` and `patchText` edits and for text changes in feed row deltas.
 
 ## Flows
 

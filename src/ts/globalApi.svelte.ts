@@ -708,7 +708,8 @@ export async function saveAsset(
 
 /**
  * The key {@link saveAsset} stores `data` under: `assets/<customId or the bytes' SHA-256 hex (a uuid
- * when hashing fails)>.<fileName's extension, default png>`.
+ * when hashing fails)>.<extension>`. An empty `fileName` defaults to png. Otherwise use everything
+ * after the last dot, or the entire value when a card supplies a bare extension.
  */
 export async function assetKey(data: Uint8Array, customId: string = "", fileName: string = ""): Promise<string> {
     let id = "";
@@ -721,10 +722,7 @@ export async function assetKey(data: Uint8Array, customId: string = "", fileName
             id = uuidv4();
         }
     }
-    let fileExtension: string = "png";
-    if (fileName && fileName.split(".").length > 0) {
-        fileExtension = fileName.split(".").pop();
-    }
+    const fileExtension = fileName ? fileName.slice(fileName.lastIndexOf(".") + 1) : "png";
     return `assets/${id}.${fileExtension}`;
 }
 
