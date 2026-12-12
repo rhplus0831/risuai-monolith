@@ -1316,22 +1316,32 @@ describe("the page shown and the worker's messages", () => {
     });
 
     it("closes every chat's completion notifications and the bare prefix, leaves other notifications, and counts the worker's and the page's together, never their tags", async () => {
+        FakeNotification.permission = "granted";
+        localStorage.setItem(BROWSER_OFF, "1");
+        visibility = "hidden";
+        const module = await boot();
+        registration.showNotification.mockRejectedValueOnce(new Error("worker display failed"));
+        await module.showCompletionNotification({ title: "Done", body: "Ready", url: "/chat/a/k", tag: `${TAG}:page` });
+        expect(created).toHaveLength(1);
+        expect(created[0].close).not.toHaveBeenCalled();
+
         const chatA = { tag: `${TAG}:a1`, close: vi.fn() };
         const chatB = { tag: `${TAG}:b2`, close: vi.fn() };
         const older = { tag: TAG, close: vi.fn() };
         const other = { tag: "another-notice", close: vi.fn() };
         const untagged = { tag: "", close: vi.fn() };
         shown = [chatA, other, chatB, untagged, older];
-        await boot();
-        for (const closed of [chatA, chatB, older]) {
+        showPage();
+        await settle();
+        for (const closed of [created[0], chatA, chatB, older]) {
             expect(closed.close).toHaveBeenCalledTimes(1);
         }
         expect(other.close).not.toHaveBeenCalled();
         expect(untagged.close).not.toHaveBeenCalled();
         expect(deps.record.mock.calls.map(([input]) => input)).toEqual([
-            { kind: "push", phase: "dismissedByPage", count: 3 },
+            { kind: "push", phase: "dismissedByPage", count: 4 },
         ]);
-        expect(JSON.stringify(deps.record.mock.calls)).not.toMatch(/a1|b2|another/);
+        expect(JSON.stringify(deps.record.mock.calls)).not.toMatch(/a1|b2|another|:page/);
     });
 
     it("opens the chat of a `risu-open-route` message and answers the worker; other messages are ignored", async () => {
