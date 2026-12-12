@@ -11,6 +11,16 @@ vi.mock("src/ts/alert", async () =>
     }),
 );
 
+vi.mock(
+    "src/ts/process/dynamicutils/pdf.js",
+    () =>
+        ({
+            convertPdfToImages: vi.fn(),
+        }) satisfies typeof import("src/ts/process/dynamicutils/pdf.js"),
+);
+
+import { convertPdfToImages } from "src/ts/process/dynamicutils/pdf.js";
+import * as compression from "src/ts/media/compressImage/lossyCompression";
 import { FileSystemClient } from "../filesystemclient";
 
 type FakeContent = string | File;
@@ -246,6 +256,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
@@ -272,9 +283,90 @@ describe("filesystem tool advertisement", () => {
 });
 
 describe("filesystem image reads", () => {
+    it.each([
+        ["book.pdf", ""],
+        ["book.PDF", ""],
+        ["book", "application/pdf"],
+    ])("returns %s pages as raw base64 in page order with the canvas output MIME type", async (name, type) => {
+        vi.mocked(convertPdfToImages).mockResolvedValueOnce([
+            "data:image/jpeg;base64,/9j/2Q==",
+            "data:image/png;base64,iVBORw==",
+        ]);
+        const { client } = await openClient({ [name]: new File(["pdf"], name, { type }) });
+        expect(await client.callTool("fs_read_file", { path: name })).toEqual([
+            { type: "image", mimeType: "image/jpeg", data: "/9j/2Q==" },
+            { type: "image", mimeType: "image/png", data: "iVBORw==" },
+        ]);
+    });
+
+    it("answers with text when a PDF canvas yielded no image", async () => {
+        vi.mocked(convertPdfToImages).mockResolvedValueOnce(["data:,"]);
+        const { client } = await openClient({ "book.pdf": new File(["pdf"], "book.pdf") });
+        expect(await client.callTool("fs_read_file", { path: "book.pdf" })).toEqual([
+            { type: "text", text: expect.stringContaining("PDF") },
+        ]);
+    });
+
+    it.each([
+        ["icon.svg", "image/svg+xml"],
+        ["icon.SVG", ""],
+        ["icon", "image/svg+xml"],
+    ])("reads SVG source as text for %s with MIME %s", async (name, type) => {
+        const text = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+        const { client } = await openClient({ [name]: new File([text], name, { type }) });
+        expect(await client.callTool("fs_read_file", { path: name })).toEqual([{ type: "text", text }]);
+    });
+
+    it.each<[string, string, number[], string]>([
+        ["photo.jpeg", "", [0xff, 0xd8, 0xff, 0xd9], "image/jpeg"],
+        ["photo.GIF", "application/octet-stream", [71, 73, 70, 56, 57, 97], "image/gif"],
+        ["photo.webp", "image/png", [82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80], "image/webp"],
+    ])("uses the file signature for %s even with missing or inaccurate MIME", async (name, type, bytes, mimeType) => {
+        const image = new File([new Uint8Array(bytes)], name, { type });
+        const { client } = await openClient({ [name]: image });
+        expect(await client.callTool("fs_read_file", { path: name })).toEqual([
+            { type: "image", mimeType, data: Buffer.from(bytes).toString("base64") },
+        ]);
+    });
+
+    it.each<[string, string, number[]]>([
+        ["photo.bmp", "image/bmp", [0x42, 0x4d, 0, 0]],
+        ["icon.ico", "", [0, 0, 1, 0]],
+        ["photo.avif", "image/avif", [0, 0, 0, 0, 102, 116, 121, 112, 97, 118, 105, 102]],
+    ])("uses the encoded bytes and MIME when the browser converts %s", async (name, type, header) => {
+        const bytes = new Uint8Array(header);
+        const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        const encode = vi.spyOn(compression, "doLossyCompression").mockResolvedValueOnce(jpeg);
+        const { client } = await openClient({ [name]: new File([bytes], name, { type }) });
+        expect(await client.callTool("fs_read_file", { path: name })).toEqual([
+            { type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") },
+        ]);
+        expect(encode).toHaveBeenCalledExactlyOnceWith(bytes);
+    });
+
+    it.each([
+        ["photo.HEIC", ""],
+        ["photo.tif", "image/tiff"],
+        ["photo", "image/heic"],
+    ])("reports an unreadable %s as a text error", async (name, type) => {
+        vi.spyOn(compression, "doLossyCompression").mockRejectedValueOnce(new Error("Unable to decode image"));
+        const { client } = await openClient({ [name]: new File(["data"], name, { type }) });
+        expect(await client.callTool("fs_read_file", { path: name })).toEqual([
+            { type: "text", text: expect.stringContaining("Unable to decode image") },
+        ]);
+    });
+
+    it("reports the size limit instead of returning an incomplete image", async () => {
+        const image = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "large.png", { type: "image/png" });
+        const { client } = await openClient({ [image.name]: image });
+        const [answer] = await client.callTool("fs_read_file", { path: image.name });
+        expect(answer.type).toBe("text");
+        if (answer.type === "text") expect(answer.text).toContain("5 MiB");
+    });
+
     it("returns a 1 MiB image as raw base64 with its original MIME type", async () => {
         const bytes = new Uint8Array(1024 * 1024).fill(0xff);
-        bytes.set([0x89, 0x50, 0x4e, 0x47]);
+        bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         const image = new File([bytes], "photo.png", { type: "image/png" });
         const { client } = await openClient({ [image.name]: image });
 
@@ -284,7 +376,7 @@ describe("filesystem image reads", () => {
         expect(answer).toEqual({
             type: "image",
             mimeType: "image/png",
-            data: btoa("\x89PNG" + "\xff".repeat(bytes.length - 4)),
+            data: btoa("\x89PNG\r\n\x1a\n" + "\xff".repeat(bytes.length - 8)),
         });
     });
 });

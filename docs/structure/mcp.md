@@ -171,6 +171,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
   Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
   to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
+- `fs_read_file` returns PDF pages and images as raw base64 with the output MIME type. JPEG, PNG, GIF and WebP pass
+  through by signature. SVG uses the text reader. Other raster formats use [browser conversion](media-aux.md#media). A
+  failed conversion or a raster file over 5 MiB before or after conversion returns a text error.
 - `fs_search_files` and `fs_find_duplicates` report paths relative to the picked directory even when the search starts
   in a subdirectory. Content hashing reopens those same paths.
 - In a tab, `internal:aiaccess` passes the caller's signal to `runLLM`. Child requests share `McpRequestState` with
@@ -223,8 +226,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `filesystemclient.test.ts` covers tool advertisement, no-directory errors, destructive-operation confirmation
   (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`), and same-entry
   `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`. Subdirectory tests cover duplicate
-  names and contents, files with the same name at the root, and reading a search result. A 1 MiB image read checks that
-  `fs_read_file` returns raw base64 and the original MIME type.
+  names and contents, files with the same name at the root, and reading a search result. Image tests cover raw base64, a
+  1 MiB read, the 5 MiB limit, SVG text, file signatures and mocked PDF and raster conversion.
 - `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS
   directory pickers and user-granted folders, PDF rendering, and cancellation while the job channel's dynamic MCP
   registry import is pending.

@@ -1,6 +1,8 @@
 import { language } from "src/lang";
 import { alertConfirm } from "../../alert";
 import { debugLog } from "../../diagnostics/debugLog";
+import { doLossyCompression } from "../../media/compressImage/lossyCompression";
+import { getImageType } from "../../media/imageType";
 import { MCPClientLike } from "./internalmcp";
 import type { MCPTool, RPCToolCallContent } from "./mcplib";
 
@@ -58,7 +60,7 @@ export class FileSystemClient extends MCPClientLike {
         return [
             {
                 name: "fs_read_file",
-                description: "Read contents of a file (supports text files, pdf, images)",
+                description: "Read text files, PDFs and images. SVG files return source text.",
                 inputSchema: {
                     type: "object",
                     properties: {
@@ -319,34 +321,24 @@ export class FileSystemClient extends MCPClientLike {
             ];
         }
 
-        // Automatic limits based on file type
-        const maxTextLimit = 100000; // 100KB for text/code files
-        const maxImageLimit = 5 * 1024 * 1024; // 5MB for images
-
-        if (file.name.endsWith(".pdf")) {
-            return await this.readFileAsPDF(file, maxTextLimit);
+        const mime = file.type.toLowerCase().split(";", 1)[0].trim();
+        const name = file.name.toLowerCase();
+        if (name.endsWith(".pdf") || mime === "application/pdf") {
+            return await this.readFileAsPDF(file);
         }
 
-        // Auto-detect encoding
-        const encoding = this.detectFileEncoding(file);
-
-        try {
-            if (encoding === "base64") {
-                return await this.readFileAsBase64(file, 0, maxImageLimit);
-            } else {
-                return await this.readFileAsText(file, 0, maxTextLimit);
-            }
-        } catch (error) {
-            return [
-                {
-                    type: "text",
-                    text: `Error reading file: ${error.message}. Only text/code files and images are supported.`,
-                },
-            ];
+        // SVG source is useful as text. Image blocks require a supported raster format.
+        const svg = name.endsWith(".svg") || mime === "image/svg+xml";
+        if (
+            !svg &&
+            (mime.startsWith("image/") || /\.(?:jpe?g|png|gif|webp|bmp|ico|heic|heif|avif|tiff?)$/.test(name))
+        ) {
+            return await this.readImage(file);
         }
+        return await this.readFileAsText(file, 0, 100000);
     }
 
-    private async readFileAsPDF(file: File, limit: number): Promise<RPCToolCallContent[]> {
+    private async readFileAsPDF(file: File): Promise<RPCToolCallContent[]> {
         const { convertPdfToImages } = await import("src/ts/process/dynamicutils/pdf.js");
         const pdfBuffer = await file.arrayBuffer();
         const images = await convertPdfToImages(pdfBuffer, { scale: 1.5, format: "jpeg", quality: 0.8 });
@@ -358,35 +350,36 @@ export class FileSystemClient extends MCPClientLike {
                 },
             ];
         }
-        const result: RPCToolCallContent[] = [];
-        for (const image of images) {
-            result.push({
-                type: "image",
-                data: image,
-                mimeType: "image/jpeg",
-            });
-        }
-        return result;
+        return images.map((image) => {
+            // Canvas can fall back to PNG even when the requested format is JPEG.
+            const prefix = /^data:(image\/(?:jpeg|png));base64,/.exec(image);
+            if (!prefix || prefix[0].length === image.length) throw new Error("Unable to render PDF page");
+            return { type: "image", data: image.slice(prefix[0].length), mimeType: prefix[1] };
+        });
     }
 
-    private detectFileEncoding(file: File): string {
-        const mimeType = file.type.toLowerCase();
-        const fileName = file.name.toLowerCase();
-
-        // Image types we support
-        const imageTypes = ["image/"];
-        const imageExtensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico"];
-
-        // Check if it's an image
-        if (
-            imageTypes.some((type) => mimeType.startsWith(type)) ||
-            imageExtensions.some((ext) => fileName.endsWith(ext))
-        ) {
-            return "base64";
+    private async readImage(file: File): Promise<RPCToolCallContent[]> {
+        // A byte prefix of a large file would be an incomplete image.
+        const limit = 5 * 1024 * 1024;
+        if (file.size > limit) throw new Error("Image exceeds the 5 MiB limit");
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const format = getImageType(bytes);
+        if (format === "JPEG" || format === "PNG" || format === "GIF" || format === "WEBP") {
+            return [
+                {
+                    type: "image",
+                    data: Buffer.from(bytes.buffer).toString("base64"),
+                    mimeType: `image/${format.toLowerCase()}`,
+                },
+            ];
         }
 
-        // Everything else is treated as text (includes code files like .js, .json, .html, .css, .md, etc.)
-        return "text";
+        // A failed browser decode becomes a text answer through callTool.
+        const converted = await doLossyCompression(bytes);
+        if (converted.byteLength > limit) throw new Error("Converted image exceeds the 5 MiB limit");
+        const output = getImageType(converted);
+        if (output !== "WEBP" && output !== "JPEG") throw new Error("Unable to convert image");
+        return [{ type: "image", data: converted.toString("base64"), mimeType: `image/${output.toLowerCase()}` }];
     }
 
     private async readFileAsText(file: File, offset: number, limit: number): Promise<RPCToolCallContent[]> {
@@ -420,42 +413,6 @@ export class FileSystemClient extends MCPClientLike {
             {
                 type: "text",
                 text: result,
-            },
-        ];
-    }
-
-    private async readFileAsBase64(file: File, offset: number, limit: number): Promise<RPCToolCallContent[]> {
-        let arrayBuffer: ArrayBuffer;
-
-        if (offset === 0 && file.size <= limit) {
-            // Read entire file
-            arrayBuffer = await file.arrayBuffer();
-        } else {
-            // Read partial file
-            const endOffset = Math.min(offset + limit, file.size);
-            const slice = file.slice(offset, endOffset);
-            arrayBuffer = await slice.arrayBuffer();
-        }
-
-        const base64 = Buffer.from(arrayBuffer).toString("base64");
-
-        // Check if content was truncated
-        const wasTruncated = offset + arrayBuffer.byteLength < file.size;
-        const info: string[] = [`File type: ${file.type || "unknown"}`, `Size: ${this.formatBytes(file.size)}`];
-
-        if (offset > 0) {
-            info.push(`Reading from byte ${offset}`);
-        }
-
-        if (wasTruncated) {
-            info.push(`Content truncated (showing ${arrayBuffer.byteLength} of ${file.size - offset} remaining bytes)`);
-        }
-
-        return [
-            {
-                type: "image",
-                data: base64,
-                mimeType: file.type || "application/octet-stream",
             },
         ];
     }
