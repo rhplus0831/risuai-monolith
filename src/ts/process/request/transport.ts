@@ -24,8 +24,8 @@ import {
     type LlmRequestEvent,
     type RequestArgs,
     type StreamResponseChunk,
-    type ToolCallRecord,
 } from "../../../../shared/llm/request.ts";
+import { parseSseEvent, SseFramer } from "../../../../shared/mcp/sse.ts";
 import { isPlainObject } from "../../../../shared/valueKinds.ts";
 import { RESOURCE_EPOCH_HEADER } from "../../../../shared/resources.ts";
 import { language } from "src/lang";
@@ -42,7 +42,7 @@ import { readWithDeadline } from "src/ts/storage/readDeadline";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { flushResources } from "src/ts/storage/resourceSync.svelte";
 import { saveInlayedSignature, setInlayAsset, writeInlayImage } from "../files/inlays";
-import { callTool, decodeToolCall, encodeToolCall, type McpRequestState } from "../mcp/mcp";
+import { callTool, encodeToolCall, type McpRequestState } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import type { ModelModeExtended } from "./shared";
 import type { ChatlessRequestIds } from "./request";
@@ -81,9 +81,6 @@ export type TransportArgument = RequestArgs & {
     chatOwner?: string;
 };
 
-/** The markers the adapters decode (`<tool_call>inner</tool_call>`; the widest of their patterns). */
-const TOOL_CALL_MARKER = /<tool_call>(.*?)<\/tool_call>/gs;
-
 function fail(result: string): ClientResponse {
     return { type: "fail", result };
 }
@@ -95,34 +92,6 @@ function refuse(result: string): ClientResponse {
 
 function selectedChatRef(): { chaId: string; chatId: string } | null {
     return currentChatRef();
-}
-
-/** `decodeToolCall(inner)` for every marker in the prompt, by inner text (the server looks them up). */
-async function collectToolRecords(
-    formated: RequestArgs["formated"],
-    chatRef: { chaId: string; chatId: string } | null,
-): Promise<Record<string, ToolCallRecord>> {
-    const records: Record<string, ToolCallRecord> = {};
-    for (const message of formated) {
-        if (typeof message.content !== "string" || !message.content.includes("<tool_call>")) {
-            continue;
-        }
-        for (const match of message.content.matchAll(TOOL_CALL_MARKER)) {
-            const inner = match[1];
-            if (Object.hasOwn(records, inner)) {
-                continue;
-            }
-            try {
-                const record = await decodeToolCall(inner, chatRef);
-                if (record) {
-                    records[inner] = JSON.parse(JSON.stringify(record));
-                }
-            } catch (error) {
-                console.error(error);
-            }
-        }
-    }
-    return records;
 }
 
 function dataUrlImage(mimeType: string, data: string): HTMLImageElement {
@@ -216,9 +185,9 @@ export async function requestServer(
     if (chatRef) {
         args.chatRef = { chaId: chatRef.chaId, chatId: chatRef.chatId };
     }
-    const requestArgs = JSON.parse(JSON.stringify(args)) as RequestArgs;
+    const requestArgs = args as RequestArgs;
     if (arg.tools === undefined) requestArgs.allowConfiguredTools ??= true;
-    const body: Omit<LlmRequestBody, "toolRecords"> = {
+    const body: LlmRequestBody = {
         clientId: generationClientId(),
         mode: model,
         context: {
@@ -233,16 +202,19 @@ export async function requestServer(
             tokenizer: tabTokenScope(presetScope, mainModel),
         },
         arg: requestArgs,
-        tools: JSON.parse(
-            JSON.stringify(
-                (arg.tools ?? []).map((tool) => ({
-                    name: tool.name,
-                    description: tool.description ?? "",
-                    inputSchema: tool.inputSchema,
-                })),
-            ),
-        ),
+        tools: (arg.tools ?? []).map((tool) => ({
+            name: tool.name,
+            description: tool.description ?? "",
+            inputSchema: tool.inputSchema,
+        })),
+        toolRecords: {},
     };
+    if (
+        chatRef &&
+        requestArgs.formated.some(({ content }) => typeof content === "string" && content.includes("<tool_call>"))
+    ) {
+        body.readStoredToolRecords = true;
+    }
     // Only a request made from a job callback's hook (its call context names the callback) runs inside
     // it; the server refuses one whose callback has settled.
     const channelCall = arg.pluginContext?.channelCall;
@@ -250,8 +222,8 @@ export async function requestServer(
         body.channelCall = { jobId: channelCall.jobId, callbackId: channelCall.callbackId };
     }
 
-    // The caller's abort is watched from here on: through the flush, the tool-record reads, the
-    // POST, and the events.
+    // Snapshot mutable prompts and schemas once. The server resolves remembered calls after the flush.
+    const payload = JSON.stringify(body);
     const controller = new AbortController();
     const onAbort = () => controller.abort(abortSignal?.reason);
     if (abortSignal?.aborted) {
@@ -296,29 +268,12 @@ export async function requestServer(
         detach();
         return fail("Aborted");
     }
-    // The request's chat as captured above (not the selection after the awaits).
-    let toolRecords: Awaited<ReturnType<typeof collectToolRecords>>;
-    try {
-        toolRecords = await collectToolRecords(requestArgs.formated, chatRef);
-    } catch (error) {
-        detach();
-        throw error;
-    }
-    if (!targetsHeld()) {
-        detach();
-        return fail("The chat this request is for no longer exists");
-    }
-    if (controller.signal.aborted) {
-        detach();
-        return fail("Aborted");
-    }
-
     let response: Response;
     try {
         response = await authFetch("/api/llm/request", {
             method: "POST",
             headers: { "content-type": "application/json", [RESOURCE_EPOCH_HEADER]: getResourceEpoch() },
-            body: JSON.stringify({ ...body, toolRecords }),
+            body: payload,
             signal: controller.signal,
             cache: "no-store",
         });
@@ -361,7 +316,8 @@ export async function requestServer(
                 return fail(thrown.message);
             }
         }
-        return fail(error);
+        // An immediate replay cannot fix invalid input, a settled callback, the admission cap or maintenance.
+        return [400, 409, 429, 503].includes(response.status) ? refuse(error) : fail(error);
     }
 
     return await readEvents(response.body, {
@@ -532,8 +488,9 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
         return fail("Aborted");
     }
     const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
+    // Decode only complete events so large logs and inlays never rescan a growing string per network read.
+    const frames: string[] = [];
+    const framer = new SseFramer((frame) => frames.push(frame));
     let requestId = "";
     let settled = false;
     let resolveResponse!: (response: ClientResponse) => void;
@@ -763,16 +720,9 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 if (done) {
                     break;
                 }
-                buffer += decoder.decode(value, { stream: true });
-                let index: number;
-                while ((index = buffer.indexOf("\n\n")) !== -1) {
-                    const frame = buffer.slice(0, index);
-                    buffer = buffer.slice(index + 2);
-                    const data = frame
-                        .split("\n")
-                        .filter((line) => line.startsWith("data:"))
-                        .map((line) => line.replace(/^data:\s?/, ""))
-                        .join("\n");
+                framer.push(value);
+                for (const frame of frames) {
+                    const { data } = parseSseEvent(frame);
                     if (!data) {
                         continue;
                     }
@@ -788,6 +738,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                         await lane;
                     }
                 }
+                frames.length = 0;
             }
             await lane;
             // Even a truncated response must cancel any tool still running.

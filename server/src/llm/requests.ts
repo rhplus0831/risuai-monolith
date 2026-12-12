@@ -1566,6 +1566,20 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 viaChannel ? viaChannel(value, type) : value;
 
             const toolRecords = new Map<string, ToolCallRecord>(Object.entries(body.toolRecords));
+            // OOC supplies its own snapshot. Earlier tabs also send the records directly.
+            if (!outerLoop && body.readStoredToolRecords && body.arg.chatRef) {
+                const { chaId, chatId } = body.arg.chatRef;
+                let calls: Record<string, ToolCallRecord> | undefined;
+                for (const { content } of body.arg.formated) {
+                    if (!content.includes("<tool_call>")) continue;
+                    for (const [, marker] of content.matchAll(/<tool_call>(.*?)<\/tool_call>/gs)) {
+                        if (toolRecords.has(marker)) continue;
+                        calls ??= options.store.chatMeta(chaId, chatId)?.data.toolCalls ?? {};
+                        const record = decodeToolCall(marker, calls);
+                        if (record) toolRecords.set(marker, record);
+                    }
+                }
+            }
             const ctx = buildContext({
                 loaded,
                 tokenScope,

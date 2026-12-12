@@ -167,8 +167,10 @@ export type LlmRequestBody = {
     };
     arg: RequestArgs;
     tools: ToolDescriptor[];
-    /** `decodeToolCall(inner)` for every tool-call marker in `arg.formated`, by the marker's inner text. */
+    /** OOC and older tabs supply remembered calls by the marker's inner text. */
     toolRecords: Record<string, ToolCallRecord>;
+    /** Resolve prompt markers from the request chat's stored metadata after the tab has flushed saves. */
+    readStoredToolRecords?: boolean;
     /**
      * The job callback this request runs inside, if any: the plugin call context's `channelCall`, set
      * only for a hook the job channel runs (never for a request the tab's UI starts).

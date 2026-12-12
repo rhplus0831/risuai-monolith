@@ -60,8 +60,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `src/ts/process/request/transport.ts` `requestServer`: the tab half of `POST /api/llm/request`; the server half is
   `server/src/routes/llm.ts`. A plugin callback's `channelCall` parentage: [plugins](plugin-sandbox.md).
   `requestServerOoc` posts an OOC answer to `POST /api/ooc/answer` and reads the same events
-  ([answer route](ooc-session.md#answer-route-flow)). The SSE reader times out after 45 seconds without bytes, counting
-  idle comments as activity. After MCP tool dispatch, buffered failures return `noRetry` to prevent replay.
+  ([answer route](ooc-session.md#answer-route-flow)). The SSE reader uses `SseFramer` and times out after 45 seconds
+  without bytes, counting idle comments as activity. Admission errors (400, 409, 429, 503) and buffered failures after
+  MCP dispatch return `noRetry` to prevent replay.
 - `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
   `server/src/llm/shared.ts` (`applyParameters` for Plugin requests and WebLLM temperature, `applyAdditionalParameters`
   for WebLLM). The provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves
@@ -140,9 +141,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in
   `src/ts/process/request/request.ts` for the binding recheck across hook awaits. A server binding mismatch makes
   `requestServer` refuse the attempt without retry and reload the chat for the next request.
-- `requestServer` captures the request IDs and arguments, then waits for pending saves with `waitForResourceFlush`
-  before it rechecks chat ownership and collects tool records. Abort, a rejected flush, or the 30-second flush deadline
-  prevents that attempt's POST. The shared save continues independently of the caller's wait.
+- `requestServer` serializes the request once, then waits for pending saves with `waitForResourceFlush` before it
+  rechecks chat ownership. The server reads remembered calls from that chat. Abort, a rejected flush, or the 30-second
+  flush deadline prevents that attempt's POST. The shared save continues independently of the caller's wait.
 - `requestServer` sends an empty string for an omitted MCP tool description, matching the job's tool descriptors.
 - `ModelProfileEditor.svelte` shows a save timeout of `getOpenRouterModels` through `ModelGrid.loadError`. The comments
   on `getOpenRouterModels` and `getOpenRouterProviders` own the empty-list failures.

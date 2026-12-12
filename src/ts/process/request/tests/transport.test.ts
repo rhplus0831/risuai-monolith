@@ -378,6 +378,41 @@ describe("the request body", () => {
         expect(bodies.map((body) => body.arg.allowConfiguredTools)).toEqual([true, true, undefined]);
     });
 
+    it("serializes the prompt only once before flushing and leaves remembered calls on the server", async () => {
+        const chatRef = { chaId: "char-9", chatId: "chat-9" };
+        const content = "Turn <tool_call>rolldice</tool_call>";
+        const message = { role: "assistant" as const, content };
+        stubs.decodeToolCall.mockResolvedValue({
+            call: { id: "roll", name: "dice", arg: {} },
+            response: [{ type: "text", text: "four" }],
+        });
+        stubs.flush.mockImplementationOnce(async () => {
+            message.content = "changed";
+        });
+        const write = vi.spyOn(JSON, "stringify");
+        const read = vi.spyOn(JSON, "parse");
+        let writes: number, reads: number;
+        try {
+            await requestServer({ ...baseArg(), formated: [message], chatRef }, "model", null);
+            writes = write.mock.results.filter(
+                ({ value }) => typeof value === "string" && value.includes(content),
+            ).length;
+            reads = read.mock.calls.filter(([text]) => text.includes(content)).length;
+        } finally {
+            write.mockRestore();
+            read.mockRestore();
+        }
+        const body = postedBody();
+        expect(body.arg.formated[0].content).toBe(content);
+        expect({ writes, reads, records: Object.keys(body.toolRecords).length }).toEqual({
+            writes: 1,
+            reads: 0,
+            records: 0,
+        });
+        expect(body).toMatchObject({ readStoredToolRecords: true });
+        expect(stubs.decodeToolCall).not.toHaveBeenCalled();
+    });
+
     it("captures the ids, the tokenizer scope, and the arguments before the flush, so a selection change while saving does not move the request", async () => {
         let release!: () => void;
         stubs.flush.mockReturnValue(new Promise<void>((resolve) => (release = resolve)));
@@ -571,12 +606,9 @@ describe("the request body", () => {
         },
     );
 
-    it("falls back to the selection for a request without a chat, sends the prompt's tool records, and names no job callback", async () => {
+    it("falls back to the selection without using its tool records or naming a job callback for a chatless request", async () => {
         activeMainProfile.modelId = "with-images";
         activeMainProfile.currentPluginProvider = "legacy";
-        stubs.decodeToolCall.mockImplementation(async (inner) =>
-            inner === "id-1name" ? { call: { id: "id-1", name: "name", arg: {} }, response: [] } : undefined,
-        );
         await requestServer(
             {
                 ...baseArg(),
@@ -608,10 +640,9 @@ describe("the request body", () => {
         });
         expect(body.arg.chatRef).toBeUndefined();
         expect(body).not.toHaveProperty("channelCall");
-        expect(stubs.decodeToolCall).toHaveBeenCalledTimes(2);
-        expect(body.toolRecords).toEqual({
-            "id-1name": { call: { id: "id-1", name: "name", arg: {} }, response: [] },
-        });
+        expect(stubs.decodeToolCall).not.toHaveBeenCalled();
+        expect(body.toolRecords).toEqual({});
+        expect(body).not.toHaveProperty("readStoredToolRecords");
         activeMainProfile.currentPluginProvider = "";
     });
 
@@ -724,7 +755,7 @@ describe("the request body", () => {
         expect(stubs.modelInfoCalls).toEqual([["model", { presetId: "preset-1", modelPresetId: "preset-2" }]]);
     });
 
-    it("sends nothing when the flush is refused, or the caller aborted before, during the flush, or during the tool-record read", async () => {
+    it("sends nothing when the flush is refused, or the caller aborted before, during the flush, or during chat loading", async () => {
         stubs.flush.mockRejectedValueOnce(new Error("saving refused"));
         expect(await requestServer(baseArg() as never, "model", null)).toEqual({
             type: "fail",
@@ -746,18 +777,15 @@ describe("the request body", () => {
         release();
         expect(await pending).toEqual({ type: "fail", result: "Aborted" });
 
-        let releaseRead!: (record: unknown) => void;
-        stubs.decodeToolCall.mockReturnValueOnce(new Promise((resolve) => (releaseRead = resolve)));
+        assembleFixture(["char-1"]);
         const reading = new AbortController();
-        const reads = requestServer(
-            { ...baseArg(), formated: [{ role: "assistant", content: "<tool_call>ab</tool_call>" }] } as never,
-            "model",
-            reading.signal,
-        );
-        await flushTick();
-        reading.abort();
-        releaseRead(undefined);
-        expect(await reads).toEqual({ type: "fail", result: "Aborted" });
+        const load = stubs.readRefs.getMockImplementation()!;
+        stubs.readRefs.mockImplementationOnce(async (...args) => {
+            reading.abort();
+            return load(...args);
+        });
+        expect(await requestServer(baseArg(), "model", reading.signal)).toEqual({ type: "fail", result: "Aborted" });
+        expect(reading.signal.aborted).toBe(true);
         expect(stubs.fetch).not.toHaveBeenCalled();
     });
 
@@ -913,6 +941,21 @@ describe("the request body", () => {
         expect(stubs.alertError).not.toHaveBeenCalled();
     });
 
+    it.each([400, 409, 429, 503])("does not repeat the prompt POST after HTTP %i admission refusal", async (status) => {
+        installSettings({ requestRetrys: 2 });
+        stubs.fetch.mockImplementation(async () => Response.json({ error: "Refused" }, { status }));
+        const response = await requestChatData(baseArg(), "model");
+        expect(posted()).toHaveLength(1);
+        expect(response).toEqual({ type: "fail", noRetry: true, result: "Refused" });
+    });
+
+    it("still retries a gateway error that precedes the event stream", async () => {
+        installSettings({ requestRetrys: 2 });
+        stubs.fetch.mockResolvedValueOnce(new Response("Gateway", { status: 502 }));
+        expect(await requestChatData(baseArg(), "model")).toEqual(success.response);
+        expect(posted()).toHaveLength(2);
+    });
+
     it("turns a refused POST into a fail result, a 412 through the epoch handler, and a network error into its message", async () => {
         stubs.fetch.mockResolvedValueOnce(
             Response.json({ error: "Too many requests are running for this client" }, { status: 429 }),
@@ -920,6 +963,7 @@ describe("the request body", () => {
         expect(await requestServer(baseArg() as never, "model", null)).toEqual({
             type: "fail",
             result: "Too many requests are running for this client",
+            noRetry: true,
         });
         stubs.fetch.mockResolvedValueOnce(Response.json({ error: "EpochMismatch", epoch: "epoch-2" }, { status: 412 }));
         expect(await requestServer(baseArg() as never, "model", null)).toEqual({
@@ -1003,6 +1047,28 @@ describe("the events", () => {
         await vi.advanceTimersByTimeAsync(45_000);
         expect(posted()[0][1]!.signal!.aborted).toBe(true);
         await expect(collect(response.result)).rejects.toThrow(language.chatLoadTimedOut);
+    });
+
+    it("decodes a fragmented event once even when the line ending spans reads", async () => {
+        const controlled = controlledResponse();
+        stubs.fetch.mockResolvedValueOnce(controlled.response);
+        const response = requestServer(baseArg(), "model", null);
+        const decode = vi.spyOn(TextDecoder.prototype, "decode");
+        const result = "prefix".repeat(500);
+        let reply;
+        let decodes: number;
+        try {
+            const event = frames([{ type: "result", response: { type: "success", result } }]).slice(0, -1);
+            for (let index = 0; index < event.length; index += 128) controlled.push(event.slice(index, index + 128));
+            controlled.push("\n");
+            controlled.close();
+            reply = await response;
+            decodes = decode.mock.calls.length;
+        } finally {
+            decode.mockRestore();
+        }
+        expect(reply).toEqual({ type: "success", result });
+        expect(decodes).toBe(1);
     });
 
     it("reads frames split across reads and inside a multibyte character, routes logs and notices, and answers the result", async () => {

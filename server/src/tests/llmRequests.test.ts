@@ -5,6 +5,7 @@ import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../shared/llm.ts";
 import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
+import { parseLlmRequestBody } from "../routes/llm.ts";
 import { messages } from "../llm/messages.ts";
 import { createOpenRouterModelCache, getFreeOpenRouterModels } from "../llm/openrouter.ts";
 import { collectStreamingText, requestChatDataOuter } from "../llm/outer.ts";
@@ -15,6 +16,7 @@ import {
     afterTool,
     body,
     chat,
+    fakeStore,
     harness,
     JOB_TARGETS,
     jobSpec,
@@ -53,6 +55,49 @@ afterEach(() => {
 });
 
 describe("a buffered request", () => {
+    it("replays prompt markers from one metadata read for the bound chat only, respecting uploaded records", async () => {
+        const records = makeRecords();
+        const store = fakeStore(records);
+        const record = { call: { id: "roll", name: "dice", arg: {} }, response: [{ type: "text", text: "four" }] };
+        const chatMeta = vi.fn(() => ({ data: { toolCalls: { roll: record } } }));
+        Object.assign(store, { chatMeta });
+        const { registry, calls } = harness(records, () => chat("ok"), { store });
+        const chatRef = { chaId: "c", chatId: "k" };
+        const prompt = {
+            formated: [
+                { role: "assistant", content: "Roll <tool_call>rolldice</tool_call><tool_call>unknown</tool_call>" },
+                { role: "user", content: "Again?" },
+            ],
+        };
+        const stored = async (arg: Record<string, unknown>) => {
+            const parsed = parseLlmRequestBody({ ...body(arg), readStoredToolRecords: true });
+            if (typeof parsed === "string") throw new Error(parsed);
+            await run(registry, parsed);
+        };
+        try {
+            await stored({ chatRef });
+            await stored(prompt);
+            await run(
+                registry,
+                body(
+                    { ...prompt, chatRef },
+                    { toolRecords: { "rolldice": { ...record, response: [{ type: "text", text: "uploaded" }] } } },
+                ),
+            );
+            expect(JSON.parse(calls[2].body).messages).toContainEqual(
+                expect.objectContaining({ role: "tool", content: "uploaded" }),
+            );
+            expect(chatMeta).not.toHaveBeenCalled();
+            await stored({ ...prompt, chatRef });
+            expect(chatMeta).toHaveBeenCalledExactlyOnceWith("c", "k");
+            expect(JSON.parse(calls[3].body).messages.filter((m: { role: string }) => m.role === "tool")).toEqual([
+                expect.objectContaining({ tool_call_id: "roll", content: "four" }),
+            ]);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("saves signed replies only for model mode with provider opt-in, ignoring client opt-in", async () => {
         const cases = [
             { mode: "model", saveSignatures: true, clientSaving: undefined, saves: true },

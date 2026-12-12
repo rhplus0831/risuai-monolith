@@ -169,6 +169,9 @@ export function parseLlmRequestBody(body: unknown): LlmRequestBody | string {
     ) {
         return "toolRecords must map markers to tool-call records";
     }
+    if (!optionalBoolean(body.readStoredToolRecords)) {
+        return "readStoredToolRecords must be a boolean";
+    }
     if (
         body.channelCall !== undefined &&
         !(
@@ -210,6 +213,7 @@ export function parseLlmRequestBody(body: unknown): LlmRequestBody | string {
             inputSchema: tool.inputSchema,
         })) as ToolDescriptor[],
         toolRecords: body.toolRecords as Record<string, ToolCallRecord>,
+        ...(body.readStoredToolRecords ? { readStoredToolRecords: true } : {}),
         ...(body.channelCall !== undefined
             ? { channelCall: body.channelCall as unknown as NonNullable<LlmRequestBody["channelCall"]> }
             : {}),

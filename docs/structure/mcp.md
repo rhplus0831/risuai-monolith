@@ -89,7 +89,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   chat, defaulting to the selection at discovery. For `mcpTool` callbacks, `requestServer` captures the request chat or
   the selection at transport entry and passes that target to `callTool` even if the selection changes before the reply.
 - A remembered call (`rememberToolUsage`) is stored in the tab by `encodeToolCall` from the request's `toolRecord`
-  event; the tab sends the records a prompt's markers name with the request (`collectToolRecords`).
+  event. After saves flush, the server resolves prompt markers with one `chatMeta` read for that chat
+  (`readStoredToolRecords`). Earlier tabs can supply their own records.
 - A job stores remembered calls on the server through `runInJob` in `server/src/llm/requests.ts`. Both paths resolve
   markers from the chat's own record. See `encodeToolCall` and `decodeToolCall` in `mcp.ts`. Chatless requests remember
   nothing.
