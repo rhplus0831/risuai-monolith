@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { normalizeModelProfile } from "../../../../shared/presets.ts";
 import { language } from "src/lang";
@@ -47,16 +48,12 @@ function stageSelect(stage: keyof typeof text.stageProfiles.stages) {
     return select!;
 }
 const change = (control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) => {
-    control.value = value;
     if (control instanceof HTMLSelectElement) {
-        // happy-dom does not match :checked options, which Svelte's select binding reads.
-        const query = control.querySelector.bind(control);
-        control.querySelector = ((selector: string) =>
-            selector === ":checked"
-                ? (control.options[control.selectedIndex] ?? null)
-                : query(selector)) as typeof control.querySelector;
+        changeSelect(control, value);
+    } else {
+        control.value = value;
+        control.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    control.dispatchEvent(new Event(control.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
     flushSync();
 };
 function control(label: string): HTMLElement {

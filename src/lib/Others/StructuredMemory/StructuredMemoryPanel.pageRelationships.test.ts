@@ -487,22 +487,6 @@ it("opens Records from its summary and jump button, preserves the shift filter, 
     expect(records()?.open).toBe(false);
 });
 
-function chooseSelectValue(selector: string, value: string) {
-    const select = target.querySelector<HTMLSelectElement>(selector)!;
-    expect(select).not.toBeNull();
-    const nativeQuerySelector = select.querySelector.bind(select);
-    // happy-dom does not match :checked on <option>; Svelte's <select bind:value> queries it on change.
-    const spy = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((sel) =>
-            sel === ":checked"
-                ? ([...select.options].find((o) => o.value === value) ?? null)
-                : nativeQuerySelector(sel),
-        );
-    changeSelect(selector, value);
-    spy.mockRestore();
-}
-
 it("renders structured relationships in Read view with clickable targets, unlinked badges, and folding past 8 rows", async () => {
     const state = serveCharacterRelationships();
     state.pages[0].relationships = Array.from({ length: 10 }, (_, idx) => ({
@@ -569,7 +553,7 @@ it("manages per-target relationships, warns cleanly at 500+ chars without blocki
     // Link rel-npc (name -> page) to Carol.
     click('[data-memory-relationship-row="rel-npc"] [data-memory-relationship-link]');
     flushSync();
-    chooseSelectValue("[data-memory-relationship-link-form] select", "carol");
+    changeSelect("[data-memory-relationship-link-form] select", "carol");
     const linkSave = [...query("[data-memory-relationship-link-form]")!.querySelectorAll("button")].at(-1)!;
     linkSave.click();
     await settle();
@@ -729,7 +713,7 @@ it("supports adding missing character slots, deleting non-scene sections, and ma
     await choosePageView("manage");
     press("[data-memory-section-add]");
     flushSync();
-    chooseSelectValue("[data-memory-section-add-heading] select", "currentState");
+    changeSelect("[data-memory-section-add-heading] select", "currentState");
     typePageField("[data-memory-section-add-body] textarea", "Protect the harbor");
     press("[data-memory-section-add-save]");
     await settle();
@@ -756,7 +740,7 @@ it("supports adding missing character slots, deleting non-scene sections, and ma
     expect(query('[data-memory-scene-place-link="harbor"]')?.textContent).toContain("North Harbor");
 
     await choosePageView("manage");
-    chooseSelectValue("[data-memory-scene-place-page]", "");
+    changeSelect("[data-memory-scene-place-page]", "");
     await settle();
     expect(sentEdits().at(-1)?.edit).toEqual({
         kind: "page",

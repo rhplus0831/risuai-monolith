@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
@@ -261,17 +262,8 @@ it("requires a named Run Trigger target and saves the selected name verbatim", (
         "Caller",
         " Child ",
     ]);
-    // happy-dom doesn't match :checked on options. Svelte reads it on change.
-    const query = select.querySelector.bind(select);
-    const checked = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-        );
-    select.value = " Child ";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(select, " Child ");
     flushSync();
-    checked.mockRestore();
     expect(save.disabled).toBe(false);
     click(save);
     expect(props.value[1].effect).toEqual([{ type: "v2RunTrigger", target: " Child ", indent: 0 }]);

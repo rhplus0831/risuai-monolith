@@ -12,6 +12,7 @@ import type {
     StructuredMemoryRelationshipStanding,
 } from "../../../../shared/structuredMemory.ts";
 import {
+    changeSelect,
     chooseTab,
     click,
     deferred,
@@ -268,20 +269,6 @@ it("groups shifts by counterparty, caps initial rows, expands history, switches 
     expect(query('[data-memory-relationship-node-inspector="kael"]')).not.toBeNull();
 });
 
-function chooseOptionIndex(select: HTMLSelectElement, index: number) {
-    const nativeQuerySelector = select.querySelector.bind(select);
-    // happy-dom does not implement :checked on <option>; Svelte's <select bind:value> queries it on change.
-    const spy = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : nativeQuerySelector(selector),
-        );
-    select.selectedIndex = index;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
-    spy.mockRestore();
-}
-
 it("keeps the relationship search, filters and chosen node while a reply refreshes the same chat", async () => {
     const { pages } = seedRichRelationships();
     requestMemoryPanelTarget(ref, { tab: "relationships", id: "alice" });
@@ -365,8 +352,7 @@ it("renders RelationshipsTab with constant screen-space fonts on zoom, filters, 
 
     // Show all labels, zoom out twice, and verify node/edge label font sizes stay >= 13 / 12.
     const relText = language.structuredMemory.relationships;
-    const labelSelect = query(`select[aria-label="${relText.labels}"]`) as HTMLSelectElement;
-    chooseOptionIndex(labelSelect, 1);
+    changeSelect(`select[aria-label="${relText.labels}"]`, "true");
 
     const zoomOutBtn = query(`button[aria-label="${relText.zoomOut}"]`)!;
     zoomOutBtn.click();
@@ -377,8 +363,7 @@ it("renders RelationshipsTab with constant screen-space fonts on zoom, filters, 
     expect(Number(graph.querySelector('g[aria-hidden="true"] text')?.getAttribute("font-size"))).toBe(12);
 
     // Large font toggle raises node/edge font sizes to 15 / 13.5.
-    const fontSelect = query(`select[aria-label="${relText.font}"]`) as HTMLSelectElement;
-    chooseOptionIndex(fontSelect, 1);
+    changeSelect(`select[aria-label="${relText.font}"]`, "true");
     expect(Number(graph.querySelector("[data-relationship-node] text")?.getAttribute("font-size"))).toBe(15);
     expect(Number(graph.querySelector('g[aria-hidden="true"] text')?.getAttribute("font-size"))).toBe(13.5);
 
@@ -482,9 +467,6 @@ it("renders 0-shift page standings as distinct edges, separates current standing
     );
 
     // Filtering minShifts to 1+ hides the standing-only edge cleanly.
-    const minShiftsSelect = query(
-        `select[aria-label="${language.structuredMemory.relationships.minShiftsLabel}"]`,
-    ) as HTMLSelectElement;
-    chooseOptionIndex(minShiftsSelect, 1);
+    changeSelect(`select[aria-label="${language.structuredMemory.relationships.minShiftsLabel}"]`, "1");
     expect(query('[data-relationship-edge-kind="standing"]')).toBeNull();
 });

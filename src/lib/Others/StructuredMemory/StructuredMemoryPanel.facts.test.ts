@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
 import { alertConfirm, alertSelect } from "src/ts/alert";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -58,19 +59,8 @@ beforeEach(() => {
 });
 
 function chooseSelectElement(select: HTMLSelectElement, value: string) {
-    const nativeQuerySelector = select.querySelector.bind(select);
-    // happy-dom does not match :checked on <option>; Svelte's <select bind:value> queries it on change.
-    const spy = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((sel) =>
-            sel === ":checked"
-                ? ([...select.options].find((o) => o.value === value) ?? null)
-                : nativeQuerySelector(sel),
-        );
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(select, value);
     flushSync();
-    spy.mockRestore();
 }
 
 function serveFactsAndPages(initialFacts?: MemoryFact[], options: { paused?: boolean; pages?: MemoryPage[] } = {}) {

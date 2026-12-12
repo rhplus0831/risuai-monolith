@@ -3,6 +3,7 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { get } from "svelte/store";
 import Sortable from "sortablejs";
 import { afterEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 const io = vi.hoisted(() => ({ selectSingleFile: vi.fn<typeof import("src/ts/util").selectSingleFile>() }));
 vi.mock("src/ts/util", async (importOriginal) => ({
@@ -225,14 +226,7 @@ function changeOutput() {
 }
 
 function changeMode(type: string) {
-    const select = target.querySelector("select")!;
-    // happy-dom does not match :checked on options.
-    const query = select.querySelector.bind(select);
-    vi.spyOn(select, "querySelector").mockImplementation((selector) =>
-        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-    );
-    select.value = type;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(target.querySelector("select")!, type);
     expect(activePreset.regex[0].type).toBe(type);
 }
 

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
 // `LoreBookList` mounted over the real records, selection, chat module, local-lore draft,
@@ -884,14 +885,9 @@ describe("LoreBookList bulk selection", () => {
         const write = vi.fn();
         setCharacterWriteListener({ character: write, membership: vi.fn() });
         const destination = target.querySelector("select")!;
-        const query = destination.querySelector.bind(destination);
-        vi.spyOn(destination, "querySelector").mockImplementation((selector: string) =>
-            selector === ":checked" ? destination.options[destination.selectedIndex] : query(selector),
-        );
         for (const folder of ["archive", ""]) {
             write.mockClear();
-            destination.value = folder;
-            destination.dispatchEvent(new Event("change", { bubbles: true }));
+            changeSelect(destination, folder);
             flushSync();
             click(language.loreBulk.apply);
             expect(globalLore(ref.chaId).map((book) => book.folder ?? "")).toEqual([folder, folder, "", "archive"]);

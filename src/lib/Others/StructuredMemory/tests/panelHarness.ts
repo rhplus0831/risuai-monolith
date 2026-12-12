@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { changeSelect as dispatchSelectChange } from "src/lib/UI/tests/changeSelect";
 import type { ContextReport } from "../../../../../shared/contextReport.ts";
 import type { Chat, Message } from "../../../../../shared/database.ts";
 import { language } from "src/lang";
@@ -321,8 +322,7 @@ export function changeSelect(selector: string, value: string) {
     const input = target.querySelector<HTMLSelectElement>(selector)!;
     expect(input).not.toBeNull();
     expect(input.disabled).toBe(false);
-    input.value = value;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
+    dispatchSelectChange(input, value);
     flushSync();
 }
 export function typeSection(value: string) {

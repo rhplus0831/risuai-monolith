@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { createTranslatorPreset } from "../../../../../shared/translatorPresets.ts";
 
 // The rename and delete buttons await a dialog, and a conflict reload can replace
@@ -337,13 +338,8 @@ describe("the step editor", () => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
         flushSync();
     };
-    /** Selects an option as a user would; happy-dom has no `:checked` for options, which Svelte's select binding reads. */
     function chooseOption(element: HTMLSelectElement, value: string) {
-        element.value = value;
-        const querySelector = element.querySelector.bind(element);
-        (element as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : querySelector(selector);
-        element.dispatchEvent(new Event("change"));
+        changeSelect(element, value);
         flushSync();
     }
     const stepsOf = (id = "a") => settings.translatorPresets.items.find((entry) => entry.id === id)!.steps;

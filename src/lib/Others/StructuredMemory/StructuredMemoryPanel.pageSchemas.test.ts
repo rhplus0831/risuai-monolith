@@ -57,23 +57,6 @@ function setInputValue(selector: string, value: string) {
     flushSync();
 }
 
-function chooseSelect(selectSelector: string, value: string) {
-    const select = target.querySelector<HTMLSelectElement>(selectSelector);
-    if (!select) throw new Error(`Missing ${selectSelector}`);
-    const nativeQuerySelector = select.querySelector.bind(select);
-    const spy = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((sel) =>
-            sel === ":checked"
-                ? ([...select.options].find((o) => o.value === value) ?? null)
-                : nativeQuerySelector(sel),
-        );
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
-    spy.mockRestore();
-}
-
 function serveTypedPages() {
     let revCount = 1;
     let rev = `rev-${revCount}`;
@@ -235,7 +218,7 @@ it("preserves compatible prose headings and free-heading drafts when switching n
     typePageField("[data-memory-new-note-heading] input", "Custom free heading");
     changeSelect("[data-memory-new-note-type]", "location");
     expect(query("[data-memory-new-note-heading] input")).toBeNull();
-    chooseSelect("[data-memory-new-note-heading] select", "currentState");
+    changeSelect("[data-memory-new-note-heading] select", "currentState");
     changeSelect("[data-memory-new-note-type]", "faction");
     expect(target.querySelector<HTMLSelectElement>("[data-memory-new-note-heading] select")?.value).toBe(
         "currentState",

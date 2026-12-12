@@ -249,16 +249,7 @@ it("reveals created and trash pages, preserves the pane for tool answers and ret
     expect(query('[data-memory-page="note"]')?.getAttribute("aria-current")).toBe("true");
     expect(query("[data-memory-page-detail] h2")?.textContent).toBe("Travel notes");
 
-    const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
-    const querySelector = select.querySelector.bind(select);
-    // happy-dom does not implement :checked for a select's selected option.
-    const selectedOption = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
-        );
     changeSelect("[data-memory-merge-target]", "target");
-    selectedOption.mockRestore();
     press("[data-memory-merge]");
     await settle();
     click("[data-memory-pane-back]");

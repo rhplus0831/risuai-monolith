@@ -106,16 +106,7 @@ function fillNewNote() {
 }
 
 function chooseMergeTarget(id: string) {
-    const select = target.querySelector<HTMLSelectElement>("[data-memory-merge-target]")!;
-    const querySelector = select.querySelector.bind(select);
-    // happy-dom does not implement :checked for a select's selected option.
-    const selectedOption = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector),
-        );
     changeSelect("[data-memory-merge-target]", id);
-    selectedOption.mockRestore();
 }
 
 it("creates a page of the chosen type, a character under one of its fixed slots", async () => {

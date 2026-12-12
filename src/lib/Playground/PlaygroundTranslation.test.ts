@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import PlaygroundTranslation from "./PlaygroundTranslation.svelte";
@@ -16,19 +17,6 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
 );
-
-function chooseLanguage(select: HTMLSelectElement, code: string) {
-    select.value = code;
-    // Svelte reads :checked on change. happy-dom does not match it for selected options.
-    const query = select.querySelector.bind(select);
-    const selected = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((selector) =>
-            selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-        );
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    selected.mockRestore();
-}
 
 it.each([
     { mode: "single", lines: ["Bonjour"], translated: ["안녕하세요"] },
@@ -56,8 +44,8 @@ it.each([
         });
         flushSync();
         const [source, output] = target.querySelectorAll("select");
-        chooseLanguage(source, "fr");
-        chooseLanguage(output, "ko");
+        changeSelect(source, "fr");
+        changeSelect(output, "ko");
         const [input, result] = target.querySelectorAll("textarea");
         input.value = lines.join("\n\n");
         input.dispatchEvent(new Event("input", { bubbles: true }));

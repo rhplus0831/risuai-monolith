@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import type { RisuPlugin } from "src/ts/plugins/plugins.svelte";
 
 const boundary = vi.hoisted(() => ({
@@ -85,13 +86,7 @@ it("labels list options with their argument values and saves the selected value"
     flushSync();
     const select = target.querySelector("select")!;
     expect([...select.options].map((option) => option.textContent)).toEqual(choices);
-    // happy-dom can leave :checked on the previous option after changing select.value.
-    const query = select.querySelector.bind(select);
-    vi.spyOn(select, "querySelector").mockImplementation((selector: string) =>
-        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-    );
-    select.value = choices[1];
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(select, choices[1]);
     expect(settings.plugins[0].realArg.mode).toBe(choices[1]);
 });
 

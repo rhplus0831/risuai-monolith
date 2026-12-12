@@ -4,6 +4,7 @@ import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../../shared/llm.ts";
 import { selectTokenizer } from "../../../../shared/tokenizerChoice.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 // The Chat Bot page is split into the Model page (`ModelSettings.svelte`, the selected model
 // preset) and the Prompt page (`PromptPresetSettings.svelte`, the selected prompt preset). Each
@@ -113,15 +114,6 @@ function render(
     return target;
 }
 
-/** Selects an option as a user would; happy-dom has no `:checked` for options, which Svelte's select binding reads. */
-function chooseOption(element: HTMLSelectElement, value: string) {
-    element.value = value;
-    const querySelector = element.querySelector.bind(element);
-    (element as { querySelector: unknown }).querySelector = (selector: string) =>
-        selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : querySelector(selector);
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
 beforeEach(async () => {
     await changeLanguage("en");
     setMaskedSecrets(maskSecrets({}, "llmSecrets"), "all");
@@ -178,7 +170,7 @@ describe("the Model page", () => {
 
         const main = page.querySelector<HTMLSelectElement>("[data-model-slot=model] select")!;
         expect(main.value).toBe("profile:echo");
-        chooseOption(main, "profile:spare");
+        changeSelect(main, "profile:spare");
         flushSync();
         expect(settings.modelPresets[0].mainSlot).toEqual({ profileId: "spare" });
         expect(settings.modelPresets[0].subSlot).toEqual({ profileId: "echo" });
@@ -601,11 +593,11 @@ describe("custom model definitions", () => {
         expect([...format.options].map((option) => Number(option.value))).toEqual(Object.values(LLMFormat));
         expect([...tokenizer.options].map((option) => Number(option.value))).toEqual(Object.values(LLMTokenizer));
         for (const code of [10, 12, 15, 16, 19, 20, 21, 22, 23]) {
-            chooseOption(format, String(code));
+            changeSelect(format, String(code));
             flushSync();
             expect(settings.customModels[0].format).toBe(code);
         }
-        chooseOption(tokenizer, "12");
+        changeSelect(tokenizer, "12");
         flushSync();
         expect(settings.customModels[0].tokenizer).toBe(12);
         expect(
@@ -727,7 +719,7 @@ describe("the Prompt page", () => {
             [...select.options].some((option) => option.value === "chatML"),
         )!;
         expect(typeSelect.value).toBe("persona");
-        chooseOption(typeSelect, "chatML");
+        changeSelect(typeSelect, "chatML");
         flushSync();
         expect(activePreset.promptTemplate[0]).toMatchObject({ type: "chatML", text: "" });
     });
@@ -943,7 +935,7 @@ describe("settings lists with a bound chat open", () => {
             } else {
                 const main = page.querySelector<HTMLSelectElement>("[data-model-slot=model] select")!;
                 expect(main.value).toBe("profile:spare");
-                chooseOption(main, "profile:echo");
+                changeSelect(main, "profile:echo");
                 flushSync();
                 expect(settings.modelPresets[1].mainSlot).toEqual({ profileId: "echo" });
             }

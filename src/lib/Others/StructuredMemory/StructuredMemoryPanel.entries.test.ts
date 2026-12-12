@@ -11,6 +11,7 @@ import {
     type StructuredMemoryEdit,
 } from "../../../../shared/structuredMemory.ts";
 import {
+    changeSelect,
     choosePageView,
     chooseTab,
     click,
@@ -53,24 +54,6 @@ function setInputValue(selector: string, value: string) {
     el.value = value;
     el.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
-}
-
-function chooseSelect(selectSelector: string, value: string) {
-    const select = target.querySelector<HTMLSelectElement>(selectSelector);
-    if (!select) throw new Error(`Missing ${selectSelector}`);
-    const nativeQuerySelector = select.querySelector.bind(select);
-    // happy-dom does not match :checked on <option>; Svelte's <select bind:value> queries it on change.
-    const spy = vi
-        .spyOn(select, "querySelector")
-        .mockImplementation((sel) =>
-            sel === ":checked"
-                ? ([...select.options].find((o) => o.value === value) ?? null)
-                : nativeQuerySelector(sel),
-        );
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    flushSync();
-    spy.mockRestore();
 }
 
 function serveEntryPages() {
@@ -272,8 +255,8 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
     setInputValue("[data-memory-entry-text]", "x".repeat(LIMITS.entryTextWarningChars + 1));
     expect(query("[data-memory-entry-warning]")?.textContent).toBe(language.structuredMemory.entryLengthWarning);
     setInputValue("[data-memory-entry-text]", "Re-keyed lock");
-    chooseSelect("[data-memory-entry-target-page]", "");
-    chooseSelect("[data-memory-entry-target-thread]", "");
+    changeSelect("[data-memory-entry-target-page]", "");
+    changeSelect("[data-memory-entry-target-thread]", "");
     click("[data-memory-entry-save]");
     await settle();
     expect(sentEdits().at(-1)?.edit).toEqual({
@@ -302,7 +285,7 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
     flushSync();
     setInputValue('[data-memory-entry-slot="goals"] [data-memory-entry-label]', "Beacon");
     setInputValue('[data-memory-entry-slot="goals"] [data-memory-entry-text]', "Light the signal");
-    chooseSelect('[data-memory-entry-slot="goals"] [data-memory-entry-target-page]', "harbor");
+    changeSelect('[data-memory-entry-slot="goals"] [data-memory-entry-target-page]', "harbor");
     click('[data-memory-entry-slot="goals"] [data-memory-entry-save]');
     await settle();
     expect(sentEdits().at(-1)?.edit).toEqual({

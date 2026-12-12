@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
 import { requestChatData } from "src/ts/process/request/request";
@@ -65,17 +66,7 @@ async function openPlayground(mode: "manual" | "auto") {
     flushSync();
     const switchMode = (next: typeof mode) => {
         mode = next;
-        const select = target.querySelector("select")!;
-        select.value = mode;
-        // Svelte reads :checked during change, which happy-dom does not match for an option.
-        const query = select.querySelector.bind(select);
-        const selected = vi
-            .spyOn(select, "querySelector")
-            .mockImplementation((selector) =>
-                selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-            );
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        selected.mockRestore();
+        changeSelect(target.querySelector("select")!, mode);
         flushSync();
     };
     const canvas = target.querySelector("canvas")!;

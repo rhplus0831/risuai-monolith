@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 // The seven declarative settings wrappers (`src/lib/Setting/Wrappers/`) over the production
 // forwarding layer. Each binds its input with a function binding, so a user edit is written
@@ -103,23 +104,6 @@ function render(component: Parameters<typeof mount>[0], props: Record<string, un
 function typeInto(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
     element.value = value;
     element.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-/**
- * A user choosing an option. Svelte's `bind_select_value` resolves the chosen option with
- * `select.querySelector(":checked")`, which happy-dom never matches, so the query is answered from
- * `selectedIndex` for the duration of the `change` dispatch.
- */
-function chooseOption(element: HTMLSelectElement, value: string) {
-    element.value = value;
-    const querySelector = element.querySelector.bind(element);
-    (element as { querySelector: unknown }).querySelector = (selector: string) =>
-        selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : querySelector(selector);
-    try {
-        element.dispatchEvent(new Event("change", { bubbles: true }));
-    } finally {
-        delete (element as { querySelector?: unknown }).querySelector;
-    }
 }
 
 function boot() {
@@ -467,7 +451,7 @@ describe("SettingSelect", () => {
             expect(mobile.value).toBe(mobileMode);
             expect(recordData("ui")).not.toHaveProperty("sendKeyMobile");
 
-            chooseOption(desktop, desktopMode);
+            changeSelect(desktop, desktopMode);
             flushSync();
             expect.soft(mobile.value).toBe(mobileMode);
 
@@ -496,10 +480,10 @@ describe("SettingSelect", () => {
         expect(ui()).not.toHaveProperty("sendKeyDesktop");
         expect(ui()).not.toHaveProperty("sendKeyMobile");
 
-        chooseOption(mobile, "buttonOnly");
+        changeSelect(mobile, "buttonOnly");
         flushSync();
         expect(ui()).toMatchObject({ sendKeyMobile: "buttonOnly", sendWithEnter: false });
-        chooseOption(desktop, "enter");
+        changeSelect(desktop, "enter");
         flushSync();
         expect(ui()).toMatchObject({ sendKeyDesktop: "enter", sendKeyMobile: "buttonOnly", sendWithEnter: true });
         expect([desktop.value, mobile.value]).toEqual(["enter", "buttonOnly"]);
@@ -512,7 +496,7 @@ describe("SettingSelect", () => {
             const { query } = render(LanguageSettings, {});
             const select = query<HTMLSelectElement>("select");
             expect([...select.options].find((option) => option.value === "es")?.textContent.trim()).toBe("Español");
-            chooseOption(select, "es");
+            changeSelect(select, "es");
             await vi.advanceTimersByTimeAsync(10);
             await vi.waitFor(() => expect(langState.changed).toBe(true));
             expect(settings.ui.language).toBe("es");
@@ -603,7 +587,7 @@ describe("SettingSelect", () => {
         expect(profile("pa").instructChatTemplate).toBe("chatml");
         expect(select.onChange).not.toHaveBeenCalled();
 
-        chooseOption(element, "alpaca");
+        changeSelect(element, "alpaca");
         flushSync();
         expect(profile("pb").instructChatTemplate).toBe("alpaca");
         preset("b").maxResponse = 1000;
@@ -621,7 +605,7 @@ describe("SettingSelect", () => {
         expect(element.value).toBe("chatml");
         expect(select.onChange).not.toHaveBeenCalled();
 
-        chooseOption(element, "vicuna");
+        changeSelect(element, "vicuna");
         expect(profile("pa").instructChatTemplate).toBe("vicuna");
         expect(profile("pb").instructChatTemplate).toBe("alpaca");
         expect(select.onChange).toHaveBeenCalledTimes(1);
@@ -642,7 +626,7 @@ describe("SettingSelect", () => {
         expect(select.value).toBe("aurora");
         expect(select.options[select.selectedIndex].disabled).toBe(true);
 
-        chooseOption(select, "");
+        changeSelect(select, "");
         expect(recordData("ui")).toHaveProperty("theme", "");
         flushSync();
         expect(select.value).toBe("");
@@ -657,7 +641,7 @@ describe("SettingSelect", () => {
         expect(select.selectedIndex).toBe(-1);
         expect(recordData("ui")).not.toHaveProperty("theme");
         expect(theme.onChange).not.toHaveBeenCalled();
-        chooseOption(select, "metatron");
+        changeSelect(select, "metatron");
         expect(recordData("ui")).toHaveProperty("theme", "metatron");
         expect(theme.onChange).toHaveBeenCalledTimes(1);
     });
@@ -677,17 +661,17 @@ describe("SettingSelect", () => {
         expect(savedOption()?.disabled).toBe(true);
 
         // Svelte reselects the saved value after observing mutations to the list of options.
-        chooseOption(provider, "google");
+        changeSelect(provider, "google");
         await tick();
         expect(savedOption()?.disabled).toBe(false);
         expect(target.value).toBe(translator);
-        chooseOption(provider, "llm");
+        changeSelect(provider, "llm");
         await tick();
         expect(savedOption()?.disabled).toBe(true);
         expect(target.value).toBe(translator);
         expect(recordData("memoryTranslateMedia")).toMatchObject({ translator, translatorType: "llm" });
 
-        chooseOption(target, "ko");
+        changeSelect(target, "ko");
         expect(recordData("memoryTranslateMedia")).toHaveProperty("translator", "ko");
         flushSync();
         expect(savedOption()).toBeUndefined();

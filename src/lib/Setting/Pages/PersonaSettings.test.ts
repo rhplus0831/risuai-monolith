@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 
 // The name and description inputs write the tab's selected persona through `editedPersona` and
 // follow tab selection changes. The large-portrait checkbox writes through `editedPersonaRecord`,
@@ -467,16 +468,7 @@ describe("PersonaSettings folders", () => {
     }
 
     function chooseFolder(select: HTMLSelectElement, value: string) {
-        select.value = value;
-        // Svelte reads :checked on change; happy-dom needs the selectedIndex shim.
-        const querySelector = select.querySelector.bind(select);
-        (select as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector);
-        try {
-            select.dispatchEvent(new Event("change", { bubbles: true }));
-        } finally {
-            delete (select as { querySelector?: unknown }).querySelector;
-        }
+        changeSelect(select, value);
         flushSync();
     }
 

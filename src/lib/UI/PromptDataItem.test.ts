@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount, type ComponentProps } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "./tests/changeSelect";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
@@ -53,22 +54,10 @@ function render(props: Partial<ComponentProps<typeof PromptDataItem>> = {}) {
 const optionValues = (select: HTMLSelectElement) => [...select.options].map((option) => option.value);
 
 function selectOption(select: HTMLSelectElement, value: string) {
-    const index = [...select.options].findIndex((opt) => opt.value === value);
-    if (index === -1) {
+    if (!optionValues(select).includes(value)) {
         throw new Error(`Option "${value}" not found in select`);
     }
-    const querySelector = select.querySelector.bind(select);
-    // happy-dom does not match :checked on <option>; Svelte's <select bind:value> queries it on change.
-    select.querySelector = ((selector: string) =>
-        selector === ":checked"
-            ? (select.options[select.selectedIndex] ?? null)
-            : querySelector(selector)) as typeof select.querySelector;
-    for (let i = 0; i < select.options.length; i++) {
-        select.options[i].selected = i === index;
-    }
-    select.selectedIndex = index;
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(select, value);
     flushSync();
 }
 

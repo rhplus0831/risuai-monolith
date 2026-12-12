@@ -3,6 +3,7 @@ import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import * as tokenizer from "src/ts/tokenizer";
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { language } from "src/lang";
 import { alertError, alertMd } from "src/ts/alert";
 import {
@@ -82,12 +83,7 @@ it("renders instruct preview with the starting chat's character and user after s
         const input = [...target!.querySelectorAll("select")].find((input) =>
             [...input.options].some((item) => item.value === option),
         )!;
-        input.value = value;
-        // happy-dom does not match :checked for options; Svelte reads it on change.
-        const querySelector = input.querySelector.bind(input);
-        (input as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? (input.options[input.selectedIndex] ?? null) : querySelector(selector);
-        input.dispatchEvent(new Event("change", { bubbles: true }));
+        changeSelect(input, value);
         flushSync();
     };
     select("instruct", "instruct");

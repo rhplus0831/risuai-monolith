@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { env } from "@huggingface/transformers";
 import { language } from "src/lang";
 import { alertSelect } from "src/ts/alert";
@@ -130,14 +131,7 @@ async function unmountSubtitle() {
 }
 
 async function choose(select: HTMLSelectElement, value: string) {
-    // happy-dom does not match `:checked` on `<option>` elements; Svelte 5's `bind:value` queries `:checked`.
-    const rawQuerySelector = select.querySelector.bind(select);
-    select.querySelector = ((selector: string) =>
-        selector === ":checked"
-            ? ([...select.options].find((option) => option.selected) ?? null)
-            : rawQuerySelector(selector)) as typeof select.querySelector;
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    changeSelect(select, value);
     await flush();
     expect(select.value).toBe(value);
 }
