@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureAuth } from "../../storage/serverAuth";
 import { FakeResourceServer } from "../../storage/tests/fakeResourceServer";
+import { holdPermissionRequest } from "./tests/permissionRequests";
 
 // The server-owned `pluginPermissions` record: append-only merges, conflict re-read and retry,
 // serialized calls, and plugin names that collide with `Object.prototype` keys.
 
-const { server } = vi.hoisted(() => ({ server: { current: null as any } }));
+const { server } = vi.hoisted(() => ({ server: { current: null as Pick<FakeResourceServer, "fetch"> | null } }));
 
 vi.mock("../../storage/serverAuth", async () =>
     (await import("../../storage/tests/serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init) => server.current.fetch(path, init),
+        authFetch: (path, init) => server.current!.fetch(path, init),
     }),
 );
 
@@ -33,31 +34,6 @@ import {
 } from "./permissionStore";
 
 let fake: FakeResourceServer;
-
-function holdNextPermissionWrite() {
-    let markEntered!: () => void;
-    let release!: () => void;
-    const entered = new Promise<void>((resolve) => (markEntered = resolve));
-    const released = new Promise<void>((resolve) => (release = resolve));
-    const statuses: number[] = [];
-    let held = false;
-    server.current = {
-        fetch: async (path: string, init?: RequestInit) => {
-            if (path !== "/api/resources/pluginPermissions/main" || init?.method !== "PUT") {
-                return fake.fetch(path, init);
-            }
-            if (!held) {
-                held = true;
-                markEntered();
-                await released;
-            }
-            const response = await fake.fetch(path, init);
-            statuses.push(response.status);
-            return response;
-        },
-    };
-    return { entered, release, statuses };
-}
 
 beforeEach(async () => {
     fake = new FakeResourceServer();
@@ -152,12 +128,12 @@ describe("seedPluginPermissions", () => {
 describe("recordPermissionGrants", () => {
     it("drops revoked renewals after a conflict while merging unrelated new grants", async () => {
         await recordPermissionGrants({ grants: ["hash-foo_db"], lastGrantTime: { foo_db_lastGrantTime: 10 } });
-        const held = holdNextPermissionWrite();
+        const held = holdPermissionRequest(server, fake, "PUT");
         const renewing = recordPermissionGrants({
             grants: ["hash-foo_db", "hash-other_inlay"],
             lastGrantTime: { foo_db_lastGrantTime: 20, other_inlay_lastGrantTime: 30 },
         });
-        await held.entered;
+        await held.entered(renewing);
         fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, resets: { foo: 1 } });
         held.release();
         await renewing;
@@ -174,13 +150,13 @@ describe("recordPermissionGrants", () => {
 
     it("skips consent invalidated while queued behind a reset and allows a fresh grant afterward", async () => {
         await recordPermissionGrants({ grants: ["hash-foo_db"], lastGrantTime: { foo_db_lastGrantTime: 10 } });
-        const held = holdNextPermissionWrite();
+        const held = holdPermissionRequest(server, fake, "PUT");
         const resetting = revokePermissionGrants(
             (key) => key.startsWith("hash-foo_"),
             (key) => key === "foo_db_lastGrantTime",
             "foo",
         );
-        await held.entered;
+        await held.entered(resetting);
         let isCurrent = true;
         const staleConsent = recordPermissionGrants(
             { grants: ["hash-foo_inlay"], lastGrantTime: { foo_inlay_lastGrantTime: 20 } },
@@ -444,7 +420,7 @@ describe("setStandingPermissionGrants", () => {
         ).rejects.toBeInstanceOf(StalePermissionListError);
 
         // The reset lands while this tab's write is on its way: the conflict read finds it.
-        const hold = holdNextPermissionWrite();
+        const hold = holdPermissionRequest(server, fake, "PUT");
         const saving = setStandingPermissionGrants(
             "foo",
             ["h_db"],
@@ -452,7 +428,7 @@ describe("setStandingPermissionGrants", () => {
             () => false,
             1,
         );
-        await hold.entered;
+        await hold.entered(saving);
         fake.set("pluginPermissions", "main", { grants: {}, lastGrantTime: {}, resets: { foo: 2 } });
         hold.release();
         await expect(saving).rejects.toBeInstanceOf(StalePermissionListError);
@@ -480,9 +456,9 @@ describe("setStandingPermissionGrants", () => {
     });
 
     it("rejects a standing grant list whose target changes while its write is queued", async () => {
-        const hold = holdNextPermissionWrite();
+        const hold = holdPermissionRequest(server, fake, "PUT");
         const first = recordPermissionGrants({ grants: ["other_db"] });
-        await hold.entered;
+        await hold.entered(first);
         let current = true;
         const keep = () => false;
         const queued = setStandingPermissionGrants("foo", ["h_db"], keep, keep, 0, () => current);
@@ -572,24 +548,12 @@ describe("refreshPluginPermissions", () => {
 
     it("keeps a newer copy this tab came to hold while the refresh's read was out", async () => {
         const r1 = fake.set("pluginPermissions", "main", { grants: { one: true }, lastGrantTime: {} });
-        let release!: () => void;
-        const real = fake.fetch;
-        let held = false;
-        server.current = {
-            fetch: async (path: string, init?: RequestInit) => {
-                const response = real(path, init);
-                if (!held) {
-                    held = true;
-                    await new Promise<void>((resolve) => (release = resolve));
-                }
-                return response;
-            },
-        };
+        const held = holdPermissionRequest(server, fake, "GET");
         const refreshing = refreshPluginPermissions(r1);
-        await vi.waitFor(() => expect(release).toBeDefined());
+        await held.entered(refreshing);
         fake.set("pluginPermissions", "main", { grants: { one: true, two: true }, lastGrantTime: {} });
         await loadPluginPermissions();
-        release();
+        held.release();
         await refreshing;
         expect(hasPermissionGrant("two")).toBe(true);
         server.current = fake;
@@ -693,9 +657,9 @@ describe("allowPrivateNetwork opt-in setting", () => {
             expect(allowPluginPrivateNetwork()).toBe(true);
 
             // Conflict during write re-reads and lands the setting cleanly.
-            const held = holdNextPermissionWrite();
+            const held = holdPermissionRequest(server, fake, "PUT");
             const disabling = setAllowPluginPrivateNetwork(false);
-            await held.entered;
+            await held.entered(disabling);
             fake.set("pluginPermissions", "main", {
                 grants: { concurrent: true },
                 lastGrantTime: {},

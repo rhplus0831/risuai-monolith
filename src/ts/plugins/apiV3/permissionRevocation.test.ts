@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RisuPlugin } from "../../../../shared/plugins";
-import { FakeResourceServer } from "../../storage/tests/fakeResourceServer";
+import { deferred, FakeResourceServer } from "../../storage/tests/fakeResourceServer";
+import { holdPermissionRequest } from "./tests/permissionRequests";
 
 type CapturedApi = {
     requestPluginPermission: (permission: string) => Promise<boolean>;
@@ -70,35 +71,6 @@ async function load(plugin: RisuPlugin): Promise<CapturedApi> {
 
 let fake: FakeResourceServer;
 
-function deferred<T = void>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((res) => (resolve = res));
-    return { promise, resolve };
-}
-
-function holdNextPermissionWrite() {
-    const entered = deferred();
-    const released = deferred();
-    const statuses: number[] = [];
-    let held = false;
-    server.current = {
-        fetch: async (path, init) => {
-            if (path !== "/api/resources/pluginPermissions/main" || init?.method !== "PUT") {
-                return fake.fetch(path, init);
-            }
-            if (!held) {
-                held = true;
-                entered.resolve();
-                await released.promise;
-            }
-            const response = await fake.fetch(path, init);
-            statuses.push(response.status);
-            return response;
-        },
-    };
-    return { entered: entered.promise, release: released.resolve, statuses };
-}
-
 beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-01T00:00:00Z"));
@@ -138,11 +110,11 @@ describe("permission revocation through the plugin API", () => {
             lastGrantTime: { foo_db_lastGrantTime: Date.now() - 4 * 24 * 60 * 60 * 1000 },
         });
         await loadPluginPermissions();
-        const held = holdNextPermissionWrite();
+        const held = holdPermissionRequest(server, fake, "PUT");
 
         // getDatabase asks for periodic db consent; requestPluginPermission alone does not reconfirm it.
         const requesting = api.getDatabase([], { chats: "summaries" });
-        await held.entered;
+        await held.entered(requesting);
         const reset = { grants: {}, lastGrantTime: {}, resets: { foo: 1 } };
         // Tab B commits its reset while tab A's accepted renewal is still on the wire.
         fake.set("pluginPermissions", "main", reset);
@@ -214,9 +186,9 @@ describe("permission revocation through the plugin API", () => {
         const loaded = plugin("foo", "concurrent script");
         settings.plugins = [loaded];
         const api = await load(loaded);
-        const held = holdNextPermissionWrite();
+        const held = holdPermissionRequest(server, fake, "PUT");
         const requesting = api.requestPluginPermission("fetchLogs");
-        await held.entered;
+        await held.entered(requesting);
         fake.set("pluginPermissions", "main", {
             grants: { [`${hash(loaded.script)}_sendChat`]: true },
             lastGrantTime: {},
