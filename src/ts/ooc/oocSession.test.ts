@@ -742,9 +742,9 @@ describe("OOC segments and attachments", () => {
         expect(fresh).toMatchObject({ segment: segment.id, anchorMessageId: "latest", question: "Fresh question" });
         expect(fresh.attached ?? []).toEqual([]);
         expect(m.ooc.readOocSegments(ref)).toEqual([
-            { id: "earlier", anchorMessageId: "first", current: false, exchanges: [old] },
-            { id: "current", anchorMessageId: "newest", current: false, exchanges: [recent] },
-            { ...segment, current: true, exchanges: [fresh] },
+            { id: "earlier", current: false, exchanges: [old] },
+            { id: "current", current: false, exchanges: [recent] },
+            { id: segment.id, current: true, exchanges: [fresh] },
         ]);
         expect(await m.ooc.clearOocLog(m.ooc.captureOocRemoval(ref))).toEqual({ status: "done" });
         expect(log()).toEqual({ [fresh.id]: fresh });

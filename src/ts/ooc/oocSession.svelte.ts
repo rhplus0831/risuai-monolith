@@ -79,9 +79,8 @@ export type OocSessionState = {
 export type OocActionResult =
     { status: "done"; exchangeId?: string } | { status: "refused" | "failed"; error: OocSessionError };
 
-export type OocSegmentView = {
+type OocSegmentView = {
     id: string;
-    anchorMessageId: string | null;
     current: boolean;
     exchanges: readonly DeepReadonly<OocExchange>[];
 };
@@ -752,13 +751,13 @@ export function readOocSegments(ref: ChatRef): OocSegmentView[] {
     for (const exchange of exchanges) {
         let group = groups.get(exchange.segment);
         if (!group) {
-            group = { id: exchange.segment, anchorMessageId: exchange.anchorMessageId, current: false, exchanges: [] };
+            group = { id: exchange.segment, current: false, exchanges: [] };
             groups.set(exchange.segment, group);
         }
         group.exchanges.push(exchange);
     }
     const segments = [...groups.values()].filter((segment) => segment.id !== current?.id);
-    if (current) segments.push({ ...current, current: true, exchanges: groups.get(current.id)?.exchanges ?? [] });
+    if (current) segments.push({ id: current.id, current: true, exchanges: groups.get(current.id)?.exchanges ?? [] });
     return segments;
 }
 

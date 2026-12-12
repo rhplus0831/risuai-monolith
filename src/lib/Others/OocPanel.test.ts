@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Chat } from "../../../shared/database";
 import type { OocExchange } from "../../../shared/ooc";
 import { language } from "src/lang";
-import type { OocSegmentView, OocSessionState } from "src/ts/ooc/oocSession.svelte";
+import type { OocSessionState, readOocSegments } from "src/ts/ooc/oocSession.svelte";
 import { openOocPanel, closeOocPanel } from "src/ts/ooc/oocPanel.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { readPresetFieldOf, writePresetField } from "src/ts/storage/settingsViews.svelte";
@@ -17,7 +17,7 @@ import OocBookmarkLayers from "./tests/OocBookmarkLayers.svelte";
 
 type Fixture = {
     chat: Partial<Chat>;
-    segments: OocSegmentView[];
+    segments: ReturnType<typeof readOocSegments>;
     session: OocSessionState;
     anchorExists: boolean | null;
     messagesAfter: number | null;
@@ -166,8 +166,8 @@ beforeEach(() => {
             oocLog: Object.fromEntries(exchanges.map((exchange) => [exchange.id, exchange])),
         },
         segments: [
-            { id: "earlier", anchorMessageId: "message-1", current: false, exchanges: exchanges.slice(0, 2) },
-            { id: "current", anchorMessageId: "message-8", current: true, exchanges: exchanges.slice(2) },
+            { id: "earlier", current: false, exchanges: exchanges.slice(0, 2) },
+            { id: "current", current: true, exchanges: exchanges.slice(2) },
         ],
         session: {
             busy: false,
