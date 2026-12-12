@@ -19,7 +19,7 @@ import { createSnapshotManager } from "../data/snapshots.ts";
 import { vacuumMetrics } from "../data/sqliteMaintenance.ts";
 import { createDiagnosticsJournal } from "../diagnostics/journal.ts";
 import { createThumbnailService } from "../http/assetThumbnails.ts";
-import { cleanupStaging, retryStagingCleanup, stagingCleanupStats } from "../http/spool.ts";
+import { cleanupStaging, makeStaging, retryStagingCleanup } from "../http/spool.ts";
 import {
     createTransformers,
     type TransformersRequest,
@@ -786,27 +786,30 @@ describe("support-share duplicate reconciliation and diagnostic temp cleanup", (
 });
 
 describe("failed import-staging retry queue", () => {
-    it("records transient staging unlink failures and removes them on retry", async () => {
+    it("retries failed staging removals without walking the directory and stops after success", async () => {
         const dir = await tempDir("risu-staging-retry-");
         const target = path.join(dir, "import-staging");
         await fs.mkdir(target, { recursive: true });
-        await fs.writeFile(path.join(target, "payload.bin"), "staging-data");
+        const payload = path.join(target, "payload.bin");
+        await fs.writeFile(payload, "staging-data");
 
-        const realRm = fs.rm.bind(fs);
-        const rmSpy = vi.spyOn(fs, "rm").mockImplementationOnce(async () => {
-            throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
-        });
-        vi.spyOn(console, "error").mockImplementation(() => {});
+        const busy = Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+        const rm = vi.spyOn(fs, "rm").mockRejectedValueOnce(busy).mockRejectedValueOnce(busy);
+        const readDir = vi.spyOn(fs, "readdir");
+        const log = vi.spyOn(console, "error").mockImplementation(() => {});
 
         await cleanupStaging(target);
-        expect(rmSpy).toHaveBeenCalledTimes(1);
-        expect(stagingCleanupStats().paths).toBeGreaterThanOrEqual(1);
-        expect(stagingCleanupStats().failedStagingBytes).toBeGreaterThanOrEqual("staging-data".length);
+        expect(rm).toHaveBeenCalledOnce();
+        await makeStaging(dir, "next");
+        expect(rm).toHaveBeenCalledTimes(2);
+        expect(log).toHaveBeenCalledOnce();
+        expect(readDir).not.toHaveBeenCalledWith(target);
+        expect(await fs.readFile(payload, "utf8")).toBe("staging-data");
 
-        rmSpy.mockImplementation(realRm);
         await retryStagingCleanup();
         await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(stagingCleanupStats().paths).toBe(0);
+        await retryStagingCleanup();
+        expect(rm).toHaveBeenCalledTimes(3);
     });
 });
 

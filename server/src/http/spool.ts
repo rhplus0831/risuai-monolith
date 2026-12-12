@@ -97,19 +97,8 @@ export function ndjsonLine(value: unknown): Uint8Array {
     return Buffer.from(`${JSON.stringify(value)}\n`, "utf-8");
 }
 
-const failedStaging = new Map<string, number>();
+const failedStaging = new Set<string>();
 let retrying: Promise<void> | undefined;
-async function stagingBytes(file: string): Promise<number> {
-    try {
-        const stat = await fs.lstat(file);
-        if (!stat.isDirectory()) return stat.size;
-        let bytes = 0;
-        for (const name of await fs.readdir(file)) bytes += await stagingBytes(path.join(file, name));
-        return bytes;
-    } catch {
-        return 0;
-    }
-}
 /** Best effort immediate removal; a transient failure stays eligible for periodic retry. */
 export async function cleanupStaging(file: string): Promise<void> {
     try {
@@ -117,15 +106,12 @@ export async function cleanupStaging(file: string): Promise<void> {
         failedStaging.delete(file);
     } catch (error) {
         if (!failedStaging.has(file)) console.error("Staging cleanup deferred:", file, error);
-        if (failedStaging.size < 1024 || failedStaging.has(file)) failedStaging.set(file, await stagingBytes(file));
+        if (failedStaging.size < 1024) failedStaging.add(file);
     }
-}
-export function stagingCleanupStats() {
-    return { paths: failedStaging.size, failedStagingBytes: [...failedStaging.values()].reduce((a, b) => a + b, 0) };
 }
 export function retryStagingCleanup(): Promise<void> {
     retrying ??= (async () => {
-        for (const file of [...failedStaging.keys()]) await cleanupStaging(file);
+        for (const file of [...failedStaging]) await cleanupStaging(file);
     })().finally(() => {
         retrying = undefined;
     });
