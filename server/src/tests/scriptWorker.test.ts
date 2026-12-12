@@ -204,6 +204,48 @@ describe("the shared pool", () => {
             },
         };
 
+        it("lets an awaiting handler continue after an unawaited Lua helper fails", async () => {
+            const run = await single.runLua(
+                task(`probe = async(function(id)
+                    local helper = async(function() error("helper failed") end)
+                    helper()
+                    return echo(id):await()
+                end)`),
+                { host: { async: { echo: async () => "continued" } } },
+            );
+            expect(run.error).toBeUndefined();
+            expect(run.res).toBe("continued");
+        });
+
+        it("reuses the worker after a synchronous handler leaves a rejected helper behind", async () => {
+            const before = single.stats().terminated;
+            const run = await single.runLua(
+                task(`function probe(id)
+                    local helper = async(function() error("helper failed") end)
+                    helper()
+                    return "first"
+                end`),
+            );
+            expect(run.res).toBe("first");
+            expect((await single.runLua(task('function probe() return "second" end'))).res).toBe("second");
+            expect(single.stats().terminated).toBe(before);
+        });
+
+        it("keeps the rejection on an awaited Lua helper, including a failed host answer decode", async () => {
+            const run = await single.runLua(
+                task(`probe = async(function(id)
+                    local helper = async(function() error("helper failed") end)
+                    local ok, message = pcall(function() return helper():await() end)
+                    assert(not ok and string.find(message, "helper failed"))
+                    local decoded = pcall(function() return simpleLLM(id, "text"):await() end)
+                    return decoded and "unexpected" or "caught"
+                end)`),
+                { host: { async: { simpleLLMMain: async () => "invalid JSON" } } },
+            );
+            expect(run.error).toBeUndefined();
+            expect(run.res).toBe("caught");
+        });
+
         it("releases host call capacity after each caught asynchronous rejection", async () => {
             const fail = vi.fn(async () => {
                 throw new Error("host rejected");
@@ -989,6 +1031,17 @@ describe("the shared pool", () => {
                 error: "Regex pattern too large",
             });
             expect(pool.stats().spawned).toBe(before);
+        });
+
+        it("classifies oversized edit input as a load failure before starting a worker", async () => {
+            const data = [{ role: "user", content: "a small prompt" }];
+            const cap = JSON.stringify([data, null]).length;
+            const limited = makePool({ maxTaskJsonChars: cap });
+            const edit = 'listenEdit("editRequest", function(id, data) return data end)';
+            const refused = await limited.runLua(task(edit, "editRequest", { data, meta: { extra: true } }));
+            expect(refused).toMatchObject({ error: "Lua input too large", failedAt: "load", cpuMs: 0 });
+            expect(limited.stats().spawned).toBe(0);
+            expect((await limited.runLua(task(edit, "editRequest", { data }))).res).toEqual(data);
         });
 
         it("answers regex operations with groups, and caps amplified captures and entry counts", async () => {

@@ -241,6 +241,8 @@ export type ScriptWorkerPoolOptions = {
     resourceLimits?: ResourceLimits;
     egress?: EgressDeps;
     wallMs?: number;
+    /** A lower input cap for exercising the worker boundary with small tasks. */
+    maxTaskJsonChars?: number;
     /** Tests change these; the defaults are `SYNC_HOST_TIMEOUT_MS` and the runtime's sleep caps. */
     syncHostTimeoutMs?: number;
     sleepCaps?: SleepCaps;
@@ -285,6 +287,10 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
     const idleMs = options.idleMs ?? 30_000;
     const bootMs = options.bootMs ?? 30_000;
     const wallMs = options.wallMs ?? DEFAULT_LUA_WALL_MS;
+    const maxTaskJsonChars =
+        options.maxTaskJsonChars !== undefined && options.maxTaskJsonChars < MAX_TASK_JSON_CHARS
+            ? options.maxTaskJsonChars
+            : MAX_TASK_JSON_CHARS;
     const syncHostTimeoutMs = options.syncHostTimeoutMs ?? SYNC_HOST_TIMEOUT_MS;
     const sleepCaps = options.sleepCaps ?? { perCallMs: MAX_SLEEP_MS, perRunMs: MAX_TOTAL_SLEEP_MS };
     const watchdogGraceMs = options.watchdogGraceMs ?? WATCHDOG_GRACE_MS;
@@ -860,8 +866,9 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
                 return Promise.resolve(luaFailure("Lua code too large"));
             }
             try {
-                if (JSON.stringify([task.data ?? null, task.meta ?? null]).length > MAX_TASK_JSON_CHARS) {
-                    return Promise.resolve(luaFailure("Lua input too large"));
+                if (JSON.stringify([task.data ?? null, task.meta ?? null]).length > maxTaskJsonChars) {
+                    // No handler ran. Edit hooks keep the original input on a load failure.
+                    return Promise.resolve(luaFailure("Lua input too large", { failedAt: "load" }));
                 }
             } catch {
                 return Promise.resolve(luaFailure("Lua input is not JSON data"));

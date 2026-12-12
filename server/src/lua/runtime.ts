@@ -66,8 +66,8 @@ export type LuaRunOutput = {
     stopSending: boolean;
     error?: string;
     /**
-     * Where `error` came from: loading the code (its top level), as the client's `doString` before
-     * its dispatch catch, or the dispatched handler.
+     * Where `error` came from: loading the task (including refusing oversized input before
+     * execution), or the dispatched handler.
      */
     failedAt?: "load" | "dispatch";
     timedOut?: boolean;
@@ -151,6 +151,7 @@ const VALUE_GUARD_PRIORITY = 10;
  */
 function installValueGuard(engine: LuaEngine): void {
     const host = engine.global as unknown as ExtensionHost;
+    const observed = new WeakSet<Promise<unknown>>();
     const table = host.typeExtensions.find(({ extension }) => extension.name === "js_table")?.extension;
     if (!table) {
         throw new Error("wasmoon table extension not found");
@@ -164,7 +165,16 @@ function installValueGuard(engine: LuaEngine): void {
                 thread.lua.lua_pushstring(thread.address, String(target.message));
                 return true;
             }
-            if (Promise.resolve(target) === target || typeof (target as { then?: unknown }).then === "function") {
+            if (target instanceof Promise) {
+                // Lua may discard a rejected helper or await it after another host call. Observe its
+                // rejection in JS so it cannot fault the worker. Lua still receives the original promise.
+                if (!observed.has(target)) {
+                    observed.add(target);
+                    void target.catch(() => {});
+                }
+                return false;
+            }
+            if (typeof (target as { then?: unknown }).then === "function") {
                 return false;
             }
             return table.pushValue(thread, { target }, userdata);
@@ -369,7 +379,7 @@ local function __decoded(promise)
             else
                 resolve(json.decode(result))
             end
-        end, reject)
+        end):catch(reject)
     end)
 end
 
@@ -448,7 +458,8 @@ function async(callback)
 
             checkresult = function()
                 if safe and result == Promise.resolve(result) then
-                    result:finally(step)
+                    -- Forward callback errors (including a budget fault) to this coroutine's owner.
+                    result:next(step, step):catch(reject)
                 else
                     step()
                 end
@@ -667,8 +678,7 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
             cpuMs: 0,
             memory: { used: 0, max: LUA_MEMORY_MAX_BYTES },
         };
-        // A Lua step that a JS promise callback resumes throws outside any await (wasmoon's
-        // `async` steps); the worker reports such an error here, and it ends the run.
+        // The worker reports engine errors outside the run's awaits here.
         const faulted = new Promise<never>((_, reject) => {
             fault = reject;
         });

@@ -67,6 +67,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - The server script worker runs the regex engine and calls the main-thread host for CBS, repeat-back and effects where
   they match. Compare `REGEX_SCRIPTS_MODE` in `server/src/scripts/worker.ts` with `runScriptTail`: a worker failure ends
   the run, and a fatal host answer must latch and abort because the engine catches errors per script.
+- The worker observes rejections on promises passed into Lua. A script can discard a helper or catch its error with
+  `pcall` around `:await()` without interrupting another coroutine. A rejected handler still reports its own error.
+- When the serialized data and metadata exceed `MAX_TASK_JSON_CHARS`, the pool refuses the task before dispatch.
+  `runLuaEdit` keeps the original content as for other load failures. Pool faults and timeouts still end the run.
 - Extra reply candidates run `editoutput` in a private scope; a registered browser `editoutput` hook omits them
   ([streamed and buffered replies](server-generation.md#streamed-and-buffered-replies)).
 

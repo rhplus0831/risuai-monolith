@@ -167,8 +167,8 @@ if (parentPort) {
     const post = (message: FromWorker) => port.postMessage(message);
     const abortedByMain = (taskId: number) => Atomics.load(syncFlag, ABORTED_TASK) === taskId;
 
-    // A wasmoon `async` step that errors (the budget, an abort) throws from a promise callback,
-    // outside the run's awaits; it belongs to the active run. Anything else is a worker fault.
+    // The runtime observes promises handed to Lua. An unhandled rejection from the engine itself
+    // ends the active run, or faults the worker if no run is active.
     process.on("unhandledRejection", (reason) => {
         if (!runtime.reportFault(reason)) {
             throw reason;
