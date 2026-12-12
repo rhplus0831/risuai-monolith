@@ -1071,6 +1071,8 @@ export const languageKorean = {
         chatCount: (count: number) => `채팅 ${count}개에서 사용 중`,
         inUseHint: (count: number) => `채팅 ${count}개가 이 버전을 사용하고 있어 삭제할 수 없습니다.`,
         clone: "별도 캐릭터로 복제",
+        cloneUnconfirmed:
+            "캐릭터를 복제했지만 저장 여부를 확인할 수 없습니다. 다시 복제하기 전에 캐릭터 목록을 확인해 주세요.",
         activate: "대표 버전으로 되돌리기",
         delete: "삭제",
         activateAsk: (label: string) =>

@@ -2141,6 +2141,8 @@ export const languageEnglish = {
                 ? "1 chat uses this version, so it cannot be deleted."
                 : `${count} chats use this version, so it cannot be deleted.`,
         clone: "Clone as separate character",
+        cloneUnconfirmed:
+            "The character was copied, but its save could not be confirmed. Check your character list before cloning again.",
         activate: "Make main version",
         delete: "Delete",
         activateAsk: (label: string) => `Make "${label}" the main version?\nThe current card is kept as a new version.`,

@@ -5,6 +5,7 @@ import { CARD_SNAPSHOT_FIELDS, HEAD_LOCAL_CHARACTER_FIELDS } from "../../../../s
 import { language } from "src/lang";
 import { bootMutations, plain, refK, refJ, warmMutationGraph } from "./mutationStoresHarness";
 import { deferred } from "./fakeResourceServer";
+import { settleFlush } from "./flushRetry";
 import { createProbe } from "./reactiveProbe.svelte";
 
 const { transport, alerts } = vi.hoisted(() => ({
@@ -419,6 +420,51 @@ describe("the chat's effective character", () => {
             originalRecords.kinds.characters.find((entry: { id: string }) => entry.id === "c").data,
         );
         expect(b.fake.record("characterVersions", "v1")!.data).toEqual(cached);
+    });
+
+    it("keeps one selected clone when its save times out and the batch completes later", async () => {
+        const b = await boot();
+        b.selectionModule.selectCharacter("c");
+        b.fake.holdNextBatch = true;
+        try {
+            const id = await settleFlush(b.versions.extractVersionAsCharacter("c", "v1"));
+            expect(id).toBeTruthy();
+            expect(b.selection.characterId).toBe(id);
+            expect(b.character(id!).chats).toHaveLength(1);
+            expect(b.fake.releaseBatch).not.toBeNull();
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.characterVersions.cloneUnconfirmed);
+        } finally {
+            b.fake.releaseBatch?.();
+            await b.sync.flushResources();
+        }
+        const [clone] = b.characterList().filter((entry) => entry.chaId !== "c");
+        expect(b.characterList()).toHaveLength(2);
+        expect(b.record("characters", clone.chaId).name).toBe("Archive (v1)");
+        expect(b.fake.chat(clone.chaId, clone.chats[0].id)).not.toBeNull();
+    });
+
+    it("reports a blocked save without losing the clone or overriding a newer character selection", async () => {
+        const b = await boot();
+        b.selectionModule.selectCharacter("c");
+        vi.spyOn(b.sync, "flushResources").mockImplementationOnce(async () => {
+            b.selectionModule.selectCharacter(null);
+            throw new b.sync.GenerationBlockedError();
+        });
+        const id = await b.versions.extractVersionAsCharacter("c", "v1");
+        expect(b.selection.characterId).toBeNull();
+        expect(b.character(id!).name).toBe("Archive (v1)");
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.characterVersions.cloneUnconfirmed);
+    });
+
+    it("warns when a clone's initial chat was refused", async () => {
+        const b = await boot();
+        vi.spyOn(b.sync, "flushResources").mockImplementationOnce(async () => {
+            const { chaId, chats } = b.characterList().at(-1)!;
+            return { discarded: [], refused: [`chats/${chaId}/${chats[0].id}`] };
+        });
+        const id = await b.versions.extractVersionAsCharacter("c", "v1");
+        expect(b.selection.characterId).toBe(id);
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.characterVersions.cloneUnconfirmed);
     });
 
     it("reads pins from unloaded summaries and persists pin changes through chat metadata", async () => {

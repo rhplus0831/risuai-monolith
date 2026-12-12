@@ -738,16 +738,25 @@ export async function deleteCharacterVersion(
 }
 
 /**
- * Clones snapshot `versionId` of character `chaId` out as a new standalone character and selects
- * it. The new character holds the snapshot's card only: none of the source's own settings (speech,
- * memory, folders, trash state), no `versions`, and no chats, so it gets the first chat and the
- * creation steps of any new character (`prepareNewCharacter`). Its card values are copies; the
- * source character and the snapshot are not changed. Returns the new `chaId`, or null with nothing
+ * Clones snapshot `versionId` of character `chaId` as a new standalone character and selects it
+ * if the user has stayed on the same character and chat. It holds the snapshot's card only: none
+ * of the source's own settings (speech, memory, folders, trash state), no `versions`, and no chats,
+ * so it gets the first chat and the creation steps of any new character (`prepareNewCharacter`).
+ * The source character and the snapshot stay unchanged. Returns the new `chaId`, or null with nothing
  * added when the snapshot is gone (not listed by the character, no record, or another character's).
- * Rejects when the snapshot cannot be read or the new character cannot be saved.
+ * A failed read or insertion rejects. After insertion the clone is already in the list, so a
+ * failed or late save confirmation warns the user and returns the id.
  */
 export async function extractVersionAsCharacter(chaId: string, versionId: string): Promise<string | null> {
-    const record = await loadCharacterVersion(versionId);
+    const { characterId, chatOpen } = selection;
+    const chatId = currentChatRef()?.chatId;
+    const [record, { beginMutationScope, flushResources }, { waitForResourceFlush }, { alertError }] =
+        await Promise.all([
+            loadCharacterVersion(versionId),
+            import("./resourceSync.svelte"),
+            import("./resourceFlushWait"),
+            import("../alert"),
+        ]);
     const head = untrack(() => headOf(chaId));
     if (
         !record ||
@@ -765,6 +774,7 @@ export async function extractVersionAsCharacter(chaId: string, versionId: string
             card[field] = structuredClone(value);
         }
     }
+    const scope = beginMutationScope();
     const created = addCharacter({
         ...card,
         chaId: v4(),
@@ -774,11 +784,25 @@ export async function extractVersionAsCharacter(chaId: string, versionId: string
         notes: "",
         chatFolders: [],
     });
-    const [{ flushResources }, { waitForResourceFlush }] = await Promise.all([
-        import("./resourceSync.svelte"),
-        import("./resourceFlushWait"),
-    ]);
-    await waitForResourceFlush(flushResources());
-    selectCharacter(created);
+    const belongsToClone = (key: string) =>
+        key === `characters/${created}` || key === `chats/${created}` || key.startsWith(`chats/${created}/`);
+    let confirmed = false;
+    try {
+        const { discarded, refused } = await waitForResourceFlush(flushResources({ scope }));
+        confirmed = !discarded.some(belongsToClone) && !refused.some(belongsToClone);
+    } catch {
+        // The shared save can still finish after this wait ends.
+    }
+    const clone = headOf(created);
+    if (
+        clone?.type === "character" &&
+        !clone.trashTime &&
+        selection.characterId === characterId &&
+        selection.chatOpen === chatOpen &&
+        currentChatRef()?.chatId === chatId
+    ) {
+        selectCharacter(created);
+    }
+    if (!confirmed) alertError(language.characterVersions.cloneUnconfirmed);
     return created;
 }

@@ -134,6 +134,8 @@ Read the module header or the named entrypoint with its code.
   Success names the snapshot and offers Character Trash for the source (`removeChar`), closing once it is trashed.
 - `CharConfig`'s make main asks whether unpinned chats keep their card (`pinUnpinnedChats`), then the label (same
   default), and confirms a prune; refusals alert. Speech settings stay the head's ([TTS](media-aux.md#limitations)).
+- Once a clone is added, an unconfirmed save warns the user to check their list before cloning again. The clone opens
+  only if it remains available and the user has stayed on the same character and chat.
 - `createBaseV2` and `createBaseV3` list their fields, so PNG, CharX, and JSON exports carry the head card and never
   `versions`. A snapshot exports once cloned out.
 
