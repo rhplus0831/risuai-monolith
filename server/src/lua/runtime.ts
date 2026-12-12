@@ -50,6 +50,8 @@ export type LuaRunInput = {
     mode: string;
     data?: unknown;
     meta?: unknown;
+    /** JSON measured by the pool, ready for the edit or form dispatcher. */
+    serialized?: { value?: string; meta: string };
     lowLevelAccess?: boolean;
     identity: LuaIdentity;
     /** The CPU budget of this run (at most the per-run limit, less when the job's budget is low). */
@@ -395,33 +397,15 @@ function getPersonaImage(id)
     return getPersonaImageMain(id):await()
 end
 
-local editRequestFuncs = {}
-local editDisplayFuncs = {}
-local editInputFuncs = {}
-local editOutputFuncs = {}
+local editListeners = { editRequest = {}, editDisplay = {}, editInput = {}, editOutput = {} }
 
 function listenEdit(type, func)
-    if type == 'editRequest' then
-        editRequestFuncs[#editRequestFuncs + 1] = func
+    local listeners = editListeners[type]
+    if not listeners then
+        throw('Invalid type')
         return
     end
-
-    if type == 'editDisplay' then
-        editDisplayFuncs[#editDisplayFuncs + 1] = func
-        return
-    end
-
-    if type == 'editInput' then
-        editInputFuncs[#editInputFuncs + 1] = func
-        return
-    end
-
-    if type == 'editOutput' then
-        editOutputFuncs[#editOutputFuncs + 1] = func
-        return
-    end
-
-    throw('Invalid type')
+    listeners[#listeners + 1] = func
 end
 
 function getState(id, name)
@@ -470,34 +454,23 @@ function async(callback)
     end
 end
 
+local canReuseEditJson = __risuCanReuseEditJson
+__risuCanReuseEditJson = nil
+local decode, encode = json.decode, json.encode
+
 callListenMain = async(function(type, id, value, meta)
+    local listeners = editListeners[type]
+    -- Only the default dispatcher and codec can skip the round trip. A script can replace either.
+    if listeners and #listeners == 0 and json.decode == decode and json.encode == encode and canReuseEditJson(value) then
+        return value
+    end
     local realValue = json.decode(value)
     local realMeta = json.decode(meta)
-
-    if type == 'editRequest' then
-        for _, func in ipairs(editRequestFuncs) do
+    if listeners then
+        for _, func in ipairs(listeners) do
             realValue = func(id, realValue, realMeta)
         end
     end
-
-    if type == 'editDisplay' then
-        for _, func in ipairs(editDisplayFuncs) do
-            realValue = func(id, realValue, realMeta)
-        end
-    end
-
-    if type == 'editInput' then
-        for _, func in ipairs(editInputFuncs) do
-            realValue = func(id, realValue, realMeta)
-        end
-    end
-
-    if type == 'editOutput' then
-        for _, func in ipairs(editOutputFuncs) do
-            realValue = func(id, realValue, realMeta)
-        end
-    end
-
     return json.encode(realValue)
 end)
 `;
@@ -810,12 +783,28 @@ async function runChunk(engine: LuaEngine, code: string): Promise<void> {
     }
 }
 
+export function isLuaEditMode(mode: string): boolean {
+    return mode === "editRequest" || mode === "editDisplay" || mode === "editInput" || mode === "editOutput";
+}
+
 async function dispatch(engine: LuaEngine, input: LuaRunInput, accessKey: string): Promise<unknown> {
     const get = (name: string) => engine.global.get(name) as ((...args: unknown[]) => unknown) | undefined;
     const call = async (name: string, ...args: unknown[]) => {
         const fn = get(name);
         return plain(fn ? await fn(...args) : undefined);
     };
+    if (isLuaEditMode(input.mode)) {
+        const fn = get("callListenMain");
+        if (!fn) {
+            return undefined;
+        }
+        const { value, meta } = input.serialized ?? {
+            value: JSON.stringify(input.data),
+            meta: JSON.stringify(input.meta ?? {}),
+        };
+        const raw = await fn(input.mode, accessKey, value, meta);
+        return typeof raw === "string" ? JSON.parse(raw) : undefined;
+    }
     switch (input.mode) {
         case "input":
             return await call("onInput", accessKey);
@@ -830,19 +819,8 @@ async function dispatch(engine: LuaEngine, input: LuaRunInput, accessKey: string
                 "onFormSubmit",
                 accessKey,
                 primitiveIn("onFormSubmit", input.data),
-                JSON.stringify(input.meta ?? {}),
+                input.serialized?.meta ?? JSON.stringify(input.meta ?? {}),
             );
-        case "editRequest":
-        case "editDisplay":
-        case "editInput":
-        case "editOutput": {
-            const fn = get("callListenMain");
-            if (!fn) {
-                return undefined;
-            }
-            const raw = await fn(input.mode, accessKey, JSON.stringify(input.data), JSON.stringify(input.meta ?? {}));
-            return typeof raw === "string" ? JSON.parse(raw) : undefined;
-        }
         default:
             return await call(input.mode, accessKey);
     }
@@ -922,6 +900,13 @@ function declareBuiltins(engine: LuaEngine, sleepCaps: SleepCaps): (state: RunSt
         }
         return state;
     };
+    // json.lua drops nulls, changes empty objects to arrays, rounds numbers to 14 significant
+    // digits and decodes lone surrogates. Keep its round trip whenever any of those may occur.
+    engine.global.set(
+        "__risuCanReuseEditJson",
+        (value: unknown) =>
+            typeof value === "string" && !/\\ud[89a-f]|\{\}|(?:^|[:,\[])(?:null|-?(?:\d{15}|\d{1,14}[.e]))/.test(value),
+    );
     engine.global.set("__risuNoteVolatile", () => {
         bound().volatile = true;
     });

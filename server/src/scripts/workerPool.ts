@@ -8,6 +8,7 @@ import type { RegexScriptEffect } from "../../../shared/scripts/regex.ts";
 import {
     DEFAULT_LUA_CPU_MS,
     type HostAccess,
+    isLuaEditMode,
     type LuaRunInput,
     type LuaRunOutput,
     MAX_SLEEP_MS,
@@ -90,7 +91,8 @@ export type LuaHost = {
     log?: (value: string) => void;
 };
 
-export type LuaTask = Omit<LuaRunInput, "cpuMs" | "asyncHost" | "syncHost"> & { cpuMs?: number };
+type QueuedLuaTask = Omit<LuaRunInput, "cpuMs" | "asyncHost" | "syncHost"> & { cpuMs?: number };
+export type LuaTask = Omit<QueuedLuaTask, "serialized">;
 
 /**
  * The main-thread side of a regex script run (`runScripts`): CBS of a text, `@@repeat_back`'s source,
@@ -121,7 +123,7 @@ export type ScriptWorkerPool = ReturnType<typeof createScriptWorkerPool>;
 type LuaTop = {
     kind: "lua";
     taskId: number;
-    task: LuaTask;
+    task: QueuedLuaTask;
     perRunMs: number;
     /** The allowance chosen at assignment and used at dispatch. */
     cpuMs: number;
@@ -180,6 +182,26 @@ export function resolveJsonLuaPath(rootDir: string): string {
         throw new Error(`json.lua not found in ${candidates.join(" or ")}`);
     }
     return found;
+}
+
+/** Measure [data, meta] before enqueueing. Send each JSON argument in the form Lua consumes. */
+function prepareLuaTask(task: LuaTask): { task: QueuedLuaTask; chars: number } {
+    const edit = isLuaEditMode(task.mode);
+    if (!edit && task.mode !== "onFormSubmit") {
+        return { task, chars: JSON.stringify([task.data ?? null, task.meta ?? null]).length };
+    }
+    const { data, meta, ...rest } = task;
+    const value = JSON.stringify(data);
+    const metadata = JSON.stringify(meta);
+    // The array contributes two brackets and a comma. A missing element counts as null.
+    const chars = 3 + (value?.length ?? 4) + (metadata?.length ?? 4);
+    const metaJson = meta == null ? "{}" : metadata;
+    return {
+        chars,
+        task: edit
+            ? { ...rest, serialized: { value, meta: metaJson } }
+            : { ...rest, data, serialized: { meta: metaJson } },
+    };
 }
 
 function luaFailure(error: string, extra: Partial<LuaRunOutput> = {}): LuaRunOutput {
@@ -859,8 +881,10 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
             if (typeof task.code !== "string" || task.code.length > MAX_LUA_CODE_CHARS) {
                 return Promise.resolve(luaFailure("Lua code too large"));
             }
+            let prepared: ReturnType<typeof prepareLuaTask>;
             try {
-                if (JSON.stringify([task.data ?? null, task.meta ?? null]).length > maxTaskJsonChars) {
+                prepared = prepareLuaTask(task);
+                if (prepared.chars > maxTaskJsonChars) {
                     // No handler ran. Edit hooks keep the original input on a load failure.
                     return Promise.resolve(luaFailure("Lua input too large", { failedAt: "load" }));
                 }
@@ -872,7 +896,7 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
                 const top: LuaTop = {
                     kind: "lua",
                     taskId: nextTaskId++,
-                    task,
+                    task: prepared.task,
                     perRunMs: task.cpuMs ?? luaCpuMs,
                     cpuMs: 0,
                     host: run.host ?? {},

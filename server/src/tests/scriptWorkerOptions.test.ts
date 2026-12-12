@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { LuaRunInput } from "../lua/runtime.ts";
+import { createLuaRuntime, type LuaRunInput } from "../lua/runtime.ts";
 import type { RegexOp, ToWorker } from "../scripts/worker.ts";
 import { createScriptWorkerPool, type LuaHost, type LuaTask } from "../scripts/workerPool.ts";
 import { createTestServer } from "./testSupport.ts";
@@ -151,6 +151,85 @@ describe("a pool's configured default limits", () => {
         expect((await run).res).toBe("go");
         expect(first.reservedMs).toBe(0);
         expect(second).toEqual({ totalMs: LUA_BUDGET_MS, usedMs: 0, reservedMs: 0 });
+    });
+});
+
+describe("the edit hook payload", () => {
+    const pool = createScriptWorkerPool({
+        rootDir: REPO_ROOT,
+        size: 1,
+        maxSize: 1,
+        bootMs: LONG_MS,
+        luaCpuMs: LONG_MS,
+        watchdogGraceMs: LONG_MS,
+    });
+    // Replay the same worker input with the real Lua codec recording each conversion.
+    const jsonLua = readFileSync(path.join(REPO_ROOT, "public/lua/json.lua"), "utf8");
+    const runtime = createLuaRuntime({
+        jsonLua: `local json = (function()
+            ${jsonLua}
+        end)()
+        local decode, encode = json.decode, json.encode
+        function json.decode(value) logMain("decode") return decode(value) end
+        function json.encode(value) logMain("encode") return encode(value) end
+        return json`,
+    });
+    beforeAll(() => Promise.all([pool.warm(), runtime.warm()]), BOOT_TIMEOUT_MS);
+    afterAll(() => pool.dispose());
+
+    it("serializes the prompt once and runs top-level code without a Lua JSON round trip for an unrelated hook", async () => {
+        const data = [
+            { role: "user", content: '새 줄\n"', multimodals: [{ type: "image", base64: "YQ==", width: 10 }] },
+        ];
+        const code = `print("loaded")
+            listenEdit("editDisplay", function() error("other stage") end)`;
+        const logs: string[] = [];
+        const encode = vi.spyOn(JSON, "stringify");
+        try {
+            const { inputs, result } = await postedLuaInputs(() =>
+                pool.runLua(task(code, { mode: "editRequest", data })),
+            );
+            const replay = await runtime.run(inputs[0], {
+                aborted: () => false,
+                log: (value) => logs.push(value),
+                callAsync: async () => null,
+                callSync: () => null,
+            });
+            const promptEncodes = encode.mock.calls.filter(([v]) => v === data || v?.[0] === data).length;
+            expect(result.res).toEqual(data);
+            expect((result.res as unknown[])[0]).not.toBe(data[0]);
+            expect(replay.res).toEqual(data);
+            expect({ promptEncodes, logs }).toEqual({ promptEncodes: 1, logs: ["loaded"] });
+        } finally {
+            encode.mockRestore();
+        }
+    });
+
+    it("keeps registered listener order, metadata, and a replacement dispatcher", async () => {
+        const code = `listenEdit("editInput", function(id, data, meta) return data .. meta.tag end)
+            listenEdit("editInput", function(id, data) return data .. "!" end)`;
+        const edited = await pool.runLua(task(code, { mode: "editInput", data: "hi", meta: { tag: " there" } }));
+        expect(edited.res).toBe("hi there!");
+        const custom = `function callListenMain(mode, id, data, meta)
+            return json.encode({mode, json.decode(data), meta})
+        end`;
+        const replaced = await pool.runLua(task(custom, { mode: "editOutput", data: "text" }));
+        expect(replaced.res).toEqual(["editOutput", "text", "{}"]);
+    });
+
+    it.each([
+        [{ empty: {} }, { empty: [] }],
+        [{ text: "hi", unset: null }, { text: "hi" }],
+        [{ fraction: 1.234567890123456 }, { fraction: 1.2345678901235 }],
+    ])("keeps json.lua normalization for values it changes without a listener (%#)", async (data, expected) => {
+        const result = await pool.runLua(task("", { mode: "editRequest", data }));
+        expect(result.res).toEqual(expected);
+    });
+
+    it("runs a script's replacement codec even without a listener", async () => {
+        const code = 'json.decode = function(value) return "changed" end';
+        const result = await pool.runLua(task(code, { mode: "editDisplay", data: "original" }));
+        expect(result.res).toEqual("changed");
     });
 });
 
