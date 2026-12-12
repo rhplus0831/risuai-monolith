@@ -7,7 +7,7 @@ import { createResourceTestClient } from "./testSupport.ts";
 import { matureSweep, seedSweepAsset, startAssetSchedule, sweepClock } from "./assetSweepFixtures.ts";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1233,12 +1233,11 @@ it("makes the server scan incomplete and refuses deletion when its chat history 
     expect(await record.json()).toMatchObject({ data: inlay });
 });
 
-it("bounds candidate-map visits by batch while preserving the remaining report order", async () => {
-    const sweepBatchSize = 8;
-    const f = fixture({ sweepBatchSize });
-    const keys = Array.from({ length: 96 }, (_, i) => `assets/prefix-${String(i).padStart(3, "0")}`);
-    const remaining = keys.filter((_, i) => i % 6 === 0);
-    const selected = keys.filter((_, i) => i % 6 !== 0);
+it("bounds candidate visits per deletion batch and preserves the remaining report prefix", async () => {
+    const f = fixture({ sweepBatchSize: 2 });
+    const keys = Array.from({ length: ASSET_LIST_CAP + 5 }, (_, i) => `assets/prefix-${i}`).sort();
+    const selected = [keys[1], keys[3], keys[ASSET_LIST_CAP - 1], keys.at(-1)!];
+    const remaining = keys.filter((key) => !selected.includes(key));
     for (const key of keys) f.asset(key);
     await mature(f);
 
@@ -1265,67 +1264,41 @@ it("bounds candidate-map visits by batch while preserving the remaining report o
         spy.mockRestore();
     }
 
-    const batches = Math.ceil(selected.length / sweepBatchSize);
-    const visitBudget = Array.from({ length: batches }, (_, i) =>
-        Math.min(ASSET_LIST_CAP, keys.length - Math.min(selected.length, (i + 1) * sweepBatchSize)),
-    ).reduce((sum, count) => sum + count, 0);
+    // Two batches, each with more than one report page left after its deletions.
     expect(result).toMatchObject({ deleted: selected, skipped: [] });
-    expect(visits).toBeGreaterThanOrEqual(remaining.length);
-    expect(visits).toBeLessThanOrEqual(visitBudget);
-    expect(f.lifecycle.report().unreferenced.candidates).toEqual(
-        remaining.slice(0, ASSET_LIST_CAP).map((key) => ({ key, bytes: 1, since: NOW })),
-    );
+    expect(visits).toBeGreaterThanOrEqual(ASSET_LIST_CAP);
+    expect(visits).toBeLessThanOrEqual(2 * ASSET_LIST_CAP);
+    const report = f.lifecycle.report().unreferenced;
+    expect(report.total).toBe(remaining.length);
+    expect(report.candidates).toEqual(remaining.slice(0, ASSET_LIST_CAP).map((key) => ({ key, bytes: 1, since: NOW })));
 });
 
-it("reads each retained snapshot's tails and inlay ids once per sweep across multiple batches", async () => {
-    const queries = { tails: [] as string[], inlays: [] as string[] };
-    let measuring = false;
-    let ledgerFile: string;
-    const prepare = DatabaseSync.prototype.prepare;
-    vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql) {
-        const statement = prepare.call(this, sql);
-        const target =
-            sql === "SELECT tail FROM snapshotRefs WHERE snapshotId = ?"
-                ? queries.tails
-                : sql === "SELECT id FROM snapshotInlays WHERE snapshotId = ?"
-                  ? queries.inlays
-                  : null;
-        if (target) {
-            const file = this.location();
-            const all = statement.all;
-            statement.all = function (...args) {
-                if (measuring && file === ledgerFile) target.push(String(args[0]));
-                return Reflect.apply(all, this, args);
-            };
-        }
-        return statement;
-    });
-    const sweepBatchSize = 2;
-    const f = fixture({ sweepBatchSize });
-    ledgerFile = path.join(f.dir, "data", "asset-lifecycle.sqlite");
-    const snapshotIds: string[] = [];
+it("avoids repeated snapshot ledger reads between sweep batches", async () => {
+    const f = fixture({ sweepBatchSize: 2 });
+    const expected: string[] = [];
     for (let i = 0; i < 5; i++) {
-        f.put("pluginStorage", "main", { key: `assets/retained-${i}`, text: `{{inlay::retained-${i}}}` });
-        snapshotIds.push((await f.snapshots.snapshotNow()).id);
+        const tail = `retained-file-${i}`;
+        const id = `retained-inlay-${i}`;
+        expected.push(tail, id);
+        f.put("pluginStorage", "main", { key: `assets/${tail}`, text: `{{inlay::${id}}}` });
+        await f.snapshots.snapshotNow();
     }
     f.put("pluginStorage", "main", {});
     const keys = Array.from({ length: 12 }, (_, i) => `assets/unchanged-${String(i).padStart(2, "0")}`);
     for (const key of keys) f.asset(key);
     await mature(f);
 
+    // Each snapshot contributes a unique pair. Count returned values even if one query reads several snapshots.
+    const reads = vi.spyOn(StatementSync.prototype, "all");
     for (const dryRun of [true, false]) {
-        queries.tails.length = 0;
-        queries.inlays.length = 0;
-        measuring = true;
-        let result;
-        try {
-            result = await f.lifecycle.sweep({ dryRun });
-        } finally {
-            measuring = false;
-        }
+        reads.mockClear();
+        const result = await f.lifecycle.sweep({ dryRun });
         expect(result).toMatchObject({ deleted: keys, skipped: [] });
-        expect(queries.tails.sort()).toEqual([...snapshotIds].sort());
-        expect(queries.inlays.sort()).toEqual([...snapshotIds].sort());
+        const seen = reads.mock.results
+            .flatMap((read) => (read.type === "return" ? read.value : []))
+            .flatMap((row) => Object.values(row))
+            .filter((value) => typeof value === "string" && expected.includes(value));
+        expect(seen.sort()).toEqual([...expected].sort());
     }
 });
 
