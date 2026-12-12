@@ -1,35 +1,17 @@
 import { settings, scopedPresetRoot, type PresetScope, type SettingsRootKey } from "../../storage/settingsViews.svelte";
 import { parseAdditionalParamJsonValue } from "./additionalParams";
 
-import type { LLMParameter } from "../../../../shared/llm.ts";
-import { resolveReasoningEffort } from "../../../../shared/llm/thinkingResolver.ts";
-import type { RequestArgs } from "../../../../shared/llm/request.ts";
-
 /**
  * Tab-side request parameter selection and mutation for Plugin/WebLLM preparation in
  * `src/ts/process/request/request.ts`; server adapters use `server/src/llm/shared.ts` instead.
  * Preset values come from the captured scope, and a deleted captured preset throws rather than reading another.
  * Additional parameters are trusted user configuration applied in order: dotted writes refuse `__proto__`,
  * `constructor`, or `prototype` segments with a warning before any mutation and traverse own properties only,
- * creating objects for missing, inherited, or falsy intermediates. Deletions target literal keys. Reasoning
- * capability markers select levels but are not emitted as fields.
+ * creating objects for missing, inherited, or falsy intermediates. Deletions target literal keys.
  */
-
-export type { LLMParameter };
 
 /** The main, sub, and auxiliary model-slot modes accepted by tab requests. */
 export type ModelModeExtended = "model" | "submodel" | "memory" | "emotion" | "otherAx" | "translate";
-
-const reasoningCapabilityParameters: LLMParameter[] = [
-    "reasoning_effort_min_medium",
-    "reasoning_effort_none",
-    "reasoning_effort_xhigh",
-];
-
-/** Whether the parameter advertises allowed reasoning levels instead of a body field. */
-export function isReasoningCapabilityParameter(parameter: LLMParameter): boolean {
-    return reasoningCapabilityParameters.includes(parameter);
-}
 
 /**
  * Mutates and returns `obj` at a dot-separated path, traversing own properties only and replacing missing, inherited,
@@ -163,98 +145,36 @@ export function applyAdditionalParameters<T extends Record<string, any>>(
     return body;
 }
 
-/**
- * Writes the preset's values of the caller's `parameters` into `data`, for every mode, under their `rename` names. A
- * numeric `-1000` means unset and is left out; reasoning effort and verbosity become named levels first, so they are
- * always written. A preset's stored `seperateParameters` fields are never read. The tab uses this copy for Plugin
- * requests and WebLLM temperature. The server has its own (`server/src/llm/shared.ts`).
- */
+type SamplingParameter =
+    "frequency_penalty" | "min_p" | "presence_penalty" | "repetition_penalty" | "top_k" | "top_p" | "temperature";
+
+/** Plugin sampling fields and WebLLM temperature. The WebLLM override is already in provider units. */
 export function applyParameters(
     data: Record<string, any>,
-    parameters: LLMParameter[],
-    rename: Partial<Record<LLMParameter, string>>,
-    arg: {
-        ignoreTopKIfZero?: boolean;
-        modelId: string;
-        /** Only adapters that accept caller overrides pass them. Their values are already in provider units. */
-        overrides?: Pick<RequestArgs, "temperature" | "PresensePenalty" | "frequencyPenalty">;
-        /** The request's presets (a captured chat's, or the tab's); without one, the settings views. */
-        scope?: PresetScope;
-    },
+    parameters: readonly SamplingParameter[],
+    arg: { scope?: PresetScope; temperature?: number } = {},
 ): Record<string, any> {
-    // A captured preset that is gone throws (`PresetTargetGoneError`), never reads another preset.
-    const preset = (rootKey: SettingsRootKey) => scopedPresetRoot(arg.scope, rootKey) as number;
-
-    function getVerbosity(verbosity: number) {
-        return ["low", "medium", "high"][verbosity] ?? "medium";
-    }
-
+    const preset = (key: SettingsRootKey) => scopedPresetRoot(arg.scope, key) as number;
+    const percentage = (key: SettingsRootKey) => {
+        const value = preset(key);
+        return value === -1000 ? value : value / 100;
+    };
     for (const parameter of parameters) {
-        let value: number | string = 0;
-        if (isReasoningCapabilityParameter(parameter)) {
-            continue;
-        }
-        if (parameter === "top_k" && arg.ignoreTopKIfZero && preset("top_k") === 0) {
-            continue;
-        }
+        let value: number;
         switch (parameter) {
-            case "temperature": {
-                value =
-                    arg.overrides?.temperature ??
-                    (preset("temperature") === -1000 ? -1000 : preset("temperature") / 100);
+            case "temperature":
+                value = arg.temperature ?? percentage("temperature");
                 break;
-            }
-            case "top_k": {
-                value = preset("top_k");
+            case "frequency_penalty":
+                value = percentage("frequencyPenalty");
                 break;
-            }
-            case "repetition_penalty": {
-                value = preset("repetition_penalty");
+            case "presence_penalty":
+                value = percentage("PresensePenalty");
                 break;
-            }
-            case "min_p": {
-                value = preset("min_p");
-                break;
-            }
-            case "top_a": {
-                value = preset("top_a");
-                break;
-            }
-            case "top_p": {
-                value = preset("top_p");
-                break;
-            }
-            case "reasoning_effort": {
-                value = resolveReasoningEffort(parameters, preset("reasoningEffort"));
-                break;
-            }
-            case "verbosity": {
-                value = getVerbosity(preset("verbosity"));
-                break;
-            }
-            case "frequency_penalty": {
-                value =
-                    arg.overrides?.frequencyPenalty ??
-                    (preset("frequencyPenalty") === -1000 ? -1000 : preset("frequencyPenalty") / 100);
-                break;
-            }
-            case "presence_penalty": {
-                value =
-                    arg.overrides?.PresensePenalty ??
-                    (preset("PresensePenalty") === -1000 ? -1000 : preset("PresensePenalty") / 100);
-                break;
-            }
-            case "thinking_tokens": {
-                value = preset("thinkingTokens");
-                break;
-            }
+            default:
+                value = preset(parameter);
         }
-
-        if (value === -1000) {
-            continue;
-        }
-
-        data = setObjectValue(data, rename[parameter] ?? parameter, value);
+        if (value !== -1000) data[parameter] = value;
     }
     return data;
 }

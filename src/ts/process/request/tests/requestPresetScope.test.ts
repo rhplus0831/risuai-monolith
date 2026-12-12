@@ -232,6 +232,34 @@ describe("an escape request in the tab", () => {
 });
 
 describe("a tab-run request's captured presets", () => {
+    it("takes Plugin sampling fields from the captured preset and keeps zero top-k", async () => {
+        const preset = trackedRecord<{ id: string }[]>("presets")!.find((entry) => entry.id === "pp-1")!;
+        Object.assign(preset, {
+            temperature: 45,
+            frequencyPenalty: 30,
+            PresensePenalty: -10,
+            min_p: 0.2,
+            repetition_penalty: 1.1,
+            top_k: 0,
+            top_p: 0.8,
+        });
+
+        await requestChatDataMain(argOf({ temperature: 0.9 }), "model");
+
+        expect(provider1).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                temperature: 0.45,
+                frequency_penalty: 0.3,
+                presence_penalty: -0.1,
+                min_p: 0.2,
+                repetition_penalty: 1.1,
+                top_k: 0,
+                top_p: 0.8,
+            }),
+            null,
+        );
+    });
+
     it("passes global interception messages to the plugin provider with a trailing assistant kept last", async () => {
         trackedRecord<Record<string, unknown>>("providers")!.requestInterceptions = [
             {

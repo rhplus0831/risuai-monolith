@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
+import { resolveReasoningEffort } from "../../../../shared/llm/thinkingResolver";
 
 // The settings views follow the selected chat's binding (`settingsViews.svelte.ts` with the source
 // `chatStore.svelte.ts` registers), over the chat module booted from summaries against the real
@@ -476,19 +477,15 @@ describe("the selected chat changes", () => {
     });
 });
 
-describe("applyParameters", () => {
+describe("preset parameters", () => {
     it("applies a model's reasoning minimum without changing the saved effort for other models", async () => {
         const { views } = await boot();
-        const { applyParameters } = await import("../../process/request/shared");
         views.activePreset.reasonEffort = -1;
+        const effort = () => views.scopedPresetRoot(undefined, "reasoningEffort") as number;
 
-        expect(
-            applyParameters({}, ["reasoning_effort", "reasoning_effort_min_medium"], {}, { modelId: "gpt-5.4-pro" }),
-        ).toEqual({ reasoning_effort: "medium" });
+        expect(resolveReasoningEffort(["reasoning_effort", "reasoning_effort_min_medium"], effort())).toBe("medium");
         expect(views.activePreset.reasonEffort).toBe(-1);
-        expect(applyParameters({}, ["reasoning_effort"], {}, { modelId: "gpt-5" })).toEqual({
-            reasoning_effort: "minimal",
-        });
+        expect(resolveReasoningEffort(["reasoning_effort"], effort())).toBe("minimal");
     });
 
     it("reads the captured scope's preset, not the views, and without a scope the views (the selected chat's); a gone scope preset throws", async () => {
@@ -498,18 +495,14 @@ describe("applyParameters", () => {
         const tabScope = { presetId: "p1", modelPresetId: "m1" };
         open("bound");
         expect(views.activePreset.temperature).toBe(80);
-        expect(applyParameters({}, [...parameters], {}, { modelId: "x", scope: tabScope })).toEqual({
+        expect(applyParameters({}, parameters, { scope: tabScope })).toEqual({
             temperature: 0.5,
         });
-        expect(applyParameters({}, [...parameters], {}, { modelId: "x" })).toEqual({ temperature: 0.8 });
-        expect(
-            applyParameters({}, [...parameters], {}, { modelId: "x", scope: { presetId: "p2", modelPresetId: "m2" } }),
-        ).toEqual({
+        expect(applyParameters({}, parameters)).toEqual({ temperature: 0.8 });
+        expect(applyParameters({}, parameters, { scope: { presetId: "p2", modelPresetId: "m2" } })).toEqual({
             temperature: 0.8,
         });
         records.trackedRecord<any[]>("presets")!.splice(0, 1);
-        expect(() => applyParameters({}, [...parameters], {}, { modelId: "x", scope: tabScope })).toThrow(
-            views.PresetTargetGoneError,
-        );
+        expect(() => applyParameters({}, parameters, { scope: tabScope })).toThrow(views.PresetTargetGoneError);
     });
 });

@@ -31,7 +31,7 @@ and what to look up.
 - `shared/llm/models.ts`: the catalogue and resolver both runtimes share: `BASE_LLM_MODELS`, `resolveModelInfo`,
   `dynamicModelOf`, and `isUnresolvedModelId` (true when resolution reaches the final as-is OpenAI-compatible fallback;
   `ModelProfileEditor.svelte` then shows `modelProfiles.unresolvedModelNotice` beside the model field).
-- `shared/llm/thinkingResolver.ts` resolves Claude thinking mode with `resolveClaudeThinkingType`. Both runtimes use
+- `shared/llm/thinkingResolver.ts` resolves Claude thinking mode with `resolveClaudeThinkingType`. Server adapters use
   `resolveReasoningEffort` to apply the model's minimum without writing back to the saved preset.
 - `shared/llm/interception.ts`: rule shape and admission (`RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`,
   `normalizeRequestInterceptions`) and insertion (`interceptionMessages`, `applyRequestInterceptions`).
@@ -63,10 +63,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   ([answer route](ooc-session.md#answer-route-flow)). The SSE reader uses `SseFramer` and times out after 45 seconds
   without bytes, counting idle comments as activity. Admission errors (400, 409, 429, 503) and buffered failures after
   MCP dispatch return `noRetry` to prevent replay.
-- `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
-  `server/src/llm/shared.ts` (`applyParameters` for Plugin requests and WebLLM temperature, `applyAdditionalParameters`
-  for WebLLM). The provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves
-  the tab's WebLLM path.
+- `src/ts/process/request/shared.ts` applies Plugin sampling fields and WebLLM temperature with `applyParameters`.
+  WebLLM also uses `applyAdditionalParameters` and `src/ts/process/stringlize.ts` `unstringlizeChat`.
 
 ### Server request layer
 
@@ -84,8 +82,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
 - `server/src/llm/openAI/shared.ts`: `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
-- `server/src/llm/shared.ts` `applyParameters`, `applyAdditionalParameters`: server parameter application and the
-  trusted custom-parameter syntax, mirrored in `src/ts/process/request/shared.ts`.
+- `server/src/llm/shared.ts` `applyParameters` handles provider parameters. `applyAdditionalParameters` mirrors the
+  trusted custom-parameter syntax in `src/ts/process/request/shared.ts`.
 - `server/src/llm/jsonSchema.ts` converts the interface subset described in `language.help.jsonSchema`. Every property
   is required. `convertInterfaceToSchema` rejects optional properties (`?`) and accepts raw JSON Schema for other
   shapes. `server/src/llm/messages.ts` supplies schema errors, `customModelUrlMissing`/`customModelUrlInvalid`, and
@@ -366,10 +364,11 @@ The `writeModelRoot` comment owns the no-op, refusal and partial-application rul
 - Add a provider parameter:
   1. Add to `LLMParameter` (`shared/llm.ts`) and a model's `parameters` or a `shared/llm/types.ts` preset.
   2. Add its `Database`/`botPreset` fields (`shared/database.ts`) and `PRESET_DEFAULTS` (`shared/presets.ts`).
-  3. Extend `applyParameters` in `server/src/llm/shared.ts` and `src/ts/process/request/shared.ts` (plugins), and the
-     adapters' fixed lists and `rename` maps; `-1000` is left out. WebLLM uses `transformersParams`. Reasoning modes
-     drop sampling fields afterwards (`normalizeGPT5Sampling` in `server/src/llm/shared.ts`, `normalizeThinkingSampling`
-     in `server/src/llm/anthropic.ts`); add a new sampling field there if those modes reject it.
+  3. Extend `applyParameters` in `server/src/llm/shared.ts` and the adapters' fixed lists and `rename` maps. Extend the
+     tab's `src/ts/process/request/shared.ts` only for Plugin or WebLLM sampling. Both omit `-1000`. WebLLM uses
+     `transformersParams`. Reasoning modes drop sampling fields afterwards (`normalizeGPT5Sampling` in
+     `server/src/llm/shared.ts`, `normalizeThinkingSampling` in `server/src/llm/anthropic.ts`). Add a new sampling field
+     there if those modes reject it.
   4. Add it to `allBasicParameterItems` (`src/ts/setting/botSettingsParamsData.ts`), gated by `modelInfo.parameters`.
 - Add a new wire format:
   1. Append the enum values in `shared/llm.ts`.

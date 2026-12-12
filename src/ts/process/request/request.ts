@@ -858,11 +858,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
                           "top_p",
                           "temperature",
                       ],
-                      {},
-                      {
-                          modelId: arg.aiModel,
-                          scope: arg.presetScope,
-                      },
+                      { scope: arg.presetScope },
                   ) as any,
                   arg.abortSignal,
               )
@@ -919,12 +915,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
 async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
     const formated = arg.formated;
     const aiModel = arg.aiModel;
-    const sampling = applyParameters(
-        {},
-        ["temperature"],
-        {},
-        { modelId: aiModel, overrides: arg, scope: arg.presetScope },
-    );
+    const sampling = applyParameters({}, ["temperature"], { temperature: arg.temperature, scope: arg.presetScope });
     // The names of the request's chat, read once now (the selected chat can change during the run):
     // its character and its persona (the captured context's), else the selected ones.
     const context = arg.pluginContext ?? displayTarget(arg);

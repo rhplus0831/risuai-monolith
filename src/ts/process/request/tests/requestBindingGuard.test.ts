@@ -50,7 +50,7 @@ vi.mock("src/ts/model/modellist", async () => {
 });
 vi.mock("src/ts/process/request/shared", () => ({
     applyAdditionalParameters: vi.fn(),
-    applyParameters: (params: unknown, _parameters: unknown, _rename: unknown, arg: { scope?: unknown }) => {
+    applyParameters: (params: unknown, _parameters: unknown, arg: { scope?: unknown }) => {
         stubs.paramScopes.push(arg?.scope);
         return params;
     },
