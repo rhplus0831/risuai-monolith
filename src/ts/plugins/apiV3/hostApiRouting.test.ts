@@ -78,7 +78,6 @@ import { resetRecords } from "src/ts/storage/records.svelte";
 import { MutationTargetGoneError } from "src/ts/storage/mutationValidation";
 import {
     selectCharacter,
-    selectCharacterAt,
     selectedIndex,
     selection,
     selectModelPreset,
@@ -470,7 +469,7 @@ describe("characters through the character mutations", () => {
         expect(plain(settings.characterOrder)).toEqual(["c", "d", "e"]);
 
         // By default, omitting `c` keeps it intact.
-        selectCharacterAt(1);
+        selectCharacter("d");
         const [, d2, e2] = (await api.getDatabase(["characters"], { chats: "summaries" })).characters;
         await api.setDatabase({ characters: [e2, d2] });
         expect(ids()).toEqual(["c", "d", "e"]);

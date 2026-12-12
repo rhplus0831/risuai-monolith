@@ -1577,9 +1577,9 @@ describe("new characters", () => {
             { id: expect.any(String), message: [], note: "", name: "Chat 1", localLore: [], fmIndex: -1 },
         ]);
         expect(e.chatPage).toBe(0);
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("c");
         expect(chat.currentChatRef()).toEqual({ chaId: "c", chatId: "k" });
-        selection.selectCharacterAt(2);
+        selection.selectCharacter("e");
         expect(chat.currentChatRef()).toEqual({ chaId: "e", chatId: e.chats[0].id });
         // Nothing is queued: the creates travel with the character's own create in the save loop.
         expect(chat.hasChatWork()).toBe(false);

@@ -35,7 +35,7 @@ import { PluginTargetGoneError } from "../../plugins/apiV3/pluginContext";
 import { characterList } from "../../storage/characterStore.svelte";
 import { chatBindingPatch } from "../../storage/chatBinding.svelte";
 import { selectChat } from "../../storage/chatStore.svelte";
-import { selectCharacterAt, selectModelPreset, selectPersona, selectPreset } from "../../storage/selection.svelte";
+import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "../../storage/selection.svelte";
 import { readSettingsRoot, settings } from "../../storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
@@ -99,7 +99,7 @@ function database(selected: { preset: string; modelPreset?: string; persona: str
         globalChatVariables: {},
     };
     installFlatDatabaseWithChats(raw);
-    selectCharacterAt(0);
+    selectCharacter("c");
     selectChat("c", "k");
     selectPreset(selected.preset);
     selectModelPreset(selected.modelPreset ?? selected.preset);

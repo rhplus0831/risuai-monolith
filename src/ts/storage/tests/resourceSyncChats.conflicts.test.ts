@@ -417,7 +417,7 @@ describe("one chat's trouble does not block the rest", () => {
     it("removes a character another tab deleted, with its chats, and moves the selection home", async () => {
         const { fake, sync, chat, characters, selection } = await boot();
         fake.store.delete(fake.kind("characters"), "c", fake.record("characters", "c")!.revision);
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("c");
         await tick();
         chat.setChatMeta(refK, { note: "edit on a deleted character's chat" });
         const scope = sync.beginMutationScope();

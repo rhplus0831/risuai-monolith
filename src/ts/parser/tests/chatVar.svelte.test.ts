@@ -10,7 +10,7 @@ import {
     setChatMeta,
     takeChatWork,
 } from "../../storage/chatStore.svelte";
-import { selectCharacterAt } from "../../storage/selection.svelte";
+import { selectCharacter } from "../../storage/selection.svelte";
 import { activePreset, settings } from "../../storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
 import { getChatVar, getChatVarOf, getGlobalChatVar, setChatVar, setChatVarOf } from "../chatVar.svelte";
@@ -67,7 +67,7 @@ seedChats(
     ],
     [{ characterId: "c", revision: "o1", ids: ["k", "q"] }],
 );
-selectCharacterAt(0);
+selectCharacter("c");
 selectChat("c", "k");
 
 /** The fixture's character record (its wrapper in the character list). */

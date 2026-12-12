@@ -285,9 +285,9 @@ files. Both document the dispatch to the card, preset and module importers.
   [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence). Character trash can restore or permanently delete a group.
   Restoring a group keeps it archived.
 - The router checks `canSelectCharacter` before `ensureChat` or `selectChat` and sends group routes home.
-  `selectCharacter` and selection reconciliation in `selection.svelte.ts` also send groups home. `selectCharacterAt` and
-  previous/next hotkeys skip them. `changeChar`, `openPinnedChat`, [remote sends](network-jobs.md#remote-host-commands)
-  and recovery draft Apply refuse them.
+  `selectCharacter` and selection reconciliation in `selection.svelte.ts` also send groups home. The previous and next
+  character hotkeys skip them. `changeChar`, `openPinnedChat`, [remote sends](network-jobs.md#remote-host-commands) and
+  recovery draft Apply refuse them.
 - See `repairCharOrder` and `queueRemoteCharOrderRepair` in `src/ts/storage/characterOrder.ts` for group exclusion on
   [local and remote order repair](persistence.md#character-order-repair).
 - A group record keeps all its fields. `groupTemplate` and `groupOtherBotRole` stay stored with no Prompt settings

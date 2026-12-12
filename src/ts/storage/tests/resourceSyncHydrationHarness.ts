@@ -114,7 +114,7 @@ async function boot(server: ServerHolder) {
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);
-    selection.selectCharacterAt(0);
+    selection.selectCharacter("c");
     chat.initializeChats();
     fake.requests.length = 0;
     // Each boot's graph registers its own window and document listeners on the shared ones; the

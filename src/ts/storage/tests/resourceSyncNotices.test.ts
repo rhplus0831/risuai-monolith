@@ -134,7 +134,7 @@ async function boot() {
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     // Installed as `loadData` installs it (the records).
     bootstrap.installBootRecords(snapshot);
-    selection.selectCharacterAt(0);
+    selection.selectCharacter("c");
     chat.initializeChats();
     fake.requests.length = 0;
     // Each boot's graph would register its page lifecycle listeners on the shared window and

@@ -9,8 +9,8 @@ import { StoreBackedServer } from "./storeBackedServer";
 // each save one op on the held revision; a conflict reload replaces the record raw with no echo,
 // and a later local write (also through a retained nested wrapper) lands on the server copy; a
 // same-id replacement through the public setter (`replaceCharacterFields`) with an editor's nested
-// wrapper held; the snapshot getter; the selection by index (`selectCharacterAt`, `selectedIndex`)
-// both ways; the chat module's work (creation, streaming, hydration, selection, local lore) and a
+// wrapper held; the snapshot getter; the selected index after id and membership
+// changes; the chat module's work (creation, streaming, hydration, selection, local lore) and a
 // plain selection saving no character; boot order repair preserving server-owned trash and direct
 // structural deletion of active characters. Live updates
 // and job hydrations of a character are in `resourceSyncLive.test.ts` and
@@ -177,7 +177,7 @@ describe("server copies of a character", () => {
 describe("the snapshot getter", () => {
     it("gives a detached copy (with the chats through withChatsCopy); writing into it changes and saves nothing", async () => {
         const { fake, sync, characterStore, character, selectionModule, chat } = await boot();
-        selectionModule.selectCharacterAt(0);
+        selectionModule.selectCharacter("c");
         // Each `characterSnapshot` call is a fresh copy.
         for (const copy of [
             characterStore.characterSnapshot("c") as any,
@@ -203,20 +203,20 @@ describe("the snapshot getter", () => {
     });
 });
 
-describe("the selection by index (selectCharacterAt, selectedIndex)", () => {
-    it("maps an index to the selected id and back, both ways, immediately and before a tick", async () => {
+describe("the selected character index", () => {
+    it("maps the selected id to its current index immediately, before a tick", async () => {
         const { characterStore, characterList, selection, selectionModule } = await boot();
-        const { selectCharacterAt, selectedIndex } = selectionModule;
-        selectCharacterAt(0);
+        const { selectCharacter, selectedIndex } = selectionModule;
+        selectCharacter("c");
         expect(selection.characterId).toBe("c");
         expect(selectedIndex()).toBe(0);
         const n = characterStore.addCharacter({ chaId: "n", name: "N" });
-        selectCharacterAt(1);
+        selectCharacter(n);
         expect(selection.characterId).toBe(n);
         expect(selectedIndex()).toBe(1);
         characterStore.selectCharacter("c");
         expect(selectedIndex()).toBe(0);
-        selectCharacterAt(1);
+        selectCharacter(n);
         // The selected character moves with the list: an earlier removal keeps it selected.
         characterStore.removeCharacter("c");
         expect(selection.characterId).toBe("n");
@@ -235,7 +235,7 @@ describe("work outside the character record", () => {
         const { fake, sync, chat, selectionModule, characterStore, character } = await boot();
         const revision = fake.record("characters", "c")!.revision;
         // Selection (no HypaV3 preset turns memory on here).
-        selectionModule.selectCharacterAt(0);
+        selectionModule.selectCharacter("c");
         characterStore.selectCharacter(null);
         characterStore.selectCharacter("c");
         // Chat creation and chat selection.

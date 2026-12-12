@@ -191,7 +191,7 @@ describe("seeding and no echo", () => {
 
     it("neither tracks nor saves the mirror's chats, selection, and render key with the character record", async () => {
         const { fake, sync, characterList, selection } = await boot();
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         // A wrapper refuses a `chats`/`chatPage` write; the chat module holds them.
         const chat = await import("../chatStore.svelte");
@@ -244,7 +244,7 @@ describe("dirty generations", () => {
     it("saves presets deeply, and every character's writes, selected or not", async () => {
         const { fake, sync, settings, characterList, selection } = await boot();
         settings.presets[0].name = "renamed preset";
-        selection.selectCharacterAt(1);
+        selection.selectCharacter("b");
         await tick();
         characterList()[1].name = "Bob 2";
         // A write to a character that is not selected is saved too (no watcher, no mark).
@@ -353,7 +353,7 @@ describe("conflicts", () => {
         const { fake, sync, settings, characterList, selection } = await boot();
         fake.set("characters", "a", character("a", "Alice from tab B"));
         fake.set("ui", "main", { ...fake.data<Record<string, unknown>>("ui", "main")!, theme: "remote user" });
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         characterList()[0].name = "local edit";
         settings.ui.theme = "local user";
@@ -418,7 +418,7 @@ describe("conflicts", () => {
     it("removes a character deleted elsewhere and moves the selection home", async () => {
         const { fake, sync, characterList, selection } = await boot();
         fake.delete("characters", "a");
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         characterList()[0].name = "edit on a deleted character";
         await sync.flushResources();
@@ -606,7 +606,7 @@ describe("a generating character (the generation deferral is gone)", () => {
         const { fake, sync, settings, characterList, selection } = await boot();
         const seen: string[] = [];
         sync.onRemoteRecordApplied((kind, id) => seen.push(`${kind}/${id}`));
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         const end = await generate(characterList, "a");
         fake.set("characters", "a", character("a", "remote name"));
@@ -627,7 +627,7 @@ describe("a generating character (the generation deferral is gone)", () => {
 
     it("retries a failed conflict reload with the cycle's backoff and keeps the local state meanwhile", async () => {
         const { fake, sync, characterList, selection } = await boot();
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         const end = await generate(characterList, "a");
         fake.set("characters", "a", character("a", "remote name"));
@@ -647,7 +647,7 @@ describe("a generating character (the generation deferral is gone)", () => {
 
     it("reloads a generating character that is not selected the same way", async () => {
         const { fake, sync, characterList, selection } = await boot();
-        selection.selectCharacterAt(0);
+        selection.selectCharacter("a");
         await tick();
         const end = await generate(characterList, "b");
         fake.set("characters", "b", character("b", "remote Bob"));

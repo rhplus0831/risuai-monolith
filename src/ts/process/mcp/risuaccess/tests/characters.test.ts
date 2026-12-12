@@ -453,7 +453,7 @@ describe("the consent gate", () => {
         // The empty id resolves the selection at entry, not at consent.
         const releaseSelected = hold();
         const pendingSelected = call("risu-set-character-info", { id: "", data: { description: "was selected" } });
-        selectionModule.selectCharacterAt(0);
+        selectionModule.selectCharacter("c");
         releaseSelected(true);
         expect(await pendingSelected).toBe("Successfully updated character C");
         await sync.flushResources();

@@ -52,7 +52,7 @@ import {
     chatWindow,
     initializeChats,
 } from "../../../storage/chatStore.svelte";
-import { selectCharacterAt, selectedIndex } from "../../../storage/selection.svelte";
+import { selectCharacter, selectedIndex } from "../../../storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "../../../storage/tests/installFlatDatabase";
 
 type ParityCase = {
@@ -113,7 +113,7 @@ beforeEach(() => {
     const database = JSON.parse(JSON.stringify(parity.database));
     installFlatDatabaseWithChats(database, "parity-preset");
     initializeChats();
-    selectCharacterAt(parity.selectedCharID);
+    selectCharacter(characterList()[parity.selectedCharID].chaId);
     CurrentTriggerIdStore.set(null);
 });
 
@@ -183,7 +183,7 @@ test("window offsets and older-page prepends preserve whole-chat indices and see
     );
     installFlatDatabaseWithChats(structuredClone(database), "parity-preset");
     initializeChats();
-    selectCharacterAt(0);
+    selectCharacter(windowRef.chaId);
     // The legacy server host gets neither absoluteChatIndex nor totalMessages.
     const server = createCbsEvaluator({
         ...createNodeCbsHost(database, { selectedCharID: 0 }),

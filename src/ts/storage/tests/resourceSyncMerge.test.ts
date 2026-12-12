@@ -100,7 +100,7 @@ async function boot(options: { prepare?: (server: FakeResourceServer) => void } 
     const snapshot = await client.readKinds(Object.values(RESOURCE_KIND));
     sync.seedResources(snapshot);
     bootstrap.installBootRecords(snapshot);
-    selection.selectCharacterAt(0);
+    selection.selectCharacter("a");
     sync.startResourceSync();
     await tick();
     await sync.flushResources();

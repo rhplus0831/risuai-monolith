@@ -21,9 +21,9 @@ import {
     trackedRecord,
 } from "../records.svelte";
 import {
+    canSelectCharacter,
     onCharacterSelectionChanged,
     selectCharacter,
-    selectCharacterAt,
     selectedIndex,
     selection,
     setChatOpen,
@@ -38,8 +38,7 @@ import { assembleChats, findChat } from "../chatStore.svelte";
 // and a removal inside a `$derived`; and the contracts: per-character ownership (a value of A assigned
 // into B is a copy), the local-field policy on every trap, the list's structural refusals with nothing
 // changed, and the notification contract (`setCharacterWriteListener`). A refusal is checked for no side effect: the
-// raw list text unchanged and no notification. The selection is by index through
-// `selectCharacterAt`/`selectedIndex` (there is no separate index store).
+// raw list text unchanged and no notification. `selectedIndex` follows the selected character id.
 
 let notified: string[] = [];
 
@@ -500,7 +499,7 @@ describe("the selection", () => {
         initializeRecords({ characters: [character("a"), character("b"), character("c")] });
         const seen: number[] = [];
         const off = onCharacterSelectionChanged(() => seen.push(selectedIndex()));
-        selectCharacterAt(2);
+        selectCharacter("c");
         expect(selection.characterId).toBe("c");
         expect(selectedIndex()).toBe(2);
 
@@ -514,15 +513,14 @@ describe("the selection", () => {
         expect(selectedIndex()).toBe(0);
         expect(seen).toEqual([2]);
 
-        selectCharacterAt(selectedIndex() + 1);
+        selectCharacter("d");
         expect(selection.characterId).toBe("d");
         expect(selectedIndex()).toBe(1);
-        selectCharacterAt(-1);
+        selectCharacter(null);
         expect(selection.characterId).toBeNull();
         expect(selectedIndex()).toBe(-1);
-        // An index past the list, a non-integer, and an unknown id select home (no change: no news).
-        selectCharacterAt(7);
-        selectCharacterAt(0.5);
+        // Repeated selections and an unknown id do not issue another notification.
+        selectCharacter(null);
         expect(selection.characterId).toBeNull();
         selectCharacter("missing");
         expect(selection.characterId).toBeNull();
@@ -554,11 +552,13 @@ describe("the selection", () => {
         expect(selectedIndex()).toBe(-1);
     });
 
-    it("skips groups by index and selects home for a group id or a selected record edited into a group", () => {
+    it("refuses archived groups and selects home for a group id or a selected record edited into a group", () => {
         initializeRecords({
             characters: [character("group", { type: "group" }), character("a", { type: "character" })],
         });
-        selectCharacterAt(0);
+        expect(canSelectCharacter("group")).toBe(false);
+        expect(canSelectCharacter("a")).toBe(true);
+        selectCharacter("a");
         expect(selection.characterId).toBe("a");
         selectCharacter("group");
         expect(selection.characterId).toBeNull();
@@ -581,7 +581,7 @@ describe("the selection", () => {
 
     it("moves the index down in one step when a character before the selected one is removed", () => {
         initializeRecords({ characters: [character("a"), character("b")] });
-        selectCharacterAt(1);
+        selectCharacter("b");
         removeCharacterRecords(["a"]);
         expect([selection.characterId, selectedIndex()]).toEqual(["b", 0]);
     });

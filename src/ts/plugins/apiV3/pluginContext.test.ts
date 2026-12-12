@@ -193,7 +193,6 @@ import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { characterList, removeCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     selectCharacter,
-    selectCharacterAt,
     selectedIndex,
     selection,
     selectModelPreset,
@@ -394,7 +393,7 @@ beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
     liveDatabase();
-    selectCharacterAt(0);
+    selectCharacter("a");
     sends.length = 0;
     sendResults.length = 0;
     transforms.length = 0;
@@ -544,7 +543,7 @@ describe("a chatOutput listener for a chat that is not selected", () => {
             seen.lore = await api.getCurrentLorebookEntries();
         });
         const context = capturePluginContext(refB1);
-        selectCharacterAt(0);
+        selectCharacter("a");
 
         await invokeHook(listener, context, listenerArg);
 
@@ -582,7 +581,7 @@ describe("a chatOutput listener for a chat that is not selected", () => {
 
     it("a round trip with a chat switch of the same character edits the hook's chat, not the newly selected one", async () => {
         const api = await makeApi();
-        selectCharacterAt(1);
+        selectCharacter("b");
         const listener = await listenerOf(api, async () => {
             const got = await api.getCharacter();
             const target = got.chats[got.chatPage];
@@ -604,7 +603,7 @@ describe("a chatOutput listener for a chat that is not selected", () => {
 
     it("without a context the same functions act on the selection, as before", async () => {
         const api = await makeApi();
-        selectCharacterAt(1);
+        selectCharacter("b");
         chatStore.selectChat("b", 2);
         const listener = await listenerOf(api, async () => {
             expect(where(api)).toEqual([1, 2]);
@@ -1200,7 +1199,7 @@ describe("the host functions that forward the hook's target", () => {
         saved(refB1);
         bind(refB1, "q");
         const context = capturePluginContext(refB1);
-        selectCharacterAt(0);
+        selectCharacter("a");
         chatStore.selectChat("b", 2);
         selectPreset("b");
         vi.mocked(risuChatParser).mockClear();
@@ -1299,7 +1298,7 @@ describe("the host functions that forward the hook's target", () => {
             );
         });
         const context = capturePluginContext(refB1);
-        selectCharacterAt(0);
+        selectCharacter("a");
         selectPreset("b");
 
         await invokeHook(listener, context, listenerArg);
@@ -1374,7 +1373,7 @@ describe("the host functions that forward the hook's target", () => {
                 seen.push(await api.getCurrentLorebookEntries());
             });
             const context = capturePluginContext(refB1);
-            selectCharacterAt(0);
+            selectCharacter("a");
             chatStore.selectChat("b", 2);
 
             await invokeHook(listener, context, listenerArg);
@@ -1498,7 +1497,7 @@ describe("sendChat across consent", () => {
                 (error: unknown) => ({ error }),
             );
             const consent = await prompts.shown(0, running);
-            selectCharacterAt(1);
+            selectCharacter("b");
             // Another tab deleted the chat for good; a whole read finds it gone.
             if (change === "delete")
                 chatStore.acceptRemoteChat({ characterId: ref.chaId, id: ref.chatId, revision: null, data: null });

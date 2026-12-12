@@ -187,13 +187,6 @@ export function setChatOpen(open: boolean) {
     selection.chatOpen = open && untrack(() => selection.characterId) !== null;
 }
 
-/** Selects by index among non-group characters (-1 or no character there: home). */
-export function selectCharacterAt(index: number) {
-    const list = characterData().filter((character) => !isArchivedGroup(character));
-    const chaId = Number.isInteger(index) && index >= 0 && index < list.length ? list[index]?.chaId : undefined;
-    selectCharacter(typeof chaId === "string" ? chaId : null);
-}
-
 /** The selected character's index, tracked (for a `$derived` or a template); -1 at home. */
 export function selectedIndex(): number {
     return selectedIndexState.value;

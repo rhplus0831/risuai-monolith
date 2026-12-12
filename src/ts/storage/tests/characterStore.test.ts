@@ -143,7 +143,7 @@ describe("updateCharacter", () => {
         expect(record("characters", "c")).not.toHaveProperty("chats");
         expect(server.current.texts("c", "k")).toEqual(["A", "B", "C", "D"]);
         // A later ordinary patch, and one on the selected character, still land on the same record.
-        selectionModule.selectCharacterAt(0);
+        selectionModule.selectCharacter("c");
         characterStore.updateCharacter("c", { desc: "again", constructor: 3 });
         await sync.flushResources();
         expect(record("characters", "c")).toMatchObject({ desc: "again", constructor: 3, toString: "x" });
@@ -403,7 +403,7 @@ describe("removeCharacter", () => {
         const a = characterStore.addCharacter({ name: "A" });
         const b = characterStore.addCharacter({ name: "B" });
         await sync.flushResources();
-        selectionModule.selectCharacterAt(1); // `a`
+        selectionModule.selectCharacter(a);
         // A removal after the selected index leaves it.
         expect(characterStore.removeCharacter(b)).toBe(true);
         expect(characterList()[selectionModule.selectedIndex()].chaId).toBe(a);

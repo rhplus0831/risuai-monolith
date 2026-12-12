@@ -4,7 +4,7 @@ import * as chat from "../storage/chatStore.svelte";
 import { editChatSync } from "../storage/chatEdits";
 import { characterList } from "../storage/characterStore.svelte";
 import { initializeRecords } from "../storage/records.svelte";
-import { selectCharacterAt } from "../storage/selection.svelte";
+import { selectCharacter } from "../storage/selection.svelte";
 import type { Message } from "../storage/database.svelte";
 import { createRerollHistory, restoreRerolledReplies } from "./rerollHistory";
 
@@ -104,7 +104,7 @@ beforeAll(async () => {
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterList(), read.chats!, read.chatOrders!);
     chat.initializeChats();
-    selectCharacterAt(0);
+    selectCharacter("c");
 });
 
 afterAll(() => {

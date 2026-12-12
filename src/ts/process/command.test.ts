@@ -65,7 +65,7 @@ import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import { initializeRecords, patchRawCharacter } from "../storage/records.svelte";
 import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
-import { selectCharacterAt } from "../storage/selection.svelte";
+import { selectCharacter } from "../storage/selection.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 
 const m = (id: string, data: string, role: "user" | "char" = "user") => ({ role, data, chatId: id }) as any;
@@ -147,7 +147,7 @@ beforeAll(async () => {
     chat.seedChats(read.chats!, read.chatOrders!);
     chat.assembleChats(characterList(), read.chats!, read.chatOrders!);
     chat.initializeChats();
-    selectCharacterAt(0);
+    selectCharacter("c");
 });
 
 afterAll(() => {
@@ -528,7 +528,7 @@ describe("the chat a line started in", () => {
             expect({ result, messages: texts(ref) }).toEqual({ result: "", messages: ["A", "B", "C", "D"] });
         } finally {
             patchRawCharacter(ref.chaId, [["type", "character"]]);
-            selectCharacterAt(0);
+            selectCharacter(ref.chaId);
         }
     });
 

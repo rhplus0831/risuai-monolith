@@ -140,7 +140,7 @@ async function boot(options: { secret?: boolean; prepare?: (fake: StoreBackedSer
     sync.seedResources(snapshot);
     chatModule.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);
-    selection.selectCharacterAt(0);
+    selection.selectCharacter("c");
     chatModule.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
@@ -981,7 +981,7 @@ describe("characters another writer created or deleted", () => {
 
     it("keeps the selected character after an earlier one is removed without writing", async () => {
         const { fake, selection, characters } = await boot();
-        selection.selectCharacterAt(1);
+        selection.selectCharacter("d");
         expect(selection.selection.characterId).toBe("d");
         const batches = fake.batchCount();
         fake.store.delete(characterKind(fake), "c", fake.record("characters", "c")!.revision);
