@@ -30,6 +30,10 @@ vi.mock("src/ts/alert", async () =>
     }),
 );
 vi.mock("src/ts/util", () => ({ selectSingleFile: vi.fn() }));
+// Importing the real job client claims a tab identity and installs page listeners on each boot.
+vi.mock("../network/generationJobs", async () =>
+    (await import("../network/tests/generationJobsMock")).createGenerationJobsMock(),
+);
 // The update check and download go through `globalFetch`.
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/stores.svelte", async () =>
@@ -101,7 +105,9 @@ function receiveOffHere(names: string[] | null) {
 beforeEach(async () => {
     // Device actions import the loader on demand. Use one page's settings and loader throughout a case.
     vi.resetModules();
-    localStorage.clear();
+    // Give the device preference and tab selection their own happy-dom storage for this page.
+    vi.stubGlobal("localStorage", new Storage());
+    vi.stubGlobal("sessionStorage", new Storage());
     vi.spyOn(window, "addEventListener");
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     mocks.idle = true;
@@ -127,6 +133,7 @@ afterEach(() => {
     mocks.remoteListeners.clear();
     mocks.permissionListeners.clear();
     mocks.workListeners.clear();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
