@@ -325,6 +325,7 @@ export async function exportChat(target: string | ChatRef) {
             "Export as HTML File",
             "Export as HTML Embed",
         ]);
+        if (mode !== "0" && mode !== "1" && mode !== "2" && mode !== "3") return;
         const doTranslate =
             mode === "2" || mode === "3"
                 ? (await alertSelect([language.translateContent, language.doNotTranslate])) === "0"
@@ -391,9 +392,9 @@ export async function exportChat(target: string | ChatRef) {
         // Avoid masking parts of longer words while still matching names next to Korean particles.
         const hiddenName =
             anonymous && userName.trim() ? new RegExp(`(?<!\\w)${escapeRegExp(userName.trim())}(?!\\w)`, "giu") : null;
-        const htmlSpeaker = (message: Chat["message"][number]) => {
+        const speaker = (message: Chat["message"][number]) => {
             if (anonymous && message.role === "user") return "×××";
-            if (message.saying) return findCharacterbyId(message.saying).name;
+            if (message.saying) return message.saying === chaId ? char.name : findCharacterbyId(message.saying).name;
             return message.role === "char" ? char.name : userName;
         };
         const htmlChatParse = async (v: string) => {
@@ -436,7 +437,7 @@ export async function exportChat(target: string | ChatRef) {
             let i = 0;
             for (const v of chat.message) {
                 alertWait(`Translating... ${i++}/${chat.message.length}`);
-                const name = htmlSpeaker(v);
+                const name = speaker(v);
                 chatContentHTML += `<div class="chat">
                     <h2>${escapeHtml(name)}</h2>
                     <div>${await htmlChatParse(v.data)}</div>
@@ -503,7 +504,7 @@ export async function exportChat(target: string | ChatRef) {
             let i = 0;
             for (const v of chat.message) {
                 alertWait(`Translating... ${i++}/${chat.message.length}`);
-                const name = htmlSpeaker(v);
+                const name = speaker(v);
                 chatContentHTML += `<tr>
                     <td>${escapeHtml(name)}</td>
                     <td>${await htmlChatParse(v.data)}</td>
@@ -536,15 +537,7 @@ export async function exportChat(target: string | ChatRef) {
             alertNormal(language.clipboardSuccess);
             return;
         } else {
-            let stringl = chat.message
-                .map((v) => {
-                    if (v.saying) {
-                        return `--${findCharacterbyId(v.saying).name}\n${v.data}`;
-                    } else {
-                        return `--${v.role === "char" ? char.name : userName}\n${v.data}`;
-                    }
-                })
-                .join("\n\n");
+            let stringl = chat.message.map((v) => `--${speaker(v)}\n${v.data}`).join("\n\n");
 
             if (char.type !== "group") {
                 stringl = `--${char.name}\n${greetingText(char, chat.fmIndex)}\n\n` + stringl;

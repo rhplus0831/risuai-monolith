@@ -203,6 +203,7 @@ compatible with existing readers ([card formats](#card-formats)).
 
 - `exportAllChats` uses `readChatsDetached` to settle queued saves before reading server copies. It excludes chats in
   the [Trash](chat-checkpoints.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
+- Dismissing the `exportChat` format picker cancels before the chat is pinned or loaded.
 - `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
   first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
   HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
@@ -212,9 +213,9 @@ compatible with existing readers ([card formats](#card-formats)).
   persona in greeting and message text after translation. Masking spans inline formatting within a paragraph and covers
   `alt` and `title` text. It preserves tags and leaves image URLs intact. A file with the name hidden omits the original
   chat in `.idat`, so it is view-only. Dismissing the persona choice cancels the export.
-- TXT and both HTML modes name the character and print the greeting of the card the chat uses
-  (`resolveEffectiveCharacterOrAlert`): a chat pinned to a version snapshot exports with that snapshot's, and one whose
-  snapshot is gone alerts `characterVersions.gone` and exports nothing.
+- TXT and both HTML modes take the greeting and the owner's speaker name from the card the chat uses
+  (`resolveEffectiveCharacterOrAlert`), including replies whose `saying` names the owner. Other speakers keep their own
+  names. A missing pinned snapshot alerts `characterVersions.gone` and exports nothing.
 
 ### Drops and deep links
 

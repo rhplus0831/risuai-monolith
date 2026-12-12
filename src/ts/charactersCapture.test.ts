@@ -534,11 +534,15 @@ it("masks names across inline formatting and in alt and title text, keeping para
     expect(img.getAttribute("data-key")).toBe("Alice");
 });
 
-it("cancels HTML export when the persona choice is dismissed", async () => {
+it.each([
+    { dialog: "format", answers: [""] },
+    { dialog: "persona", answers: ["2", "1", ""] },
+])("cancels chat export when the $dialog choice is dismissed", async ({ answers }) => {
     const { characters, downloads } = await boot();
-    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("");
+    for (const answer of answers) alerts.select.mockResolvedValueOnce(answer);
     await characters.exportChat({ chaId: "c", chatId: "k" });
     expect(downloads).toHaveLength(0);
+    expect(alerts.normal).not.toHaveBeenCalled();
     expect(alerts.error).not.toHaveBeenCalled();
 });
 

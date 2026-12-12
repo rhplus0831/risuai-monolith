@@ -1455,10 +1455,15 @@ describe("version-pinned chat files", () => {
         expect(b.chatsOf(b.alpha)).toHaveLength(3);
     });
 
-    it.each(["TXT", "HTML"] as const)(
-        "exports %s with the resolved snapshot's name and greeting, and refuses a gone snapshot",
-        async (format) => {
+    it.each([
+        ["TXT", "1"],
+        ["HTML", "2"],
+        ["HTML Embed", "3"],
+    ])(
+        "exports %s with the snapshot's greeting and speaker name, and refuses a gone snapshot",
+        async (_format, mode) => {
             const b = await boot();
+            const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
             b.characterStore.updateCharacter(b.alpha, {
                 name: "Head name",
                 firstMessage: "Head greeting",
@@ -1471,25 +1476,37 @@ describe("version-pinned chat files", () => {
                 createdAt: 1,
                 card: { name: "Snapshot name", firstMessage: "Snapshot greeting" },
             });
-            b.chat.setChatMeta({ chaId: b.alpha, chatId: "a1" }, { characterVersionId: "v1", fmIndex: -1 });
+            const ref = { chaId: b.alpha, chatId: "a1" };
+            b.chat.setChatMeta(ref, { characterVersionId: "v1", fmIndex: -1 });
+            b.chat.appendMessage(ref, { chatId: "reply", role: "char", saying: b.alpha, data: "My reply" });
+            b.chat.appendMessage(ref, { chatId: "guest", role: "char", saying: b.beta, data: "Guest reply" });
             await b.sync.flushResources();
-            const mode = format === "TXT" ? "1" : "2";
             const choose = () => {
                 alerts.select.mockResolvedValueOnce(mode);
-                if (format === "HTML") alerts.select.mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+                if (mode !== "1") alerts.select.mockResolvedValueOnce("1").mockResolvedValueOnce("0");
             };
             choose();
             await b.characters.exportChat("a1");
-            expect(b.downloads).toHaveLength(1);
-            expect(b.downloads[0].name).toContain("Snapshot name");
-            expect(b.downloads[0].data).toContain("Snapshot name");
-            expect(b.downloads[0].data).toContain("Snapshot greeting");
-            expect(b.downloads[0].data).not.toContain("Head greeting");
+            if (mode !== "3") expect(b.downloads[0].name).toContain("Snapshot name");
+            const data =
+                mode === "3"
+                    ? await (await write.mock.calls[0][0][0].getType("text/html")).text()
+                    : b.downloads[0].data;
+            const speakers =
+                mode === "1"
+                    ? [...data.matchAll(/^--(.+)$/gm)].map((match) => match[1])
+                    : [
+                          ...new DOMParser().parseFromString(data, "text/html").querySelectorAll("h2, td:first-child"),
+                      ].map((el) => el.textContent);
+            expect(speakers).toEqual(["Snapshot name", "Snapshot name", "Beta"]);
+            expect(data).toContain("Snapshot greeting");
+            expect(data).not.toContain("Head greeting");
             const versions = await import("./storage/characterVersions.svelte");
             versions.noteRemoteCharacterVersion("v1", null);
             choose();
             await b.characters.exportChat("a1");
-            expect(b.downloads).toHaveLength(1);
+            expect(b.downloads).toHaveLength(mode === "3" ? 0 : 1);
+            expect(write).toHaveBeenCalledTimes(mode === "3" ? 1 : 0);
             expect(alerts.error).toHaveBeenLastCalledWith(language.characterVersions.gone);
         },
     );
