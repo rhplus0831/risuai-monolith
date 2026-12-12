@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { COMPLETION_NOTIFICATION_TAG, completionNotificationTag } from "../../shared/notifications.ts";
 
 // Exercise the installed PWA's HTTP contract, including the manifest that sends the POST, and the
@@ -255,44 +255,87 @@ describe("PWA share receiver", () => {
     });
 });
 
+const appWindow = (focused: boolean, url = origin + "/chat/c/a"): FakeWindow => ({
+    url,
+    focused,
+    visibilityState: "visible",
+    focus: vi.fn(async () => {}),
+    navigate: vi.fn(async () => null),
+    postMessage: vi.fn(),
+});
+
+function unreadyWindow(navigate: () => Promise<unknown>) {
+    const target = appWindow(true, origin + "/");
+    target.navigate.mockImplementation(navigate);
+    target.postMessage.mockImplementation(() => {
+        throw new Error("not ready");
+    });
+    return target;
+}
+
 describe("notification click", () => {
-    /** A window of the app that does not answer `risu-open-route` (its page is still loading). */
-    function silentWindow(navigate: () => Promise<unknown>): FakeWindow {
-        return {
-            url: origin + "/",
-            focused: true,
-            visibilityState: "visible",
-            focus: vi.fn(async () => {}),
-            navigate: vi.fn(navigate),
-            postMessage: vi.fn(() => {
-                throw new Error("not ready");
-            }),
-        };
+    const route = "/chat/a/b";
+
+    async function pendingClick() {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => {
+            vi.useRealTimers();
+        });
+        const target = appWindow(true, origin + "/");
+        const sw = worker([target]);
+        const done = sw.clicked(route);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(target.focus).toHaveBeenCalledOnce();
+        expect(target.postMessage).toHaveBeenCalledExactlyOnceWith({ type: "risu-open-route", url: route }, [
+            expect.any(MessagePort),
+        ]);
+        const port: MessagePort = target.postMessage.mock.calls[0][1][0];
+        onTestFinished(() => port.close());
+        return { target, sw, port, done };
     }
 
-    it("navigates a window that does not answer, and opens none", async () => {
-        const target = silentWindow(async () => null);
+    it.each([true, false])("honors the page's opened=%s reply before navigating", async (opened) => {
+        const { target, sw, port, done } = await pendingClick();
+        port.postMessage({ opened });
+        await done;
+        if (opened) expect(target.navigate).not.toHaveBeenCalled();
+        else expect(target.navigate).toHaveBeenCalledExactlyOnceWith(route);
+        expect(sw.clients.openWindow).not.toHaveBeenCalled();
+    });
+
+    it("waits two seconds for an unanswered route request before navigating the window", async () => {
+        const { target, sw, done } = await pendingClick();
+        await vi.advanceTimersByTimeAsync(1_999);
+        expect(target.navigate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(target.navigate).toHaveBeenCalledExactlyOnceWith(route);
+        await done;
+        expect(sw.clients.openWindow).not.toHaveBeenCalled();
+    });
+
+    it("navigates the window when posting the route throws", async () => {
+        const target = unreadyWindow(async () => null);
         const sw = worker([target]);
-        await sw.click("/chat/a/b");
+        await sw.click(route);
         expect(target.focus).toHaveBeenCalledTimes(1);
-        expect(target.navigate).toHaveBeenCalledWith("/chat/a/b");
+        expect(target.navigate).toHaveBeenCalledWith(route);
         expect(sw.clients.openWindow).not.toHaveBeenCalled();
     });
 
     it("opens a window with the chat route when the navigation is refused", async () => {
-        const target = silentWindow(async () => {
+        const target = unreadyWindow(async () => {
             throw new TypeError("This service worker is not the client's active service worker.");
         });
         const sw = worker([target]);
-        await sw.click("/chat/a/b");
-        expect(target.navigate).toHaveBeenCalledWith("/chat/a/b");
-        expect(sw.clients.openWindow).toHaveBeenCalledWith("/chat/a/b");
+        await sw.click(route);
+        expect(target.navigate).toHaveBeenCalledWith(route);
+        expect(sw.clients.openWindow).toHaveBeenCalledWith(route);
     });
 
     it("still settles when the fallback window cannot be opened either", async () => {
-        const sw = worker([silentWindow(() => Promise.reject(new TypeError("refused")))]);
+        const sw = worker([unreadyWindow(() => Promise.reject(new TypeError("refused")))]);
         sw.clients.openWindow.mockRejectedValue(new TypeError("not allowed"));
-        await expect(sw.click("/chat/a/b")).resolves.toBeUndefined();
+        await expect(sw.click(route)).resolves.toBeUndefined();
         expect(sw.clients.openWindow).toHaveBeenCalledTimes(1);
     });
 });
@@ -322,14 +365,6 @@ describe("completion push", () => {
         expect(shownTags(sw)).toEqual(Array(4).fill(COMPLETION_NOTIFICATION_TAG));
     });
 
-    const appWindow = (focused: boolean, url = origin + "/chat/c/a"): FakeWindow => ({
-        url,
-        focused,
-        visibilityState: "visible",
-        focus: vi.fn(async () => {}),
-        navigate: vi.fn(async () => null),
-        postMessage: vi.fn(),
-    });
     /** Each shown notification's `silent`, or "unset" when the option is left out (the platform's default). */
     const silentFlags = (sw: ReturnType<typeof worker>) =>
         sw.registration.showNotification.mock.calls.map((call) => ("silent" in call[1] ? call[1].silent : "unset"));
@@ -520,14 +555,6 @@ describe("push records", () => {
         url: "/chat/c/a",
         tag,
     });
-    const appWindow = (focused: boolean, visibilityState = "visible"): FakeWindow => ({
-        url: origin + "/chat/c/a",
-        focused,
-        visibilityState,
-        focus: vi.fn(async () => {}),
-        navigate: vi.fn(async () => null),
-        postMessage: vi.fn(),
-    });
     /** A clock the test moves. */
     function clock(start = T0) {
         let now = start;
@@ -615,8 +642,8 @@ describe("push records", () => {
         front.visibilityState = "hidden";
         await sw.push(payload());
         time.set(T0 + 3000);
+        sw.clients.matchAll.mockResolvedValueOnce([unreadyWindow(() => Promise.reject(new TypeError("refused")))]);
         sw.clients.openWindow.mockRejectedValueOnce(new TypeError("not allowed"));
-        front.focused = false;
         await sw.click("/chat/c/a");
         const records = await stored(indexedDB);
         expect(records).toEqual([
@@ -693,7 +720,9 @@ describe("push records", () => {
 
     it("records `showFailed` when neither show worked, and the push still rejects with the display's error", async () => {
         const indexedDB = new IDBFactory();
-        const sw = worker([appWindow(true, "hidden")], { indexedDB, Date: clock().Date });
+        const hidden = appWindow(true);
+        hidden.visibilityState = "hidden";
+        const sw = worker([hidden], { indexedDB, Date: clock().Date });
         sw.registration.showNotification
             .mockRejectedValueOnce(new TypeError("bad icon"))
             .mockRejectedValueOnce(new TypeError("still bad"));

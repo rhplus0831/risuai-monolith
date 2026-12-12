@@ -73,11 +73,17 @@ it("serves a pending stream only once through a same-origin GET, with attachment
 it.each(["expiry", "cancel"])("drops unclaimed downloads on %s", async (kind) => {
     vi.useFakeTimers();
     const { fetchFile, port, cancel, done } = download();
-    if (kind === "expiry") vi.runAllTimers();
-    else port.onmessage!();
-    await done;
+    if (kind === "expiry") {
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(cancel).not.toHaveBeenCalled();
+        expect(port.close).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+    } else {
+        port.onmessage!();
+    }
     expect(cancel).toHaveBeenCalledOnce();
     expect(port.close).toHaveBeenCalledOnce();
+    await done;
     expect(fetchFile().status).toBe(404);
     expect(vi.getTimerCount()).toBe(0);
 });
