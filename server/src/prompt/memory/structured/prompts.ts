@@ -128,7 +128,8 @@ export type PatchInput = {
     /** The owner's own instructions, which end the rules slot. */
     ownerInstructions?: string;
     rows: readonly PatchRow[];
-    threads?: readonly Pick<MemoryThread, "id" | "title">[];
+    /** Stored threads in creation order, including ended ones. */
+    threads?: readonly Pick<MemoryThread, "id" | "title" | "state">[];
     relationshipStandingSoftChars?: number;
     /** The event as admitted, so nothing unverified reaches a page. */
     event: MemoryEventWrite;
@@ -618,6 +619,7 @@ export function patchSlots({
     relationshipStandingSoftChars,
     threads = [],
 }: PatchInput): PatchSlots {
+    const listed = threads.filter(({ state }) => !memoryThreadEnded(state)).slice(-LIMITS.promptThreads);
     const events = [...earlier, event].map(
         ({ title, summary, participants, storyTime, keyLines, stateChanges, knowledge, relationshipShifts }) => ({
             title,
@@ -640,11 +642,12 @@ export function patchSlots({
         cast: rows.map((row) => JSON.stringify(row)).join("\n"),
         previous: JSON.stringify({
             ...(events.length === 1 ? events[0] : { events }),
-            ...(threads.length
+            ...(listed.length
                 ? {
-                      threads: threads
-                          .slice(0, LIMITS.promptThreads)
-                          .map(({ id, title }) => ({ id, title: clampText(title, LIMITS.threadTitleChars) })),
+                      threads: listed.map(({ id, title }) => ({
+                          id,
+                          title: clampText(title, LIMITS.threadTitleChars),
+                      })),
                   }
                 : {}),
         }),

@@ -62,7 +62,8 @@ only from live non-scene pages and keeps one row per page in first-seen order, j
 
 `patchSlots` puts the event in `previous`, preserving every key line and its speaker. A batch uses an `events` list in
 storage order, with the window's event last. Its `earlier` includes only pending events with at least one shown target;
-events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens.
+events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens. For
+entry links it lists the newest `promptThreads` unresolved threads in storage order, including threads on hold.
 `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a later-event override for a batch. The source
 owns the predicates for locked or omitted sections, candidate reasons, per-type page rules (`location`, `faction`,
 `item`, `concept`, `note`), editable or empty standard prose slots, disputes, corrections, takebacks, and size guidance.

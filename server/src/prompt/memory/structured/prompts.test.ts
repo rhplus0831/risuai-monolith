@@ -1179,6 +1179,29 @@ it("lists an on-hold thread in the writer's analysis prompt", () => {
     );
 });
 
+it("offers the newest unresolved threads as patch links in storage order", () => {
+    const thread = (id: string, state: MemoryThreadState = "open"): MemoryThread => ({
+        id,
+        title: `Thread ${id}`,
+        state,
+        who: [],
+    });
+    const event = memoryRecords(["event"]).events[0];
+    const listed = (threads: MemoryThread[]) =>
+        JSON.parse(patchSlots({ language: "English", rows: [], event, threads }).previous).threads;
+    const ended = Array.from({ length: LIMITS.promptThreads }, (_, i) => thread(`old-${i}`, "done"));
+    const latest = [thread("promise", "paused"), thread("rescue"), thread("cancelled", "cancelled")];
+    expect(listed(ended)).toBeUndefined();
+    expect(listed([...ended, ...latest])).toEqual([
+        { id: "promise", title: "Thread promise" },
+        { id: "rescue", title: "Thread rescue" },
+    ]);
+    const open = Array.from({ length: LIMITS.promptThreads }, (_, i) => thread(`open-${i}`));
+    expect(listed([...open, ...latest])).toEqual(
+        [...open.slice(2), ...latest.slice(0, 2)].map(({ id, title }) => ({ id, title })),
+    );
+});
+
 it("puts the greeting before anchored messages and preserves the prompt bytes when it is absent", () => {
     const message: Message = { chatId: "a", role: "char", data: "The gate opens." };
     const window = { messages: [message], sources: [{ messageId: "a", index: 0, hash: "v3:a" }] };
