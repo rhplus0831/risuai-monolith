@@ -69,8 +69,8 @@ Each module's rules are in its doc comments; an entry names the path and what to
   [Selection](chat-store.md#selection).
 - `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
   streaming message is its `streamingEntry`.
-- For the settings-only copy, `SideChatList.svelte` supplies the owner's opening messages and uses `createChat`, so the
-  copy inherits no memory records.
+- For a settings-only copy, `SideChatList.svelte` passes `chatSettingsCopy` to `createChat`. The copy starts with no
+  message rows or inherited memory records. The chat screen uses the copied `fmIndex` to select the greeting.
 
 ### Chat binding
 

@@ -371,7 +371,7 @@ export function isRerollCarrier(
     return foundReply;
 }
 
-/** Whether a later non-comment message has committed the reply's variable state. */
+/** Whether `id` names the last non-comment message in the chat. */
 export function isLatestReply(chat: Chat, id: string): boolean {
     for (let index = chat.message.length - 1; index >= 0; index--) {
         const message = chat.message[index];

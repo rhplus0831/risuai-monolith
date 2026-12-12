@@ -495,6 +495,6 @@ lore.
   not loaded instead of a figure or "No reply yet". `DevTool.svelte` labels its chat token count "Loaded Messages" while
   the transcript is a window.
 
-- `editChat` and `editChatSync` in `src/ts/storage/chatEdits.ts` apply changes from a detached copy. Where both writers
-  changed one field, the edit's value wins. A plugin's whole-chat setter prefers the retained baseline from its
-  instance's last read ([whole-chat writers](chat-store.md#whole-chat-writers)).
+- `editChatSync` in `src/ts/storage/chatEdits.ts` applies changes from a detached copy. The async `editChat` is a
+  [test helper](chat-store.md#tests). Where both writers changed one field, the edit's value wins. A plugin's whole-chat
+  setter prefers the retained baseline from its last read ([whole-chat writers](chat-store.md#whole-chat-writers)).
