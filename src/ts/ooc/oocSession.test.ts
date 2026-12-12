@@ -967,6 +967,32 @@ describe("server OOC transport", () => {
         expect(io.job).not.toHaveBeenCalled();
     });
 
+    it.each(["oocExchangeGone", "oocAnchorGone"] as const)(
+        "keeps a direct 404 with %s on the unanswered question without falling back to preview",
+        async (code) => {
+            seed({}, "character", 0, false, "gpt-4o");
+            // Even a generic message identifies a failed assembly when the server supplies a code.
+            io.authFetch.mockImplementationOnce(async (_path, _init, options) => {
+                options?.beforeDispatch?.();
+                return Response.json({ error: "Not Found", code }, { status: 404 });
+            });
+
+            const result = await m.ooc.askOoc(ref, "What happened?");
+            const entry = onlyExchange();
+            const { language } = await import("src/lang");
+            const error = { kind: code, message: language.ooc[code], exchangeId: entry.id };
+            expect(result).toEqual({ status: "failed", error });
+            expect(m.ooc.readOocState(ref)).toMatchObject({ busy: false, error });
+            expect(entry.question).toBe("What happened?");
+            expect(entry).not.toHaveProperty("answer");
+            expect(io.authFetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+                ["/api/ooc/answer", "POST"],
+            ]);
+            expect(io.job).not.toHaveBeenCalled();
+            expect(io.request).not.toHaveBeenCalled();
+        },
+    );
+
     it.each(["Plugin", "WebLLM", "a registered client hook", "a route-missing 404"] as const)(
         "uses a preview and the tab request for %s",
         async (reason) => {

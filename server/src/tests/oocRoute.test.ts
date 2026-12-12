@@ -377,22 +377,28 @@ it("rejects another answer while the chat's prompt assembly is held", async () =
     const assembling = new Promise<void>((resolve) => (entered = resolve));
     let release!: () => void;
     const released = new Promise<void>((resolve) => (release = resolve));
-    const runner = vi.fn<GenerationRunner>(async (job) => {
-        expect(job.hooks).toEqual(NO_GENERATION_HOOKS);
-        entered();
-        await released;
-    });
+    // Only the first request waits. A wrongly admitted second request must still be able to return.
+    const runner = vi
+        .fn<GenerationRunner>(async () => {})
+        .mockImplementationOnce(async () => {
+            entered();
+            await released;
+        });
     const { post } = await setup(log(), { generationRunner: runner });
     const first = post();
     try {
-        await assembling;
+        const early = await Promise.race([assembling, first]);
+        if (early !== undefined) throw new Error(`OOC answer returned HTTP ${early.status} before prompt assembly`);
+        expect(runner.mock.calls[0][0].hooks).toEqual(NO_GENERATION_HOOKS);
+
         const busy = await post();
         expect(busy.status).toBe(409);
         expect(await busy.json()).toEqual({ error: "chatBusy", code: "chatBusy" });
         expect(runner).toHaveBeenCalledTimes(1);
     } finally {
         release();
-        await first;
+        const response = await first;
+        await response.body?.cancel();
     }
 });
 
