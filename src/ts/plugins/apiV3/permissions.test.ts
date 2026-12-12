@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 // `getPluginPermission` in the v3 host API: a grant is keyed by the hash of the script captured when
 // the plugin was loaded plus the permission, so one consent answers one permission of one plugin,
@@ -50,18 +51,7 @@ const {
     ),
 }));
 
-vi.mock("./factory", () => ({
-    hostCallSignal: () => undefined,
-    SandboxHost: class {
-        startup = Promise.resolve("ready");
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-        terminate() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 vi.mock("src/ts/storage/database.svelte", () => ({
     getDatabase: () => db,
     setDatabase: vi.fn(),
@@ -135,6 +125,8 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { pluginHooks, type PluginProviderArgument } from "../pluginHooks";
 import { capturePluginContext, invokeHook } from "./pluginContext";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 let counter = 0;
 
@@ -301,11 +293,6 @@ describe("chat instance permissions and dialogs", () => {
         });
         instance = startChatInstance(getV3PluginInstance(plugin.name)!, ref);
         chat = captured.api!;
-        onTestFinished(async () => {
-            await disposeChatInstance(instance);
-            await loadV3Plugins([]);
-            vi.useRealTimers();
-        });
     });
 
     it("reuses the loaded script hashes across chat starts and checks grants each time", async () => {

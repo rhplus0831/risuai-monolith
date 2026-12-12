@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 // The v3 host API used to borrow its `setDatabase`/`setDatabaseLite` and
 // `safeLocalStorage` implementations from the removed API 2.1 layer. They now
@@ -21,21 +22,7 @@ const { captured } = vi.hoisted(() => ({
     captured: { api: null as CapturedApi | null },
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        iframe?: HTMLIFrameElement;
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run(iframe: HTMLIFrameElement) {
-            this.iframe = iframe;
-        }
-        terminate() {
-            this.iframe?.remove();
-        }
-        dispose() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
@@ -76,6 +63,8 @@ import { rootSnapshot } from "src/ts/storage/snapshots.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { pluginFixture } from "../tests/pluginsMock";
 import { createPluginInstanceRecord, makeRisuaiAPIV3, executePluginV3, loadV3Plugins } from "./v3.svelte";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 /**
  * The records installed as the app installs them (there is no whole-database aggregate): one
@@ -778,10 +767,9 @@ describe("v3 DOM listener targets and cleanup", () => {
     let element: HTMLDivElement;
     let sibling: HTMLDivElement;
 
-    beforeEach(async () => {
+    beforeEach(() => {
         // Unload callbacks can schedule a timeout; keep reloads on a controlled clock too.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        await loadV3Plugins([]);
         installDatabase({ characters: [], pluginCustomStorage: undefined });
         element = document.createElement("div");
         element.id = "plugin-event-target";
@@ -789,15 +777,10 @@ describe("v3 DOM listener targets and cleanup", () => {
         document.body.append(element, sibling);
     });
 
-    afterEach(async () => {
-        try {
-            await loadV3Plugins([]);
-        } finally {
-            element.remove();
-            sibling.remove();
-            vi.restoreAllMocks();
-            vi.useRealTimers();
-        }
+    afterEach(() => {
+        element.remove();
+        sibling.remove();
+        vi.restoreAllMocks();
     });
 
     it("returns client rectangles as a cloneable array in layout order", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 import {
     MEMORY_PROJECTIONS_PER_READ as projectionLimit,
     MEMORY_RECHECK_WINDOW_MS as recheckWindow,
@@ -14,15 +15,7 @@ const { captured, authFetch, readRefs } = vi.hoisted(() => ({
     authFetch: vi.fn(),
     readRefs: vi.fn(),
 }));
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(api: Api) {
-            captured.api = api;
-        }
-        run() {}
-        dispose() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch }),
 );
@@ -44,8 +37,10 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { reconcileSelection, settings } from "src/ts/storage/settingsViews.svelte";
 import * as chats from "src/ts/storage/chatStore.svelte";
 import { stripPluginReadTokens } from "./pluginReadBaselines";
-import { executePluginV3 } from "./v3.svelte";
+import { executePluginV3, loadV3Plugins } from "./v3.svelte";
 import { declineStructuredMemory, resetStructuredMemorySummaries } from "src/ts/process/structuredMemory.svelte";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 const epoch = "00000000-0000-4000-8000-000000000000";
 const token = (seq: number, revision: number) => `${epoch}:${seq}:${revision}`;

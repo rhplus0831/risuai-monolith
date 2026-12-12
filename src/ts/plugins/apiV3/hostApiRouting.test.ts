@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 import { get } from "svelte/store";
 
 // The v3 `setDatabase` and `setDatabaseLite` host setters route every `allowedDbKeys` key to the
@@ -30,15 +31,7 @@ const { captured, alerts } = vi.hoisted(() => ({
     alerts: { confirm: vi.fn(async (_text: string) => true) },
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
@@ -88,9 +81,11 @@ import { readSettingsRoot, selectedPersonaIndex, settings } from "src/ts/storage
 import { rootSnapshot } from "src/ts/storage/snapshots.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
-import { executePluginV3 } from "./v3.svelte";
+import { executePluginV3, loadV3Plugins } from "./v3.svelte";
 import { updateColorScheme, updateTextThemeAndCSS } from "src/ts/gui/colorscheme";
 import { CustomCSSStore } from "src/ts/stores.svelte";
+
+unloadGuestsAfterEach(loadV3Plugins);
 
 const ui = () => settings.ui as any;
 const preset = (id: string) => settings.presets.find((entry: { id: string }) => entry.id === id) as any;
