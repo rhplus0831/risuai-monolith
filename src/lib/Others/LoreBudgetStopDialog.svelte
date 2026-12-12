@@ -25,7 +25,7 @@
     /*
      * What a send that stopped over the lore budget left out, and what to do about it. `App.svelte` mounts one
      * per shown request (`loreBudgetStopDialog`), after the picker lists, so it paints above them and below
-     * alerts (`z-50`). Every button answers the request (`request.resolve`), which closes the dialog; so do
+     * alerts. Every button answers the request (`request.resolve`), which closes the dialog; so do
      * Escape (`closeBindingLayer` in `src/ts/hotkey.ts`), this component's teardown, and the chat leaving the
      * list. The caller acts on "Don't warn in this chat and send"; the two navigation buttons open their panel
      * here and are offered only while the stopped chat is the selected one and its owner's lorebook tab can show.

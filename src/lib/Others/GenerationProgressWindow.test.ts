@@ -1,4 +1,5 @@
 import { flushSync, mount, unmount } from "svelte";
+import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
 
@@ -26,6 +27,7 @@ import { selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
 import GenerationProgressWindow from "./GenerationProgressWindow.svelte";
 
 const selected: GenerationProgressEntry = {
@@ -142,8 +144,17 @@ it("shows selected-chat progress first, names and output when known, and a ticki
     expect(unknownRow.textContent).toContain(language.generationProgress.anotherDevice);
     expect(aside()?.querySelector(`[aria-label="${language.serverJob.stopOther.label}"]`)).toBeNull();
 
+    settingsOpen.set(true);
+    gridOpenStore.set(true);
+    sideBarStore.set(true);
+    DynamicGUI.set(true);
+    mocks.openPinnedChat.mockImplementationOnce((_ref, reset) => reset?.());
     remoteRow.click();
-    expect(mocks.openPinnedChat).toHaveBeenCalledExactlyOnceWith({ chaId: "bob", chatId: "remote" });
+    expect(mocks.openPinnedChat.mock.calls[0][0]).toEqual({ chaId: "bob", chatId: "remote" });
+    expect(get(settingsOpen)).toBe(false);
+    expect(get(gridOpenStore)).toBe(false);
+    expect(get(sideBarStore)).toBe(false);
+    DynamicGUI.set(false);
     await vi.advanceTimersByTimeAsync(1000);
     flushSync();
     expect(currentRow.textContent).toContain("0:03");

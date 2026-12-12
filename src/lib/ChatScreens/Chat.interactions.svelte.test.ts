@@ -1193,9 +1193,9 @@ describe("bookmark list interactions", () => {
         expect(element.textContent).toContain(language.noBookmarks);
         expect([...bodyReads.values()]).toEqual([0, 0, 0]);
 
-        // Bookmarking specific messages in reverse order (with a missing id) reads only bookmarked bodies
-        // and preserves bookmark-list order.
-        setChatMeta(ref, { bookmarks: ["missing-id", "third", "message"] });
+        // Bookmarking specific messages in reverse order reads only bookmarked bodies and preserves
+        // the first occurrence of each known id, even with a repeated id in an imported list.
+        setChatMeta(ref, { bookmarks: ["missing-id", "third", "message", "third"] });
         flushSync();
         expect(bodyReads.get("second")).toBe(0);
         expect(bodyReads.get("third")).toBeGreaterThan(0);

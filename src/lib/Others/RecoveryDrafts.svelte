@@ -10,8 +10,8 @@
     import { exportDrafts, recoveryApplyAttempts, recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
 
     /**
-     * The recovery drafts modal over `recoveryDrafts` (`src/ts/storage/recoveryDrafts.svelte.ts`). It sits under the
-     * alerts (z-index 45 against their 50), so its confirmations show above it. While it is open no key reaches the
+     * The recovery drafts modal over `recoveryDrafts` (`src/ts/storage/recoveryDrafts.svelte.ts`). It sits below
+     * alerts so its confirmations stay visible. While it is open no key reaches the
      * app's shortcuts, even with focus moved outside it, except while an alert or the terminal notice is up. Apply
      * reports the operations `applyRecoveryDraft` (`src/ts/storage/journalRecovery.ts`) skipped and
      * whether skipped content or refused memory was kept as a recovery draft.

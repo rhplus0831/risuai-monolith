@@ -339,7 +339,7 @@
                 promptbody = [
                     {
                         role: "system",
-                        content: replacePlaceholders(activePreset.autoSuggestPrompt, requestChar.name),
+                        content: replacePlaceholders(prompt, requestChar.name),
                     },
                     ...lastMessages.map(({ role, data }) => ({
                         role: role === "user" ? ("user" as const) : ("assistant" as const),

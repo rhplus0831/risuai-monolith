@@ -15,6 +15,7 @@
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { chatEntry, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { DynamicGUI, gridOpenStore, settingsOpen, sideBarStore } from "src/ts/stores.svelte";
     import type { GenerationProgressEntry } from "../../../shared/events.ts";
 
     /**
@@ -53,6 +54,12 @@
         const timer = setInterval(() => (now = Date.now()), 1000);
         return () => clearInterval(timer);
     });
+
+    function revealChat() {
+        settingsOpen.set(false);
+        gridOpenStore.set(false);
+        if ($DynamicGUI) sideBarStore.set(false);
+    }
 
     function elapsed(entry: GenerationProgressEntry): string {
         const seconds = Math.floor(generationElapsedMs(entry, serverNow) / 1000);
@@ -106,7 +113,7 @@
                         <button
                             type="button"
                             class="flex w-full flex-col gap-1 border-b border-darkborderc px-3 py-2 text-left last:border-b-0 hover:bg-darkbutton"
-                            onclick={() => openPinnedChat(ref)}
+                            onclick={() => openPinnedChat(ref, revealChat)}
                         >
                             <span class="w-full truncate text-sm"
                                 >{findCharacter(entry.characterId)?.name || language.generationProgress.character}</span

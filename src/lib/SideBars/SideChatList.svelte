@@ -495,13 +495,14 @@
                                                     "pink",
                                                     "default",
                                                 ];
-                                                const sel = parseInt(await alertSelect(colors));
+                                                const color = colors[parseInt(await alertSelect(colors))];
+                                                if (color === undefined) return;
                                                 const owner = characterList().find((entry) => entry?.chaId === chaId);
                                                 const target = owner?.chatFolders?.find(
                                                     (entry) => entry.id === folderId,
                                                 );
                                                 if (target) {
-                                                    target.color = colors[sel];
+                                                    target.color = color;
                                                 }
                                                 break;
                                         }

@@ -553,13 +553,28 @@ describe("a folder color chosen while the folders change", () => {
         vi.mocked(alertSelect)
             .mockImplementationOnce(async () => "0")
             .mockImplementationOnce(() => new Promise<string>((resolve) => (pick = resolve)));
-        return (color: string) => pick(String(["red", "green", "blue"].indexOf(color)));
+        return (color: string) => pick(color === "" ? "" : String(["red", "green", "blue"].indexOf(color)));
     }
     const colorButton = (target: HTMLElement, index: number) => {
         const folder = target.querySelector<HTMLElement>(`[data-risu-chat-folder-idx="${index}"]`)!;
         return [...folder.querySelector("button")!.querySelectorAll<HTMLElement>('[role="button"]')][0];
     };
     const colors = (chaId: string) => byChaId(chaId).chatFolders.map((folder) => [folder.id, folder.color]);
+
+    it.each([
+        ["", "blue"],
+        ["red", "red"],
+    ])("applies only a color choice and keeps the existing color on dismissal (%s)", async (choice, expected) => {
+        byChaId("c").chatFolders = [{ id: "a", name: "Folder A", folded: false, color: "blue" }];
+        const pick = holdColorDialog();
+        const { target } = renderSide("c");
+        colorButton(target, 0).click();
+        await tick();
+        expect(alertSelect).toHaveBeenCalledTimes(2);
+        pick(choice);
+        await tick();
+        expect(colors("c")).toEqual([["a", expected]]);
+    });
 
     it("recolors the chosen folder after another folder was put first", async () => {
         byChaId("c").chatFolders = [

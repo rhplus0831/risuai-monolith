@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // test says.
 
 const mocks = vi.hoisted(() => ({
+    subModel: "gpt-test",
     requests: [] as { chat: string; prompt: string; signal: AbortSignal | null; answer: (result: string) => void }[],
     realParseMarkdown: undefined as typeof import("src/ts/parser/parser.svelte").ParseMarkdown | undefined,
 }));
@@ -38,7 +39,7 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 );
 vi.mock("src/ts/model/modellist", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/model/modellist")>()),
-    getModelInfoForMode: vi.fn(() => ({ id: "gpt-test" })),
+    getModelInfoForMode: vi.fn(() => ({ id: mocks.subModel })),
 }));
 vi.mock("src/ts/parser/parser.svelte", async (importOriginal) => {
     const actual = await importOriginal<typeof import("src/ts/parser/parser.svelte")>();
@@ -73,6 +74,8 @@ import { findChat, selectChat, setChatMeta, type ChatRef } from "src/ts/storage/
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { defaultAutoSuggestPrompt } from "src/ts/storage/defaultPrompts";
+import { replacePlaceholders } from "src/ts/util";
 import { translate } from "src/ts/translator/translator";
 import Suggestion from "./Suggestion.svelte";
 
@@ -117,6 +120,7 @@ async function answer(index: number, result = "- one\n- two") {
 }
 
 beforeEach(() => {
+    mocks.subModel = "gpt-test";
     mocks.requests.length = 0;
     vi.mocked(ParseMarkdown)
         .mockReset()
@@ -604,6 +608,18 @@ describe("suggestions across reservations with complete chat bindings", () => {
         expect(requested()).toEqual(["k"]);
         expect(creating()).toBe(true);
     }
+
+    it("uses the default system prompt with separate chat turns when the mancer preset prompt is empty", () => {
+        mocks.subModel = "mancer";
+        activePreset.autoSuggestPrompt = "";
+        expect(activePreset.autoSuggestPrompt).toBe("");
+        requestAfterReply();
+        expect(vi.mocked(requestChatData).mock.lastCall?.[0].formated).toEqual([
+            { role: "system", content: replacePlaceholders(defaultAutoSuggestPrompt, "C") },
+            { role: "user", content: "hello from k" },
+            { role: "assistant", content: "The bridge opens." },
+        ]);
+    });
 
     it("keeps the answer when a stored translation advances the chat revision during the request", async () => {
         requestAfterReply();
