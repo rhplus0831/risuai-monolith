@@ -1281,8 +1281,8 @@ function holdingAt(chaId: string): HeldChats | undefined {
     return held[slot(chaId)];
 }
 
-/** A character's member chat ids in order (a copy; empty when it holds none). */
-function memberIds(chaId: string): string[] {
+/** A detached copy of all member ids in order, including chats in the trash. */
+export function memberIds(chaId: string): string[] {
     return [...(holdingAt(chaId)?.ids ?? [])];
 }
 

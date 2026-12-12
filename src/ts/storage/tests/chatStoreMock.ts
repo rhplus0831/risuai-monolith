@@ -64,6 +64,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
             chatPage: 0,
         })) as unknown as ChatStoreModule["withChatsCopy"],
         chatCount: vi.fn(() => 0),
+        memberIds: vi.fn(() => []),
         characterLastChattedAt: vi.fn(() => 0),
         chatList: vi.fn(() => []),
         activeChatList: vi.fn(() => []),

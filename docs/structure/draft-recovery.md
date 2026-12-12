@@ -148,6 +148,8 @@
 - `recoverJournal` classifies with `decideChatRecovery` and `decideOrderRecovery`, then installs admitted work through
   `installRecoveredChat` and `installRecoveredOrder`. Rows with missing parents, malformed data, or refusals become
   drafts.
+- Only chat and order rows in the current epoch require membership. Recovery snapshots their parents' `memberIds`,
+  including trash, and checks membership again after chat reads that may reveal a deletion.
 - `decideChatOpsRecovery` checks final values for landed by-id work and uses before-values to qualify replay. See
   [Limitations](#limitations) for the revision from boot paired with a later whole-chat read.
 - Resends preserve original ops, base and id for `retry: true`. The `recoverJournal` module header describes dependent

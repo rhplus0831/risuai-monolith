@@ -252,7 +252,7 @@ describe("replayed HypaV3 memory", () => {
     });
 });
 
-describe("recovery uses the mode at each summary write", () => {
+describe("boot recovery from held summaries", () => {
     let journal: import("../draftJournal").DraftJournal;
     let originalKeyRange: PropertyDescriptor | undefined;
     const epoch = "00000000-0000-4000-8000-000000000001";
@@ -290,7 +290,10 @@ describe("recovery uses the mode at each summary write", () => {
         const chats = await import("../chatStore.svelte");
         initializeRecords(
             takeRecordFields({
-                characters: [{ chaId: "c", name: "C" }],
+                characters: [
+                    { chaId: "c", name: "C" },
+                    { chaId: "other", name: "Other" },
+                ],
                 memoryAlgorithmType: "structuredMemory",
             }),
         );
@@ -306,17 +309,45 @@ describe("recovery uses the mode at each summary write", () => {
                 memoryMode: "structuredMemory" as const,
             },
         ];
-        const orders = [{ characterId: "c", revision, ids: ["chat"] }];
+        entries.push({ ...entries[0], characterId: "other" });
+        const orders = ["c", "other"].map((characterId) => ({ characterId, revision, ids: ["chat"] }));
         chats.seedChats(entries, orders);
         chats.assembleChats(characterList(), entries, orders);
     });
 
     afterEach(async () => {
+        vi.restoreAllMocks();
         await journal.close();
         if (originalKeyRange) Object.defineProperty(globalThis, "IDBKeyRange", originalKeyRange);
         else Reflect.deleteProperty(globalThis, "IDBKeyRange");
         vi.clearAllTimers();
         vi.useRealTimers();
+    });
+
+    it.each([false, true])("reads only member ids of current order targets (has order: %s)", async (order) => {
+        const chats = await import("../chatStore.svelte");
+        const { recoverJournal } = await import("../journalRecovery");
+        const list = vi.spyOn(chats, "chatList");
+        const ids = vi.spyOn(chats, "memberIds");
+        if (order) {
+            expect(
+                await journal.write([
+                    {
+                        epoch,
+                        scope: "order",
+                        target: "c",
+                        version: journal.nextVersion(),
+                        layers: { latest: { baseRevision: revision, ids: ["chat"] } },
+                    },
+                ]),
+            ).toEqual(["written"]);
+        }
+        await recoverJournal({ journal, now: () => now });
+        expect({
+            metadataRows: list.mock.results.flatMap((result) => result.value).length,
+            parents: [...new Set(ids.mock.calls.map(([id]) => id))],
+        }).toEqual({ metadataRows: 0, parents: order ? ["c"] : [] });
+        expect(await journal.listDrafts()).toEqual([]);
     });
 
     it.each([

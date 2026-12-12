@@ -33,7 +33,6 @@ import {
     captureRecoveryChatWrites,
     chatEntry,
     chatHydrationHold,
-    chatList,
     chatOwnerToken,
     createChat,
     ensureChatLoaded,
@@ -46,6 +45,7 @@ import {
     isChatBehind,
     isChatGenerating,
     isChatKnownAbsent,
+    memberIds,
     mergeChatMeta,
     patchMessage,
     pinChat,
@@ -1262,7 +1262,7 @@ async function writeRecoveryDraft(
             attempt.content = watchRecoverySave({ kind, id });
         } else if (entry.scope === "order") {
             const vector = draftOrder(entry);
-            const current = chatList(entry.target).map((chat) => chat.id);
+            const current = memberIds(entry.target);
             const present = new Set(current);
             const ids = [...new Set(vector)].filter((id) => present.has(id));
             const included = new Set(ids);
@@ -1495,9 +1495,13 @@ export async function recoverJournal(
         const epoch = getResourceEpoch();
         const moves: DraftMove[] = [];
         const installations: Installation[] = [];
+        const chatOwners = new Set<string>();
         for (const entry of rows) {
             check();
-            if (entry.epoch === epoch && entry.scope !== "record") continue;
+            if (entry.epoch === epoch && entry.scope !== "record") {
+                chatOwners.add(entry.scope === "order" ? entry.target : entry.target.split("\u0000", 1)[0]);
+                continue;
+            }
             let item: Installation | null = null;
             if (entry.epoch === epoch && entry.scope === "record") {
                 try {
@@ -1519,13 +1523,19 @@ export async function recoverJournal(
         const recoveredMemorySettings = isPlainObject(recoveredUi)
             ? { ...heldMemorySettings, memoryAlgorithmType: recoveredUi.memoryAlgorithmType }
             : heldMemorySettings;
-        const parents = new Set(characterList().map((character) => character.chaId));
-        for (const item of installations) {
-            if (item.kind !== "characters" || item.decision.action !== "replay") continue;
-            if (item.decision.text === null) parents.delete(item.id);
-            else parents.add(item.id);
+        // Only these rows need membership. Snapshot their full order, including trash, before any chat loads.
+        const membership = new Map<string, string[]>();
+        if (chatOwners.size) {
+            const parents = new Set<string>();
+            for (const { chaId } of characterList()) if (chatOwners.has(chaId)) parents.add(chaId);
+            for (const item of installations) {
+                if (item.kind !== "characters" || item.decision.action !== "replay" || !chatOwners.has(item.id))
+                    continue;
+                if (item.decision.text === null) parents.delete(item.id);
+                else parents.add(item.id);
+            }
+            for (const id of parents) membership.set(id, memberIds(id));
         }
-        const membership = new Map([...parents].map((id) => [id, chatList(id).map((chat) => chat.id)]));
         const orders = rows
             .filter((entry) => entry.epoch === epoch && entry.scope === "order")
             .map((entry) => ({
@@ -1552,7 +1562,7 @@ export async function recoverJournal(
         for (const { entry, ref, extra, revision } of candidates) {
             check();
             const context = {
-                parent: parents.has(ref.chaId),
+                parent: membership.has(ref.chaId),
                 chatId: ref.chatId,
                 canDelete: (membership.get(ref.chaId)?.length ?? 0) > 1 && !isChatGenerating(ref),
             };
@@ -1629,11 +1639,9 @@ export async function recoverJournal(
         }
         // A whole read can discover a remote deletion. Build the order's membership from that
         // mirror plus the staged installations, and recheck deletes against the remaining chats.
-        for (const id of parents)
-            membership.set(
-                id,
-                chatList(id).map((chat) => chat.id),
-            );
+        if (candidates.length) {
+            for (const id of membership.keys()) membership.set(id, memberIds(id));
+        }
         for (let index = 0; index < chats.length;) {
             const item = chats[index];
             const { entry, ref, decision, splitIndex } = item;
@@ -1660,7 +1668,7 @@ export async function recoverJournal(
                 entry.layers,
                 server,
                 membership.get(entry.target) ?? [],
-                parents.has(entry.target) && recoveryId(entry.target),
+                membership.has(entry.target) && recoveryId(entry.target),
             );
             if (decision.action === "draft")
                 moves.push({ epoch, scope: "order", target: entry.target, version: entry.version });
@@ -1737,7 +1745,7 @@ export async function recoverJournal(
                 if (failedParents.has(entry.target) || !findCharacter(entry.target))
                     throw new Error("Recovered parent was not installed");
                 const vector = (entry.layers.latest ?? entry.layers.sent)!.value.ids;
-                const current = chatList(entry.target).map((chat) => chat.id);
+                const current = memberIds(entry.target);
                 if (vector.length !== current.length || !vector.every((id) => current.includes(id)))
                     throw new Error("Recovered chat membership was not installed");
                 if (decision.action === "replay") installRecoveredOrder(entry.target, decision.ids);
