@@ -1,7 +1,18 @@
 # Test Suite Audit
 
 The owner approved the approach on 2026-12-13. The integration branch is `test-audit`, based on `dev` at
-`09ca6429e`. The first run starts with the inventory and pilot below.
+`09ca6429e`.
+
+**Status** · Completed on `test-audit` on 2026-12-13. The integrated code tested was `c156e713a`. Transfer to `dev` remains with the owner.
+
+- Baseline and inventory used `1cff4f398`. Pilot repairs landed in `15e106ddf`, `70b31788f`, `8eabab475` and `ffd0edbb2`.
+- Execution and selection continued through `df0bdafd8`, `21ac8a1a9`, `18f2399f8`, `99a1446c2` and `247b836e3`.
+- Domain integration checkpoints were `160b1d1ac`, `dac6523ab`, `a2e62b49f` and `7af268a98`. The capture download fix is `424da9635` and the shared fatal monitor is `f937c6ffb`.
+- Cross-suite preparation included `59358e8c1`, `2c1d5a1b6`, `3c0d2f68b` and `6dd469dff`. Guide and backlog reconciliation included `816e3c2bf`, `ea34ee2e7`, `5c4cb2f96` and `f4fb2828b`.
+- Order and follow-up checks reached `cc30d5b0f`, `be776d10e` and `23f4ae207`. The collection comparison removed ambiguous row names in `126966e92`.
+- The prior cleanup review restored a missing reply refusal check in `5bbff097c`. The browser timeout repair is `44880b8c1`. The per-card heap check is `dbb73485b` and the wrapper and boot retention fixes are `f2e307874` and `59603ff39`.
+- The final browser selection work covered common startup in `e1c9e36a3`, UI actions in `252c570b6`, `b38330c14` and `bbcdb1662`, and their reviewed descriptions in `c156e713a`.
+- The [audit](../reports/audits/codebase/test-suite-2026-12-13.md) links individual review records and patches. The [measurements](../reports/measurements/toolchain/test-suite-2026-12-13.md) preserve the cost comparisons. CBS behavior is unchanged pending [owner decisions](../backlog/open-decisions.md#cbs-compatibility).
 
 ## Goal and scope
 

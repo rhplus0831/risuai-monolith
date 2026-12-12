@@ -61,5 +61,6 @@ A figure belongs to the commit, machine and fixture its report names. The guides
 | [test-gate-cpu-profile-2026-11-12.md](toolchain/test-gate-cpu-profile-2026-11-12.md)           | Where the gated suite's CPU time goes, what a module reset costs, and what four changes saved                                                                   |
 | [type-check-time-2026-11-12.md](toolchain/type-check-time-2026-11-12.md)                       | `pnpm check` in sequence, side by side and from the result cache, and the cache's hit rate replayed over a week of session logs                                 |
 | [test-file-budgets-2026-11-30.md](toolchain/test-file-budgets-2026-11-30.md)                   | Vitest file sizes and the whole gate before and after the Test File Budgets splits of 12 files over 3,000 lines                                                 |
+| [test-suite-2026-12-13.md](toolchain/test-suite-2026-12-13.md)                                 | Test and support size, chat scaling, serialization, memo replay, key and character retention, runner overhead and suite timings                                 |
 
 `pnpm check:docs` does not measure this folder; `pnpm format:check` does.

@@ -1,0 +1,89 @@
+ID	Isolated file	Changed function	Review IDs	Expected specs	Previously missing	Selected before	Tests before	Exit before	Selected after	Tests after	Exit after
+B01	src/lib/Setting/Pages/ApiKeysSettings.svelte	-	SELECT-EDITOR-LINK, SELECT-KEY-PROFILE	apiKeys.spec.ts, auxiliarySecrets.spec.ts	apiKeys.spec.ts, auxiliarySecrets.spec.ts	-	0	2	apiKeys.spec.ts, auxiliarySecrets.spec.ts	6	0
+B02	src/lib/UI/GUI/SecretInput.svelte	-	SELECT-EDITOR-LINK, SELECT-KEY-PROFILE	apiKeys.spec.ts, auxiliarySecrets.spec.ts	apiKeys.spec.ts, auxiliarySecrets.spec.ts	-	0	2	apiKeys.spec.ts, auxiliarySecrets.spec.ts	6	0
+B03	src/lib/UI/GUI/CredentialSelect.svelte	-	SELECT-KEY-PROFILE	apiKeys.spec.ts	apiKeys.spec.ts	-	0	2	apiKeys.spec.ts	1	0
+B04	src/ts/storage/llmSecrets.svelte.ts	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B05	src/lib/Setting/CredentialStatusLink.svelte	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B06	src/ts/setting/credentialLinks.ts	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B07	src/lib/Setting/Pages/VoiceSettings.svelte	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B08	src/lib/Setting/Pages/ImageGenerationSettings.svelte	-	SELECT-EDITOR-LINK, SELECT-SETTINGS	auxiliarySecrets.spec.ts, settingsPages.spec.ts	auxiliarySecrets.spec.ts, settingsPages.spec.ts	-	0	2	auxiliarySecrets.spec.ts, settingsPages.spec.ts	6	0
+B09	src/lib/Setting/Pages/MemorySettings.svelte	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B10	src/lib/Playground/PlaygroundEmbedding.svelte	-	SELECT-EDITOR-LINK, SELECT-PLAYGROUND	auxiliarySecrets.spec.ts, welcomeAndChatSettings.spec.ts	auxiliarySecrets.spec.ts, welcomeAndChatSettings.spec.ts	-	0	2	auxiliarySecrets.spec.ts, welcomeAndChatSettings.spec.ts	7	0
+B11	src/ts/setting/translationSettingsData.ts	-	SELECT-EDITOR-LINK	auxiliarySecrets.spec.ts	auxiliarySecrets.spec.ts	-	0	2	auxiliarySecrets.spec.ts	5	0
+B12	src/lib/SideBars/CharConfig.svelte	-	SELECT-EDITOR-LINK, SELECT-QUOTE	auxiliarySecrets.spec.ts, recordsCharacters.spec.ts	auxiliarySecrets.spec.ts, recordsCharacters.spec.ts	-	0	2	auxiliarySecrets.spec.ts, recordsCharacters.spec.ts	6	0
+B13	src/lib/ChatScreens/DefaultChatScreen.svelte	-	SELECT-BINDING, SELECT-HEALTH, SELECT-LAYERS, SELECT-LORE, SELECT-OOC, SELECT-PLAYGROUND, SELECT-QUOTE	chatBinding.spec.ts, chatLoreOverrides.spec.ts, oocSession.spec.ts, pluginSandbox.spec.ts, recordsCharacters.spec.ts, stage5Features.spec.ts, welcomeAndChatSettings.spec.ts	chatBinding.spec.ts, chatLoreOverrides.spec.ts, oocSession.spec.ts, pluginSandbox.spec.ts, recordsCharacters.spec.ts, stage5Features.spec.ts, welcomeAndChatSettings.spec.ts	multiClientGeneration.spec.ts, perChatSends.spec.ts, rerollCandidates.spec.ts, transformGolden.spec.ts	11	0	chatBinding.spec.ts, chatLoreOverrides.spec.ts, multiClientGeneration.spec.ts, oocSession.spec.ts, perChatSends.spec.ts, pluginSandbox.spec.ts, recordsCharacters.spec.ts, rerollCandidates.spec.ts, stage5Features.spec.ts, transformGolden.spec.ts, welcomeAndChatSettings.spec.ts	33	0
+B14	src/lib/Others/ChatBindingDialog.svelte	-	SELECT-BINDING, SELECT-PERSONA	chatBinding.spec.ts, personaBinding.spec.ts	chatBinding.spec.ts, personaBinding.spec.ts	-	0	2	chatBinding.spec.ts, personaBinding.spec.ts	7	0
+B15	src/lib/SideBars/ChatBindingPanel.svelte	-	SELECT-BINDING, SELECT-PERSONA	chatBinding.spec.ts, personaBinding.spec.ts	chatBinding.spec.ts, personaBinding.spec.ts	-	0	2	chatBinding.spec.ts, personaBinding.spec.ts	7	0
+B16	src/lib/Setting/botpreset.svelte	-	SELECT-BINDING, SELECT-HEALTH	chatBinding.spec.ts, stage5Features.spec.ts	chatBinding.spec.ts, stage5Features.spec.ts	-	0	2	chatBinding.spec.ts, stage5Features.spec.ts	8	0
+B17	src/ts/storage/chatBindingPick.ts	-	SELECT-BINDING	chatBinding.spec.ts	chatBinding.spec.ts	-	0	2	chatBinding.spec.ts	5	0
+B18	src/lib/Setting/listedPersona.svelte	-	SELECT-BINDING, SELECT-PERSONA	chatBinding.spec.ts, personaBinding.spec.ts	chatBinding.spec.ts, personaBinding.spec.ts	-	0	2	chatBinding.spec.ts, personaBinding.spec.ts	7	0
+B19	src/lib/SideBars/SideChatList.svelte	-	SELECT-BINDING, SELECT-NOTE, SELECT-PERSONA, SELECT-RESTORE	chatBinding.spec.ts, chatHistoryAndTrash.spec.ts, openChat.spec.ts, personaBinding.spec.ts	chatBinding.spec.ts, chatHistoryAndTrash.spec.ts, openChat.spec.ts, personaBinding.spec.ts	-	0	2	chatBinding.spec.ts, chatHistoryAndTrash.spec.ts, openChat.spec.ts, personaBinding.spec.ts	10	0
+B20	src/ts/storage/chatBinding.svelte.ts	-	SELECT-BINDING	chatBinding.spec.ts	chatBinding.spec.ts	-	0	2	chatBinding.spec.ts	5	0
+B21	src/ts/checkpoints/chatTrash.ts	-	SELECT-RESTORE	chatHistoryAndTrash.spec.ts	chatHistoryAndTrash.spec.ts	-	0	2	chatHistoryAndTrash.spec.ts	1	0
+B22	src/lib/Setting/Pages/Storage/StorageChatHistory.svelte	-	SELECT-RESTORE	chatHistoryAndTrash.spec.ts	chatHistoryAndTrash.spec.ts	-	0	2	chatHistoryAndTrash.spec.ts	1	0
+B23	src/lib/Others/ChatHistoryDialog.svelte	-	SELECT-RESTORE	chatHistoryAndTrash.spec.ts	chatHistoryAndTrash.spec.ts	-	0	2	chatHistoryAndTrash.spec.ts	1	0
+B24	src/ts/checkpoints/chatHistory.svelte.ts	-	SELECT-RESTORE	chatHistoryAndTrash.spec.ts	chatHistoryAndTrash.spec.ts	-	0	2	chatHistoryAndTrash.spec.ts	1	0
+B25	src/lib/SideBars/LoreBook/LoreOverrideRow.svelte	-	SELECT-LORE	chatLoreOverrides.spec.ts	chatLoreOverrides.spec.ts	-	0	2	chatLoreOverrides.spec.ts	2	0
+B26	src/lib/SideBars/LoreBook/LoreOverrideList.svelte	-	SELECT-LORE	chatLoreOverrides.spec.ts	chatLoreOverrides.spec.ts	-	0	2	chatLoreOverrides.spec.ts	2	0
+B27	src/lib/SideBars/LoreBook/LoreBookData.svelte	-	SELECT-LORE, SELECT-READER	chatLoreOverrides.spec.ts, readersCharacters.spec.ts	chatLoreOverrides.spec.ts, readersCharacters.spec.ts	-	0	2	chatLoreOverrides.spec.ts, readersCharacters.spec.ts	3	0
+B28	src/ts/process/loreOverrides.ts	-	SELECT-LORE	chatLoreOverrides.spec.ts	chatLoreOverrides.spec.ts	-	0	2	chatLoreOverrides.spec.ts	2	0
+B29	src/lib/ChatScreens/ClosedChatScreen.svelte	-	SELECT-HYDRATE, SELECT-LAZY, SELECT-NOTE	jobReattachAndScriptState.spec.ts, lazyChats.spec.ts, openChat.spec.ts	jobReattachAndScriptState.spec.ts, lazyChats.spec.ts, openChat.spec.ts	-	0	2	jobReattachAndScriptState.spec.ts, lazyChats.spec.ts, openChat.spec.ts	5	0
+B30	shared/eligibleHistory.ts	-	SELECT-CONTINUE	multiClientGeneration.spec.ts	multiClientGeneration.spec.ts	-	0	2	multiClientGeneration.spec.ts	3	0
+B31	src/lib/Others/OocPanel.svelte	-	SELECT-ASSETS, SELECT-OOC	oocSession.spec.ts, transformAndWindowedSeam.spec.ts	oocSession.spec.ts, transformAndWindowedSeam.spec.ts	-	0	2	oocSession.spec.ts, transformAndWindowedSeam.spec.ts	9	0
+B32	src/ts/ooc/oocSession.svelte.ts	-	SELECT-OOC	oocSession.spec.ts	oocSession.spec.ts	-	0	2	oocSession.spec.ts	1	0
+B33	src/ts/router/router.svelte.ts	-	SELECT-NOTE	openChat.spec.ts	openChat.spec.ts	-	0	2	openChat.spec.ts	2	0
+B34	src/lib/SideBars/OpenChatPanel.svelte	-	SELECT-NOTE	openChat.spec.ts	openChat.spec.ts	-	0	2	openChat.spec.ts	2	0
+B35	src/lib/SideBars/ChatNoteEditor.svelte	-	SELECT-NOTE	openChat.spec.ts	openChat.spec.ts	-	0	2	openChat.spec.ts	2	0
+B36	src/ts/hotkey.ts	-	SELECT-ESCAPE, SELECT-NOTE, SELECT-PRESET	openChat.spec.ts, popupEditorLayers.spec.ts, presetSelection.spec.ts	openChat.spec.ts, popupEditorLayers.spec.ts, presetSelection.spec.ts	-	0	2	openChat.spec.ts, popupEditorLayers.spec.ts, presetSelection.spec.ts	8	0
+B37	src/lib/Others/AlertComp.svelte	-	SELECT-ESCAPE, SELECT-LAYERS	pluginSandbox.spec.ts, popupEditorLayers.spec.ts	pluginSandbox.spec.ts, popupEditorLayers.spec.ts	recordsCharacters.spec.ts	1	0	pluginSandbox.spec.ts, popupEditorLayers.spec.ts, recordsCharacters.spec.ts	13	0
+B38	src/lib/Setting/Pages/PromptPresetSettings.svelte	-	SELECT-ESCAPE, SELECT-PRESET, SELECT-SPACING	popupEditorLayers.spec.ts, presetSelection.spec.ts, settingsSpacing.spec.ts	popupEditorLayers.spec.ts, presetSelection.spec.ts, settingsSpacing.spec.ts	-	0	2	popupEditorLayers.spec.ts, presetSelection.spec.ts, settingsSpacing.spec.ts	7	0
+B39	src/lib/UI/GUI/TextAreaInput.svelte	-	SELECT-ESCAPE	popupEditorLayers.spec.ts	popupEditorLayers.spec.ts	-	0	2	popupEditorLayers.spec.ts	4	0
+B40	src/ts/gui/dialogLayers.ts	-	SELECT-ESCAPE	popupEditorLayers.spec.ts	popupEditorLayers.spec.ts	-	0	2	popupEditorLayers.spec.ts	4	0
+B41	src/lib/Others/PopupEditor.svelte	-	SELECT-ESCAPE	popupEditorLayers.spec.ts	popupEditorLayers.spec.ts	-	0	2	popupEditorLayers.spec.ts	4	0
+B42	src/ts/gui/backdropDismiss.ts	-	SELECT-ESCAPE	popupEditorLayers.spec.ts	popupEditorLayers.spec.ts	-	0	2	popupEditorLayers.spec.ts	4	0
+B43	src/ts/setting/botSettingsParamsData.ts	-	SELECT-PRESET	presetSelection.spec.ts	presetSelection.spec.ts	-	0	2	presetSelection.spec.ts	2	0
+B44	src/lib/SideBars/Sidebar.svelte	-	SELECT-READER, SELECT-REFUSED	readersCharacters.spec.ts, refusedData.spec.ts	readersCharacters.spec.ts, refusedData.spec.ts	-	0	2	readersCharacters.spec.ts, refusedData.spec.ts	2	0
+B45	src/lib/SideBars/LoreBook/LoreEntryFields.svelte	-	SELECT-READER	readersCharacters.spec.ts	readersCharacters.spec.ts	-	0	2	readersCharacters.spec.ts	1	0
+B46	src/lib/Mobile/MobileCharacters.svelte	-	SELECT-READER	readersCharacters.spec.ts	readersCharacters.spec.ts	-	0	2	readersCharacters.spec.ts	1	0
+B47	src/lib/Others/GridCatalog.svelte	-	SELECT-HEALTH, SELECT-READER	readersCharacters.spec.ts, stage5Features.spec.ts	readersCharacters.spec.ts, stage5Features.spec.ts	-	0	2	readersCharacters.spec.ts, stage5Features.spec.ts	4	0
+B48	src/lib/ChatScreens/CreatorQuote.svelte	-	SELECT-QUOTE	recordsCharacters.spec.ts	recordsCharacters.spec.ts	-	0	2	recordsCharacters.spec.ts	1	0
+B49	src/lib/Playground/PlaygroundMenu.svelte	-	SELECT-PLAYGROUND, SELECT-QUOTE	recordsCharacters.spec.ts, welcomeAndChatSettings.spec.ts	recordsCharacters.spec.ts, welcomeAndChatSettings.spec.ts	-	0	2	recordsCharacters.spec.ts, welcomeAndChatSettings.spec.ts	3	0
+B50	src/lib/Setting/Pages/Module/ModuleSettings.svelte	-	SELECT-QUOTE	recordsCharacters.spec.ts	recordsCharacters.spec.ts	-	0	2	recordsCharacters.spec.ts	1	0
+B51	src/lib/UI/RefusedDataBanner.svelte	-	SELECT-REFUSED	refusedData.spec.ts	refusedData.spec.ts	-	0	2	refusedData.spec.ts	1	0
+B52	src/lib/SideBars/ChatStatusBadge.svelte	-	SELECT-REFUSED	refusedData.spec.ts	refusedData.spec.ts	-	0	2	refusedData.spec.ts	1	0
+B53	src/lib/SideBars/PinnedChatsRail.svelte	-	SELECT-REFUSED	refusedData.spec.ts	refusedData.spec.ts	-	0	2	refusedData.spec.ts	1	0
+B54	src/lib/UI/MainMenu.svelte	-	SELECT-REFUSED	refusedData.spec.ts	refusedData.spec.ts	-	0	2	refusedData.spec.ts	1	0
+B55	src/lib/ChatScreens/Chat.svelte	-	SELECT-HEALTH, SELECT-PLAYGROUND, SELECT-RENDER	serverTransform.spec.ts, stage5Features.spec.ts, welcomeAndChatSettings.spec.ts	serverTransform.spec.ts, stage5Features.spec.ts, welcomeAndChatSettings.spec.ts	multiClientGeneration.spec.ts, rerollCandidates.spec.ts	7	0	multiClientGeneration.spec.ts, rerollCandidates.spec.ts, serverTransform.spec.ts, stage5Features.spec.ts, welcomeAndChatSettings.spec.ts	19	0
+B56	src/ts/parser/transformClient.ts	-	SELECT-ASSETS, SELECT-RENDER	serverTransform.spec.ts, transformAndWindowedSeam.spec.ts	serverTransform.spec.ts, transformAndWindowedSeam.spec.ts	-	0	2	serverTransform.spec.ts, transformAndWindowedSeam.spec.ts	15	0
+B57	src/lib/Setting/Settings.svelte	-	SELECT-SETTINGS	settingsPages.spec.ts	settingsPages.spec.ts	-	0	2	settingsPages.spec.ts	1	0
+B58	src/lib/Setting/SettingsSections.svelte	-	SELECT-SETTINGS	settingsPages.spec.ts	settingsPages.spec.ts	-	0	2	settingsPages.spec.ts	1	0
+B59	src/lib/Setting/Pages/InteractionSettings.svelte	-	SELECT-SETTINGS	settingsPages.spec.ts	settingsPages.spec.ts	-	0	2	settingsPages.spec.ts	1	0
+B60	src/ts/setting/interactionSettingsData.ts	-	SELECT-HEALTH, SELECT-SETTINGS	settingsPages.spec.ts, stage5Features.spec.ts	settingsPages.spec.ts, stage5Features.spec.ts	-	0	2	settingsPages.spec.ts, stage5Features.spec.ts	4	0
+B61	src/lib/Setting/SettingRenderer.svelte	-	SELECT-SPACING	settingsSpacing.spec.ts	settingsSpacing.spec.ts	-	0	2	settingsSpacing.spec.ts	1	0
+B62	src/lib/Setting/Pages/ModelProfilesSettings.svelte	-	SELECT-SPACING	settingsSpacing.spec.ts	settingsSpacing.spec.ts	-	0	2	settingsSpacing.spec.ts	1	0
+B63	src/lib/Setting/Pages/Storage/StorageHealth.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B64	src/lib/Setting/Pages/PluginSettings.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B65	src/lib/Setting/Pages/PersonaSettings.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B66	src/lib/Setting/Pages/PromptSettings.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B67	src/lib/SideBars/LoreBook/LoreBookList.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B68	src/lib/Others/CharacterContextMenu.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B69	src/ts/characters.ts	-	SELECT-EXPORT, SELECT-HEALTH	stage5Features.spec.ts, structuredMemoryUi.spec.ts	stage5Features.spec.ts, structuredMemoryUi.spec.ts	-	0	2	stage5Features.spec.ts, structuredMemoryUi.spec.ts	11	0
+B70	src/lib/UI/RecentChatsList.svelte	-	SELECT-HEALTH	stage5Features.spec.ts	stage5Features.spec.ts	-	0	2	stage5Features.spec.ts	3	0
+B71	src/lib/SideBars/OpenChatHeader.svelte	-	SELECT-EXPORT	structuredMemoryUi.spec.ts	structuredMemoryUi.spec.ts	-	0	2	structuredMemoryUi.spec.ts	8	0
+B72	src/ts/alert.ts	-	SELECT-NOTICE	terminalNotice.spec.ts	terminalNotice.spec.ts	multiClient.spec.ts, multiClientGeneration.spec.ts	9	0	multiClient.spec.ts, multiClientGeneration.spec.ts, terminalNotice.spec.ts	12	0
+B73	src/lib/Others/TerminalNotice.svelte	-	SELECT-NOTICE	terminalNotice.spec.ts	-	terminalNotice.spec.ts	3	0	terminalNotice.spec.ts	3	0
+B74	src/ts/parser/transformResults.ts	-	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	-	0	2	transformAndWindowedSeam.spec.ts	8	0
+B75	src/lib/Others/StructuredMemory/TimelineTab.svelte	-	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	structuredMemoryLog.spec.ts, structuredMemoryUi.spec.ts	9	0	structuredMemoryLog.spec.ts, structuredMemoryUi.spec.ts, transformAndWindowedSeam.spec.ts	17	0
+B76	src/ts/globalApi.svelte.ts	-	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	-	0	2	transformAndWindowedSeam.spec.ts	8	0
+B77	src/lib/ChatScreens/ContextMeter.svelte	-	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	structuredMemoryUi.spec.ts	8	0	structuredMemoryUi.spec.ts, transformAndWindowedSeam.spec.ts	16	0
+B78	src/lib/SideBars/DevTool.svelte	-	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	-	0	2	transformAndWindowedSeam.spec.ts	8	0
+B79	src/lib/Others/IrisModal.svelte	-	SELECT-PLAYGROUND	welcomeAndChatSettings.spec.ts	welcomeAndChatSettings.spec.ts	-	0	2	welcomeAndChatSettings.spec.ts	2	0
+B80	src/main.ts	-	QA-CLIENT-START	All 33	All 33	-	0	2	All 33	95	0
+B81	src/boot.ts	-	QA-CLIENT-START	All 33	All 33	-	0	2	All 33	95	0
+B82	src/startApp.ts	-	QA-CLIENT-START	All 33	All 33	-	0	2	All 33	95	0
+B83	src/ts/alert.ts	acknowledgeTerminalNotice	SELECT-NOTICE	terminalNotice.spec.ts	terminalNotice.spec.ts	multiClient.spec.ts, multiClientGeneration.spec.ts	9	0	multiClient.spec.ts, multiClientGeneration.spec.ts, terminalNotice.spec.ts	12	0
+B84	src/ts/alert.ts	alertTerminal	SELECT-NOTICE	terminalNotice.spec.ts	terminalNotice.spec.ts	multiClient.spec.ts, multiClientGeneration.spec.ts	9	0	multiClient.spec.ts, multiClientGeneration.spec.ts, terminalNotice.spec.ts	12	0
+B85	src/ts/globalApi.svelte.ts	getFileSrc	SELECT-ASSETS	transformAndWindowedSeam.spec.ts	transformAndWindowedSeam.spec.ts	storedFileSrc.spec.ts, transformGolden.spec.ts	6	0	storedFileSrc.spec.ts, transformAndWindowedSeam.spec.ts, transformGolden.spec.ts	14	0
+B86	src/ts/parser/transformClient.ts	rerenderMessage	SELECT-RENDER	serverTransform.spec.ts	serverTransform.spec.ts	-	0	2	serverTransform.spec.ts, transformAndWindowedSeam.spec.ts	15	0
+B87	src/ts/characters.ts	exportChat	SELECT-EXPORT	structuredMemoryUi.spec.ts	structuredMemoryUi.spec.ts	-	0	2	stage5Features.spec.ts, structuredMemoryUi.spec.ts	11	0
+B88	src/ts/checkpoints/chatHistory.svelte.ts	newChatFromCapture	SELECT-RESTORE	chatHistoryAndTrash.spec.ts	chatHistoryAndTrash.spec.ts	-	0	2	chatHistoryAndTrash.spec.ts	1	0
