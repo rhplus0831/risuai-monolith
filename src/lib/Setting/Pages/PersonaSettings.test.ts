@@ -54,6 +54,7 @@ import { addPersona } from "src/ts/storage/collectionStore.svelte";
 import type { Database } from "src/ts/storage/database.svelte";
 import { selectCharacter, selection, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activePersona, editedPersona, settings } from "src/ts/storage/settingsViews.svelte";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { closePopupEditorSession, popUpEditorStore } from "src/ts/stores.svelte";
 import PersonaSettings from "./PersonaSettings.svelte";
@@ -456,7 +457,13 @@ describe("PersonaSettings folders", () => {
             button!.click();
             await settleGrid();
         };
-        return { ...page, shownIds, tiles, openFolder };
+        const back = async (name: string) => {
+            page.target
+                .querySelector<HTMLButtonElement>(`button[aria-label="${language.itemFolders.back}: ${name}"]`)!
+                .click();
+            await settleGrid();
+        };
+        return { ...page, shownIds, tiles, openFolder, back };
     }
 
     function chooseFolder(select: HTMLSelectElement, value: string) {
@@ -550,10 +557,7 @@ describe("PersonaSettings folders", () => {
         expect(settings.personaFolders).toEqual(folders());
         expect(page.shownIds()).toEqual(["folder-b", "folder-a"]);
 
-        page.target
-            .querySelector<HTMLButtonElement>(`button[aria-label="${language.itemFolders.back}: Zeta"]`)!
-            .click();
-        await settleGrid();
+        await page.back("Zeta");
         expect(page.tiles()).toEqual(["Alpha", "Zeta", "root-a", "root-b", "root-c", "add"]);
         await page.openFolder("Alpha");
         expect(page.shownIds()).toEqual(["other"]);
@@ -599,13 +603,21 @@ describe("PersonaSettings folders", () => {
     });
 
     it.each(["create", "import"] as const)(
-        "lists a persona added with %s in the open folder, selecting only a created one",
+        "files a persona added with %s in the folder open at the click, selecting only a created one",
         async (action) => {
             const page = renderFolders();
             await page.openFolder("Zeta");
             vi.mocked(alertSelect).mockResolvedValueOnce(action === "create" ? "0" : "1");
-            if (action === "import") {
-                vi.mocked(importUserPersona).mockImplementationOnce(async () =>
+            const pending = action === "import" ? deferred<string>() : null;
+            if (pending) vi.mocked(importUserPersona).mockReturnValueOnce(pending.promise);
+
+            page.target.querySelector<HTMLButtonElement>("button.rounded-full")!.click();
+            await settleGrid();
+            if (pending) {
+                expect(importUserPersona).toHaveBeenCalledOnce();
+                await page.back("Zeta");
+                await page.openFolder("Alpha");
+                pending.resolve(
                     addPersona({
                         id: "imported",
                         name: "Imported",
@@ -614,10 +626,11 @@ describe("PersonaSettings folders", () => {
                         personaPrompt: "Imported prompt",
                     }),
                 );
+                await settleGrid();
+                expect(page.shownIds()).toEqual(["other"]);
+                await page.back("Alpha");
+                await page.openFolder("Zeta");
             }
-
-            page.target.querySelector<HTMLButtonElement>("button.rounded-full")!.click();
-            await settleGrid();
             const added = settings.personas.filter((persona) => !ids.includes(persona.id));
             expect(added).toHaveLength(1);
             expect(added[0].name).toBe(action === "create" ? "New Persona" : "Imported");
