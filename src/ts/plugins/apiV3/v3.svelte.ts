@@ -1761,7 +1761,7 @@ async function withChatsLoaded<T>(
         let refresh = refreshed;
         for (;;) {
             const visible = ids.length ? new Set(pluginCharacterList().map(({ chaId }) => chaId)) : undefined;
-            const missing = ids.filter((chaId) => visible?.has(chaId) && !chatsLoaded(chaId, true));
+            const missing = ids.filter((chaId) => visible?.has(chaId) && !chatsLoaded(chaId));
             if (missing.length > 0) {
                 if (round === 3) {
                     throw new Error("The chats could not be loaded");
@@ -3552,7 +3552,7 @@ export const makeRisuaiAPIV3 = (
             const copy = withChatsCopy($state.snapshot(character), context?.chatRef.chatId, copies);
             return rememberCharacterReads(readOwner, copy, false, revisionOf);
         };
-        if (hook || chatsLoaded(chaId, true)) {
+        if (hook || chatsLoaded(chaId)) {
             return withChatsLoaded([chaId], read, () => chatsOfRead([chaId], about));
         }
         touchDetachedChatCache();

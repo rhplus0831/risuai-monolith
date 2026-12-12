@@ -1428,12 +1428,12 @@ function isLoaded(ref: ChatRef): boolean {
     return heldChat(ref) !== undefined;
 }
 
-/** Whether all selected members (all chats or just active ones) have complete histories and metadata. */
-export function chatsLoaded(chaId: string, activeOnly = false): boolean {
+/** Whether all active chats have complete histories and metadata. */
+export function chatsLoaded(chaId: string): boolean {
     const holding = holdingAt(chaId);
     return (
         !holding ||
-        (activeOnly ? activeIds(chaId) : holding.ids).every((id) => {
+        holding.activeIds.every((id) => {
             const chat = holding.chats[slot(id)];
             const state = chat && windowStates.get(chat);
             return chat !== undefined && (!state || (!state.hasOlder && !state.hasNewer && !state.omittedMeta.length));
@@ -5924,7 +5924,7 @@ export function reconcileCharacterChats(
     if (!character || !Array.isArray(incoming)) {
         return;
     }
-    if (!chatsLoaded(chaId, true)) {
+    if (!chatsLoaded(chaId)) {
         // The caller pins and loads them first (`loadChats`); a chat diffed against a summary would be lost.
         throw new Error(`The chats of ${chaId} are not loaded`);
     }
@@ -10250,7 +10250,7 @@ export async function loadChats(chaId: string): Promise<readonly DeepReadonly<Ch
                     await loadFullChat({ chaId, chatId: id });
                     if (lifetimeOf(chaId) !== lifetime) return [];
                 }
-                if (chatsLoaded(chaId, true)) return chatsOf(chaId, true);
+                if (chatsLoaded(chaId)) return chatsOf(chaId, true);
                 continue;
             }
             await readUnloaded(chaId, missing, lifetime);
@@ -10258,7 +10258,7 @@ export async function loadChats(chaId: string): Promise<readonly DeepReadonly<Ch
         if (lifetimeOf(chaId) !== lifetime) {
             return [];
         }
-        if (!chatsLoaded(chaId, true)) {
+        if (!chatsLoaded(chaId)) {
             throw new Error("The chats of this character could not be loaded");
         }
         return chatsOf(chaId, true);

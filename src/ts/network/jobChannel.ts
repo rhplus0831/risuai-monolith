@@ -1474,7 +1474,7 @@ async function runChatOutputListeners(
                 }
             };
             const runtime = loadedV3Runtime();
-            if (chatsLoaded(speakerId, true)) {
+            if (chatsLoaded(speakerId)) {
                 await run();
             } else if (runtime && findChat(context.chatRef)) {
                 await runtime.withChatOutputChats(speakerId, run);

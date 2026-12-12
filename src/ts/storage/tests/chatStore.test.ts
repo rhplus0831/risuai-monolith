@@ -189,7 +189,7 @@ describe("loading chat summaries", () => {
         } else {
             expect(all.map(({ id }) => id)).toEqual(["k", "j"]);
             expect(all.map(texts)).toEqual([["A", "B", "C"], ["New"]]);
-            expect(chat.chatsLoaded("c", true)).toBe(true);
+            expect(chat.chatsLoaded("c")).toBe(true);
         }
     });
 
@@ -223,6 +223,7 @@ describe("loading chat summaries", () => {
         // A direct read may load a trashed chat. The bulk loader skips it even from a cold start.
         assembleSummaries(chat, server);
         expect((await chat.loadChats("c")).map(({ id }) => id)).toEqual(["j"]);
+        expect(chat.chatsLoaded("c")).toBe(true);
         expect(chat.findChat(ref)).toBeUndefined();
     });
 

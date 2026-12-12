@@ -292,7 +292,7 @@ it("reuses unchanged speaker histories across output callbacks and isolates each
                 revision: chat.heldChatRevision(held),
                 skipped: [{ name: "chatOutput", payload: { speakerId: "c", messageId: "message" } }],
             });
-            fullyLoaded.push(chat.chatsLoaded("c", true));
+            fullyLoaded.push(chat.chatsLoaded("c"));
             chat.trimLoadedChats();
             return requestedChats(fake).length;
         };
@@ -1282,7 +1282,7 @@ it.each(["setChar", "setCharacter", "setCharacterToIndex"])(
         await b.chat.loadChats("c");
         const heldCopy = await b.api.getCharacter();
         b.chat.trimLoadedChats();
-        expect(b.chat.chatsLoaded("c", true)).toBe(false);
+        expect(b.chat.chatsLoaded("c")).toBe(false);
         await write(heldCopy, "Evicted");
     },
 );

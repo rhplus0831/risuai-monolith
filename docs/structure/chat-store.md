@@ -120,8 +120,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - Two `meta` conditions never coalesce with other ops. `setChatMemoPinned` sends `memoPins`, which changes only the flag
   of a memo still stored. `setChatMeta`'s `expectFolderId` unsets only the folder the caller saw, for folder deletion in
   `SideChatList.svelte`.
-- The memo panel uses `chatMemoSourceLine` for the current preview and role and resolves the speaker by role. A missing
-  source is shown as gone and leaves the card intact.
+- The memo panel reads the current preview and role from `chatMemoSourceLine` and uses the role to name the speaker. A
+  missing source is shown as gone and leaves the card intact.
 
 ### Stored translations
 
@@ -139,9 +139,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   omits and keeps the held metadata; one omitting it at another revision is refused (the tail reads again).
 - `chatWindow` describes the held slice: `message` then holds only the rows from `startIndex`. `chatCoordinates` gives
   the optimistic transcript's coordinates (its comment). `ensureFullChatLoaded` (also the legacy `ensureChatLoaded`) and
-  `loadChats` give plugins, exports and whole-chat writers the complete history. `loadChats` loads only active chats. A
-  whole-chat write or `captureChatBaseline` throws on a windowed chat (`assertCompleteChat`, `sendChat`). Decoded read
-  payloads transfer ownership to the store; unchanged rows retain their identity.
+  `loadChats` give plugins, exports and whole-chat writers the complete history. `loadChats` and its readiness check
+  `chatsLoaded` cover only active chats. A whole-chat write or `captureChatBaseline` throws on a windowed chat
+  (`assertCompleteChat`, `sendChat`). Decoded read payloads transfer ownership to the store; unchanged rows retain their
+  identity.
 - Ordinary consumers keep the window: `withRequestChat`, every `requestServer` target (a `cbs` parse hydrates at
   `parseInLoadedChat`), and the send preflight and job follow (`loadJobTarget` in `serverCommands.ts`). The last two
   hydrate in full when a tab plugin could run during the job: a plugin getter or `chatOutput` cannot complete a window
@@ -207,12 +208,11 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Whole-chat writers
 
-- Plugin setters, `chatEdits.ts`, and the reroll paths capture a baseline and call `applyChatResult`
-  (`captureChatBaseline` copies the held chat. `aliasedChatBaseline` takes an assembled read copy for a caller that
-  serializes it at once); `reconcileCharacterChats` takes a plugin's whole list and an optional supplier of read-time
-  baselines ([plugin read tokens](plugin-data-access.md#writes); its comment gives the rules). A structured chat's
-  `hypaV3Data` is a projection the mirror holds and no send carries:
-  [the rules](structured-memory/projection.md#the-hypav3-projection).
+- Plugin setters, `chatEdits.ts`, and rerolls capture a baseline and call `applyChatResult`. `captureChatBaseline`
+  copies the held chat. `aliasedChatBaseline` reuses an assembled read copy, which must stay unchanged while the
+  baseline references it. `reconcileCharacterChats` takes a plugin's whole list and an optional supplier of read-time
+  baselines. See its comment and [plugin read tokens](plugin-data-access.md#writes). The mirror holds a structured
+  chat's [`hypaV3Data` projection](structured-memory/projection.md#the-hypav3-projection) and omits it from sends.
 - Under a strict `PluginChatConflictPolicy` ([when](plugin-data-access.md#writes)), `applyChatResult` refuses an id
   change, and `reconcileCharacterChats` skips a chat without a read baseline, a reorder after membership changed, and a
   known chat that is gone, each reported through `onConflict`.
