@@ -267,7 +267,7 @@ export function initHotkey() {
                     break;
                 }
                 case "focusInput": {
-                    focusQuery(".text-input-area");
+                    hotKeyRanThisTime = focusQuery(".text-input-area");
                     break;
                 }
                 case "send": {
@@ -280,7 +280,7 @@ export function initHotkey() {
                     break;
                 }
                 case "home": {
-                    selectCharacter(null);
+                    selectCharacterFromHotkey(null);
                     break;
                 }
                 case "presets": {
@@ -308,9 +308,7 @@ export function initHotkey() {
                     if (currentIndex <= 0) {
                         return;
                     }
-                    selectCharacter(sorted[currentIndex - 1].chaId);
-                    PlaygroundStore.set(0);
-                    OpenRealmStore.set(false);
+                    selectCharacterFromHotkey(sorted[currentIndex - 1].chaId);
                     break;
                 }
                 case "nextChar": {
@@ -321,9 +319,7 @@ export function initHotkey() {
                     if (currentIndex >= sorted.length - 1) {
                         return;
                     }
-                    selectCharacter(sorted[currentIndex + 1].chaId);
-                    PlaygroundStore.set(0);
-                    OpenRealmStore.set(false);
+                    selectCharacterFromHotkey(sorted[currentIndex + 1].chaId);
                     break;
                 }
                 case "quickMenu": {
@@ -529,10 +525,17 @@ async function quickMenu() {
     }
 }
 
-/** The characters (a copy of the list's rows) sorted by name, for the previous/next hotkeys. */
+/** As in the sidebar, Home and character switches leave Realm and the playground menu or tool. */
+function selectCharacterFromHotkey(chaId: string | null) {
+    selectCharacter(chaId);
+    PlaygroundStore.set(0);
+    OpenRealmStore.set(false);
+}
+
+/** Active catalog characters sorted by name for the previous/next hotkeys. */
 function sortedByName(): { name: string; chaId: string }[] {
     return characterList()
-        .filter((character) => !isArchivedGroup(character))
+        .filter((character) => !isArchivedGroup(character) && !character.trashTime)
         .map((v) => ({ name: v.name, chaId: v.chaId }))
         .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -551,15 +554,15 @@ function enabledHotkeys<T extends { action: string }>(
         : hotkeys;
 }
 
-/**
- * The hotkeys the hotkey table lists: the enabled ones without `quickSettings`, which the handler
- * still matches (to show the removal notice) but which has nothing left to configure.
- */
+// Quick Settings only shows a removal notice. Voice and webcam have no dispatchers.
+const unlistedHotkeyActions = new Set(["quickSettings", "toggleVoice", "webcam"]);
+
+/** The hotkey table edits the original binding objects without removing hidden actions from storage. */
 export function activeHotkeys<T extends { action: string }>(
     hotkeys: T[],
     db: { enableScrollToActiveChar?: boolean } | undefined,
 ): T[] {
-    return enabledHotkeys(hotkeys, db).filter((hotkey) => hotkey.action !== "quickSettings");
+    return enabledHotkeys(hotkeys, db).filter((hotkey) => !unlistedHotkeyActions.has(hotkey.action));
 }
 
 /**
@@ -614,10 +617,10 @@ function clickQuery(query: string) {
 }
 
 function focusQuery(query: string) {
-    let ele = document.querySelector(query) as HTMLElement;
-    if (ele) {
-        ele.focus();
-    }
+    const target = document.querySelector<HTMLElement>(query);
+    if (!target) return false;
+    target.focus();
+    return document.activeElement === target;
 }
 
 function closeBindingLayer(layer: BindingLayer) {

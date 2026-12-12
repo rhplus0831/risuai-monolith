@@ -80,8 +80,10 @@ describe("Settings Hotkey page", () => {
         expect(target.querySelectorAll("table")).toHaveLength(1);
         const rows = [...target.querySelectorAll("tbody tr")];
         expect(rows).toHaveLength(hotkeys.length);
-        expect(rows.map((row) => row.querySelector("td")?.textContent)).toEqual(
-            hotkeys.map((hotkey) => language.hotkeyDesc[hotkey.action]),
-        );
+        const labels = rows.map((row) => row.querySelector("td")?.textContent);
+        expect(labels).toEqual(hotkeys.map((hotkey) => language.hotkeyDesc[hotkey.action]));
+        expect(labels).toContain(language.hotkeyDesc.popupEditor);
+        expect(labels).not.toContain(language.hotkeyDesc.toggleVoice);
+        expect(labels).not.toContain(language.hotkeyDesc.webcam);
     });
 });

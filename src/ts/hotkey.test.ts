@@ -56,6 +56,8 @@ import {
     openModelPresetList,
     openPersonaList,
     openPresetList,
+    OpenRealmStore,
+    PlaygroundStore,
     popUpEditorStore,
     settingsOpen,
 } from "./stores.svelte";
@@ -298,7 +300,7 @@ describe("the stored hotkeys and their ui toggle", () => {
     });
 });
 
-describe("the removed quick settings panel", () => {
+describe("hotkeys hidden from settings", () => {
     // The panel is gone, but Ctrl+Q stays a built-in hotkey: the dispatch still matches the stored
     // `quickSettings` entry, keeps the key from the browser, and only says where the panel's parts went.
     it("Ctrl+Q shows the removal notice and prevents the browser's default", () => {
@@ -319,23 +321,25 @@ describe("the removed quick settings panel", () => {
         expect(settings.hotkeys.map((hotkey) => hotkey.action)).toEqual(["quickSettings"]);
     });
 
-    it("activeHotkeys hides quickSettings from the hotkey table, with or without scrollToActiveChar", () => {
-        expect(defaultHotkeys.some((hotkey) => hotkey.action === "quickSettings")).toBe(true);
+    it("keeps inactive actions stored but omits their rows with or without scrollToActiveChar", () => {
         const actions = defaultHotkeys.map((hotkey) => hotkey.action);
+        const hidden = ["quickSettings", "toggleVoice", "webcam"];
+        expect(actions).toEqual(expect.arrayContaining(hidden));
+        const visible = actions.filter((action) => !hidden.includes(action));
 
         const listed = activeHotkeys(defaultHotkeys, { enableScrollToActiveChar: true });
-        expect(listed.map((hotkey) => hotkey.action)).toEqual(actions.filter((action) => action !== "quickSettings"));
+        expect(listed.map((hotkey) => hotkey.action)).toEqual(visible);
 
         const withoutScroll = activeHotkeys(defaultHotkeys, { enableScrollToActiveChar: false });
         expect(withoutScroll.map((hotkey) => hotkey.action)).toEqual(
-            actions.filter((action) => action !== "quickSettings" && action !== "scrollToActiveChar"),
+            visible.filter((action) => action !== "scrollToActiveChar"),
         );
         // The rows are the list's own elements, so the table edits the stored hotkeys.
         expect(listed[0]).toBe(defaultHotkeys[0]);
     });
 });
 
-describe("the previous/next character hotkeys", () => {
+describe("Home and previous/next character hotkeys", () => {
     // `prevChar` (Ctrl+[) and `nextChar` (Ctrl+]) step through a copy of the character list sorted by
     // name and select by `chaId`. Their bounds: previous does nothing from the first
     // character or from home, next does nothing from the last and selects the first from home.
@@ -353,6 +357,26 @@ describe("the previous/next character hotkeys", () => {
 
     afterEach(() => {
         selectCharacter(null);
+        PlaygroundStore.set(0);
+        OpenRealmStore.set(false);
+    });
+
+    it.each([
+        { screen: "Realm", playground: 0, realm: true },
+        { screen: "the playground menu", playground: 1, realm: false },
+        { screen: "the playground chat", playground: 2, realm: false },
+        { screen: "a playground tool", playground: 4, realm: false },
+    ])("Ctrl+H returns home from $screen", ({ playground, realm }) => {
+        if (playground === 2) {
+            installFlatDatabase({ characters: [character("§playground", "Assistant")] });
+            selectCharacter("§playground");
+        }
+        PlaygroundStore.set(playground);
+        OpenRealmStore.set(realm);
+        press("h");
+        expect(selection.characterId).toBeNull();
+        expect(get(PlaygroundStore)).toBe(0);
+        expect(get(OpenRealmStore)).toBe(false);
     });
 
     it("next selects the first by name from home, steps by name, and does nothing from the last", () => {
@@ -383,17 +407,18 @@ describe("the previous/next character hotkeys", () => {
         expect(selection.characterId).toBeNull();
     });
 
-    it("steps over a group in both directions", () => {
+    it("skips archived groups and trash in both directions while keeping the playground character", () => {
         installFlatDatabase({
             characters: [
                 character("a", "Alice"),
+                { ...character("trash", "Bea"), trashTime: 1 },
                 { ...character("group", "Bob's group"), type: "group" },
-                character("c", "Carol"),
+                character("§playground", "Carol"),
             ],
         });
         selectCharacter("a");
         pressChar("]");
-        expect(selection.characterId).toBe("c");
+        expect(selection.characterId).toBe("§playground");
         pressChar("[");
         expect(selection.characterId).toBe("a");
     });
@@ -914,9 +939,21 @@ describe("text entry outside an input or textarea", () => {
         expect(hotkeyMatches(focusInput, space())).toBe(false);
     });
 
-    it("still runs Space from a plain element", () => {
+    it("leaves Space to a focused native button when there is no composer", () => {
+        const button = document.createElement("button");
+        document.body.append(button);
+        button.focus();
+        const event = space();
+        button.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(button);
+    });
+
+    it("consumes Space when it focuses the composer from a plain element", () => {
         const { host, composer } = setup(() => {});
-        host.dispatchEvent(space());
+        const event = space();
+        host.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(true);
         expect(document.activeElement).toBe(composer);
     });
 });

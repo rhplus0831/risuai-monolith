@@ -557,7 +557,7 @@ describe("the sync effect", () => {
         );
         expect(screen()).toBe(`character=${PLAYGROUND} chat=p1 playground=2 realm=false`);
         const below = history.keyBelow();
-        // The Home hotkey: only the selection is cleared, the playground value stays 2.
+        // Clear the selection alone, leaving the playground value at 2.
         selectCharacter(null);
         flushSync();
         expect(get(PlaygroundStore)).toBe(1);

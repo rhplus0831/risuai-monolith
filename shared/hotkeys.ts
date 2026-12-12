@@ -2,7 +2,10 @@ import type { Hotkey } from "./settings.ts";
 
 export type { Hotkey } from "./settings.ts";
 
-/** The built-in hotkeys; the `hotkeys` collection normalizer merges them in by `action`. */
+/**
+ * The `hotkeys` collection normalizer merges built-ins by `action`. The list keeps the legacy
+ * `toggleVoice` and `webcam` bindings for compatibility. The settings table omits both.
+ */
 export const defaultHotkeys: Hotkey[] = [
     {
         key: "r",
@@ -76,9 +79,6 @@ export const defaultHotkeys: Hotkey[] = [
         ctrl: true,
         action: "toggleCSS",
     },
-
-    //Needs to implement after this
-
     {
         key: "[",
         ctrl: true,

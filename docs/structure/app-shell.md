@@ -66,7 +66,10 @@
   `activeHotkeys` drive dispatch and `HotkeySettings.svelte` respectively. `changeToPreset` routes Ctrl+1..9 to the tab
   selection even with a chat open. See [chat bindings](chat-metadata.md#chat-binding).
 - `shared/hotkeys.ts` `defaultHotkeys`, re-exported by `src/ts/defaulthotkeys.ts` with the `Hotkey` type of
-  `shared/settings.ts`.
+  `shared/settings.ts`. The table hides the stored `toggleVoice` and `webcam` bindings and the `quickSettings` notice.
+  Textarea components handle `popupEditor`.
+- `focusInput` consumes Space only when the composer takes focus. Home clears the selection, Realm and playground state.
+  Previous and next step by name through active catalog characters, skipping trash and archived groups.
 - `src/ts/observer.svelte.ts` `startObserveDom`: the BGM markers (`risu-ctrl`, `BGM_STOP_GRACE_MS`) and the `x-hl-lang`
   code-block context menu.
 
