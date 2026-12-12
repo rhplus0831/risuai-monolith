@@ -161,11 +161,14 @@ describe("loadData on a store's first boot", () => {
         return { current, settings, language };
     }
 
-    it("takes the browser's language when the UI has it and marks the setup done", async () => {
-        const { current, settings, language } = await firstBoot("ko-KR");
+    it.each([
+        ["ko-KR", "ko", "설정"],
+        ["es-ES", "es", "Configuración"],
+    ])("loads the %s browser locale and marks the setup done", async (browser, code, label) => {
+        const { current, settings, language } = await firstBoot(browser);
         expect(get(current.stores.loadedStore)).toBe(true);
-        expect(settings.ui).toMatchObject({ didFirstSetup: true, language: "ko" });
-        expect(language.settings).toBe("설정");
+        expect(settings.ui).toMatchObject({ didFirstSetup: true, language: code });
+        expect(language.settings).toBe(label);
         expect(mocks.importShare).toHaveBeenCalledTimes(1);
     });
 

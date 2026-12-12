@@ -287,7 +287,7 @@ export function installBootRecords(snapshot: ResourceReadKindsResult) {
 }
 
 // Only browser base segments belong here; other UI codes need entries in the map below.
-const BROWSER_UI_LANGUAGES = ["de", "en", "ko", "vi"];
+const BROWSER_UI_LANGUAGES = ["de", "en", "es", "ko", "vi"];
 const BROWSER_UI_LANGUAGE_MAP: Record<string, string> = {
     zh: "cn",
     "zh-cn": "cn",
