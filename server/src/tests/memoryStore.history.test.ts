@@ -142,11 +142,16 @@ it("copies chapters only in the current epoch and preserves both memory revision
     const saved = chapter("arrival", ...events);
     const chapters = store.memory.chapters;
     chapters.add("c", "k", store.epoch(), saved);
+    const copy = (epoch: string) =>
+        store.memory.write("c", "branch", { epoch, baseRevision: targetRevision, copyChaptersFromChatId: "k" }, {});
+    const before = store.writeCount();
 
-    expect(() => chapters.copy("c", "k", "branch", "old-epoch")).toThrow(ResourceEpochError);
+    expect(() => copy("old-epoch")).toThrow(ResourceEpochError);
+    expect(store.writeCount()).toBe(before);
     expect(chapters.list("c", "branch")).toEqual({ revision: targetRevision, chapters: [] });
 
-    chapters.copy("c", "k", "branch", store.epoch());
+    expect(copy(store.epoch())).toBe(targetRevision);
+    expect(store.writeCount()).toBe(before + 1);
     expect(chapters.list("c", "branch")).toEqual({
         revision: targetRevision,
         chapters: [{ ...saved, id: expect.any(String) }],

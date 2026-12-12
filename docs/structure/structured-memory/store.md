@@ -33,15 +33,15 @@ snapshots like a checkpoint write.
 
 ### Chapter writes
 
-Each `store.memory.chapters` mutation takes the caller's epoch and owns one synchronous transaction. It counts one store
-write when rows change and leaves the memory revision unchanged. See `createChapterTables` for the `list`, `add`,
-`replace`, `remove` and `copy` return values and validation.
+The `store.memory.chapters` mutations (`add`, `replace` and `remove`) each take the caller's epoch and own one
+synchronous transaction. They count one store write when rows change and leave the memory revision unchanged. See
+`createChapterTables` for return values and validation.
 
 - Add and replace recheck the event marks and claims at commit. Replace uses a fresh chapter ID so a stale removal of
   the replaced chapter leaves its successor alone.
 - Cost preview and batch creation share `chapterUnits` and the store's `claimedEventIds`. Like chapter writes they honor
   ID claims in malformed stored chapters. [The chapter call](writer.md#the-chapter-call)
-- [Inherit](lifecycle.md#copies-and-branches) copies eligible chapters in the record write's transaction
+- [Inherit](lifecycle.md#copies-and-branches) runs the table's `copy` in the `store.memory.write` transaction
   ([A memory write](#a-memory-write)). A [rebuild swap](rebuild.md#what-a-rebuild-keeps) remaps, deletes or keeps them
   by mode.
 - `reconcileChapters` deletes a chapter none of whose listed events still exists. A memory write that changes or removes
