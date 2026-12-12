@@ -462,6 +462,47 @@ describe("slow tags", () => {
         ]);
     });
 
+    it("reports options that could hide tags, and reads a literal computed tag after a spread", () => {
+        const limits = [
+            `const opts = { tags: ["slow"] };`,
+            `it("extracted", opts, () => {});`,
+            `describe("spread", { ...opts }, () => {});`,
+            `test("computed", { ...opts, ["tags"]: ["slow"] }, () => {});`,
+            `it("overridden", { tags: ["fast"], [key]: ["slow"] }, () => {});`,
+        ].join("\n");
+        const imported = `import { opts } from "./opts";\ntest.each([1])("row", opts, async () => {});`;
+        expect(
+            checkInventory(tree({ ...CLEAN, "util/options.test.ts": limits, "util/rows.test.ts": imported })),
+        ).toEqual([
+            expect.stringMatching(/^util\/options\.test\.ts:2:.*options/),
+            expect.stringMatching(/^util\/options\.test\.ts:3:.*options/),
+            expect.stringMatching(/^util\/options\.test\.ts:4: the `slow` test "computed" is not in/),
+            expect.stringMatching(/^util\/options\.test\.ts:5:.*options/),
+            expect.stringMatching(/^util\/rows\.test\.ts:2:.*options/),
+        ]);
+    });
+
+    it("leaves callbacks, test data, helpers and whole-file slow options alone", () => {
+        const ordinary = [
+            `it("callback", run, 1000);`,
+            `test.extend({ tags: ["slow"] });`,
+            `it.each([{ tags: ["slow"] }])("row", () => {});`,
+            `testHelper("helper", opts, () => {});`,
+            `it("timeout", { ["timeout"]: 1000 }, () => {});`,
+            `it("overrides", { ...opts, tags: [] }, () => {});`,
+        ].join("\n");
+        expect(
+            checkInventory(
+                tree({
+                    ...CLEAN,
+                    "util/options.test.ts": ordinary,
+                    "server/src/tests/whole.test.ts": MODULE_TAG_SLOW + '\nit("worker", opts, () => {});',
+                    "e2e/flow.spec.ts": 'test("flow", details, async () => {});',
+                }),
+            ),
+        ).toEqual([]);
+    });
+
     it("reads tags behind type-only wrappers", () => {
         const limits =
             LIMITS +

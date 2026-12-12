@@ -6,7 +6,7 @@
 //   - Vitest collects a file outside the test inventory;
 //   - a `slow` tag (`/** @module-tag slow */`, or `tags: ["slow"]` on a test or suite) is missing from
 //     the slow-test table in `docs/structure/test-harness.md` `Tests`, a table row names a
-//     test that carries no `slow` tag, or a test's `tags` is not a literal string or an array of literal strings;
+//     test that carries no `slow` tag, or the inventory cannot read a test's options or tags;
 //   - a non-test file under `src`, `server/src`, or `shared` imports test code (a `tests/` path or a
 //     `*.test`/`*.spec` module). A test file is a `*.test.*`/`*.spec.*` file or any file under a
 //     `tests/` directory;
@@ -83,7 +83,7 @@ export function isTestPath(rel) {
 }
 
 function parse(file, text) {
-    return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
 }
 
 /** The object literal passed to the `defineConfig(...)` the file default-exports. */
@@ -241,11 +241,11 @@ export function checkRunners(root, files = findTestFiles(root)) {
 }
 
 /**
- * Whether a call is a test or suite, by Vitest's own rule (`describe`, `suite`, `it`, `test`, a name
+ * Identify built-in and custom test or suite calls by Vitest's name rule (`describe`, `suite`, `it`, `test`, a name
  * starting with `test` or ending with `Test`), also with modifiers (`it.skip`, `describe.each(...)`,
  * ``it.each`table` ``).
  */
-function isTestCall(node, source) {
+function testCallKind(node) {
     let callee = node.expression;
     while (
         ts.isPropertyAccessExpression(callee) ||
@@ -254,9 +254,10 @@ function isTestCall(node, source) {
     ) {
         callee = ts.isTaggedTemplateExpression(callee) ? callee.tag : callee.expression;
     }
-    if (!ts.isIdentifier(callee)) return false;
-    const name = callee.getText(source);
-    return ["describe", "suite", "it", "test"].includes(name) || name.startsWith("test") || name.endsWith("Test");
+    if (!ts.isIdentifier(callee)) return;
+    const name = callee.text;
+    if (["describe", "suite", "it", "test"].includes(name)) return "builtin";
+    if (name.startsWith("test") || name.endsWith("Test")) return "custom";
 }
 
 /** Whether the file carries a `slow` module tag, read as Vitest reads it (anywhere in the text). */
@@ -277,17 +278,35 @@ function unwrap(node) {
     return node;
 }
 
-/** A test options object's tags: `"slow"`, `"none"`, or `"unreadable"` (not a literal string list). */
-function slowTagOf(options, source) {
-    const prop = options.properties.find(
-        (p) => p.name && p.name.getText(source).replace(/^["']|["']$/g, "") === "tags",
-    );
-    if (!prop) return "none";
-    if (!ts.isPropertyAssignment(prop)) return "unreadable";
-    const tags = unwrap(prop.initializer);
-    const list = ts.isArrayLiteralExpression(tags) ? tags.elements.map(unwrap) : [tags];
-    if (!list.every((e) => ts.isStringLiteralLike(e))) return "unreadable";
-    return list.some((e) => e.text === "slow") ? "slow" : "none";
+/** Vitest accepts options only in the second argument. The other signature is (title, fn, timeout). */
+function slowTagOf(node, rejectOpaque) {
+    const [, argument, handler] = node.arguments;
+    const options = unwrap(argument);
+    if (!ts.isObjectLiteralExpression(options)) {
+        // A third argument that is a function rules out the timeout signature.
+        if (!rejectOpaque || !handler || (ts.isIdentifier(options) && options.text === "undefined")) return "none";
+        const fn = unwrap(handler);
+        return ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? "opaque" : "none";
+    }
+    // A later key wins. A spread or dynamic key before an explicit tags property cannot override it.
+    for (const prop of options.properties.toReversed()) {
+        let key = prop.name;
+        if (key && ts.isComputedPropertyName(key)) {
+            const expression = unwrap(key.expression);
+            key = ts.isStringLiteralLike(expression) || ts.isNumericLiteral(expression) ? expression : undefined;
+        }
+        if (!key) {
+            if (rejectOpaque) return "opaque";
+            continue;
+        }
+        if (key.text !== "tags") continue;
+        if (!ts.isPropertyAssignment(prop)) return "unreadable";
+        const tags = unwrap(prop.initializer);
+        const list = ts.isArrayLiteralExpression(tags) ? tags.elements.map(unwrap) : [tags];
+        if (!list.every((e) => ts.isStringLiteralLike(e))) return "unreadable";
+        return list.some((e) => e.text === "slow") ? "slow" : "none";
+    }
+    return "none";
 }
 
 /**
@@ -296,21 +315,24 @@ function slowTagOf(options, source) {
  */
 export function slowTagsOf(rel, text) {
     const tags = [];
-    if (hasSlowModuleTag(text)) tags.push({ file: rel, title: null, module: true });
-    // Parsing is the check's main cost; skip files with neither slow tags nor tags to validate.
-    if (!text.includes("slow") && !text.includes("tags")) return tags;
+    if (testRunner(rel) !== "Vitest") return tags;
+    const whole = hasSlowModuleTag(text);
+    if (whole) tags.push({ file: rel, title: null, module: true });
+    // An imported options object can hide tags even in a file that never mentions "slow" or "tags".
     const source = parse(rel, text);
     const visit = (node) => {
-        if (ts.isCallExpression(node) && isTestCall(node, source)) {
-            const options = node.arguments.map(unwrap).find((arg) => ts.isObjectLiteralExpression(arg));
-            const tag = options ? slowTagOf(options, source) : "none";
+        const kind = ts.isCallExpression(node) && node.arguments.length >= 2 && testCallKind(node);
+        if (kind) {
+            // Whole-file tags already account for every test. Custom names also match unrelated helpers.
+            const tag = slowTagOf(node, kind === "builtin" && !whole);
             if (tag !== "none") {
                 const title = node.arguments[0];
                 tags.push({
                     file: rel,
                     title: title && ts.isStringLiteralLike(title) ? title.text : null,
                     module: false,
-                    unreadable: tag === "unreadable",
+                    unreadable: tag !== "slow",
+                    opaqueOptions: tag === "opaque",
                     line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
                 });
             }
@@ -564,7 +586,11 @@ export function compareSlowTable(tags, rows) {
     }
     for (const tag of tags) {
         if (named.has(tag)) continue;
-        if (tag.unreadable)
+        if (tag.opaqueOptions)
+            problems.push(
+                `${tag.file}:${tag.line}: cannot read test options for tags. Use an inline object with literal keys`,
+            );
+        else if (tag.unreadable)
             problems.push(
                 `${tag.file}:${tag.line}: a test's \`tags\` is not a literal list of strings; util/testInventory.mjs cannot read it`,
             );
