@@ -1802,8 +1802,9 @@ export type StructuredMemoryCoverageRound = {
 export type StructuredMemoryStoryEvent = Pick<MemoryEvent, "id" | "summary" | "storyTime" | "participants" | "grade">;
 
 /**
- * One round of the story route, including retracted events. `next` is the position to continue from
- * in the chat's event list, or null when the list is done.
+ * One round of the story route, including retracted events. `next` is a position in the deduplicated
+ * list for explicit ids, the next event seq for a window, or a position in the chat's event list
+ * otherwise. A null cursor ends the read.
  */
 export type StructuredMemoryStoryRound = {
     revision: string;

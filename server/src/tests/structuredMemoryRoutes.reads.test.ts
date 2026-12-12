@@ -158,5 +158,24 @@ it("pages descending story windows by storage cursor and respects their limit", 
         await s.request(`${route}&cursor=${first.next}&revision=${encodeURIComponent(revision)}`),
     );
     expect(next).toMatchObject({ events: [{ id: "a" }], next: null });
+    const selected = await answer(await s.request(`${route}&ids=a,c,b`));
+    expect(selected).toMatchObject({ events: [{ id: "a" }, { id: "c" }], next: 2 });
     await answer(await s.request(`${base}/story?limit=0`), 400);
+});
+
+it("bounds story metadata for positional rounds and keeps window cursors in storage order", async () => {
+    const s = await server({ routeLimits: { memoryPackageRoundBytes: 1 } });
+    s.write({ events: Array.from({ length: 65 }, (_, i) => event(`e${i}`)) });
+    const revision = s.write({ remove: { events: ["e0"] } });
+    const route = `${base}/story?revision=${encodeURIComponent(revision)}`;
+    const observed = observeMemoryRows(["events"]);
+    const round = await answer(await s.request(`${route}&cursor=40`).finally(observed.restore));
+    expect(round).toMatchObject({ revision, events: [{ id: "e41" }], next: 41 });
+    expect(observed.bodies.events).toBe(1);
+    expect(observed.metadata.events).toBeLessThanOrEqual(2);
+
+    const first = await answer(await s.request(`${route}&limit=2`));
+    const second = await answer(await s.request(`${route}&limit=2&cursor=${first.next}`));
+    expect(first).toMatchObject({ revision, events: [{ id: "e1" }], next: 3 });
+    expect(second).toMatchObject({ revision, events: [{ id: "e2" }], next: 4 });
 });

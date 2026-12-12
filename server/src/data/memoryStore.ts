@@ -141,12 +141,13 @@ export type MemoryContents = Omit<StructuredMemoryContents, MemoryRecordKind | "
     [K in MemoryRecordKind | "trash"]: (StructuredMemoryContents[K][number] & { bytes: number })[];
 } & { adoptionDeclined?: true };
 
-/** One kind's metadata admitted by a round, and the first unserved storage seq, if any. */
+/** One kind's metadata admitted by a round, and the first unserved cursor, if any. */
 type MemoryContentsPage = { rows: { id: string; bytes: number }[]; next: number | null };
 
 type MemoryPageOptions = {
     cursor: number;
-    direction: "asc" | "desc";
+    /** A null direction uses positions in storage order instead of seq cursors. */
+    direction: "asc" | "desc" | null;
     byteBudget: number;
     rowCap?: number;
     ids?: readonly string[];
@@ -345,7 +346,7 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
         // On live reads, lazy iteration stops after the first unserved row (one lookahead).
         selectPage: {
             asc: db.prepare(
-                `SELECT seq, id, octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? AND seq >= ? ORDER BY seq LIMIT ?`,
+                `SELECT seq, id, octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? AND seq >= ? ORDER BY seq LIMIT ? OFFSET ?`,
             ),
             desc: db.prepare(
                 `SELECT seq, id, octet_length(data) AS bytes FROM ${table} WHERE chatSeq = ? AND seq <= ? ORDER BY seq DESC LIMIT ?`,
@@ -1809,8 +1810,9 @@ export function createMemoryTables(
          * zero starts at the beginning in either direction. Iteration stops at the row cap or stored-byte
          * budget, always admitting the first row and reading one unserved row for `next`. SQL limits a
          * capped read to the cap plus one; no record body is selected. A missing chat answers null, and
-         * a cursor past the end an empty page. With explicit ids, cursor/next are positions in that list,
-         * missing ids are skipped, and only the requested records' sizes are read.
+         * a cursor past the end an empty page. Bare story reads use a positional offset in storage order.
+         * With explicit ids, cursor/next are positions in that list. Missing ids are skipped and only
+         * the requested records' sizes are read.
          */
         readKindPage(
             characterId: string,
@@ -1836,17 +1838,19 @@ export function createMemoryTables(
                 }
                 return { rows, next: null };
             }
-            const listed = tables[kind].selectPage[direction].iterate(
-                chat.seq,
-                direction === "desc" && cursor === 0 ? Number.MAX_SAFE_INTEGER : cursor,
-                rowCap === Infinity ? -1 : rowCap + 1,
+            const page = tables[kind].selectPage;
+            const limit = rowCap === Infinity ? -1 : rowCap + 1;
+            const listed = (
+                direction === "desc"
+                    ? page.desc.iterate(chat.seq, cursor === 0 ? Number.MAX_SAFE_INTEGER : cursor, limit)
+                    : page.asc.iterate(chat.seq, direction ? cursor : 0, limit, direction ? 0 : cursor)
             ) as Iterable<{ seq: number; id: string; bytes: number }>;
             const rows: MemoryContentsPage["rows"] = [];
             let charged = 0;
             let next: number | null = null;
             for (const { seq, id, bytes } of listed) {
                 if (rows.length > 0 && (rows.length >= rowCap || charged + bytes > byteBudget)) {
-                    next = seq;
+                    next = direction ? seq : cursor + rows.length;
                     break;
                 }
                 rows.push({ id, bytes });

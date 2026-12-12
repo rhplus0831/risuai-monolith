@@ -398,14 +398,16 @@ function requestedIds(c: Context<AppEnv>, max: number): string[] | null | undefi
 function windowOptions(c: Context<AppEnv>) {
     const directions = c.req.queries("direction");
     const limits = c.req.queries("limit");
+    if (!directions && !limits) return { direction: null };
     const direction = directions?.[0] ?? "asc";
     const limit = limits ? Number(limits[0]) : 500;
     if (
-        (directions && (directions.length !== 1 || (direction !== "asc" && direction !== "desc"))) ||
+        (directions && directions.length !== 1) ||
+        (direction !== "asc" && direction !== "desc") ||
         (limits && (limits.length !== 1 || !/^\d+$/.test(limits[0]) || limit < 1 || limit > 500))
     )
         return null;
-    return { direction: direction as "asc" | "desc", limit, bounded: directions !== undefined || limits !== undefined };
+    return { direction, rowCap: limit } as const;
 }
 
 function withoutBytes<Row extends { bytes: number }>({ bytes, ...row }: Row) {
@@ -859,8 +861,9 @@ type RoundRead = {
  *   event's id, summary, story time, participants, and optional grade as stored, without cutting or
  *   normalizing. Title, status, and order are not repeated: the tab joins by id with the coverage facts
  *   it holds. Rounds charge stored bytes like the package round. Bytes, `cursor`, `revision`, and
- *   refusals work as in the package round. Explicit `ids` on story, threads, and facts use the same
- *   byte budget; cursor/next are positions in the deduplicated request list, skipping missing ids.
+ *   refusals work as in the package round. Without `ids`, either `direction` or `limit` selects a seq
+ *   window as on coverage. Explicit `ids` on story, threads, and facts use the same byte budget.
+ *   Cursor and next are positions in the deduplicated request list, skipping missing ids.
  * - `GET /api/memory/structured/:characterId/:chatId/relationships?cursor=N&revision=R`: bounded
  *   relationship shifts of non-retracted events, in storage order. Charges stored bytes through
  *   `roundOf` before reading bodies. Skips events without valid shifts; `next` still advances over
@@ -1402,11 +1405,11 @@ export function registerStructuredMemoryRoutes(
         if (!options) return c.json({ error: "Invalid direction or limit (1 to 500)" }, 400);
         const eventsOnly = c.req.query("eventsOnly") === "1";
         const runsCursor = c.req.query("runsCursor");
-        if (eventsOnly && (!options.bounded || runsCursor !== undefined)) {
+        if (eventsOnly && (!options.direction || runsCursor !== undefined)) {
             return c.json({ error: "eventsOnly requires an event window" }, 400);
         }
         const runPosition = parseCursor(runsCursor);
-        if (runPosition === null || (runsCursor !== undefined && !options.bounded)) {
+        if (runPosition === null || (runsCursor !== undefined && !options.direction)) {
             return c.json({ error: "runsCursor requires a window and a non-negative safe integer" }, 400);
         }
         return answerRound(c, ({ characterId, chatId, revision, cursor, read }) => {
@@ -1418,14 +1421,13 @@ export function registerStructuredMemoryRoutes(
                     .map(({ id, bytes }) => ({ kind: "runs", id, bytes }) as const);
             let round;
             let runsNext: number | null = null;
-            if (options.bounded) {
+            if (options.direction) {
                 const events =
                     runsCursor === undefined
                         ? store.memory.readKindPage(characterId, chatId, "events", {
                               cursor,
-                              direction: options.direction,
                               byteBudget: packageRoundBytes,
-                              rowCap: options.limit,
+                              ...options,
                           })!
                         : { rows: [], next: null };
                 const runs =
@@ -1487,7 +1489,7 @@ export function registerStructuredMemoryRoutes(
                 events,
                 runs,
                 next,
-                ...(options.bounded ? { runsNext } : {}),
+                ...(options.direction ? { runsNext } : {}),
             } satisfies StructuredMemoryCoverageRound;
         });
     });
@@ -1511,20 +1513,12 @@ export function registerStructuredMemoryRoutes(
                 participants,
                 ...(grade === undefined ? {} : { grade }),
             });
-            const { rows, next } =
-                ids || options.bounded
-                    ? store.memory.readKindPage(characterId, chatId, "events", {
-                          cursor,
-                          direction: options.direction,
-                          byteBudget: packageRoundBytes,
-                          rowCap: options.limit,
-                          ids,
-                      })!
-                    : roundOf(
-                          store.memory.readKinds(characterId, chatId, ["events"])!.events,
-                          cursor,
-                          packageRoundBytes,
-                      );
+            const { rows, next } = store.memory.readKindPage(characterId, chatId, "events", {
+                cursor,
+                byteBudget: packageRoundBytes,
+                ids,
+                ...options,
+            })!;
             return {
                 revision,
                 events: rows.map(({ id }) => story(read("events", id))),
