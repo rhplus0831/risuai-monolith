@@ -1255,11 +1255,30 @@ export function registerCBS(arg: CBSRegisterArg) {
             "Calculates the power of a number (base raised to exponent). Performs mathematical exponentiation.\n\nUsage:: {{pow::2::3}} → 8 (2³)",
     });
 
+    const elementText = (value: unknown) =>
+        typeof value === "object" ? JSON.stringify(value) : String(value ?? "null");
+
+    // Both assertion functions can extend a parsed array. Charge the new slots before the write.
+    // Even holes take space in the mapped array and become null entries in the serialized result.
+    const chargeArrayGrowth = (array: unknown[], key: string, value: string) => {
+        let length: number;
+        if (key === "length") {
+            length = Number(value);
+        } else {
+            const index = Number(key);
+            // Only canonical index keys extend an array. For example, "02" is an ordinary property.
+            if (!Number.isInteger(index) || String(index) !== key) return;
+            length = index + 1;
+        }
+        if (Number.isInteger(length) && length > array.length && length <= 0xffffffff) {
+            spend(16 * (length - array.length));
+        }
+    };
+
     registerFunction({
         name: "arrayelement",
         callback: (str, matcherArg, args, vars) => {
-            const element = parseArray(args[0]).at(Number(args[1])) ?? "null";
-            return typeof element === "object" ? JSON.stringify(element) : String(element);
+            return elementText(parseArray(args[0]).at(Number(args[1])));
         },
         alias: ["arrayelement"],
         description:
@@ -1269,8 +1288,7 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "dictelement",
         callback: (str, matcherArg, args, vars) => {
-            const element = parseDict(args[0])[args[1]] ?? "null";
-            return typeof element === "object" ? JSON.stringify(element) : String(element);
+            return elementText(parseDict(args[0])[args[1]]);
         },
         alias: ["dictelement", "objectelement"],
         description:
@@ -1282,6 +1300,7 @@ export function registerCBS(arg: CBSRegisterArg) {
         callback: (str, matcherArg, args, vars) => {
             const dict = parseDict(args[0]);
             if (!dict[args[1]]) {
+                if (Array.isArray(dict)) chargeArrayGrowth(dict, args[1], args[2]);
                 dict[args[1]] = args[2];
             }
             return JSON.stringify(dict);
@@ -1294,27 +1313,25 @@ export function registerCBS(arg: CBSRegisterArg) {
     registerFunction({
         name: "element",
         callback: (str, matcherArg, args, vars) => {
+            if (args.length < 2) return args[0] ?? null;
             try {
-                const agmts = args.slice(1);
-                let current = args[0];
-                for (const arg of agmts) {
-                    const parsed = JSON.parse(current);
-                    if (parsed === null || (typeof parsed !== "object" && !Array.isArray(parsed))) {
+                let current: unknown = args[0];
+                for (const key of args.slice(1)) {
+                    // A path may cross a nested object or a string containing another JSON document.
+                    const parsed: unknown = typeof current === "string" ? JSON.parse(current) : current;
+                    if (parsed === null || typeof parsed !== "object" || !Object.hasOwn(parsed, key)) {
                         return "null";
                     }
-                    current = parsed[arg];
-                    if (!current) {
-                        return "null";
-                    }
+                    current = (parsed as Record<string, unknown>)[key];
                 }
-                return current;
-            } catch (error) {
+                return elementText(current);
+            } catch {
                 return "null";
             }
         },
         alias: ["ele"],
         description:
-            'Retrieves a deeply nested element from a JSON structure using multiple keys/indices. Traverses the object path step by step. Returns "null" if any step fails.\n\nUsage:: {{element::{"user":{"name":"John"}}::user::name}} → John',
+            'Reads a JSON value by key or index. Returns text for primitive values, JSON for objects and arrays, and "null" for an invalid path.\n\nUsage:: {{element::[{"name":"John"}]::0::name}} → John',
     });
 
     registerFunction({
@@ -1371,6 +1388,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             const arr = parseArray(args[0]);
             const index = Number(args[1]);
             if (index >= arr.length) {
+                chargeArrayGrowth(arr, String(index), args[2]);
                 arr[index] = args[2];
             }
             return makeArray(arr);

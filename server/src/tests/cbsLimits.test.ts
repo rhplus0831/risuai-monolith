@@ -306,6 +306,30 @@ describe("the shared allowance (total)", () => {
 });
 
 describe("the registry's charges", () => {
+    it.each([
+        "{{arrayassert::[]::48::x}}",
+        "{{arrayassert::[]::048::x}}",
+        "{{objectassert::[]::48::x}}",
+        "{{objectassert::[]::length::48}}",
+        "{{dictassert::[]::length::4.8e1}}",
+    ])("charges the new slots before growing the parsed array in %s", (input) => {
+        const ev = bounded(160);
+        const parsed: unknown[] = [];
+        vi.spyOn(JSON, "parse").mockReturnValueOnce(parsed);
+        expect(limitError(() => ev.risuChatParser(input)).reason).toBe("work");
+        expect(parsed).toHaveLength(0);
+    });
+
+    it("charges only array growth, preserving ordinary object keys and existing slots", () => {
+        const ev = bounded(120);
+        expect(ev.risuChatParser("{{arrayassert::[1]::3::x}}")).toBe('[1,null,null,"x"]');
+        expect(ev.risuChatParser("{{arrayassert::a§b::1::x}}")).toBe('["a","b"]');
+        expect(ev.risuChatParser("{{objectassert::[]::length::2}}")).toBe("[null,null]");
+        expect(ev.risuChatParser("{{objectassert::[]::048::x}}")).toBe("[]");
+        expect(ev.risuChatParser("{{objectassert::{}::48::x}}")).toBe('{"48":"x"}');
+        expect(ev.risuChatParser("{{objectassert::{}::length::48}}")).toBe('{"length":"48"}');
+    });
+
     it("range: a huge range ends with the work limit; a non-advancing one answers []; a finite one answers as without limits", () => {
         for (const huge of ["{{range::[0,1e18]}}", "{{range::[1e300]}}"]) {
             expect(limitError(() => bounded(100_000).risuChatParser(huge)).reason, huge).toBe("work");

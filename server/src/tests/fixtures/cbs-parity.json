@@ -169,6 +169,31 @@
   },
   "cases": [
     {
+      "name": "element returns numbers and booleans as text",
+      "input": "{{element::[42]::0}}|{{ele::[true]::0}}",
+      "expected": "42|true"
+    },
+    {
+      "name": "element keeps zero, false and empty strings",
+      "input": "{{element::[0]::0}}|{{element::[false]::0}}|{{ele::[\"\"]::0}}!",
+      "expected": "0|false|!"
+    },
+    {
+      "name": "element serializes objects and arrays as JSON",
+      "input": "{{element::[{\"score\":1}]::0}}|{{ele::{\"items\":[1,2]}::items}}",
+      "expected": "{\"score\":1}|[1,2]"
+    },
+    {
+      "name": "element follows nested values and legacy JSON strings",
+      "input": "{{element::{\"list\":[{\"name\":\"Ada\"}]}::list::0::name}}|{{element::[\"[3]\"]::0::0}}",
+      "expected": "Ada|3"
+    },
+    {
+      "name": "element returns null for missing, null and invalid paths",
+      "input": "{{element::[null]::0}}|{{ele::{}::name}}|{{element::oops::name}}|{{element::[]::map}}",
+      "expected": "null|null|null|null"
+    },
+    {
       "name": "toggle defaults and kind-aware overrides agree across global reads, conditions, and calculator",
       "input": "[{{getglobalvar::toggle_default_check}}|{{getglobalvar::toggle_default_select}}|{{getglobalvar::toggle_default_text}}|{{getglobalvar::toggle_owner_area}}|{{getglobalvar::toggle_undefined}}|{{getglobalvar::plain_unset}}|{{getglobalvar::toggle_priority}}|{{getglobalvar::toggle_cleared}}] {{#when::toggle::default_check}}ON{{:else}}OFF{{/when}} {{#when::default_select::tis::0}}FIRST{{:else}}WRONG{{/when}} {{#when::default_check::tisnot::0}}WRONG{{:else}}ZERO{{/when}} {{? @toggle_default_check + @toggle_default_select + 2}}",
       "expected": "[0|0|||null|null|chat|] OFF FIRST ZERO 2"

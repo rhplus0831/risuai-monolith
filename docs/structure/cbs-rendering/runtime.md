@@ -83,6 +83,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 - Mutating functions must respect `rmVar` and `runVar`. For example, `setvar` clears the call under `rmVar`, writes only
   with `runVar`, and otherwise leaves the call literal.
 - Keep aliases and name normalization compatible. Shared cards use historical spellings.
+- `arrayassert` and `objectassert` charge new array slots before a write can grow an array, including by setting
+  `length`. `element` walks the JSON value's own keys and indices. It returns strings unchanged, other values as JSON
+  text and `"null"` for a missing path. It also follows nested strings containing JSON.
 - CBS dates use the evaluating host's time zone. `dateTimeFormat` formats month and weekday names in English.
   `metadata::browserlang` and its aliases read the tab language separately.
 
