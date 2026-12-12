@@ -661,14 +661,12 @@
         // The end row by id: the effect that keeps a replaced slice's end may already have moved `windowEnd`.
         const endId = windowEnd === null ? undefined : messages[windowEnd]?.chatId;
         try {
-            const startIndex =
-                direction === "older" ? Math.max(0, state.startIndex - count) : state.startIndex + messages.length;
-            const loaded = await loadChatWindow(
-                ref,
-                { ...(direction === "older" ? { beforeIndex: state.startIndex } : { startIndex }), limit: count },
-                true,
-                isCurrent,
-            );
+            // Fit whole scroll steps into the store's usual 80 rows. A larger step still gets one
+            // request, bounded by the server's row limit. Only the requested step becomes visible.
+            const limit = Math.min(2000, count * Math.max(1, Math.floor(80 / count)));
+            const anchor =
+                direction === "older" ? { beforeIndex: state.startIndex } : { startIndex: state.startIndex + before };
+            const loaded = await loadChatWindow(ref, { ...anchor, limit }, true, isCurrent);
             if (!loaded || !isCurrent()) return;
             if (direction === "older") {
                 if (windowEnd !== null) {

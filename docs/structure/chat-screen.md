@@ -33,8 +33,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   transcript window (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
   `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards.
 - `pageHistory` grows the mounted window inside the held slice first. Past its edge it pages the next older or newer
-  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). A null `windowEnd` means the last held
-  row. `hasNewerMessages` also checks the slice's newer flag when the screen remounts.
+  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). Each request batches whole scroll steps
+  up to 80 rows or one larger step (at most 2000 rows), subject to the server byte budget. Only one step is revealed at
+  a time. A null `windowEnd` means the last held row. `hasNewerMessages` also checks the slice's newer flag when the
+  screen remounts.
 - Full hydration of a historical slice preserves its mounted end by message id before the row diff. Revealing an
   existing tail must not unmount a row whose Remove subsequent action is awaiting that load; a new append still returns
   the window to the tail.

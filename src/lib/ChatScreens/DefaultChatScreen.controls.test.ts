@@ -157,16 +157,16 @@ function navViewport(ui: Composer) {
     return { visible, scrolled, jump };
 }
 
-async function partialNavComposer(renderGreeting = false, start = 4) {
+async function partialNavComposer(renderGreeting = false, start = 4, total = 10, initial = 2) {
     const ui = await mountComposer({
         renderGreeting,
         renderTranscript: true,
-        chatLoadInitialPages: 2,
+        chatLoadInitialPages: initial,
         configureCharacter: (character) => {
             character.firstMessage = "Welcome";
         },
         configureChat: (chat) => {
-            chat.message = Array.from({ length: 10 }, (_, i) => ({
+            chat.message = Array.from({ length: total }, (_, i) => ({
                 role: "user",
                 chatId: `turn-${i + 1}`,
                 data: `Turn ${i + 1}`,
@@ -180,7 +180,7 @@ async function partialNavComposer(renderGreeting = false, start = 4) {
     const full: Chat = JSON.parse(JSON.stringify(chat.findChat(navRef)));
     chat.seedChats([{ characterId: "c", id: "a", revision }], [{ characterId: "c", ids: ["a", "b"], revision }]);
     const read = vi.spyOn(client, "readRefs");
-    const windowAnswer = (startIndex: number) => ({
+    const windowAnswer = (startIndex: number, limit = initial) => ({
         epoch,
         items: [],
         chatWindows: [
@@ -188,12 +188,12 @@ async function partialNavComposer(renderGreeting = false, start = 4) {
                 characterId: "c",
                 id: "a",
                 revision,
-                data: { ...full, message: full.message.slice(startIndex, startIndex + 2) },
+                data: { ...full, message: full.message.slice(startIndex, startIndex + limit) },
                 trashedAt: null,
-                totalMessages: 10,
+                totalMessages: total,
                 startIndex,
                 hasOlder: startIndex > 0,
-                hasNewer: startIndex < 8,
+                hasNewer: startIndex + limit < total,
                 omittedMeta: [],
                 memoCount: 0,
                 oocCount: 0,
@@ -201,7 +201,7 @@ async function partialNavComposer(renderGreeting = false, start = 4) {
         ],
     });
     read.mockResolvedValueOnce(windowAnswer(start));
-    expect(await drive(chat.loadChatWindow(navRef, { startIndex: start, limit: 2 }))).toBe(true);
+    expect(await drive(chat.loadChatWindow(navRef, { startIndex: start, limit: initial }))).toBe(true);
     read.mockClear();
     return { ui, chat, read, windowAnswer, full, revision, epoch };
 }
@@ -226,6 +226,30 @@ it.each(["rejected", "refused", "missing"])("reports a %s message jump from a pa
         expect(io.alertError).toHaveBeenCalledExactlyOnceWith(language.messageSearch.jumpLoadFailed);
         expect(chat.chatWindow(navRef)?.startIndex).toBe(4);
     }
+});
+
+it.each(["older", "newer"])("batches %s reads without changing the 15-row scroll step", async (direction) => {
+    const older = direction === "older";
+    const { ui, read, windowAnswer } = await partialNavComposer(false, older ? 150 : 0, 180, 30);
+    read.mockImplementation(async (_, options) => {
+        const { beforeIndex, startIndex, limit } = options!.chatWindows![0];
+        return windowAnswer(startIndex ?? Math.max(0, beforeIndex! - limit!), limit);
+    });
+    const scroller = ui.target.querySelector<HTMLElement>(".default-chat-screen")!;
+    Object.defineProperties(scroller, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 400 },
+    });
+    scroller.scrollTop = older ? -600 : 0;
+    for (let step = 1; step <= 10; step++) {
+        scroller.dispatchEvent(new Event("scroll"));
+        await drive(Promise.resolve());
+        const { messages, windowEnd, loadPages } = transcript.readProps!();
+        const end = windowEnd ?? messages.length - 1;
+        expect(messages[end]?.chatId).toBe(`turn-${older ? 180 : 30 + step * 15}`);
+        expect(messages[end + 1 - loadPages]?.chatId).toBe(`turn-${older ? 151 - step * 15 : 1 + step * 15}`);
+    }
+    expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("pages newer messages from the end of a detached window after remount", async () => {
