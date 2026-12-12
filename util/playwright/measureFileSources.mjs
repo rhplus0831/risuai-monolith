@@ -29,8 +29,8 @@
 // (smooth gradients with random corner colors and a small random block, rather than pure noise,
 // for more card-like encoded sizes; decoded pixel bytes depend only on dimensions). In fresh
 // browsers, open the catalog and scroll every row into view: `sw-original` strips thumbnail
-// queries at the DOM boundary as the baseline, then `sw` uses the shipped thumbnails; `no-sw`
-// uses originals through object URLs. Counts distinct image URLs throughout the page, including
+// queries at the DOM boundary as the baseline. In `sw` the worker fetches the thumbnail, while
+// `no-sw` fetches it in the page and displays a blob URL. Counts distinct image URLs including
 // CSS backgrounds and the sidebar, at naturalWidth × naturalHeight × 4; reports short sides,
 // server-reaching response body bytes and requests by route/variant, redirects, heap and URLs.
 // Checks the stored avatars, their decoded dimensions/sources, and the baseline's lack of any
@@ -44,6 +44,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
+import { THUMBNAIL_VERSION } from "../../shared/assetThumbnails.ts";
 import { chromePath, isolateContext, startMeasurementServer, unexpectedEgress } from "./stack.mjs";
 
 const AVATARS = 20;
@@ -170,6 +171,7 @@ const forceOriginals = () => {
             )
                 return src;
             url.searchParams.delete("w");
+            url.searchParams.delete("v");
             return src.startsWith("/") ? url.pathname + url.search + url.hash : url.href;
         });
     };
@@ -723,13 +725,13 @@ try {
                 `${label}: the service worker ${usingSw ? "controls" : "does not control"} the page`,
                 (await page.evaluate(() => !!navigator.serviceWorker?.controller)) === usingSw,
             );
-            const grid = page.locator("svg.lucide-layout-grid").first();
-            if (!(await grid.isVisible())) await page.locator("svg.lucide-list").first().click();
-            await grid.click();
-            await page.getByPlaceholder("Search").waitFor();
-            const firstRow = page.locator("button").filter({ has: page.locator("span", { hasText: /^Thumb 000$/ }) });
+            await page
+                .locator('[data-risu-home-section="recent-characters"]')
+                .getByRole("button", { name: "View all", exact: true })
+                .click();
+            const firstRow = page.getByRole("group", { name: thumbs[0].name, exact: true });
             await firstRow.waitFor({ state: "attached" });
-            const catalogRows = firstRow.locator("..").locator(":scope > button");
+            const catalogRows = firstRow.locator("..").locator(':scope > [role="group"]');
             check(`${label}: every character has a catalog row`, (await catalogRows.count()) === saved.size, {
                 rows: await catalogRows.count(),
                 stored: saved.size,
@@ -738,7 +740,7 @@ try {
             const rowState = (root) => {
                 const { top, bottom, width, height } = root.getBoundingClientRect();
                 return {
-                    name: root.querySelector("span")?.textContent,
+                    name: root.getAttribute("aria-label"),
                     connected: root.isConnected,
                     rect: { top, bottom, width, height },
                     iconStyle: root.querySelector(".ico")?.getAttribute("style") ?? null,
@@ -872,48 +874,44 @@ try {
             const decoded = inspected.images;
             await settle();
             const byUrl = new Map(decoded.map((image) => [image.url, image]));
-            /**
-             * The sw contract is every seeded catalog avatar decoded from ?w=256 at short side 256;
-             * checking the dimensions alone would also accept an incorrectly sourced image.
-             */
-            const avatarOk = thumbs.filter((character) => {
-                const urls = catalog.get(character.name) ?? [];
-                if (urls.length !== 1) return false;
+            const originals = mode === "sw-original";
+            const width = originals ? THUMB_WIDTH : 256;
+            const height = originals ? THUMB_HEIGHT : 384;
+            const expectedUrl = (character) => {
+                const asset = `${base}/api/asset/${Buffer.from(character.image).toString("hex")}`;
+                return originals ? asset : `${asset}?w=256&v=${THUMBNAIL_VERSION}`;
+            };
+            // Each fixture has distinct bytes. Reusing one decoded blob for several rows would hide
+            // a broken catalog and undercount image memory even if all variant requests succeeded.
+            const avatars = new Set();
+            for (const character of thumbs) {
+                const urls = catalog.get(character.name);
+                if (urls?.length !== 1) continue;
                 const image = byUrl.get(urls[0]);
-                if (!image) return false;
-                const original = `${base}/api/asset/${Buffer.from(character.image).toString("hex")}`;
-                if (mode === "sw") {
-                    return image.url === original + "?w=256" && Math.min(image.width, image.height) === 256;
-                }
-                return (
-                    (mode === "sw-original" ? image.url === original : image.url.startsWith("blob:")) &&
-                    image.width === THUMB_WIDTH &&
-                    image.height === THUMB_HEIGHT
-                );
-            }).length;
+                if (!image || image.width !== width || image.height !== height) continue;
+                const correctSource = usingSw ? image.url === expectedUrl(character) : image.url.startsWith("blob:");
+                if (correctSource) avatars.add(image.url);
+            }
+            const source = originals ? "originals" : usingSw ? "versioned thumbnails" : "thumbnail blobs";
             check(
-                `${label}: ${THUMB_AVATARS} catalog avatars decoded from ${mode === "sw" ? "?w=256 at short side 256" : mode === "sw-original" ? "originals at full size" : "blob: at full size"}`,
-                avatarOk === THUMB_AVATARS,
-                { decoded: avatarOk },
+                `${label}: ${THUMB_AVATARS} catalog avatars decoded from ${width}x${height} ${source}`,
+                avatars.size === THUMB_AVATARS,
+                { decoded: avatars.size },
             );
-            if (mode === "sw-original") {
+            if (originals) {
                 const variants = requests.filter((request) => assetUrl(request).searchParams.has("w"));
                 check(`${label}: no ?w= request by page or worker`, variants.length === 0, {
                     requests: variants.length,
                 });
-            } else if (mode === "sw") {
+            } else {
                 const requested = new Set(
                     measuredRequests
-                        .filter(
-                            (request) => request.serviceWorker() && assetUrl(request).searchParams.get("w") === "256",
-                        )
-                        .map((request) => assetUrl(request).pathname),
+                        .filter((request) => !!request.serviceWorker() === usingSw)
+                        .map((request) => request.url()),
                 );
                 check(
-                    `${label}: the worker requested ?w=256 for every catalog avatar`,
-                    thumbs.every((character) =>
-                        requested.has(`/api/asset/${Buffer.from(character.image).toString("hex")}`),
-                    ),
+                    `${label}: the ${usingSw ? "worker" : "page"} requested the versioned 256 variant for every catalog avatar`,
+                    thumbs.every((character) => requested.has(expectedUrl(character))),
                 );
             }
             const cdp = await context.newCDPSession(page);
