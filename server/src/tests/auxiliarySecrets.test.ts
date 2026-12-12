@@ -2,10 +2,10 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore } from "../data/resourceStore.ts";
+import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { REQUEST_HISTORY_SHARE_PATH } from "../../../shared/requestHistory.ts";
 import { createResourceTestClient, parseArchive, type ResourceTestClient } from "./testSupport.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 // Independent of WRITE_ONLY_KINDS: this is the public credential inventory, including readable siblings.
 const leaves = [
@@ -44,7 +44,6 @@ function withLeaves(value: (index: number) => unknown) {
 const stored = withLeaves(key);
 const masked = withLeaves((index) => ({ set: true, hint: String(index).padStart(4, "0") }));
 const servers: ResourceTestClient[] = [];
-const reader = createResourceStore({ file: ":memory:", kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
 beforeAll(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -53,7 +52,6 @@ afterEach(async () => {
     await Promise.all(servers.splice(0).map((s) => s.close()));
 });
 afterAll(() => {
-    reader.close();
     vi.restoreAllMocks();
 });
 async function server() {
@@ -77,9 +75,8 @@ async function read(s: ResourceTestClient) {
 async function storedSnapshot(s: ResourceTestClient) {
     const snapshot = await s.context.snapshots.snapshotNow();
     return JSON.parse(
-        reader
-            .readSnapshot(path.join(s.savePath, "backups", `${snapshot.id}.sqlite`))
-            .rows.find((r) => r.kind === "secrets")!.text,
+        readSnapshot(path.join(s.savePath, "backups", `${snapshot.id}.sqlite`)).rows.find((r) => r.kind === "secrets")!
+            .text,
     );
 }
 function expectKeys(data: Record<string, any>, value: (index: number) => unknown) {
@@ -250,7 +247,7 @@ describe("write-only auxiliary credentials", () => {
             for (const index of leaves.keys()) expect(database.indexOf(key(index))).toBe(-1);
             const file = path.join(s.rootDir, `archive-${partial}.sqlite`);
             writeFileSync(file, database);
-            const data = JSON.parse(reader.readSnapshot(file).rows.find((r) => r.kind === "secrets")!.text);
+            const data = JSON.parse(readSnapshot(file).rows.find((r) => r.kind === "secrets")!.text);
             expectKeys(data, () => "");
             expect(data).toMatchObject(siblings);
         }

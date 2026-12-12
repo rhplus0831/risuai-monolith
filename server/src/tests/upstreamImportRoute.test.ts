@@ -18,8 +18,7 @@ import {
     UPSTREAM_IMPORT_PREPARE_PATH,
     UPSTREAM_TOO_MANY_STAGED,
 } from "../../../shared/upstreamBackup.ts";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore } from "../data/resourceStore.ts";
+import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { UPSTREAM_ENCRYPTED_MESSAGE } from "../data/upstream/archive.ts";
 import { UpstreamImportError, type UpstreamImportRunner } from "../data/upstream/importRunner.ts";
 import { stageUpstreamImport } from "../data/upstream/importStage.ts";
@@ -29,6 +28,7 @@ import { createUpstreamImportStaging } from "../routes/backupsUpstream.ts";
 import { encodeBlockSave, encodeRawBlock } from "./fixtures/upstream/blockSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "./fixtures/upstream/database.ts";
 import { buildArchive, createResourceTestClient, hex, type ResourceTestClient } from "./testSupport.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 /**
  * The upstream RisuAI `.bin` import routes (`routes/backupsUpstream.ts`): prepare, commit, and cancel
@@ -90,8 +90,6 @@ const readAsset = async (s: ResourceTestClient, key: string) =>
 const character = (id: string) => ({ chaId: id, name: id, type: "character" });
 const lifecycle = (s: ResourceTestClient, phase: string) =>
     s.context.diagnostics.recent().filter((event) => event.kind === "lifecycle" && event.phase === phase);
-const validator = createResourceStore({ file: ":memory:", kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
-afterAll(() => validator.close());
 
 async function prepareRequest(
     s: ResourceTestClient,
@@ -413,8 +411,7 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         const backups = await listBackups(s);
         expect(backups).toHaveLength(1);
         expect(
-            validator
-                .readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`))
+            readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`))
                 .rows.filter((row) => row.kind === "characters")
                 .map((row) => row.id),
         ).toEqual(["z"]);
@@ -733,8 +730,7 @@ describe("changed since review", () => {
         // The replaced writes are in the safety snapshot.
         const backups = await listBackups(s);
         expect(
-            validator
-                .readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`))
+            readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`))
                 .rows.filter((row) => row.kind === "characters")
                 .map((row) => row.id),
         ).toEqual(["w", "v"]);

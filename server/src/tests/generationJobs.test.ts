@@ -26,7 +26,7 @@ import { createAuthStore } from "../routes/auth.ts";
 import { registerChatTrashRoutes } from "../routes/chatTrash.ts";
 import { registerGenerationRoutes } from "../routes/generations.ts";
 import type { AppEnv } from "../types.ts";
-import { installSnapshot } from "./stagedRestore.ts";
+import { installSnapshot, readSnapshot } from "./stagedRestore.ts";
 import { json, sleep, waitFor } from "./testSupport.ts";
 import {
     withResolvers,
@@ -1076,7 +1076,7 @@ describe("maintenance and shutdown", () => {
             gateActive: true,
             create: { ok: false, status: 503 },
         });
-        const rows = store.readSnapshot(path.join(snapshots.resolve(inside.safety.id)!)).messages;
+        const rows = readSnapshot(path.join(snapshots.resolve(inside.safety.id)!), kinds).messages;
         expect(rows.find((row) => row.id === "r")).toMatchObject({ data: expect.stringContaining("partial final") });
         // Admission reopens once the maintenance ends.
         expect(jobs.create({ kind: "send", context: context(), clientId: "tab" }, store.epoch()).ok).toBe(true);

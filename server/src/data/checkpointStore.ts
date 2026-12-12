@@ -156,26 +156,18 @@ type StagedCheckpoint = {
 /** What a checkpoint holds of the chat's structured memory (`readMemory`). */
 type CheckpointMemory = { captured: false } | { captured: true; texts: MemoryRowTexts };
 
-/** Validated snapshot rows, with stored JSON and page text unchanged; refs are rebuilt from manifests. */
-export type CheckpointSnapshotRows = {
-    readonly checkpoints: readonly (CheckpointRow & { chatSeq: number; chatRevision: string })[];
-    readonly pages: readonly { hash: string; text: string }[];
-    readonly policies: readonly (CheckpointPolicyState & { chatSeq: number })[];
-};
-
 /**
  * Where `walkCheckpointSnapshot` hands what it checked, as it reads it. Every page comes first, each
  * with a text that matches its hash, whether a checkpoint names it or not; `pageText` answers from what
  * the sink took, so a page's text is never read from the source twice. `hashes` of a checkpoint are the
- * pages it names, its memory chunks included. `end` closes a walk that found the tables, with the pages
- * the checkpoints name.
+ * pages it names, its memory chunks included. `end` closes a walk that found the tables.
  */
 export type CheckpointSnapshotSink = {
     page(hash: string, text: string): void;
     pageText(hash: string): string;
-    checkpoint(row: CheckpointSnapshotRows["checkpoints"][number], hashes: ReadonlySet<string>): void;
-    policy(row: CheckpointSnapshotRows["policies"][number]): void;
-    end(referenced: ReadonlySet<string>): void;
+    checkpoint(row: CheckpointRow & { chatSeq: number; chatRevision: string }, hashes: ReadonlySet<string>): void;
+    policy(row: CheckpointPolicyState & { chatSeq: number }): void;
+    end(): void;
 };
 
 function checkpointName(name: string): string {
@@ -977,7 +969,6 @@ export function walkCheckpointSnapshot(
     }
 
     const actualRefs = new Map<number, Set<string>>();
-    const referencedPages = new Set<string>();
     for (const [row, number] of rowsOf("checkpointPageRefs", "checkpointSeq, hash")) {
         const where = `checkpointPageRefs row ${number}`;
         if (typeof row.checkpointSeq !== "number" || !expectedRefs.has(row.checkpointSeq)) {
@@ -995,7 +986,6 @@ export function walkCheckpointSnapshot(
         }
         refs.add(row.hash);
         actualRefs.set(row.checkpointSeq, refs);
-        referencedPages.add(row.hash);
     }
     let checkpointRow = 0;
     for (const [seq, expected] of expectedRefs) {
@@ -1030,30 +1020,7 @@ export function walkCheckpointSnapshot(
             lastAutoTurns: row.lastAutoTurns,
         });
     }
-    sink.end(referencedPages);
-}
-
-/**
- * The checkpoint sink of `readSnapshotFile`: `rows()` after the walk holds the rows in memory, with only
- * the referenced pages, or undefined for an absent group or one without a checkpoint or a policy.
- */
-export function collectCheckpointRows(): { sink: CheckpointSnapshotSink; rows(): CheckpointSnapshotRows | undefined } {
-    const pageTexts = new Map<string, string>();
-    const checkpoints: CheckpointSnapshotRows["checkpoints"][number][] = [];
-    const policies: CheckpointSnapshotRows["policies"][number][] = [];
-    let pages: CheckpointSnapshotRows["pages"] = [];
-    return {
-        sink: {
-            page: (hash, text) => void pageTexts.set(hash, text),
-            pageText: (hash) => pageTexts.get(hash)!,
-            checkpoint: (row) => void checkpoints.push(row),
-            policy: (row) => void policies.push(row),
-            end: (referenced) => {
-                pages = [...referenced].map((hash) => ({ hash, text: pageTexts.get(hash)! }));
-            },
-        },
-        rows: () => (checkpoints.length === 0 && policies.length === 0 ? undefined : { checkpoints, pages, policies }),
-    };
+    sink.end();
 }
 
 /**

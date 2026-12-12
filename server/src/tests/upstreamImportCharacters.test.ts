@@ -23,6 +23,7 @@ import {
     type UpstreamConversion,
     type UpstreamConversionOptions,
 } from "../data/upstream/importDatabase.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 // The library half of the upstream `.bin` converter (characters, groups, chats, cold storage,
 // modules, plugins, plugin storage, assets), on synthetic objects only. Covers the character,
@@ -1587,7 +1588,7 @@ describe("convertUpstreamDatabase: recovery of malformed input", () => {
 });
 
 describe("convertUpstreamDatabase: the staged store (the import's hand-off)", () => {
-    it("writes into a fresh store in the documented order; backupTo's copy passes readSnapshot with upstream's chat orders", async () => {
+    it("writes into a fresh store in the documented order and preserves upstream's chat orders in the backup", async () => {
         const report = createUpstreamImportReport();
         const out = convert(fixture(), { cold: cold(), report, assetKeys: new Set(["assets/a.png"]) });
         const dir = mkdtempSync(path.join(os.tmpdir(), "risu-upstream-s4-"));
@@ -1625,7 +1626,7 @@ describe("convertUpstreamDatabase: the staged store (the import's hand-off)", ()
 
             const copy = path.join(dir, "copy.sqlite");
             await store.backupTo(copy);
-            const snapshot = store.readSnapshot(copy);
+            const snapshot = readSnapshot(copy, kinds);
             const ids = new Set(out.characters.map((character) => character.id));
             expect(snapshot.chats).toHaveLength(report.counts.chats);
             expect(snapshot.messages).toHaveLength(report.counts.messages);

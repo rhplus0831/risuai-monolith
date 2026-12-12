@@ -22,7 +22,7 @@ import {
     type ResourceStore,
     ResourceValidationError,
 } from "../data/resourceStore.ts";
-import { installSnapshot, stageSnapshot } from "./stagedRestore.ts";
+import { installSnapshot, readSnapshot, stageSnapshot } from "./stagedRestore.ts";
 
 // The normalization pass the store runs when it opens and inside `replaceAll`, materialization,
 // idempotence and stable ids across restarts, and the rollback when the pass fails.
@@ -782,7 +782,7 @@ describe("the pass inside replaceAll", () => {
 
         const store = open(path.join(dir, "resources.sqlite"));
         const before = observe(store);
-        const snapshot = store.readSnapshot(snapshotFile);
+        const snapshot = readSnapshot(snapshotFile, defaults);
         expect(snapshot.rows.map((row) => `${row.kind}/${row.id}`)).toEqual(["pluginStorage/main", "characters/c"]);
         const epoch = await installSnapshot(store, snapshotFile, defaults);
         expect(epoch).not.toBe(before.epoch);
@@ -830,7 +830,7 @@ describe("the pass inside replaceAll", () => {
         await source.backupTo(backupFile);
 
         const target = open(path.join(dir, "target.sqlite"));
-        const snapshot = target.readSnapshot(backupFile);
+        const snapshot = readSnapshot(backupFile, defaults);
         expect(snapshot.rows).toHaveLength(materialized.length);
         for (const row of snapshot.rows) {
             const original = rawRows(path.join(dir, "source.sqlite")).find((r) => r.kind === row.kind)!;
@@ -952,15 +952,15 @@ describe("non-finite numbers under a normalizer's JSON copy", () => {
         expect(store.get(variables, "main")).toEqual(variablesBefore);
     });
 
-    it("are refused by readSnapshot, naming the row", async () => {
+    it("are refused on snapshot read, naming the row", async () => {
         const dir = tempDir();
         const store = open(path.join(dir, "resources.sqlite"));
         const file = path.join(dir, "backup.sqlite");
         await store.backupTo(file);
-        expect(store.readSnapshot(file).rows).toHaveLength(materialized.length);
+        expect(readSnapshot(file, defaults).rows).toHaveLength(materialized.length);
         raw(file, "UPDATE resources SET data = ? WHERE kind = 'globalChatVariables'", '{"x":1e400}');
         const row = rawRows(file).findIndex((r) => r.kind === "globalChatVariables") + 1;
-        expect(() => store.readSnapshot(file)).toThrow(new ResourceValidationError(`row ${row}: ${message}`));
+        expect(() => readSnapshot(file, defaults)).toThrow(new ResourceValidationError(`row ${row}: ${message}`));
     });
 });
 

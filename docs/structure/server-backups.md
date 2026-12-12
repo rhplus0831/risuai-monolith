@@ -100,9 +100,10 @@ Realm bodies capped at 4 KiB).
 ### Validation
 
 `server/src/data/restore/stageValidatedSnapshot.ts` `stageValidatedSnapshot` uses `writeValidatedStore` as the staging
-entrypoint for the row walk. Upstream export uses the same walk through `readSnapshotFile`. Before `integrity_check`,
-the walk verifies the header and checks all tables, including skipped ones. It refuses generated columns, table checks
-and virtual tables. Partial and expression indexes must match the store's definitions, including the earlier unversioned
+entrypoint for the row walk. Restore validates checkpoint rows and stages their pages as it reads them. Upstream export
+uses the same walk through `readSnapshotFile`, which only counts checkpoints. Before `integrity_check`, the walk
+verifies the header and checks all tables, including skipped ones. It refuses generated columns, table checks and
+virtual tables. Partial and expression indexes must match the store's definitions, including the earlier unversioned
 memory writer indexes. Plain column indexes can vary. The walk pre-converts legacy character TTS keys with the startup
 converter before normalizing any rows, staging the changed characters and credential records and creating missing
 credential singletons. The source file stays unchanged. `server/src/data/restore/validateRunner.ts` defines worker and
@@ -225,8 +226,8 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 - Change the archive format: `server/src/data/archive.ts`, `planImport` and the export in `routes/backups.ts`,
   `BackupArchiveManifest`, and the client reader in `src/ts/drive/backuplocal.ts`; bump the manifest version.
 - Add a table a restore carries: put its DDL in a schema string `writeValidatedStore` shares with live open, its checks
-  in the walk (`walkSnapshotFile`), its row in the sinks (the staged writer's, and `readSnapshotFile`'s when a reader
-  uses it), and its copy in the install (`copyStagedChats`, `copyStagedMemory`, `copyStagedCheckpoints`, or
+  in the walk (`walkSnapshotFile`), its row in the sinks (the staged writer's, and `readSnapshotFile`'s when upstream
+  export uses it), and its copy in the install (`copyStagedChats`, `copyStagedMemory`, `copyStagedCheckpoints`, or
   `replaceAll`), through a seq map when it references a seq.
 
 ## Tests
@@ -235,6 +236,8 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 [slow-test table](test-harness.md#slow-test-table).
 
 - `restore.runner` replaces what stages a restore, and `upstreamImport.runner` runs an upstream prepare in process.
+- `server/src/tests/stagedRestore.ts` provides `readSnapshot` for inspecting all resource kinds with the export reader
+  and `stageSnapshot` for full restore validation, including checkpoint contents.
 - `backups.snapshots.test.ts` covers snapshot controls, restore and maintenance. `backups.chats.test.ts` covers chat,
   checkpoint and memory round trips. Both share the server setup in `server/src/tests/backupsHarness.ts`.
 - In `backups.test.ts`, export admission is `snapshots.exclusive`; staged-directory visibility alone does not prove it

@@ -3,8 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore } from "../data/resourceStore.ts";
+import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import {
     buildArchive,
     createResourceTestClient,
@@ -37,10 +36,7 @@ export function createBackupHarness() {
         return s;
     }
 
-    const reader = createResourceStore({ file: ":memory:", kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
-    afterAll(() => reader.close());
-
-    return { defaultServer, reader };
+    return { defaultServer };
 }
 
 export type Snapshot = { id: string; createdAt: string; size: number };

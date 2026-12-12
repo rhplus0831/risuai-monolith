@@ -14,6 +14,7 @@ import { createResourceStore, type ValidatedSnapshot } from "../data/resourceSto
 import { buildUpstreamDatabase, type UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
 import { convertUpstreamDatabase, type UpstreamConversion } from "../data/upstream/importDatabase.ts";
 import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 export type Root = Record<string, unknown>;
 type Entry = UpstreamReportEntry<string>;
@@ -330,7 +331,7 @@ export function createUpstreamExportHarness() {
                     db.close();
                 }
             }
-            return store.readSnapshot(file);
+            return readSnapshot(file, kinds);
         } finally {
             store.close();
         }
@@ -396,7 +397,7 @@ export function createUpstreamExportHarness() {
             dirs.push(dir);
             const file = path.join(dir, "staged.sqlite");
             await store.backupTo(file);
-            return store.readSnapshot(file);
+            return readSnapshot(file, kinds);
         } finally {
             store.close();
         }

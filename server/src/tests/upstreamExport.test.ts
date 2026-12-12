@@ -10,7 +10,7 @@ import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, DROPPED_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
 import { collectAssetReferences, collectUpstreamAssetReferences } from "../data/upstream/assetReferences.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { createResourceStore, readSnapshotFile } from "../data/resourceStore.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
 import { buildUpstreamDatabase, type UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
 import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { memoryRecords, projectionHistory, writeMemory } from "./memoryFixtures.ts";
@@ -29,6 +29,7 @@ import {
     seedLibrary,
     SELECT_A,
 } from "./upstreamExportHarness.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 const { snapshotOf, candidateSnapshot } = createUpstreamExportHarness();
 
@@ -523,13 +524,13 @@ describe("buildUpstreamDatabase: characters and chats", () => {
                 ],
             });
             await store.backupTo(file);
-            const empty = readSnapshotFile(file, kinds, { checkpoints: false });
+            const empty = readSnapshot(file, kinds);
             expect(excluded(exportOf(empty).report, "checkpoints")).toBeUndefined();
             expect(store.checkpoints.save("c", "k", "First", "manual")).not.toBeNull();
             expect(store.checkpoints.save("c", "k", "Second", "manual")).not.toBeNull();
             rmSync(file);
             await store.backupTo(file);
-            const captured = readSnapshotFile(file, kinds, { checkpoints: false });
+            const captured = readSnapshot(file, kinds);
             expect(captured).not.toHaveProperty("checkpoints");
             expect(excluded(exportOf(captured).report, "checkpoints")).toEqual({
                 code: "checkpoints",

@@ -1,11 +1,18 @@
-// Shared helpers for the tests that install a staged snapshot (not a test file itself).
+// Shared helpers for inspecting and installing snapshot files.
 import { DatabaseSync } from "node:sqlite";
 import { vi } from "vitest";
-import type { ResourceKindRegistry } from "../data/kinds.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKindRegistry } from "../data/kinds.ts";
+import { readSnapshotFile, type ResourceStore } from "../data/resourceStore.ts";
 import { type StagedFileReport, stageValidatedSnapshot } from "../data/restore/stageValidatedSnapshot.ts";
 
 export type StagedSnapshot = { file: string; report: StagedFileReport };
+
+const defaults = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+
+/** Inspect all resource kinds with the export reader. Use stageSnapshot for full restore validation. */
+export function readSnapshot(file: string, kinds = defaults) {
+    return readSnapshotFile(file, kinds, () => true);
+}
 
 let stagedFiles = 0;
 

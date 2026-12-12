@@ -37,6 +37,7 @@ import {
     writtenRows,
 } from "./backupsHarness.ts";
 import { buildArchive, hex, parseArchive, testRestoreRunner, waitFor, type ResourceTestClient } from "./testSupport.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 const scrub = vi.hoisted(() => ({
     start: undefined as ((options: WorkerOptions | undefined) => object) | undefined,
@@ -105,7 +106,7 @@ function holdScrubs() {
     };
 }
 
-const { defaultServer, reader } = createBackupHarness();
+const { defaultServer } = createBackupHarness();
 
 describe("POST /api/backups/export", () => {
     it("reports sorted unique missing references in a full backup without treating prose as an asset key", async () => {
@@ -171,7 +172,7 @@ describe("POST /api/backups/export", () => {
         expect(records[2].data).toEqual(Buffer.from("ALICE"));
         const extracted = path.join(s.rootDir, "partial.sqlite");
         writeFileSync(extracted, records[1].data);
-        const alice = reader.readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
+        const alice = readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
         expect(JSON.parse(alice.text).image).toBe("assets/alice.png");
     });
 
@@ -321,7 +322,7 @@ describe("POST /api/backups/export", () => {
         expect(records.slice(2).map((r) => r.data)).toEqual([Buffer.from("WEBP-A"), portrait, Buffer.from("KO")]);
         const extracted = path.join(s.rootDir, "extracted.sqlite");
         writeFileSync(extracted, records[1].data);
-        expect(writtenRows(reader.readSnapshot(extracted).rows).map((r) => r.id)).toEqual(["a"]);
+        expect(writtenRows(readSnapshot(extracted).rows).map((r) => r.id)).toEqual(["a"]);
         expect(readdirSync(tmpDir(s))).toEqual([]);
         // An export is not a retained snapshot.
         expect(await listBackups(s)).toEqual([]);
@@ -444,7 +445,7 @@ describe("POST /api/backups/export", () => {
         });
         const extracted = path.join(s.rootDir, "partial.sqlite");
         writeFileSync(extracted, records[1].data);
-        const alice = reader.readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
+        const alice = readSnapshot(extracted).rows.find((r) => r.kind === "characters" && r.id === "alice")!;
         expect(JSON.parse(alice.text).image).toBe("assets/new.png");
     });
 
@@ -659,9 +660,7 @@ describe("POST /api/backups/import", () => {
         const backups = await listBackups(target);
         expect(backups).toHaveLength(1);
         expect(
-            writtenRows(reader.readSnapshot(path.join(backupsDir(target), `${backups[0].id}.sqlite`)).rows).map(
-                (r) => r.id,
-            ),
+            writtenRows(readSnapshot(path.join(backupsDir(target), `${backups[0].id}.sqlite`)).rows).map((r) => r.id),
         ).toEqual(["z"]);
         expect(readdirSync(tmpDir(target))).toEqual([]);
         expect(

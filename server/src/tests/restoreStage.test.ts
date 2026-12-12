@@ -11,13 +11,12 @@ import { createKindRegistry, type ResourceKind } from "../data/kinds.ts";
 import {
     createResourceStore,
     NORMALIZATION_VERSION,
-    readSnapshotFile,
     ResourceValidationError,
     type ResourceStore,
 } from "../data/resourceStore.ts";
 import { stageValidatedSnapshot, verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
 import { memoryKinds, memoryRecords, memoryTables, writeMemory } from "./memoryFixtures.ts";
-import { INJECTED_COPY_FAILURE, installSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
+import { INJECTED_COPY_FAILURE, installSnapshot, readSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
 
 const characters: ResourceKind = { name: "characters", schemaVersion: 1, normalize: (v) => v };
 const single: ResourceKind = {
@@ -109,7 +108,7 @@ it("verifies the snapshot header and index definitions before integrity and the 
         db.close();
     }
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-    readSnapshotFile(source, kinds);
+    readSnapshot(source, kinds);
     const statements = prepare.mock.calls.map(([sql]) => sql);
     const integrity = statements.indexOf("PRAGMA integrity_check");
     expect(integrity).toBeGreaterThan(-1);
@@ -138,7 +137,7 @@ it.each([
         db.close();
     }
     const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
-    expect(() => readSnapshotFile(source, kinds)).toThrow(ResourceValidationError);
+    expect(() => readSnapshot(source, kinds)).toThrow(ResourceValidationError);
     expect(prepare).not.toHaveBeenCalledWith("PRAGMA integrity_check");
 });
 
@@ -921,7 +920,7 @@ it("restores two-column and declined snapshots with their records and loads a ch
             ]);
         }
         const originalBytes = readFileSync(source);
-        const snapshot = readSnapshotFile(source, kinds);
+        const snapshot = readSnapshot(source, kinds);
         expect(snapshot.memoryEvents?.map((row) => JSON.parse(row.data).summary)).toEqual([
             "Updated z",
             "Saved 한글 😀",
@@ -953,7 +952,7 @@ it("refuses a snapshot whose decline column is neither zero nor one", async () =
         const db = new DatabaseSync(source);
         db.prepare("UPDATE memory_state SET adoptionDeclined = ?").run(value);
         db.close();
-        expect(readSnapshotFile(source, kinds).memoryEvents).toBeNull();
+        expect(readSnapshot(source, kinds).memoryEvents).toBeNull();
         await expect(stageValidatedSnapshot(source, output, kinds)).rejects.toThrow(/invalid adoptionDeclined/);
     }
 });

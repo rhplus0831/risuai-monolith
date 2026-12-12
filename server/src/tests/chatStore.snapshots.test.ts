@@ -15,7 +15,13 @@ import {
     type WrittenChanges,
 } from "../data/resourceStore.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
-import { INJECTED_COPY_FAILURE, installSnapshot, stageSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
+import {
+    INJECTED_COPY_FAILURE,
+    installSnapshot,
+    readSnapshot,
+    stageSnapshot,
+    withFailingInstallCopy,
+} from "./stagedRestore.ts";
 import {
     registerChatStoreHooks,
     characters,
@@ -235,7 +241,7 @@ describe("snapshots", () => {
         const store = fileStore(dir, "live.sqlite", feed);
         populate(store);
         const file = await snapshotOf(dir, store);
-        const validated = store.readSnapshot(file);
+        const validated = readSnapshot(file, kinds);
         expect(writtenRows(validated.rows).map((r) => `${r.kind}/${r.id}`)).toEqual(["characters/c", "characters/d"]);
         expect(validated.chats.map((c) => [c.seq, c.characterId, c.id, c.revision, c.schemaVersion])).toEqual([
             // k: the create, then two fence ops, then four more (`populate`).
@@ -352,7 +358,7 @@ describe("snapshots", () => {
         });
         expect(messageIds(store, "k")).toEqual(["s", "a", "b", "c", "e"]);
         expect(
-            store.readSnapshot(await snapshotOf(dir, store, "after.sqlite")).messages.map((x) => x.position),
+            readSnapshot(await snapshotOf(dir, store, "after.sqlite"), kinds).messages.map((x) => x.position),
         ).toEqual([0, 1, 2, 3, 4, 0]);
 
         // A failing restore (its late copy fails) rolls back every table, the epoch, and the write
@@ -382,7 +388,7 @@ describe("snapshots", () => {
             file,
             "UPDATE messages SET position = position * 4000000000000000 - 5 WHERE chatSeq = 1",
         );
-        const validated = store.readSnapshot(crafted);
+        const validated = readSnapshot(crafted, kinds);
         expect(validated.messages.map((x) => [x.id, x.position])).toEqual([
             ["a", 0],
             ["b", 1],
@@ -402,7 +408,7 @@ describe("snapshots", () => {
         });
         expect(messageIds(store, "k")).toEqual(["s", "a", "b", "c", "e"]);
         const again = await snapshotOf(dir, store, "again.sqlite");
-        expect(store.readSnapshot(again).messages.map((x) => x.position)).toEqual([0, 1, 2, 3, 4, 0]);
+        expect(readSnapshot(again, kinds).messages.map((x) => x.position)).toEqual([0, 1, 2, 3, 4, 0]);
         // A position at the limit is compacted too, so the next append cannot overflow.
         const atLimit = tamper(file, `UPDATE messages SET position = ${Number.MAX_SAFE_INTEGER} WHERE id = 'c'`);
         await installSnapshot(store, atLimit, kinds);
@@ -410,18 +416,18 @@ describe("snapshots", () => {
         store.applyChanges({ chats: [group("k", k2, [{ op: "append", messages: [m("e")], anchor: { end: true } }])] });
         expect(messageIds(store, "k")).toEqual(["a", "b", "c", "e"]);
         const afterLimit = await snapshotOf(dir, store, "limit.sqlite");
-        expect(store.readSnapshot(afterLimit).messages.map((x) => x.position)).toEqual([0, 1, 2, 3, 0]);
+        expect(readSnapshot(afterLimit, kinds).messages.map((x) => x.position)).toEqual([0, 1, 2, 3, 0]);
 
         // Order rows need a positive, unique seq (a non-integer seq needs a constraint-free table; see
         // the malformed-rows test).
         for (const seq of ["-1", "0"]) {
             rejects(
-                () => store.readSnapshot(tamper(file, `UPDATE chatOrders SET seq = ${seq} WHERE characterId = 'c'`)),
+                () => readSnapshot(tamper(file, `UPDATE chatOrders SET seq = ${seq} WHERE characterId = 'c'`), kinds),
                 "chat order row 1: invalid seq or revision",
             );
         }
         rejects(
-            () => store.readSnapshot(tamper(file, "UPDATE chatOrders SET revision = 0 WHERE characterId = 'd'")),
+            () => readSnapshot(tamper(file, "UPDATE chatOrders SET revision = 0 WHERE characterId = 'd'"), kinds),
             "chat order row 2: invalid seq or revision",
         );
     });
@@ -583,7 +589,7 @@ describe("snapshots", () => {
             ],
         ];
         for (const [label, sql, message] of cases) {
-            rejects(() => store.readSnapshot(tamper(file, sql)), message);
+            rejects(() => readSnapshot(tamper(file, sql), kinds), message);
         }
         // Duplicate chat keys and order seqs need tables without their constraints.
         const loose = tamper(
@@ -593,7 +599,7 @@ describe("snapshots", () => {
              INSERT INTO chats SELECT * FROM chats2; DROP TABLE chats2;
              INSERT INTO chats VALUES (3, 'c', 'k', 1, 1, NULL);`,
         );
-        rejects(() => store.readSnapshot(loose), "chat row 3: duplicate chat");
+        rejects(() => readSnapshot(loose, kinds), "chat row 3: duplicate chat");
         // A non-integer position needs a table without STRICT.
         const looseMessages = tamper(
             file,
@@ -603,7 +609,7 @@ describe("snapshots", () => {
              INSERT INTO messages SELECT * FROM m2; DROP TABLE m2;
              UPDATE messages SET position = 1.5 WHERE id = 'x';`,
         );
-        rejects(() => store.readSnapshot(looseMessages), "message row 4: invalid or duplicate position");
+        rejects(() => readSnapshot(looseMessages, kinds), "message row 4: invalid or duplicate position");
         const looseOrders = tamper(
             file,
             `CREATE TABLE o2 AS SELECT * FROM chatOrders; DROP TABLE chatOrders;
@@ -611,14 +617,14 @@ describe("snapshots", () => {
              INSERT INTO chatOrders SELECT * FROM o2; DROP TABLE o2;
              UPDATE chatOrders SET seq = 1;`,
         );
-        rejects(() => store.readSnapshot(looseOrders), "chat order row 2: invalid seq or revision");
+        rejects(() => readSnapshot(looseOrders, kinds), "chat order row 2: invalid seq or revision");
         for (const seq of ["1.5", "'x'", "NULL"]) {
             const crafted = tamper(
                 looseOrders,
                 `UPDATE chatOrders SET seq = ${seq} WHERE characterId = 'd'; UPDATE chatOrders SET seq = 2 WHERE characterId = 'c'`,
             );
             // The `d` row sorts first with a NULL or text seq and last with 1.5; either way it is refused.
-            expect(() => store.readSnapshot(crafted), seq).toThrow(/chat order row [12]: invalid seq or revision/);
+            expect(() => readSnapshot(crafted, kinds), seq).toThrow(/chat order row [12]: invalid seq or revision/);
         }
         // The live data was never touched.
         expect(messageIds(store, "k")).toEqual(["a", "b", "c"]);
@@ -633,7 +639,7 @@ describe("snapshots", () => {
 
         // Older snapshot without chatRerollAttempts still validates and installs cleanly.
         const withoutJournalTable = tamper(file, "DROP TABLE chatRerollAttempts");
-        expect(store.readSnapshot(withoutJournalTable).messages.map((x) => x.id)).toEqual(["a", "b", "c", "x"]);
+        expect(readSnapshot(withoutJournalTable, kinds).messages.map((x) => x.id)).toEqual(["a", "b", "c", "x"]);
 
         // Settled attempt (target message already generationFinal = 1 or mismatched generationId) leaves row/meta untouched.
         const staleJournal = tamper(
@@ -643,7 +649,7 @@ describe("snapshots", () => {
                 entries: [["k", { before: "stale", last: "job" }]],
             })}')`,
         );
-        const staleRead = store.readSnapshot(staleJournal);
+        const staleRead = readSnapshot(staleJournal, kinds);
         expect(JSON.parse(staleRead.messages.find((x) => x.id === "a")!.data).data).toBe("a2");
         expect(staleRead.chats.find((c) => c.id === "k")!.revision).toBe(
             chat(store, "k")!.revision.split(":")[2] ? Number(chat(store, "k")!.revision.split(":")[2]) : 1,
@@ -707,7 +713,7 @@ describe("snapshots", () => {
             ],
         ];
         for (const [label, sql, message] of rerollCases) {
-            rejects(() => store.readSnapshot(tamper(file, sql)), message);
+            rejects(() => readSnapshot(tamper(file, sql), kinds), message);
         }
     });
 });

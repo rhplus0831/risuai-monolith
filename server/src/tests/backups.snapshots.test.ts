@@ -31,8 +31,9 @@ import {
     writtenRows,
 } from "./backupsHarness.ts";
 import { buildArchive, hex, testRestoreRunner, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
-const { defaultServer, reader } = createBackupHarness();
+const { defaultServer } = createBackupHarness();
 
 type Stored = { epoch: string; revision: string; data: unknown };
 
@@ -244,7 +245,7 @@ describe("POST /api/backups/:id/restore", () => {
         expect(readFileSync(path.join(backupsDir(s), "pins.json"), "utf8")).toBe(pinsBefore);
         // The safety snapshot holds the state from just before the restore.
         expect(
-            writtenRows(reader.readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`)).rows).map(
+            writtenRows(readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`)).rows).map(
                 (r) => `${r.kind}/${r.id}`,
             ),
         ).toEqual(["characters/a", "pluginStorage/main", "characters/b"]);

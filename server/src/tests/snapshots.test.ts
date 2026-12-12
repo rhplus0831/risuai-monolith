@@ -21,14 +21,13 @@ import type { Chat } from "../../../shared/database.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
 import {
     createResourceStore,
-    readSnapshotFile,
     ResourceBatchConflictError,
     ResourceValidationError,
     type ResourceStore,
 } from "../data/resourceStore.ts";
 import { createSnapshotManager, MaintenanceError, type SnapshotManager } from "../data/snapshots.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
-import { installSnapshot } from "./stagedRestore.ts";
+import { installSnapshot, readSnapshot, stageSnapshot } from "./stagedRestore.ts";
 import { createResourceTestClient, testRestoreRunner, sleep } from "./testSupport.ts";
 
 const docs: ResourceKind = { name: "docs", schemaVersion: 1, normalize: (input) => input };
@@ -107,7 +106,7 @@ describe("snapshot files", () => {
         const snapshot = await manager.snapshotNow();
         events.push("resolved");
         expect(events).toEqual(["file sync", "file close", "rename", "directory sync", "directory close", "resolved"]);
-        const copy = store.readSnapshot(path.join(backups, `${snapshot.id}.sqlite`));
+        const copy = readSnapshot(path.join(backups, `${snapshot.id}.sqlite`), kinds);
         expect(copy.rows.map(({ id, text }) => ({ id, data: JSON.parse(text) }))).toEqual([
             { id: "durable", data: { value: "complete" } },
         ]);
@@ -130,7 +129,7 @@ describe("snapshot files", () => {
         } finally {
             copy.close();
         }
-        expect(store.readSnapshot(path.join(backups, `${first.id}.sqlite`)).rows.map((r) => r.id)).toEqual(["a"]);
+        expect(readSnapshot(path.join(backups, `${first.id}.sqlite`), kinds).rows.map((r) => r.id)).toEqual(["a"]);
 
         vi.setSystemTime(new Date("2026-10-21T12:34:56.008Z"));
         const second = await manager.snapshotNow();
@@ -428,13 +427,13 @@ describe("checkpoint snapshots", () => {
         // A valid page with whitespace catches a restore that parses and reserializes stored row text.
         const pageText = JSON.stringify(saved[0].chat.message, null, 2);
         const input = tamper(snapshot, messagePages([pageText]));
-        const validated = store.readSnapshot(input);
-        expect(validated.checkpoints?.pages).toContainEqual({ hash: hash(pageText), text: pageText });
+        const staged = await stageSnapshot(input, defaults);
+        expect(pages(staged.file)).toContainEqual({ hash: hash(pageText), text: pageText });
 
         const later = store.checkpoints.save("c", "k", "After snapshot", "auto")!;
         store.checkpoints.writePolicy("c", "k", { autoEvery: 17, autoKeep: 9, lastAutoTurns: 99 });
         store.checkpoints.writePolicy("d", "k", null);
-        await installSnapshot(store, input, defaults);
+        store.replaceAll(staged.file, staged.report);
 
         for (const { characterId, checkpoint, chat, policy } of saved) {
             expect(store.checkpoints.list(characterId, "k")?.map((item) => item.id)).toEqual([checkpoint.id]);
@@ -480,10 +479,10 @@ describe("checkpoint snapshots", () => {
         await store.backupTo(snapshot);
         for (const sql of ["DROP TABLE chatCheckpointPolicy", "UPDATE checkpointPages SET text = text || ' '"]) {
             const invalid = tamper(snapshot, sql);
-            expect(() => readSnapshotFile(invalid, defaults)).toThrow(ResourceValidationError);
-            expect(() => store.readSnapshot(invalid)).toThrow(ResourceValidationError);
+            await expect(stageSnapshot(invalid, defaults)).rejects.toThrow(ResourceValidationError);
 
-            const live = readSnapshotFile(invalid, defaults, { checkpoints: false });
+            const live = readSnapshot(invalid, defaults);
+            expect(live.checkpointCount).toBe(2);
             expect(
                 live.rows.filter((row) => row.kind === "characters").map((row) => JSON.parse(row.text).chaId),
             ).toEqual(["c", "d"]);
@@ -548,7 +547,7 @@ describe("checkpoint snapshots", () => {
             })),
         });
         const before = state();
-        expect(() => store.readSnapshot(invalid)).toThrow(ResourceValidationError);
+        await expect(stageSnapshot(invalid, defaults)).rejects.toThrow(ResourceValidationError);
         expect(state()).toEqual(before);
         // `Buffer.equals`, not `toEqual`: the matcher walks a database file byte by byte, over a second per case.
         expect(readFileSync(invalid).equals(fileBefore)).toBe(true);
@@ -593,7 +592,7 @@ describe("periodic snapshots", () => {
         await tick(restarted.manager);
         const [snapshot] = restarted.manager.list();
         expect(restarted.manager.list()).toHaveLength(1);
-        expect(readSnapshotFile(path.join(backups, `${snapshot.id}.sqlite`), kinds).rows).toMatchObject([
+        expect(readSnapshot(path.join(backups, `${snapshot.id}.sqlite`), kinds).rows).toMatchObject([
             { id: "durable", text: JSON.stringify({ text: "Before restart" }) },
         ]);
         const schedulerFile = path.join(backups, "scheduler.json");
@@ -902,7 +901,7 @@ it("skips short-disk snapshot ticks, logs once, and resumes when capacity return
         free = diskNeeded(liveBytes(dir));
         await tick();
         expect(manager.list()).toHaveLength(1);
-        expect(store.readSnapshot(manager.resolve(manager.list()[0].id)!).rows).toContainEqual(
+        expect(readSnapshot(manager.resolve(manager.list()[0].id)!, kinds).rows).toContainEqual(
             expect.objectContaining({ id: "pending", text: JSON.stringify({ value: "must survive" }) }),
         );
         free = 0;

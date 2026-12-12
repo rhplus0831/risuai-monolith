@@ -17,7 +17,13 @@ import {
     ResourceValidationError,
 } from "../data/resourceStore.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
-import { INJECTED_COPY_FAILURE, installSnapshot, stageSnapshot, withFailingInstallCopy } from "./stagedRestore.ts";
+import {
+    INJECTED_COPY_FAILURE,
+    installSnapshot,
+    readSnapshot,
+    stageSnapshot,
+    withFailingInstallCopy,
+} from "./stagedRestore.ts";
 import { verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
 import { CHARACTER_TRASH_RETENTION_MS } from "../../../shared/characters.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
@@ -885,7 +891,7 @@ describe("snapshots", () => {
         const copy = path.join(dir, "copy.sqlite");
         await store.backupTo(copy);
         expect(readdirSync(dir).sort()).toEqual(["copy.sqlite", "live.sqlite", "live.sqlite-shm", "live.sqlite-wal"]);
-        expect(store.readSnapshot(copy)).toEqual({
+        expect(readSnapshot(copy, kinds)).toEqual({
             rows: [
                 { kind: "root", id: "b", revision: 1, schemaVersion: 1, text: '{"v":"b"}' },
                 { kind: "root", id: "a", revision: 2, schemaVersion: 1, text: '{"v":"a2"}' },
@@ -895,14 +901,13 @@ describe("snapshots", () => {
         // A fresh store's copy is a valid, empty snapshot.
         const empty = fileStore(dir, "empty.sqlite");
         await empty.backupTo(path.join(dir, "empty-copy.sqlite"));
-        expect(empty.readSnapshot(path.join(dir, "empty-copy.sqlite"))).toEqual({ rows: [], ...noChats });
+        expect(readSnapshot(path.join(dir, "empty-copy.sqlite"), kinds)).toEqual({ rows: [], ...noChats });
         store.close();
         await expect(store.backupTo(path.join(dir, "late.sqlite"))).rejects.toThrow("Resource store is closed");
     });
 
     it("refuses files that are not this store's layout: garbage, other versions, views, missing epoch, other columns", () => {
         const dir = tempDir();
-        const store = fileStore(dir);
         writeFileSync(path.join(dir, "garbage.sqlite"), "not a database at all, but long enough to have a header");
         writeFileSync(path.join(dir, "empty.sqlite"), "");
         const cases: [string, string, ResourceValidationError][] = [
@@ -968,14 +973,13 @@ describe("snapshots", () => {
             ],
         ];
         for (const [label, file, error] of cases) {
-            expect(() => store.readSnapshot(file), label).toThrow(error);
+            expect(() => readSnapshot(file, kinds), label).toThrow(error);
         }
-        expect(store.readSnapshot(craft(dir, "ok.sqlite", layout))).toEqual({ rows: [], ...noChats });
+        expect(readSnapshot(craft(dir, "ok.sqlite", layout), kinds)).toEqual({ rows: [], ...noChats });
     });
 
     it("checks every row: kind, schema version, id and singleton rules, uniqueness, seq and revision, JSON, and the normalizer", () => {
         const dir = tempDir();
-        const store = fileStore(dir);
         const withRows = (name: string, rows: string) =>
             craft(
                 dir,
@@ -999,18 +1003,19 @@ describe("snapshots", () => {
             ["later row", "(1, 'root', 'a', 1, 1, '1'), (5, 'root', 'b', 3, 1, 'x')", "row 2: data is not JSON"],
         ];
         for (const [label, rows, message] of cases) {
-            expect(() => store.readSnapshot(withRows(`${label.replace(/ /g, "-")}.sqlite`, rows)), label).toThrow(
+            expect(() => readSnapshot(withRows(`${label.replace(/ /g, "-")}.sqlite`, rows), kinds), label).toThrow(
                 new ResourceValidationError(message),
             );
         }
         // Rows come back in seq order, normalized and re-serialized; a retired kind's rows are skipped
         // unchecked.
         expect(
-            store.readSnapshot(
+            readSnapshot(
                 withRows(
                     "ok.sqlite",
                     "(7, 'root', 'b', 2, 1, '{\"b\": 1}'), (3, 'presets', 'p', 1, 2, '[]'), (5, 'customSidebarItems', 'main', 1, 9, '{')",
                 ),
+                kinds,
             ).rows,
         ).toEqual([
             { kind: "presets", id: "p", revision: 1, schemaVersion: 2, text: "[]" },
@@ -1028,7 +1033,7 @@ describe("snapshots", () => {
         source.put(presets, "p", [], null);
         const copy = path.join(dir, "source-copy.sqlite");
         await source.backupTo(copy);
-        const validated = store.readSnapshot(copy);
+        const validated = readSnapshot(copy, kinds);
 
         const oldEpoch = store.epoch();
         const oldToken = store.get(root, "old")!.revision;

@@ -3,10 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { encodeSecretPath, maskSecrets, type FlatSecretField, type SecretPath } from "../../../shared/llmSecrets.ts";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
-import { createResourceStore } from "../data/resourceStore.ts";
 import { createResourceTestClient, parseArchive, type ResourceTestClient } from "./testSupport.ts";
+import { readSnapshot } from "./stagedRestore.ts";
 
 // The write-only `llmSecrets`: the HTTP contract of the credential record. Every read route and the
 // PUT response answer the masked projection (`shared/llmSecrets.ts`); a plain resource write may
@@ -68,12 +67,10 @@ async function putRecord(s: ResourceTestClient, data: unknown) {
 }
 
 /** The plaintext rows of a server snapshot (the server's own read path): the stored record. */
-const reader = createResourceStore({ file: ":memory:", kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
-afterAll(() => reader.close());
 async function storedRecord(s: ResourceTestClient): Promise<Record<string, any> | undefined> {
     const snapshot = await s.context.snapshots.snapshotNow();
     const file = path.join(s.savePath, "backups", `${snapshot.id}.sqlite`);
-    const row = reader.readSnapshot(file).rows.find((r) => r.kind === "llmSecrets");
+    const row = readSnapshot(file).rows.find((r) => r.kind === "llmSecrets");
     return row ? (JSON.parse(row.text) as Record<string, any>) : undefined;
 }
 
@@ -632,7 +629,7 @@ describe("the downloaded archive and the server snapshot", () => {
         expect(database.indexOf("vertex@example.test")).toBe(-1);
         const extracted = path.join(s.rootDir, "extracted.sqlite");
         writeFileSync(extracted, database);
-        const rows = reader.readSnapshot(extracted).rows;
+        const rows = readSnapshot(extracted).rows;
         expect(rows.some((r) => r.kind === "llmSecrets")).toBe(false);
         expect(rows.some((r) => r.kind === "characters" && r.id === "a")).toBe(true);
         expect(rows.some((r) => r.kind === "ui")).toBe(true);

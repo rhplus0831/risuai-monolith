@@ -36,10 +36,11 @@ export type UpstreamExportStageResult = {
 export async function stageUpstreamExport(input: UpstreamExportStageInput): Promise<UpstreamExportStageResult> {
     // End the snapshot's lifetime before encoding: the projection is the only retained tree.
     const { db, assetKeys, report } = (() => {
-        const snapshot = readSnapshotFile(input.copyFile, createKindRegistry(DEFAULT_RESOURCE_KINDS), {
-            checkpoints: false,
-            retainKind: (kind) => kind.name === RESOURCE_KIND.characters || kind.singleton === true,
-        });
+        const snapshot = readSnapshotFile(
+            input.copyFile,
+            createKindRegistry(DEFAULT_RESOURCE_KINDS),
+            (kind) => kind.name === RESOURCE_KIND.characters || kind.singleton === true,
+        );
         return buildUpstreamDatabase(snapshot.rows, snapshot, { ...input.request, now: input.now });
     })();
     // Older clients use the inline bytes for generation and the asset ID for previews.

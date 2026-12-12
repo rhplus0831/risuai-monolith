@@ -31,10 +31,10 @@ import {
 } from "./backupsHarness.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { memoryKinds, memoryRecords, writeMemory } from "./memoryFixtures.ts";
-import { installSnapshot } from "./stagedRestore.ts";
+import { installSnapshot, readSnapshot } from "./stagedRestore.ts";
 import { createTestServer, parseArchive, type ResourceTestClient, TEST_INDEX_HTML } from "./testSupport.ts";
 
-const { defaultServer, reader } = createBackupHarness();
+const { defaultServer } = createBackupHarness();
 
 describe("chats in snapshots and archives", () => {
     type ChatsRead = { epoch: string; chats: ChatRecord[]; chatOrders: ChatOrderRecord[] };
@@ -227,7 +227,7 @@ describe("chats in snapshots and archives", () => {
             } finally {
                 snapshotDb.close();
             }
-            const validated = store.readSnapshot(copy);
+            const validated = readSnapshot(copy, kinds);
             expect(validated.chats).toHaveLength(2);
             store.applyChanges({
                 chats: [group("k", store.chatRevision("c", "k"), [{ op: "meta", set: { name: "Live edit" } }])],
@@ -336,7 +336,7 @@ describe("chats in snapshots and archives", () => {
         ]);
         // The safety snapshot holds the pre-restore chats.
         const backups = await listBackups(s);
-        const safety = reader.readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`));
+        const safety = readSnapshot(path.join(backupsDir(s), `${backups[0].id}.sqlite`));
         expect(safety.chats.map((c) => c.id)).toEqual(["k"]);
         expect(safety.messages.map((x) => x.id)).toEqual(["b", "n"]);
     });
@@ -349,7 +349,7 @@ describe("chats in snapshots and archives", () => {
         const records = parseArchive(archive);
         const extracted = path.join(source.rootDir, "extracted.sqlite");
         writeFileSync(extracted, records[1].data);
-        const snapshot = reader.readSnapshot(extracted);
+        const snapshot = readSnapshot(extracted);
         expect(snapshot.chats.map((c) => [c.id, c.revision])).toEqual([
             ["k", 3],
             ["k2", 1],
@@ -378,9 +378,9 @@ describe("chats in snapshots and archives", () => {
         expect(continued.chats[0].checkpoints).toEqual(["applied"]);
         // The target's previous chats are in its safety snapshot only.
         const backups = await listBackups(target);
-        expect(
-            reader.readSnapshot(path.join(backupsDir(target), `${backups[0].id}.sqlite`)).chats.map((c) => c.id),
-        ).toEqual(["zc"]);
+        expect(readSnapshot(path.join(backupsDir(target), `${backups[0].id}.sqlite`)).chats.map((c) => c.id)).toEqual([
+            "zc",
+        ]);
     });
 
     it("refuses a schema-version-1 database inside a manifest-version-2 archive, and at startup with a message naming the file", async () => {

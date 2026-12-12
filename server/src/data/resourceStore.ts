@@ -95,9 +95,7 @@ import type { MessageSearchHit } from "../../../shared/messageSearch.ts";
 import type { ChangeFeed } from "./changeFeed.ts";
 import {
     CHECKPOINT_SCHEMA_SQL,
-    type CheckpointSnapshotRows,
     type CheckpointSnapshotSink,
-    collectCheckpointRows,
     copyStagedCheckpoints,
     createCheckpointStagingSink,
     createCheckpointTables,
@@ -341,13 +339,11 @@ export type ResourceBatchOperation = {
 };
 
 /**
- * A snapshot's checked rows held in memory (`readSnapshotFile`); absent checkpoint rows mean no
- * checkpoints or policies. `memoryEvents` are the structured memory events in `seq` order, absent with
- * none, and null when the memory tables could not be read.
+ * A snapshot's checked rows for upstream export. `memoryEvents` are the structured memory events in
+ * `seq` order, absent with none, and null when the memory tables could not be read.
  */
 export type ValidatedSnapshot = {
     readonly rows: readonly { kind: string; id: string; revision: number; schemaVersion: number; text: string }[];
-    readonly checkpoints?: CheckpointSnapshotRows;
     readonly checkpointCount?: number;
     readonly memoryEvents?: readonly MemoryEventRow[] | null;
     /** Stored pages and threads, which the upstream export cannot carry. */
@@ -355,10 +351,10 @@ export type ValidatedSnapshot = {
 } & ChatSnapshotRows;
 
 /**
- * Where `walkSnapshotFile` hands each row it checked, as it reads them: resources, chats, messages,
- * chat orders, the checkpoint tables, then the memory tables. Without `checkpoints` or `memory`, those
- * tables are neither read nor checked. `memoryFailed` takes a failure of the memory walk, which then
- * ends the walk without failing it, what came before having passed; without it the failure is thrown.
+ * `walkSnapshotFile` passes checked rows to the sink in order, starting with resources, chats, messages
+ * and chat orders. It walks the checkpoint and memory rows only for their respective sinks. A reader
+ * can request `checkpointCount` independently. A memory walk failure goes to `memoryFailed` if supplied
+ * and otherwise propagates to the caller.
  */
 export type SnapshotSink = ChatSnapshotSink & {
     resource(row: ValidatedSnapshot["rows"][number]): void;
@@ -897,37 +893,31 @@ export function walkSnapshotFile(
 }
 
 /**
- * Reads and checks a snapshot file (`walkSnapshotFile`) into memory. `retainKind` filters the
- * collected resource rows after validation. With `checkpoints: false`,
- * only checkpoint rows are counted; their page payloads are neither read nor validated and the result
- * omits `checkpoints`. Of the memory
- * tables, which are walked and checked as in a restore, it keeps events for the upstream export's
- * projection and counts pages and threads for its omission report. A memory table problem must not stop it,
- * so unlike in a restore a failure there is no refusal: what the walk collected is dropped, and
- * `memoryEvents` is null. A refusal of any other table still throws.
+ * Reads a snapshot for upstream export. `retainKind` filters the resource rows after validation.
+ * The export counts checkpoints without reading their contents. It keeps memory events for projection
+ * and counts pages and threads for the omission report. If the memory walk fails, the reader discards
+ * those results and sets `memoryEvents` to null. Other validation errors still throw.
  */
 export function readSnapshotFile(
     file: string,
     kinds: ResourceKindRegistry,
-    options?: { checkpoints?: boolean; retainKind?: (kind: ResourceKind) => boolean },
+    retainKind: (kind: ResourceKind) => boolean,
 ): ValidatedSnapshot {
     const rows: ValidatedSnapshot["rows"][number][] = [];
     const chats: ValidatedSnapshot["chats"][number][] = [];
     const messages: ValidatedSnapshot["messages"][number][] = [];
     const chatOrders: ValidatedSnapshot["chatOrders"][number][] = [];
-    const collected = options?.checkpoints === false ? undefined : collectCheckpointRows();
     const memoryEvents: MemoryEventRow[] = [];
     const memoryCounts = { pages: 0, threads: 0 };
     let memoryFailed = false;
     let checkpointCount = 0;
     walkSnapshotFile(file, kinds, {
         resource(row) {
-            if (!options?.retainKind || options.retainKind(kinds.get(row.kind)!)) rows.push(row);
+            if (retainKind(kinds.get(row.kind)!)) rows.push(row);
         },
         chat: (row) => void chats.push(row),
         message: (row) => void messages.push(row),
         chatOrder: (row) => void chatOrders.push(row),
-        checkpoints: collected?.sink,
         checkpointCount: (count) => {
             checkpointCount = count;
         },
@@ -946,13 +936,11 @@ export function readSnapshotFile(
             memoryFailed = true;
         },
     });
-    const checkpoints = collected?.rows();
     return {
         rows,
         chats,
         messages,
         chatOrders,
-        ...(checkpoints ? { checkpoints } : {}),
         ...(checkpointCount > 0 ? { checkpointCount } : {}),
         ...(memoryFailed ? { memoryEvents: null } : memoryEvents.length > 0 ? { memoryEvents } : {}),
         ...(!memoryFailed && (memoryCounts.pages > 0 || memoryCounts.threads > 0) ? { memoryCounts } : {}),
@@ -4650,11 +4638,6 @@ export function createResourceStore(options: {
             } finally {
                 copy.close();
             }
-        },
-
-        /** Reads and checks a snapshot file with this store's registered kinds. */
-        readSnapshot(file: string): ValidatedSnapshot {
-            return readSnapshotFile(file, kinds);
         },
 
         /**
