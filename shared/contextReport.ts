@@ -185,7 +185,7 @@ export type ContextReport = {
      * present only when no memory step ran (`contextTrim` in `server/src/prompt/assemble.ts`).
      */
     trim?: {
-        /** maxContext − currentTokens after the trim loop, plus leading blank counts, minus tool schemas. */
+        /** maxContext − currentTokens after trimming, plus leading blanks, minus tool schema and Request Interception tokens. */
         headroom: number;
         /**
          * The non-blank entries the next send's trim loop would drop first, in order, at most 8:

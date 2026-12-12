@@ -12,8 +12,9 @@
 
     /*
      * The chat screen of a selected character whose chat is not open (`selection.chatOpen`): the
-     * character's name and a button that opens its last selected chat. A chat opens from here, from the
-     * sidebar's chat list, from a pinned chat (`openPinnedChat`), or from a chat route (`openRoute`).
+     * character's name and a button that opens its last selected chat. Other openers include the sidebar,
+     * pinned chats (`openPinnedChat`), chat routes (`openRoute`), jumps from bookmarks, memos and Structured
+     * Memory citations, and the remote host when it handles a send.
      */
     let { character }: Props = $props();
     const recentId = $derived(selectedChatId(character.chaId));

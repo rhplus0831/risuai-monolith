@@ -18,9 +18,9 @@ export const MESSAGE_SEARCH_PATH = "/api/chats/search";
 export const MESSAGE_SEARCH_MIN_QUERY = 2;
 /** Maximum normalized query length in code points. */
 export const MESSAGE_SEARCH_MAX_QUERY = 200;
-/** Hits per page when `limit` is absent, and the most a page holds (a larger `limit` is clamped). */
+/** Hits requested per page when `limit` is absent. */
 export const MESSAGE_SEARCH_DEFAULT_LIMIT = 30;
-/** Maximum number of hits requested in one page. */
+/** Maximum hits per page. The server clamps a larger `limit` to this value. */
 export const MESSAGE_SEARCH_MAX_LIMIT = 100;
 
 /**

@@ -83,7 +83,7 @@
         chatRef: ChatRef;
         /** The composer row's height: the line above it moves as it grows, so an open popover follows. */
         height: string;
-        /** The composer text (shared across chats), for the displacement estimate. */
+        /** The displayed chat's main composer text, used to estimate displacement. */
         draft?: string;
         /** A send or job runs in the chat: no estimate. */
         generating?: boolean;
