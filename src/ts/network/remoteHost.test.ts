@@ -466,7 +466,7 @@ describe("remote host sends", () => {
         assert(last?.state === "done" && Array.isArray(last.result?.reports));
         expect(last.result).toMatchObject({ ...end, ok: false, truncated: true, reports: [{ kind: "error" }] });
         const shortened: unknown = last.result.reports[0].text;
-        assert.isString(shortened);
+        assert(typeof shortened === "string");
         expect(shortened.length).toBeGreaterThan(0);
         expect(shortened.length).toBeLessThan(text.length);
         expect(text.startsWith(shortened)).toBe(true);
