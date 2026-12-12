@@ -180,7 +180,6 @@ export const localModels = {
         bgeM3Ko: "HyperBlaze/BGE-m3-ko",
         bgeM3KoGPU: "HyperBlaze/BGE-m3-ko",
     } as Record<string, string>,
-    gpuModels: ["MiniLMGPU", "nomicGPU", "bgeSmallEnGPU", "bgem3GPU", "multiMiniLMGPU", "bgeM3KoGPU"],
 };
 
 const openAIModels: Record<string, string> = {
@@ -1023,10 +1022,6 @@ export class HypaProcesser {
         ]);
 
         return result;
-    }
-
-    similarityCheck(query1: number[], query2: number[]) {
-        return similarity(query1, query2);
     }
 
     /** The cached chunks for the HypaV3 subclass. */
