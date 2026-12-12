@@ -244,8 +244,13 @@ presence see [generation channels](server-generation.md#generation-channels).
   [LLM requests](llm-requests.md#tests) for provider loops.
 - `src/ts/storage/tests/{chatWindowClient,characterVersions}.test.ts` cover paged RisuAccess reads and pin checks.
   `e2e/lazyChats.spec.ts` calls the host directly without a page size. No MCP tests are tagged `slow`.
-- `mcplib.test.ts` uses a fake `fetchNative`. `mcplibStreams.test.ts` controls SSE streams and `mcpLeases.test.ts` gates
-  calls to a fake `MCPClient`.
+- `src/ts/process/mcp/tests/mcpTransport.ts` gives `mcplib.test.ts` and `mcplibStreams.test.ts` separate fake
+  `fetchNative` request logs. Use `streamOf` to supply SSE chunks and observe cancellation.
+- `mcpLeases.test.ts` gates calls to a fake `MCPClient`. `toolCallStore.test.ts` checks remembered markers against chat
+  metadata.
+- `src/ts/process/mcp/risuaccess/tests/writerHarness.ts` controls confirmation dialogs for `characters.test.ts` and
+  `moduleWriters.test.ts`. Its `unchangedEach` helper flushes the real save adapter after each refused action and checks
+  the tab state, server records and batch count for changes.
 - `server/src/tests/mcp.test.ts` covers client transports and OAuth with injected `fetch`. `mcp.jobTools.test.ts` covers
   the registry, job tool set, and owner callbacks. `mcpInternal.test.ts` covers internal tools over a real store.
   `mcpSse.test.ts` covers the shared framing in `shared/mcp/sse.ts` alone.

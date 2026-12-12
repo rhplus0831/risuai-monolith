@@ -112,10 +112,12 @@ folder; the original captures and the reviewed deltas remain separate.
   `/dragon`). `prompts.json` (`lore`) shows the two regex entries absent from the prompt. The fixed
   behavior is recorded in `deltas/lore-regex-fix.json`, and the client-side pin
   `src/ts/process/lorebookRegexBaseline.test.ts` now asserts the fixed behavior through it.
-- **`decodeToolCall`** (`src/ts/process/mcp/mcp.ts`) and **the MCP OAuth refresh**
-  (`src/ts/process/mcp/mcplib.ts`, `oauthLogin`) are pure client functions, so they are pinned as
-  Vitest tests against the client code instead of browser fixtures:
-  `src/ts/process/mcp/tests/baselineDefects.test.ts`. The client implementations now pass these cases.
+- **Remembered MCP calls.** The Vitest suite `src/ts/process/mcp/tests/toolCallStore.test.ts` exercises
+  `encodeToolCall` and `decodeToolCall` in `src/ts/process/mcp/mcp.ts` against per-chat records, including a marker
+  missing its opening tag.
+- **MCP OAuth refresh.** The Vitest suite `src/ts/process/mcp/tests/mcplib.test.ts` exercises `oauthLogin` in
+  `src/ts/process/mcp/mcplib.ts` with scripted replies. It checks a successful refresh without rotation and the return
+  to discovery after a failed status or an unusable token response.
 
 ## Other behavior worth knowing when comparing
 

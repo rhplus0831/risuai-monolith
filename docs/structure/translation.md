@@ -347,8 +347,13 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   [rendering tests](cbs-rendering/display.md#tests) for bilingual styles.
 - For sentence grouping, provider controls, JSON cache import and preset steps run
   `pnpm --silent test:agent src/ts/parser/tests/sentenceBreaks.test.ts src/ts/setting/translationSettingsData.test.ts src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts`.
-- `translationExport.test.ts` checks the exported chat's bindings, callbacks and snapshot. `storedTranslation.test.ts`
-  controls the save, POST and refresh separately to exercise the tab's queue, edit checks and follows.
+- `translationExport.test.ts` checks bindings, callbacks, the card snapshot and the masked HTML download for saved and
+  unsaved chats. `storedTranslation.test.ts` controls the save, POST, confirmation and refresh separately to exercise
+  the tab's queue, edit checks and follows.
+- For `.risutl` files, `presets.test.ts` uses identity transforms for encryption and RPack to construct malformed inputs
+  and check version selection. `presetsCodec.test.ts` runs encrypted round trips and checks the wire payload. Both use
+  `withoutIds` from `src/ts/translator/tests/presetFields.ts` to omit generated preset and step IDs while comparing
+  profile references.
 - `server/src/tests/translate.test.ts` documents its real-app `Echo` harness. `server/src/tests/translateHarness.ts`
   `createTranslationRunnerHarness` drives the runner with fake LLM requests, token counts and maintenance gate for
   `translate.runner.test.ts` and `translate.pipeline.test.ts`.

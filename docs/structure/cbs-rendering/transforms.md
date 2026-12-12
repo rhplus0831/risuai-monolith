@@ -231,7 +231,10 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - `src/ts/parser/tests/transformClientHarness.ts` fakes requests and time for `transformClient.test.ts` and
   `transformClient.reload.test.ts`. It controls binding retry through unacknowledged work and locking through
   `transformReactive.svelte.ts`. `transformClient.handlerFence.test.ts` changes plugin arguments between calls.
-- `src/ts/parser/tests/transformResults.test.ts` runs the IndexedDB mirror on `fake-indexeddb`.
+- `src/ts/parser/tests/{transformClient.reload,transformResults}.test.ts` use `setupTransformIndexedDB` from
+  `src/ts/parser/tests/transformIndexedDb.ts` to share a `fake-indexeddb` mirror across simulated pages in one test. Its
+  `drain` waits for database opens and transactions without advancing the app clock. Teardown stops the registered
+  writers.
 - `src/lib/ChatScreens/Chat.settledRender.svelte.test.ts` holds transform replies to drive cache confirmation, chat
   acknowledgement and whole-reply lock transitions.
 - `e2e`: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts e2e/transformGolden.spec.ts`. The golden spec

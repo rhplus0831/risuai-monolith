@@ -136,10 +136,11 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - `server/src/tests/cbsLimitsJobs.test.ts` drives the job channel against a fake provider to check that a CBS budget
   error stops the job at the failing stage.
 - `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.
-- Compare `src/ts/parser/tests/chatML.test.ts` (skips and FIXMEs) with `server/src/tests/thoughts.test.ts` for
-  `<Thoughts>` extraction. Within each part, both splitters take everything between the first opening and last closing
-  tag as one capture. A lone empty block stays intact. Two empty blocks produce a capture containing the intervening
-  tags.
+- `src/ts/parser/tests/chatML.test.ts` checks role separators even when messages omit `<|im_end|>`. A final bare
+  `assistant` stays user content.
+- Compare that suite with `server/src/tests/thoughts.test.ts` for `<Thoughts>` extraction. Within each part, both
+  splitters take everything between the first opening and last closing tag as one capture. A lone empty block stays
+  intact. Two empty blocks produce a capture containing the intervening tags.
 
 See [message rendering](display.md#tests) for the parser suite and editor tests. Many registry functions have no direct
 tests.

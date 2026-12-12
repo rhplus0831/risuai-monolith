@@ -133,10 +133,12 @@
   For imports and card round trips add `src/ts/characterCardsRoundTrip.test.ts` and run
   `pnpm --silent test:agent src/lib/Setting/Pages/Module/ModuleMenu.assets.test.ts src/ts/process/modulesImportPrepare.test.ts`.
 - `pnpm --silent test:agent --e2e e2e/chatLoreOverrides.spec.ts` checks persistence, orphan refusal and folder Off.
-- Lore editor tests use real records and chat drafts. The SortableJS fake in `LoreBookList.test.ts` records options and
-  lifecycle, including re-enabling drag after the filter clears.
-- Not tested: the performance cost of lorebook drag sorting, and a completed reorder through `onEnd` after the lorebook
-  filter clears.
+- Lore editor tests use real records and chat drafts. `LoreBookList.test.ts` holds a bulk deletion confirmation open to
+  check that a send starting during the dialog protects linked entries.
+- The SortableJS fake in `LoreBookList.test.ts` records options and lifecycle. After clearing the filter, the test
+  checks that drag is enabled, moves a DOM row, calls the captured `onEnd` and checks both the character's `globalLore`
+  order and the rendered rows.
+- The editor suite does not measure the performance cost of lorebook drag sorting.
 
 ## Known Hazards
 

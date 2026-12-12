@@ -377,6 +377,11 @@ Look for component contracts in their `<script>` headers and module contracts in
   out over the backdrop). `backdropDismiss.test.ts` covers the helper; tests press with `press` from
   `src/ts/tests/pointerPress.ts`.
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
+- `changeSelect` in `src/lib/UI/tests/changeSelect.ts` dispatches a single-select change in happy-dom. During dispatch
+  it answers Svelte's `:checked` lookup from `selectedIndex`. Callers flush component updates as needed.
+- `PreviewObserver` in `src/lib/UI/tests/previewObserver.ts` controls visibility in `LazyCharImage.test.ts` and
+  `LazyFileSrc.test.ts`. The file preview tests check that the component releases its hold and ignores late results
+  after a path change or unmount.
 - `src/lib/Others/MonacoEditor.test.ts` stubs Monaco and its workers to check the editor options.
   `src/lib/Others/PopupEditor.backdrop.test.ts` drives presses across the editor boundary.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
