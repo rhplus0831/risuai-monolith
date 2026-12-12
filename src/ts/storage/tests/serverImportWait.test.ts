@@ -15,7 +15,7 @@ import { NEXT_DIALOG_GAP_MS } from "../../alertQueue";
 import { deferred } from "../../checkpoints/tests/checkpointServer";
 import { REALM_TERMS_VERSION } from "../../realmTerms";
 import { cardV3, charx } from "./importFixtures";
-import { bootMutations, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "./mutationStoresHarness";
 
 const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("../serverAuth").authFetch>() }));
 vi.mock("../serverAuth", async () => (await import("./serverAuthMock")).createServerAuthMock({ authFetch }));
@@ -74,8 +74,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-    tab.sync.stopResourceSync();
-    tab.fake.close();
+    mutationSync.stopAll();
+    tab?.fake.close();
     vi.clearAllTimers();
     authFetch.mockReset();
     vi.useRealTimers();

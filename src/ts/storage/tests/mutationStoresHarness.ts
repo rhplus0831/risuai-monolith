@@ -151,11 +151,18 @@ export async function bootMutations(install: (server: StoreBackedServer) => void
     selectionModule.selectCharacter(null);
     chat.initializeChats();
     fake.requests.length = 0;
-    // Also cover callers without explicit teardown and boots that fail before handing back the graph.
+    // Keep a fallback in case normal teardown is interrupted.
     onTestFinished(mutationSync.stopAll);
-    mutationSync.start(sync);
-    await tick();
-    await sync.flushResources();
+    try {
+        mutationSync.start(sync);
+        await tick();
+        await sync.flushResources();
+    } catch (error) {
+        // The caller has no boot result to clean up. Keep any other tabs in this test running.
+        sync.stopResourceSync();
+        fake.close();
+        throw error;
+    }
     fake.requests.length = 0;
 
     const { settings, activePreset, activeModelPreset, activePersona } = settingsViews;
