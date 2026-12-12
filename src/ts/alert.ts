@@ -47,7 +47,6 @@ export interface alertData {
         | "hypaV2"
         | "selectModule"
         | "chatOptions"
-        | "pukmakkurit"
         | "branches"
         | "progress"
         | "requestlogs"

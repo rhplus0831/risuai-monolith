@@ -126,7 +126,7 @@ const TOO_MUCH_TOKEN = "Error: The minimum required token is greater than the ma
 /** Whether a prompt entry has text or multimodals, so it counts in the final recheck and the no-memory trim question. */
 const keptEntry = (chat: OpenAIChat) => chat.content !== "" || (chat.multimodals?.length ?? 0) > 0;
 
-/** `prebuiltAssetCommand` of `src/ts/util.ts`. */
+/** Default image instructions for characters with `prebuiltAssetCommand` enabled. */
 const PREBUILT_ASSET_COMMAND = `
 <Image Tag Instruction>Insert HTML image tags between paragraphs based on context.
 Set src as keywords from the list below that matches current character, outfit, situation sentiment and etc.

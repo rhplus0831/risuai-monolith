@@ -2,33 +2,13 @@ import { clearHtmlToImageResourceCache } from "./process/files/htmlToImageDataUr
 import { THUMBNAIL_VERSION } from "../../shared/assetThumbnails.ts";
 import { selectedCharacter } from "./storage/characterStore.svelte";
 import { settings } from "./storage/settingsViews.svelte";
-import { checkNullish, sleep } from "./util";
-import { v4 as uuidv4, v4 } from "uuid";
-import { get } from "svelte/store";
-import { defaultSdDataFunc, appVer, appSubVer } from "./storage/database.svelte";
-import {
-    botMakerMode,
-    loadedStore,
-    LoadingStatusState,
-    ReloadGUIPointer,
-    bodyIntercepterStore,
-    PlaygroundStore,
-    OpenRealmStore,
-} from "./stores.svelte";
-import { loadPlugins } from "./plugins/plugins.svelte";
-import { alertConfirm, alertError, alertMd, alertNormal, waitAlert } from "./alert";
+import { sleep } from "./util";
+import { v4 as uuidv4 } from "uuid";
+import { appVer, appSubVer } from "./storage/database.svelte";
+import { ReloadGUIPointer, bodyIntercepterStore, PlaygroundStore, OpenRealmStore } from "./stores.svelte";
 import { hasher } from "./parser/parser.svelte";
 import { markTransient } from "./parser/renderErrors";
-import { characterURLImport } from "./characterCards";
-import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
-import {
-    isActiveChat,
-    activeChatList,
-    currentChatRef,
-    ensureChat,
-    selectChat,
-    type ChatRef,
-} from "./storage/chatStore.svelte";
+import { isActiveChat, activeChatList, ensureChat, selectChat, type ChatRef } from "./storage/chatStore.svelte";
 import { canSelectCharacter, selectCharacter, setChatOpen } from "./storage/selection.svelte";
 import {
     readAsset,
@@ -41,11 +21,6 @@ import {
     type AssetRequestOptions,
     type AssetWriteItem,
 } from "./storage/assetClient";
-import { updateAnimationSpeed } from "./gui/animation";
-import { updateColorScheme, updateTextThemeAndCSS } from "./gui/colorscheme";
-import { language } from "src/lang";
-import { updateGuisize } from "./gui/guisize";
-import { moduleUpdate } from "./process/modules";
 import { isLocalNetworkUrl } from "./network/localNetwork";
 import { authFetch, getNodeServerProxyAuth } from "./storage/serverAuth";
 import { aiDisclosureEnabled } from "./platform";
@@ -1139,20 +1114,6 @@ async function fetchWithProxy(url: string, arg: GlobalFetchArgs): Promise<Global
 }
 
 /**
- * Regular expression to match backslashes.
- *
- * @constant {RegExp}
- */
-const re = /\\/g;
-
-/** Returns the final path segment after converting backslashes to slashes; a trailing separator yields "". */
-export function getBasename(data: string) {
-    const splited = data.replace(re, "/").split("/");
-    const lasts = splited[splited.length - 1];
-    return lasts;
-}
-
-/**
  * The `characterOrder` mutation from `src/ts/storage/characterOrder.ts`, kept on this facade for
  * `src/ts/characters.ts` and the plugin API in `src/ts/plugins/apiV3/v3.svelte.ts`.
  */
@@ -1172,22 +1133,6 @@ export function openURL(url: string) {
     // `noopener`: the new page gets no `window.opener`, and a same-origin page opened this way starts
     // with its own `sessionStorage` instead of a copy of this tab's (the live-page claim counts tabs).
     window.open(url, "_blank", "noopener,noreferrer");
-}
-
-/**
- * Converts FormData to a URL-encoded string.
- *
- * @param {FormData} formData - The FormData to convert.
- * @returns {string} The URL-encoded string.
- */
-function formDataToString(formData: FormData): string {
-    const params: string[] = [];
-
-    for (const [name, value] of formData.entries()) {
-        params.push(`${encodeURIComponent(name)}=${encodeURIComponent(value.toString())}`);
-    }
-
-    return params.join("&");
 }
 
 /**
@@ -1289,11 +1234,7 @@ function blobDownload(filename: string) {
     }).getWriter();
 }
 
-/**
- * Streams a download through the app worker, with a local Blob fallback. `writeBackup` frames each record as a native-endian
- * Uint32 UTF-8 basename byte length, basename bytes, Uint32 data byte length, then data bytes;
- * `write` instead passes bytes through unchanged.
- */
+/** Streams bytes unchanged through the app worker, with a local Blob fallback. */
 export class LocalWriter {
     writer: WritableStreamDefaultWriter;
 
@@ -1308,22 +1249,6 @@ export class LocalWriter {
     async init(name = "Binary", ext = ["bin"], signal?: AbortSignal): Promise<boolean> {
         this.writer = await openDownload(name + "." + ext[0], signal);
         return true;
-    }
-
-    /**
-     * Writes backup data to the file.
-     *
-     * @param {string} name - The name of the backup.
-     * @param {Uint8Array} data - The data to write.
-     */
-    async writeBackup(name: string, data: Uint8Array): Promise<void> {
-        const encodedName = new TextEncoder().encode(getBasename(name));
-        const nameLength = new Uint32Array([encodedName.byteLength]);
-        await this.writer.write(new Uint8Array(nameLength.buffer));
-        await this.writer.write(encodedName);
-        const dataLength = new Uint32Array([data.byteLength]);
-        await this.writer.write(new Uint8Array(dataLength.buffer));
-        await this.writer.write(data);
     }
 
     /**

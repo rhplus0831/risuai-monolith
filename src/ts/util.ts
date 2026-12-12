@@ -4,9 +4,6 @@ import { chatEntry, currentChatRef } from "./storage/chatStore.svelte";
 import { settings, activePreset, tabPersonaRecord } from "./storage/settingsViews.svelte";
 import { createBlankChar, getCharImage } from "./characters";
 import { isIOS } from "src/ts/platform";
-import type { Attachment } from "svelte/attachments";
-import { mount, unmount, type Snippet } from "svelte";
-import PopupList from "src/lib/UI/PopupList.svelte";
 
 /**
  * Client presentation helpers, file pickers, text/byte conversions and browser storage utilities.
@@ -19,11 +16,11 @@ import PopupList from "src/lib/UI/PopupList.svelte";
  */
 
 /** Shared with the server so CBS and lore pick the same random values. */
-export { pickHashRand, sfc32 } from "../../shared/hashRand.ts";
+export { pickHashRand } from "../../shared/hashRand.ts";
 /** Shared parser for sidebar-toggle prompt syntax. */
 export { parseToggleSyntax } from "../../shared/prompt/toggles.ts";
 /** Sidebar-toggle records returned by shared/prompt/toggles.ts. */
-export type { sidebarToggle, sidebarToggleGroup, sidebarToggleGroupEnd } from "../../shared/prompt/toggles.ts";
+export type { sidebarToggle, sidebarToggleGroup } from "../../shared/prompt/toggles.ts";
 
 /** Resolves after a timeout of ms milliseconds. */
 export function sleep(ms: number) {
@@ -237,18 +234,6 @@ export function findCharacterbyId(id: string) {
     let unknown = createBlankChar();
     unknown.name = "Unknown Character";
     return unknown;
-}
-
-/** Current list index (groups included), or -1; an index must not be retained as an address across awaits. */
-export function findCharacterIndexbyId(id: string) {
-    let i = 0;
-    for (const char of characterList()) {
-        if (char.chaId === id) {
-            return i;
-        }
-        i += 1;
-    }
-    return -1;
 }
 
 /** Maps every current character/group id to its list index; indices are valid only for that list snapshot. */
@@ -579,81 +564,6 @@ export const languageCodes = [
     "zu",
 ];
 
-/** Empty or whitespace-only input counts as terminated. */
-export function isLastCharPunctuation(s: string) {
-    const lastChar = s.trim().at(-1);
-    const punctuation = [
-        ".",
-        "!",
-        "?",
-        "。",
-        "！",
-        "？",
-        "…",
-        "@",
-        "#",
-        "$",
-        "%",
-        "^",
-        "&",
-        "*",
-        "(",
-        ")",
-        "-",
-        "_",
-        "+",
-        "=",
-        "{",
-        "}",
-        "[",
-        "]",
-        "|",
-        "\\",
-        ":",
-        ";",
-        "<",
-        ">",
-        ",",
-        ".",
-        "/",
-        "~",
-        "`",
-        " ",
-        "¡",
-        "¿",
-        "‽",
-        "⁉",
-        "'",
-        '"',
-    ];
-    if (
-        lastChar &&
-        !(
-            punctuation.indexOf(lastChar) !== -1 ||
-            //spacing modifier letters
-            (lastChar.charCodeAt(0) >= 0x02b0 && lastChar.charCodeAt(0) <= 0x02ff) ||
-            //combining diacritical marks
-            (lastChar.charCodeAt(0) >= 0x0300 && lastChar.charCodeAt(0) <= 0x036f) ||
-            //hebrew punctuation
-            (lastChar.charCodeAt(0) >= 0x0590 && lastChar.charCodeAt(0) <= 0x05cf) ||
-            //CJK symbols and punctuation
-            (lastChar.charCodeAt(0) >= 0x3000 && lastChar.charCodeAt(0) <= 0x303f)
-        )
-    ) {
-        return false;
-    }
-    return true;
-}
-
-/** Drops trailing code units until isLastCharPunctuation accepts the trimmed suffix, or the string is empty. */
-export function trimUntilPunctuation(s: string) {
-    let result = s;
-    while (result.length > 0 && !isLastCharPunctuation(result)) {
-        result = result.slice(0, -1);
-    }
-    return result;
-}
-
 /**
  * Appends the given last path to the provided URL.
  *
@@ -786,97 +696,6 @@ export async function replaceAsync(
     let i = 0;
     return string.replace(pattern, () => replacements[i++]);
 }
-
-/**
- * Projects supported schema fields recursively; mutates union `type` to its first non-null type,
- * setting `nullable` if the union contained "null".
- */
-export function simplifySchema(
-    schema: any,
-    args: {
-        upperType?: boolean;
-    } = {},
-) {
-    if (!schema || typeof schema !== "object") {
-        console.error("Schema is not an object", schema);
-        return schema;
-    }
-
-    if (Array.isArray(schema.type)) {
-        if (schema.type.includes("null")) {
-            schema.nullable = true;
-        }
-        schema.type = (schema.type as string[]).filter((v) => v !== "null")[0];
-    }
-
-    const result: any = {};
-
-    if (schema.type) {
-        result.type = (schema.type as string)?.toLowerCase();
-    }
-    if (schema.type === "object") {
-        result.properties = {};
-        for (const key in schema.properties) {
-            result.properties[key] = simplifySchema(schema.properties[key], args);
-        }
-        if (schema.required && schema.required.length > 0) {
-            result.required = schema.required;
-        }
-    }
-    if (schema.type === "array") {
-        result.items = simplifySchema(schema.items, args);
-    }
-
-    if (schema.type === "string" && schema.enum && schema.enum.length > 0) {
-        result.enum = schema.enum;
-    }
-
-    if (schema.type === "string" && schema.format) {
-        result.format = schema.format;
-    }
-
-    if (schema.nullable) {
-        result.nullable = true;
-    }
-
-    if (schema.maxLength !== undefined && schema.maxLength !== null) {
-        result.maxLength = schema.maxLength;
-    }
-
-    if (schema.minLength !== undefined && schema.minLength !== null) {
-        result.minLength = schema.minLength;
-    }
-
-    if (schema.minProperties !== undefined && schema.minProperties !== null) {
-        result.minProperties = schema.minProperties;
-    }
-
-    if (schema.maxProperties !== undefined && schema.maxProperties !== null) {
-        result.maxProperties = schema.maxProperties;
-    }
-
-    if (schema.description) {
-        result.description = schema.description;
-    }
-
-    if (schema.anyOf && schema.anyOf.length > 0) {
-        result.anyOf = schema.anyOf.map((v: any) => simplifySchema(v, args));
-    }
-
-    return result;
-}
-
-/** Prompt instructing image-tag insertion from the current character's CBS display-asset keywords. */
-export const prebuiltAssetCommand = `
-<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.
-Set src as keywords from the list below that matches current character, outfit, situation sentiment and etc.
-print as many different images as possible. Use only available keywords.
-if there are no matching keywords, try to put clostest matching image src.
-try to put at least 1 image per output.
-<keywords>{{join::{{chardisplayasset}}::,}}</keywords>
-Example: <img src="{{ele::{{chardisplayasset}}::0}}">
-<Image Tag Instruction>
-`;
 
 /** Removes nonempty <Thoughts> blocks, unwraps one enclosing lowercase json fence and trims whitespace. */
 export const jsonOutputTrimmer = (data: string) => {

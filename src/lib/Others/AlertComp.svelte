@@ -334,7 +334,7 @@
 </script>
 
 <!-- Positioned wrappers keep delegated alerts in the same coordinated layer. -->
-{#if $alertStore.type !== "none" && $alertStore.type !== "toast" && $alertStore.type !== "cardexport" && $alertStore.type !== "branches" && $alertStore.type !== "selectModule" && $alertStore.type !== "pukmakkurit" && $alertStore.type !== "requestlogs" && $alertStore.type !== "upstreamImportReport"}
+{#if $alertStore.type !== "none" && $alertStore.type !== "toast" && $alertStore.type !== "cardexport" && $alertStore.type !== "branches" && $alertStore.type !== "selectModule" && $alertStore.type !== "requestlogs" && $alertStore.type !== "upstreamImportReport"}
     <div
         data-alert-dialog
         use:registerAlertLayer={shownHandle}
@@ -1073,20 +1073,6 @@
                 }}
             />
         {/if}
-    </div>
-{:else if $alertStore.type === "pukmakkurit"}
-    <!-- Log Generator by dootaang, GPL3 -->
-    <!-- Svelte, Typescript version by Kwaroran -->
-
-    <div
-        data-alert-dialog
-        use:registerAlertLayer={shownHandle}
-        style:z-index={alertZIndex}
-        class="absolute w-full h-full bg-black/50 flex justify-center items-center"
-    >
-        <div class="bg-darkbg p-4 break-any rounded-md flex flex-col max-w-3xl max-h-full overflow-y-auto">
-            <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">{language.preview}</h2>
-        </div>
     </div>
 {:else if $alertStore.type === "branches"}
     <div

@@ -53,7 +53,6 @@ export function createGlobalApiMock(overrides: ModuleMockOverrides<GlobalApiModu
         addFetchLog: vi.fn(() => 0),
         appendFetchLog: vi.fn(),
         globalFetch: vi.fn(async () => ({ ok: false, data: null, headers: {}, status: 0 })),
-        getBasename: vi.fn((data: string) => data),
         checkCharOrder: vi.fn(),
         getFetchLogs: vi.fn(() => []),
         openURL: vi.fn(),
