@@ -179,7 +179,7 @@
      */
     async function estimateMaxMemoryRatio(): Promise<number> {
         const maxContext = hypaMaxContext;
-        const promptTemplateToken = await tokenizePreset(activePreset.promptTemplate);
+        const promptTemplateToken = await tokenizePreset(activePreset.promptTemplate ?? []);
         const char = currentCharacter;
         const charToken = char ? await getCharToken(char) : { persistant: 0, dynamic: 0 };
         const maxLoreToken = char?.loreSettings?.tokenBudget ?? settings.providers.loreBookToken;

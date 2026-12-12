@@ -109,7 +109,8 @@ Pages live in `src/lib/Setting/Pages/`.
   the streaming controls shared with Connections.
 - `MemorySettings` combines handwritten memory providers, presets, embedding model and `supaMemoryKey` controls with
   `memorySettingsData.ts`. Its module header describes the Legacy selector and always-available HypaV3 and Structured
-  Memory blocks. Search's `supaMemoryBranch` mirrors the SupaMemory branch.
+  Memory blocks. The HypaV3 ratio estimate counts zero template tokens for a missing or null template. Search's
+  `supaMemoryBranch` mirrors the SupaMemory branch.
 - The Structured Memory Display block in `MemorySettings.svelte` edits `eventsPerGroup`, `threadReminderTurns`, and
   `chapterAuto` on the same memory preset as the budget controls. Follow the
   [writer guide](structured-memory/writer.md#state) for their runtime effects and limits.
