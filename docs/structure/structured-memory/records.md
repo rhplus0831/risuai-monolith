@@ -56,18 +56,19 @@ ties rounds together.
   stored bytes; the client `readStructuredMemoryFacts` reads all rounds at one revision.
 - Windowed reads keep a long chat's panel bounded: `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and page events by `seq` through `readKindPage`; windowed `/coverage` charges initial-window writer
-  runs against the same stored-byte budget as events and pages overflow runs with `runsNext`/`runsCursor`.
+  runs against the same stored-byte budget as events and pages overflow runs with `runsNext`/`runsCursor`. Timeline sets
+  `eventsOnly=1` to skip run metadata, bodies and continuations while retaining the empty `runs` array.
 - `/story?ids=` (up to 200), `/threads?ids=` (up to 20), and `/facts?ids=` (up to 20) charge stored bytes before reads
   and continue by position; the client exhausts continuations at one revision. `/runs?view=summary` drops details
   (`summarizeLogRun`), and `GET .../runs/:runId` reads one run whole.
 - `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
   and remove contracts, charges even malformed rows, which server and tab omit from display.
   [Chapter writes](store.md#chapter-writes) say what changes without a revision.
-- `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits`, `findEventHits` and
-  `findFactHits` for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision
-  change. Text search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current
-  transcript position and the newest threads and facts by storage order. Page lookup caps each kind separately. Its
-  `more` flag reports only omitted events. [Pages and Timeline](panel.md#pages-timeline-and-threads)
+- `/find` takes text or a page id. See `findPageHits`, `findEventHits`, `findFactHits` and `pageMention`.
+  `findStructuredMemory` restarts on revision change. Text search stops at its hit cap. Page lookup uses `view=recent`
+  to scan one kind past the cap within a round's byte budget. Server and tab use `recentMemoryPageHits` to cap events by
+  current transcript position and threads and facts separately by storage order. Only omitted events set `more` in page
+  lookup. [Pages and Timeline](panel.md#pages-timeline-and-threads)
 
 - A round reads the revision alone and lists only its kinds: `/runs`, `/threads`, `/facts` and windowed event reads by
   `seq` cursor (`readKindPage`), the others by position. The byte budget is `RouteLimits.memoryPackageRoundBytes` in

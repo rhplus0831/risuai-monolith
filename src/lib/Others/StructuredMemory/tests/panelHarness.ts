@@ -180,7 +180,7 @@ const editableThread = (): MemoryThread => ({
     closedBy: "event",
 });
 export const coverageRoute = "/api/memory/structured/c/k/coverage";
-export const timelineCoverageRoute = `${coverageRoute}?direction=desc&limit=200`;
+export const timelineCoverageRoute = `${coverageRoute}?direction=desc&limit=200&eventsOnly=1`;
 export const storyRoute = "/api/memory/structured/c/k/story";
 /** One story round carrying each stored event's display fields as stored. */
 export const storyAnswer = (revision: string, events: readonly Partial<MemoryEvent>[]) =>

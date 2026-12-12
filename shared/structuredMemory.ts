@@ -1606,6 +1606,9 @@ export type StructuredMemoryContentsAnswer = StructuredMemoryContents & {
     writerBlockingReason?: "pluginModel" | "requestTrigger" | null;
 };
 
+/** The export view of contents distinguishes runs alone from records a chat file can include. */
+export type StructuredMemoryFileSummary = { revision: string; rows: "empty" | "runs" | "records" };
+
 /** The abandon route's answer: the chat's memory revision, which it left alone, and whether a run went. */
 export type StructuredMemoryAbandonAnswer = { revision: string; abandoned: boolean };
 
@@ -1907,7 +1910,24 @@ export type StructuredMemoryFindRound = {
     revision: string;
     hits: StructuredMemoryFindHit[];
     next: number | null;
+    /** A recent page lookup omitted older event hits in this round. */
+    more?: boolean;
 };
+
+/** Stable ties in storage order, unknown positions last. Only omitted events count toward "more". */
+export function recentMemoryPageHits(hits: readonly StructuredMemoryFindHit[]) {
+    const events = hits
+        .filter((hit) => hit.kind === "event")
+        .sort((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity));
+    return {
+        more: events.length > MEMORY_FIND_HITS_MAX,
+        hits: [
+            ...events.slice(0, MEMORY_FIND_HITS_MAX),
+            ...hits.filter((hit) => hit.kind === "thread").slice(-MEMORY_FIND_HITS_MAX),
+            ...hits.filter((hit) => hit.kind === "fact").slice(-MEMORY_FIND_HITS_MAX),
+        ],
+    };
+}
 
 /**
  * What a person can change of a chat's memory, one change per request. The tab never sends a record:

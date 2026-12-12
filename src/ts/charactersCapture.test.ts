@@ -315,7 +315,7 @@ describe("handlers that await keep their target", () => {
         const { fetch } = fake;
         let firstRead = true;
         vi.spyOn(fake, "fetch").mockImplementation(async (path, init) => {
-            if (path !== `/api/memory/structured/${ref.chaId}/${ref.chatId}`) return fetch(path, init);
+            if (path !== `/api/memory/structured/${ref.chaId}/${ref.chatId}?view=export`) return fetch(path, init);
             if (firstRead) {
                 firstRead = false;
                 reading.resolve();

@@ -1474,8 +1474,8 @@ it("reads every round of a page lookup and keeps its newest 200 events, then its
     expect(hits[1]).not.toHaveProperty("mention");
     expect(hits.at(-1)).toEqual(threads[0]);
     expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
-        `${base}/find?page=p`,
-        `${base}/find?page=p&cursor=310&revision=r1`,
+        `${base}/find?page=p&view=recent`,
+        `${base}/find?page=p&view=recent&cursor=310&revision=r1`,
     ]);
 });
 
@@ -1962,11 +1962,11 @@ it("reads whole chat files across package and thread rounds, restarting both at 
             value: { rows: true, pages: [p], events: [e], threads, facts: [] },
         });
         expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
-            base,
+            `${base}?view=export`,
             `${base}/package?includeTrash=1&cursor=0&revision=old`,
             `${base}/threads?cursor=0&revision=old`,
             `${base}/threads?cursor=1&revision=old`,
-            base,
+            `${base}?view=export`,
             `${base}/package?includeTrash=1&cursor=0&revision=new`,
             `${base}/package?includeTrash=1&cursor=1&revision=new`,
             `${base}/threads?cursor=0&revision=new`,

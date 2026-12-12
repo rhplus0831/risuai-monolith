@@ -17,6 +17,7 @@ import {
     isSealedHypaV3Data,
     MEMORY_FIND_EXCERPT_CHARS,
     MEMORY_FIND_HITS_MAX,
+    recentMemoryPageHits,
     MEMORY_FIND_QUERY_CHARS,
     MEMORY_HEALTH_CHATS_MAX,
     MEMORY_REMOVE_EVENTS_MAX,
@@ -54,6 +55,7 @@ import {
     type StructuredMemoryDefaultPromptsAnswer,
     type StructuredMemoryEdit,
     type StructuredMemoryEditAnswer,
+    type StructuredMemoryFileSummary,
     type StructuredMemoryFindHit,
     type StructuredMemoryFindRound,
     type StructuredMemoryHealthAnswer,
@@ -835,6 +837,7 @@ type RoundRead = {
  *   with `unsupportedPagesUnavailable: true`. When health is available, `pendingPatchStatus` counts
  *   actionable and held active pending events by reading only marked events and their distinct target
  *   pages, without messages. Events with only permanently deleted targets count as neither.
+ *   `view=export` answers only the revision and row presence for chat files (`StructuredMemoryFileSummary`).
  * - `GET /api/memory/structured/:characterId/:chatId/records/:kind/:id`: one record as stored, answered
  *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`. With
  *   `sceneBudget=1` a scene page also carries `sceneBudget`, its required-lane line counted by the chat's
@@ -860,6 +863,7 @@ type RoundRead = {
  *   recorded run's body is never read. Bytes, `cursor`, `revision`, and the refusals work as in the
  *   package round. With direction/limit, `next` is the event seq cursor and `runsNext` separately
  *   continues the initial window's unrecorded runs via `runsCursor`, without rereading events.
+ *   Timeline requests `eventsOnly=1` on windows to skip runs and their continuation entirely.
  * - `GET /api/memory/structured/:characterId/:chatId/story?cursor=N&revision=R`: one round of the chat's
  *   events in contents order, including retracted events, answered `StructuredMemoryStoryRound`: each
  *   event's id, summary, story time, participants, and optional grade as stored, without cutting or
@@ -890,7 +894,9 @@ type RoundRead = {
  *   Excerpts are capped at MEMORY_FIND_EXCERPT_CHARS and center on the first text match mapped to
  *   original offsets, with no split surrogate pairs. A page adds
  *   at most MEMORY_FIND_HITS_MAX hits; a round ends after the row that reaches that cap, with next at
- *   the following row (null at the end), so an answer has fewer than twice the cap. Stored bytes,
+ *   the following row (null at the end), so an answer has fewer than twice the cap. A page lookup with
+ *   `view=recent` can keep scanning one kind within the byte budget, returning only its newest hits and
+ *   signaling omitted events with `more`. Older clients still receive every hit across rounds. Stored bytes,
  *   cursor, revision, and refusals work as in the package round; keep the same query on every round.
  * - `GET /api/memory/structured/:characterId/:chatId/runs?cursor=N&revision=R&logGeneration=G`: one round of the chat's
  *   runs, newest first, answered `StructuredMemoryRunsRound`, each without `input` and
@@ -1191,6 +1197,12 @@ export function registerStructuredMemoryRoutes(
             return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
         }
         try {
+            if (c.req.query("view") === "export") {
+                const summary = store.memory.readFileSummary(characterId, chatId);
+                return summary
+                    ? c.json(summary satisfies StructuredMemoryFileSummary)
+                    : c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
+            }
             const contents = store.memory.readContents(characterId, chatId);
             if (!contents) {
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
@@ -1383,7 +1395,11 @@ export function registerStructuredMemoryRoutes(
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/coverage`, limiter, authenticated, (c) => {
         const options = windowOptions(c);
         if (!options) return c.json({ error: "Invalid direction or limit (1 to 500)" }, 400);
+        const eventsOnly = c.req.query("eventsOnly") === "1";
         const runsCursor = c.req.query("runsCursor");
+        if (eventsOnly && (!options.bounded || runsCursor !== undefined)) {
+            return c.json({ error: "eventsOnly requires an event window" }, 400);
+        }
         const runPosition = parseCursor(runsCursor);
         if (runPosition === null || (runsCursor !== undefined && !options.bounded)) {
             return c.json({ error: "runsCursor requires a window and a non-negative safe integer" }, 400);
@@ -1408,7 +1424,7 @@ export function registerStructuredMemoryRoutes(
                           })!
                         : { rows: [], next: null };
                 const runs =
-                    cursor === 0 || runsCursor !== undefined
+                    !eventsOnly && (cursor === 0 || runsCursor !== undefined)
                         ? runRows(store.memory.readKinds(characterId, chatId, ["runs"])!.runs).slice(runPosition)
                         : [];
                 const combined = roundOf([...eventRows(events.rows), ...runs], 0, packageRoundBytes);
@@ -1623,6 +1639,7 @@ export function registerStructuredMemoryRoutes(
     app.get(`${STRUCTURED_MEMORY_PATH}/:characterId/:chatId/find`, limiter, authenticated, (c) => {
         const q = c.req.query("q");
         const page = c.req.query("page");
+        const recent = page !== undefined && c.req.query("view") === "recent";
         if ((q === undefined) === (page === undefined)) {
             return c.json({ error: "Exactly one of q and page is required" }, 400);
         }
@@ -1669,12 +1686,18 @@ export function registerStructuredMemoryRoutes(
                             : findEventHits(id, record, query, pending)),
                 );
                 if (hits.length >= MEMORY_FIND_HITS_MAX) {
+                    // Each page hit names one record. Keep scanning a single kind while its newest
+                    // matches can still displace earlier ones, without using another kind's allowance.
+                    if (recent && hits[0].kind === hits.at(-1)!.kind && round.rows[index + 1]?.kind === kind) continue;
                     const following = cursor + index + 1;
                     next = following < listed.length ? following : null;
                     break;
                 }
             }
             resolveSourceIndexes(store, characterId, chatId, pending);
+            if (recent && hits.length > MEMORY_FIND_HITS_MAX) {
+                return { revision, ...recentMemoryPageHits(hits), next } satisfies StructuredMemoryFindRound;
+            }
             return { revision, hits, next } satisfies StructuredMemoryFindRound;
         });
     });

@@ -3217,6 +3217,10 @@ export function createResourceStore(options: {
                 assertOpen();
                 return memoryTables.readUnsupportedPages(...args);
             },
+            readFileSummary(...args: Parameters<typeof memoryTables.readFileSummary>) {
+                assertOpen();
+                return memoryTables.readFileSummary(...args);
+            },
             readRevision(...args: Parameters<typeof memoryTables.readRevision>) {
                 assertOpen();
                 return memoryTables.readRevision(...args);

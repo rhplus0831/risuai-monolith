@@ -631,7 +631,7 @@ it("keeps a chapter with only retracted members in Manage until its synopsis is 
         state.revision = "retracted-revision";
         return Response.json({ revision: state.revision, kind: "events", data: state.event });
     });
-    serveResponseAt(`${coverageRoute}?direction=desc&cursor=1&limit=200&revision=retracted-revision`, () =>
+    serveResponseAt(`${coverageRoute}?direction=desc&cursor=1&limit=200&revision=retracted-revision&eventsOnly=1`, () =>
         Response.json({ revision: state.revision, events: [olderLive], runs: [], next: null }),
     );
     serveResponseAt(`${chaptersRoute}/remove`, () => {
@@ -1163,7 +1163,10 @@ it("scrolls a focus to its dated group beyond the first 30 and opens the same ev
         reads()
             .slice(1)
             .map(([url]) => url),
-    ).toEqual([timelineCoverageRoute, `${coverageRoute}?direction=desc&cursor=11&limit=200&revision=${revision}`]);
+    ).toEqual([
+        timelineCoverageRoute,
+        `${coverageRoute}?direction=desc&cursor=11&limit=200&revision=${revision}&eventsOnly=1`,
+    ]);
     expect(timelineViewButton("read")?.getAttribute("aria-pressed")).toBe("true");
     const row = query(timelineRow("e0"));
     expect(query(eventToggle("e0"))?.getAttribute("aria-expanded"), "focused Read event e0").toBe("true");

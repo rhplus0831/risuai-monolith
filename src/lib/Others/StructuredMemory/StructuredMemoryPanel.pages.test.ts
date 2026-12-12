@@ -615,7 +615,7 @@ it("omits a one-part scene or empty-fact note jump bar and shows the facts jump 
 it("starts the naming read in Read and shows pending and failed Records outside a fold", async () => {
     serveMemory();
     const namingRead = deferred<Response>();
-    serveResponseAt("/api/memory/structured/c/k/find?page=scene", () => namingRead.promise);
+    serveResponseAt("/api/memory/structured/c/k/find?page=scene&view=recent", () => namingRead.promise);
     await open();
     click('[data-memory-page="scene"]');
     await settle();

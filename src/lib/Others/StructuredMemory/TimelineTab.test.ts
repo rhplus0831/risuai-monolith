@@ -115,7 +115,7 @@ it.each(["first read failed", "first read succeeded"])(
         let count = 0;
         const record = { id: "e", title: "Event", summary: "Original summary", participants: [], keyLines: [] };
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage?direction=desc&limit=200")
+            if (url === route + "/coverage?direction=desc&limit=200&eventsOnly=1")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
@@ -186,7 +186,7 @@ it.each(["Manage segment", "Open in Manage link"])(
         let count = 0;
         const record = { id: "e", title: "Event", summary: "Original summary", participants: [], keyLines: [] };
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage?direction=desc&limit=200")
+            if (url === route + "/coverage?direction=desc&limit=200&eventsOnly=1")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
@@ -279,7 +279,7 @@ it.each([undefined, null])(
         const record: Record<string, unknown> = { id: "e", title: "Event", participants: [], keyLines: [] };
         if (stored === null) record.summary = null;
         authFetch.mockImplementation(async (url) => {
-            if (url === route + "/coverage?direction=desc&limit=200")
+            if (url === route + "/coverage?direction=desc&limit=200&eventsOnly=1")
                 return Response.json({
                     revision: "r1",
                     events: [{ id: "e", title: "Event", status: "active", messageIds: [], sources: [] }],
@@ -389,7 +389,7 @@ async function openTimelineEditor() {
     let rereading = false;
     let saveSignal: AbortSignal | null | undefined;
     authFetch.mockImplementation(async (url, init) => {
-        if (url === route + "/coverage?direction=desc&limit=200")
+        if (url === route + "/coverage?direction=desc&limit=200&eventsOnly=1")
             return Response.json({
                 revision,
                 events: events.map(({ id, title, status, staleReason }) => ({
@@ -551,8 +551,8 @@ it("shows more loaded groups before fetching older coverage and only reads the s
         sourceIndex: 31 - index,
     }));
     const older = { id: "older", title: "Older event", status: "active", messageIds: [], sourceIndex: 0 };
-    const coverage = `${route}/coverage?direction=desc&limit=200`;
-    const olderCoverage = `${route}/coverage?direction=desc&cursor=1&limit=200&revision=${revision}`;
+    const coverage = `${route}/coverage?direction=desc&limit=200&eventsOnly=1`;
+    const olderCoverage = `${route}/coverage?direction=desc&cursor=1&limit=200&revision=${revision}&eventsOnly=1`;
     const story = (ids: string[]) =>
         `${route}/story?${new URLSearchParams({ ids: ids.join(","), cursor: "0", revision })}`;
     const firstStory = story(first.map(({ id }) => id).reverse());

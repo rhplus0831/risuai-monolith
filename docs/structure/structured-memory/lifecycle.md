@@ -180,8 +180,9 @@ Export crosses `src/ts/characters.ts`, the memory client and the routes:
    detached copy, and releases in `finally` on every exit. Records are read first so a newer chat can leave a turn
    uncovered instead of putting pages ahead of their messages. `exportAllChats` reads detached chats first, filters out
    trashed chats, then reads records serially ([Limitations](#limitations)).
-2. `readStructuredMemoryFile` binds `/package?includeTrash=1`, `/threads` and `/facts` to the contents' revision. Its
-   comment defines retries, the whole-read deadline and when a `chatGone` lets a refused chat export.
+2. `readStructuredMemoryFile` uses the contents route's `?view=export` to check for records at a revision. Empty and
+   runs-only chats finish there. Otherwise it binds `/package?includeTrash=1`, `/threads` and `/facts` to that revision.
+   Its comment defines retries, the whole-read deadline and when a `chatGone` lets a refused chat export.
 3. `exportChatMemory` changes only the exported copy. Its comment defines receipt removal and the seal-only rule that
    keeps [projections](projection.md#the-hypav3-projection) out of files under any algorithm or read outcome, while real
    summaries stay.

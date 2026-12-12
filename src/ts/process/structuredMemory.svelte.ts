@@ -21,6 +21,7 @@ import {
     isSealedHypaV3Data,
     storedStoryDate,
     MEMORY_FIND_HITS_MAX,
+    recentMemoryPageHits,
     MEMORY_HEALTH_CHATS_MAX,
     MEMORY_INPUT_BREAKDOWN_BUCKETS,
     MEMORY_KNOWLEDGE_STANCES,
@@ -95,6 +96,7 @@ import {
     type StructuredMemoryEditAnswer,
     type StructuredMemoryFileEntry,
     type StructuredMemoryFileRecords,
+    type StructuredMemoryFileSummary,
     type StructuredMemoryFindHit,
     type StructuredMemoryFindRound,
     type StructuredMemoryHealthAnswer,
@@ -1086,6 +1088,7 @@ function parseFindRound(body: AnswerBody, cursor: number): StructuredMemoryFindR
     }
     return {
         revision,
+        more: body.more === true,
         hits: storedItems(hits).flatMap((hit): StructuredMemoryFindHit[] => {
             if (typeof hit.id !== "string") {
                 return [];
@@ -2111,7 +2114,7 @@ export function readStructuredMemoryCoverage(
 /** One indexed coverage window, with the cursor and revision for its next page. */
 export async function readStructuredMemoryCoverageWindow(
     ref: ChatRef,
-    options: RoundsOptions & { cursor?: number; limit?: number; direction?: "asc" | "desc" } = {},
+    options: RoundsOptions & { cursor?: number; limit?: number; direction?: "asc" | "desc"; eventsOnly?: boolean } = {},
 ): Promise<StructuredMemoryResult<StructuredMemoryCoverageRound>> {
     const {
         cursor = 0,
@@ -2125,6 +2128,7 @@ export async function readStructuredMemoryCoverageWindow(
     if (cursor !== 0) params.set("cursor", String(cursor));
     if (limit !== undefined) params.set("limit", String(limit));
     if (revision !== undefined) params.set("revision", revision);
+    if (options.eventsOnly) params.set("eventsOnly", "1");
     const first = await readAnswer(
         `${chatPath(ref)}/coverage?${params}`,
         (body) => parseCoverageRound(body, cursor, direction === "desc"),
@@ -2133,6 +2137,8 @@ export async function readStructuredMemoryCoverageWindow(
     );
     if (first.outcome !== "ok") return first;
     if (revision !== undefined && first.value.revision !== revision) return { outcome: "refused", reason: "changed" };
+    // Older servers may still offer run continuations. Timeline needs only the event cursor.
+    if (options.eventsOnly) return { outcome: "ok", value: { ...first.value, runs: [], runsNext: null } };
     const runs = [...first.value.runs];
     let next = first.value.runsNext;
     params.set("revision", first.value.revision);
@@ -2250,8 +2256,8 @@ export type StructuredMemoryFindResult = { hits: StructuredMemoryFindHit[]; more
 
 /**
  * Bounded hits at one revision; a changed round restarts with no hits or truncation state kept. A text
- * search stops at the cap. A page lookup reads every round, because the list is in storage order and
- * its cap must drop the oldest events, not the newest: it answers the newest `MEMORY_FIND_HITS_MAX`
+ * search stops at the cap. Page lookup merges byte-bounded rounds, each of which may already
+ * omit older hits. It answers the newest `MEMORY_FIND_HITS_MAX`
  * events by `sourceIndex`, newest first with unknown positions last, then threads and facts, each capped
  * separately at the newest in storage order. `more` says a text search or a lookup's events were cut.
  */
@@ -2260,7 +2266,8 @@ export function findStructuredMemory(
     query: { q: string } | { page: string },
     signal?: AbortSignal,
 ): Promise<StructuredMemoryResult<StructuredMemoryFindResult & { revision: string }>> {
-    const search = "q" in query ? `q=${encodeURIComponent(query.q)}` : `page=${encodeURIComponent(query.page)}`;
+    const search =
+        "q" in query ? `q=${encodeURIComponent(query.q)}` : `page=${encodeURIComponent(query.page)}&view=recent`;
     return readAtOneRevision(async () => {
         let hits: StructuredMemoryFindHit[] = [];
         let more = false;
@@ -2269,7 +2276,9 @@ export function findStructuredMemory(
             parseFindRound,
             (round) => {
                 if ("page" in query) {
-                    hits.push(...round.hits);
+                    const kept = recentMemoryPageHits([...hits, ...round.hits]);
+                    hits = kept.hits;
+                    more ||= round.more === true || kept.more;
                     return;
                 }
                 const remaining = MEMORY_FIND_HITS_MAX - hits.length;
@@ -2281,17 +2290,6 @@ export function findStructuredMemory(
             },
             { signal },
         );
-        if ("page" in query) {
-            const events = hits
-                .filter((hit) => hit.kind === "event")
-                .sort((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity));
-            more = events.length > MEMORY_FIND_HITS_MAX;
-            hits = [
-                ...events.slice(0, MEMORY_FIND_HITS_MAX),
-                ...hits.filter((hit) => hit.kind === "thread").slice(-MEMORY_FIND_HITS_MAX),
-                ...hits.filter((hit) => hit.kind === "fact").slice(-MEMORY_FIND_HITS_MAX),
-            ];
-        }
         return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, hits, more } } : read;
     });
 }
@@ -2400,6 +2398,19 @@ export function memoryTextSearch({
     };
 }
 
+function parseFileSummary(body: AnswerBody): StructuredMemoryFileSummary | null {
+    const { revision, rows } = body;
+    if (typeof revision === "string" && (rows === "empty" || rows === "runs" || rows === "records")) {
+        return { revision, rows };
+    }
+    // Servers predating the export view return full contents.
+    const contents = parseContents(body);
+    if (!contents) return null;
+    const { pages, trash, events, threads, facts, runs } = contents;
+    const records = pages.length + trash.length + events.length + threads.length + facts.length;
+    return { revision: contents.revision, rows: records ? "records" : runs.length ? "runs" : "empty" };
+}
+
 /**
  * What an export takes of the chat's memory, read whole at one revision, in `FILE_READ_DEADLINE_MS` at
  * most, whose passing is a failure. The contents come first, so a chat with no rows costs one request,
@@ -2420,16 +2431,18 @@ export async function readStructuredMemoryFile(
     try {
         return await readWithDeadline(FILE_READ_DEADLINE_MS, language.structuredMemory.panel.readTimedOut, (signal) =>
             readAtOneRevision(async () => {
-                const contents = await readAnswer(chatPath(ref), parseContents, refusalOf, { signal });
+                const contents = await readAnswer(`${chatPath(ref)}?view=export`, parseFileSummary, refusalOf, {
+                    signal,
+                });
                 if (contents.outcome === "refused" && contents.reason === "chatGone" && !showedRecords) {
                     return { outcome: "ok", value: { rows: false, pages: [], events: [], threads: [], facts: [] } };
                 }
                 if (contents.outcome !== "ok") {
                     return contents;
                 }
-                const { revision, pages, trash, events, threads, runs, facts } = contents.value;
-                if (pages.length + trash.length + events.length + threads.length + facts.length === 0) {
-                    const rows = runs.length > 0 || trash.length > 0;
+                const { revision, rows: present } = contents.value;
+                if (present !== "records") {
+                    const rows = present === "runs";
                     return { outcome: "ok", value: { rows, pages: [], events: [], threads: [], facts: [] } };
                 }
                 showedRecords = true;

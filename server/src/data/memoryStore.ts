@@ -45,6 +45,7 @@ import type {
     MemoryThread,
     StructuredMemoryChaptersAnswer,
     StructuredMemoryContents,
+    StructuredMemoryFileSummary,
     StructuredMemoryHealthEntry,
     StructuredMemoryRebuild,
     StructuredMemoryRebuildMode,
@@ -1374,6 +1375,16 @@ export function createMemoryTables(
     const sumRunBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM memory_runs WHERE chatSeq = ?",
     );
+    // Probe the chat indexes only. Trashed pages still belong in chat files.
+    const selectFileRows = db.prepare(`
+        SELECT CASE
+            WHEN EXISTS (SELECT 1 FROM memory_pages WHERE chatSeq = :seq)
+              OR EXISTS (SELECT 1 FROM memory_events WHERE chatSeq = :seq)
+              OR EXISTS (SELECT 1 FROM memory_threads WHERE chatSeq = :seq)
+              OR EXISTS (SELECT 1 FROM memory_facts WHERE chatSeq = :seq) THEN 'records'
+            WHEN EXISTS (SELECT 1 FROM memory_runs WHERE chatSeq = :seq) THEN 'runs'
+            ELSE 'empty'
+        END AS rows`);
     const selectTrashStats = db.prepare(
         `SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(data)), 0) AS trashBytes
         FROM memory_pages WHERE chatSeq = ? AND type = ?`,
@@ -1712,6 +1723,14 @@ export function createMemoryTables(
                 ...heldListing(heldCandidates),
                 ...(adoptionDeclined === 1 ? { adoptionDeclined: true as const } : {}),
             };
+        },
+
+        /** Revision and row presence for a chat-file export, or null for a missing chat. */
+        readFileSummary(characterId: string, chatId: string): StructuredMemoryFileSummary | null {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return null;
+            const { rows } = selectFileRows.get({ seq: chat.seq }) as Pick<StructuredMemoryFileSummary, "rows">;
+            return { revision: revisionToken(chat.seq), rows };
         },
 
         /** The chat's memory revision token alone, or null for a missing chat; no records are listed. */

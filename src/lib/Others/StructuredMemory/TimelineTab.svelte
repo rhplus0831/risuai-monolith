@@ -386,6 +386,7 @@
             revision,
             limit: ROWS_AT_ONCE,
             direction: "desc",
+            eventsOnly: true,
             deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS,
             signal: controller.signal,
         });
@@ -400,14 +401,14 @@
             failure = memoryReadFailureText(result);
             return "failed";
         }
-        const { next, events, runs, revision: currentRevision } = result.value;
+        const { next, events, revision: currentRevision } = result.value;
         coverageNext = next;
         coverageRevision = currentRevision;
         facts = {
             revision: currentRevision,
             // The chapter layout breaks ties in storage order.
             events: [...events].reverse().concat(cursor === 0 ? [] : (facts?.events ?? [])),
-            runs: cursor === 0 ? runs : (facts?.runs ?? []),
+            runs: [],
         };
         failure = null;
         if (view === "read") void readStory();
