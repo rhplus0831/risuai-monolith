@@ -56,7 +56,7 @@ Words the entries use:
 - [Server resources](#server-resources): 1
 - [Settings and i18n](#settings-and-i18n): 4
 - [Structured Memory](#structured-memory): 9
-- [Test tooling](#test-tooling): 5
+- [Test tooling](#test-tooling): 4
 - [UI and theming](#ui-and-theming): 2
 
 ## Assets
@@ -855,19 +855,6 @@ selected" for a change to them. Run: `perChatSends.spec.ts`, named by hand, fail
 
 **Suggested handling:** name the covered files where the selector reads them (the specs' text), then check that
 `--e2e-since` selects those specs.
-
-### A skipped-only rerun can clear a failed file
-
-`mergeRerun` rejects a rerun with no passing tests as unclean, then replaces the failed counts anyway
-(`util/agentTestResults.mjs:113–119,135–144,161–170`). In a temporary repository, one Vitest test writes an ignored
-`node_modules/run-once` marker before failing and skips when the marker exists.
-`node util/agentTest.mjs fixture.test.ts --all --force` and its cache replay both exit 0 and show “failed again”
-and “OK 0 passed, 1 skipped” without a `FLAKY` warning (`util/agentTest.mjs:491–531`).
-
-**Why it matters:** a rerun can turn the gate green without exercising the failed test again.
-
-**Suggested handling:** preserve the failure when a rerun fails `isClean` without reporting another failure. Add the
-single-file case to `util/agentTestResults.test.ts`.
 
 ### The boot cache check expects a removed TTS key
 

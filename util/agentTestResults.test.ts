@@ -4,21 +4,24 @@ import { mergeRerun, planRerun, slowerLine, summaryLine, withoutFilters } from "
 
 function file(
     name: string,
-    counts: { passed?: number; failed?: number; errors?: number } = {},
+    counts: { passed?: number; failed?: number; errors?: number; skipped?: number; pending?: number } = {},
     failures: string[] = [],
 ) {
     return {
         file: name,
         passed: counts.passed ?? 0,
         failed: counts.failed ?? 0,
-        skipped: 0,
-        pending: 0,
+        skipped: counts.skipped ?? 0,
+        pending: counts.pending ?? 0,
         errors: counts.errors ?? 0,
-        failures: failures.map((test) => ({ name: `${name} > ${test}`, message: `${test} broke` })),
+        failures: failures.map((test, i) => ({ id: String(i), name: `${name} > ${test}`, message: `${test} broke` })),
     };
 }
 
-function report(files: ReturnType<typeof file>[], extra: { reason?: string; unhandledErrors?: number } = {}) {
+function report(
+    files: (ReturnType<typeof file> & { passedTasks?: Record<string, string> })[],
+    extra: { reason?: string; unhandledErrors?: number } = {},
+) {
     return { reason: "failed", durationMs: 12_300, unhandledErrors: 0, slowLines: [], files, ...extra };
 }
 
@@ -65,16 +68,18 @@ describe("mergeRerun", () => {
             file("b.test.ts", { passed: 1, failed: 1 }, ["times out under load"]),
             file("c.test.ts", { passed: 2, failed: 1 }, ["real bug"]),
         ]);
-    const clean = (name: string, passed: number) => ({
+    const clean = (name: string, passed: number, recovered: string) => ({
         file: name,
         code: 0,
         stdout: `OK ${passed} passed (1 files, 0.5s)\n`,
-        report: report([file(name, { passed })], { reason: "passed" }),
+        report: report([{ ...file(name, { passed }), passedTasks: { 0: `${name} > ${recovered}` } }], {
+            reason: "passed",
+        }),
     });
 
     it("counts a file that passes alone as passed and lists its full-run failures as FLAKY", () => {
         const run = report([file("a.test.ts", { passed: 4 }), file("b.test.ts", { passed: 1, failed: 1 }, ["slow"])]);
-        const merged = mergeRerun(run, [clean("b.test.ts", 2)], 500);
+        const merged = mergeRerun(run, [clean("b.test.ts", 2, "slow")], 500);
 
         expect(merged.code).toBe(0);
         expect(merged.flaky).toEqual([{ name: "b.test.ts > slow", message: "slow broke" }]);
@@ -93,7 +98,7 @@ describe("mergeRerun", () => {
             stdout: "FAIL c.test.ts > real bug\n  expected 1 to be 2\n\nFAIL 1 failed, 2 passed (1 of 1 files failed, 0.4s)\n",
             report: report([file("c.test.ts", { passed: 2, failed: 1 }, ["real bug"])]),
         };
-        const merged = mergeRerun(fullRun(), [clean("b.test.ts", 2), failedAgain], 900);
+        const merged = mergeRerun(fullRun(), [clean("b.test.ts", 2, "times out under load"), failedAgain], 900);
 
         expect(merged.code).toBe(1);
         expect(merged.flaky.map(({ name }) => name)).toEqual(["b.test.ts > times out under load"]);
@@ -105,18 +110,34 @@ describe("mergeRerun", () => {
         );
     });
 
-    it("does not clear a file whose rerun exits 0 without running it", () => {
-        const empty = { file: "b.test.ts", code: 0, stdout: "", report: report([], { reason: "passed" }) };
-        const merged = mergeRerun(fullRun(), [empty], 100);
-
+    it.each([
+        ["missing report", null, 1],
+        ["missing file", report([], { reason: "passed" }), 0],
+        ["other file", report([file("other", { passed: 1 })], { reason: "passed" }), 0],
+        ["all skipped", report([file("b", { skipped: 1 })], { reason: "passed" }), 0],
+        ["interrupted", report([file("b", { pending: 1 })], { reason: "interrupted" }), 1],
+        ["failed teardown", clean("b", 1, "slow").report, 1],
+        ["report disagrees with exit", { ...clean("b", 1, "slow").report, reason: "failed" }, 0],
+        ["unhandled error", { ...clean("b", 1, "slow").report, unhandledErrors: 1 }, 1],
+        [
+            "unfinished test",
+            report([{ ...file("b", { passed: 1, pending: 1 }), passedTasks: { 0: "b > slow" } }], { reason: "passed" }),
+            0,
+        ],
+        [
+            "different task with same name",
+            report([{ ...file("b", { passed: 1 }), passedTasks: { 1: "b > slow" } }], { reason: "passed" }),
+            0,
+        ],
+        ["different name at same position", clean("b", 1, "different").report, 0],
+    ] as const)("preserves the original failure when a retry is inconclusive (%s)", (_, retry, code) => {
+        const run = report([file("b", { failed: 1 }, ["slow"])]);
+        const merged = mergeRerun(run, [{ file: "b", code, stdout: "", report: retry }], 100);
         expect(merged.code).toBe(1);
         expect(merged.flaky).toEqual([]);
-    });
-
-    it("keeps the run failing when a rerun crashed without results", () => {
-        const crashed = { file: "b.test.ts", code: 1, stdout: "", report: null };
-        const run = report([file("b.test.ts", { passed: 1, failed: 1 }, ["slow"])]);
-        expect(mergeRerun(run, [crashed], 100).code).toBe(1);
+        expect(merged.stdout).toContain("b > slow");
+        expect(merged.stdout).toContain("slow broke");
+        expect(merged.stdout.trimEnd().split("\n").at(-1)).toMatch(/^FAIL 1 failed/);
     });
 });
 

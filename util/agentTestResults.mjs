@@ -3,15 +3,16 @@
 //
 // With RESULTS_FILE_ENV set, the reporter writes a results file next to its output:
 //   { reason, durationMs, unhandledErrors, slowLines, files: [FileResult] }
-// where FileResult is { file, passed, failed, skipped, pending, errors, failures: [{ name, message }] }
+// where FileResult is { file, passed, failed, skipped, pending, errors, failures: [{ id, name, message }], passedTasks? }
 // (`errors` counts module and suite errors; `failures` names each failed test, suite, or module as its
 // FAIL line does). When a full run fails only in a few files, the wrapper runs each of those files
-// again alone, one at a time, and a file that passes alone counts as passed: its tests failed under
-// the full run's load (parallel workers, other processes), not in the code. See
+// again alone, one at a time. A retry must show that the original failures ran and passed. See
 // `docs/structure/test-harness.md`.
 
 /** How the wrapper tells the reporter where to write the results file. */
 export const RESULTS_FILE_ENV = "RISU_REPORT_RESULTS_FILE";
+/** Only a per-file retry needs to serialize the identities of successful tasks. */
+export const RERUN_FILE_ENV = "RISU_REPORT_RERUN_FILE";
 /** More failed files than this is taken as a real break, not load, and is not rerun. */
 export const MAX_RERUN_FILES = 5;
 const MAX_FLAKY_LINES = 10;
@@ -110,13 +111,18 @@ function withoutSummary(stdout) {
     return text === "" ? "" : `${text}\n\n`;
 }
 
-const isClean = (rerun) =>
+// A sibling can pass while a failed test or suite is skipped. IDs distinguish duplicate titles,
+// and titles distinguish different tests collected at the same position on retry.
+const recovered = (rerun, original, alone) =>
     rerun.code === 0 &&
     rerun.report?.reason === "passed" &&
     rerun.report.unhandledErrors === 0 &&
-    rerun.report.files.some(
-        (file) => file.file === rerun.file && file.failed === 0 && file.errors === 0 && file.passed > 0,
-    );
+    alone?.failed === 0 &&
+    alone.errors === 0 &&
+    alone.pending === 0 &&
+    alone.passed > 0 &&
+    original.failures.length === original.failed + original.errors &&
+    original.failures.every(({ id, name }) => alone.passedTasks?.[id] === name);
 
 /**
  * The run's final output after `reruns` ({ file, code, stdout, report }, one per planned file): a file
@@ -133,14 +139,20 @@ export function mergeRerun(report, reruns, rerunMs) {
         const index = files.findIndex((file) => file.file === rerun.file);
         const original = files[index];
         const alone = rerun.report?.files.find((file) => file.file === rerun.file);
-        if (isClean(rerun)) {
-            flaky.push(...original.failures);
+        if (recovered(rerun, original, alone)) {
+            for (const { name, message } of original.failures) flaky.push({ name, message });
             files[index] = alone;
             continue;
         }
-        if (alone) files[index] = alone;
         unhandledErrors += rerun.report?.unhandledErrors ?? 0;
-        failedOutput += `RERUN ${rerun.file} failed again when run alone; the failures below are from that run.\n\n`;
+        if (alone && (alone.failed > 0 || alone.errors > 0)) {
+            files[index] = alone;
+            failedOutput += `RERUN ${rerun.file} failed again when run alone.\n\n`;
+        } else {
+            // Preserve both the counts and the diagnostic when the retry has no replacement failure.
+            failedOutput += `RERUN ${rerun.file} inconclusive (exit ${rerun.code}, ${rerun.report?.reason ?? "no report"}). Original failures follow.\n\n`;
+            for (const { name, message } of original.failures) failedOutput += `FAIL ${name}\n  ${message}\n\n`;
+        }
         failedOutput += rerun.report ? withoutSummary(rerun.stdout) : rerun.stdout;
     }
 
@@ -149,8 +161,7 @@ export function mergeRerun(report, reruns, rerunMs) {
     if (flaky.length > 0) {
         stdout +=
             `FLAKY ${flaky.length} ${flaky.length === 1 ? "test" : "tests"} failed in the full run and passed when ` +
-            "their files ran again alone (load-sensitive: a warning, not a failure; do not fix " +
-            `${flaky.length === 1 ? "it" : "them"} as part of this change. Logged in node_modules/.cache/agent-test/flaky.jsonl):\n`;
+            "their files ran again alone. See node_modules/.cache/agent-test/flaky.jsonl for details.\n";
         for (const { name, message } of flaky.slice(0, MAX_FLAKY_LINES)) {
             stdout += `  ${name}\n`;
             if (message) stdout += `    ${message}\n`;

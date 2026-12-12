@@ -7,7 +7,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 
 const fixture = "src/input.local";
 
-function project() {
+function project(runner: "stub" | "vitest" = "stub") {
     const root = mkdtempSync(path.join(tmpdir(), "agent-test-cache-"));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const env = {
@@ -30,6 +30,7 @@ function project() {
     mkdirSync(path.join(root, "util/playwright"), { recursive: true });
     for (const file of [
         "agentTest.mjs",
+        "agentTestReporter.ts",
         "agentTestResults.mjs",
         "agentTestScope.mjs",
         "agentE2e.mjs",
@@ -42,42 +43,34 @@ function project() {
     }
     write(".gitignore", "*.local\nnode_modules/\ndist/\nsave/\n");
     write(fixture, "pass");
-    write(
-        "node_modules/vitest/package.json",
-        JSON.stringify({ version: "1.0.0", exports: { "./node": "./node.mjs" } }),
-    );
-    // What the wrapper asks before taking the whole-suite lock: every run here names a file, so none takes it.
-    write("node_modules/vitest/node.mjs", `export const parseCLI = () => ({ filter: ["input.test.ts"] });`);
-    write(
-        "node_modules/vitest/vitest.mjs",
-        `import { readFileSync, writeFileSync } from "node:fs";
+    if (runner === "vitest") {
+        mkdirSync(path.join(root, "node_modules"), { recursive: true });
+        symlinkSync(
+            path.join(import.meta.dirname, "../node_modules/vitest"),
+            path.join(root, "node_modules/vitest"),
+            "dir",
+        );
+        write("vitest.config.ts", 'export default { test: { tags: [{ name: "slow" }] } };');
+    } else {
+        write(
+            "node_modules/vitest/package.json",
+            JSON.stringify({ version: "1.0.0", exports: { "./node": "./node.mjs" } }),
+        );
+        // What the wrapper asks before taking the whole-suite lock: every run here names a file, so none takes it.
+        write("node_modules/vitest/node.mjs", `export const parseCLI = () => ({ filter: ["input.test.ts"] });`);
+        write(
+            "node_modules/vitest/vitest.mjs",
+            `import { readFileSync, writeFileSync } from "node:fs";
         const value = readFileSync(${JSON.stringify(fixture)}, "utf8");
         if (process.env.AGENT_TEST_FIXTURE_MUTATE === "1") {
             writeFileSync(${JSON.stringify(fixture)}, "fail");
-        }
-        // A file that fails in the full run and passes when the wrapper names it alone.
-        if (process.env.AGENT_TEST_FIXTURE_FLAKY === "1") {
-            const alone = process.argv.includes("flaky.test.ts");
-            const file = { file: "flaky.test.ts", passed: alone ? 1 : 0, failed: alone ? 0 : 1, skipped: 0, pending: 0, errors: 0 };
-            const failures = alone ? [] : [{ name: "flaky.test.ts > waits", message: "timed out" }];
-            writeFileSync(
-                process.env.RISU_REPORT_RESULTS_FILE,
-                JSON.stringify({
-                    reason: alone ? "passed" : "failed",
-                    durationMs: 1,
-                    unhandledErrors: 0,
-                    slowLines: [],
-                    files: [{ ...file, failures }],
-                }),
-            );
-            console.log(alone ? "OK 1 passed (1 files, 0.0s)" : "FAIL 1 failed (1 of 1 failed, 0.0s)");
-            process.exit(alone ? 0 : 1);
         }
         console.log(\`fixture result: \${value}\`);
         console.log(\`slow threshold: [\${process.env.RISU_REPORT_SLOW_TESTS_MS}]\`);
         console.log(\`excluded: [\${process.argv.filter((arg) => arg.startsWith("--exclude=")).join(" ")}]\`);
         process.exitCode = value === "pass" ? 0 : 1;`,
-    );
+        );
+    }
     // The scope module parses test code with the repository's TypeScript.
     symlinkSync(
         path.join(import.meta.dirname, "../node_modules/typescript"),
@@ -85,11 +78,11 @@ function project() {
         "dir",
     );
     /** The wrapper with exactly `args`: none of them a Vitest argument makes the run the gate. */
-    const wrapper = (args: string[], mutate = false, extra: Record<string, string> = {}) =>
+    const wrapper = (args: string[], mutate = false) =>
         spawnSync(process.execPath, ["util/agentTest.mjs", ...args], {
             cwd: root,
             encoding: "utf8",
-            env: { ...env, CI: "", AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0", ...extra },
+            env: { ...env, CI: "", AGENT_TEST_FIXTURE_MUTATE: mutate ? "1" : "0" },
         });
     const runWith = (args: string[], mutate = false) =>
         wrapper(["input.test.ts", "--no-rerun", "--maxWorkers=4", ...args], mutate);
@@ -168,20 +161,67 @@ describe("the gate's scope", () => {
     });
 });
 
+// Each child is a fresh process. An ignored marker changes only the second child's behavior.
+const retryFixture = `
+    import { existsSync, writeFileSync } from "node:fs";
+    import { beforeAll, describe, it } from "vitest";
+    const retry = existsSync("node_modules/attempt");
+    writeFileSync("node_modules/attempt", "1");
+`;
+
 describe("the rerun of failed files alone", () => {
-    it("reports a file that passes alone as FLAKY, exits 0, and logs it with the tree it ran on", () => {
-        const { root, wrapper } = project();
-        const result = wrapper(["input.test.ts", "--no-lock"], false, { AGENT_TEST_FIXTURE_FLAKY: "1" });
-        expect(result.stderr).toBe("");
+    it("caches a genuine recovery and logs only the task that passed again", () => {
+        const { root, wrapper, write } = project("vitest");
+        write(
+            "flaky.test.ts",
+            retryFixture +
+                `
+            it("waits", () => { if (!retry) throw new Error("timed out"); });
+            it.skip("unrelated", () => {});
+        `,
+        );
+        const run = () => wrapper(["flaky.test.ts", "--no-lock", "--maxWorkers=1"]);
+        const result = run();
         expect(result.stdout).toContain("FLAKY 1 test failed in the full run and passed when");
         expect(result.stdout).toContain("  flaky.test.ts > waits\n    timed out\n");
         expect(result.status).toBe(0);
+        const replay = run();
+        expect(replay.status).toBe(0);
+        expect(replay.stdout).toContain("cached result");
+        expect(replay.stdout).toContain("FLAKY 1 test");
         const logged = readFileSync(path.join(root, "node_modules/.cache/agent-test/flaky.jsonl"), "utf8");
         expect(JSON.parse(logged.trim())).toMatchObject({
             tree: expect.stringMatching(/^[0-9a-f]{40}$/),
-            args: ["--tags-filter=!slow", "input.test.ts"],
+            args: ["--tags-filter=!slow", "flaky.test.ts", "--maxWorkers=1"],
             name: "flaky.test.ts > waits",
             message: "timed out",
         });
+    });
+
+    it("keeps skipped failures red on retry and replay even when a sibling passes", () => {
+        const { wrapper, write } = project("vitest");
+        write(
+            "mixed.test.ts",
+            retryFixture +
+                `
+            it.skipIf(retry)("original", () => { throw new Error("lost failure"); });
+            describe.skipIf(retry)("initial suite", () => {
+                beforeAll(() => { throw new Error("setup failed"); });
+                it("child", () => {});
+            });
+            it.skipIf(!retry)("other", () => {});
+        `,
+        );
+        const run = () => wrapper(["mixed.test.ts", "--no-lock", "--maxWorkers=1"]);
+        const first = run();
+        const replay = run();
+        expect(replay.stdout).toContain("cached result");
+        for (const result of [first, replay]) {
+            expect(result.status).toBe(1);
+            expect(result.stdout).toContain("mixed.test.ts > original");
+            expect(result.stdout).toContain("setup failed");
+            expect(result.stdout).not.toContain("FLAKY");
+            expect(result.stdout).toContain("FAIL 1 failed");
+        }
     });
 });

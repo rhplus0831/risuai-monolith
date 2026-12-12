@@ -28,7 +28,7 @@
 // An explicit `--tags-filter` replaces the default one. The child gets `AGENT_TEST=1`, which is what
 // lets it through the human gate in `vitest.config.ts` (`util/requireHuman.mjs`).
 // When a run fails in at most MAX_RERUN_FILES files (and has no unhandled errors), each of those files
-// runs again alone, one at a time, after the full run: a file that passes alone counts as passed, its
+// runs again alone. When the original failures pass on a successful retry, the file passes and its
 // full-run failures are listed in a FLAKY warning and appended to FLAKY_LOG, and a file that fails again
 // shows the failures of its run alone. `--no-rerun` (which `test:overload` passes) turns this off.
 //
@@ -55,6 +55,7 @@ import {
     DEFAULT_SLOW_TESTS_MS,
     MAX_RERUN_FILES,
     RESULTS_FILE_ENV,
+    RERUN_FILE_ENV,
     mergeRerun,
     planRerun,
     slowerLine,
@@ -365,7 +366,7 @@ function readEntry(file) {
 // Runs `argv` (a Node script and its arguments) with AGENT_TEST set, holding its stdout and stderr; the
 // Vitest reporter prints nothing until the end. Returns the exit code (null when killed by a signal),
 // the output, and the parsed results file (null when the reporter wrote none).
-function run(argv, slowTests) {
+function run(argv, slowTests, rerunFile = "") {
     const tmp = mkdtempSync(join(tmpdir(), "agent-test-results-"));
     const resultsFile = join(tmp, "results.json");
     return new Promise((done) => {
@@ -390,6 +391,7 @@ function run(argv, slowTests) {
                 AGENT_TEST: "1",
                 [SLOW_TESTS_ENV]: slowTests,
                 [RESULTS_FILE_ENV]: resultsFile,
+                [RERUN_FILE_ENV]: rerunFile,
             },
             stdio: ["inherit", "pipe", "pipe"],
             windowsHide: true,
@@ -465,8 +467,8 @@ function interrupted(stdout, stderr) {
  * print `[agent-test] not rerun: ...` with the original output.
  * `mergeRerun` replaces repeat failures with `RERUN <file> failed again when run alone` and that run's
  * failures. The summary counts the merged result and appends `<n> failed file(s) rerun alone in <s>s`.
- * Exit 0 means the merged result has no failed tests, module/suite errors, or unhandled errors;
- * rerun exit codes alone do not determine it.
+ * Only a clean retry that exercised every original failure can clear the file. Inconclusive
+ * retries keep the original counts and messages.
  */
 async function rerunFailedFiles(full) {
     const plan = planRerun(full.report);
@@ -483,7 +485,7 @@ async function rerunFailedFiles(full) {
     const reruns = [];
     let stderr = full.stderr;
     for (const file of plan.files) {
-        const alone = await run([vitestBin, "run", ...options, file, `--reporter=${reporter}`], "");
+        const alone = await run([vitestBin, "run", ...options, file, `--reporter=${reporter}`], "", file);
         stderr += alone.stderr === "" ? "" : `[agent-test] stderr of ${file} run alone:\n${alone.stderr}`;
         if (alone.code === null) interrupted(full.stdout + alone.stdout, stderr);
         reruns.push({ file, ...alone });

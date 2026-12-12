@@ -94,7 +94,8 @@ Vitest arguments and `--all`.
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
 4. `rerunFailedFiles` retries failed files individually unless more than `MAX_RERUN_FILES` (five) files failed or the
-   reporter recorded unhandled errors. A file that passes alone counts as passed and emits `FLAKY`.
+   reporter recorded unhandled errors. A clean retry must pass each failed task by Vitest ID and title. A suite or
+   module needs a passing descendant. Verified recoveries emit `FLAKY`. Inconclusive retries keep the original failures.
 5. `SLOW` lists passing tests over `DEFAULT_SLOW_TESTS_MS` (10 s) or `--slow-tests[=<ms>]` (1 s without a value). Plain
    `--no-lock` omits it. `slowerLine` compares passing runs against the last cached result for the same arguments if it
    passed. `SLOW` and `SLOWER` are warnings. Run the file alone before blaming machine load.
@@ -370,8 +371,6 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
   tier. See `src/ts/storage/tests/resourceSyncHydration.test.ts`.
 - Read the assertions in `docs/reports/audits/*/*/probes/`. Some probes pass when the bug is present. Others only record
   measurements.
-- If `RERUN` reports a repeat failure but the summary says `OK`, repeat the affected file with `--force --no-rerun`. A
-  rerun with every test skipped can clear the original failure.
 - The wrapper keeps its cache in `node_modules/.cache/agent-test/` and `workingTreeId` uses a temporary index outside
   the checkout. A read-only review brief can allow those writes.
 - Stop a background run by its PID. Matching the command text can also stop the calling shell or another worktree's run.
