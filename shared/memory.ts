@@ -25,14 +25,6 @@ import type { StructuredMemorySettings } from "./structuredMemory.ts";
  *   chunk's is its `id` with its message ids.
  */
 
-export const DISPLAY_MODE = {
-    All: "All",
-    Range: "Range",
-    Recent: "Recent",
-} as const;
-
-export type DisplayMode = (typeof DISPLAY_MODE)[keyof typeof DISPLAY_MODE];
-
 /**
  * The `hypaModel` values: the Transformers.js models (`localModels` in both embedding copies; a `GPU`
  * name prefers WebGPU in the tab and uses WASM if the API is absent), OpenAI, Voyage, and `custom`
@@ -212,14 +204,6 @@ export interface HypaV3Data {
         /** The summaries the last selection deferred (stored, not yet needed); absent when none was. */
         lastDeferredSummaries?: number[];
     };
-    modalSettings?: {
-        displayMode: DisplayMode;
-        displayRangeFrom: number;
-        displayRangeTo: number;
-        displayRecentCount: number;
-        displayImportant: boolean;
-        displaySelected: boolean;
-    };
 }
 
 /** The stored `hypaV3Data`: `HypaV3Data` with serializable summaries. */
@@ -380,8 +364,8 @@ function isHypaV3DataShape(data: unknown): data is SerializableHypaV3Data {
  * - `metrics` (indices into the summaries): when the algorithm recomputed them
  *   (`metricsRecomputed`: a successful run that ended with summaries), the result's selection is
  *   carried to the merged positions; otherwise the stored selection is shifted past the removals.
- * - The other fields (`categories`, `modalSettings`) are the stored ones; the legacy
- *   `lastSelectedSummaries` goes when the result dropped it, as a write of the result would.
+ * - Keep stored categories and any unrecognized metadata. Drop the legacy
+ *   `lastSelectedSummaries` when the result dropped it.
  */
 export function mergeHypaV3Write(
     baseline: SerializableHypaV3Data | undefined,
@@ -471,8 +455,8 @@ export function mergeHypaV3Write(
  * - `metrics`: with `selectionMade`, the selection of `data` carried to the same summaries in the
  *   result (unresolved indices dropped); otherwise the stored selection shifted past the removals.
  *   Equal index values never stand for a selection: only `selectionMade` says one was made.
- * - The other fields (`categories`, `modalSettings`) are the stored ones; the legacy
- *   `lastSelectedSummaries` goes when `data` has none.
+ * - Keep stored categories and any unrecognized metadata. Drop the legacy
+ *   `lastSelectedSummaries` when `data` has none.
  * - A `null` or absent `baseline` or `stored` holds no summaries. Skipped when a value is damaged or
  *   a summary identity is ambiguous (duplicate keys in any of the three).
  */

@@ -357,7 +357,7 @@ lookahead starts at stored coverage and does not defer summaries.
     default double newline. Custom patterns run on script workers. Jobs and tasks reuse successful small splits by
     separator and summary text in the [shared regex cache](server-generation.md#process-memory). Invalid patterns fall
     back to double newlines. A worker error ends selection before embeddings.
-- Add summary metadata: the serializable types in `shared/memory.ts` (with `HypaV3Data`, `Summary`, and `DISPLAY_MODE`),
+- To add summary metadata, update the serializable types in `shared/memory.ts` alongside `HypaV3Data` and `Summary`,
   `HypaV3Modal/types.ts`, the modal, and its child components. Keep the modal's `$derived`/`$effect.pre` patterns.
 
 ## Tests

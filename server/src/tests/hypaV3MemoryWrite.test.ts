@@ -190,15 +190,15 @@ describe("mergeHypaV3Write", () => {
     });
 
     it("takes the other fields from the stored value and drops the legacy field when the result dropped it", () => {
-        const baseline = data([S.a], { lastSelectedSummaries: [0], modalSettings: { displayMode: "All" } as any });
-        const stored = data([S.a], {
-            lastSelectedSummaries: [0],
+        const baseline = { summaries: [S.a], lastSelectedSummaries: [0], modalSettings: { displayMode: "All" } };
+        const stored = {
+            ...baseline,
             categories: [{ id: "k", name: "Kept" }],
-            modalSettings: { displayMode: "Recent" } as any,
-        });
+            modalSettings: { displayMode: "Recent" },
+        };
         const merged = mergeHypaV3Write(baseline, data([S.a, S.b], { metrics: metrics() }), stored, true)!;
         expect(merged.categories).toEqual([{ id: "k", name: "Kept" }]);
-        expect(merged.modalSettings).toEqual({ displayMode: "Recent" });
+        expect(merged).toHaveProperty("modalSettings", { displayMode: "Recent" });
         expect("lastSelectedSummaries" in merged).toBe(false);
         const kept = mergeHypaV3Write(baseline, data([S.a, S.b], { lastSelectedSummaries: [] }), stored, true)!;
         expect(kept.lastSelectedSummaries).toEqual([0]);
@@ -276,15 +276,16 @@ describe("mergeHypaV3SelectionWrite", () => {
         const algorithm = data([S.a, S.b], { metrics: metrics([], [1]) });
         const edited = summary(["m0", "m1"], "A edited", { tags: ["t"] });
         const categorized = summary(["m2", "m3"], "B", { categoryId: "cat" });
-        const stored = data([edited, orphan, categorized, S.c], {
+        const stored = {
+            summaries: [edited, orphan, categorized, S.c],
             categories: [{ id: "cat", name: "Cat" }],
-            modalSettings: { displayMode: "Recent" } as any,
+            modalSettings: { displayMode: "Recent" },
             metrics: metrics([1], [3]),
-        });
+        };
         const made = mergeHypaV3SelectionWrite(baseline, algorithm, stored, selection)!;
         expect(made.summaries).toEqual([edited, categorized, S.c]);
         expect(made.categories).toEqual([{ id: "cat", name: "Cat" }]);
-        expect(made.modalSettings).toEqual({ displayMode: "Recent" });
+        expect(made).toHaveProperty("modalSettings", { displayMode: "Recent" });
         expect(made.metrics).toEqual(metrics([], [1]));
         // Without a selection, the stored metrics shift past the removal: O's index drops, C's moves.
         const shifted = mergeHypaV3SelectionWrite(baseline, algorithm, stored, noSelection)!;

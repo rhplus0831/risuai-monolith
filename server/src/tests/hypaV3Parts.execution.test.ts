@@ -140,14 +140,14 @@ describe("execution with hooks: checkpoints", () => {
                 const outcome = checkpoint(write);
                 if (store.commits === 1 && !edited) {
                     // Saved between the first and the second checkpoint: a text edit, a middle deletion,
-                    // a category, and the modal's settings.
+                    // a category, and extra metadata outside the current schema.
                     edited = true;
                     const value = store.value!;
                     value.summaries[0].text = "A edited";
                     value.summaries.splice(1, 1);
                     value.summaries[1].categoryId = "cat";
                     value.categories = [{ id: "cat", name: "Cat" }];
-                    value.modalSettings = { displayMode: "Recent" } as never;
+                    Object.assign(value, { modalSettings: { displayMode: "Recent" } });
                 }
                 return outcome;
             },
@@ -174,7 +174,7 @@ describe("execution with hooks: checkpoints", () => {
         ]);
         expect(store.value!.summaries[1].categoryId).toBe("cat");
         expect(store.value!.categories).toEqual([{ id: "cat", name: "Cat" }]);
-        expect(store.value!.modalSettings).toEqual({ displayMode: "Recent" });
+        expect(store.value).toHaveProperty("modalSettings", { displayMode: "Recent" });
         // Adopting the merged value as the baseline would hit the fast path and write the unedited text.
         const adopted = mergeHypaV3Write(store.value!, third.candidate, store.value!, false)!;
         expect(adopted.summaries[0].text).toBe("A");
@@ -189,7 +189,7 @@ describe("execution with hooks: checkpoints", () => {
         expect(written.summaries.map((summary) => summary.text)).toEqual(store.value!.summaries.map((s) => s.text));
         expect(written.summaries[0].text).toBe("A edited");
         expect(written.summaries[1].categoryId).toBe("cat");
-        expect(written.modalSettings).toEqual({ displayMode: "Recent" });
+        expect(written).toHaveProperty("modalSettings", { displayMode: "Recent" });
         expect(written.metrics!.lastRecentSummaries).toEqual([4, 3, 2]);
     });
 
