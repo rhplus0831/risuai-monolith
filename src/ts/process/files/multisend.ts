@@ -336,23 +336,7 @@ export async function postChatFile(
                     break;
                 }
 
-                //image format
-                case "jpg":
-                case "jpeg":
-                case "png":
-                case "webp":
-                case "gif":
-                case "avif":
-
-                //audio format
-                case "wav":
-                case "mp3":
-                case "ogg":
-                case "flac":
-
-                //video format
-                case "mp4":
-                case "webm": {
+                default: {
                     let postData: string | null;
                     try {
                         postData = await postInlayAsset(file);

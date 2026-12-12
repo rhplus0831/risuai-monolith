@@ -52,7 +52,7 @@ const inlayImageExts = ["jpg", "jpeg", "png", "gif", "webp", "avif"];
 
 const inlayAudioExts = ["wav", "mp3", "ogg", "flac"];
 
-const inlayVideoExts = ["webm", "mp4", "mkv"];
+const inlayVideoExts = ["webm", "mp4"];
 
 const MAX_INLAY_INPUT_BYTES = 32 * 1024 * 1024;
 const MAX_INLAY_PIXELS = 1024 * 1024;
@@ -416,15 +416,6 @@ export function reconcileInlays(listed: ReadonlyMap<string, string>) {
  */
 export function clearMissingInlayCache() {
     missingIds.clear();
-}
-
-/**
- * Drops metadata, missing markers, and fallback URLs. The next metadata read asks the server;
- * content-addressed bytes can still be reused.
- */
-export function invalidateInlayCaches() {
-    invalidateMetaReads();
-    clearMetaCaches();
 }
 
 function clearMetaCaches() {

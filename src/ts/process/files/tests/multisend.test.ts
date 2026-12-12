@@ -15,7 +15,6 @@ import * as serverAuth from "src/ts/storage/serverAuth";
 import { getResourceEpoch, setResourceEpoch } from "src/ts/storage/resourceClient";
 import * as util from "src/ts/util";
 import { settings } from "src/ts/storage/settingsViews.svelte";
-import { postInlayAsset } from "../inlays";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../../shared/llmSecrets.ts";
 
@@ -81,16 +80,16 @@ beforeEach(() => {
     setMaskedSecrets(maskSecrets({ voyageApiKey: "voyage-key" }, "secrets"), [], "secrets");
 });
 
-describe("postChatFile", () => {
-    async function pick(files: File[], query = "find a line") {
-        const { postChatFile } = await import("../multisend");
-        const pending = postChatFile(query);
-        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
-        Object.defineProperty(input, "files", { value: files });
-        input.dispatchEvent(new Event("change"));
-        return pending;
-    }
+async function pick(files: File[], query = "find a line") {
+    const { postChatFile } = await import("../multisend");
+    const pending = postChatFile(query);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: files });
+    input.dispatchEvent(new Event("change"));
+    return pending;
+}
 
+describe("postChatFile", () => {
     it("skips an oversized TXT before reading its bytes and still retrieves the next file", async () => {
         const big = new File(["unread"], "big.TXT");
         Object.defineProperty(big, "size", { value: 128 * 1024 + 1 });
@@ -249,31 +248,40 @@ describe("postChatFile with inlays", () => {
         await postChatFile("attachment query");
         expect(util.selectMultipleFileHandles).toHaveBeenCalledTimes(1);
         const [extensions] = vi.mocked(util.selectMultipleFileHandles).mock.calls[0];
-        expect(extensions).toEqual(expect.arrayContaining(["txt", "po"]));
-        expect(extensions).not.toContain("mpeg");
-        expect(extensions).not.toContain("avi");
+        const media = ["jpg", "jpeg", "png", "webp", "gif", "avif", "wav", "mp3", "ogg", "flac", "mp4", "webm"];
+        expect([...extensions].sort()).toEqual([...media, "txt", "po"].sort());
 
-        for (const extension of extensions.filter((extension) => !["txt", "pdf", "xml", "po"].includes(extension))) {
+        for (const extension of media) {
             const file = { name: `attachment.${extension}`, data: new TextEncoder().encode(extension) };
-            const id = await postInlayAsset(file);
-            expect(id, extension).toEqual(expect.any(String));
-            const stored = server.data<InlayResource>("inlays", id!);
+            const results = await postChatFile(file);
+            expect(results, extension).toEqual([{ type: "asset", data: expect.any(String) }]);
+            const [result] = results;
+            if (result.type !== "asset") throw new Error(`Expected an inlay for ${extension}`);
+            const stored = server.data<InlayResource>("inlays", result.data);
             expect(stored, extension).toMatchObject({ name: file.name, asset: expect.any(String) });
             expect(assets.has(stored!.asset!), extension).toBe(true);
         }
         expect(alertError).not.toHaveBeenCalled();
     });
 
-    it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
-        const { postChatFile } = await import("../multisend");
+    it("skips unsupported files from an unrestricted picker and keeps the next attachment", async () => {
+        settings.ui.allowAllExtentionFiles = true;
         vi.mocked(util.selectMultipleFileHandles).mockRestore();
-        const pending = postChatFile("attachment query");
-        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
-        const files = [new File(["photo"], "IMG_0001.JPG"), new File(["audio"], "Track.01.Mp3")];
-        Object.defineProperty(input, "files", { value: files });
-        input.dispatchEvent(new Event("change"));
+        const results = await pick([
+            new File(["clip"], "clip.MKV"),
+            new File(["other"], "other.bin"),
+            new File(["ok"], "ok.webm"),
+        ]);
+        expect(
+            results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
+        ).toEqual(["ok.webm"]);
+        expect(assets.size).toBe(1);
+        expect(alertError).not.toHaveBeenCalled();
+    });
 
-        const results = await pending;
+    it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
+        vi.mocked(util.selectMultipleFileHandles).mockRestore();
+        const results = await pick([new File(["photo"], "IMG_0001.JPG"), new File(["audio"], "Track.01.Mp3")]);
         const inlays = results.map(
             (result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data),
         );

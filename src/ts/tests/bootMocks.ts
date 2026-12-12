@@ -226,7 +226,6 @@ export function createBootMock<K extends keyof BootModules>(
             seedInlays: vi.fn<BootModules["inlays"]["seedInlays"]>(),
             noteRemoteInlay: vi.fn<BootModules["inlays"]["noteRemoteInlay"]>(),
             reconcileInlays: vi.fn<BootModules["inlays"]["reconcileInlays"]>(),
-            invalidateInlayCaches: vi.fn<BootModules["inlays"]["invalidateInlayCaches"]>(),
             clearMissingInlayCache: vi.fn<BootModules["inlays"]["clearMissingInlayCache"]>(),
             postInlayAsset: vi.fn<BootModules["inlays"]["postInlayAsset"]>(),
             writeInlayImage: vi.fn<BootModules["inlays"]["writeInlayImage"]>(),

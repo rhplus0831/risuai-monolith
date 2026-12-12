@@ -260,7 +260,7 @@ reports and prompt editing.
 ### Attachment and autopilot sends
 
 - `postChatFile` and `postInlayAsset` preserve picked or pasted names. Match extensions case-insensitively and use the
-  [picker format](global-api.md#utilts).
+  [picker format](global-api.md#utilts). `postInlayAsset` returns `null` for unsupported uploads, including MKV.
 - TXT limits per selection are 128 KiB before reading and 200 nonempty lines before vector lookup. Skip whole files
   exceeding either limit, alert once and continue.
 - TXT, PDF and XML attach up to seven passages each, ranked by composer text. Blank input takes the first seven without

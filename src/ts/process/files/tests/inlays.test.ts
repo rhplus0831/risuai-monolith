@@ -405,8 +405,10 @@ describe("inlay creation timestamps", () => {
             expect(await I.repairInlayMedia(id, audio)).toBe(true);
             expect(fake.data("inlays", id)).toEqual(meta);
 
-            I.invalidateInlayCaches();
+            I.seedInlays([]);
+            fake.requests.length = 0;
             await I.setInlayAsset(id, audio);
+            expect(fake.requests.map(({ method }) => method)).toEqual(["PUT", "GET", "PUT"]);
             expect(fake.data("inlays", id)).toEqual({ ...meta, name: "updated" });
             for (const read of [I.getInlayMetadata, I.getInlayAsset, I.getInlayAssetBlob]) {
                 const asset = await read(id);
@@ -511,11 +513,11 @@ describe("reads", () => {
         assets.clear();
         // The blob cache still holds the bytes of this tab's own write; another tab's metadata
         // naming a file that is not there reads as null.
-        fake.set("inlays", "gone", {
+        const revision = fake.set("inlays", "gone", {
             ...fake.data<InlayResource>("inlays", "gone")!,
             asset: "assets/inlay_nowhere.png",
         });
-        I.invalidateInlayCaches();
+        I.noteRemoteInlay("gone", revision);
         expect(await I.getInlayAssetBlob("gone")).toBeNull();
     });
 
@@ -570,14 +572,14 @@ describe("caches", () => {
         expect(fake.requests.filter((r) => r.path.endsWith("/dup"))).toHaveLength(1);
     });
 
-    test("invalidateInlayCaches makes the next read see another tab's create and update", async () => {
+    test("an empty boot snapshot drops both cached metadata and remembered misses", async () => {
         expect(await I.getInlayMetadata("late")).toBeNull();
         await I.saveInlayedSignature("sig", { signatures: [], sourceFormat: 0, source: "before" });
         fake.set("inlays", "late", { name: "l", ext: "json", type: "signature", text: "created" });
         fake.set("inlays", "sig", { name: "sig", ext: "json", type: "signature", text: "after" });
         expect(await I.getInlayMetadata("late")).toBeNull();
         expect(JSON.parse((await I.getInlayAsset("sig"))!.data).source).toBe("before");
-        I.invalidateInlayCaches();
+        I.seedInlays([]);
         expect((await I.getInlayMetadata("late"))?.text).toBe("created");
         expect((await I.getInlayAsset("sig"))!.data).toBe("after");
     });
@@ -684,7 +686,7 @@ describe("fallback inlay URLs", () => {
         expect(revoke.mock.calls).toEqual([[shared], [rewritten]]);
 
         const latest = await I.getInlayObjectUrl("one");
-        I.invalidateInlayCaches();
+        I.seedInlays((await client.readKinds(["inlays"])).kinds.inlays);
         expect(revoke.mock.calls).toEqual([[shared], [rewritten], [latest]]);
         expect(await I.getInlayObjectUrl("one")).not.toBe(latest);
     });
@@ -756,21 +758,8 @@ describe("postInlayAsset", () => {
     });
 
     test("returns null for any unsupported extension", async () => {
-        const supported = [
-            "wav",
-            "mp3",
-            "ogg",
-            "flac",
-            "webm",
-            "mp4",
-            "mkv",
-            "jpg",
-            "jpeg",
-            "png",
-            "gif",
-            "webp",
-            "avif",
-        ];
+        const supported = ["wav", "mp3", "ogg", "flac", "webm", "mp4", "jpg", "jpeg", "png", "gif", "webp", "avif"];
+        expect(await I.postInlayAsset({ name: "clip.MKV", data: new Uint8Array([0]) })).toBeNull();
         await fc.assert(
             fc.asyncProperty(
                 fc
@@ -1244,16 +1233,17 @@ describe("live updates", () => {
         expect((await I.getInlayMetadata("new"))?.text).toBe("new");
     });
 
-    test("an invalidation during a metadata read keeps that read's answer out of the cache", async () => {
+    test("a reconnect during a metadata read keeps that read's answer out of the cache", async () => {
         fake.set("inlays", "a", sig("one"));
         gate.suffix = "/inlays/a";
         const reading = I.getInlayMetadata("a");
         await until(() => gate.release !== null);
-        fake.set("inlays", "a", sig("two"));
-        I.invalidateInlayCaches();
+        const revision = fake.set("inlays", "a", sig("two"));
+        I.reconcileInlays(new Map([["a", revision]]));
         gate.release!();
         expect((await reading)?.text).toBe("two");
         expect((await I.getInlayMetadata("a"))?.text).toBe("two");
+        expect(metaReads("a")).toBe(2);
     });
 });
 
