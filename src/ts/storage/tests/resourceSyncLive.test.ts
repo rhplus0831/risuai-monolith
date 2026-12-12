@@ -1135,8 +1135,14 @@ describe("halting for a restore", () => {
 });
 
 describe("reconnecting through the revision log", () => {
+    let stopFeed: (() => void) | undefined;
+    afterEach(() => {
+        stopFeed?.();
+        stopFeed = undefined;
+    });
+
     async function connectFeed(fake: StoreBackedServer) {
-        const { FakeSocket } = await import("../../network/tests/eventSocket");
+        const { FakeSocket, startTestFeed } = await import("../../network/tests/eventSocket");
         const { revisionDigest } = await import("../../../../shared/resources.ts");
         // The server store's replay methods, typed structurally like `ServerStore` (no server import).
         const store = fake.store as unknown as {
@@ -1146,8 +1152,6 @@ describe("reconnecting through the revision log", () => {
             listRevisions(): ResourceRevisionListing;
         };
         const feed = await import("../../network/eventFeed");
-        FakeSocket.instances = [];
-        vi.stubGlobal("WebSocket", FakeSocket);
         vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
         const requests: string[] = [];
         const transport = server.current;
@@ -1180,7 +1184,7 @@ describe("reconnecting through the revision log", () => {
                 streaming: [],
                 memoryTasks: [],
             });
-        feed.startEventFeed();
+        stopFeed = startTestFeed(feed);
         await vi.advanceTimersByTimeAsync(0);
         let ws = FakeSocket.instances.at(-1)!;
         ws.open();
@@ -1190,7 +1194,6 @@ describe("reconnecting through the revision log", () => {
         requests.length = 0;
         return {
             store,
-            feed,
             requests,
             replay,
             task() {
@@ -1220,34 +1223,30 @@ describe("reconnecting through the revision log", () => {
         live.paused = true;
         const connection = await connectFeed(fake);
         const tasks = await import("../../process/memoryTasks.svelte");
-        try {
-            const since = connection.store.cursor();
-            const oldRevision = chat.heldChatRevision(refK);
-            connection.task();
-            expect(tasks.memoryTaskFenced(refK)).toBe(true);
-            // A sibling that is not in the trash lets both chats be deleted for good.
-            fake.store.applyChanges({ chats: [create("c", "x")] });
-            for (const chatId of ["j", "k"]) fake.deleteChatForever("c", chatId);
-            fake.store.applyChanges({ chats: [create("c", "k", [m("new", "Recreated")])] });
-            const until = connection.store.cursor();
-            await connection.reconnect();
-            expect(connection.requests).toEqual([
-                `/api/resources/revisions?since=${since}&until=${until}&epoch=${connection.store.epoch()}`,
-            ]);
-            // Reconciliation has only advertised the new incarnation; the old loaded copy is still held.
-            expect(chat.heldChatRevision(refK)).toBe(oldRevision);
-            expect(tasks.memoryTaskFenced(refK)).toBe(true);
-            await settle(fake);
-            expect(chat.chatEntry({ chaId: "c", chatId: "j" })).toBeUndefined();
-            expect(chat.findChat({ chaId: "c", chatId: "j" })).toBeUndefined();
-            expect(texts("c", "k")).toEqual(["Recreated"]);
-            expect(chat.heldChatRevision(refK)).toBe(fake.chat("c", "k")!.revision);
-            expect(tasks.memoryTaskFenced(refK)).toBe(false);
-            expect(fake.batchCount()).toBe(0);
-            expect(connection.requests).toHaveLength(1);
-        } finally {
-            connection.feed.stopEventFeed();
-        }
+        const since = connection.store.cursor();
+        const oldRevision = chat.heldChatRevision(refK);
+        connection.task();
+        expect(tasks.memoryTaskFenced(refK)).toBe(true);
+        // A sibling that is not in the trash lets both chats be deleted for good.
+        fake.store.applyChanges({ chats: [create("c", "x")] });
+        for (const chatId of ["j", "k"]) fake.deleteChatForever("c", chatId);
+        fake.store.applyChanges({ chats: [create("c", "k", [m("new", "Recreated")])] });
+        const until = connection.store.cursor();
+        await connection.reconnect();
+        expect(connection.requests).toEqual([
+            `/api/resources/revisions?since=${since}&until=${until}&epoch=${connection.store.epoch()}`,
+        ]);
+        // Reconciliation has only advertised the new incarnation; the old loaded copy is still held.
+        expect(chat.heldChatRevision(refK)).toBe(oldRevision);
+        expect(tasks.memoryTaskFenced(refK)).toBe(true);
+        await settle(fake);
+        expect(chat.chatEntry({ chaId: "c", chatId: "j" })).toBeUndefined();
+        expect(chat.findChat({ chaId: "c", chatId: "j" })).toBeUndefined();
+        expect(texts("c", "k")).toEqual(["Recreated"]);
+        expect(chat.heldChatRevision(refK)).toBe(fake.chat("c", "k")!.revision);
+        expect(tasks.memoryTaskFenced(refK)).toBe(false);
+        expect(fake.batchCount()).toBe(0);
+        expect(connection.requests).toHaveLength(1);
     });
 
     it("halts on another epoch's replay, clears memory fences and advertised revisions, and sends no further writes", async () => {
@@ -1255,28 +1254,24 @@ describe("reconnecting through the revision log", () => {
         live.paused = true;
         const connection = await connectFeed(fake);
         const tasks = await import("../../process/memoryTasks.svelte");
-        try {
-            connection.task();
-            expect(tasks.memoryTaskFenced(refK)).toBe(true);
-            editUi(fake, { zoomsize: 175 });
-            connection.replay.epoch = "restored-epoch";
-            await connection.reconnect();
-            expect(connection.requests).toHaveLength(1);
-            expect(connection.requests[0]).toContain("?since=");
-            expect(tasks.memoryTaskFenced(refK)).toBe(false);
-            expect(alerts.terminal).toHaveBeenCalledExactlyOnceWith("restored");
-            expect(settings.ui.zoomsize).not.toBe(175);
-            settings.ui.iconsize = 44;
-            await expect(sync.flushResources()).rejects.toThrow("Saving stopped: the server data was restored");
-            expect(fake.batchCount()).toBe(0);
-            connection.replay.epoch = null;
-            // The failed reconcile kept the doubled backoff; its old advertised evidence is unusable.
-            await connection.reconnect(2000);
-            expect(connection.requests).toHaveLength(2);
-            expect(connection.requests[1]).toBe("/api/resources/revisions");
-        } finally {
-            connection.feed.stopEventFeed();
-        }
+        connection.task();
+        expect(tasks.memoryTaskFenced(refK)).toBe(true);
+        editUi(fake, { zoomsize: 175 });
+        connection.replay.epoch = "restored-epoch";
+        await connection.reconnect();
+        expect(connection.requests).toHaveLength(1);
+        expect(connection.requests[0]).toContain("?since=");
+        expect(tasks.memoryTaskFenced(refK)).toBe(false);
+        expect(alerts.terminal).toHaveBeenCalledExactlyOnceWith("restored");
+        expect(settings.ui.zoomsize).not.toBe(175);
+        settings.ui.iconsize = 44;
+        await expect(sync.flushResources()).rejects.toThrow("Saving stopped: the server data was restored");
+        expect(fake.batchCount()).toBe(0);
+        connection.replay.epoch = null;
+        // The failed reconcile kept the doubled backoff; its old advertised evidence is unusable.
+        await connection.reconnect(2000);
+        expect(connection.requests).toHaveLength(2);
+        expect(connection.requests[1]).toBe("/api/resources/revisions");
     });
 });
 

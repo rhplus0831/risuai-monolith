@@ -11,7 +11,7 @@ import {
 import type { ServerSendArg, ServerSendResult } from "../process/serverGeneration";
 import { installJobChatInstanceSource } from "../process/tests/jobChatInstanceSource";
 import { loreBudgetStopFixture } from "../process/tests/loreBudgetStopFixture";
-import { FakeSocket } from "./tests/eventSocket";
+import { FakeSocket, startTestFeed } from "./tests/eventSocket";
 
 vi.mock("../plugins/plugins.svelte", async () =>
     (await import("../plugins/tests/pluginsMock")).createPluginLoaderMock(),
@@ -611,12 +611,9 @@ it("skips status reads for progress frames and reads on same-epoch hello, pickup
 });
 
 it("reconciles a waiting send on every feed hello and receives its outcome from a feed frame", async () => {
-    const browserSocket = globalThis.WebSocket;
-    FakeSocket.instances = [];
-    vi.stubGlobal("WebSocket", Object.assign(FakeSocket, { OPEN: 1 }));
     const feed = await import("./eventFeed");
+    const stopFeed = startTestFeed(feed);
     try {
-        feed.startEventFeed();
         await drain();
         const socket = FakeSocket.instances.at(-1)!;
         expect(socket).toBeDefined();
@@ -640,8 +637,8 @@ it("reconciles a waiting send on every feed hello and receives its outcome from 
         expect(statusReads()).toHaveLength(3);
         expect(stubs.local).not.toHaveBeenCalled();
     } finally {
-        feed.stopEventFeed();
-        vi.stubGlobal("WebSocket", browserSocket);
+        stopFeed();
+        vi.unstubAllGlobals();
     }
 });
 
@@ -683,16 +680,13 @@ it("settles frame-only outcomes directly with zero status GETs and coalesces con
 
     // Coalesces duplicate done frames and backs off polling while the live feed is current.
     clearCalls();
-    const browserSocket = globalThis.WebSocket;
-    FakeSocket.instances = [];
-    vi.stubGlobal("WebSocket", Object.assign(FakeSocket, { OPEN: 1 }));
     const feed = await import("./eventFeed");
+    const { revisionDigest } = await import("../../../shared/resources.ts");
+    const bootListing = { epoch: EPOCH, kinds: {}, chatSummaries: [], chatOrders: [] };
+    const sync = await import("../storage/resourceSync.svelte");
+    sync.seedResources(bootListing);
+    const stopFeed = startTestFeed(feed);
     try {
-        const { revisionDigest } = await import("../../../shared/resources.ts");
-        const bootListing = { epoch: EPOCH, kinds: {}, chatSummaries: [], chatOrders: [] };
-        const sync = await import("../storage/resourceSync.svelte");
-        sync.seedResources(bootListing);
-        feed.startEventFeed();
         expect(sync.takeBootEventFeedSeed()).toBeNull();
         await drain();
         const socket = FakeSocket.instances.at(-1)!;
@@ -723,8 +717,8 @@ it("settles frame-only outcomes directly with zero status GETs and coalesces con
         await ended(sending, true, endSuccess);
         expect(statusReads()).toHaveLength(1);
     } finally {
-        feed.stopEventFeed();
-        vi.stubGlobal("WebSocket", browserSocket);
+        stopFeed();
+        vi.unstubAllGlobals();
     }
 });
 

@@ -10,7 +10,7 @@ import { deferred } from "./fakeResourceServer";
 import { bootMutations, refJ, refK } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 import type { ChannelTransport } from "../../network/jobChannel";
-import { FakeSocket } from "../../network/tests/eventSocket";
+import { FakeSocket, startTestFeed } from "../../network/tests/eventSocket";
 
 // Client-side efficiency regressions: job chatPatch metaFields installation, compact patchText and
 // patchLore emission with durable journal forms, callback barrier receipt batch reads, and
@@ -254,9 +254,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
 
     it("seeds EventFeed from boot snapshot to skip initial revision listing and applies replay delta hints on intervening writes", async () => {
         vi.resetModules();
-        const browserSocket = globalThis.WebSocket;
-        FakeSocket.instances = [];
-        vi.stubGlobal("WebSocket", FakeSocket);
+        let stopFeed: (() => void) | undefined;
         try {
             const { fake, sync } = await bootMutations((s) => {
                 server.current = s;
@@ -279,7 +277,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             const epoch = fake.store.epoch();
 
             // 1. Clean boot -> initial hello matches digest with 0 HTTP requests.
-            feed.startEventFeed();
+            stopFeed = startTestFeed(feed);
             expect(sync.takeBootEventFeedSeed()).toBeNull();
             await vi.advanceTimersByTimeAsync(0);
             const ws1 = FakeSocket.instances.at(-1)!;
@@ -294,13 +292,13 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             });
             await vi.advanceTimersByTimeAsync(0);
             expect(requests).toEqual([]);
-            feed.stopEventFeed();
+            stopFeed();
+            stopFeed = undefined;
             fake.close();
 
             // 2. Intervening single chat edit between boot snapshot and initial hello replays via ?since=
             //    with retained patch payload and installs without a whole-chat /api/resources/read.
             vi.resetModules();
-            FakeSocket.instances = [];
             const second = await bootMutations((s) => {
                 server.current = s;
             });
@@ -343,7 +341,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             const until = secondStore.cursor();
             secondRequests.length = 0;
 
-            feed2.startEventFeed();
+            stopFeed = startTestFeed(feed2);
             expect(second.sync.takeBootEventFeedSeed()).toBeNull();
             await vi.advanceTimersByTimeAsync(0);
             const ws2 = FakeSocket.instances.at(-1)!;
@@ -361,9 +359,9 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
                 `/api/resources/revisions?since=${since}&until=${until}&epoch=${secondEpoch}`,
             ]);
             expect(second.chat.findChat(refK)!.note).toBe("replayed delta note");
-            feed2.stopEventFeed();
         } finally {
-            vi.stubGlobal("WebSocket", browserSocket);
+            stopFeed?.();
+            vi.unstubAllGlobals();
         }
     });
 });

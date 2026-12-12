@@ -2,6 +2,7 @@ import { tick } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
+import { captureResumeListeners } from "../../network/tests/eventSocket";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -406,6 +407,12 @@ describe("a send on a clean tab", () => {
 // The job's socket never opens (the device came back after the server collected the job, or the
 // server is out of reach): every attach closes at once, and the status reads decide.
 describe("a lost or gone follow of this tab's job", () => {
+    let removeResumeListeners: (() => void) | undefined;
+    afterEach(() => {
+        removeResumeListeners?.();
+        removeResumeListeners = undefined;
+    });
+
     class ClosedSocket {
         static readonly CONNECTING = 0;
         static readonly OPEN = 1;
@@ -428,6 +435,7 @@ describe("a lost or gone follow of this tab's job", () => {
     /** Boots with the job's reply written on the server while this tab still holds the chat as it was. */
     async function bootBehind() {
         const booted = await boot();
+        removeResumeListeners = captureResumeListeners();
         vi.stubGlobal("WebSocket", ClosedSocket);
         const commands = await import("../../process/serverCommands");
         const chatStatus = await import("../../process/chatStatus.svelte");

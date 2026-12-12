@@ -4,7 +4,7 @@ import { MEMORY_TASKS_PATH, type MemoryTaskEntry } from "../../../shared/events.
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { revisionDigest, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { SAVE_DEBOUNCE_MS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
-import { FakeSocket } from "../network/tests/eventSocket";
+import { FakeSocket, startTestFeed } from "../network/tests/eventSocket";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 // The tab's memory task module (`memoryTasks.svelte.ts`) over the real chat module and save loop
@@ -857,22 +857,19 @@ it("needs revision polling only for a revision ahead of the held chat", async ()
 });
 
 describe("memory fences on digest-matched reconnects", () => {
-    let feed: typeof import("../network/eventFeed") | undefined;
+    let stopFeed: (() => void) | undefined;
     afterEach(() => {
-        feed?.stopEventFeed();
-        feed = undefined;
+        stopFeed?.();
+        stopFeed = undefined;
     });
 
     it.each(["updated", "deleted"])(
         "settles the %s chat from advertised server revisions while hydration is pending",
         async (operation) => {
             const { fake, chat, taskWrite, stored, fenced, awaiting, settle } = await boot(true);
-            FakeSocket.instances = [];
-            vi.stubGlobal("WebSocket", FakeSocket);
             vi.stubGlobal("location", { protocol: "https:", host: "risu.test", reload: vi.fn() });
             vi.spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
-            feed = await import("../network/eventFeed");
-            feed.startEventFeed();
+            stopFeed = startTestFeed(await import("../network/eventFeed"));
             await vi.advanceTimersByTimeAsync(0);
             const first = FakeSocket.instances.at(-1)!;
             const hello = (socket: FakeSocket, memoryTasks: MemoryTaskEntry[]) =>
