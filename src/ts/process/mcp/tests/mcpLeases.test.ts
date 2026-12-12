@@ -78,17 +78,6 @@ vi.mock("src/ts/process/mcp/mcplib", () => ({ MCPClient: fakes.FakeClient }));
 vi.mock("src/ts/process/mcp/risuaccess", () => ({ RisuAccessClient: fakes.FakeClient }));
 vi.mock("src/ts/process/mcp/risuaccess/index", () => ({ RisuAccessClient: fakes.FakeClient }));
 vi.mock("src/ts/process/mcp/risuaccess/client", () => ({ RisuAccessClient: fakes.FakeClient }));
-vi.mock("src/ts/process/mcp/filesystemclient", async () => {
-    fakes.directoryImportStarted?.();
-    await fakes.directoryImport;
-    return {
-        FileSystemClient: class extends fakes.FakeClient {
-            constructor() {
-                super("internal:fs");
-            }
-        },
-    };
-});
 vi.mock("src/ts/process/mcp/googlesearchclient", () => ({
     GoogleSearchClient: class extends fakes.FakeClient {
         constructor() {
@@ -134,6 +123,18 @@ const live = (url: string) => fakes.byUrl(url).filter((client) => !client.destro
 
 beforeEach(async () => {
     vi.resetModules();
+    // A cached mock skips its import gate. Register a fresh factory even if a prior test loaded this client.
+    vi.doMock("src/ts/process/mcp/filesystemclient", async () => {
+        fakes.directoryImportStarted?.();
+        await fakes.directoryImport;
+        return {
+            FileSystemClient: class extends fakes.FakeClient {
+                constructor() {
+                    super("internal:fs");
+                }
+            },
+        };
+    });
     fakes.FakeClient.all.length = 0;
     fakes.FakeClient.listGates.clear();
     fakes.FakeClient.handshakeGates.clear();
@@ -146,6 +147,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+    vi.doUnmock("src/ts/process/mcp/filesystemclient");
     vi.restoreAllMocks();
 });
 
@@ -375,14 +377,13 @@ it("does not start a directory picker if cancelled while the tab client is dynam
         await importing;
         controller.abort(reason);
         await expect(Promise.race([ready, settleMicrotasks()])).rejects.toBe(reason);
-        release();
-        await vi.dynamicImportSettled();
-        expect(fakes.byUrl("internal:fs").map((client) => client.handshakes)).toEqual([0]);
     } finally {
         release();
         fakes.directoryImport = undefined;
         fakes.directoryImportStarted = undefined;
+        await vi.dynamicImportSettled();
     }
+    expect(fakes.byUrl("internal:fs").map((client) => client.handshakes)).toEqual([0]);
 });
 
 it.each(["internal:fs", "internal:googlesearch"])(
