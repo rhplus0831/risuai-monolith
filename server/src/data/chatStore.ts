@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
     ChatOp,
     ChatConflict,
+    ChatGroup,
     ChatGroupResult,
     ChatOrderConflict,
     ChatOrderRecord,
@@ -1931,6 +1932,13 @@ export function createChatTables(
         "SELECT id AS chatId, json_extract(data, '$.role') AS role, json_extract(data, '$.isComment') AS isComment " +
             "FROM messages WHERE chatSeq = ? ORDER BY position DESC",
     );
+    /** Match isLatestReply: stop at the first non-comment, regardless of role. */
+    function newestNonComment(chatSeq: number): string | null {
+        for (const message of selectCarrierMessages.iterate(chatSeq)) {
+            if (!message.isComment) return message.chatId as string;
+        }
+        return null;
+    }
     const selectLastMessage = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC LIMIT 1");
     /**
      * Keyed by the chat incarnation, including empty or undated last messages.
@@ -3330,14 +3338,8 @@ export function createChatTables(
                         }
                         fresh.forEach((message) => insertedHere.add(message.id));
                         insertAt(chatSeq, after, fresh);
-                        // Match isLatestReply: stop at the first non-comment, regardless of role.
                         // Read the current order so earlier ops and insertions before the tail count.
-                        let newest: string | null = null;
-                        for (const message of selectCarrierMessages.iterate(chatSeq)) {
-                            if (message.isComment) continue;
-                            newest = message.chatId as string;
-                            break;
-                        }
+                        const newest = newestNonComment(chatSeq);
                         for (const { data } of selectCheckpointRows.all(chatSeq, newest) as { data: string }[]) {
                             const message = readMessage(data);
                             // A job may already own a row whose begin comes later in this group.
@@ -3924,6 +3926,41 @@ export function createChatTables(
         rollbackTransaction() {
             stagedAttempts = null;
             stagedMessageCounts = null;
+        },
+        /** Build the missing final write from the live journal and the last admitted checkpoint. */
+        prepareRerollRollback(
+            characterId: string,
+            chatId: string,
+            token: string,
+        ): {
+            group: ChatGroup;
+            rerollAttempt: RerollAttemptWrite;
+        } | null {
+            const attempt = liveAttempt(characterId, chatId);
+            if (!attempt || attempt.token !== token) return null;
+            const { messageId, generationId } = attempt;
+            const chat = selectChatRevision.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return null;
+            const row = selectMessage.get(chat.seq, messageId) as MessageRow | undefined;
+            if (!row || row.generationId !== generationId || row.generationFinal === 1) return null;
+            const original = readMessage(attempt.message);
+            const message = newestNonComment(chat.seq) === messageId ? original : withoutCandidateCheckpoints(original);
+            return {
+                group: {
+                    characterId,
+                    chatId,
+                    baseRevision: tokens.token(chat.seq, chat.revision),
+                    ops: [
+                        {
+                            op: "setMessage",
+                            message,
+                            generation: { id: generationId, seq: (row.generationSeq ?? 0) + 1, final: true },
+                        },
+                        { op: "setTranslation", id: messageId, translation: message.translation ?? null },
+                    ],
+                },
+                rerollAttempt: { characterId, chatId, messageId, generationId, action: "rollback" },
+            };
         },
         dropRerollAttempts(token?: string) {
             const map = stagedAttempts ?? attempts;

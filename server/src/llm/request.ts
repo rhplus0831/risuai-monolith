@@ -1299,8 +1299,9 @@ async function requestEcho(arg: RequestDataArgumentExtended): Promise<requestDat
     const message = db.echoMessage ?? "Echo Message";
 
     if (delay > 0) {
-        await sleep(delay * 1000);
+        await sleep(delay * 1000, arg.abortSignal);
     }
+    if (arg.abortSignal?.aborted) return { type: "fail", result: "Aborted", noRetry: true };
 
     return {
         type: "success",

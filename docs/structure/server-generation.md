@@ -211,8 +211,8 @@ memory step recovered from or outlived replaces no later error.
 - The begin group's `rerollAttempt` journals the original row and attempt-owned variable writes in the
   `chatRerollAttempts` table (`server/src/data/chatStore.ts`). A payload over `MAX_REROLL_ROLLBACK_BYTES` refuses the
   begin before the text is cleared. `openChatSchema` restores an interrupted attempt's reply and variables on open.
-- The runner's `finalize` keeps the new reply or restores the original row while the store undoes the attempt-owned
-  variable writes (`rerollAttempt` rollback). Later rounds run as after a send.
+- `finalize` commits or rolls back the reply and attempt-owned variables. At forced end the registry calls
+  `prepareRerollRollback` before retiring the token. Later rounds run as after a send.
 - A `reroll` without `rerollMessageId` removes the last turn (`rerollTurnStart`) and restores its variables on the
   server after admission. It refuses with 409 when the chat moved past `context.chatRevision`, so a refused create
   deletes nothing.

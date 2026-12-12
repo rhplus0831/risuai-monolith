@@ -1,11 +1,13 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Hono, type MiddlewareHandler } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { loreBook } from "../../../shared/database.ts";
 import { GENERATION_KINDS } from "../../../shared/jobs.ts";
+import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import {
     failureOf,
     GenerationJobEndedError,
@@ -572,6 +574,107 @@ describe("the write capability", () => {
 });
 
 describe("the end of a job", () => {
+    it.each([
+        { reason: "aborted", partial: "", append: false },
+        { reason: "shutdown", partial: "Partial", append: true },
+    ])(
+        "rolls back a pending in-place reroll before the forced terminal ($reason)",
+        async ({ reason, partial, append }) => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            const s = setup();
+            const read = () => s.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0].data!;
+            const chat = read();
+            const checkpointBefore = { before: { $x: "0" }, after: { $x: "1" } };
+            const original = {
+                ...chat.message[1],
+                data: "Original",
+                translation: {
+                    text: "원본",
+                    sourceHash: translationSourceHash("Original"),
+                    targetLanguage: "ko",
+                    translatedAt: 1,
+                },
+            };
+            chat.message[1] = { ...original, scriptstateCheckpoint: checkpointBefore };
+            chat.scriptstate = { $x: "1", $shared: "initial" };
+            s.store.applyChanges({ chats: [group(s.revision(), [{ op: "replace", chat }])] });
+            const entered = withResolvers<void>();
+            const finish = withResolvers<void>();
+            const outcome = s.run(async (job) => {
+                job.write(
+                    () => ({
+                        chats: [
+                            group(s.revision(), [
+                                { op: "patchMessage", id: "r", set: { data: "" } },
+                                { op: "setTranslation", id: "r", translation: null },
+                                { op: "meta", merge: { scriptstate: { $x: "0", $shared: "job", $new: "job" } } },
+                                begin("r", "g"),
+                            ]),
+                        ],
+                    }),
+                    { rerollAttempt: { ...ref, messageId: "r", generationId: "g", action: "begin" } },
+                );
+                if (partial) {
+                    job.write(() => ({ chats: [group(s.revision(), [checkpoint("r", "g", 3, partial)])] }));
+                }
+                entered.resolve();
+                await finish.promise;
+                expect(() => job.write(() => ({ chats: [] }))).toThrow(GenerationJobEndedError);
+            });
+            const started = s.jobs.create(
+                {
+                    kind: "reroll",
+                    context: { ...s.context(), rerollMessageId: "r" },
+                    clientId: "tab",
+                },
+                s.store.epoch(),
+            );
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            try {
+                await Promise.race([entered.promise, outcome]);
+                s.store.applyChanges({
+                    chats: [group(s.revision(), [{ op: "meta", merge: { scriptstate: { $shared: "foreign" } } }])],
+                });
+                if (append) {
+                    s.store.applyChanges({
+                        chats: [
+                            group(s.revision(), [
+                                {
+                                    op: "append",
+                                    messages: [{ chatId: "next", role: "user", data: "Next" }],
+                                    anchor: { end: true },
+                                },
+                            ]),
+                        ],
+                    });
+                }
+                if (reason === "shutdown") s.jobs.beginShutdown();
+                else expect(s.jobs.abort(started.jobId, "tab")).toBe(true);
+                await vi.advanceTimersByTimeAsync(JOB_ABORT_GRACE_MS - 1);
+                expect(s.owner("r")).toBe("g");
+                expect(s.text("r")).toBe(partial);
+                await vi.advanceTimersByTimeAsync(1);
+                await s.jobs.drain();
+                expect(s.jobs.status(started.jobId, "tab")?.terminal).toMatchObject({ type: "error", reason });
+                expect(s.owner("r")).toBeNull();
+                expect(read().message[1]).toEqual(append ? original : chat.message[1]);
+                expect(read().scriptstate).toEqual({ $x: "1", $shared: "foreign" });
+                const db = new DatabaseSync(path.join(s.dir, "data", "resources.sqlite"), { readOnly: true });
+                try {
+                    expect(db.prepare("SELECT generationFinal FROM messages WHERE id = 'r'").get()).toEqual({
+                        generationFinal: 1,
+                    });
+                    expect(db.prepare("SELECT count(*) AS n FROM chatRerollAttempts").get()).toEqual({ n: 0 });
+                } finally {
+                    db.close();
+                }
+            } finally {
+                finish.resolve();
+                await outcome;
+            }
+        },
+    );
+
     it("calls the end option once when a runner returns", async () => {
         const onJobEnded = vi.fn();
         const s = setup({ onJobEnded });

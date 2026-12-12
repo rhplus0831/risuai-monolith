@@ -2367,6 +2367,18 @@ export function createGenerationJobs(options: {
             };
             JSON.stringify(terminal);
         }
+        // A runner can outlive the abort grace. Settle its open reroll while the token and
+        // lock still admit the final write, before publishing the terminal and final chat.
+        if (job.context.rerollMessageId) {
+            try {
+                const { characterId, chatId } = job.context;
+                const rollback = store.prepareRerollRollback(characterId, chatId, job.token);
+                if (rollback) writeAsJob(job, () => ({ chats: [rollback.group] }), [], rollback.rerollAttempt);
+            } catch (error) {
+                // A failed transaction leaves the durable journal for recovery on open.
+                logEvent("generation.release", { job: job.id }, error, diagnostics);
+            }
+        }
         job.ended = true;
         clearHandoff(job);
         job.stage = null;

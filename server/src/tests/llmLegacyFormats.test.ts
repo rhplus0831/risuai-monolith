@@ -349,6 +349,24 @@ describe("the legacy formats on the server", () => {
         expect(calls).toHaveLength(0);
         await registry.dispose();
     });
+
+    it("stops a delayed Echo request immediately on abort", async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        const pending = createAdapterRuns({ next: 0 }).run({
+            settings: { preset: { aiModel: "echo_model" }, providers: { echoDelay: 10 } },
+            arg: prompt(),
+            controller,
+            upstream: () => {
+                throw new Error("unexpected upstream call");
+            },
+        });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(vi.getTimerCount()).toBe(1);
+        controller.abort();
+        expect(vi.getTimerCount()).toBe(0);
+        expect((await pending).result).toMatchObject({ type: "fail", noRetry: true });
+    });
 });
 
 describe("Cohere v1 request bodies", () => {

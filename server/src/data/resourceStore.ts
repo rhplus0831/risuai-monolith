@@ -4385,6 +4385,12 @@ export function createResourceStore(options: {
             return { epoch, kinds: result };
         },
 
+        /** The final write for an unfinished in-place reroll, while its job still owns the reply. */
+        prepareRerollRollback(characterId: string, chatId: string, token: string) {
+            assertOpen();
+            return chatTables.prepareRerollRollback(characterId, chatId, token);
+        },
+
         /** Drop process-local provenance when a job's token ends without a final write. */
         dropRerollAttempts(token: string) {
             chatTables.dropRerollAttempts(token);
