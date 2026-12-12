@@ -19,9 +19,7 @@ const { server, alerts } = vi.hoisted(() => ({
 }));
 
 vi.mock("../serverAuth", async () =>
-    (await import("./serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init) => server.current!.fetch(path, init),
-    }),
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current!.fetch(path, init)),
 );
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({

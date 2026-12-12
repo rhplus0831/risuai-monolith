@@ -24,3 +24,13 @@ export function createServerAuthMock(overrides: Partial<ServerAuthModule> = {}):
     } satisfies ServerAuthModule;
     return { ...defaults, ...overrides };
 }
+
+/** Run request admission just before reaching a fake server. Override authFetch directly to control dispatch. */
+export function createServerAuthMockForFetch(fetch: (path: string, init?: RequestInit) => Promise<Response>) {
+    return createServerAuthMock({
+        authFetch: async (path, init, options) => {
+            options?.beforeDispatch?.();
+            return fetch(path, init);
+        },
+    });
+}
