@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import {
     alertInput,
     alertRequestData,
+    alertSelect,
     alertWait,
     dismissReloadNotice,
     reloadNotice,
@@ -120,6 +121,39 @@ afterEach(async () => {
     window.dispatchEvent(new Event("blur"));
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it.each([0, 1])("keeps version action %i at its original index when a label contains pipes", async (index) => {
+    const text = language.characterVersions;
+    const display = text.activateAsk("1.0||beta");
+    const choices = [text.activateKeepChats, text.activateMoveChats];
+    const answer = alertSelect(choices, display);
+    await showAlert();
+    const panel = dialogPanel();
+    const buttons = Array.from(panel.querySelectorAll("button"));
+    expect(panel.textContent).toContain(display);
+    expect(buttons.map((button) => button.textContent.trim())).toEqual(choices);
+    buttons[index].click();
+    await expect(answer).resolves.toBe(String(index));
+});
+
+it.each(["Keep||Move", "__DISPLAY__Select||Keep||Move"])("accepts a legacy select message %s", async (msg) => {
+    const dialog = open({ type: "select", msg });
+    await showAlert();
+    const buttons = Array.from(dialogPanel().querySelectorAll("button"));
+    expect(buttons.map((button) => button.textContent.trim())).toEqual(["Keep", "Move"]);
+    buttons[0].click();
+    await expect(dialog.closed).resolves.toBe("0");
+});
+
+it("keeps a literal display prefix and pipes in option labels", async () => {
+    const choices = ["__DISPLAY__1||2", "a|", "b"];
+    const answer = alertSelect(choices);
+    await showAlert();
+    const buttons = Array.from(dialogPanel().querySelectorAll("button"));
+    expect(buttons.map((button) => button.textContent.trim())).toEqual(choices);
+    buttons[1].click();
+    await expect(answer).resolves.toBe("1");
 });
 
 describe("dialogs keep their requested character and chat", () => {

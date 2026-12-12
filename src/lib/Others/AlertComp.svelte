@@ -160,6 +160,15 @@
         void loadDetailedOSLabel();
     });
 
+    function selectContents(data: alertData) {
+        if (data.selection) return data.selection;
+        // A direct store write may supply only a legacy message.
+        const prefix = "__DISPLAY__";
+        const hasDisplay = data.msg.startsWith(prefix);
+        const options = (hasDisplay ? data.msg.slice(prefix.length) : data.msg).split("||");
+        return { display: hasDisplay ? options.shift() : undefined, options };
+    }
+
     function cancelCardExport() {
         alertStore.answer(JSON.stringify({ type: "cancel", type2: cardExportType2 }));
     }
@@ -520,29 +529,13 @@
                     >
                 </div>
             {:else if $alertStore.type === "select"}
-                {@const hasDisplay = $alertStore.msg.startsWith("__DISPLAY__")}
-                {#if hasDisplay}
-                    {@const parts = $alertStore.msg.substring(11).split("||")}
-                    <div class="mb-4 text-textcolor">{parts[0]}</div>
-                    {#each parts.slice(1) as n, i}
-                        <Button
-                            className="mt-4"
-                            onclick={() => {
-                                alertStore.answer(i.toString());
-                            }}>{n}</Button
-                        >
-                    {/each}
-                {:else}
-                    {@const parts = $alertStore.msg.split("||")}
-                    {#each parts as n, i}
-                        <Button
-                            className="mt-4"
-                            onclick={() => {
-                                alertStore.answer(i.toString());
-                            }}>{n}</Button
-                        >
-                    {/each}
+                {@const { display, options } = selectContents($alertStore)}
+                {#if display !== undefined}
+                    <div class="mb-4 text-textcolor">{display}</div>
                 {/if}
+                {#each options as option, i}
+                    <Button className="mt-4" onclick={() => alertStore.answer(i.toString())}>{option}</Button>
+                {/each}
             {:else if $alertStore.type === "error" || $alertStore.type === "normal" || $alertStore.type === "markdown"}
                 <Button
                     className="mt-4"

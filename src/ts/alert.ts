@@ -55,6 +55,8 @@ export interface alertData {
         | "realmTerms";
     /** Display text or variant-specific encoded payload; `none` carries a dialog's answer. */
     msg: string;
+    /** `select`: preserve option boundaries even when a label contains the legacy delimiter. */
+    selection?: { display?: string; options: string[] };
     /** `wait`: cancels the operation whose status is shown. */
     onCancel?: () => void;
     /** `wait`: when true, stays in the status slot across dialogs and toasts, reappearing when dialogs clear, until cleared or replaced. */
@@ -326,12 +328,13 @@ export async function alertChatOptions(ref?: ChatRef) {
     return parseInt(result);
 }
 
-/** Encodes options with `||` and an optional `__DISPLAY__<display>||` prefix; resolves with an index string or "". */
+/** Keep the legacy message for store readers. The dialog renders the original strings and returns an index or "". */
 export async function alertSelect(msg: string[], display?: string) {
     const message = display !== undefined ? `__DISPLAY__${display}||${msg.join("||")}` : msg.join("||");
     return await openDialog({
         type: "select",
         msg: message,
+        selection: { display, options: [...msg] },
     });
 }
 
