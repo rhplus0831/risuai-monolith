@@ -295,10 +295,13 @@ describe("thumbnail sources", () => {
         const paths = Array.from({ length: 260 }, () => path());
         const pending = paths.map((loc) => api.getThumbSrc(loc, 256));
         expect(answers).toHaveLength(260);
+        const repeated = api.getThumbSrc(paths[0], 256);
+        expect(authFetch).toHaveBeenCalledTimes(260);
         for (const answer of answers) {
             answer(new Response(new Blob(["webp"], { type: "image/webp" })));
         }
         const urls = await Promise.all(pending);
+        expect(await repeated).toBe(urls[0]);
         expect(urls.every((u) => u.startsWith("blob:thumbnail-"))).toBe(true);
         // Evicted URLs stay valid until consumers receive them, then revoke after grace.
         expect(revoke).not.toHaveBeenCalled();
