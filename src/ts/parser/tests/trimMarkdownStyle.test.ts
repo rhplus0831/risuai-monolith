@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import css from "@adobe/css-tools";
 import DOMPurify from "dompurify";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { applyMarkdownToNode, ParseMarkdown, trimMarkdown, trimMarkdownSharingStyles } from "../parser.svelte";
@@ -193,6 +194,25 @@ describe("sanitized images", () => {
                 expect(paragraph?.getAttribute("style")?.trim()).toBe("color: red");
             }
         });
+
+        it("removes entire layered backgrounds and stops at the declaration boundary", () => {
+            const style =
+                "/* poster */ BACKGROUND-IMAGE : linear-gradient(red, blue), URL('a;b.png');background: tan;color: red";
+            for (const trim of trimPaths) {
+                const paragraph = parse(trim(`<p style="${style}">text</p>`)).querySelector("p");
+                expect(paragraph?.getAttribute("style")).toBe("background: tan;color: red");
+            }
+        });
+
+        it("drops an unfinished image declaration without changing earlier text or color", () => {
+            const keep = "content: 'background:url(icon);';color: blue;";
+            for (const trim of trimPaths) {
+                const paragraph = parse(trim(`<p style="${keep}background: center url(icon">text</p>`)).querySelector(
+                    "p",
+                );
+                expect(paragraph?.getAttribute("style")).toBe(keep);
+            }
+        });
     });
 });
 
@@ -339,6 +359,35 @@ describe.each([
         },
     ],
 ] as const)("%s style boundaries", (_name, trim) => {
+    it.each([
+        '@import "unfinished',
+        "@media all {@namespace 'unfinished}",
+        '/* encoding */ @charset "unfinished',
+        '@layer fonts @import "unfinished',
+    ])("rejects an unfinished statement string before CSS parsing: %s", (sheet) => {
+        const parseSheet = vi.spyOn(css, "parse");
+        const result = trim(`<style>${sheet}</style><p>kept</p>`);
+        expect(parseSheet).not.toHaveBeenCalled();
+        expect(result).not.toContain("<style");
+        expect(result).toContain("<p>kept</p>");
+    });
+
+    it("preserves complete statements with quoted semicolons and escaped quotes", () => {
+        const sheet = String.raw`@charset "UTF-8";@import "https://fonts.googleapis.com/css2?family=Roboto:wght@400;700";@namespace svg "urn:example:\"svg";`;
+        expect(trim(`<style>${sheet}.probe{color:red}</style>`)).toContain(
+            `${sheet}.chattext .x-risu-probe{color:red;}`,
+        );
+    });
+
+    it.each([
+        '.help::after{content:"Try this; @import";}',
+        '/* example; @charset " */.help::after{content:"Try this; @import";}',
+    ])("leaves literal at-rule names in strings and comments alone: %s", (sheet) => {
+        expect(trim(`<style>${sheet}</style>`)).toContain(
+            '.chattext .x-risu-help::after{content:"Try this; @import";}',
+        );
+    });
+
     it.each([
         '"data:text/css,body"',
         'url("data:text/css,body")',

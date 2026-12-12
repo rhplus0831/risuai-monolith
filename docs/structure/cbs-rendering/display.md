@@ -23,6 +23,9 @@ edits.
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
 - `src/ts/parser/safeHtml.ts`: `escapeHtml` for scalar names and `sanitizeExportHtml`, the final HTML export policy
   shared with `parseMarkdownSafe`.
+- `src/ts/parser/chatStyleSyntax.ts`: `withoutBackgroundUrls` scans whole inline declarations for Hide All Images.
+  `checkCssStatementStrings` checks string termination in `@import`, `@charset` and `@namespace` before the CSS parser
+  runs. Unfinished strings take the CSS error fallback.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.

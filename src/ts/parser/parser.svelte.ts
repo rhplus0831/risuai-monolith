@@ -79,6 +79,7 @@ import type { CbsConditions, CbsDatabase } from "../../../shared/cbs/types.ts";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
 import { assetExtension, assetMimeType } from "../../../shared/assetMime.ts";
 import cssSelectorParser from "postcss-selector-parser";
+import { checkCssStatementStrings, withoutBackgroundUrls } from "./chatStyleSyntax";
 
 /**
  * The tab's CBS host and its message renderer.
@@ -157,12 +158,8 @@ DOMPurify.addHook("uponSanitizeElement", (node: HTMLElement, data) => {
 DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
     switch (data.attrName) {
         case "style": {
-            // Remove background-image URLs when hideAllImages is enabled
             if (settings.ui.hideAllImages && data.attrValue) {
-                // Remove background-image property from inline styles
-                data.attrValue = data.attrValue.replace(/background(-image)?:\s*url\([^)]*\);?/gi, "");
-                // Also remove background property if it contains url()
-                data.attrValue = data.attrValue.replace(/background:\s*[^;]*url\([^)]*\)[^;]*;?/gi, "");
+                data.attrValue = withoutBackgroundUrls(data.attrValue);
             }
             break;
         }
@@ -1652,9 +1649,9 @@ const trimPurifyConfig = {
  * Sanitizes rendered HTML (DOMPurify with `trimPurifyConfig` and this module's hooks), then turns each
  * `<risu-style>` element into a `<style>`, retaining sanitized attributes. Every style's CSS, including ordinary
  * styles the encoder missed, is CBS-parsed again (`risuChatParser`, the selected
- * chat), class selectors prefixed `x-risu-` and every selector scoped under `.chattext`, and an `@import` whose
- * raw value starts with `data:` emptied (a quoted or `url(...)` data import is kept). A style whose CBS or CSS
- * parse fails (a `CbsLimitError` included) becomes text: `CSS ERROR: ...` with `returnCSSError`, else nothing.
+ * chat), class selectors prefixed `x-risu-` and every selector scoped under `.chattext`, and only approved
+ * `@import` targets retained. A style whose CBS or CSS parse fails (a `CbsLimitError` included) becomes
+ * `CSS ERROR: ...` text with `returnCSSError`, else nothing.
  * The CSS is set as the element's text, not fed back to the HTML parser during restoration.
  * Successful scoping reuses a bounded cache keyed by the exact CSS after CBS evaluation.
  */
@@ -1884,6 +1881,7 @@ function scopeCss(text: string): string {
     }
 
     const blocked = new Map<string, BlockedCssImport>();
+    checkCssStatementStrings(text);
     const ast = css.parse(text);
     const rules = ast?.stylesheet?.rules;
     if (rules) {

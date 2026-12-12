@@ -1,0 +1,75 @@
+/**
+ * Remove declarations as units, so a semicolon in url(...) or quoted text cannot split one.
+ * An incomplete image value consumes the rest of the attribute. Each character is scanned
+ * once for boundaries, then a constant number of times within its declaration.
+ */
+export function withoutBackgroundUrls(style: string): string {
+    if (!/url\(/i.test(style)) return style;
+    const kept: string[] = [];
+    let start = 0;
+    let property = -1;
+    let quote = "";
+    let depth = 0;
+    for (let i = 0; i <= style.length; i++) {
+        const c = style[i];
+        if (i === style.length || (c === ";" && !quote && !depth)) {
+            const declaration = property === -1 ? "" : style.slice(property, i);
+            if (!/^background(?:-image)?\s*:/i.test(declaration) || !/url\(/i.test(declaration)) {
+                kept.push(style.slice(start, i + 1));
+            }
+            start = i + 1;
+            property = -1;
+            continue;
+        }
+        if (!quote && c === "/" && style[i + 1] === "*") {
+            const end = style.indexOf("*/", i + 2);
+            i = end < 0 ? style.length - 1 : end + 1;
+            continue;
+        }
+        if (property === -1 && !/\s/.test(c)) property = i;
+        if (c === "\\") {
+            if (i + 1 < style.length) i++;
+        } else if (quote) {
+            if (c === quote) quote = "";
+        } else if (c === "'" || c === '"') {
+            quote = c;
+        } else if (c === "(") {
+            depth++;
+        } else if (c === ")" && depth) {
+            depth--;
+        }
+    }
+    return kept.join("");
+}
+
+/**
+ * css-tools tries alternative token boundaries when an @import, @charset or @namespace
+ * string is unfinished. Verify its first reading reaches a semicolon or EOF before parsing.
+ * Scan once, skipping comments and quoted content that can themselves name an at-rule.
+ */
+export function checkCssStatementStrings(text: string): void {
+    if (!/@(?:import|charset|namespace)/.test(text)) return;
+    let statement = false;
+    let quote = "";
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quote) {
+            // In these three statements css-tools consumes only a backslash before the
+            // matching quote as an escape. In ordinary strings skip any escaped character.
+            if (c === "\\" && (!statement || text[i + 1] === quote)) i++;
+            else if (c === quote) quote = "";
+        } else if (c === "'" || c === '"') {
+            quote = c;
+        } else if (statement) {
+            if (c === ";") statement = false;
+        } else if (c === "/" && text[i + 1] === "*") {
+            const end = text.indexOf("*/", i + 2);
+            if (end < 0) throw new Error("Unterminated CSS comment");
+            i = end + 1;
+        } else if (c === "@") {
+            statement =
+                text.startsWith("@import", i) || text.startsWith("@charset", i) || text.startsWith("@namespace", i);
+        }
+    }
+    if (quote) throw new Error("Unterminated CSS string");
+}
