@@ -7,8 +7,8 @@ import path from "node:path";
  * Durable file publication and directory creation for server state. Publication flushes the
  * temporary file before rename and the target directory afterward; a directory-sync failure can
  * therefore reject after the target is installed. Only EINVAL and EPERM from directory flushing
- * are tolerated, never file-write or file-sync errors. Temporary and target directories must share
- * a filesystem; callers create them before publishing.
+ * are tolerated, never file-write or file-sync errors. Callers create the target directory
+ * before publishing.
  */
 
 /** The `node:fs/promises` member `syncDir` calls (tests inject latency and failures). */
@@ -123,16 +123,11 @@ export function mkdirDurableSync(dir: string): void {
 
 /**
  * Writes through an exclusive temporary file, flushes and closes it, then renames and syncs the
- * target directory. `tempDir` defaults to beside the target and must be on the same filesystem.
- * The caller creates the directories; a failed write removes only the temporary file it created.
+ * target directory. A failed write removes only the temporary file it created beside the target.
  */
-export function writeFileDurableSync(
-    file: string,
-    data: string | Uint8Array,
-    options: { tempDir?: string; mode?: number } = {},
-): void {
+export function writeFileDurableSync(file: string, data: string | Uint8Array, options: { mode?: number } = {}): void {
     const dir = path.dirname(file);
-    const temp = path.join(options.tempDir ?? dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
+    const temp = path.join(dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
     const fd = openSync(temp, "wx", options.mode);
     try {
         try {
@@ -155,11 +150,11 @@ export function writeFileDurableSync(
 export async function writeFileDurable(
     file: string,
     data: string | Uint8Array,
-    options: { tempDir?: string; mode?: number; fs?: DurableFs } = {},
+    options: { mode?: number; fs?: DurableFs } = {},
 ): Promise<void> {
     const api = options.fs ?? fs;
     const dir = path.dirname(file);
-    const temp = path.join(options.tempDir ?? dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
+    const temp = path.join(dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
     const handle = await api.open(temp, "wx", options.mode);
     try {
         try {

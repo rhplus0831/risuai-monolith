@@ -6,8 +6,8 @@ export type StagingBudget = ReturnType<typeof createStagingBudget>;
 type Lease = { bytes: number; written: number; file: string; abandoned: boolean };
 
 /** Shared by uploads and exports for one save directory, including files awaiting cleanup. */
-export function createStagingBudget(directory: string, options: { statfs?: DiskStatfs; maxBytes?: number } = {}) {
-    const maxBytes = options.maxBytes ?? 16 * 1024 ** 3;
+export function createStagingBudget(directory: string, options: { statfs?: DiskStatfs } = {}) {
+    const maxBytes = 16 * 1024 ** 3;
     const leases = new Set<Lease>();
     let ceiling = Infinity;
     let tail: Promise<unknown> = Promise.resolve();

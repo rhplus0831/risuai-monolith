@@ -102,10 +102,8 @@ export function createRemoteCommands(options: {
     diagnostics?: DiagnosticsRecorder;
     now?: () => number;
     limits?: Partial<RemoteCommandLimits>;
-    timers?: { setTimeout: typeof setTimeout; clearTimeout: typeof clearTimeout };
 }) {
     const now = options.now ?? (() => Date.now());
-    const timers = options.timers ?? { setTimeout, clearTimeout };
     const limits: RemoteCommandLimits = {
         maxOpenPerTarget: MAX_OPEN_COMMANDS_PER_TARGET,
         maxEntries: MAX_REMOTE_COMMANDS,
@@ -165,12 +163,12 @@ export function createRemoteCommands(options: {
     }
 
     function schedule() {
-        if (timer !== undefined) timers.clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
         if (closed || entries.size === 0) return;
         let next = Infinity;
         for (const entry of entries.values()) next = Math.min(next, deadline(entry));
-        timer = timers.setTimeout(sweep, Math.max(0, next - now()));
+        timer = setTimeout(sweep, Math.max(0, next - now()));
         timer.unref?.();
     }
 
@@ -393,7 +391,7 @@ export function createRemoteCommands(options: {
         close() {
             closed = true;
             entries.clear();
-            if (timer !== undefined) timers.clearTimeout(timer);
+            if (timer !== undefined) clearTimeout(timer);
             timer = undefined;
         },
     };
