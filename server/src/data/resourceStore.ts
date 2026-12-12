@@ -2638,7 +2638,6 @@ export function createResourceStore(options: {
     const dataHealth = createDataHealthAdapter(db, {
         assertOpen,
         assertWritable,
-        epoch: () => epoch,
         token,
         putSingleton(kindName, data) {
             const kind = kinds.get(kindName);

@@ -236,8 +236,9 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 - Deleted chats and changed orders publish like other writes. `remove_orphan_chats` deletes rows directly, without
   [`beforeChatLoss`](chat-history.md#before-a-loss), because the safety snapshot holds them. The answer carries the
   snapshot id and a fresh scan.
-- Both active and trashed chats belong to `chatOrders`: `dataHealth.ts` scans full character chat membership and
-  `repair_chat_orders` restores missing active or trashed entries without dropping trashed chats.
+- The worker and writer share `server/src/data/dataHealthOrders.ts`. Both active and trashed chats belong to
+  `chatOrders`. The writer reads only the rows and fields needed for the selected actions. `repair_chat_orders` restores
+  missing active or trashed entries without dropping trashed chats.
 
 ### Login flow
 

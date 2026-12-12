@@ -449,6 +449,58 @@ it("refuses oversized scan bodies and preserves active trashTime 0 characterOrde
     ).toEqual(["zero-top", { data: ["c", "zero-folder"] }]);
 });
 
+it("repairs orders without decoding character bodies on the writer and keeps invalid legacy marks active", async ({
+    onTestFinished,
+}) => {
+    const { server, db } = await fixture(onTestFinished);
+    seedFindings(db, server.savePath);
+    const insert = db.prepare(
+        "INSERT INTO resources (kind, id, revision, schemaVersion, data) VALUES ('characters', ?, 1, 1, ?)",
+    );
+    const marks = { trashed: 1, flag: true, text: "1", negative: -1, large: 1e18 };
+    for (const [chaId, trashTime] of Object.entries(marks)) insert.run(chaId, JSON.stringify({ chaId, trashTime }));
+    db.prepare("UPDATE resources SET data = ? WHERE kind = 'characterOrder'").run(
+        JSON.stringify(["c", { data: [...Object.keys(marks), "c"] }]),
+    );
+    const initial = await scan(server);
+    expect(
+        initial.findings.filter(({ code }) => code === "dangling_character_order_entry").map(({ detail }) => detail),
+    ).toEqual(["trashed", "c"]);
+    const cards = new Set(
+        db
+            .prepare("SELECT data FROM resources WHERE kind = 'characters'")
+            .all()
+            .map((row) => row.data),
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    onTestFinished(() => parse.mockRestore());
+    const response = await server.json(repairPath, {
+        actions: [
+            "remove_orphan_chat_orders",
+            "repair_character_order",
+            "prune_orphan_plugin_storage",
+            ...repair.actions,
+        ],
+    });
+    const parses = parse.mock.calls.filter(([text]) => cards.has(text)).length;
+    parse.mockRestore();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+        repaired: {
+            remove_orphan_chat_orders: 1,
+            repair_character_order: 2,
+            prune_orphan_plugin_storage: 1,
+            remove_orphan_chats: 1,
+            repair_chat_orders: 2,
+        },
+        report: { totalFindings: 3 },
+    });
+    expect(db.prepare("SELECT data FROM resources WHERE kind = 'characterOrder'").get()).toEqual({
+        data: JSON.stringify(["c", { data: ["flag", "text", "negative", "large"] }]),
+    });
+    expect(parses).toBe(0);
+});
+
 it("refuses repair when a concurrent write lands while creating the safety snapshot", async ({ onTestFinished }) => {
     const { server, db, frames } = await fixture(onTestFinished);
     seedFindings(db, server.savePath);
