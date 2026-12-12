@@ -883,7 +883,6 @@ it("shows the story-date anchor with the separately placed dated event in Previe
                             score: 1,
                             order: 0,
                             line: `[m:old] ${eventText}`,
-                            relativeDate: true,
                         },
                     ],
                 },

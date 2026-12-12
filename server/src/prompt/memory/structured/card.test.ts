@@ -277,10 +277,8 @@ describe("structured memory card", () => {
         expect(await preflightMemoryCard(characters, { maximum, lanes })).toEqual({ type: "ready", embeddings: true });
     });
 
-    const datedEvent = (id: string, text: string, order = 0): LaneCandidate => ({
-        ...candidate("events", id, `[m:${id}] ${text}`, order),
-        relativeDate: true,
-    });
+    const datedEvent = (id: string, text: string, order = 0): LaneCandidate =>
+        candidate("events", id, `[m:${id}] ${text}`, order);
 
     it("admits two dated events at exact fit with one anchor in the volatile card", async () => {
         const earlier = datedEvent("old", "(2 days ago) Bridge crossing");
