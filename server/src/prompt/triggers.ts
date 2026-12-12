@@ -466,15 +466,19 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         if (!characterTriggers.length && !modules.length) {
             return null;
         }
-        if (captureBaseline) {
-            const selected = (trigger: triggerscript) => triggerSelected(trigger, mode, arg.manualName);
+        if (captureBaseline || mode === "display") {
+            const selected = (trigger: triggerscript) =>
+                triggerSelected(trigger, mode, arg.manualName) &&
+                (mode !== "display" || trigger.effect.some((effect) => effectRunsIn(mode, effect.type)));
             // Start still signals assembly to reread history. Only a fallback read of the result
-            // needs the detached chat. A supplied system prompt still needs its tokens counted.
+            // needs the detached chat. A render reads just displayData. A supplied system prompt
+            // still needs its tokens counted.
             if (!arg.additonalSysPrompt && !characterTriggers.some(selected) && !modules.some(selected)) {
+                if (!captureBaseline) arg.tempVars ??= {};
                 let chat: Chat | undefined;
                 return {
                     get chat() {
-                        return (chat ??= structuredClone(arg.chat));
+                        return (chat ??= captureBaseline ? structuredClone(arg.chat) : triggerChatCopy(arg.chat));
                     },
                     set chat(value) {
                         chat = value;
@@ -487,7 +491,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     tempVars: arg.tempVars ?? {},
                 };
             }
-            arg.chat = captureBaseline();
+            if (captureBaseline) arg.chat = captureBaseline();
         }
         // Always a copy: display and request runs edit their lore effects on it, not on a stored record.
         const char = triggerCopy(sourceChar);

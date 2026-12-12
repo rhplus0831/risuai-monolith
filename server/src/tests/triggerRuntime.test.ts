@@ -778,10 +778,39 @@ describe("the run's character copy", () => {
         expect(observe).not.toHaveBeenCalled();
     });
 
-    it("copies the character and observes patches with one character or module trigger", async () => {
+    it("keeps display text without copying the card or message list when no effect can run", async () => {
+        const h = harness({
+            triggers: [lua("code"), trig([setVar("x", "=", "1")], { type: "start" })],
+            moduleTriggers: [
+                trig([], { type: "display" }),
+                trig([say("char", "blocked")], { type: "display" }),
+                trig([ef("v2SetDisplayState", v("legacy"))], {
+                    type: "display",
+                    conditions: [{ type: "var", var: "x" }] as never,
+                }),
+            ],
+        });
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const iterate = vi.spyOn(h.live.message, Symbol.iterator);
+        const observe = vi.spyOn(h.host, "observeCharacterPatches");
+        const render = (displayData: string) =>
+            h.runtime.runTrigger(h.stored, "display", { chat: h.live, displayMode: true, displayData });
+
+        for (const text of ["first", "second", "third"]) expect((await render(text))?.displayData).toBe(text);
+        expect([clone.mock.calls.length, iterate.mock.calls.length, observe.mock.calls.length]).toEqual([0, 0, 0]);
+        expect(h.effects.count).toBe(0);
+
+        // A caller reading the result's chat still gets its own list.
+        const result = await render("fourth");
+        expect(result?.chat.message).not.toBe(h.live.message);
+        expect(result?.chat.message[0]).toBe(h.live.message[0]);
+    });
+
+    it("copies the character and observes patches with a runnable character or module trigger", async () => {
         const clone = vi.spyOn(globalThis, "structuredClone");
         for (const source of ["character", "module"] as const) {
-            const trigger = trig([], { type: "display" });
+            // A Lua-first trigger is selected in every mode, even though its Lua effect is excluded.
+            const trigger = trig([ef("triggerlua", { code: "no" }), ef("v2SetDisplayState", v("changed"))]);
             const h = harness({
                 triggers: source === "character" ? [trigger] : [],
                 moduleTriggers: source === "module" ? [trigger] : [],
@@ -795,7 +824,8 @@ describe("the run's character copy", () => {
                 displayData: "hello",
             });
 
-            expect(result?.displayData, source).toBe("hello");
+            expect(result?.displayData, source).toBe("changed");
+            expect(h.luaRuns, source).toHaveLength(0);
             expect(clone, source).toHaveBeenCalledWith(expect.objectContaining({ chaId: "c", desc: "d0" }));
             expect(observe, source).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
         }
