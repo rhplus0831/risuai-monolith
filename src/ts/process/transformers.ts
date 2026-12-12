@@ -1,11 +1,9 @@
 import { debugLog } from "../diagnostics/debugLog";
 import type {
-    SummarizationOutput,
     TextToAudioPipeline,
     FeatureExtractionPipeline,
     TextGenerationOutput,
     TextGenerationPipeline,
-    ImageToTextOutput,
 } from "@huggingface/transformers";
 import { language } from "src/lang";
 import { alertError, alertNormal, alertWait } from "src/ts/alert";
@@ -57,31 +55,57 @@ async function initTransformers() {
     debugLog("transformers loaded");
 }
 
-/** Text generation with a local model (`requestWebLLM` in `request/request.ts`): the first output, prompt included. */
+type GeneratorSlot = {
+    model: string;
+    device: "webgpu" | "wasm";
+    idle?: { generator: TextGenerationPipeline; timer: ReturnType<typeof setTimeout> };
+};
+let generation: GeneratorSlot | undefined;
+
+async function releaseGenerator(generator: TextGenerationPipeline) {
+    try {
+        await generator.dispose();
+    } catch (error) {
+        debugLog("Could not dispose text generator", error);
+    }
+}
+
+/**
+ * Text generation for `requestWebLLM` returns the first output, prompt included. Reuse one idle
+ * pipeline for five minutes. Overlapping requests keep exclusive use of their own generators,
+ * and only the latest request can leave its generator in the cache.
+ */
 export const runTransformers = async (
     baseText: string,
     model: string,
     config: TextGenerationConfig,
-    device: "webgpu" | "wasm" = "wasm",
+    device: GeneratorSlot["device"] = "wasm",
 ) => {
     await initTransformers();
     const { pipeline } = await import("@huggingface/transformers");
-    let text = baseText;
-    let generator = await pipeline("text-generation", model, {
-        device,
-    });
-    let output = (await generator(text, config)) as TextGenerationOutput;
-    const outputOne = output[0];
-    return outputOne;
-};
-
-/** A `distilbart` summary. Nothing in the tab calls it: memory summarization runs on the server. */
-export const runSummarizer = async (text: string) => {
-    await initTransformers();
-    const { pipeline } = await import("@huggingface/transformers");
-    let classifier = await pipeline("summarization", "Xenova/distilbart-cnn-6-6");
-    const v = (await classifier(text)) as SummarizationOutput;
-    return v[0].summary_text;
+    const previous = generation;
+    const current: GeneratorSlot = { model, device };
+    generation = current;
+    let generator: TextGenerationPipeline | undefined;
+    if (previous?.idle) {
+        clearTimeout(previous.idle.timer);
+        if (previous.model === model && previous.device === device) generator = previous.idle.generator;
+        else await releaseGenerator(previous.idle.generator);
+    }
+    generator ??= await pipeline("text-generation", model, { device });
+    try {
+        const output = (await generator(baseText, config)) as TextGenerationOutput;
+        if (generation === current) {
+            const timer = setTimeout(() => {
+                generation = undefined;
+                void releaseGenerator(generator);
+            }, 5 * 60_000);
+            current.idle = { generator, timer };
+        }
+        return output[0];
+    } finally {
+        if (!current.idle) await releaseGenerator(generator);
+    }
 };
 
 type EmbeddingModel =
@@ -131,15 +155,6 @@ export const runEmbedding = async (
         vectors.push(data.slice(i * lenPerText, (i + 1) * lenPerText));
     }
     return vectors;
-};
-
-/** The caption of an image (`vit-gpt2-image-captioning`), despite the name. Nothing in the tab calls it. */
-export const runImageEmbedding = async (dataurl: string) => {
-    await initTransformers();
-    const { pipeline } = await import("@huggingface/transformers");
-    const captioner = await pipeline("image-to-text", "Xenova/vit-gpt2-image-captioning");
-    const output = await captioner(dataurl);
-    return output as ImageToTextOutput;
 };
 
 let synthesizer: { id: string; speak: TextToAudioPipeline } | undefined;

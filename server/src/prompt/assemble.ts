@@ -208,7 +208,7 @@ export type AssemblyHost = {
     endMemoryProgress(): void;
     /** Reports the job's presentation stage during assembly. */
     stage(stage: GenerationStage): void;
-    /** `runImageEmbedding(dataUrl)[0].generated_text`: the caption of an image a model cannot take. */
+    /** `runImageCaption` describes an image the selected model cannot take. */
     captionImage(dataUrl: string): Promise<string>;
     tokenizer: ChatTokenCounter;
     /** Lists and estimates this request's tool schemas once, just before the final token recheck. */

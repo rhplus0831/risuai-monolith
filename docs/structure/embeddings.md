@@ -26,8 +26,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `shared/memory.ts` `VOYAGE_CONTEXT_MODELS` and `VOYAGE_EMBEDDING_MODELS` (by `hypaModel` value), with
   `isVoyageContextModel`, `isVoyageEmbeddingModel`, and `voyageKeyMissing`: both copies and the settings options read
   them.
-- `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runSummarizer`,
-  `runImageEmbedding`, `runVITS`, `runTransformers`).
+- `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runVITS`, `runTransformers`).
+  Each embedding has its own buffer for individual IndexedDB writes. Text generation reuses one idle pipeline for the
+  same model and device for up to five minutes. Overlapping calls use separate generators.
 - `server/src/prompt/embeddings.ts`: the server's embedding port on a per-run `EmbeddingEnv`; its header owns cache,
   provider, and redaction differences from the tab, and the in-flight registry (`shareEmbeddingElements`) that every env
   of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)).
@@ -125,8 +126,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
     server.
   - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
     requests.
-  - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's extractor cache and recovery after
-    failed model switches, with a stub pipeline.
+  - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's embedding buffers, generation cache and
+    recovery after failed model switches, with stub pipelines.
   - `src/ts/process/memory/memoryOracle.test.ts` and `src/lib/Setting/Pages/MemorySettings.structuredMemory.test.ts`
     cover device selection with and without WebGPU.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/transformers.test.ts`

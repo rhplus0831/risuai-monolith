@@ -65,7 +65,6 @@ vi.mock("src/ts/stores.svelte", async () => {
 vi.mock("src/ts/tokenizer", () => ({ tokenize: async (text: string) => countTokens(text) }));
 vi.mock("src/ts/process/transformers", () => ({
     runEmbedding: (texts: string[], model: string) => current.embed(texts, model),
-    runSummarizer: (text: string) => current.summarizer(text),
 }));
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
