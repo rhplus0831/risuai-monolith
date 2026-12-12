@@ -21,7 +21,7 @@ import {
     scopeChat,
 } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup } from "../jobs/runSetup.ts";
-import { loadRequestDb } from "../llm/settings.ts";
+import { loadRequestDb, RequestTargetGoneError } from "../llm/settings.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { applyOwnWrite } from "./ownWrite.ts";
 
@@ -283,7 +283,7 @@ describe("metadata job scope", () => {
         ).toEqual(["gone"]);
     });
 
-    it("loads owner and speaker names once for a job, while requests without names still read them", () => {
+    it("loads owner and speaker records once for a job and only names for a standalone request", () => {
         const h = setup();
         const read = vi.spyOn(h.store, "readRefs");
         const characterIds = () =>
@@ -295,7 +295,9 @@ describe("metadata job scope", () => {
         expect(characterIds()).toEqual(["c", "s"]);
         read.mockClear();
         const ids = { ...h.context, selectedPersonaId: h.context.personaId, selectedCharacterId: "c", speakerId: "s" };
-        expect(loadRequestDb(h.store, h.kinds, ids, { selectedCharacterName: "", speakerName: null })).toMatchObject({
+        expect(
+            loadRequestDb(h.store, h.kinds, ids, { names: { selectedCharacterName: "", speakerName: null } }),
+        ).toMatchObject({
             selectedCharacterName: "",
             speakerName: null,
         });
@@ -305,7 +307,29 @@ describe("metadata job scope", () => {
             selectedCharacterName: "Owner",
             speakerName: "New speaker",
         });
-        expect(characterIds()).toEqual(["c", "s"]);
+        expect(characterIds()).toEqual([]);
+    });
+
+    it("projects a pinned name for the owner and same speaker and still refuses a gone pin", () => {
+        const h = setup();
+        const ids = { ...h.context, selectedPersonaId: h.context.personaId, selectedCharacterId: "c", speakerId: "c" };
+        const version = { id: "v", label: "First", createdAt: 1 };
+        h.patchCharacter("c", { versions: [{ ...version, characterVersion: "1" }] });
+        h.write([{ op: "meta", set: { characterVersionId: "v" } }]);
+        const load = () => loadRequestDb(h.store, h.kinds, ids, { chat: { chaId: "c", chatId: "k" } });
+        expect(load).toThrow(RequestTargetGoneError);
+        h.store.put(
+            h.kinds.get("characterVersions")!,
+            "v",
+            { ...version, characterId: "c", card: { name: "Pinned", desc: "snapshot body" } },
+            null,
+        );
+        const read = vi.spyOn(h.store, "get");
+        const request = load();
+        expect(request).toMatchObject({ selectedCharacterName: "Pinned", speakerName: "Pinned" });
+        expect(read.mock.calls.filter(([kind]) => kind.name === "characterVersions")).toHaveLength(0);
+        expect(request.db).not.toHaveProperty("personaPrompt");
+        expect(request.db).not.toHaveProperty("autoSuggestPrefix");
     });
 
     it("skips already stored trigger metadata and preserves concurrent changes to the same field", () => {

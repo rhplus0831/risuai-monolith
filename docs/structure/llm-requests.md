@@ -93,9 +93,10 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `server/src/llm/sseLines.ts` `SseLines`, and the stream parsers in `server/src/llm/openAI/requests.ts`,
   `server/src/llm/google.ts`, and `server/src/llm/anthropic.ts` (comments on each parser), under the snapshot contract
   in `Flows`.
-- `server/src/llm/settings.ts` `loadRequestDb`, `RequestTargetGoneError`, `tokenScopeFor`: the request database.
-  `loadAuxiliarySecrets` and `loadStoredSecrets` read redaction inputs that stay out of it
-  ([redaction](llm-credentials.md#redaction)).
+- `server/src/llm/settings.ts` `loadRequestDb`, `RequestTargetGoneError`, `tokenScopeFor`: the request database. Tab
+  requests reuse admission's chat summary and binding lists. `readCharacterName` projects names and checks pins. Jobs
+  and display transforms supply their own records to `buildRequestDb`. `loadAuxiliarySecrets` and `loadStoredSecrets`
+  read redaction inputs that stay out of it ([redaction](llm-credentials.md#redaction)).
 - `server/src/llm/toolSchemas.ts` `serializeToolSchemas`: a job send's MCP descriptors in its resolved adapter's tools
   form, counted for assembly's recheck. `jobTools` and tab request admission deduplicate identical descriptors once;
   estimation and adapters consume that list. Conflicting declarations remain, with first-match call routing.

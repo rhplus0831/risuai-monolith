@@ -18,7 +18,6 @@ async function run(modelId: string) {
             vertexClientEmail: "svc@example.test",
             vertexPrivateKey: "fake-private-key",
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: [],
         credentials: [],
         presets: normalizePresets([{ id: "p", name: "Prompt" }]),

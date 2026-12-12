@@ -76,7 +76,6 @@ async function start(modelId: string, upstream: (round: number) => Response, opt
             vertexClientEmail: "test@example.test",
             vertexPrivateKey: "fake-private-key",
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: [],
         credentials: [],
         presets: normalizePresets([{ id: "p", name: "Prompt", maxResponse: 500 }]),
@@ -923,7 +922,6 @@ describe("Anthropic stream lifecycle", () => {
         const records: Record<string, unknown> = {
             providers: normalizeProviders({ claudeBatching: true, requestRetrys: 0 }),
             llmSecrets: normalizeLlmSecrets({ claudeAPIKey: "fake-claude" }),
-            ui: { autoSuggestPrefix: "" },
             customModels: [],
             credentials: [],
             presets: normalizePresets([{ id: "p", name: "Prompt", maxResponse: 500 }]),

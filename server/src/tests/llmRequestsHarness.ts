@@ -42,7 +42,6 @@ export function makeRecords(
             credentials: { proxy: { key: overrides.proxyKey ?? SECRET } },
             ...overrides.secrets,
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: [],
         credentials: [{ id: "proxy", name: "Proxy key", type: "custom" }],
         presets: normalizePresets([{ id: "p", name: "p", ...overrides.preset }]),
@@ -87,6 +86,10 @@ export function fakeStore(records: Records): ResourceStore {
                         : (records[ref.kind.name] ?? null),
             })),
         }),
+        readCharacterName: (id: string) => {
+            const character = records.characters?.[id] as { name: string } | undefined;
+            return { name: character?.name ?? null };
+        },
         chatSummary: (characterId: string, id: string) => {
             const chat = records.chats?.[`${characterId}/${id}`];
             return chat ? { characterId, id, revision: "r1", name: id, fmIndex: -1, ...chat } : null;

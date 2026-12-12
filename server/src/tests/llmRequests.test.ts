@@ -1215,7 +1215,7 @@ describe("strong-ban cache isolation", () => {
     });
 });
 
-// A request for a chat (`arg.chatRef`) runs on that chat's binding (`chatRequestRefusal`): outside a
+// A request for a chat (`arg.chatRef`) runs on that chat's binding (`chatRequestBinding`): outside a
 // job callback the chat's complete binding, inside a callback of that chat's job the job's targets (a
 // `presetChain` pick included). A refusal is a 409 before registration and before the provider, with
 // the problems for an incomplete binding, and releases the callback watch. A request without a chat
@@ -1223,6 +1223,25 @@ describe("strong-ban cache isolation", () => {
 describe("a chat's request and its binding", () => {
     const chatRef = { chaId: "c", chatId: "k" };
     const context = (ids: Record<string, unknown>) => ({ context: { ...body().context, ...ids } });
+
+    it("reads the chat summary and each binding list once without loading UI settings", async () => {
+        const records = makeRecords();
+        const store = fakeStore(records);
+        const reads = vi.spyOn(store, "readRefs");
+        const summaries = vi.spyOn(store, "chatSummary");
+        const { registry } = harness(records, () => chat("done"), { store });
+        try {
+            const { events } = await run(registry, body({ chatRef }));
+            expect(terminal(events)[0]).toMatchObject({ response: { type: "success", result: "done" } });
+            const kinds = reads.mock.calls.flatMap(([refs]) => refs.map(({ kind }) => kind.name));
+            const counts = ["presets", "modelPresets", "personas", "ui"].map(
+                (name) => kinds.filter((kind) => kind === name).length,
+            );
+            expect([...counts, summaries.mock.calls.length]).toEqual([1, 1, 1, 0, 1]);
+        } finally {
+            await registry.dispose();
+        }
+    });
 
     it("runs a chat request on the chat's binding, refuses other ids (mismatch) or an incomplete binding (with its problems) before the provider, and leaves a request without a chat alone", async () => {
         const records = makeRecords();

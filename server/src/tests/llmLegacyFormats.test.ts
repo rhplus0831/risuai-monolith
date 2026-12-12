@@ -4,15 +4,15 @@ import { LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestBody, LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
-import type { ResourceKindRegistry } from "../data/kinds.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
 import { createLlmRequests, type LlmRequestsOptions, type RequestObserver } from "../llm/requests.ts";
 import { createAdapterRuns, json as adapterJson, prompt } from "./llmProviderAdaptersHarness.ts";
 import {
     body as requestBody,
+    fakeStore,
     harness as requestHarness,
+    kinds,
     makeRecords,
     run as runRequest,
     SECRET,
@@ -48,7 +48,6 @@ function harness(
             novelai: { token: SECRETS.novelai, model: "kayra-v1" },
             hordeConfig: { apiKey: SECRETS.horde, model: "", softPrompt: "" },
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: [],
         // `preset` mixes the prompt preset's fields and the profile's (`aiModel` is its `modelId`);
         // each normalizer keeps its own.
@@ -60,16 +59,7 @@ function harness(
         personas: normalizePersonas([{ id: "u", name: "Uma" }]),
     };
     const characters: Record<string, unknown> = { c: { chaId: "c", name: "Cara" } };
-    const store = {
-        readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
-            items: refs.map((ref) => ({
-                kind: ref.kind.name,
-                id: ref.id,
-                revision: null,
-                data: ref.kind.name === "characters" ? (characters[ref.id] ?? null) : (records[ref.kind.name] ?? null),
-            })),
-        }),
-    } as unknown as ResourceStore;
+    const store = fakeStore({ ...records, characters });
     const calls: Call[] = [];
     const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
         let body: unknown = init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : init.body;
@@ -88,7 +78,7 @@ function harness(
     }) as typeof fetch;
     const registry = createLlmRequests({
         store,
-        kinds: { get: (name: string) => ({ name }) } as unknown as ResourceKindRegistry,
+        kinds,
         tokens: {
             encode: async (text: string) => Array.from(text).map((char) => char.codePointAt(0) ?? 0),
             count: async () => 1,

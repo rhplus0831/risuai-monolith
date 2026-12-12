@@ -9,6 +9,7 @@ import type { RequestContext } from "../llm/context.ts";
 import { requestChatDataMain } from "../llm/request.ts";
 import { loadRequestDb } from "../llm/settings.ts";
 import { createTransport } from "../llm/transport.ts";
+import { fakeStore, kinds } from "./llmRequestsHarness.ts";
 
 // Shared provider adapter settings, recording upstream, and fixtures for the adapter tests.
 
@@ -113,7 +114,6 @@ function settings(overrides: Settings = {}) {
                 ...(secrets.credentials as Record<string, unknown> | undefined),
             },
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: overrides.customModels ?? [],
         credentials: [PROXY_CREDENTIAL, ...(overrides.credentials ?? [])],
         // `overrides.preset` mixes the prompt preset's and the model fields: the prompt preset
@@ -128,17 +128,7 @@ function settings(overrides: Settings = {}) {
         personas: normalizePersonas([{ id: "u", name: "Uma", personaPrompt: "Uma is curious." }]),
     };
     const characters: Record<string, unknown> = { c: { chaId: "c", name: overrides.selectedCharacterName ?? "Cara" } };
-    const store = {
-        readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
-            items: refs.map((ref) => ({
-                kind: ref.kind.name,
-                id: ref.id,
-                revision: null,
-                data: ref.kind.name === "characters" ? (characters[ref.id] ?? null) : (records[ref.kind.name] ?? null),
-            })),
-        }),
-    } as never;
-    const kinds = { get: (name: string) => ({ name }) } as never;
+    const store = fakeStore({ ...records, characters });
     return loadRequestDb(store, kinds, {
         presetId: "p",
         modelPresetId: "m",

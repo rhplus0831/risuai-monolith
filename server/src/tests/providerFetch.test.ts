@@ -83,20 +83,20 @@ async function longResponse<T>(send: (url: string, signal: AbortSignal, firstByt
 }
 
 function ollamaContext(url: string, signal: AbortSignal, firstByte: () => void): RequestContext {
+    const records: Record<string, unknown> = {
+        providers: normalizeProviders({ useStreaming: false }),
+        llmSecrets: normalizeLlmSecrets({}),
+        customModels: [],
+        credentials: [],
+        presets: normalizePresets([{ id: "p", name: "Prompt" }]),
+        modelPresets: normalizeModelPresets([{ id: "m", name: "Model", mainSlot: { profileId: "local" } }]),
+        modelProfiles: normalizeModelProfiles([
+            { id: "local", name: "Local", modelId: "ollama-hosted", ollamaURL: url, ollamaModel: "llama" },
+        ]),
+        personas: normalizePersonas([{ id: "u", name: "User" }]),
+    };
     const { db } = buildRequestDb(
-        [
-            normalizeProviders({ useStreaming: false }),
-            normalizeLlmSecrets({}),
-            { autoSuggestPrefix: "" },
-            [],
-            [],
-            normalizePresets([{ id: "p", name: "Prompt" }]),
-            normalizeModelPresets([{ id: "m", name: "Model", mainSlot: { profileId: "local" } }]),
-            normalizeModelProfiles([
-                { id: "local", name: "Local", modelId: "ollama-hosted", ollamaURL: url, ollamaModel: "llama" },
-            ]),
-            normalizePersonas([{ id: "u", name: "User" }]),
-        ],
+        (name) => records[name],
         {
             presetId: "p",
             modelPresetId: "m",

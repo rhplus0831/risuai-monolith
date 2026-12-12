@@ -439,17 +439,7 @@ export function loadJobScope(
 
     const speaker = characters.find((entry) => entry.chaId === context.speakerChaId);
     const request = buildRequestDb(
-        [
-            single(RESOURCE_KIND.providers),
-            single(RESOURCE_KIND.llmSecrets),
-            single(RESOURCE_KIND.ui),
-            single(RESOURCE_KIND.customModels),
-            single(RESOURCE_KIND.credentials),
-            single(RESOURCE_KIND.presets),
-            single(RESOURCE_KIND.modelPresets),
-            single(RESOURCE_KIND.modelProfiles),
-            single(RESOURCE_KIND.personas),
-        ],
+        single,
         {
             presetId: preset.id,
             modelPresetId: modelPreset.id,

@@ -1192,7 +1192,7 @@ export function createResourceStore(options: {
     );
     const selectSearchVersionName = db.prepare(
         "SELECT seq, revision, json_extract(data, '$.characterId') AS characterId, " +
-            "CASE json_type(data, '$.card.name') WHEN 'text' THEN json_extract(data, '$.card.name') END AS name, " +
+            "data -> '$.card.name' AS name, " +
             "octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ? AND json_type(data, '$.card') = 'object'",
     );
     const selectRecordBytes = db.prepare("SELECT octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?");
@@ -2062,6 +2062,35 @@ export function createResourceStore(options: {
     function readKind(kind: ResourceKind): StoredResource<unknown>[] {
         const rows = selectKind.all(kind.name) as { id: string; seq: number; revision: number; data: string }[];
         return rows.map((row) => ({ id: row.id, revision: token(row.seq, row.revision), data: JSON.parse(row.data) }));
+    }
+
+    // Preserve pin membership and ownership checks without parsing the card or snapshot bodies.
+    // Search charges both projected reads against the same page budget as before.
+    function readPinnedName(characterId: string, characterVersionId: string) {
+        const owner = selectSearchVersions.get(RESOURCE_KIND.characters, characterId) as
+            { versions: string | null; bytes: number } | undefined;
+        let bytes = owner?.bytes ?? 0;
+        const pinned = overlayPinnedVersion(
+            {
+                get<T>(kind: ResourceKind<T>, id: string): { revision: string; data: T } | null {
+                    const row = selectSearchVersionName.get(kind.name, id) as
+                        | { seq: number; revision: number; characterId: unknown; name: string | null; bytes: number }
+                        | undefined;
+                    if (!row) return null;
+                    bytes += row.bytes;
+                    // Snapshot names are unnormalized. Keep absent and non-string values distinct.
+                    const name: unknown = row.name === null ? undefined : JSON.parse(row.name);
+                    return {
+                        revision: token(row.seq, row.revision),
+                        data: { characterId: row.characterId, card: { name } } as T,
+                    };
+                },
+            },
+            kinds.get(RESOURCE_KIND.characterVersions),
+            { chaId: characterId, versions: owner?.versions ? JSON.parse(owner.versions) : null, name: "" },
+            { characterVersionId },
+        );
+        return { pinned, bytes };
     }
 
     /** The global fallback for projection, captured once per read operation. */
@@ -3505,6 +3534,20 @@ export function createResourceStore(options: {
             const match = selectCharacterMatch.get(RESOURCE_KIND.characters, idOrName, idOrName);
             return match?.id as string | undefined;
         },
+        /** A request's selected character or speaker. A missing pin stays distinct from an absent character. */
+        readCharacterName(id: string, versionId?: string): { name: string | null; missingVersionId?: string } {
+            assertOpen();
+            const kind = kinds.get(RESOURCE_KIND.characters);
+            if (!kind) throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
+            assertId(kind, id);
+            const head = selectSearchCharacter.get(kind.name, id) as { name: string; type: unknown } | undefined;
+            if (!head) return { name: null };
+            if (!versionId || head.type === "group") return { name: head.name };
+            const { pinned } = readPinnedName(id, versionId);
+            return pinned.missingVersionId !== undefined
+                ? { name: null, missingVersionId: pinned.missingVersionId }
+                : { name: String(pinned.character.name) };
+        },
 
         /** A character's stored record for chat admission, without its chats. */
         readCharacter(id: string) {
@@ -4453,41 +4496,14 @@ export function createResourceStore(options: {
             let pinBytesAtBatchStart = 0;
             const pageFull = () => hits.length >= request.limit || scannedBytes + pinBytes >= options.budgetBytes;
             const versionsKind = kinds.get(RESOURCE_KIND.characterVersions);
-            // The resolver needs membership and ownership, but search only displays the card's name.
-            const pinnedVersions = {
-                get<T>(kind: ResourceKind<T>, id: string): { revision: string; data: T } | null {
-                    const row = selectSearchVersionName.get(kind.name, id) as
-                        | { seq: number; revision: number; characterId: unknown; name: unknown; bytes: number }
-                        | undefined;
-                    if (!row) return null;
-                    pinBytes += row.bytes;
-                    return {
-                        revision: token(row.seq, row.revision),
-                        data: { characterId: row.characterId, card: { name: row.name } } as T,
-                    };
-                },
-            };
             const labelChat = (chat: MessageSearchChat) => {
                 const { name: chatName, characterVersionId } = chatTables.searchChatLabel(chat.seq);
                 let characterName = character(chat.characterId).info?.name ?? "";
                 if (characterVersionId && versionsKind) {
-                    const owner = selectSearchVersions.get(RESOURCE_KIND.characters, chat.characterId) as
-                        { versions: string | null; bytes: number } | undefined;
-                    if (owner) {
-                        pinBytes += owner.bytes;
-                        const pinned = overlayPinnedVersion(
-                            pinnedVersions,
-                            versionsKind,
-                            {
-                                chaId: chat.characterId,
-                                versions: owner.versions ? JSON.parse(owner.versions) : null,
-                                name: "",
-                            },
-                            { characterVersionId },
-                        );
-                        if (pinned.versionId !== undefined) {
-                            characterName = typeof pinned.character.name === "string" ? pinned.character.name : "";
-                        }
+                    const { pinned, bytes } = readPinnedName(chat.characterId, characterVersionId);
+                    pinBytes += bytes;
+                    if (pinned.versionId !== undefined) {
+                        characterName = typeof pinned.character.name === "string" ? pinned.character.name : "";
                     }
                 }
                 return { chatName, characterName };

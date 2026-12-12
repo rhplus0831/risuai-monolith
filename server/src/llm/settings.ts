@@ -4,19 +4,19 @@ import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { PERSONA_DEFAULTS } from "../../../shared/personas.ts";
 import { imageTokenModel } from "../../../shared/prompt/imageTokens.ts";
-import { PERSONA_ROOT_ALIASES, type PromptPresetField } from "../../../shared/presets.ts";
+import type { PromptPresetField } from "../../../shared/presets.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { FORWARDED_MODEL_PRESET_KEYS, forwardPresetRoots, SECTION_FIELDS } from "../../../shared/sections.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
-import { characterVersionsKind, overlayPinnedVersion } from "../jobs/effectiveCharacter.ts";
+import type { readChatBindingState } from "../jobs/chatBinding.ts";
 import type { TokenCountScope } from "../prompt/tokens.ts";
 import { collectSecrets } from "./redact.ts";
 
 /**
  * Projects captured server records into the legacy-shaped settings read by provider requests and jobs. Prompt and
  * model preset ids and both persona ids must still exist; missing targets throw instead of redirecting to another
- * selection. The selected persona supplies `db.username`/`personaPrompt`, while the effective persona supplies the
+ * selection. The selected persona supplies `db.username`, while the effective persona supplies the
  * request's user name. Missing character records contribute null names.
  *
  * Projection creates a fresh root object, forwarding preset/profile fields through shared/sections.ts and joining
@@ -40,20 +40,13 @@ type PresetRootField =
 
 /**
  * What the server request layer reads of the database: the `providers` and `llmSecrets` sections,
- * the request's prompt and derived model/profile roots, the request persona's name and prompt,
- * `ui.autoSuggestPrefix`, custom model definitions, and the named credentials. The selected model
+ * the request's prompt and derived model/profile roots, the request persona's name,
+ * custom model definitions, and the named credentials. The selected model
  * preset and profile collection are captured with these roots for request-local slot resolution.
  */
 export type RequestDb = Pick<
     Database,
-    | ProvidersField
-    | LlmSecretsField
-    | PresetRootField
-    | "username"
-    | "personaPrompt"
-    | "autoSuggestPrefix"
-    | "customModels"
-    | "modelProfiles"
+    ProvidersField | LlmSecretsField | PresetRootField | "username" | "customModels" | "modelProfiles"
 > & {
     /** The selected model preset; profile ids remain tagged until the slot is resolved. */
     modelPreset: ModelPreset;
@@ -77,7 +70,7 @@ export type RequestScopeIds = {
     modelPresetId: string;
     /** The effective persona (the chat's bound one, else the selected one): `getUserName()`. */
     personaId: string;
-    /** The tab's selected persona: the forwarded `db.username` and `db.personaPrompt`. */
+    /** The tab's selected persona: the forwarded `db.username`. */
     selectedPersonaId: string;
     /** The tab's selected character (`getCurrentCharacter()`), or none. */
     selectedCharacterId: string | null;
@@ -112,97 +105,82 @@ export class RequestTargetGoneError extends Error {
  * client resolved (its selection fallback included), so a missing preset, model preset, or persona is an error,
  * never a redirect to another record. A missing character reads as no name.
  *
- * `chat` is the chat a request is for. When its owner is the selected character, that character's
- * name is the chat's effective character's (`effectiveCharacter.ts`): the name on the card the chat
- * is pinned to, read in the same synchronous step (the chat's summary, then the snapshot). A pin
- * whose snapshot is gone throws `RequestTargetGoneError`. Without `chat`, or for a chat of another
- * character, the names are the stored records'.
+ * Reuse binding records and the summary only from the same synchronous admission. When the selected
+ * character owns the chat, use the pinned card's name if present. A pin whose snapshot is gone
+ * throws `RequestTargetGoneError`. Other characters keep their stored names.
  */
 export function loadRequestDb(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
     ids: RequestScopeIds,
-    names?: Pick<LoadedRequestDb, "selectedCharacterName" | "speakerName">,
-    chat?: { chaId: string; chatId: string } | null,
+    {
+        names,
+        chat,
+        binding,
+    }: {
+        names?: Pick<LoadedRequestDb, "selectedCharacterName" | "speakerName">;
+        chat?: { chaId: string; chatId: string } | null;
+        binding?: ReturnType<typeof readChatBindingState> | null;
+    } = {},
 ): LoadedRequestDb {
-    const kind = (name: string) => {
-        const found = kinds.get(name);
-        if (!found) {
-            throw new Error(`Unknown resource kind ${name}`);
-        }
-        return found;
-    };
-    const characterIds = names ? [] : [ids.selectedCharacterId, ids.speakerId].filter((id): id is string => !!id);
-    const read = store.readRefs([
-        { kind: kind(RESOURCE_KIND.providers), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.llmSecrets), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.ui), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.customModels), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.credentials), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.presets), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.modelPresets), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.modelProfiles), id: SINGLETON_RESOURCE_ID },
-        { kind: kind(RESOURCE_KIND.personas), id: SINGLETON_RESOURCE_ID },
-        ...characterIds.map((id) => ({ kind: kind(RESOURCE_KIND.characters), id })),
-    ]);
-    const [
-        providers,
-        llmSecrets,
-        ui,
-        customModels,
-        credentials,
-        presets,
-        modelPresets,
-        modelProfiles,
-        personas,
-        ...characters
-    ] = read.items.map((item) => item.data as any);
-    const selected = ids.selectedCharacterId ? characters[characterIds.indexOf(ids.selectedCharacterId)] : null;
-    if (selected && chat && chat.chaId === ids.selectedCharacterId) {
-        const effective = overlayPinnedVersion(
-            store,
-            characterVersionsKind(kinds),
-            selected,
-            store.chatSummary(chat.chaId, chat.chatId),
-        );
-        if (effective.missingVersionId !== undefined) {
-            throw new RequestTargetGoneError("character version");
-        }
-        characters[characterIds.indexOf(chat.chaId)] = effective.character;
+    const records = new Map(binding?.records.map(({ kind, data }) => [kind, data]));
+    const required = [
+        RESOURCE_KIND.providers,
+        RESOURCE_KIND.llmSecrets,
+        RESOURCE_KIND.customModels,
+        RESOURCE_KIND.credentials,
+        RESOURCE_KIND.presets,
+        RESOURCE_KIND.modelPresets,
+        RESOURCE_KIND.modelProfiles,
+        RESOURCE_KIND.personas,
+    ];
+    const missing = required
+        .filter((name) => !records.has(name))
+        .map((name) => {
+            const kind = kinds.get(name);
+            if (!kind) throw new Error(`Unknown resource kind ${name}`);
+            return { kind, id: SINGLETON_RESOURCE_ID };
+        });
+    for (const item of store.readRefs(missing).items) records.set(item.kind, item.data);
+
+    if (!names) {
+        const summary =
+            chat && chat.chaId === ids.selectedCharacterId
+                ? (binding?.chat ?? store.chatSummary(chat.chaId, chat.chatId))
+                : null;
+        const selected = ids.selectedCharacterId
+            ? store.readCharacterName(ids.selectedCharacterId, summary?.characterVersionId)
+            : null;
+        if (selected?.missingVersionId !== undefined) throw new RequestTargetGoneError("character version");
+        const selectedCharacterName = selected?.name ?? null;
+        names = {
+            selectedCharacterName,
+            speakerName:
+                ids.speakerId === ids.selectedCharacterId
+                    ? selectedCharacterName
+                    : ids.speakerId
+                      ? store.readCharacterName(ids.speakerId).name
+                      : null,
+        };
     }
-    const nameOf = (id: string | null): string | null => {
-        if (!id) {
-            return null;
-        }
-        const record = characters[characterIds.indexOf(id)];
-        return record ? `${record.name}` : null;
-    };
-    return buildRequestDb(
-        [providers, llmSecrets, ui, customModels, credentials, presets, modelPresets, modelProfiles, personas],
-        ids,
-        names ?? { selectedCharacterName: nameOf(ids.selectedCharacterId), speakerName: nameOf(ids.speakerId) },
-    );
+    return buildRequestDb((name) => records.get(name), ids, names);
 }
 
-/** Builds fresh request settings from captured records, without reading or changing them. */
+/** Builds fresh request settings from a lookup over captured records. */
 export function buildRequestDb(
-    records: readonly [
-        providers: unknown,
-        llmSecrets: unknown,
-        ui: unknown,
-        customModels: unknown,
-        credentials: unknown,
-        presets: unknown,
-        modelPresets: unknown,
-        modelProfiles: unknown,
-        personas: unknown,
-    ],
+    single: (name: string) => unknown,
     ids: RequestScopeIds,
     names: Pick<LoadedRequestDb, "selectedCharacterName" | "speakerName">,
 ): LoadedRequestDb {
-    const [providers, llmSecrets, ui, customModels, credentials, presets, modelPresets, modelProfiles, personas] =
-        records.map((record) => record as any);
-    if (!providers || !llmSecrets || !ui || !customModels || !presets || !modelPresets || !modelProfiles || !personas) {
+    const providers = single(RESOURCE_KIND.providers) as Record<string, unknown>;
+    const llmSecrets = single(RESOURCE_KIND.llmSecrets) as Record<string, unknown>;
+    const customModels = single(RESOURCE_KIND.customModels);
+    const credentials = single(RESOURCE_KIND.credentials) as Credential[] | null;
+    const presets = single(RESOURCE_KIND.presets);
+    const modelPresets = single(RESOURCE_KIND.modelPresets);
+    const modelProfiles = single(RESOURCE_KIND.modelProfiles) as Database["modelProfiles"];
+    const personas = single(RESOURCE_KIND.personas);
+    if (!providers || !llmSecrets || !customModels || !presets || !modelPresets || !modelProfiles || !personas) {
         throw new Error("The server has no settings records yet");
     }
     const preset = (presets as Record<string, unknown>[]).find((record) => record?.id === ids.presetId);
@@ -237,11 +215,7 @@ export function buildRequestDb(
     db.modelPreset = modelPreset;
     db.modelProfiles = modelProfiles;
     forwardPresetRoots(db, preset, modelPreset, modelProfiles);
-    for (const rootKey of ["username", "personaPrompt"] as const) {
-        const value = persona[PERSONA_ROOT_ALIASES[rootKey]];
-        db[rootKey] = typeof value === "string" ? value : PERSONA_DEFAULTS[PERSONA_ROOT_ALIASES[rootKey]];
-    }
-    db.autoSuggestPrefix = ui.autoSuggestPrefix;
+    db.username = typeof persona.name === "string" ? persona.name : PERSONA_DEFAULTS.name;
     db.customModels = customModels;
     db.credentials = mergeCredentials(credentials ?? [], llmSecrets);
 

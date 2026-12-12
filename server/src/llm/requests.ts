@@ -1207,10 +1207,10 @@ export function createLlmRequests(options: LlmRequestsOptions) {
      * complete binding, and a chat that does not exist is refused (404). A request without a chat
      * is not checked.
      */
-    function chatRequestRefusal(
+    function chatRequestBinding(
         body: LlmRequestBody,
         parent: ParentCallback | null,
-    ): ChatBindingRefusal | { error: "chatNotFound" } | null {
+    ): ReturnType<typeof readChatBindingState> | ChatBindingRefusal | { error: "chatNotFound" } | null {
         const ref = body.arg.chatRef;
         if (!ref) {
             return null;
@@ -1228,9 +1228,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             characterId: ref.chaId,
             chatId: ref.chatId,
         });
-        return state.chat
-            ? checkChatBinding(state.chat, state.lookup, body.context, "send")
-            : { error: "chatNotFound" };
+        if (!state.chat) return { error: "chatNotFound" };
+        return checkChatBinding(state.chat, state.lookup, body.context, "send") ?? state;
     }
 
     function start(
@@ -1278,12 +1277,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 return { ok: false, status: 409, error: "The job callback this request names is not running" };
             }
         }
-        const refusal = chatRequestRefusal(body, parent);
-        if (refusal) {
+        const admission = chatRequestBinding(body, parent);
+        if (admission && "error" in admission) {
             parent?.unwatch();
-            return refusal.error === "chatNotFound"
+            return admission.error === "chatNotFound"
                 ? { ok: false, status: 404, error: "The chat this request is for no longer exists" }
-                : { ok: false, status: 409, ...refusal };
+                : { ok: false, status: 409, ...admission };
         }
         const tracker = track({
             requestId: id,
@@ -1492,7 +1491,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             });
         }
 
-        const run = async () => {
+        const run = async (binding: ReturnType<typeof readChatBindingState> | null) => {
             emit({ type: "accepted", id });
             let loaded;
             try {
@@ -1508,10 +1507,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                         selectedCharacterId: body.context.selectedCharacterId,
                         speakerId: body.context.speakerId,
                     },
-                    undefined,
-                    // The selected character's name is the one on the card this chat uses.
-                    body.arg.chatRef,
+                    // Still in the admission turn, before the first await.
+                    { chat: body.arg.chatRef, binding },
                 );
+                // Release the unselected presets and personas before a potentially long stream.
+                binding = null;
             } catch (error) {
                 if (error instanceof RequestTargetGoneError) {
                     tracker.settle("error", error.message);
@@ -1763,7 +1763,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             }
         }
 
-        const work = run()
+        const work = run(admission)
             .catch((error) => {
                 if (!controller.signal.aborted) {
                     // A failure before any response: the client's adapters would have rejected; the

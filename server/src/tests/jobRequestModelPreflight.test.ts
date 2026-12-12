@@ -5,15 +5,14 @@ import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from ".
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
-import type { ResourceKindRegistry } from "../data/kinds.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
 import type { RequestContext } from "../llm/context.ts";
 import { messages } from "../llm/messages.ts";
 import { requestChatDataMain, requestModelLookup, resolveJobRequestModel } from "../llm/request.ts";
 import { createLlmRequests, type JobRequestSpec } from "../llm/requests.ts";
 import { loadRequestDb, type RequestDb, tokenScopeFor } from "../llm/settings.ts";
+import { fakeStore, kinds } from "./llmRequestsHarness.ts";
 
 // `resolveJobRequestModel` (`server/src/llm/request.ts`), the model a job's own request would
 // dispatch to, against the dispatch `runInJob` (`server/src/llm/requests.ts`) actually makes over the
@@ -64,9 +63,9 @@ const descriptor = (name: string, format: LLMFormat = LLMFormat.Plugin): LLMMode
 /** The settings: the model preset `m` whose `memory` slot is `memory` (a profile id or a bare model id). */
 function records(memory: { profileId: string } | { modelId: string } = { profileId: "memory" }) {
     return {
+        characters: { c: { chaId: "c", name: "Cara" } },
         providers: normalizeProviders({ requestRetrys: 0 }),
         llmSecrets: normalizeLlmSecrets({}),
-        ui: { autoSuggestPrefix: "" },
         customModels: [
             {
                 id: "xcustom:::mine",
@@ -110,22 +109,6 @@ function records(memory: { profileId: string } | { modelId: string } = { profile
     };
 }
 
-/** The settings singletons, and the selected character `c` (the local model's chat template names it). */
-function fakeStore(data: Record<string, unknown>): ResourceStore {
-    const characters: Record<string, unknown> = { c: { chaId: "c", name: "Cara" } };
-    return {
-        readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
-            items: refs.map((ref) => ({
-                kind: ref.kind.name,
-                id: ref.id,
-                revision: null,
-                data: ref.kind.name === "characters" ? (characters[ref.id] ?? null) : (data[ref.kind.name] ?? null),
-            })),
-        }),
-    } as unknown as ResourceStore;
-}
-
-const kinds = { get: (name: string) => ({ name }) } as unknown as ResourceKindRegistry;
 const ids = {
     presetId: "p",
     modelPresetId: "m",

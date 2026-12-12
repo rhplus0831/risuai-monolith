@@ -13,7 +13,6 @@ import type {
 } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
-import type { ResourceKindRegistry } from "../data/kinds.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import {
@@ -22,7 +21,6 @@ import {
     type RequestHistory,
     type RequestHistoryRecord,
 } from "../data/requestHistory.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
 import { createHistoryObserver } from "../llm/historyObserver.ts";
 import { createRedactor } from "../llm/redact.ts";
 import { createLlmRequests, type JobRequestSpec, type LlmRequestsOptions } from "../llm/requests.ts";
@@ -35,6 +33,7 @@ import {
     STREAM_CAPTURE_BYTES,
 } from "../llm/transport.ts";
 import { sleep, waitFor } from "./testSupport.ts";
+import { fakeStore, kinds } from "./llmRequestsHarness.ts";
 
 // Every request the server request layer admits writes its row in the durable history through
 // `createHistoryObserver` (`server/src/llm/historyObserver.ts`), with its prompt, model, exchanges,
@@ -86,7 +85,6 @@ function makeRecords(
             credentials: { proxy: { key: SECRET } },
             ...overrides.secrets,
         }),
-        ui: { autoSuggestPrefix: "" },
         customModels: [],
         credentials: [{ id: "proxy", name: "Proxy key", type: "custom" }],
         presets: normalizePresets([{ id: "p", name: "p", ...overrides.preset }]),
@@ -111,27 +109,6 @@ function makeRecords(
     };
 }
 
-function fakeStore(records: Records): ResourceStore {
-    return {
-        readRefs: (refs: { kind: { name: string }; id: string }[]) => ({
-            items: refs.map((ref) => ({
-                kind: ref.kind.name,
-                id: ref.id,
-                revision: null,
-                data:
-                    ref.kind.name === "characters"
-                        ? (records.characters?.[ref.id] ?? null)
-                        : (records[ref.kind.name] ?? null),
-            })),
-        }),
-        chatSummary: (characterId: string, id: string) => {
-            const chat = records.chats?.[`${characterId}/${id}`];
-            return chat ? { characterId, id, revision: "r1", name: id, fmIndex: -1, ...chat } : null;
-        },
-    } as unknown as ResourceStore;
-}
-
-const kinds = { get: (name: string) => ({ name }) } as unknown as ResourceKindRegistry;
 const ids = {
     presetId: "p",
     modelPresetId: "m",
