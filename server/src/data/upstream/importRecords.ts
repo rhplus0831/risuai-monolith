@@ -112,19 +112,11 @@ export function storedForm(
     value: Record<string, unknown>,
     converted?: (kind: string) => void,
 ): Record<string, unknown> {
-    let stored: Record<string, unknown>;
-    try {
-        stored = serialize(value).stored as Record<string, unknown>;
-    } catch (error) {
-        if (!(error instanceof ResourceValidationError)) {
-            throw error;
-        }
-        stored = serialize(plainClone(value)).stored as Record<string, unknown>;
+    const result = storedValue(value, converted);
+    if (!result.ok) {
+        throw new ResourceValidationError("The upstream value cannot be stored as JSON");
     }
-    if (converted) {
-        reportMessagepackValues(value, converted);
-    }
-    return stored;
+    return result.value as Record<string, unknown>;
 }
 
 /**

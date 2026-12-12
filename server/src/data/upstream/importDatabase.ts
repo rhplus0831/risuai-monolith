@@ -622,19 +622,20 @@ function convertCustomModels(
         (item) => [item],
         "invalid-custom-model",
     );
-    const definitions = storeNormalize(
+    // Bind by original index before the collection normalizer removes duplicate ids.
+    const seen = new Set<string>();
+    for (const { item, index } of kept) {
+        const { id } = item as { id: string };
+        const credentialId = credentialIds[index];
+        if (!seen.has(id) && id.startsWith("xcustom:::") && credentialId !== undefined) {
+            bindings.set(id, credentialId);
+        }
+        seen.add(id);
+    }
+    return storeNormalize(
         kinds.get(COLLECTION_KIND.customModels)!,
         kept.map((entry) => entry.item),
-    ) as { id: string }[];
-    const seen = new Set<string>();
-    definitions.forEach((definition, index) => {
-        const credentialId = credentialIds[kept[index].index];
-        if (!seen.has(definition.id) && definition.id.startsWith("xcustom:::") && credentialId !== undefined) {
-            bindings.set(definition.id, credentialId);
-        }
-        seen.add(definition.id);
-    });
-    return definitions;
+    ) as unknown[];
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -673,12 +673,15 @@ describe("convertUpstreamDatabase: secrets", () => {
 
     it("moves a customModels key into a named key bound by the first xcustom definition's profiles", () => {
         const db = fixture();
+        db.aiModel = "xcustom:::blank";
+        db.subModel = "xcustom:::later";
         db.customModels = [
             ...(db.customModels as unknown[]),
             { id: "xcustom:::m1", internalId: "dup", key: "dup-key" },
             { id: "plain-model", internalId: "plain", key: "plain-key" },
             { id: "xcustom:::blank", internalId: "blank", key: "   " },
             { id: "xcustom:::nokey", internalId: "nokey" },
+            { id: "xcustom:::later", internalId: "later", key: "later-key" },
             { name: "Broken", id: "xcustom:::broken", key: "broken-key" },
         ];
         const out = convertUpstreamDatabase(db);
@@ -689,9 +692,14 @@ describe("convertUpstreamDatabase: secrets", () => {
             "plain-model",
             "xcustom:::blank",
             "xcustom:::nokey",
+            "xcustom:::later",
         ]);
         expect(definitions.every((definition) => !("key" in definition))).toBe(true);
-        const aux = profileOf(out, modelPresetNamed(out, "P0").auxSlots.translate);
+        const preset = modelPresetNamed(out, "P0");
+        expect(profileOf(out, preset.mainSlot).credentialId).toBeUndefined();
+        const later = profileOf(out, preset.subSlot);
+        expect(secretsOf(out).credentials[later.credentialId!]).toEqual({ key: "later-key" });
+        const aux = profileOf(out, preset.auxSlots.translate);
         const bound = credentialsOf(out).find((credential) => credential.id === aux.credentialId);
         expect(bound).toEqual({ id: aux.credentialId, name: "M1 key", type: "custom" });
         expect(secretsOf(out).credentials[aux.credentialId!]).toEqual({ key: "cm-key" });
@@ -700,7 +708,7 @@ describe("convertUpstreamDatabase: secrets", () => {
         expect(names).toContain("plain-model key");
         expect(names).toContain("Broken key");
         expect(names.some((name) => name.startsWith("xcustom:::blank"))).toBe(false);
-        expect(converted(out, "custom-model-key-to-credential")?.count).toBe(4);
+        expect(converted(out, "custom-model-key-to-credential")?.count).toBe(5);
         expect(excluded(out, "invalid-custom-model")).toEqual({
             code: "invalid-custom-model",
             count: 1,
@@ -960,6 +968,20 @@ describe("convertUpstreamDatabase: recovery", () => {
                 .sort(),
         ).toEqual(["k1", "k2"]);
         expect(excluded(out, "invalid-custom-model")?.examples).toEqual(["xcustom:::m"]);
+    });
+
+    it("skips only the preset with a value that cannot be copied to JSON", () => {
+        const out = convertUpstreamDatabase({
+            botPresets: [
+                { name: "Invalid", temperature: 1n },
+                { name: "Valid", temperature: 60 },
+            ],
+        });
+        expect(presetsOf(out).map((preset) => preset.name)).toEqual(["Valid"]);
+        expect(modelPresetsOf(out).map((preset) => preset.name)).toEqual(["Valid"]);
+        expect(out.selection.promptPresetId).toBe(presetNamed(out, "Valid").id);
+        expect(out.selection.modelPresetId).toBe(modelPresetNamed(out, "Valid").id);
+        expect(excluded(out, "invalid-setting")?.examples).toEqual(["botPresets[0]"]);
     });
 
     it("keeps the keys of a preset whose prompt fields are refused", () => {
