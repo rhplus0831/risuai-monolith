@@ -995,22 +995,24 @@ describe("the transform cache's transcript, viewport, and speakers", () => {
     );
 });
 
+async function seedScriptedChat(id: string) {
+    await batch({
+        ops: [
+            character(id, {
+                customscript: [rx("X", "{{getvar::v}}"), rx("A", "@@emo happy")],
+                triggerscript: [
+                    lua(
+                        `listenEdit("editDisplay", function(id, data) setChatVar(id, "v", "A") return data .. "!" end)`,
+                    ),
+                ],
+            }),
+        ],
+        chats: [chatCreate(id, "k")],
+    });
+}
+
 describe("the two-call protocol", () => {
-    beforeAll(async () => {
-        await batch({
-            ops: [
-                character("tp", {
-                    customscript: [rx("X", "{{getvar::v}}"), rx("A", "@@emo happy")],
-                    triggerscript: [
-                        lua(
-                            `listenEdit("editDisplay", function(id, data) setChatVar(id, "v", "A") return data .. "!" end)`,
-                        ),
-                    ],
-                }),
-            ],
-            chats: [chatCreate("tp", "k")],
-        });
-    }, HANG_GUARD);
+    beforeAll(() => seedScriptedChat("tp"), HANG_GUARD);
 
     it(
         "the first call stops before the plugin handlers; the second runs on the snapshot's variables, not the store's",
@@ -1392,17 +1394,19 @@ describe("the transform's admission", () => {
     it(
         "a stale epoch is 412, a missing chat or preset 404, a malformed request 400",
         async () => {
-            const t = [target("a", "tp", "X")];
-            const stale = await render("tp", "k", t, {}, { headers: { "x-resource-epoch": "old" } });
+            const id = "admission-errors";
+            await seedScriptedChat(id);
+            const t = [target("a", id, "X")];
+            const stale = await render(id, "k", t, {}, { headers: { "x-resource-epoch": "old" } });
             expect(stale.status).toBe(412);
             expect(stale.body).toMatchObject({ error: "EpochMismatch", epoch });
-            expect((await render("tp", "nope", t)).status).toBe(404);
+            expect((await render(id, "nope", t)).status).toBe(404);
             expect(
                 (
                     await api("/api/transform", {
                         clientId: "tab1",
                         mode: "editdisplay",
-                        context: { ...context("tp", "k"), presetId: "nope" },
+                        context: { ...context(id, "k"), presetId: "nope" },
                         targets: t,
                     })
                 ).status,
@@ -1412,7 +1416,7 @@ describe("the transform's admission", () => {
                     await api("/api/transform", {
                         clientId: "tab1",
                         mode: "editdisplay",
-                        context: { ...context("tp", "k"), modelPresetId: "nope" },
+                        context: { ...context(id, "k"), modelPresetId: "nope" },
                         targets: t,
                     })
                 ).status,
@@ -1420,15 +1424,16 @@ describe("the transform's admission", () => {
             for (const bad of [
                 { targets: [] },
                 { mode: "editinput" },
-                { targets: [target("a", "tp", "X"), target("a", "tp", "Y")] },
-                { targets: [target("a", "tp", "x".repeat(512 * 1024 + 1))] },
-                { targets: [{ ...target("a", "tp", "X"), messageId: undefined }] },
-                { targets: [target("a", "tp", "X", { cbsConditions: { other: true } })] },
-                { targets: Array.from({ length: 65 }, (_, i) => target(`t${i}`, "tp", "X")) },
+                { targets: [target("a", id, "X"), target("a", id, "Y")] },
+                { targets: [target("a", id, "x".repeat(512 * 1024 + 1))] },
+                { targets: [{ ...target("a", id, "X"), messageId: undefined }] },
+                { targets: [target("a", id, "X", { cbsConditions: { other: true } })] },
+                { targets: Array.from({ length: 65 }, (_, i) => target(`t${i}`, id, "X")) },
             ]) {
-                const res = await render("tp", "k", t, bad);
+                const res = await render(id, "k", t, bad);
                 expect(res.status, JSON.stringify(bad).slice(0, 100)).toBe(400);
             }
+            expect((await render(id, "k", t)).status).toBe(200);
         },
         HANG_GUARD,
     );
@@ -1532,13 +1537,17 @@ describe("the transform's admission", () => {
     it(
         "an already-aborted request answers 400 and computes nothing",
         async () => {
+            const id = "admission-aborted";
+            await seedScriptedChat(id);
             const controller = new AbortController();
             controller.abort();
-            const t = [target("a", "tp", "X aborted")];
-            const aborted = await render("tp", "k", t, {}, { signal: controller.signal });
+            const t = [target("a", id, "X aborted")];
+            const aborted = await render(id, "k", t, {}, { signal: controller.signal });
             expect(aborted.status).toBe(400);
             expect(aborted.body).toEqual({ error: "The request was aborted" });
-            expect((await render("tp", "k", t)).body.results[0]).toMatchObject({ ok: true, cached: false });
+            const retry = await render(id, "k", t);
+            expect(retry.status, JSON.stringify(retry.body)).toBe(200);
+            expect(retry.body.results).toMatchObject([{ id: "a", ok: true, text: "A aborted!", cached: false }]);
         },
         HANG_GUARD,
     );
