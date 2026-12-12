@@ -336,6 +336,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `server/src/tests/triggerRuntimeHarness.ts` supplies the split trigger suites with controlled job services and the
   real worker regex engine.
 - For trigger writes use `server/src/tests/{manualTriggerMetadata,chatMetadataCoalescing,chatResult}.test.ts`.
+- In `server/src/tests/`, `commandSocket.ts` answers owner questions and callbacks and waits for the job terminal.
+  `triggerWait.ts` holds the fake clock until the script schedules its sleep so tests can cancel an active wait.
   `server/src/tests/promptRunner*.test.ts` runs an end-to-end send through real Lua and regex workers with a fake
   provider and a plugin hook. `promptRunner.scriptCache.test.ts` covers the shared `editprocess` cache.
 - Lua dialog defaults and image options cross the job channel. `src/ts/network/jobChannel.test.ts` covers the dialog

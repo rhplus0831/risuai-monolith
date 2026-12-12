@@ -476,7 +476,10 @@
     { "match": "src/lib/Setting/{Pages/PersonaSettings,listedPersona}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/SideBars/CharConfig.*.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/process/{modulesImport*,modulesApply}.test.ts", "guide": "characters-modules" },
-    { "match": "src/ts/storage/tests/{charxImportClient,moduleImportClient}.test.ts", "guide": "characters-modules" },
+    {
+      "match": "src/ts/storage/tests/{{charxImportClient,moduleImportClient}.test,importProgressStream}.ts",
+      "guide": "characters-modules"
+    },
     { "match": "src/lib/Others/PromptDiffModal.*.test.ts", "guide": "settings-i18n" },
     { "match": "src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts", "guide": "translation" },
     { "match": "src/lib/UI/MainMenu.*.test.ts", "guide": "app-shell" },

@@ -34,6 +34,8 @@
   shutdown controls. The spec controls replies and when to release a stream. Await `close()` for graceful shutdown or
   `close("force")` to stop accepting requests and drop held streams. Between cases, `closeAllConnections()` drops
   connections while keeping the listener on the same port.
+- `e2e/tests/fixtureCleanup.ts` runs cleanup steps in order, reports every failure and preserves a prior test error.
+  Allocate IDs before seeding so a lost response can still be followed by a check for a committed character.
 - `util/playwright/stack.mjs` provides `startStack` for Vite and the self-host server, with `restartServer` and
   `deniedEgress` handles, plus `openApp`, `openCharacterChat`, `clearSafeBootAttempts` and `pluginFixtureOp`. `openApp`
   reads the dev page's stores. See `startStack` and `egressGuard` before overriding `serverEnv.NODE_OPTIONS`.
@@ -41,6 +43,8 @@
   report both its URL and temporary store before probing HTTP. Set `PORT` to override the port. Relative `RISU_DIST`
   paths resolve from the caller's working directory. Both launchers clean up on startup failure. Await `stop()` in
   `finally` after a successful start.
+- `serverEnvironment` filters inherited server settings case-insensitively for dev servers, restarts and production
+  measurements. Explicit fixture overrides take precedence.
 - `util/playwright/offline.sh` uses Linux `unshare` and `ip` for loopback-only isolation of the stack, browser and
   mocks. `isolateContext` handles browser HTTP and the dev stack's `egressGuard` intercepts server `fetch`. Other
   transports can still reach the network without the namespace. Keep each context's live list of blocked URLs until the
@@ -120,8 +124,9 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
    itself, including a repository path in a comment, a unique file name or a fixture directory. For a script named only
    by page imports, `pageImportUses` and `touchedNames` can narrow the set to specs reading affected names.
 3. Check unnamed files and skipped specs against the domain guide. Name paths exercised only by UI actions in the spec.
-   `util/agentE2e.test.ts` checks these selections for suggestions, Structured Memory and its Log. Unresolved
-   extensionless imports still select their importers when the changed helper was deleted.
+   `util/agentE2e.test.ts` checks these selections for suggestions, Structured Memory and its Log. Extensionless imports
+   keep missing higher-priority paths and follow the first readable file. Deleting a preferred helper still selects its
+   importers when a fallback takes over.
 4. On a cache miss, `acquireLock` waits for the e2e lock, then `waitForE2ePorts` checks stack ports before Playwright
    starts. `--no-lock` skips only the lock. Specs share a server store, so failed specs have no isolated rerun.
 

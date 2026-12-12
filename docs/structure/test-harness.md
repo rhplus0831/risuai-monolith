@@ -50,6 +50,8 @@ See the script headers for usage and exit codes.
   static parser before changing runner config shapes.
 - `readSlowTable` and `compareSlowTable` check [slow-test tables](#slow-tests) against tags. `checkProductImports`
   checks for test imports under `src/`, `server/src/` and `shared/`.
+- Write test options inline with literal tag names. A spread or computed key that can override `tags` prevents the
+  scanner from determining which tier will run the test. Put the explicit `tags` property last.
 - `util/testFileBudgets.json` maps repository-relative POSIX paths to positive integer ceilings for oversized Vitest
   files. Delete a ceiling when the file disappears or fits the [standard budget](#test-file-size).
 - `pnpm check:tests --report` only prints runner totals, Vitest size bands and budget findings (`formatReport`).
@@ -66,6 +68,8 @@ See the script headers for usage and exit codes.
 - `src/ts/storage/tests/projectionHarness.svelte.ts` compares prototype accessors and tracked proxies in
   `projectionBindings.test.ts`. Test production behavior against `src/ts/storage/records.svelte.ts` and the real save
   loop.
+- `server/src/tests/plainNode.ts` runs a direct Node child with the test context. It drains stdout and stderr before
+  resolving, and kills the child on cancellation. Use it for plain Node imports and exit checks.
 - Boot fixtures (`src/ts/storage/tests/fixtures/boot/`) are maintained by hand; no capture driver exists. Follow its
   `README.md` for fixture provenance and deliberate default updates.
 - Preserve the independent browser expectations in `server/src/tests/fixtures/tokens/browser-ids.json` and
@@ -94,9 +98,10 @@ Vitest arguments and `--all`.
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
 4. `rerunFailedFiles` retries failed files individually unless more than `MAX_RERUN_FILES` (five) files failed or the
-   reporter recorded unhandled errors. The retry preserves title and line filters and runs in one shard. Match failed
-   tasks by Vitest ID, title and available declaration location. A suite or module needs a passing descendant. Verified
-   recoveries emit `FLAKY`. Inconclusive retries keep the original failures.
+   reporter recorded unhandled errors. It preserves title and line filters under the Vitest root and uses one shard. A
+   retry must match the original test count if any were collected. Each failure needs a pass with the same Vitest ID,
+   title and available declaration location. A suite or module needs a passing descendant. Recoveries emit `FLAKY`.
+   Inconclusive retries keep the original failures.
 5. `SLOW` lists passing tests over `DEFAULT_SLOW_TESTS_MS` (10 s) or `--slow-tests[=<ms>]` (1 s without a value). Plain
    `--no-lock` omits it. `slowerLine` compares passing runs against the last cached result for the same arguments if it
    passed. `SLOW` and `SLOWER` are warnings. Run the file alone before blaming machine load.
@@ -184,6 +189,8 @@ recurring failures under the [overload runner](#overload-runner). Domain guides 
 The root [verification rules](../../STRUCTURE.md#verification) apply. Keep tests that reject plausible wrong behavior
 and survive behavior-preserving refactors; add them only for code the task changes.
 
+- Give parameterized rows distinct titles and stable inputs. Duplicate titles at one location prevent a retry from
+  identifying the failed row. A single row can silently change inputs while keeping its test identity.
 - Determinism: no elapsed-time/throughput assertions, sleeps for synchronization, bounded real-time polls over I/O, or
   real production deadlines raced by test work. Cold workers, child processes, tokenizers, and module graphs cannot race
   those deadlines either. The Vitest timeout is only a [hang guard](#timeouts).
@@ -236,6 +243,8 @@ file's own handles as `overrides`. A partial mock over `importOriginal` needs no
   `generationJobsTransportMocks.ts` under `src/ts/network/tests/` return one test file's handles plus hoisted factories.
 - `src/ts/tests/characterCatalogMock.ts` `createCharacterCatalogMock` replaces `src/ts/characters.ts` with only the
   catalog actions the character grids call.
+- `src/ts/tests/moduleParserMocks.ts` provides `createModulesMock` for empty module readers and `createParserMock` for
+  unchanged chat text. Keep each `vi.mock` registration in its test file.
 - `src/ts/plugins/tests/pluginsMock.ts` pairs `pluginFixture` for installed v3 plugins with `createPluginLoaderMock` for
   tests that need `loadPlugins` and `pluginsStarted` to resolve without starting sandboxes.
 - `src/ts/storage/tests/serverAuthMock.ts` `createServerAuthMock` controls auth and its fetch boundary.
@@ -302,7 +311,7 @@ case stays in `triggerRuntime.test.ts` ("ends an endless loop with the limit").
 | `restoreWorker.test.ts` (the whole file)                             | real worker boot   | `server/src/{data/restore/,routes/backups.ts}`                       |
 | `upstreamImportWorker.test.ts` (the whole file)                      | cold worker boot   | `server/src/{data/upstream/import*,routes/backupsUpstream}.ts`       |
 | `upstreamExportWorker.test.ts` (the whole file)                      | cold worker boot   | `server/src/{data/upstream/export*,routes/backupsUpstreamExport}.ts` |
-| `diagnosticsCrash.test.ts` (the whole file)                          | fresh Node process | `server/src/{diagnostics/journal,main}.ts`                           |
+| `diagnosticsCrash.test.ts` (the whole file)                          | fresh Node process | `server/src/diagnostics/{journal,log}.ts`                            |
 | `scriptWorker.test.ts` "caps sleep at 2 s..."                        | production caps    | `server/src/{lua/runtime.ts,scripts/}`                               |
 | `scriptWorker.test.ts` "...10 s give-up", "...shortened give-up..."  | 10 s / 1 s limits  | `server/src/scripts/`                                                |
 | `luaRuntime.test.ts` "pins the address..."                           | real 10 s deadline | `server/src/lua/egress.ts`                                           |
