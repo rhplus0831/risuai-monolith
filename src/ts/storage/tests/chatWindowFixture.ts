@@ -3,7 +3,7 @@ import type { Chat } from "../../../../shared/database";
 import { chatReadRevision, seedChats, findChat, loadChatWindow, type ChatRef } from "../chatStore.svelte";
 import * as resourceClient from "../resourceClient";
 
-/** Serve slices and full reads of an installed fixture through the real chat store. */
+/** Serve indexed slices and full reads of an installed fixture through the real chat store. */
 export function chatWindowFixture(ref: ChatRef) {
     const stored = JSON.parse(JSON.stringify(findChat(ref)!)) as Chat;
     const revision = "00000000-0000-0000-0000-000000000000:1:1";
@@ -23,9 +23,20 @@ export function chatWindowFixture(ref: ChatRef) {
         };
         if (options?.chatWindows?.length) {
             const request = options.chatWindows[0];
+            if (
+                options.chatWindows.length !== 1 ||
+                request.limit === undefined ||
+                request.messageId !== undefined ||
+                request.fromMessageId !== undefined ||
+                request.tailFromMessageId !== undefined
+            ) {
+                throw new Error(
+                    "chatWindowFixture expects one indexed window with an explicit limit. Use StoreBackedServer for message anchors or batched reads.",
+                );
+            }
             const start =
-                request.startIndex ?? Math.max(0, (request.beforeIndex ?? stored.message.length) - request.limit!);
-            record.data.message = record.data.message.slice(start, start + request.limit!);
+                request.startIndex ?? Math.max(0, (request.beforeIndex ?? stored.message.length) - request.limit);
+            record.data.message = record.data.message.slice(start, start + request.limit);
             return {
                 epoch: revision.split(":")[0],
                 items: [],
