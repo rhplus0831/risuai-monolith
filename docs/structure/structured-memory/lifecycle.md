@@ -233,9 +233,9 @@ while `coveredMessages` requires a readable, active, unsuppressed event for the 
 
 ### The adoption choice
 
-`adoptionHold` and `POST .../adopt` share eligibility. A chat with adoptable summaries and no live page, event, thread
-or decline waits for the panel's choice, a status row that ranks below failures and above a run. Runs and trashed pages
-are excluded from this test. The held chat gets no send gap question or writer hand-off
+`adoptionHold` and `POST .../adopt` share eligibility. A chat with adoptable summaries and no live page, event, thread,
+fact or decline waits for the panel's choice, a status row that ranks below failures and above a run. Runs and trashed
+pages are excluded from this test. The held chat gets no send gap question or writer hand-off
 ([writer](writer.md#the-writer-task)), keeping one memory owner until the choice. Plugins read real summaries while they
 remain ([projection](projection.md#the-hypav3-projection)).
 
@@ -369,8 +369,8 @@ import with adoptable summaries and no records asks for a choice. The restore ro
 - HTML and jsonl chat files carry no records, so a chat imported from either starts with a coverage gap. TXT export also
   carries no records, and `importChat` has no TXT import branch. Only HTML-file export notes the omission. Decision:
   Structured Memory slice 5f, archive.
-- [Adoption](#adopting-hypav3-summaries) never merges summaries with existing events, live pages or threads. Decision:
-  Structured Memory slice 6a, archive.
+- [Adoption](#adopting-hypav3-summaries) never merges summaries with existing events, live pages, threads or facts.
+  Decision: Structured Memory slice 6a, archive.
 - Under `doNotSummarizeUserMessage` a summary cites only replies, so an adopted chat's user messages stay uncovered
   until [a backfill](rebuild.md#backfill). Decision: Structured Memory slice 6a, archive.
 - With `omitUserMessages` on, [backfill folds](rebuild.md#the-swap) can attach user anchors to an active event. User

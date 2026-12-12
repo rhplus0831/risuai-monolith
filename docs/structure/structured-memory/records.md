@@ -182,9 +182,10 @@ route header owns the refusals, the count, and the adoption decline of a chat th
 `POST .../held` with that `revision`, an `action`, and the candidate `id` except when clearing all dismissed entries.
 Promotion reuses a live page of the same type that shares a title or alias. Otherwise it creates a page with user naming
 and keeps the proposal's reason as its first section when `useReason` is omitted or true. The section can cite the
-latest event if it still exists. The same write removes the proposal. Dismiss, restore, remove, and `clearDismissed`
-only change the held list. Every action follows the edit route's epoch, fence and maintenance checks and refuses 400
-while `chatAdoptionHold` waits.
+latest event if it still exists. If that event was retracted, the section retains the citation and is flagged
+`unsupported`. The same write removes the proposal. Dismiss, restore, remove, and `clearDismissed` only change the held
+list. Every action follows the edit route's epoch, fence and maintenance checks and refuses 400 while `chatAdoptionHold`
+waits.
 
 ### The clear route
 

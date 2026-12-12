@@ -39,7 +39,7 @@
   `factVectorText`, `flagUnsupportedFacts`, `remapFactsOnMerge`.
 - `server/src/prompt/memory/structured/writer.ts`: run lifecycle and guarded writes; `createStructuredWriter`,
   `openRun`, `replayedInput`, `commitWindow`, `writerRequestDb`, `writerHostDeps`, `writerSettings`, `writerLanguage`,
-  `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
+  `allowsAdoption`, `adoptionHold`, `chatAdoptionHold`, re-exported `writerPaused`.
 - `server/src/prompt/memory/structured/usage.ts`: per-slot token counts, model display names, and run label snapshots.
 - `server/src/prompt/memory/structured/testRun.ts` supplies `detachedHostDeps` for test runs, chapter commands, and
   [thread review](threads.md#review).

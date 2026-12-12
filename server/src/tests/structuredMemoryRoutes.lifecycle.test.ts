@@ -171,15 +171,31 @@ it("adopts stored summaries without a body or a new run, preserves the chat and 
     expect(s.store.readChatSource(characterId, chatId)).toEqual(stored);
 });
 
-it("writes nothing when adoption finds an existing page, event, or thread", async () => {
+it("writes nothing when adoption finds an existing page, event, thread, or fact", async () => {
     for (const existing of [
         { pages: [page("existing")] },
         { events: [event("existing")] },
         { threads: [{ id: "existing", title: "Return", who: [], state: "open" as const }] },
+        {
+            facts: [
+                {
+                    id: "existing",
+                    fact: "The gate opens at dusk.",
+                    visibility: "common" as const,
+                    holders: [],
+                    quote: "",
+                    provenance: [],
+                    sources: [],
+                    locked: false,
+                    updatedAt: 1,
+                },
+            ],
+        },
     ]) {
         const s = await server();
         storeAdoptionChat(s, { summaries: [{ text: "Adoptable.", chatMemos: ["m0", "m1"], isImportant: false }] });
         s.write(existing);
+        expect((await answer(await s.request(base))).adoption.adoptable).toBe(0);
         const before = memorySnapshot(s, chatId);
         const stored = s.store.readChatSource(characterId, chatId);
         expect(await answer(await s.request(`${base}/adopt`, { method: "POST" }))).toEqual({

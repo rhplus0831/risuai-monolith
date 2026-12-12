@@ -351,19 +351,17 @@ export function writerHostDeps(deps: MemoryTaskHostDeps, db: JobScope["db"]): Me
     };
 }
 
+/** A run or a trashed page alone still leaves the chat open to adopting HypaV3 summaries. */
+export function allowsAdoption({ adoptionDeclined, pages, events, threads, facts }: MemoryContents): boolean {
+    return !adoptionDeclined && [pages, events, threads, facts].every(({ length }) => length === 0);
+}
+
 /**
- * How many events a chat's stored HypaV3 summaries would adopt while the chat waits for a person's
- * choice, 0 for a chat that does not wait. It waits with no page, event, or thread, a run not counting,
- * as in the adopt route, while it has not declined, and only when `adoptedEvents` makes an event of the
- * summaries, so a sealed value, or summaries with no text, hold nothing, and this and the route cannot
- * drift apart. `hypaV3Data` reads the stored value, and only a chat with no records and no decline
- * reaches it, so a chat with records costs nothing.
+ * Count the events a chat would adopt while it waits for a decision, using the adopt route's checks.
+ * Only eligible chats read the summaries. Sealed or blank summaries produce no events and no hold.
  */
 export function adoptionHold(contents: MemoryContents, hypaV3Data: () => unknown): number {
-    const { pages, events, threads, facts, adoptionDeclined } = contents;
-    if (adoptionDeclined || [pages, events, threads, facts].some(({ length }) => length > 0)) {
-        return 0;
-    }
+    if (!allowsAdoption(contents)) return 0;
     return adoptedEvents({ data: hypaV3Data(), messages: [], hashOf: () => "", newId: () => "" }).length;
 }
 

@@ -143,7 +143,7 @@ import {
     withRetractedEvidence,
 } from "../prompt/memory/structured/reconcile.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
-import { chatAdoptionHold } from "../prompt/memory/structured/writer.ts";
+import { allowsAdoption, chatAdoptionHold } from "../prompt/memory/structured/writer.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -1025,11 +1025,10 @@ type RoundRead = {
  * - `POST /api/memory/structured/:characterId/:chatId/adopt`, with no body: turns the summaries of the
  *   chat's stored `hypaV3Data` into events, with no model call (`structured/adopt.ts`), answered
  *   `StructuredMemoryAdoptAnswer`. The server reads the chat as stored, and the tab sends nothing. It
- *   writes no run and leaves `hypaV3Data` as it is. A chat that holds a page, event, or thread, which is
- *   what a repeat finds, one that declined, and one with nothing adoptable answer `adopted: 0` and write
- *   nothing. Runs do not count, unlike the two routes above: a failed writer run leaves a run row and no
- *   record, so counting one would refuse adoption for good, and a pending run's task is what the fence
- *   holds off. 404 `chatGone`, and 409 `{ error, reason: "fenced" }` while `fenced` holds.
+ *   writes no run and leaves `hypaV3Data` as it is. A chat with a live page, event, thread or fact,
+ *   a previous decline or no adoptable summaries answers `adopted: 0` and writes nothing. Runs and
+ *   trashed pages alone still allow adoption (`allowsAdoption`). The fence covers a pending run's task.
+ *   404 `chatGone`, and 409 `{ error, reason: "fenced" }` while `fenced` holds.
  * - `POST /api/memory/structured/:characterId/:chatId/decline`, with no body: a person's lasting no to
  *   adopting the chat's stored summaries, so the writer starts from the oldest turn, answered
  *   `StructuredMemoryDeclineAnswer`. Only a chat that waits for that choice (`chatAdoptionHold`) writes,
@@ -1054,6 +1053,7 @@ type RoundRead = {
  *   reads no store.
  * - `POST /api/memory/structured/:characterId/:chatId/held` `{ revision, action, id?, useReason? }`:
  *   manages held candidates at the memory revision. Promotion can create a page in the same write.
+ *   A section citing a retracted event is flagged `unsupported` before the write.
  * - `POST /api/memory/structured/:characterId/:chatId/clear` `{ revision }`: a start over for a chat that
  *   has no turn left to record, answered `StructuredMemoryClearAnswer`. A fresh rebuild's command refuses
  *   such a chat, because a run needs a window, so its records would outlive every message they came from.
@@ -2590,10 +2590,11 @@ export function registerStructuredMemoryRoutes(
                         if (!page) {
                             const eventId = contents.events.find(({ id }) => id === entry.lastEventId)?.id;
                             const body = action.useReason === false ? "" : entry.reason.trim();
-                            created = promoteHeldCandidate(entry, body, eventId, {
+                            const promoted = promoteHeldCandidate(entry, body, eventId, {
                                 now: Date.now(),
                                 newId: randomUUID,
                             });
+                            [created = promoted] = flagUnsupportedSections([promoted], contents.events);
                             page = created;
                         }
                     }
@@ -2705,10 +2706,7 @@ export function registerStructuredMemoryRoutes(
             }
             const { revision } = contents;
             const nothingAdopted = { revision, adopted: 0, stale: 0 } satisfies StructuredMemoryAdoptAnswer;
-            if (
-                contents.adoptionDeclined ||
-                [contents.pages, contents.events, contents.threads].some(({ length }) => length > 0)
-            ) {
+            if (!allowsAdoption(contents)) {
                 return compressedJson(c, nothingAdopted);
             }
             const chat = store.readChatSource(characterId, chatId).data as Chat | null;

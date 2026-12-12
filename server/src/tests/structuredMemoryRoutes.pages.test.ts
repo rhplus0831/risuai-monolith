@@ -1346,6 +1346,17 @@ it("manages held candidates through dismiss, restore, promote, reuse, remove, cl
     );
     expect(clearedDismissed.heldCandidates).toEqual([]);
 
+    // A re-record can retract a held proposal's only source before promotion.
+    const retractedRevision = s.write({
+        events: [{ ...event("old"), status: "retracted" }],
+        heldCandidates: [{ ...held[2], lastEventId: "old" }],
+    });
+    const flagged = await answer(
+        await s.json(`${base}/held`, { revision: retractedRevision, action: "promote", id: "h-drop" }),
+    );
+    expect(flagged.page.sections).toMatchObject([{ provenance: ["old"], unsupported: true }]);
+    expect(s.store.memory.readRecord(characterId, chatId, "pages", flagged.page.id)?.data).toEqual(flagged.page);
+
     // Clear route also empties remaining held candidates.
     const seededRev = s.write({ heldCandidates: [held[2]] });
     const cleared = await answer(await s.json(`${base}/clear`, { revision: seededRev }));
