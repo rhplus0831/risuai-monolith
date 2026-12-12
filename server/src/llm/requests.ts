@@ -1144,7 +1144,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                             out.close();
                             return;
                         }
-                        out.enqueue(value as StreamResponseChunk);
+                        // OobaLegacy sends cumulative strings to the tab as chunkText. Job readers use choice "0".
+                        out.enqueue(typeof value === "string" ? { "0": value } : value);
                     } catch (error) {
                         if (settled) {
                             return;

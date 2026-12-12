@@ -6,7 +6,7 @@ import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
 import { messages } from "../llm/messages.ts";
-import { requestChatDataOuter } from "../llm/outer.ts";
+import { collectStreamingText, requestChatDataOuter } from "../llm/outer.ts";
 import { createTokenCounter } from "../prompt/tokens.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
 import { allowListenerOrigin, sleep, waitFor } from "./testSupport.ts";
@@ -832,7 +832,7 @@ describe("OobaLegacy over a real Node WebSocket", () => {
         return { url: `ws://127.0.0.1:${port}/api/v1/stream`, close: () => server.close() };
     }
 
-    function oobaRecords(streamUrl: string) {
+    function oobaRecords(streamUrl: string, useStreaming = true) {
         const records = makeRecords({
             preset: {
                 aiModel: "mancer",
@@ -842,17 +842,47 @@ describe("OobaLegacy over a real Node WebSocket", () => {
                 textgenWebUIBlockingURL: "http://ooba.test/api",
             },
         });
-        (records.providers as Record<string, unknown>).useStreaming = true;
+        (records.providers as Record<string, unknown>).useStreaming = useStreaming;
         return records;
     }
+
+    function sendHello(socket: import("ws").WebSocket) {
+        socket.send(JSON.stringify({ event: "text_stream", text: "Hel" }));
+        socket.send(JSON.stringify({ event: "text_stream", text: "lo" }));
+        socket.send(JSON.stringify({ event: "stream_end" }));
+    }
+
+    it.each(["lua", "trigger"] as const)(
+        "delivers cumulative snapshots to a streaming %s job request",
+        async (source) => {
+            const server = await socketServer(sendHello);
+            const records = oobaRecords(server.url, source === "trigger");
+            const { registry } = harness(records, () => chat("x"));
+            try {
+                const { spec } = jobSpec(records, { source, streaming: true });
+                if (source === "lua") spec.arg.forceStreaming = true;
+                const response = await registry.runInJob(spec);
+                if (response.type !== "streaming") throw new Error(`Expected a stream, got ${response.type}`);
+                if (source === "lua") {
+                    const snapshots = [];
+                    for await (const chunk of response.result) snapshots.push(chunk);
+                    expect(snapshots).toEqual([{ "0": "Hel" }, { "0": "Hello" }]);
+                } else {
+                    expect(await collectStreamingText(response.result)).toBe("Hello");
+                }
+                expect(registry.liveIds()).toEqual([]);
+            } finally {
+                await registry.dispose();
+                server.close();
+            }
+        },
+    );
 
     it("streams the cumulative text as strings (`chunkText`, recorded) and ends at `stream_end`", async () => {
         const sent: unknown[] = [];
         const server = await socketServer((socket, body) => {
             sent.push(JSON.parse(body));
-            socket.send(JSON.stringify({ event: "text_stream", text: "Hel" }));
-            socket.send(JSON.stringify({ event: "text_stream", text: "lo" }));
-            socket.send(JSON.stringify({ event: "stream_end" }));
+            sendHello(socket);
         });
         try {
             const { registry } = harness(oobaRecords(server.url), () => chat("x"));
