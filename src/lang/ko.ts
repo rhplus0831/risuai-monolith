@@ -2490,6 +2490,8 @@ export const languageKorean = {
     enable: "활성화",
     postFile: "파일 첨부",
     attachmentTooLarge: "파일 크기가 서버 또는 프록시의 업로드 제한을 초과했습니다.",
+    textAttachmentLimit: (kib: number, lines: number) =>
+        `일부 TXT 파일을 첨부하지 못했습니다. 한 번에 총 ${kib} KiB, 빈 줄을 제외하고 ${lines}줄 이내로 선택해 주세요.`,
     requestInfoInsideChat: "채팅 내 요청 정보 표시",
     inputTokens: "입력 토큰",
     outputTokens: "출력 토큰",

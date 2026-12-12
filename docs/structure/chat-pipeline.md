@@ -256,6 +256,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 - `postChatFile` and `postInlayAsset` match extensions case-insensitively and preserve the selected or pasted filename.
   Use the [file picker](global-api.md#utilts) extension format for the offered types.
+- TXT retrieval reads at most 128 KiB and embeds at most 200 nonempty lines per selection. Check each size before
+  reading and the line count before any vector lookup. Skip the whole file on either limit and alert once. Other files
+  can still attach. Each accepted TXT contributes up to seven matches.
 - `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
   send. It loads a tail window, including when the held window is detached from the tail, without loading older history.
   A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries, preserves

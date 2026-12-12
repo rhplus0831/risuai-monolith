@@ -1998,6 +1998,8 @@ export const languageEnglish = {
     enable: "Enable",
     postFile: "Post File",
     attachmentTooLarge: "This file exceeds the upload size limit of the server or its proxy.",
+    textAttachmentLimit: (kib: number, lines: number) =>
+        `Some TXT files were skipped. Select up to ${kib} KiB and ${lines} nonempty lines of text in total.`,
     requestInfoInsideChat: "Show Request Info Inside Chat",
     inputTokens: "Input Tokens",
     outputTokens: "Output Tokens",

@@ -32,7 +32,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 vi.mock("src/ts/util", async (original) => ({
     ...(await original<typeof import("src/ts/util")>()),
-    selectMultipleFile: io.selectFiles,
+    selectMultipleFileHandles: io.selectFiles,
 }));
 
 vi.mock("src/ts/plugins/plugins.svelte", async () =>

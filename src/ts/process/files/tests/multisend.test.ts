@@ -28,6 +28,7 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 );
 
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
+const cacheRead = vi.hoisted(() => vi.fn(async () => null));
 const sends = vi.hoisted(() => [] as boolean[]);
 
 function gate<T>() {
@@ -55,7 +56,7 @@ vi.mock("src/ts/network/auxFetch", () => ({
 }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("localforage", () => ({
-    default: { createInstance: () => ({ getItem: async () => null, setItem: async () => {} }) },
+    default: { createInstance: () => ({ getItem: cacheRead, setItem: async () => {} }) },
 }));
 // The send pipeline is a stand-in: the PO run's `sendChat` answers `sends` in order (true: the entry
 // was sent; false: the send did not run); the TXT and XML branches never reach it.
@@ -63,6 +64,7 @@ vi.mock("src/ts/process/index.svelte", () => ({ sendChat: vi.fn(async () => send
 
 beforeEach(() => {
     requests.length = 0;
+    cacheRead.mockClear();
     sends.length = 0;
     vi.mocked(sendChat).mockClear();
     vi.mocked(downloadFile).mockClear();
@@ -75,6 +77,77 @@ beforeEach(() => {
 });
 
 describe("postChatFile", () => {
+    async function pick(files: File[]) {
+        const { postChatFile } = await import("../multisend");
+        const pending = postChatFile("find a line");
+        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+        Object.defineProperty(input, "files", { value: files });
+        input.dispatchEvent(new Event("change"));
+        return pending;
+    }
+
+    it("skips an oversized TXT before reading its bytes and still retrieves the next file", async () => {
+        const big = new File(["unread"], "big.TXT");
+        Object.defineProperty(big, "size", { value: 128 * 1024 + 1 });
+        const read = vi.spyOn(big, "arrayBuffer");
+        const results = await pick([big, new File(["small"], "keep.txt")]);
+        expect(results).toMatchObject([{ type: "text", name: "keep.txt" }]);
+        expect(read).not.toHaveBeenCalled();
+        expect(cacheRead).toHaveBeenCalledOnce();
+        expect(requests.map((request) => request.input)).toEqual([["small"], "find a line"]);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
+    });
+
+    it("keeps results before and after a picked file that cannot be read", async () => {
+        const error = new Error("File read failed");
+        const broken = new File(["unreadable"], "broken.mp3");
+        vi.spyOn(broken, "arrayBuffer").mockRejectedValueOnce(error);
+        const results = await pick([new File(["first"], "one.txt"), broken, new File(["last"], "two.txt")]);
+        expect(results).toMatchObject([{ name: "one.txt" }, { name: "two.txt" }]);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+    });
+
+    it.each([
+        ["bytes", "a".repeat(128 * 1024 + 1)],
+        ["lines", "line\n".repeat(201)],
+    ])("refuses excess TXT %s before vector cache lookups or embedding", async (_unit, content) => {
+        const { postChatFile } = await import("../multisend");
+        const data = new TextEncoder().encode(content);
+        await expect(postChatFile({ name: "notes.txt", data })).resolves.toEqual([]);
+        expect(cacheRead).not.toHaveBeenCalled();
+        expect(requests).toEqual([]);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
+    });
+
+    it("counts nonempty lines across files and keeps the seven best matches per accepted file", async () => {
+        const lines = Array.from({ length: 199 }, (_, i) => `line ${i}`);
+        const results = await pick([
+            new File([lines.join("\r\n\r\n")], "first.txt"),
+            new File(["one\ntwo"], "overflow.txt"),
+            new File(["last"], "last.txt"),
+        ]);
+        expect(results).toMatchObject([{ name: "first.txt" }, { name: "last.txt" }]);
+        expect(
+            requests.filter((request) => request.input_type === "document").flatMap((request) => request.input),
+        ).toEqual([...lines, "last"]);
+        const text = Buffer.from((results[0] as { data: string }).data, "base64").toString();
+        expect(text.match(/line \d+/g)).toHaveLength(7);
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
+    });
+
+    it("counts the bytes of the selection before opening an extra file", async () => {
+        const extra = new File(["later"], "more.txt");
+        const read = vi.spyOn(extra, "arrayBuffer");
+        const results = await pick([
+            new File(["가".repeat(43690) + "ab"], "limit.txt"),
+            extra,
+            new File(["skip"], "extra.txt"),
+        ]);
+        expect(results).toMatchObject([{ name: "limit.txt" }]);
+        expect(read).not.toHaveBeenCalled();
+        expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
+    });
+
     it("embeds a text file's lines before it searches them", async () => {
         const { postChatFile } = await import("../multisend");
         const data = new TextEncoder().encode("alpha line\nbeta");
@@ -111,7 +184,7 @@ describe("postChatFile with inlays", () => {
         vi.spyOn(assetClient, "missingAssets").mockImplementation(
             async (keys) => new Set(keys.filter((key) => !assets.has(key))),
         );
-        vi.spyOn(util, "selectMultipleFile").mockResolvedValue([]);
+        vi.spyOn(util, "selectMultipleFileHandles").mockResolvedValue([]);
 
         // Image loading and canvas encoding are browser I/O; the inlay writer stays real.
         vi.stubGlobal(
@@ -142,8 +215,8 @@ describe("postChatFile with inlays", () => {
     it("offers only stored inlay extensions and text or PO files in the picker", async () => {
         const { postChatFile } = await import("../multisend");
         await postChatFile("attachment query");
-        expect(util.selectMultipleFile).toHaveBeenCalledTimes(1);
-        const [extensions] = vi.mocked(util.selectMultipleFile).mock.calls[0];
+        expect(util.selectMultipleFileHandles).toHaveBeenCalledTimes(1);
+        const [extensions] = vi.mocked(util.selectMultipleFileHandles).mock.calls[0];
         expect(extensions).toEqual(expect.arrayContaining(["txt", "po"]));
         expect(extensions).not.toContain("mpeg");
         expect(extensions).not.toContain("avi");
@@ -161,7 +234,7 @@ describe("postChatFile with inlays", () => {
 
     it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
         const { postChatFile } = await import("../multisend");
-        vi.mocked(util.selectMultipleFile).mockRestore();
+        vi.mocked(util.selectMultipleFileHandles).mockRestore();
         const pending = postChatFile("attachment query");
         const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
         const files = [new File(["photo"], "IMG_0001.JPG"), new File(["audio"], "Track.01.Mp3")];
@@ -191,7 +264,9 @@ describe("postChatFile with inlays", () => {
 
     it("names the size limit when a media write is refused with 413", async () => {
         const { postChatFile } = await import("../multisend");
-        vi.mocked(util.selectMultipleFile).mockResolvedValueOnce([{ name: "large.mp4", data: new Uint8Array([1, 2]) }]);
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce([
+            new File([new Uint8Array([1, 2])], "large.mp4"),
+        ]);
         vi.mocked(assetClient.writeAsset).mockRejectedValueOnce(new assetClient.AssetWriteError(413));
 
         await expect(postChatFile("attachment query")).resolves.toEqual([]);
@@ -207,7 +282,9 @@ describe("postChatFile with inlays", () => {
             { name: "after.webm", data: new Uint8Array([5, 6]) },
         ];
         const error = new Error("Video upload failed");
-        vi.mocked(util.selectMultipleFile).mockResolvedValueOnce(files);
+        vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce(
+            files.map(({ name, data }) => new File([data], name)),
+        );
         vi.mocked(assetClient.writeAsset)
             .mockImplementationOnce(async (key, bytes) => {
                 assets.set(key, new Uint8Array(bytes));
@@ -288,10 +365,7 @@ describe("postChatFile with a PO file", () => {
         const emptyChat = (id: string) => ({ id, name: id, note: "", localLore: [], message: [] });
         chatStore.createChat("c", emptyChat("other"));
         addCharacter({ chaId: "d", name: "D", chats: [emptyChat("k")] });
-        const files = ["hello", "world"].map((text) => ({
-            name: `${text}.po`,
-            data: new TextEncoder().encode(`msgid "${text}"\nmsgstr ""\n\n`),
-        }));
+        const files = ["hello", "world"].map((text) => new File([`msgid "${text}"\nmsgstr ""\n\n`], `${text}.po`));
         const originalPin = chatStore.pinChat;
         const releases: ReturnType<typeof vi.fn>[] = [];
         vi.spyOn(chatStore, "pinChat").mockImplementation((target) => {
@@ -300,7 +374,7 @@ describe("postChatFile with a PO file", () => {
             return release;
         });
         const picker = gate<typeof files>();
-        vi.spyOn(util, "selectMultipleFile").mockReturnValueOnce(picker.promise);
+        vi.spyOn(util, "selectMultipleFileHandles").mockReturnValueOnce(picker.promise);
         const sending = gate<void>();
         const sent = gate<boolean>();
         if (wait === "send") {
@@ -310,7 +384,7 @@ describe("postChatFile with a PO file", () => {
             });
         }
         const running = postChatFile("translate these files");
-        expect(util.selectMultipleFile).toHaveBeenCalledOnce();
+        expect(util.selectMultipleFileHandles).toHaveBeenCalledOnce();
         if (change === "cancel" || change === "fail") {
             if (change === "cancel") {
                 picker.resolve([]);

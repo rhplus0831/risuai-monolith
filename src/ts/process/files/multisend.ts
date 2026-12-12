@@ -15,7 +15,7 @@ import { loadOverrideOwner, overrideOwnerUnloaded, refuseOrphanedOverrides } fro
 import { checkServerJobBinding } from "../serverCommands";
 import { downloadFile } from "src/ts/globalApi.svelte";
 import { HypaProcesser } from "../memory/hypamemory";
-import { BufferToText as BufferToText, selectMultipleFile } from "src/ts/util";
+import { BufferToText, selectMultipleFileHandles } from "src/ts/util";
 import { postInlayAsset } from "./inlays";
 import { alertError } from "src/ts/alert";
 import { language } from "src/lang";
@@ -184,13 +184,16 @@ async function sendPDFFile(arg: sendFileArg) {
     return Buffer.from(`<File>\n${message}\n</File>\n`).toString("base64");
 }
 
-async function sendTxtFile(arg: sendFileArg) {
-    const lines = arg.file.split("\n").filter((a) => {
-        return a !== "";
-    });
+// Reading is bounded in bytes, but each nonempty line also costs a vector lookup and potentially
+// a document embedding. One file at the line limit fills four 50-text batches.
+const TXT_KIB = 128;
+const TXT_LINES = 200;
+
+async function sendTxtFile(lines: string[], query: string) {
+    if (!lines.length) return Buffer.from("<File>\n\n</File>\n").toString("base64");
     const hypa = new HypaProcesser();
     await hypa.addText(lines);
-    const result = await hypa.similaritySearch(arg.query);
+    const result = await hypa.similaritySearch(query);
     let message = "";
     for (let i = 0; i < result.length; i++) {
         message += "\n" + result[i];
@@ -242,9 +245,10 @@ type postFileResultText = {
  * Turns files into composer attachments, by extension: images, audio, and video become inlays
  * (`postInlayAsset`; its id as `asset`), `txt`, `pdf`, and `xml` become `text` for the caller to append
  * as a `{{file::name::data}}` tag, and a `po` file runs its translation sends and download (`void`);
- * any other extension adds nothing. Failed inlay writes show an error and skip that file, continuing
- * with the remaining files. A string `query` opens the file picker (and is the query a PDF's passages
- * are searched by). The picker offers only media extensions stored by `postInlayAsset`, plus `po`
+ * any other extension adds nothing. Failed reads and inlay writes show an error and skip that file, continuing
+ * with the remaining files. TXT files share byte and line limits per selection. Files that do not
+ * fit are skipped whole with a notice. A string `query` opens the file picker and ranks retrieved text.
+ * The picker offers only media extensions stored by `postInlayAsset`, plus `po`
  * and `txt`. The picker's own list offers no `pdf` or `xml`, and the screen's other
  * caller passes only pasted images, so those arrive only when the picker accepts every extension
  * (`selectFileByDom` in `src/ts/util.ts`: `allowAllExtentionFiles` on, or iOS).
@@ -263,7 +267,7 @@ export async function postChatFile(
     try {
         const files =
             typeof query === "string"
-                ? await selectMultipleFile([
+                ? await selectMultipleFileHandles([
                       //image format
                       "jpg",
                       "jpeg",
@@ -295,9 +299,28 @@ export async function postChatFile(
 
         const xquery = typeof query === "string" ? query : "";
         const results: postFileResult[] = [];
+        let bytesLeft = TXT_KIB * 1024;
+        let linesLeft = TXT_LINES;
+        let warned = false;
+        function warnTextLimit() {
+            if (!warned) alertError(language.textAttachmentLimit(TXT_KIB, TXT_LINES));
+            warned = true;
+        }
 
-        for (const file of files) {
-            const extension = file.name.split(".").at(-1)?.toLowerCase();
+        for (const picked of files) {
+            const extension = picked.name.split(".").at(-1)?.toLowerCase();
+            if (extension === "txt" && ("data" in picked ? picked.data.byteLength : picked.size) > bytesLeft) {
+                warnTextLimit();
+                continue;
+            }
+            let data: Uint8Array;
+            try {
+                data = "data" in picked ? picked.data : new Uint8Array(await picked.arrayBuffer());
+            } catch (error) {
+                alertError(error instanceof Error ? error : String(error));
+                continue;
+            }
+            const file = { name: picked.name, data };
 
             switch (extension) {
                 case "po": {
@@ -375,12 +398,17 @@ export async function postChatFile(
                     break;
                 }
                 case "txt": {
+                    // Charge the read even if this file later exceeds the remaining line count.
+                    bytesLeft -= file.data.byteLength;
+                    const lines = BufferToText(file.data).split(/\r?\n/).filter(Boolean);
+                    if (lines.length > linesLeft) {
+                        warnTextLimit();
+                        continue;
+                    }
+                    linesLeft -= lines.length;
                     results.push({
                         type: "text",
-                        data: await sendTxtFile({
-                            file: BufferToText(file.data),
-                            query: xquery,
-                        }),
+                        data: await sendTxtFile(lines, xquery),
                         name: file.name,
                     });
                     break;

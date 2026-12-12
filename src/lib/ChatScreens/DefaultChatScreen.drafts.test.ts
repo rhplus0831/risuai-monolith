@@ -37,7 +37,7 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 vi.mock("src/ts/util", async (original) => ({
     ...(await original<typeof import("src/ts/util")>()),
-    selectMultipleFile: io.selectFiles,
+    selectMultipleFileHandles: io.selectFiles,
 }));
 
 vi.mock("src/ts/plugins/plugins.svelte", async () =>
@@ -197,7 +197,7 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
 
     type("A to send");
     menu();
-    io.selectFiles.mockResolvedValue([{ name: "voice.mp3", data: new Uint8Array([1, 2, 3]) }]);
+    io.selectFiles.mockResolvedValue([new File([new Uint8Array([1, 2, 3])], "voice.mp3")]);
     await attach();
     hide();
     const attached = await drive(journal.readComposer(a));
@@ -944,7 +944,7 @@ async function attachHookAudio(ui: Awaited<ReturnType<typeof mountHookComposer>>
     const written = new Promise<void>((resolve) => {
         io.inlayWritten = resolve;
     });
-    io.selectFiles.mockResolvedValue([{ name: "voice.mp3", data: new Uint8Array([1, 2, 3]) }]);
+    io.selectFiles.mockResolvedValue([new File([new Uint8Array([1, 2, 3])], "voice.mp3")]);
     ui.menu();
     ui.click(ui.menuItem(language.postFile));
     await written;

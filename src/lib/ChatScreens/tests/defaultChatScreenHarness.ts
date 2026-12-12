@@ -24,7 +24,7 @@ export function createComposerMocks(mock: typeof vi) {
         runInputHook: mock.fn<typeof import("src/ts/process/inputHooks").runInputHook>(),
         createJob: mock.fn<typeof import("src/ts/network/generationJobs").createGenerationJob>(),
         generationFetch: mock.fn<(path: string, init?: RequestInit) => Promise<Response>>(),
-        selectFiles: mock.fn<typeof import("src/ts/util").selectMultipleFile>(),
+        selectFiles: mock.fn<typeof import("src/ts/util").selectMultipleFileHandles>(),
         confirm: mock.fn<typeof import("src/ts/alert").alertConfirm>(),
         alertError: mock.fn<typeof import("src/ts/alert").alertError>(),
     };
