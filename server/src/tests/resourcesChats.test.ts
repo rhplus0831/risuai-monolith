@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { ChatOp } from "../../../shared/chats.ts";
+import { historyDigest } from "../../../shared/contextReport.ts";
 import {
     MAX_FEED_PATCH_BYTES,
     type BatchConflict,
@@ -581,6 +582,27 @@ const zeroRef = { kind: "docs", id: "zero" };
 const chatIds = (read: ResourceReadRefsAnswer) => read.chats?.map(({ characterId, id }) => [characterId, id]);
 
 describe("revision-guarded chat row reads", () => {
+    it("returns only the digest before the last reply at the requested revision", async () => {
+        const s = budgetedChats(1);
+        const before = [
+            m("old", "earlier"),
+            { ...m("cut", "reset"), disabled: "allBefore" as const },
+            m("first", "한😀\n", "char"),
+            { ...m("disabled", "skipped"), disabled: true },
+            m("second", "last user"),
+        ];
+        s.seed("c", [{ id: "k", message: [...before, m("reply", "answer", "char")] }]);
+        const ref = { characterId: "c", id: "k", revision: s.store.chatRevision("c", "k")! };
+        const request = { ...ref, messageIds: [], meta: [], historyDigestBeforeLast: true };
+        const first = await s.read({ refs: [zeroRef], chatRows: [request], continue: true });
+        expect(first.unanswered?.chatRows).toEqual([request]);
+        const read = await s.read({ chatRows: [request], continue: true });
+        expect(read.chatRows).toEqual([{ ...ref, rows: [], historyDigestBeforeLast: historyDigest(before) }]);
+        s.store.applyChanges({ chats: [group("k", ref.revision, [{ op: "setText", id: "first", text: "edit" }])] });
+        const moved = await s.read({ chatRows: [request], continue: true });
+        expect(moved.chatRows).toEqual([{ ...ref, revision: s.store.chatRevision("c", "k"), moved: true }]);
+    });
+
     it("reads a reroll carrier by id with whole scriptstate and removal of absent metadata", async () => {
         const s = await defaultServer();
         const tokens = await seed(s);

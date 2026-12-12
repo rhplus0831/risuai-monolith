@@ -23,6 +23,7 @@ import type {
     TextEditExpectation,
 } from "../../../shared/chats.ts";
 import { CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
+import { historyDigestPages } from "../../../shared/contextReport.ts";
 import { oocExchangeError } from "../../../shared/ooc.ts";
 import type { Chat, ChatLoreOverride, Message, MessageTranslation } from "../../../shared/database.ts";
 import {
@@ -2062,6 +2063,17 @@ export function createChatTables(
     const sumMessageBytes = db.prepare(
         "SELECT COALESCE(SUM(octet_length(data)), 0) AS bytes FROM messages WHERE chatSeq = ?",
     );
+    // Only digest fields leave SQLite. Exclude the last row by position even when removals left gaps.
+    const selectContextHistory = db.prepare(
+        "SELECT json_extract(data, '$.chatId', '$.role', '$.disabled', '$.data') AS fields FROM messages " +
+            "WHERE chatSeq = ? AND position < (SELECT MAX(position) FROM messages WHERE chatSeq = ?) ORDER BY position",
+    );
+    function* contextHistory(seq: number) {
+        for (const row of selectContextHistory.iterate(seq, seq)) {
+            const [chatId, role, disabled, data] = JSON.parse(row.fields as string);
+            yield [{ chatId, role, disabled, data }];
+        }
+    }
     /** Point lookups of the named messages of one chat, driven by the id list (`TOUCHED_ROWS_SQL`). */
     const selectNamedMessages = db.prepare(
         "SELECT m.id, m.data FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value",
@@ -3992,7 +4004,16 @@ export function createChatTables(
                 after,
                 message: JSON.parse(data) as Record<string, unknown>,
             }));
-            if (meta.length === 0) return { characterId, id, revision, rows };
+            const result = {
+                characterId,
+                id,
+                revision,
+                rows,
+                ...(request.historyDigestBeforeLast
+                    ? { historyDigestBeforeLast: historyDigestPages(contextHistory(current.seq)) }
+                    : {}),
+            };
+            if (meta.length === 0) return result;
             const stored = readMetaFields(current.seq, meta);
             const metaFields: ChatMetaFields = {
                 set: Object.fromEntries(
@@ -4000,17 +4021,28 @@ export function createChatTables(
                 ),
                 remove: meta.filter((name) => !Object.hasOwn(stored, name)),
             };
-            return { characterId, id, revision, rows, metaFields };
+            return { ...result, metaFields };
         },
 
         /**
-         * Named rows' stored UTF-8 bytes, plus conservative whole metadata bytes when fields are named, before parsing.
+         * Stored bytes of the named rows (all rows for a history digest) and metadata fields, before parsing.
          */
-        rowsBytes({ characterId, id, revision, messageIds, meta }: ResourceReadEntries["chatRows"][number]): number {
+        rowsBytes({
+            characterId,
+            id,
+            revision,
+            messageIds,
+            meta,
+            historyDigestBeforeLast,
+        }: ResourceReadEntries["chatRows"][number]): number {
             const row = selectChatBytes.get(characterId, id) as
                 { seq: number; revision: number; bytes: number } | undefined;
             if (!row || tokens.token(row.seq, row.revision) !== revision) return 0;
-            const messages = sumNamedMessageBytes.get(row.seq, JSON.stringify(messageIds)) as { bytes: number };
+            const messages = (
+                historyDigestBeforeLast
+                    ? sumMessageBytes.get(row.seq)
+                    : sumNamedMessageBytes.get(row.seq, JSON.stringify(messageIds))
+            ) as { bytes: number };
             const fieldBytes = db.prepare(
                 "SELECT COALESCE(octet_length(json_quote(json_extract(meta, ?))), 0) AS bytes FROM chats WHERE seq = ?",
             );

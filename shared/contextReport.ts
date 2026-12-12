@@ -17,7 +17,7 @@ import {
     type MemoryManifestLane,
     type MemoryStaleReason,
 } from "./structuredMemory.ts";
-import { textHash } from "./textHash.ts";
+import { TextHash } from "./textHash.ts";
 
 /**
  * Context accounting shared by prompt producers and meter readers: versioned report shapes,
@@ -664,14 +664,22 @@ type HistoryMessage = Pick<Message, "chatId" | "role" | "data" | "disabled">;
  * both read `eligibleHistory`, so they agree on which messages count.
  */
 export function historyDigest(messages: readonly HistoryMessage[]): string {
-    const { messages: eligible, reset } = eligibleHistory(messages);
-    return textHash(
-        JSON.stringify([
-            reset,
-            ...eligible.map((message) => [message.chatId ?? null, message.role, !!message.disabled, message.data]),
-        ]),
-        36,
-    );
+    return historyDigestPages([messages]);
+}
+
+/** Hashes the same JSON array [reset, ...rows] in chronological pages without retaining earlier rows. */
+export function historyDigestPages(pages: Iterable<readonly HistoryMessage[]>): string {
+    let hash = new TextHash().update("[false");
+    for (const page of pages) {
+        const { messages, reset } = eligibleHistory(page);
+        if (reset) hash = new TextHash().update("[true");
+        for (const message of messages) {
+            hash.update(",").update(
+                JSON.stringify([message.chatId ?? null, message.role, !!message.disabled, message.data]),
+            );
+        }
+    }
+    return hash.update("]").digest(36);
 }
 
 /** The kept and total turns in `unit`. */

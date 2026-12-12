@@ -2,7 +2,7 @@
 
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { historyDigest, type ContextReport } from "../../../shared/contextReport.ts";
 import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../shared/presets.ts";
 import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
@@ -24,9 +24,22 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 
 import { language } from "src/lang";
 import { chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
-import { findChat, patchMessage, type ChatRef } from "src/ts/storage/chatStore.svelte";
+import {
+    assembleChats,
+    chatWindow,
+    ensureChatWindowLoaded,
+    findChat,
+    forgetCharacter,
+    heldChatRevision,
+    loadChatWindow,
+    patchMessage,
+    seedChats,
+    type ChatRef,
+} from "src/ts/storage/chatStore.svelte";
 import { activeMainProfile, activePreset, readSettingsRoot, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
+import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import { MEMORY_SETTINGS_MENU, SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
 import { jobTokenScope, tokenScopeKey } from "src/ts/tokenizer";
 import {
@@ -519,6 +532,105 @@ describe("the displacement estimate", () => {
         expect(suffix()).toBeNull();
         await openPanel();
         expect(block()).toBeNull();
+    });
+
+    async function openEstimateTail() {
+        autoCount = byLength;
+        installEstimate(QUEUE);
+        const stored = JSON.parse(JSON.stringify(findChat(bound)!));
+        stored.message.unshift(...Array.from({ length: 30 }, (_, i) => user(`older-${i}`, `Earlier ${i}`)));
+        stored.message.at(-1).generationInfo.context.historyDigest = historyDigest(stored.message.slice(0, -1));
+        forgetCharacter(bound.chaId, { discard: true });
+        const server = await StoreBackedServer.create();
+        onTestFinished(() => server.close());
+        const kind = server.kind("characters");
+        server.store.applyChanges({
+            ops: [{ kind, id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
+            chats: [{ characterId: "c", chatId: "k", baseRevision: null, ops: [{ op: "create", chat: stored }] }],
+        });
+        const boot = server.store.readKinds([kind], { chatSummaries: true });
+        seedChats(boot.chatSummaries!, boot.chatOrders!);
+        assembleChats([{ chaId: "c" }], boot.chatSummaries!, boot.chatOrders!);
+        const count = mocks.authFetch.getMockImplementation()!;
+        mocks.authFetch.mockImplementation((path, init) =>
+            path === "/api/resources/read" ? server.fetch(path, init) : count(path, init),
+        );
+        await ensureChatWindowLoaded(bound);
+        expect(chatWindow(bound)).toMatchObject({ startIndex: 2, hasOlder: true, hasNewer: false });
+        return server;
+    }
+
+    it("hides the verified tail estimate after a local history edit, before the server revision changes", async () => {
+        const server = await openEstimateTail();
+        const revision = heldChatRevision(bound);
+        render({ draft: "d".repeat(30) });
+        await settle();
+        expect(suffix()).toBe(s.estimateSuffix(2));
+        patchMessage(bound, "m1", { data: "changed locally" });
+        await settle();
+        expect(heldChatRevision(bound)).toBe(revision);
+        expect(suffix()).toBeNull();
+        expect(server.requests).toHaveLength(2);
+    });
+
+    it("checks a partial tail once per revision while typing and rejects an edit outside the window", async () => {
+        const server = await openEstimateTail();
+        const reads = () => server.requests.map(({ body }) => body);
+        const props = render();
+        await settle();
+        expect(reads()).toHaveLength(1);
+        const gate = deferred();
+        const send = mocks.authFetch.getMockImplementation()!;
+        mocks.authFetch.mockImplementationOnce(async (path, init) => {
+            const response = await send(path, init);
+            await gate.promise;
+            return response;
+        });
+        props.draft = "first draft";
+        await settle();
+        props.draft = "d".repeat(30);
+        await settle();
+        expect(texts()).toEqual([]);
+        expect(reads()).toHaveLength(2);
+        gate.resolve();
+        await settle();
+        expect(suffix()).toBe(s.estimateSuffix(2));
+        await openPanel();
+        expect(block()!.textContent).toContain(s.estimateDrops("2 turns", "2 turns", 0));
+        props.draft = "d".repeat(10);
+        await vi.advanceTimersByTimeAsync(400);
+        await settle();
+        expect(suffix()).toBe(s.estimateSuffix(1));
+        expect(reads()).toHaveLength(2);
+        expect(reads()[1].chatRows).toEqual([
+            {
+                characterId: "c",
+                id: "k",
+                messageIds: [],
+                meta: [],
+                historyDigestBeforeLast: true,
+                revision: heldChatRevision(bound),
+            },
+        ]);
+        expect(findChat(bound)!.message).toHaveLength(30);
+
+        server.store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: heldChatRevision(bound),
+                    ops: [{ op: "setText", id: "older-0", text: "Edited" }],
+                },
+            ],
+        });
+        expect(await loadChatWindow(bound, { limit: 30 })).toBe(true);
+        await settle();
+        expect(suffix()).toBeNull();
+        expect(block()).toBeNull();
+        expect(findChat(bound)!.message).toHaveLength(30);
+        expect(reads()).toHaveLength(4);
+        expect(reads()[3].chatRows[0].revision).toBe(heldChatRevision(bound));
     });
 
     it("needs the report on the chat's last, enabled message, with a matching prefix and digest", async () => {

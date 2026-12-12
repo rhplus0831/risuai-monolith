@@ -204,6 +204,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         ensureChatTailLoaded: vi.fn<ChatStoreModule["ensureChatTailLoaded"]>(async () => {
             throw new Error("ensureChatTailLoaded is not mocked");
         }),
+        readChatHistoryDigest: vi.fn(async () => null),
         readDetachedChatRows: vi.fn(async () => ({ status: "unavailable" as const })),
         chatRefreshWindow: vi.fn(() => undefined),
         finishIdleChatWindowRefresh: vi.fn(() => false),

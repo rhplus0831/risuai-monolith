@@ -203,7 +203,7 @@ export function registerResourceRoutes(
 
     /**
      * POST /api/resources/read: { refs?: [{ kind, id }], chats?: [{ characterId, id }],
-     * chatWindows?: ChatWindowRequest[], chatRows?: [{ characterId, id, revision, messageIds, meta }],
+     * chatWindows?: ChatWindowRequest[], chatRows?: [{ characterId, id, revision, messageIds, meta, historyDigestBeforeLast? }],
      * chatSummaries?: [{ characterId, id }],
      * chatCollections?: [characterId], chatSummaryCollections?: [characterId], continue?: boolean }.
      * Names 1–5000 entries before deduplication; each distinct entry is answered once. Authentication
@@ -357,11 +357,12 @@ export function registerResourceRoutes(
                 !ref.messageIds.every(isValidResourceId) ||
                 !Array.isArray(ref.meta) ||
                 !ref.meta.every((name) => typeof name === "string") ||
-                (ref.messageIds.length === 0 && ref.meta.length === 0)
+                (ref.historyDigestBeforeLast !== undefined && ref.historyDigestBeforeLast !== true) ||
+                (ref.messageIds.length === 0 && ref.meta.length === 0 && !ref.historyDigestBeforeLast)
             ) {
                 return c.json(
                     {
-                        error: `chatRows[${index}] must name a chat, revision and at least one message id or meta field`,
+                        error: `chatRows[${index}] must name a chat, revision and a message id, meta field or history digest`,
                     },
                     400,
                 );
@@ -372,6 +373,7 @@ export function registerResourceRoutes(
                 revision: ref.revision,
                 messageIds: ref.messageIds,
                 meta: ref.meta,
+                ...(ref.historyDigestBeforeLast ? { historyDigestBeforeLast: true as const } : {}),
             };
             const key = `${entry.characterId}\u0000${entry.id}`;
             const previous = rowRefs.get(key);

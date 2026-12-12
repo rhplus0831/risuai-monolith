@@ -156,6 +156,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   ([chat pipeline](chat-pipeline.md#gotchas)). The occupied share includes the report's separate `toolSchemas` and
   `interceptions` costs. `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new
   report arrives.
+- A draft on a partial tail needs the digest of history before the last reply. Unless the held rows contain an
+  `allBefore` cutoff, `readChatHistoryDigest` requests it at the held revision through
+  [chatRows](server-resources.md#read-budget). The meter reuses the answer as the draft changes and hides the estimate
+  while local writes are pending or the digest cannot be verified.
 - The context meter reads the current algorithm and switch from the chat's list entry and settings (`memoryNow`).
   `reportedNow` uses the last report's coverage only while the same algorithm is enabled. `memoryTaskStatus` is live and
   separate from that report. See `reportMemory` and `chipLine` for how a Structured Memory retry takes over the failure

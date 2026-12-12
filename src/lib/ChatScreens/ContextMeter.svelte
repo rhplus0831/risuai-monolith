@@ -25,7 +25,17 @@
     import { INTERACTION_SETTINGS_MENU } from "src/ts/settingsMenu";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { chatBinding } from "src/ts/storage/chatBinding.svelte";
-    import { chatWindow, chatEntry, findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import {
+        chatEntry,
+        chatHasUnackedWork,
+        chatInstallVersion,
+        chatWindow,
+        findChat,
+        heldChatRevision,
+        readChatHistoryDigest,
+        setChatMeta,
+        type ChatRef,
+    } from "src/ts/storage/chatStore.svelte";
     import { readSettingsRoot, settings } from "src/ts/storage/settingsViews.svelte";
     import { hypaV3ModalOpen, settingsOpen, SettingsMenuIndex, MEMORY_SETTINGS_MENU } from "src/ts/stores.svelte";
     import { createTokenCountField } from "src/ts/tokenCountField";
@@ -302,6 +312,8 @@
     type Basis = {
         report: ContextReport;
         trim: NonNullable<ContextReport["trim"]>;
+        /** A partial tail needs the digest of the stored history at this revision. */
+        historyRevision?: string;
         /** The report is a continue of the last reply: its prefix is already in the ledger. */
         continued: boolean;
         prefix: number;
@@ -360,13 +372,22 @@
         ) {
             return null;
         }
-        if (historyDigest(messages.slice(0, -1)) !== r.historyDigest) {
+        const history = messages.slice(0, -1);
+        let historyRevision: string | undefined;
+        if (chatWindow(chatRef)?.hasOlder && !history.some((message) => message.disabled === "allBefore")) {
+            // The saved revision describes the held rows only after local edits have landed.
+            chatInstallVersion(chatRef);
+            const revision = heldChatRevision(chatRef);
+            if (!revision || chatHasUnackedWork(chatRef)) return null;
+            historyRevision = revision;
+        } else if (historyDigest(history) !== r.historyDigest) {
             return null;
         }
         const reply = stripThoughts(last.data);
         return {
             report: r,
             trim,
+            historyRevision,
             continued: prefix !== undefined,
             prefix: prefix?.tokens ?? 0,
             reply,
@@ -375,9 +396,10 @@
         };
     }
 
-    // `generating` is read first, so a streaming reply never reruns the message reads.
-    const basis: Basis | null = $derived.by(() => {
-        if (generating || !report?.trim || source?.messageId === undefined) {
+    // A nonempty draft starts the history check. Further keystrokes change only the token counts.
+    const hasDraft = $derived(draft !== "");
+    const candidate: Basis | null = $derived.by(() => {
+        if (generating || !hasDraft || !report?.trim || source?.messageId === undefined) {
             return null;
         }
         try {
@@ -386,6 +408,28 @@
             // No model preset resolves: the scope cannot be prepared.
             return null;
         }
+    });
+
+    // Request only a digest, once for a draft's revision. Typing can continue while it loads.
+    const wantedRevision = $derived(candidate?.historyRevision);
+    let checkedHistory = $state.raw<{ revision: string; digest: string } | null>(null);
+    $effect(() => {
+        const revision = wantedRevision;
+        if (!revision || checkedHistory?.revision === revision) return;
+        const controller = new AbortController();
+        void readChatHistoryDigest(chatRef, revision, controller.signal).then((digest) => {
+            if (!controller.signal.aborted && digest !== null) checkedHistory = { revision, digest };
+        });
+        return () => controller.abort();
+    });
+    const basis = $derived.by(() => {
+        if (
+            candidate?.historyRevision &&
+            (checkedHistory?.revision !== candidate.historyRevision ||
+                checkedHistory.digest !== candidate.report.historyDigest)
+        )
+            return null;
+        return candidate;
     });
 
     type CountInput = Pick<Basis, "key" | "scope" | "reply" | "prefix"> & { perMessage: number; draft: string };

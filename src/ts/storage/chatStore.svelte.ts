@@ -9376,6 +9376,53 @@ async function deadlineChatRead<T>(read: (signal: AbortSignal) => Promise<T>, si
     }
 }
 
+/** The context meter's digest before the last reply. A moved or unavailable chat leaves the estimate hidden. */
+export async function readChatHistoryDigest(
+    ref: ChatRef,
+    revision: string,
+    signal: AbortSignal,
+): Promise<string | null> {
+    const owner = lifetimeOf(ref.chaId);
+    const epoch = getResourceEpoch();
+    const release = pinChat(ref);
+    try {
+        const read = await deadlineChatRead(
+            (signal) =>
+                readRefs([], {
+                    chatRows: [
+                        {
+                            characterId: ref.chaId,
+                            id: ref.chatId,
+                            revision,
+                            messageIds: [],
+                            meta: [],
+                            historyDigestBeforeLast: true,
+                        },
+                    ],
+                    signal,
+                }),
+            signal,
+        );
+        const answer = read.chatRows?.find((row) => row.characterId === ref.chaId && row.id === ref.chatId);
+        if (
+            signal.aborted ||
+            epoch !== getResourceEpoch() ||
+            owner !== lifetimeOf(ref.chaId) ||
+            heldChatRevision(ref) !== revision ||
+            chatHasUnackedWork(ref) ||
+            !answer ||
+            "moved" in answer ||
+            answer.revision !== revision
+        )
+            return null;
+        return answer.historyDigestBeforeLast ?? null;
+    } catch {
+        return null;
+    } finally {
+        release();
+    }
+}
+
 export type DetachedChatRows =
     | {
           status: "ok";

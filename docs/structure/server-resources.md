@@ -134,10 +134,10 @@ matching server. The [client selection](chat-store.md#selection) pages and hydra
 [refreshes](chat-store.md#summaries-and-refresh) and the [job socket](server-generation.md#job-chat-and-barriers) read
 the anchored windows.
 
-`readRefsWithinBudget` defines grouping, order and charges, including stored `memory_events` for eligible
-[projections](structured-memory/projection.md#the-hypav3-projection). A served `chatRows` entry returns stored rows and
-fields at the requested revision or `moved` with the current revision, which is null for a missing chat.
-`unanswered.chatRows` holds deferred entries. A moved entry costs zero and still follows the group-order cutoff.
+`readRefsWithinBudget` groups, orders and charges reads, including `memory_events` for eligible
+[projections](structured-memory/projection.md#the-hypav3-projection). `chatRows` returns rows and fields at the
+requested revision (`historyDigestBeforeLast` charges all rows) or `moved` with the current revision (null if missing).
+Even zero-cost moves obey the group cutoff. Deferred reads go in `unanswered.chatRows`.
 
 ### Chat summaries
 

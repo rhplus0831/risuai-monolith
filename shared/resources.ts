@@ -319,6 +319,8 @@ export type ChatRowsReadResult =
           revision: string;
           rows: { id: string; after: string | null; message: Record<string, unknown> }[];
           metaFields?: ChatMetaFields;
+          /** Requested by the context meter to verify the whole history preceding the latest reply. */
+          historyDigestBeforeLast?: string;
       }
     | { characterId: string; id: string; revision: string | null; moved: true };
 
@@ -337,7 +339,15 @@ export type ResourceReadEntries = {
     chatSummaries?: readonly { characterId: string; id: string }[];
     refs: readonly { kind: string; id: string }[];
     chats: readonly { characterId: string; id: string }[];
-    chatRows: readonly { characterId: string; id: string; revision: string; messageIds: string[]; meta: string[] }[];
+    chatRows: readonly {
+        characterId: string;
+        id: string;
+        revision: string;
+        messageIds: string[];
+        meta: string[];
+        /** Include historyDigest of the transcript excluding its last row, even when no rows are requested. */
+        historyDigestBeforeLast?: true;
+    }[];
     chatCollections: readonly string[];
     chatSummaryCollections: readonly string[];
 };
