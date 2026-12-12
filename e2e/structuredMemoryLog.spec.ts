@@ -21,6 +21,10 @@ import { openCharacterChat } from "../util/playwright/stack.mjs";
 import { expect, settle, test, type Locator, type Page } from "./fixtures";
 import { serverRecord, session, type BatchBody, type Session } from "./multiClient";
 
+// Structured Memory Log shows saved runs and links to their records.
+// Compare the UI's reads through `src/ts/process/structuredMemory.svelte.ts` with direct responses
+// from `server/src/routes/structuredMemory.ts` backed by `server/src/data/memoryStore.ts`.
+
 test.use({ locale: "en-US" });
 
 const ref = { chaId: randomUUID(), chatId: randomUUID() };
@@ -333,6 +337,9 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         const logTab = panel.getByRole("button", { name: "Log", exact: true });
         const timelineTab = panel.getByRole("button", { name: "Timeline", exact: true });
 
+        // Flush in `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`, then check chapters
+        // in `src/lib/Others/StructuredMemory/TimelineTab.svelte` and review proposals in
+        // `src/lib/Others/StructuredMemory/ThreadsTab.svelte`.
         await test.step("Flush deferred page updates, make a chapter, and accept a thread proposal", async () => {
             const pendingLine = panel.locator('[data-memory-pending-patches="2"]');
             await pendingLine.getByRole("button", { name: "Apply now", exact: true }).click();
@@ -428,6 +435,8 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         const failure = log.locator('[data-memory-run="failed"]');
         const disclosure = (card: Locator) => card.getByRole("button", { expanded: false });
 
+        // Filtering `src/lib/Others/StructuredMemory/LogTab.svelte` affects the cards. The summary
+        // in `src/lib/Others/StructuredMemory/RunTokenBreakdown.svelte` counts the whole chat.
         await test.step("Show whole-chat usage and filter the run cards", async () => {
             const input = runs.reduce((sum, run) => sum + run.inputTokens, 0);
             const output = runs.reduce((sum, run) => sum + run.outputTokens, 0);
@@ -521,6 +530,8 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await expect(changes.getByRole("button", { name: "Overview", exact: true })).toBeVisible();
         });
 
+        // `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte` links live records through
+        // `src/lib/Others/StructuredMemory/MemoryLinkButton.svelte`.
         await test.step("Resolve names in event facts and keep the failed answer as plain text", async () => {
             for (const [heading, line, names] of [
                 [null, "Participants:", [mira.title, harbor.title, landing.title]],
@@ -583,6 +594,8 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
             await page.setViewportSize(desktop);
         });
 
+        // Check both the selected row in `src/lib/Others/StructuredMemory/PagesTab.svelte` and the
+        // detail pane rendered by `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`.
         await test.step("Open the linked page and focus the ended thread", async () => {
             const participants = record.locator("p").filter({ hasText: "Participants:" });
             await participants.getByRole("button", { name: harbor.title, exact: true }).click();

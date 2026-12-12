@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -55,6 +55,48 @@ describe("selectSpecs", () => {
         ]),
         spec("e2e/c.spec.ts", 'const dir = path.join(repoRoot, "server/src/tests/fixtures/baseline");'),
     ];
+
+    describe("UI behavior covered by the browser specs", () => {
+        const root = path.resolve(import.meta.dirname, "..");
+        const browserSpecs = loadSpecs(root);
+        const sends = "e2e/perChatSends.spec.ts";
+        const ui = "e2e/structuredMemoryUi.spec.ts";
+        const log = "e2e/structuredMemoryLog.spec.ts";
+
+        it.each<[string, string[]]>([
+            ["src/lib/ChatScreens/DefaultChatScreen.svelte", [sends]],
+            ["src/lib/ChatScreens/Suggestion.svelte", [sends]],
+            ["src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte", [ui, log]],
+            ["src/lib/Others/StructuredMemory/MemoryTwoPane.svelte", [ui, log]],
+            ["src/lib/Others/StructuredMemory/PagesTab.svelte", [ui, log]],
+            ["src/lib/Others/StructuredMemory/TimelineTab.svelte", [ui, log]],
+            ["src/lib/Others/StructuredMemory/ThreadsTab.svelte", [ui, log]],
+            ["src/lib/Others/StructuredMemory/FactsTab.svelte", [ui]],
+            ["src/lib/Others/StructuredMemory/MemoryFactPeople.svelte", [ui]],
+            ["src/lib/Others/StructuredMemory/focusNewMemoryForm.ts", [ui]],
+            ["src/lib/Others/StructuredMemory/PreviewTab.svelte", [ui]],
+            ["src/lib/Others/StructuredMemory/MemoryManifest.svelte", [ui]],
+            ["src/lib/ChatScreens/ContextMeter.svelte", [ui]],
+            ["src/lib/Others/StructuredMemory/LogTab.svelte", [log]],
+            ["src/lib/Others/StructuredMemory/MemoryEventFacts.svelte", [log]],
+            ["src/lib/Others/StructuredMemory/MemoryLinkButton.svelte", [log]],
+            ["src/lib/Others/StructuredMemory/RunTokenBreakdown.svelte", [log]],
+            ["src/ts/process/structuredMemory.svelte.ts", [ui, log]],
+            ["server/src/routes/structuredMemory.ts", [ui, log]],
+            ["server/src/data/memoryStore.ts", [ui, log]],
+        ])("a change to %s selects %j", (changed, files) => {
+            expect(existsSync(path.join(root, changed))).toBe(true);
+            const result = selectSpecs({
+                specs: browserSpecs,
+                changed: [changed],
+                tracked: [changed, "shared/structuredMemory.ts"],
+                // UI actions can exercise a changed export even when the spec never reads it directly.
+                versions: () => ({ before: "", after: "export const helper = 1;" }),
+            });
+            for (const file of files) expect(result.selected).toContainEqual({ file, because: [changed] });
+            expect(result.selected.length).toBeLessThan(browserSpecs.length);
+        });
+    });
 
     it("selects the specs that name or import a changed file, and says which file", () => {
         const result = selectSpecs({

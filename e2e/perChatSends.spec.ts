@@ -4,14 +4,14 @@ import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 import { openApp, openCharacterChat } from "../util/playwright/stack.mjs";
 
-// Sends in different chats of one tab, against the isolated stack of `playwright.config.ts`:
-// - a send in chat A, a switch to chat B, a send in B: both run at once, the chat screen shows Stop
-//   only for the selected chat's own send, and each reply lands in its own chat;
-// - Stop in B ends B's job only: A's reply goes on streaming and completes afterwards;
-// - each selected chat's circle shows its own server stage: generating in A while a separate
-//   SupaMemory chat is held at memory, including switches between them;
-// - suggestions per chat: each chat's end requests its own (B's at once, A's when it is selected),
-//   none is requested for a chat while its send runs, and each chat stores only its own.
+// Concurrent sends in one tab keep Stop, stage indicators and suggestions local to each chat.
+// - Send in A, switch to B and send there. Each reply lands in its own chat and
+//   `src/lib/ChatScreens/DefaultChatScreen.svelte` shows Stop only for the selected chat's send.
+// - Stop in B ends B's job only. A's reply continues streaming and completes afterwards.
+// - The circle follows the selected chat's server stage as we switch between A generating a reply
+//   and a separate SupaMemory chat held at the memory stage.
+// - `src/lib/ChatScreens/Suggestion.svelte` waits for each send to finish before requesting
+//   suggestions for that chat. Each chat stores only its own suggestions.
 // The provider is a local mock that tells the chats apart by their seeded messages; no plugin
 // callback is involved. The characters are deleted and the changed records restored at the end.
 

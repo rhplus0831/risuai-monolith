@@ -24,6 +24,10 @@ import { openCharacterChat } from "../util/playwright/stack.mjs";
 import { expect, settle, test, type Locator, type Page } from "./fixtures";
 import { cleanupCharacter, restoreRecords, serverRecord, session, type BatchBody, type Session } from "./multiClient";
 
+// Structured Memory layout, edits and reports against stored chat records.
+// The panel reads through `src/ts/process/structuredMemory.svelte.ts`. We seed and verify the same
+// records through `server/src/routes/structuredMemory.ts` backed by `server/src/data/memoryStore.ts`.
+
 const name = "Harbor archivist";
 const defaultMessages: Message[] = [
     { chatId: "u0", role: "user", data: "The harbor files are ready." },
@@ -371,6 +375,8 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             await list.locator("[data-memory-new-note-cancel]").click();
         };
 
+        // `src/lib/Others/StructuredMemory/PagesTab.svelte` uses the independent scrollers in
+        // `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte` inside a fixed panel.
         await test.step("Pages fills the panel and its two panes scroll independently", async () => {
             await expectIndependentScrollers();
             await expect(row(pages.at(-1)!.id)).toBeAttached();
@@ -494,6 +500,8 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             await expect(lastSection).toBeInViewport({ ratio: 1 });
         });
 
+        // `src/lib/Others/StructuredMemory/TimelineTab.svelte` scrolls with the container in
+        // `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`.
         await test.step("Timeline keeps using the panel container as its scroller", async () => {
             await page.setViewportSize(defaultViewport);
             await panel.getByRole("button", { name: "Timeline", exact: true }).click();
@@ -519,6 +527,8 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
     });
 });
 
+// The controls in `src/lib/Others/StructuredMemory/FactsTab.svelte` stay visible as the last person
+// in `src/lib/Others/StructuredMemory/MemoryFactPeople.svelte` scrolls into view.
 test("fact people and rows scroll independently while the filter, search and Add stay pinned", async ({
     context,
     baseURL,
@@ -562,6 +572,7 @@ test("fact people and rows scroll independently while the filter, search and Add
             for (const control of barControls) await expect(control).toBeInViewport({ ratio: 1 });
             expect(await scrollTop(container)).toBe(0);
         };
+        // Add fact and New page share `src/lib/Others/StructuredMemory/focusNewMemoryForm.ts`.
         const checkAddFact = async () => {
             await panel.locator("[data-memory-fact-add-open]").click();
             const form = body.locator("[data-memory-fact-add]");
@@ -692,6 +703,7 @@ test("Korean HTML export downloads the transcript and shows the localized memory
     });
 });
 
+// Compare the title in `src/lib/Others/StructuredMemory/ThreadsTab.svelte` with the saved threads.
 test("thread rename saves on confirm and rolls back a duplicate title with an error", async ({ context, baseURL }) => {
     const s = await session(context, baseURL!);
     const thread = { id: randomUUID(), title: "Find the harbor key", state: "open", who: [] } as const;
@@ -803,6 +815,8 @@ test("trash count, size and confirmations distinguish pruning from emptying", as
     });
 });
 
+// `src/lib/Others/StructuredMemory/PreviewTab.svelte` and `src/lib/ChatScreens/ContextMeter.svelte`
+// both render `src/lib/Others/StructuredMemory/MemoryManifest.svelte` for different requests.
 test("Preview, the context meter and Pages show selected and omitted sections from real memory reads", async ({
     context,
     baseURL,
