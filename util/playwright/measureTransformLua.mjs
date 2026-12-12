@@ -140,6 +140,9 @@ const quiet = !process.env.DEBUG;
 if (quiet) {
     console.warn = () => {};
 }
+// This standalone driver hosts the server in-process. Keep its journal under the temporary save.
+delete process.env.RISU_DIAGNOSTICS_DIR;
+delete process.env.RISU_DIAGNOSTICS_MAX_BYTES;
 const context = createServerContext({ rootDir });
 const app = context.app;
 
