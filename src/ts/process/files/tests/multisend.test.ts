@@ -156,7 +156,9 @@ describe("postChatFile", () => {
     it("passes the original binary PDF to the parser and ranks its extracted text", async () => {
         settings.ui.allowAllExtentionFiles = true;
         const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0xc3, 0xa9, 0xff]);
+        const destroy = vi.fn(async () => {});
         getDocument.mockReturnValueOnce({
+            destroy,
             promise: Promise.resolve({
                 numPages: 1,
                 getPage: async () => ({ getTextContent: async () => ({ items: [{ str: "excerpt" }] }) }),
@@ -164,6 +166,7 @@ describe("postChatFile", () => {
         });
         const results = await pick([new File([bytes], "pages.PDF")]);
         expect(getDocument).toHaveBeenCalledWith({ data: bytes });
+        expect(destroy).toHaveBeenCalledOnce();
         expect(results).toMatchObject([{ type: "text", name: "pages.PDF" }]);
         expect(requests.map((request) => request.input)).toEqual([["excerpt"], "find a line"]);
     });
@@ -306,7 +309,9 @@ describe("postChatFile with inlays", () => {
     it.each(["txt", "xml", "pdf"])("keeps media before and after a failed %s conversion", async (extension) => {
         const { postChatFile } = await import("../multisend");
         const error = new Error("Conversion failed");
-        if (extension === "pdf") getDocument.mockImplementationOnce(() => ({ promise: Promise.reject(error) }));
+        const destroy = vi.fn().mockRejectedValue(new Error("PDF cleanup failed"));
+        if (extension === "pdf")
+            getDocument.mockImplementationOnce(() => ({ promise: Promise.reject(error), destroy }));
         else cacheRead.mockRejectedValueOnce(error);
         vi.mocked(util.selectMultipleFileHandles).mockResolvedValueOnce([
             new File(["first"], "before.mp3"),
@@ -319,6 +324,7 @@ describe("postChatFile with inlays", () => {
             results.map((result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data)?.name),
         ).toEqual(["before.mp3", "after.mp3"]);
         expect(alertError).toHaveBeenCalledExactlyOnceWith(error);
+        if (extension === "pdf") expect(destroy).toHaveBeenCalledOnce();
     });
 
     it("reports a picked media write failure and returns attachments before and after it", async () => {

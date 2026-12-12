@@ -156,16 +156,25 @@ async function readPDFTexts(data: Uint8Array) {
     const pdfjsLib = await import("pdfjs-dist");
     const pdfjsWorker = await import("pdfjs-dist/build/pdf.worker?worker&url");
     pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker.default;
-    const pdf = await pdfjsLib.getDocument({ data }).promise;
-    const texts: string[] = [];
-    for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const content = await page.getTextContent();
-        for (const item of content.items) {
-            if ("str" in item && item.str) texts.push(item.str);
+    const task = pdfjsLib.getDocument({ data });
+    try {
+        const pdf = await task.promise;
+        const texts: string[] = [];
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+            for (const item of content.items) {
+                if ("str" in item && item.str) texts.push(item.str);
+            }
+        }
+        return texts;
+    } finally {
+        try {
+            await task.destroy();
+        } catch {
+            // Worker cleanup must preserve the extracted text or the original conversion failure.
         }
     }
-    return texts;
 }
 
 function readXMLTexts(file: string) {
