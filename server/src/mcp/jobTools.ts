@@ -1,7 +1,7 @@
 import { secretValues } from "../../../shared/llmSecrets.ts";
 import { TAB_MCP_IDENTIFIERS } from "../../../shared/jobs.ts";
 import type { RPCToolCallContent, ToolDescriptor } from "../../../shared/llm/request.ts";
-import { isToolContentEntry } from "../../../shared/llm/validate.ts";
+import { readToolContent } from "../../../shared/llm/validate.ts";
 import { jobModules } from "../jobs/cbsHost.ts";
 import type { ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
@@ -420,10 +420,7 @@ export function createJobTools(deps: {
                 return failure(errorText(error));
             }
             services.fence(ctx);
-            if (!Array.isArray(content) || !content.every(isToolContentEntry)) {
-                return failure("The tool answered a value that is not tool content");
-            }
-            return content as RPCToolCallContent[];
+            return readToolContent(content) ?? failure("The tool answered a value that is not tool content");
         },
     };
 }

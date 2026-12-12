@@ -3,7 +3,7 @@ import { v4 } from "uuid";
 import { redactUrlCredentials } from "../../../../shared/logRedaction.ts";
 import { fetchNative, openURL } from "../../globalApi.svelte";
 import { alertInput } from "../../alert";
-import { type MCPTool, MCPToolHandler } from "../../../../shared/mcp/risuaccess/host.ts";
+import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from "../../../../shared/mcp/risuaccess/host.ts";
 import { parseSseEvent, resolveSseEndpoint, SseFramer } from "../../../../shared/mcp/sse.ts";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
 import { ensureAuth } from "../../storage/serverAuth";
@@ -52,7 +52,7 @@ function waitWithSignal<T>(work: Promise<T>, signal?: AbortSignal, onAbort?: () 
     });
 }
 
-export { type MCPTool, MCPToolHandler };
+export { type MCPTool, MCPToolHandler, type RPCToolCallContent };
 
 export type MCPPrompt = {
     name: string; // Unique identifier for the prompt
@@ -96,27 +96,9 @@ export type SseEventDetail = {
     data: JsonRPC;
 };
 
-export type RPCToolCallTextContent = {
-    type: "text";
-    text: string;
-};
-
-export type RPCToolCallImageAudioContent = {
-    type: "image" | "audio";
-    data: string; // Base64 encoded image
-    mimeType: string; // e.g. 'image/png', 'image/jpeg'
-};
-
-export type RPCToolCallContentResource = {
-    type: "resource";
-    resource: {
-        uri: string;
-        mimeType: string;
-        text: string;
-    };
-};
-
-export type RPCToolCallContent = RPCToolCallTextContent | RPCToolCallImageAudioContent | RPCToolCallContentResource;
+export type RPCToolCallTextContent = Extract<RPCToolCallContent, { type: "text" }>;
+export type RPCToolCallImageAudioContent = Extract<RPCToolCallContent, { type: "image" | "audio" }>;
+export type RPCToolCallContentResource = Extract<RPCToolCallContent, { type: "resource" }>;
 
 export class MCPClient {
     mcpClientObjectId: string = v4();

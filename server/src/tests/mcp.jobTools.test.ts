@@ -421,6 +421,24 @@ describe("createJobTools", () => {
         }
     });
 
+    it("keeps resource links and text when an answer includes an unfamiliar block type", async () => {
+        const link = { type: "resource_link", uri: "test://item", name: "item" };
+        const text = { type: "text", text: "details" };
+        const { tools, dispose } = toolsOver("internal:fs", {
+            callbacks: (name) => ({
+                ok: true,
+                value: name === "mcpList" ? [tool("picker")] : [link, { type: "new_format" }, text],
+            }),
+        });
+        const ctx = ctxOf();
+        try {
+            const set = await tools.list(ctx);
+            expect(await tools.call(set, "picker", {}, ctx)).toEqual([link, text]);
+        } finally {
+            dispose();
+        }
+    });
+
     it("replaces an entire tool result when any entry is malformed", async () => {
         const { tools, dispose } = toolsOver("internal:fs", {
             callbacks: (name) => ({

@@ -41,6 +41,7 @@ export type ToolDescriptor = { name: string; description: string; inputSchema: u
 export type RPCToolCallContent =
     | { type: "text"; text: string }
     | { type: "image" | "audio"; data: string; mimeType: string }
+    | { type: "resource_link"; uri: string; name: string; mimeType?: string }
     | { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
 
 /** A remembered tool call (`src/ts/process/mcp/mcp.ts` `toolCallData`). */

@@ -1,3 +1,4 @@
+import type { RPCToolCallContent } from "./request.ts";
 import type { LLMModel } from "../llm.ts";
 import { isPlainObject } from "../valueKinds.ts";
 
@@ -19,21 +20,41 @@ export function isModelDescriptor(model: unknown): model is LLMModel {
     );
 }
 
-/**
- * Whether `entry` is one piece of a tool's answer as the request adapters read it (the MCP content
- * the client's `callTool` returns): text, an image or audio with its data and MIME type, or a
- * resource.
- */
-export function isToolContentEntry(entry: unknown): boolean {
-    if (!entry || typeof entry !== "object") {
-        return false;
+/** A new MCP block type may be skipped. A malformed known block still invalidates the answer. */
+function checkToolContent(entry: unknown): "valid" | "invalid" | "unknown" {
+    if (!isPlainObject(entry) || typeof entry.type !== "string" || !entry.type.trim()) return "invalid";
+    switch (entry.type) {
+        case "text":
+            return typeof entry.text === "string" ? "valid" : "invalid";
+        case "image":
+        case "audio":
+            return typeof entry.data === "string" && typeof entry.mimeType === "string" ? "valid" : "invalid";
+        case "resource":
+            return entry.resource && typeof entry.resource === "object" ? "valid" : "invalid";
+        case "resource_link":
+            return typeof entry.uri === "string" &&
+                typeof entry.name === "string" &&
+                (entry.mimeType === undefined || typeof entry.mimeType === "string")
+                ? "valid"
+                : "invalid";
+        default:
+            return "unknown";
     }
-    const content = entry as Record<string, unknown>;
-    return (
-        (content.type === "text" && typeof content.text === "string") ||
-        ((content.type === "image" || content.type === "audio") &&
-            typeof content.data === "string" &&
-            typeof content.mimeType === "string") ||
-        (content.type === "resource" && !!content.resource && typeof content.resource === "object")
-    );
+}
+
+/** Remembered tool records contain only recognized blocks. */
+export function isToolContentEntry(entry: unknown): boolean {
+    return checkToolContent(entry) === "valid";
+}
+
+/** Both job and tab callbacks keep supported parts of an answer from a newer MCP server. */
+export function readToolContent(value: unknown): RPCToolCallContent[] | undefined {
+    if (!Array.isArray(value)) return;
+    const content: RPCToolCallContent[] = [];
+    for (const entry of value) {
+        const status = checkToolContent(entry);
+        if (status === "invalid") return;
+        if (status === "valid") content.push(entry);
+    }
+    return content;
 }

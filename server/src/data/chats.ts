@@ -158,8 +158,7 @@ export function assertToolCallRecord(id: string, record: unknown): void {
         id === "" ||
         typeof call.name !== "string" ||
         !Array.isArray(record.response) ||
-        // Each piece as the request adapters read it (text; an image or audio with data and MIME type;
-        // a resource). `call.arg` is whatever the provider sent: not checked.
+        // Validate remembered MCP content. `call.arg` is whatever the provider sent.
         !record.response.every(isToolContentEntry)
     ) {
         throw new ResourceValidationError(

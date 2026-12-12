@@ -601,6 +601,7 @@ describe("chat.toolCalls", () => {
             image: record("image", [{ type: "image", data: "aGk=", mimeType: "image/png" }]),
             audio: record("audio", [{ type: "audio", data: "aGk=", mimeType: "audio/wav" }]),
             resource: record("resource", [{ type: "resource", resource: { uri: "x://y", text: "t" } }]),
+            link: record("link", [{ type: "resource_link", uri: "test://score", name: "score" }]),
             mixed: record("mixed", [
                 { type: "text", text: "a" },
                 { type: "image", data: "aGk=", mimeType: "image/png" },
@@ -633,6 +634,7 @@ describe("chat.toolCalls", () => {
         refused({ a: record("a", [{ type: "image", data: "x" }]) }, "an image without a MIME type");
         refused({ a: record("a", [{ type: "audio", mimeType: "audio/wav" }]) }, "audio without data");
         refused({ a: record("a", [{ type: "resource" }]) }, "a resource without its resource");
+        refused({ a: record("a", [{ type: "resource_link", name: "score" }]) }, "a link without a URI");
         refused({ a: record("a", [{ type: "video", data: "x", mimeType: "video/mp4" }]) }, "an unknown type");
         refused({ a: record("a", [null]) }, "a null piece");
         refused({ a: record("a", ["text"]) }, "a piece that is a string");

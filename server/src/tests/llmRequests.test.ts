@@ -508,6 +508,32 @@ describe("the callback leg", () => {
         await registry.dispose();
     });
 
+    it("keeps a tool's text alongside resource links and newer content without repeating the callback", async () => {
+        const { registry, calls } = harness(makeRecords(), (call) => (afterTool(call) ? chat("rolled") : toolCall()));
+        try {
+            const { events } = await run(registry, body({}, { tools }), (event, id) => {
+                if (event.type === "callback" && event.name === "mcpTool") {
+                    answer(registry, id, event.id, [
+                        { type: "resource_link", name: "score", uri: "test://score" },
+                        { type: "text", text: "4" },
+                        { type: "new_format", payload: {} },
+                    ]);
+                }
+            });
+            expect(terminal(events)).toMatchObject([
+                { type: "result", response: { type: "success", result: expect.stringContaining("rolled") } },
+            ]);
+            expect(events.filter((event) => event.type === "callback")).toHaveLength(1);
+            expect(JSON.parse(calls[1].body).messages).toContainEqual({
+                role: "tool",
+                content: "4",
+                tool_call_id: "call_1",
+            });
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("asks the tab to parse the interface schema and the extraction path in order, and fails the request when a `cbs` parse fails", async () => {
         const records = makeRecords({
             preset: {

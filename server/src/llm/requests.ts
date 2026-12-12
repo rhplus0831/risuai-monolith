@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { LLMModel } from "../../../shared/llm.ts";
 import { tokenizerIdentityKey } from "../../../shared/tokenizerChoice.ts";
 import { dynamicModelOf } from "../../../shared/llm/models.ts";
-import { isToolContentEntry } from "../../../shared/llm/validate.ts";
+import { readToolContent } from "../../../shared/llm/validate.ts";
 import type { ChatBindingProblem } from "../../../shared/chatBinding.ts";
 import { type CallbackTargets, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
 import {
@@ -297,11 +297,6 @@ function createStrongBan(cache: Map<string, readonly number[]>) {
         for (const id of bannedIds) bias[id] = -100;
         return bias;
     };
-}
-
-/** Whether `value` is what the client's `callTool` returns: MCP content entries. */
-function isToolContent(value: unknown): value is RPCToolCallContent[] {
-    return Array.isArray(value) && value.every(isToolContentEntry);
 }
 
 /**
@@ -1585,8 +1580,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                     call: async (name, args) => {
                         // A tool's own error (the tab answered `failed`) goes back to the model, as the
                         // adapters handle a throwing `callTool`; a timeout or a malformed answer is fatal.
-                        const value = await callback("mcpTool", { name, args });
-                        if (!isToolContent(value)) {
+                        const value = readToolContent(await callback("mcpTool", { name, args }));
+                        if (!value) {
                             throw fatal("The mcpTool callback answered a value that is not tool content");
                         }
                         return value;

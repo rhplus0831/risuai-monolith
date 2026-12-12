@@ -90,7 +90,10 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - A remembered call (`rememberToolUsage`) is stored in the tab by `encodeToolCall` from the request's `toolRecord`
   event; the tab sends the records a prompt's markers name with the request (`collectToolRecords`).
 - A job stores remembered calls on the server through `runInJob` in `server/src/llm/requests.ts`. Both paths resolve
-  markers from the chat's own record; see `encodeToolCall` and `decodeToolCall` in `mcp.ts` for the tab's rules.
+  markers from the chat's own record. See `encodeToolCall` and `decodeToolCall` in `mcp.ts`. Chatless requests remember
+  nothing.
+- For tab and job calls, `shared/llm/validate.ts` `readToolContent` accepts `resource_link` blocks, skips unfamiliar
+  block types, and rejects the answer if a known block is malformed. Each provider still chooses the blocks it uses.
 
 ### Callbacks in the tab
 
