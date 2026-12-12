@@ -12,6 +12,7 @@ import {
     type Handler,
 } from "./transformClientHarness";
 import { createHash } from "node:crypto";
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
@@ -1236,6 +1237,36 @@ describe("confirmed display results", () => {
     }
     const lastTarget = () => transformPosts().at(-1)!.body.targets[0];
     const needsSource = (id: string) => ({ body: { results: [], needSource: [{ id }] } });
+
+    it.each(["message", "background"] as const)("hashes a warm %s source once per entry version", async (kind) => {
+        const ref = newChat();
+        const source = "준비된 🙂 source";
+        const index = kind === "message" ? 0 : -1;
+        const render = async () => {
+            const result = serverProcessScript(
+                char(ref.chaId, "simple"),
+                source,
+                "editdisplay",
+                index,
+                {},
+                captureTransform(index)!,
+                kind,
+            );
+            await flush();
+            expect((await result).data).toBe("confirmed");
+            return lastTarget();
+        };
+        const digest = vi.spyOn(Sha256.prototype, "digestSync");
+        const expected = createHash("sha256").update(source, "utf8").digest("hex");
+        for (const version of [1, 2]) {
+            state.handler = full("confirmed", "result");
+            expect((await render()).source).toBe(source);
+            state.handler = same;
+            for (let i = 0; i < 3; i++) expect((await render()).sourceDigest).toBe(expected);
+            expect(digest).toHaveBeenCalledTimes(version);
+            transformResults.clearTransformResults();
+        }
+    });
 
     it.each(["same", "needSource"] as const)(
         "confirms a non-simple background after A -> B -> A with a UTF-8 digest and handles %s",

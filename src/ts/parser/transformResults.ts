@@ -1,7 +1,8 @@
 /**
  * The tab's version-conditional LRU of confirmed transform text, bounded to 2,048 entries / an 8 MiB
  * estimate (two bytes per character of identity, server key, source, text and message, plus 64 per row).
- * Hits and confirmations refresh recency; oversized answers are not retained. Emotions are never kept.
+ * Hits and confirmations refresh memory recency. A hit refreshes the disk row once, even when a
+ * later answer confirms it. Oversized answers and emotions are never retained.
  * Only reload-stable message editdisplay results opt into the origin-wide `risu-transform-results`
  * IndexedDB mirror, with one shared LRU and the same bounds enforced atomically across tabs/epochs.
  * At most four epochs (including empty ones) are retained; using an epoch refreshes its recency.
@@ -22,7 +23,7 @@
 /** Confirmed transform text for this tab; effects are never retained here. */
 export type TransformResultEntry = Readonly<{ key: string; source: string; text: string; version: symbol }>;
 
-type Entry = TransformResultEntry & { message: string | null; bytes: number; persist: boolean };
+type Entry = TransformResultEntry & { message: string | null; bytes: number; persist: boolean; mirrorHit?: boolean };
 const MAX_ENTRIES = 2_048;
 const MAX_BYTES = 8 * 1024 * 1024;
 const entries = new Map<string, Entry>();
@@ -92,10 +93,17 @@ export function getTransformResult(identity: string, source: string): TransformR
     session?.hydration?.touched.add(identity);
     const entry = entries.get(identity);
     if (!entry || entry.source !== source) return;
+    refresh(identity, entry, "hit");
+    return entry;
+}
+
+function refresh(identity: string, entry: Entry, reason: "hit" | "confirmation"): void {
     entries.delete(identity);
     entries.set(identity, entry);
-    if (entry.persist) queueOperation(identity, { kind: "touch", key: entry.key, source, used: nextUsed() });
-    return entry;
+    // An exact lookup already queued a disk touch for this version. A version-only read did not.
+    if (!entry.persist || (reason === "confirmation" && entry.mirrorHit)) return;
+    if (reason === "hit") entry.mirrorHit = true;
+    queueOperation(identity, { kind: "touch", key: entry.key, source: entry.source, used: nextUsed() });
 }
 
 /** A bypass still captures the entry's version for a conditional replacement, without reusing its text. */
@@ -104,11 +112,11 @@ export function transformResultVersion(identity: string): symbol | undefined {
     return entries.get(identity)?.version;
 }
 
-/** A `same` answer for the entry version the caller read refreshes memory and disk recency. */
+/** A `same` answer can only promote the version the caller read. */
 export function confirmTransformResult(identity: string, version: symbol): void {
     session?.hydration?.touched.add(identity);
     const entry = entries.get(identity);
-    if (entry?.version === version) getTransformResult(identity, entry.source);
+    if (entry?.version === version) refresh(identity, entry, "confirmation");
 }
 
 /** An overlapping answer can only replace or remove the version it started with. Persistence is opt-in. */

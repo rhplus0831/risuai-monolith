@@ -175,7 +175,8 @@ or a load's targets share (`readDigests`).
 - Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
   `knownKey`, `same`, the emotions, and the generation fences.
   - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`
-    for the exact-source check after hashing.
+    for the exact-source check after hashing. `entryDigests` keeps the wire SHA-256 in memory per entry version. A hit
+    refreshes memory and mirror recency. A later `same` promotes the hit again in memory only.
   - The identity holds the captured message id and absolute transcript index, never the held-array offset.
     `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
     `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.

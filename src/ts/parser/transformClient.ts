@@ -264,6 +264,8 @@ type TransformOutcome = {
 const generations = new Map<string, number>();
 /** The request environment confirmed for each retained entry version; never persisted. */
 const entryEnvironments = new WeakMap<TransformResultEntry, string>();
+/** Each exact-source cache entry has one immutable source, even across separate requests. */
+const entryDigests = new WeakMap<TransformResultEntry, string>();
 /** The generation a "Re-render" asked to bypass the cache for: the first transform sent at it takes the bypass. */
 const noCacheNext = new Map<string, number>();
 const messageKey = (ref: ChatRef, messageId: string) => JSON.stringify([ref.chaId, ref.chatId, messageId]);
@@ -378,7 +380,6 @@ type Operation = {
     key: string;
     identity: string;
     target: SourceTarget;
-    sourceDigest?: string;
     /** A retry after needSource or a changed fingerprint carries source through any further resends. */
     fullSourceRetry?: boolean;
     captured: CapturedTransform;
@@ -796,23 +797,30 @@ async function runHandlers(
     }
 }
 
-function elidesSource(operation: Operation): boolean {
-    return (
+function digestEntry(operation: Operation): TransformResultEntry | undefined {
+    if (
         (operation.target.kind === "message" || operation.target.kind === "background") &&
-        !!operation.target.knownKey &&
+        operation.target.knownKey &&
         !operation.target.noCache &&
         !operation.fullSourceRetry
-    );
+    )
+        return operation.entry;
 }
 
 function wireTarget(operation: Operation): TransformTarget {
-    if (!elidesSource(operation)) return operation.target;
+    const entry = digestEntry(operation);
+    if (!entry) return operation.target;
+    let sourceDigest = entryDigests.get(entry);
+    if (sourceDigest === undefined) {
+        sourceDigest = sha256Hex(entry.source);
+        entryDigests.set(entry, sourceDigest);
+    }
     return {
         ...operation.target,
-        knownKey: operation.target.knownKey!,
+        knownKey: entry.key,
         noCache: undefined,
         source: undefined,
-        sourceDigest: (operation.sourceDigest ??= sha256Hex(operation.target.source)),
+        sourceDigest,
     };
 }
 
@@ -833,7 +841,7 @@ async function sendBatch(batch: Batch, pending = batch.pending, deadline?: numbe
             });
             continue;
         }
-        const size = elidesSource(entry) ? 0 : sourceSize;
+        const size = digestEntry(entry) ? 0 : sourceSize;
         if (chunk.length >= MAX_TRANSFORM_TARGETS || bytes + size > MAX_TRANSFORM_REQUEST_TEXT_BYTES) {
             chunks.push(chunk);
             chunk = [];
