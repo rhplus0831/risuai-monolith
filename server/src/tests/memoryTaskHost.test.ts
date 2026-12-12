@@ -417,7 +417,7 @@ function hostOf(h: Store, scope: JobScope, input: MemoryTaskInput, options: Host
                     : Promise.resolve({ value: true } as unknown as RegexOpResult);
             },
         },
-        tokens,
+        tokens: { count: tokens.count },
         rootDir: REPO_ROOT,
         cbsTimeLimits: UNHURRIED_CBS,
         separatorLimits: UNHURRIED_HYPAV3_SEPARATOR,

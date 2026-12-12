@@ -913,7 +913,6 @@ export function createMemoryTasks(deps: {
     const trackedHostDeps = (task: Task): MemoryTaskHostDeps => ({
         ...hostDeps,
         tokens: {
-            encode: (text, scope) => trackCall(task, hostDeps.tokens.encode(text, scope)),
             count: (text, scope) => trackCall(task, hostDeps.tokens.count(text, scope)),
         },
         scriptWorkers: {

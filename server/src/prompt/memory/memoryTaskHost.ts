@@ -58,7 +58,7 @@ export type MemoryTaskHostDeps = {
     embeddings: EmbeddingsService;
     scriptWorkers: Pick<ScriptWorkerPool, "regex">;
     sharedScriptCache?: MemoryHost["sharedScriptCache"];
-    tokens: Pick<TokenCounter, "encode" | "count">;
+    tokens: Pick<TokenCounter, "count">;
     rootDir: string;
     /** The CBS wall times of the task (`serverCbsLimits`; default the production ones, tests lengthen them). */
     cbsTimeLimits?: ServerCbsTimeLimits;
