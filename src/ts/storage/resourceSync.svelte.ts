@@ -2006,12 +2006,7 @@ function schedule(delay = DEBOUNCE_MS) {
     }
     scheduleRefresh(delay);
     noteWaitBlockers();
-    // Watchers call schedule: avoid subscribing them to other records while checking quarantine.
-    untrack(() => {
-        if (hasUnsavedWork()) {
-            prepareUnloadAuth();
-        }
-    });
+    if (refreshUnloadWarning()) prepareUnloadAuth();
     const now = Date.now();
     const deadline = Math.max(now + delay, backoffUntil);
     if (timer) {
@@ -2619,6 +2614,16 @@ function hasPendingMembership(runnable = false): boolean {
 
 let unloadHolds = 0;
 
+/** Mirrors the page-close guard for unattended reloads, including queued and refused writes between attempts. */
+export const unloadWarning = $state({ active: false });
+
+/** Schedule runs in write watchers. Check quarantine without subscribing those watchers to other records. */
+function refreshUnloadWarning(): boolean {
+    const unsaved = !halted && untrack(hasUnsavedWork);
+    unloadWarning.active = !halted && (unloadHolds > 0 || unsaved);
+    return unsaved;
+}
+
 /**
  * Makes `beforeunload` ask until the returned release runs, for work only this page can finish that is not
  * a queued write (a removal reroll's replies, which only this tab can put back). A halted loop does not ask.
@@ -2626,10 +2631,12 @@ let unloadHolds = 0;
 export function holdUnloadWarning(): () => void {
     let held = true;
     unloadHolds += 1;
+    unloadWarning.active = !halted;
     return () => {
         if (held) {
             held = false;
             unloadHolds -= 1;
+            if (unloadHolds === 0) refreshUnloadWarning();
         }
     };
 }
@@ -3335,6 +3342,7 @@ function runCycle(): Promise<boolean> {
                     applyHydration(record);
                 }
                 saving.state = false;
+                refreshUnloadWarning();
                 // Chats whose protection ended in this cycle (saved, refreshed, released) may be evicted now.
                 scheduleTrim();
                 backoffUntil = lastError ? Date.now() + Math.min(MAX_BACKOFF_MS, 1000 * 2 ** Math.min(failures, 5)) : 0;
@@ -3947,6 +3955,7 @@ async function haltForRestore() {
     }
     const drafts = [...conflictDrafts.values()];
     halted = true;
+    unloadWarning.active = false;
     if (journalTimer) {
         clearTimeout(journalTimer);
         journalTimer = null;
@@ -7342,6 +7351,7 @@ export function startResourceSync() {
 export function stopResourceSync() {
     stopped = true;
     halted = true;
+    unloadWarning.active = false;
     characterTrashReadbacks.clear();
     stopSecretQueueWatch?.();
     stopSecretQueueWatch = null;

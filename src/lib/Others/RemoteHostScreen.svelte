@@ -12,7 +12,7 @@
     import { anyLocalSend } from "src/ts/process/localSends";
     import { safeBootOff } from "src/ts/safeBoot";
     import { characterList } from "src/ts/storage/characterStore.svelte";
-    import { saving } from "src/ts/storage/resourceSync.svelte";
+    import { saving, unloadWarning } from "src/ts/storage/resourceSync.svelte";
     import { alertStore } from "src/ts/stores.svelte";
 
     const clientId = generationClientId();
@@ -29,7 +29,9 @@
                 name: characters.find((character) => character.chaId === entry.characterId)?.name || entry.characterId,
             }));
     });
-    const busy = $derived($hostBusy || jobs.length > 0 || $anyLocalSend || pluginWorkActive || saving.state);
+    const busy = $derived(
+        $hostBusy || jobs.length > 0 || $anyLocalSend || pluginWorkActive || saving.state || unloadWarning.active,
+    );
 </script>
 
 <!-- Covers plugin full-screen containers (1000), while alerts (1100) remain answerable.

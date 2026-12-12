@@ -368,6 +368,24 @@ it("waits while busy before clicking the server update reload button", async () 
     expect(click).toHaveBeenCalledTimes(1);
 });
 
+it("retries an update if an unload warning cancelled the click after the idle check", async () => {
+    const host = runHost();
+    await vi.advanceTimersByTimeAsync(0);
+    const page = host.currentPage();
+    const click = page.setServerUpdate("build-2");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(click).toHaveBeenCalledTimes(1);
+
+    page.setBusy(true);
+    page.emit("dialog", { type: () => "beforeunload", message: () => "", dismiss: async () => {} });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(click).toHaveBeenCalledTimes(1);
+
+    page.setBusy(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(click).toHaveBeenCalledTimes(2);
+});
+
 it("skips repeating automatic reload for the same build, but reloads for a newer build or after a clean feed", async () => {
     const host = runHost();
     await vi.advanceTimersByTimeAsync(0);

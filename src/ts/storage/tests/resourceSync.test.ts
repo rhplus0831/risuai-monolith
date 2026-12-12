@@ -893,6 +893,8 @@ describe("restore (412) and errors", () => {
         expect(warnsOnUnload()).toBe(true);
         await vi.advanceTimersByTimeAsync(30_000);
         expect(fake.batchCount()).toBe(1);
+        expect(sync.saving.state).toBe(false);
+        expect(sync.unloadWarning.active).toBe(true);
         const key = sync.refusedItems()[0].key;
         sync.retryRefused(key);
         expect(warnsOnUnload()).toBe(true);
@@ -911,6 +913,7 @@ describe("restore (412) and errors", () => {
         fake.set("ui", "main", serverCopy);
         await sync.discardRefused(key);
         expect(JSON.parse(JSON.stringify(settings.ui))).toEqual(serverCopy);
+        expect(sync.unloadWarning.active).toBe(false);
         expect(sync.refusedItems()).toEqual([]);
         expect(warnsOnUnload()).toBe(false);
         await sync.flushResources();
@@ -926,9 +929,12 @@ describe("restore (412) and errors", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(fake.failNext).toBeNull();
         expect(fake.data("ui", "main").theme).not.toBe("retry me");
+        expect(sync.saving.state).toBe(false);
+        expect(sync.unloadWarning.active).toBe(true);
         expect(alerts.error).not.toHaveBeenCalled();
         await settleFlush(flushing);
         expect(fake.data("ui", "main").theme).toBe("retry me");
+        expect(sync.unloadWarning.active).toBe(false);
         expect(alerts.error).not.toHaveBeenCalled();
     });
 });

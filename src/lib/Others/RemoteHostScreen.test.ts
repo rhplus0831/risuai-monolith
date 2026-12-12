@@ -7,7 +7,7 @@ import { feedConnected } from "src/ts/network/eventFeed";
 import { hostMode, noteHostCommand } from "src/ts/network/remoteHost";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { safeBootOff } from "src/ts/safeBoot";
-import { saving } from "src/ts/storage/resourceSync.svelte";
+import { holdUnloadWarning, saving } from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore } from "src/ts/stores.svelte";
 import RemoteHostScreen from "./RemoteHostScreen.svelte";
@@ -180,4 +180,18 @@ it("exposes data-busy while a local send or resource save is active", () => {
     saving.state = false;
     flushSync();
     expect(lock.getAttribute("data-busy")).toBe("false");
+});
+
+it("stays busy until the final page-close hold releases", () => {
+    const first = holdUnloadWarning();
+    const second = holdUnloadWarning();
+    try {
+        first();
+        flushSync();
+        expect(hostScreen().dataset.busy).toBe("true");
+    } finally {
+        second();
+    }
+    flushSync();
+    expect(hostScreen().dataset.busy).toBe("false");
 });

@@ -111,11 +111,14 @@ const warns = () => {
 
 describe("page lifecycle", () => {
     it("saves at once when the page is hidden, and warns before unload only while work is unsaved", async () => {
-        const { fake, settings } = await boot();
+        const { fake, settings, sync } = await boot();
         expect(warns()).toBe(false);
+        expect(sync.unloadWarning.active).toBe(false);
         settings.ui.theme = "hidden";
         await tick();
         expect(warns()).toBe(true);
+        expect(sync.saving.state).toBe(false);
+        expect(sync.unloadWarning.active).toBe(true);
         expect(fake.batchCount()).toBe(0);
 
         Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
@@ -131,6 +134,7 @@ describe("page lifecycle", () => {
         expect(fake.batchCount()).toBe(1);
         expect(fake.data("ui", "main").theme).toBe("hidden");
         expect(warns()).toBe(false);
+        expect(sync.unloadWarning.active).toBe(false);
     });
 });
 

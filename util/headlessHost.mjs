@@ -304,8 +304,15 @@ async function openPage() {
     });
     page.on("dialog", async (dialog) => {
         log(`Dismiss native ${dialog.type()}: ${dialogText(dialog.message())}`);
+        const document = load;
         try {
             await dialog.dismiss();
+            // Work can start between reading data-busy and clicking reload. Dismissal cancels
+            // that navigation, so the build still needs its first reload once the page is idle.
+            if (dialog.type() === "beforeunload" && isCurrent(page, document) && document.serverUpdateReloaded) {
+                document.serverUpdateReloaded = false;
+                lastUpdateReloadBuild = null;
+            }
         } catch {
             if (page === currentPage) scheduleRestart("native dialog could not be dismissed");
         }

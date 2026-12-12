@@ -363,7 +363,8 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
 
 - `persisted` is the tab's held revision and saved JSON for each mirrored record. The live wrappers hold the editable
   values. `dirty`, `discarded`, `quarantinedRecords` and `inDoubt` track local intent and outcomes in plain maps.
-  `saving`, `unconfirmedSave` and `refusalVersion` are reactive.
+  `saving`, `unconfirmedSave`, `unloadWarning` and `refusalVersion` are reactive. `unloadWarning.active` keeps the
+  [headless host](build-test-platforms.md#headless-host-startup) busy across debounce, retry and held refusals.
 - See `unconfirmedSave` and `refreshUnconfirmed` for the dispatch timer and doubt carried across cycles. The warning
   takes account of record, chat, order and credential work. An empty cycle or unrelated success leaves it on while doubt
   remains.
