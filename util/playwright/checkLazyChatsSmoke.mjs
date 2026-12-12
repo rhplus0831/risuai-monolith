@@ -1,15 +1,17 @@
 // The lazy chats Docker smoke, against the built app (the Docker image on a fresh volume; the check
 // sets its password), through the UI and the public API only (no dev modules). A character with 12
 // chats: the boot reads chat summaries only and no chat at home; opening the character reads its
-// selected chat alone; each chat is read once when it is first opened; after eleven switches the
+// selected chat window alone; each chat is read once when it is first opened; after eleven switches the
 // least recently used chats are evicted (opening one reads it again) and a recent one is not (no
 // read); a second client converges on another writer's rename of a chat it has not loaded through
-// the summary list, without a chat read; nothing is written by opening, switching, or reloading.
+// the live feed without fetching the chat or summary list; opening, switching and reloading write nothing.
 //
 // Usage: node util/playwright/checkLazyChatsSmoke.mjs --base http://localhost:6246 --password docker-pw
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, unexpectedEgress } from "./stack.mjs";
+import { EVENT_FEED_PATH } from "../../shared/events.ts";
+import { chromePath, clearSafeBootAttempts, isolateContext, unexpectedEgress } from "./stack.mjs";
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -37,24 +39,48 @@ let epoch = null;
 
 /**
  * A client: its own context (its own browser storage) on the same server, with its resource
- * traffic recorded: the boot queries, the chat ids each read asked for (whole chats, summary lists),
- * and the batches it posted.
+ * traffic recorded, including both boot routes, chat bodies and summaries, feed updates and writes.
  */
 async function client(label) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     blockedAll.push(await isolateContext(context));
+    await clearSafeBootAttempts(context);
     const page = await context.newPage();
-    const traffic = { boots: [], chats: [], summaries: [], batches: 0 };
+    const traffic = { boots: [], reads: [], summaries: [], feed: [], batches: 0 };
     page.on("pageerror", (e) => pageErrors.push(`${label}: ${String(e).slice(0, 300)}`));
+    page.on("websocket", (socket) => {
+        if (new URL(socket.url()).pathname !== EVENT_FEED_PATH) return;
+        socket.on("framereceived", ({ payload }) => {
+            const frame = JSON.parse(String(payload));
+            if (frame.type !== "change") return;
+            for (const { characterId, id, summary } of frame.changes.chats) {
+                if (summary) traffic.feed.push({ characterId, id, name: summary.name });
+            }
+        });
+    });
     page.on("request", (r) => {
         const h = r.headers();
         if (h["risu-auth"]) auth = h["risu-auth"];
         if (h["x-resource-epoch"]) epoch = h["x-resource-epoch"];
         const url = new URL(r.url());
-        if (r.method() === "GET" && url.pathname === "/api/resources") traffic.boots.push(url.search);
+        if (r.method() === "GET" && url.pathname === "/api/resources") {
+            traffic.boots.push({
+                chats: url.searchParams.get("chats") === "1",
+                chatSummaries: url.searchParams.get("chatSummaries") === "1",
+            });
+        }
+        if (r.method() === "POST" && url.pathname === "/api/resources/boot") {
+            const body = r.postDataJSON();
+            traffic.boots.push({ chats: body.chats !== undefined, chatSummaries: body.chatSummaries === true });
+        }
         if (r.method() === "POST" && url.pathname === "/api/resources/read") {
-            const body = JSON.parse(r.postData() ?? "{}");
-            traffic.chats.push(...(body.chats ?? []).map((ref) => ref.id));
+            const body = r.postDataJSON();
+            for (const kind of ["chats", "chatWindows", "chatRows"]) {
+                for (const { characterId, id } of body[kind] ?? []) traffic.reads.push({ kind, characterId, id });
+            }
+            for (const characterId of body.chatCollections ?? [])
+                traffic.reads.push({ kind: "chatCollections", characterId });
+            traffic.summaries.push(...(body.chatSummaries ?? []));
             traffic.summaries.push(...(body.chatSummaryCollections ?? []));
         }
         if (r.method() === "POST" && url.pathname === "/api/resources/batch") traffic.batches++;
@@ -85,8 +111,9 @@ async function client(label) {
     };
     const reset = () => {
         traffic.boots.length = 0;
-        traffic.chats.length = 0;
+        traffic.reads.length = 0;
         traffic.summaries.length = 0;
+        traffic.feed.length = 0;
         traffic.batches = 0;
     };
     return { page, open, traffic, reset };
@@ -145,8 +172,6 @@ async function openChat(c, chat) {
         .first()
         .click();
     await shown(c, chat.id, chat.count);
-    // The trim runs after the load (a zero-delay timer).
-    await c.page.waitForTimeout(300);
 }
 
 try {
@@ -206,61 +231,51 @@ try {
         }),
     });
     check("seed: stored", seeded.status === 200, seeded);
+    const windowFor = (chat) => [{ kind: "chatWindows", characterId: chaId, id: chat.id }];
+    const checkReads = (name, client, expected) => {
+        const actual = client.traffic.reads.splice(0);
+        check(name, isDeepStrictEqual(actual, expected), { expected, actual });
+    };
 
     // The boot: chat summaries, no chat; nothing read at home.
     A.reset();
     await A.open();
     await A.page.waitForTimeout(2500);
     check(
-        "boot: the resource read asks for chat summaries, not chats",
-        A.traffic.boots.length > 0 &&
-            A.traffic.boots.every((q) => q.includes("chatSummaries=1") && !q.includes("chats=1")),
+        "boot: every request asks for chat summaries only",
+        A.traffic.boots.length > 0 && A.traffic.boots.every((boot) => boot.chatSummaries && !boot.chats),
         A.traffic.boots,
     );
-    check("boot: no chat read at home", A.traffic.chats.length === 0, A.traffic.chats);
+    checkReads("boot: no chat read at home", A, []);
 
     // Opening the character reads its selected chat (the first) alone.
     await openCharacter(A, chaId);
     await shown(A, "c0", 40);
-    await A.page.waitForTimeout(500);
-    check("open: the selected chat alone is read", JSON.stringify(A.traffic.chats) === '["c0"]', A.traffic.chats);
+    checkReads("open: only the selected window is read", A, windowFor(CHATS[0]));
 
     // Each other chat is read once, when it is first opened.
     for (const chat of CHATS.slice(1)) {
         await openChat(A, chat);
+        checkReads(`switch: only the ${chat.id} window is read`, A, windowFor(chat));
     }
-    check(
-        "switch: each chat read once, in the order opened",
-        JSON.stringify(A.traffic.chats) === JSON.stringify(CHATS.map((chat) => chat.id)),
-        A.traffic.chats,
-    );
 
     // Eight idle chats stay loaded beside the selected one (c11): c3..c10. A recent one opens
     // without a read; the least recently used was evicted and is read again.
-    A.traffic.chats.length = 0;
     await openChat(A, CHATS[10]);
-    check("evict: a recent chat opens without a read", A.traffic.chats.length === 0, A.traffic.chats);
+    checkReads("evict: a recent chat opens without a read", A, []);
     await openChat(A, CHATS[0]);
-    check(
-        "evict: the least recently used chat is read again",
-        JSON.stringify(A.traffic.chats) === '["c0"]',
-        A.traffic.chats,
-    );
+    checkReads("evict: the least recently used window is read again", A, windowFor(CHATS[0]));
     check("switch: opening and switching wrote nothing", A.traffic.batches === 0, A.traffic.batches);
 
     // A second client opens the character (its selected chat only); another writer renames a chat
-    // B has not loaded: B's list shows the new name through the summary list, with no chat read.
+    // B has not loaded. The feed supplies its new summary without any further read.
     const B = await client("B");
     await B.open();
     await openCharacter(B, chaId);
     await shown(B, "c0", 40);
-    await B.page.waitForTimeout(500);
-    check(
-        "second client: its selected chat alone is read",
-        JSON.stringify(B.traffic.chats) === '["c0"]',
-        B.traffic.chats,
-    );
-    B.reset();
+    checkReads("second client: only the selected window is read", B, windowFor(CHATS[0]));
+    B.traffic.summaries.length = 0;
+    B.traffic.boots.length = 0;
     // B's list: Go Back closes its chat and shows the list in the sidebar's chat tab.
     await B.page.getByRole("button", { name: "Go Back" }).click();
     const before = (
@@ -295,8 +310,11 @@ try {
         .catch(() => false);
     check("rename: the second client's list shows it", converged);
     check(
-        "rename: through the summary list, with no chat read",
-        B.traffic.chats.length === 0 && B.traffic.summaries.includes(chaId),
+        "rename: feed summary arrives without another boot, summary or chat read",
+        B.traffic.feed.some((row) => row.characterId === chaId && row.id === "c5" && row.name === "Chat 5 renamed") &&
+            B.traffic.boots.length === 0 &&
+            B.traffic.summaries.length === 0 &&
+            B.traffic.reads.length === 0,
         B.traffic,
     );
     check("second client: wrote nothing", B.traffic.batches === 0, B.traffic.batches);
