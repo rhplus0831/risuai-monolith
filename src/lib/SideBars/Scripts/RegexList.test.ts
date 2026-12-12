@@ -12,6 +12,7 @@ vi.mock("src/ts/util", async (importOriginal) => ({
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
+import { downloadFile } from "src/ts/globalApi.svelte";
 import { ReloadGUIPointer } from "src/ts/stores.svelte";
 import * as sync from "src/ts/storage/resourceSync.svelte";
 import { language } from "src/lang";
@@ -94,6 +95,16 @@ async function upload(data: unknown) {
     await tick();
     flushSync();
 }
+
+it("exports the current preset's scripts in editor order", () => {
+    const rows = [regex("last"), regex("first")];
+    mountPreset(rows);
+    target.querySelector<HTMLButtonElement>("button:has(.lucide-download)")!.click();
+    expect(downloadFile).toHaveBeenCalledExactlyOnceWith(
+        "regexscript_export.json",
+        Buffer.from(JSON.stringify({ type: "regex", data: rows })),
+    );
+});
 
 it("refuses the whole regex file when the list or any row is malformed", async () => {
     const write = mountPreset([regex("kept")]);
@@ -206,6 +217,52 @@ it.each([
     expect(activePreset.regex[0].flag).toBe(expected);
 });
 
+function changeOutput() {
+    const output = target.querySelector("textarea")!;
+    output.value = "replacement";
+    output.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(activePreset.regex[0].out).toBe("replacement");
+}
+
+function changeMode(type: string) {
+    const select = target.querySelector("select")!;
+    // happy-dom does not match :checked on options.
+    const query = select.querySelector.bind(select);
+    vi.spyOn(select, "querySelector").mockImplementation((selector) =>
+        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
+    );
+    select.value = type;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(activePreset.regex[0].type).toBe(type);
+}
+
+it("keeps mounted chat rows when renaming or editing a send-only regex", async () => {
+    mountPreset([regex("rule")]);
+    click("rule");
+    const reload = get(ReloadGUIPointer);
+    const name = target.querySelector<HTMLInputElement>('input[type="text"]')!;
+    name.value = "renamed";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    name.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(activePreset.regex[0].comment).toBe("renamed");
+    changeMode("editprocess");
+    changeOutput();
+    await tick();
+    expect(get(ReloadGUIPointer) - reload).toBe(0);
+});
+
+it.each([
+    ["editinput", "edittrans", 1],
+    ["edittrans", "disabled", 2],
+] as const)("refreshes translated rows on output edits and mode switches from %s to %s", (from, to, count) => {
+    mountPreset([{ ...regex("rule"), type: from }]);
+    click("rule");
+    const reload = get(ReloadGUIPointer);
+    changeOutput();
+    changeMode(to);
+    expect(get(ReloadGUIPointer) - reload).toBe(count);
+});
+
 it.each(["output", "enable", "disable"])(
     "refreshes a display regex %s edit only after the save settles",
     async (edit) => {
@@ -214,23 +271,8 @@ it.each(["output", "enable", "disable"])(
         const reload = get(ReloadGUIPointer);
         const saved = deferred<Awaited<ReturnType<typeof sync.flushResources>>>();
         const flush = vi.spyOn(sync, "flushResources").mockReturnValueOnce(saved.promise);
-        if (edit === "output") {
-            const output = target.querySelector("textarea")!;
-            output.value = "replacement";
-            output.dispatchEvent(new Event("change", { bubbles: true }));
-            expect(activePreset.regex[0].out).toBe("replacement");
-        } else {
-            const select = target.querySelector("select")!;
-            // happy-dom does not match :checked on options.
-            const query = select.querySelector.bind(select);
-            vi.spyOn(select, "querySelector").mockImplementation((selector) =>
-                selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-            );
-            const type = edit === "enable" ? "editdisplay" : "disabled";
-            select.value = type;
-            select.dispatchEvent(new Event("change", { bubbles: true }));
-            expect(activePreset.regex[0].type).toBe(type);
-        }
+        if (edit === "output") changeOutput();
+        else changeMode(edit === "enable" ? "editdisplay" : "disabled");
         await tick();
         expect(get(ReloadGUIPointer)).toBe(reload);
         expect(flush).toHaveBeenCalledTimes(1);

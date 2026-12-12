@@ -88,8 +88,8 @@
         value.flag = currentFlag.slice(0, end - orderAction[1].length) + order + currentFlag.slice(end);
     };
 
-    async function refreshScripts(affectsDisplay: boolean) {
-        if (affectsDisplay) {
+    async function refreshScripts(previousMode = value.type) {
+        if (previousMode === "editdisplay" || value.type === "editdisplay") {
             // The server's display transform reads persisted scripts. Wait even when disabling one.
             try {
                 await flushResources();
@@ -97,15 +97,18 @@
                 // The save adapter reports failures. Keep the current render on a blocked save.
                 return;
             }
+        } else if (previousMode !== "edittrans" && value.type !== "edittrans") {
+            // Only display and translation scripts affect already rendered messages.
+            return;
         }
         ReloadGUIPointer.update((pointer) => pointer + 1);
     }
 
     function changeMode(next: string | number) {
         if (typeof next !== "string" || value.type === next) return;
-        const affectsDisplay = value.type === "editdisplay" || next === "editdisplay";
+        const previousMode = value.type;
         value.type = next;
-        void refreshScripts(affectsDisplay);
+        void refreshScripts(previousMode);
     }
 
     const flags = [
@@ -161,13 +164,7 @@
     {#if open}
         <div class="seperator p-2">
             <span class="text-textcolor mt-6">{language.name}</span>
-            <TextInput
-                size="sm"
-                bind:value={() => comment, (next) => (value.comment = next)}
-                onchange={(e) => {
-                    $ReloadGUIPointer += 1;
-                }}
-            />
+            <TextInput size="sm" bind:value={() => comment, (next) => (value.comment = next)} />
             <span class="text-textcolor mt-4">Modification Type</span>
             <SelectInput bind:value={() => value.type, changeMode}>
                 <OptionInput value="editinput">{language.editInput}</OptionInput>
@@ -185,7 +182,7 @@
                 size="sm"
                 bind:value={value.out}
                 popupEditorContext={rowPopupEditorContext}
-                onInput={() => refreshScripts(value.type === "editdisplay")}
+                onInput={() => refreshScripts()}
             />
             {#if value.ableFlag}
                 <!-- <span class="text-textcolor mt-6">FLAG:</span>

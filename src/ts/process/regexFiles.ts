@@ -1,4 +1,3 @@
-import { settings } from "../storage/settingsViews.svelte";
 import { language } from "src/lang";
 import { alertError, alertNormal } from "../alert";
 import { downloadFile } from "../globalApi.svelte";
@@ -12,13 +11,11 @@ import { readRegexRows } from "../../../shared/scripts/regexRows.ts";
  * the tab by `src/ts/translator/translator.ts`.
  */
 
-/** Without an explicit list, exports the legacy `settings.globalscript`, which is not an execution source. */
-export function exportRegex(s?: customscript[]) {
-    const script = s ?? settings.globalscript;
+export function exportRegex(scripts: customscript[]) {
     const data = Buffer.from(
         JSON.stringify({
             type: "regex",
-            data: script,
+            data: scripts,
         }),
         "utf-8",
     );

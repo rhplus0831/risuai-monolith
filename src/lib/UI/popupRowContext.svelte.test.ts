@@ -43,9 +43,10 @@ import { closePopupEditorSession, popUpEditorStore, ReloadGUIPointer } from "src
 type Kind = "prompt" | "regex";
 const initialPopup = { ...popUpEditorStore };
 const mounted: ReturnType<typeof mount>[] = [];
+// Translation scripts refresh immediately in the tab when the popup writes back.
 const scripts = (): customscript[] => [
-    { comment: "A", in: "a", out: "same text", type: "editinput", flag: "" },
-    { comment: "B", in: "b", out: "same text", type: "editinput", flag: "" },
+    { comment: "A", in: "a", out: "same text", type: "edittrans", flag: "" },
+    { comment: "B", in: "b", out: "same text", type: "edittrans", flag: "" },
 ];
 const character = () => trackedCharacters<character[]>()![0];
 const rows = (kind: Kind) => (kind === "prompt" ? activePreset.promptTemplate! : character().customscript);
