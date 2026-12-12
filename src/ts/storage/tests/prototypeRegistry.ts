@@ -24,9 +24,7 @@ export function candidateContext(): SettingContext {
     return {
         settings,
         preset: undefined,
-        persona: undefined,
         modelInfo: undefined,
-        subModelInfo: undefined,
     } as unknown as SettingContext;
 }
 

@@ -80,7 +80,8 @@ import {
     writeSettingsRoot,
     type SettingsRootKey,
 } from "../settingsViews.svelte";
-import { getFullSettingsData, getSettingValue, setSettingValue } from "../../setting/utils";
+import { getFullSettingsData } from "../../setting/searchIndex";
+import { getSettingValue, setSettingValue } from "../../setting/utils";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
 import type { SettingContext, SettingItem } from "../../setting/types";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
@@ -344,9 +345,7 @@ function realCtx(): SettingContext {
         preset: activePreset,
         modelPreset: activeModelPreset,
         modelProfile: activeMainProfile,
-        persona: activePersona,
         modelInfo: undefined,
-        subModelInfo: undefined,
     } as unknown as SettingContext;
 }
 

@@ -25,18 +25,19 @@ Look for contracts in module headers, export comments, and component `<script>` 
   `src/ts/storage/settingsViews.svelte.ts`.
 - `src/ts/setting/sections.ts` `itemsById`: a section's items, taken from a leaf array.
 - `src/ts/setting/settingRegistry.ts` `settingRegistry` (a `SettingType` to its wrapper) and
-  `src/ts/setting/customComponents.ts` `customComponents` (a `componentId` to its component, for `type:'custom'`).
+  `src/ts/setting/customComponents.ts` (`PagePanels`, `setCustomComponents` and `getCustomComponents`). A page imports
+  and provides its own custom panels so even a first jump finds the target row on the next tick.
 - `src/ts/setting/utils.ts`: `getSettingValue`, `setSettingValue`, `updateSettingValue` (the wrappers' write),
-  `checkCondition`, `getLabel`, `settingContext` (the context both renderers build), `sectionHasVisibleItems`, and
-  `getFullSettingsData` (the catalog search reads).
+  `checkCondition`, `getLabel`, `settingContext` (the context both renderers build) and `sectionHasVisibleItems`.
 
 ### Settings search and jumps
 
 - `src/ts/setting/searchIndex.ts`: `SETTING_LOCATIONS`, `settingLocation`, `SettingOpener`, `SettingHit`,
-  `searchSettings`, and `SETTING_HIT_LIMIT`. See its module header for placement and `searchSettings` for the
-  `src/ts/util/koreanSearch.ts` `matchText` ranking contract.
+  `getFullSettingsData`, `searchSettings` and `SETTING_HIT_LIMIT`. See its module header for placement and
+  `searchSettings` for the `src/ts/util/koreanSearch.ts` `matchText` ranking contract.
 - `src/ts/setting/settingJump.svelte.ts`: `openSetting` (the in-app deep link, from a `SettingHit`), `jumpVersion`,
-  `currentJump`, `finishJump`, `scrollToSetting`, `scrollToSection`, `SETTING_HIGHLIGHT_MS`.
+  `currentJump`, `finishJump`, `scrollToSetting`, `scrollToSection`, `SETTING_HIGHLIGHT_MS`, `requestDisplayTab` and
+  `takeRequestedDisplayTab`.
 - Jump mount points under `src/lib/Setting/`: `Settings.svelte`, `SettingsSections.svelte`, and
   `Pages/{ModelSettings,ModelProfilesSettings,Model/ModelProfileEditor,PromptPresetSettings,DisplaySettings}.svelte`.
   See [Flows](#flows).
@@ -45,11 +46,10 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 - Page data:
   `src/ts/setting/{accessibility,interaction,advanced,storage,translation,chatFormat,memory,voice,deviceLink}SettingsData.ts`.
-- `src/ts/setting/displaySettingsData.svelte.ts` (Display's tabs and sections, `requestDisplayTab`,
-  `takeRequestedDisplayTab`); `src/ts/setting/modelSettingsData.ts` and `src/ts/setting/promptSettingsData.ts` (global
-  items below the Model and Prompt pages' handwritten controls); `src/ts/setting/botSettingsParamsData.ts`
-  (`allBasicParameterItems`, `modelParameterItems`); `src/ts/setting/languageSettingsData.svelte.ts` (`langState`, the
-  `translang` export).
+- `src/ts/setting/displaySettingsData.svelte.ts` (Display's tabs and sections), `src/ts/setting/modelSettingsData.ts`
+  and `src/ts/setting/promptSettingsData.ts` (global items below the Model and Prompt pages' handwritten controls);
+  `src/ts/setting/botSettingsParamsData.ts` (`allBasicParameterItems`, `modelParameterItems`);
+  `src/ts/setting/languageSettingsData.svelte.ts` (`langState`, the `translang` export).
 
 ### Renderers and credential links
 
@@ -66,7 +66,9 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 - `src/lib/Setting/Settings.svelte`: `navGroups`, the search field (`language.settingsSearch`), and `runJump`. Its
   module-script `pages` table maps each menu index to a page imported on first open (`lazyComponent` in
-  `src/ts/gui/lazyComponent.svelte.ts`). The page container, and with it `runJump`, mounts only after that import.
+  `src/ts/gui/lazyComponent.svelte.ts`). The page container, and with it `runJump`, mounts only after that import. The
+  shell imports `searchIndex.ts` on the first nonblank query. Enter during the import opens the first match unless the
+  query changes, the page changes or the input unmounts.
 - `SettingsMenuIndex` selects the page: the named values in `src/ts/settingsMenu.ts` (re-exported by
   `src/ts/stores.svelte.ts`), the URL slugs in `src/ts/router/routes.ts` ([app-shell](app-shell.md)). Other pages go by
   number, such as 13, the prompt template editor.
@@ -286,8 +288,9 @@ Pages live in `src/lib/Setting/Pages/`.
   reports, and [plugins](plugin-sandbox.md#files) for Plugin Settings and Plugin Data.
 - For device controls, follow [Remote send](network-jobs.md#remote-send) for delivery and
   [Home screen](app-shell.md#home-screen) for the host entry point.
-- Storage cleanup previews use `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte`; follow the lease-free
-  `loadAssetPreview` contract in `src/ts/storage/assetLifecycleClient.ts` ([asset client](assets.md#asset-client)).
+- The candidate and inlay lists in `Storage/StorageCleanup.svelte` have separate page controls. Select all covers the
+  entire filter. `src/lib/Setting/Pages/Storage/StorageAssetPreview.svelte` shares one observer and uses the lease-free
+  `loadAssetPreview` in `src/ts/storage/assetLifecycleClient.ts` ([asset client](assets.md#asset-client)).
 
 ## Invariants
 
@@ -351,8 +354,8 @@ Pages live in `src/lib/Setting/Pages/`.
   section `id` and `en.ts` keys (dotted paths allowed) for its title and any description or badge.
   `src/ts/setting/settingsPageSections.test.ts` fails on an unplaced or doubled item; a new sectioned page goes into its
   `PAGES`.
-- Add a custom-UI setting: register an ID in `customComponents.ts`, then use `type:'custom'`, `componentId`, and
-  `componentProps`.
+- To add a custom setting, add its ID to `PagePanels` in `customComponents.ts` and the page's `setCustomComponents`
+  call. Set `type:'custom'`, `componentId` and any `componentProps` on the item.
 - Add a preset field: give it a default in `shared/presets.ts` and use that module's field ownership contract. Edit
   connection and capacity fields on Connections, slot choices in Model, and prompt fields in Prompt. Verify switching,
   hotkeys, and export/import.

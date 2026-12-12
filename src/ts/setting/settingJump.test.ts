@@ -11,10 +11,10 @@ vi.mock("../process/index.svelte", () => ({}));
 
 import { get } from "svelte/store";
 import { SettingsMenuIndex, settingsOpen } from "../stores.svelte";
-import { displaySettingsTabs, takeRequestedDisplayTab } from "./displaySettingsData.svelte";
 import type { SettingHit } from "./searchIndex";
 import {
     currentJump,
+    takeRequestedDisplayTab,
     finishJump,
     jumpVersion,
     openSetting,
@@ -83,9 +83,9 @@ describe("openSetting", () => {
 
     it("requests Display's tab for a Display hit, also an unavailable one, and for no other page", () => {
         openSetting(hit({ menu: 3, tab: "layout", available: false, reason: "hidden" }));
-        expect(takeRequestedDisplayTab()).toBe(displaySettingsTabs.findIndex((tab) => tab.id === "layout"));
+        expect(takeRequestedDisplayTab()).toBe("layout");
         openSetting(hit({ menu: 16, tab: 3 }));
-        expect(takeRequestedDisplayTab()).toBe(0);
+        expect(takeRequestedDisplayTab()).toBeNull();
     });
 
     it("gives two consecutive jumps to the same page two versions, the later one pending", () => {

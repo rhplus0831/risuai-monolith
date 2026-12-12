@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { presetFieldOwner } from "../storage/tests/presetFieldOwner";
 import { forwardedPresetField } from "../storage/settingsViews.svelte";
 import { allBasicParameterItems, modelParameterItems } from "./botSettingsParamsData";
-import { getFullSettingsData } from "./utils";
+import { getFullSettingsData } from "./searchIndex";
 import type { SettingContext, SettingItem } from "./types";
 
 // The Model page renders `modelParameterItems` and the Prompt page's Parameters tab renders

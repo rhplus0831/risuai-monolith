@@ -38,13 +38,7 @@ import { SETTINGS_PAGES } from "../router/routes";
 import { MODEL_PROFILES_SETTINGS_MENU } from "../settingsMenu";
 import { deleteModelProfile } from "../storage/collectionStore.svelte";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
-import {
-    activeMainProfile,
-    activeModelPreset,
-    activePersona,
-    activePreset,
-    settings,
-} from "../storage/settingsViews.svelte";
+import { activeMainProfile, activeModelPreset, activePreset, settings } from "../storage/settingsViews.svelte";
 import { accessibilitySettingsSections } from "./accessibilitySettingsData";
 import { advancedSettingsSections } from "./advancedSettingsData";
 import { deviceLinkSettingsSections } from "./deviceLinkSettingsData";
@@ -53,11 +47,17 @@ import { interactionSettingsSections } from "./interactionSettingsData";
 import { memorySettingsSections } from "./memorySettingsData";
 import { modelSettingsSections } from "./modelSettingsData";
 import { promptSettingsSections } from "./promptSettingsData";
-import { searchSettings, SETTING_HIT_LIMIT, SETTING_LOCATIONS, settingLocation, type SettingHit } from "./searchIndex";
+import {
+    getFullSettingsData,
+    searchSettings,
+    SETTING_HIT_LIMIT,
+    SETTING_LOCATIONS,
+    settingLocation,
+    type SettingHit,
+} from "./searchIndex";
 import { storageSettingsSections } from "./storageSettingsData";
 import { translationSettingsSections } from "./translationSettingsData";
 import type { SettingContext } from "./types";
-import { getFullSettingsData } from "./utils";
 
 const ALL_SECTIONS = [
     ...accessibilitySettingsSections,
@@ -97,9 +97,7 @@ function ctx(parameters: string[] = []): SettingContext {
         preset: activePreset,
         modelPreset: activeModelPreset,
         modelProfile: activeMainProfile,
-        persona: activePersona,
         modelInfo,
-        subModelInfo: modelInfo,
     } as unknown as SettingContext;
 }
 

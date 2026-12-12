@@ -1,81 +1,41 @@
-import CssImportHosts from "src/lib/Setting/Pages/Display/CssImportHosts.svelte";
-/**
- * Custom Component Registry
- *
- * Maps component IDs (strings) to actual Svelte components.
- * This enables the data-driven settings structure to reference
- * complex components without circular import issues.
- *
- * Usage in settings data:
- *   { type: 'custom', componentId: 'StorageOverview' }
- *
- * The SettingRenderer will look up the component from this registry
- * and render it dynamically.
- */
-
-import type { Component } from "svelte";
-
-// Import custom components here
-import TranslatorPresetSettings from "src/lib/Setting/Pages/Translation/TranslatorPresetSettings.svelte";
-import BanCharacterSetSettings from "src/lib/Setting/Pages/Advanced/BanCharacterSetSettings.svelte";
-import CustomModelsSettings from "src/lib/Setting/Pages/Advanced/CustomModelsSettings.svelte";
-import SettingsExportButtons from "src/lib/Setting/Pages/Advanced/SettingsExportButtons.svelte";
-import DiagnosticsPanel from "src/lib/Setting/Pages/Advanced/DiagnosticsPanel.svelte";
-import BrowserLogPanel from "src/lib/Setting/Pages/Advanced/BrowserLogPanel.svelte";
-import TrafficPanel from "src/lib/Setting/Pages/Advanced/TrafficPanel.svelte";
-import StorageHealth from "src/lib/Setting/Pages/Storage/StorageHealth.svelte";
-import StorageOverview from "src/lib/Setting/Pages/Storage/StorageOverview.svelte";
-import StorageCleanup from "src/lib/Setting/Pages/Storage/StorageCleanup.svelte";
-import StorageSnapshots from "src/lib/Setting/Pages/Storage/StorageSnapshots.svelte";
-import StorageChatHistory from "src/lib/Setting/Pages/Storage/StorageChatHistory.svelte";
-import StorageOwners from "src/lib/Setting/Pages/Storage/StorageOwners.svelte";
-import StorageDetails from "src/lib/Setting/Pages/Storage/StorageDetails.svelte";
-import ColorSchemeSelect from "src/lib/Setting/Pages/Display/ColorSchemeSelect.svelte";
-import CustomColorSchemeEditor from "src/lib/Setting/Pages/Display/CustomColorSchemeEditor.svelte";
-import CustomTextThemeEditor from "src/lib/Setting/Pages/Display/CustomTextThemeEditor.svelte";
-import CustomBackgroundToggle from "src/lib/Setting/Pages/Display/CustomBackgroundToggle.svelte";
-import NullableTextColorToggle from "src/lib/Setting/Pages/Display/NullableTextColorToggle.svelte";
-import DeviceNameInput from "src/lib/Setting/Pages/Device/DeviceNameInput.svelte";
-import HostModeButton from "src/lib/Setting/Pages/Device/HostModeButton.svelte";
-import HandoffToggles from "src/lib/Setting/Pages/Device/HandoffToggles.svelte";
-import RemoteHostControls from "src/lib/Setting/Pages/Device/RemoteHostControls.svelte";
-import NotificationToggle from "src/lib/Setting/Pages/Display/NotificationToggle.svelte";
+import { createContext, type Component } from "svelte";
 
 /**
- * Registry of custom components.
- * Add new components here as needed.
+ * Each lazy page imports its own panels and supplies them synchronously at mount, so a
+ * search jump can measure a custom row on the same tick as other settings.
  */
-export const customComponents = {
-    TranslatorPresetSettings: TranslatorPresetSettings,
-    BanCharacterSetSettings: BanCharacterSetSettings,
-    CustomModelsSettings: CustomModelsSettings,
-    SettingsExportButtons: SettingsExportButtons,
-    DiagnosticsPanel: DiagnosticsPanel,
-    BrowserLogPanel,
-    TrafficPanel,
-    StorageHealth,
-    StorageOverview,
-    StorageCleanup,
-    StorageSnapshots,
-    StorageChatHistory,
-    StorageOwners,
-    StorageDetails,
-    ColorSchemeSelect: ColorSchemeSelect,
-    CssImportHosts,
-    CustomColorSchemeEditor: CustomColorSchemeEditor,
-    CustomTextThemeEditor: CustomTextThemeEditor,
-    CustomBackgroundToggle: CustomBackgroundToggle,
-    NullableTextColorToggle: NullableTextColorToggle,
-    NotificationToggle: NotificationToggle,
-    DeviceNameInput,
-    HostModeButton,
-    HandoffToggles,
-    RemoteHostControls,
-    // Add more as we migrate complex settings
-} as const satisfies Record<string, Component<any>>;
+interface PagePanels {
+    Model: "CustomModelsSettings";
+    PromptPreset: "BanCharacterSetSettings";
+    Advanced: "SettingsExportButtons" | "DiagnosticsPanel" | "BrowserLogPanel" | "TrafficPanel";
+    Storage:
+        | "StorageHealth"
+        | "StorageOverview"
+        | "StorageCleanup"
+        | "StorageSnapshots"
+        | "StorageChatHistory"
+        | "StorageOwners"
+        | "StorageDetails";
+    Display:
+        | "ColorSchemeSelect"
+        | "CssImportHosts"
+        | "CustomColorSchemeEditor"
+        | "CustomTextThemeEditor"
+        | "CustomBackgroundToggle"
+        | "NullableTextColorToggle"
+        | "NotificationToggle";
+    DeviceLink: "DeviceNameInput" | "HostModeButton" | "HandoffToggles" | "RemoteHostControls";
+    Translation: "TranslatorPresetSettings";
+}
 
-/** The registered names accepted by SettingItem.componentId. */
-export type CustomComponentId = keyof typeof customComponents;
+export type CustomComponentId = PagePanels[keyof PagePanels];
+
+const [getCustomComponents, provide] = createContext<Partial<Record<CustomComponentId, Component<any>>>>();
+export { getCustomComponents };
+
+export function setCustomComponents<Page extends keyof PagePanels>(panels: Record<PagePanels[Page], Component<any>>) {
+    provide(panels);
+}
 
 /**
  * Props that can be passed to custom components

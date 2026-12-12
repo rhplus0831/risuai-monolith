@@ -82,8 +82,9 @@
     import { untrack } from "svelte";
     import type { Attachment } from "svelte/attachments";
     import { getModelInfoForMode } from "src/ts/model/modellist";
+    import { alertError } from "src/ts/alert";
     import { settingContext } from "src/ts/setting/utils";
-    import { searchSettings, type SettingUnavailableReason } from "src/ts/setting/searchIndex";
+    import type { SettingUnavailableReason } from "src/ts/setting/searchIndex";
     import {
         currentJump,
         finishJump,
@@ -203,29 +204,61 @@
      * instead of the groups. The context is the one the pages render with (`SettingsSections`).
      */
     let query = $state("");
+    let searchSettings = $state.raw<typeof import("src/ts/setting/searchIndex").searchSettings>();
+    let loadingSearch = $state(false);
+    let pendingEnter: { input: HTMLElement; menu: number; version: number } | undefined;
     const hits = $derived(
-        query.trim() === ""
+        !query.trim()
             ? null
-            : searchSettings(
-                  query,
-                  settingContext({
-                      modelInfo: getModelInfoForMode("model", editedScope()),
-                      subModelInfo: getModelInfoForMode("submodel", editedScope()),
-                  }),
-              ),
+            : (searchSettings?.(query, settingContext({ modelInfo: getModelInfoForMode("model", editedScope()) })) ??
+                  []),
     );
+
+    async function updateQuery(text: string) {
+        query = text;
+        pendingEnter = undefined;
+        if (!query.trim() || searchSettings || loadingSearch) return;
+        loadingSearch = true;
+        try {
+            searchSettings = (await import("src/ts/setting/searchIndex")).searchSettings;
+        } catch (error) {
+            if ($settingsOpen && query.trim()) alertError(error instanceof Error ? error : String(error));
+        } finally {
+            loadingSearch = false;
+        }
+        // Enter can precede the first import. A new edit, navigation or unmount cancels it.
+        const pending = pendingEnter;
+        pendingEnter = undefined;
+        if (
+            pending?.input.isConnected &&
+            $settingsOpen &&
+            pending.menu === $SettingsMenuIndex &&
+            pending.version === jumpVersion() &&
+            hits?.length
+        ) {
+            openSetting(hits[0]);
+        }
+    }
 
     function onSearchKeydown(event: KeyboardEvent) {
         // An IME (Korean) uses Enter and Escape to end or cancel its composition.
         if (event.isComposing || event.keyCode === 229) return;
-        if (event.key === "Enter" && hits && hits.length > 0) {
+        if (event.key === "Enter" && hits && (hits.length > 0 || loadingSearch)) {
             event.preventDefault();
             event.stopPropagation();
-            openSetting(hits[0]);
+            if (loadingSearch) {
+                pendingEnter = {
+                    input: event.currentTarget as HTMLElement,
+                    menu: $SettingsMenuIndex,
+                    version: jumpVersion(),
+                };
+            } else {
+                openSetting(hits[0]);
+            }
         } else if (event.key === "Escape" && query !== "") {
             event.preventDefault();
             event.stopPropagation();
-            query = "";
+            void updateQuery("");
         }
     }
 
@@ -293,7 +326,7 @@
                         placeholder={language.settingsSearch.placeholder}
                         aria-label={language.settingsSearch.label}
                         autocomplete="off"
-                        bind:value={query}
+                        bind:value={() => query, updateQuery}
                         onkeydown={onSearchKeydown}
                     />
                     {#if hits !== null}
@@ -314,7 +347,9 @@
                                     {/if}
                                 </button>
                             {/each}
-                            {#if hits.length === 0}
+                            {#if loadingSearch}
+                                <p role="status" class="text-sm text-textcolor2">{language.loading}</p>
+                            {:else if hits.length === 0}
                                 <p class="text-sm text-textcolor2">{language.settingsSearch.empty}</p>
                             {/if}
                         </div>

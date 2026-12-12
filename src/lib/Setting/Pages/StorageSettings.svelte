@@ -5,8 +5,26 @@
     import { storageSettingsHeader, storageSettingsSections } from "src/ts/setting/storageSettingsData";
     import SettingRenderer from "../SettingRenderer.svelte";
     import SettingsSections from "../SettingsSections.svelte";
+    import { setCustomComponents } from "src/ts/setting/customComponents";
+    import StorageHealth from "./Storage/StorageHealth.svelte";
+    import StorageOverview from "./Storage/StorageOverview.svelte";
+    import StorageCleanup from "./Storage/StorageCleanup.svelte";
+    import StorageSnapshots from "./Storage/StorageSnapshots.svelte";
+    import StorageChatHistory from "./Storage/StorageChatHistory.svelte";
+    import StorageOwners from "./Storage/StorageOwners.svelte";
+    import StorageDetails from "./Storage/StorageDetails.svelte";
     import { StorageController } from "./Storage/storageController.svelte";
     import { setStorageController } from "./Storage/storageContext";
+
+    setCustomComponents<"Storage">({
+        StorageHealth,
+        StorageOverview,
+        StorageCleanup,
+        StorageSnapshots,
+        StorageChatHistory,
+        StorageOwners,
+        StorageDetails,
+    });
 
     /** The page owns report loading and polling; collapsible sections share its controller. */
     const controller = new StorageController();

@@ -24,8 +24,7 @@
 
     // The same context `SettingRenderer` builds, so a section whose items all hide renders nothing.
     let modelInfo = $derived(getModelInfoForMode("model", editedScope()));
-    let subModelInfo = $derived(getModelInfoForMode("submodel", editedScope()));
-    let ctx: SettingContext = $derived(settingContext({ modelInfo, subModelInfo }));
+    let ctx: SettingContext = $derived(settingContext({ modelInfo }));
     // Capture the jump at mount; an Accordion starts open only while that jump is still pending,
     // so a later tab round trip cannot reopen its section after the jump finishes.
     const jump = currentJump();
@@ -48,7 +47,7 @@
                     {#if description}
                         <p class="mt-1 text-sm text-textcolor2">{description}</p>
                     {/if}
-                    <SettingRenderer items={section.items} {modelInfo} {subModelInfo} />
+                    <SettingRenderer items={section.items} {modelInfo} />
                 </Accordion>
             </div>
         {:else}
@@ -64,7 +63,7 @@
                 {#if description}
                     <p class="mt-1 text-sm text-textcolor2">{description}</p>
                 {/if}
-                <SettingRenderer items={section.items} {modelInfo} {subModelInfo} />
+                <SettingRenderer items={section.items} {modelInfo} />
             </section>
         {/if}
     {/if}

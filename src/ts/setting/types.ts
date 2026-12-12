@@ -2,7 +2,6 @@ import type { SecretPath, WriteOnlyKind } from "../../../shared/llmSecrets.ts";
 import type {
     ActiveModelPreset,
     ModelProfileView,
-    ActivePersona,
     ActivePreset,
     SettingsRootKey,
     SettingsViews,
@@ -16,8 +15,8 @@ import type { LLMModel } from "../model/types";
  */
 
 /**
- * Context for conditions and wrappers: `settings`, `editedPreset`, `editedModelPreset`, and
- * `editedPersona` from `src/ts/storage/settingsViews.svelte.ts`, plus the target profile and model info.
+ * Context for conditions and wrappers: `settings`, `editedPreset`, and `editedModelPreset`
+ * from `src/ts/storage/settingsViews.svelte.ts`, plus the target profile and model info.
  */
 export interface SettingContext {
     /** The settings record views (`settings.<section>.<field>`, the collections). */
@@ -28,10 +27,7 @@ export interface SettingContext {
     modelPreset: ActiveModelPreset;
     /** The editor's target profile, defaulting to the main slot's; missing profiles read schema defaults. */
     modelProfile: ModelProfileView;
-    /** The selected persona. */
-    persona: ActivePersona;
     modelInfo: LLMModel;
-    subModelInfo: LLMModel;
 }
 
 /**
@@ -165,7 +161,6 @@ export interface SettingItem {
     /**
      * Condition function for visibility
      * Return true to show, false to hide
-     * @param ctx - Contains settings, preset, persona, modelInfo, and subModelInfo
      */
     condition?: (ctx: SettingContext) => boolean;
 
@@ -190,7 +185,7 @@ export interface SettingItem {
 
     /**
      * Component ID for custom components (type: 'custom')
-     * Must be a key in customComponents registry
+     * Must be registered by the page through setCustomComponents
      */
     componentId?: CustomComponentId;
 

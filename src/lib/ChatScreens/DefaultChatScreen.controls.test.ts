@@ -569,11 +569,7 @@ it.each([
         jobs.settings.ui.sendWithEnter = legacyFlag;
         expect(jobs.settings.ui.sendKeyMobile).toBeUndefined();
         const desktop = interactionSettingsItems.find((item) => item.id === "acc.sendWithEnter")!;
-        updateSettingValue(
-            desktop,
-            desktopMode,
-            settingContext({ modelInfo: getModelInfoForMode("model"), subModelInfo: getModelInfoForMode("submodel") }),
-        );
+        updateSettingValue(desktop, desktopMode, settingContext({ modelInfo: getModelInfoForMode("model") }));
 
         ui.type("mobile draft");
         const pressEnter = (shiftKey: boolean) => {

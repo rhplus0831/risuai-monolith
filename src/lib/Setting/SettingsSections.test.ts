@@ -19,6 +19,21 @@ vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: str
 vi.mock("src/ts/parser/transformClient", () => ({ resetTransformEffects: vi.fn() }));
 vi.mock("src/ts/process/index.svelte", () => ({}));
 
+const eagerImports = vi.hoisted(() => [] as string[]);
+vi.mock(import("src/ts/setting/displaySettingsData.svelte"), (load) => {
+    eagerImports.push("Display data");
+    return load();
+});
+vi.mock(import("src/ts/setting/storageSettingsData"), (load) => {
+    eagerImports.push("Storage data");
+    return load();
+});
+vi.mock(import("./Pages/Storage/StorageCleanup.svelte"), (load) => {
+    eagerImports.push("Storage panel");
+    return load();
+});
+
+import * as models from "src/ts/model/modellist";
 import { language } from "src/lang";
 import type { SettingHit } from "src/ts/setting/searchIndex";
 import {
@@ -60,6 +75,29 @@ afterEach(async () => {
 });
 
 describe("SettingsSections", () => {
+    it("renders ordinary sections without loading unrelated settings data or panels", () => {
+        render([
+            { id: "test.light", labelKey: "settingsSectionLegacy", items: [check("test.unrec", "showUnrecommended")] },
+        ]);
+        expect(eagerImports).toEqual([]);
+    });
+
+    it("resolves just the main model for a section and its controls", () => {
+        const lookup = vi.spyOn(models, "getModelInfoForMode");
+        try {
+            render([
+                {
+                    id: "test.light",
+                    labelKey: "settingsSectionLegacy",
+                    items: [check("test.unrec", "showUnrecommended")],
+                },
+            ]);
+            expect(lookup.mock.calls.map(([mode]) => mode)).toEqual(["model"]);
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
     it("renders an ordinary section as a region labelled by its h3, with its description and items", () => {
         const target = render([
             {

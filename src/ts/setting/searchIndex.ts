@@ -20,28 +20,45 @@ import {
     TRANSLATION_SETTINGS_MENU,
     VOICE_SETTINGS_MENU,
 } from "../settingsMenu";
-import { accessibilitySettingsHeader, accessibilitySettingsSections } from "./accessibilitySettingsData";
-import { advancedSettingsHeader, advancedSettingsSections } from "./advancedSettingsData";
-import { allBasicParameterItems, modelParameterItems } from "./botSettingsParamsData";
-import { chatFormatSettingsItems } from "./chatFormatSettingsData";
-import { deviceLinkSettingsHeader, deviceLinkSettingsSections } from "./deviceLinkSettingsData";
-import { displaySettingsTabs } from "./displaySettingsData.svelte";
-import { interactionSettingsHeader, interactionSettingsSections } from "./interactionSettingsData";
-import { languageSettingsItems } from "./languageSettingsData.svelte";
-import { memorySettingsSections, memorySupaMemoryItems } from "./memorySettingsData";
-import { modelAdditionalParamsItems, modelSettingsSections } from "./modelSettingsData";
-import { promptSettingsSections } from "./promptSettingsData";
-import { translationSettingsHeader, translationSettingsSections } from "./translationSettingsData";
-import { voiceSettingsItems } from "./voiceSettingsData";
-import { storageSettingsHeader, storageSettingsSections } from "./storageSettingsData";
 import {
-    checkCondition,
-    getFullSettingsData,
-    getLabel,
-    languageText,
-    resolveLanguageText,
-    sectionHasVisibleItems,
-} from "./utils";
+    accessibilitySettingsHeader,
+    accessibilitySettingsItems,
+    accessibilitySettingsSections,
+} from "./accessibilitySettingsData";
+import { advancedSettingsHeader, advancedSettingsItems, advancedSettingsSections } from "./advancedSettingsData";
+import {
+    allBasicParameterItems,
+    basicParameterItems,
+    modelParameterItems,
+    modelSpecificParameterItems,
+    penaltyParameterItems,
+    samplingParameterItems,
+    seedSetting,
+} from "./botSettingsParamsData";
+import { chatFormatSettingsItems } from "./chatFormatSettingsData";
+import {
+    deviceLinkSettingsHeader,
+    deviceLinkSettingsItems,
+    deviceLinkSettingsSections,
+} from "./deviceLinkSettingsData";
+import { displaySettingsItems, displaySettingsTabs } from "./displaySettingsData.svelte";
+import {
+    interactionSettingsHeader,
+    interactionSettingsItems,
+    interactionSettingsSections,
+} from "./interactionSettingsData";
+import { languageSettingsItems } from "./languageSettingsData.svelte";
+import { memorySettingsItems, memorySettingsSections, memorySupaMemoryItems } from "./memorySettingsData";
+import { modelAdditionalParamsItems, modelSettingsItems, modelSettingsSections } from "./modelSettingsData";
+import { promptSettingsItems, promptSettingsSections } from "./promptSettingsData";
+import {
+    translationSettingsHeader,
+    translationSettingsItems,
+    translationSettingsSections,
+} from "./translationSettingsData";
+import { voiceSettingsItems } from "./voiceSettingsData";
+import { storageSettingsHeader, storageSettingsItems, storageSettingsSections } from "./storageSettingsData";
+import { checkCondition, getLabel, languageText, resolveLanguageText, sectionHasVisibleItems } from "./utils";
 
 /**
  * Settings locations and ranked search, with no runes or DOM work. Locations reuse the pages' header
@@ -263,6 +280,41 @@ function bestMatch(texts: readonly string[], query: PreparedQuery): number {
 
 /** Page/tab/section labels and items' own labels outrank item keyword/containing-section matches. */
 const LABEL_RANK = MATCH_SCORE.exact;
+
+/**
+ * Each leaf item once, in search tie-break order. Search uses the unfiltered catalog.
+ */
+export function getFullSettingsData(searchTerm = "") {
+    const full = accessibilitySettingsItems.concat(
+        advancedSettingsItems,
+        modelParameterItems,
+        basicParameterItems,
+        seedSetting,
+        samplingParameterItems,
+        penaltyParameterItems,
+        modelSpecificParameterItems,
+        chatFormatSettingsItems,
+        displaySettingsItems,
+        languageSettingsItems,
+        translationSettingsItems,
+        modelSettingsItems,
+        promptSettingsItems,
+        memorySettingsItems,
+        voiceSettingsItems,
+        interactionSettingsItems,
+        storageSettingsItems,
+        deviceLinkSettingsItems,
+    );
+
+    if (!searchTerm) return full;
+
+    const lowerSearch = searchTerm.toLowerCase();
+    return full.filter((item) => {
+        const label = getLabel(item).toLowerCase();
+        const keywords = item.keywords?.map((k) => k.toLowerCase()) || [];
+        return label.includes(lowerSearch) || keywords.some((k) => k.includes(lowerSearch));
+    });
+}
 
 interface Candidate {
     score: number;

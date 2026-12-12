@@ -33,7 +33,7 @@ vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).crea
 import type { SettingContext, SettingItem } from "../../setting/types";
 import { initializeRecords, resetRecords, takeRecordFields } from "../records.svelte";
 import { selectPreset } from "../selection.svelte";
-import { activePersona, activePreset, reconcileSelection, settings } from "../settingsViews.svelte";
+import { activePreset, reconcileSelection, settings } from "../settingsViews.svelte";
 import SettingNumber from "src/lib/Setting/Wrappers/SettingNumber.svelte";
 import {
     createProbe,
@@ -68,9 +68,7 @@ function realCtx(): SettingContext {
     return {
         settings,
         preset: activePreset,
-        persona: activePersona,
         modelInfo: undefined,
-        subModelInfo: undefined,
     } as unknown as SettingContext;
 }
 

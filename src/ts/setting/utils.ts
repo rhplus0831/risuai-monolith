@@ -3,7 +3,6 @@ import type { LLMModel } from "../model/types";
 import {
     editedMainProfile,
     editedModelPreset,
-    editedPersona,
     editedPreset,
     readEditedRoot,
     settings,
@@ -11,27 +10,6 @@ import {
     type ModelProfileView,
 } from "../storage/settingsViews.svelte";
 import { language } from "src/lang";
-import { accessibilitySettingsItems } from "./accessibilitySettingsData";
-import { advancedSettingsItems } from "./advancedSettingsData";
-import { interactionSettingsItems } from "./interactionSettingsData";
-import {
-    basicParameterItems,
-    modelParameterItems,
-    modelSpecificParameterItems,
-    penaltyParameterItems,
-    samplingParameterItems,
-    seedSetting,
-} from "./botSettingsParamsData";
-import { chatFormatSettingsItems } from "./chatFormatSettingsData";
-import { displaySettingsItems } from "./displaySettingsData.svelte";
-import { languageSettingsItems } from "./languageSettingsData.svelte";
-import { translationSettingsItems } from "./translationSettingsData";
-import { memorySettingsItems } from "./memorySettingsData";
-import { modelSettingsItems } from "./modelSettingsData";
-import { promptSettingsItems } from "./promptSettingsData";
-import { voiceSettingsItems } from "./voiceSettingsData";
-import { storageSettingsItems } from "./storageSettingsData";
-import { deviceLinkSettingsItems } from "./deviceLinkSettingsData";
 
 /** Resolve a flat or dotted language key to a string; missing and non-string values have no label. */
 export function resolveLanguageText(source: unknown, key: string | undefined): string {
@@ -56,22 +34,16 @@ export function getLabel(item: SettingItem): string {
 
 /**
  * The context the conditions and wrappers read (`SettingRenderer`, `SettingsSections`): the settings
- * views, the edited presets and persona, the given model profile or else the edited main
+ * views, the edited presets, the given model profile or else the edited main
  * slot's, and the model info the caller derived. Call it inside `$derived` so it follows the views.
  */
-export function settingContext(parts: {
-    modelProfile?: ModelProfileView;
-    modelInfo: LLMModel;
-    subModelInfo: LLMModel;
-}): SettingContext {
+export function settingContext(parts: { modelProfile?: ModelProfileView; modelInfo: LLMModel }): SettingContext {
     return {
         settings,
         preset: editedPreset,
         modelPreset: editedModelPreset,
         modelProfile: parts.modelProfile ?? editedMainProfile,
-        persona: editedPersona,
         modelInfo: parts.modelInfo,
-        subModelInfo: parts.subModelInfo,
     };
 }
 
@@ -153,40 +125,4 @@ export function checkCondition(item: SettingItem, ctx: SettingContext): boolean 
 /** Whether any item of the section passes its condition; a section with none renders nothing. */
 export function sectionHasVisibleItems(section: SettingSection, ctx: SettingContext): boolean {
     return section.items.some((item) => checkCondition(item, ctx));
-}
-
-/**
- * Every page's leaf arrays, including Language and Translation, each item once. The optional
- * label/keyword filter has no UI caller; `src/ts/setting/searchIndex.ts` searches the unfiltered catalog.
- */
-export function getFullSettingsData(searchTerm = "") {
-    const full = accessibilitySettingsItems.concat(
-        advancedSettingsItems,
-        modelParameterItems,
-        basicParameterItems,
-        seedSetting,
-        samplingParameterItems,
-        penaltyParameterItems,
-        modelSpecificParameterItems,
-        chatFormatSettingsItems,
-        displaySettingsItems,
-        languageSettingsItems,
-        translationSettingsItems,
-        modelSettingsItems,
-        promptSettingsItems,
-        memorySettingsItems,
-        voiceSettingsItems,
-        interactionSettingsItems,
-        storageSettingsItems,
-        deviceLinkSettingsItems,
-    );
-
-    if (!searchTerm) return full;
-
-    const lowerSearch = searchTerm.toLowerCase();
-    return full.filter((item) => {
-        const label = getLabel(item).toLowerCase();
-        const keywords = item.keywords?.map((k) => k.toLowerCase()) || [];
-        return label.includes(lowerSearch) || keywords.some((k) => k.includes(lowerSearch));
-    });
 }

@@ -50,12 +50,23 @@ vi.mock("src/ts/tokenizer", () => ({
 }));
 vi.mock("src/ts/process/prompt", () => ({ tokenizePreset: vi.fn(async () => 0) }));
 
+const searchLoaded = vi.hoisted(() => vi.fn());
+vi.mock(import("src/ts/setting/searchIndex"), (load) => {
+    searchLoaded();
+    return load();
+});
+
 import { get } from "svelte/store";
 import { language } from "src/lang";
 import { defaultColorScheme } from "../../../shared/colorScheme.ts";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../shared/presets.ts";
-import { takeRequestedDisplayTab } from "src/ts/setting/displaySettingsData.svelte";
-import { currentJump, finishJump, jumpVersion, SETTING_HIGHLIGHT_MS } from "src/ts/setting/settingJump.svelte";
+import {
+    currentJump,
+    finishJump,
+    jumpVersion,
+    SETTING_HIGHLIGHT_MS,
+    takeRequestedDisplayTab,
+} from "src/ts/setting/settingJump.svelte";
 import { selectModelPreset, selectPreset } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -68,6 +79,7 @@ import {
 } from "src/ts/stores.svelte";
 import Settings from "./Settings.svelte";
 
+const loadedWithShell = searchLoaded.mock.calls.length;
 const DISPLAY_MENU = 3;
 const HOTKEY_MENU = 15;
 
@@ -145,10 +157,15 @@ const pressedTab = () =>
     );
 const expanded = (wrapper: Element | null) => wrapper?.querySelector("button")?.getAttribute("aria-expanded");
 
-function search(text: string): HTMLButtonElement[] {
+function typeQuery(text: string) {
     input().value = text;
     input().dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
+}
+
+async function search(text: string) {
+    typeQuery(text);
+    await settle();
     return [
         ...target.querySelectorAll<HTMLButtonElement>(
             `[role="group"][aria-label="${language.settingsSearch.label}"] button`,
@@ -175,20 +192,32 @@ function key(name: string, init: KeyboardEventInit & { keyCode?: number } = {}):
 }
 
 describe("the settings search field", () => {
-    it("lists the hits instead of the groups while the query is non-empty, and Escape clears the field itself", () => {
+    it("defers the index and cancels an early Enter if the query is cleared", async () => {
+        render();
+        expect(loadedWithShell).toBe(0);
+        typeQuery("retrys");
+        const enter = key("Enter");
+        expect(enter.defaultPrevented).toBe(true);
+        key("Escape");
+        await settle();
+        expect(get(SettingsMenuIndex)).toBe(HOTKEY_MENU);
+        expect(groups().length).toBeGreaterThan(0);
+    });
+
+    it("lists the hits instead of the groups while the query is non-empty, and Escape clears the field itself", async () => {
         render();
         expect(groups().length).toBeGreaterThan(0);
 
-        const hits = search("retrys");
+        const hits = await search("retrys");
         expect(hits.length).toBeGreaterThan(0);
         expect(hits[0].textContent).toContain("Request Retrys when Fail");
         expect(hits[0].textContent).toContain(language.settingsSectionModelAdvanced);
         expect(groups()).toHaveLength(0);
 
-        expect(search("zzzz qqqq")).toHaveLength(0);
+        expect(await search("zzzz qqqq")).toHaveLength(0);
         expect(target.textContent).toContain(language.settingsSearch.empty);
 
-        search("retrys");
+        await search("retrys");
         const escape = key("Escape");
         expect(escape.defaultPrevented).toBe(true);
         expect(documentKeydown).not.toHaveBeenCalled();
@@ -201,10 +230,10 @@ describe("the settings search field", () => {
         expect(documentKeydown).toHaveBeenCalledTimes(1);
     });
 
-    it("opens the first hit on Enter without reaching a document listener, also with a modifier, and not during a composition", () => {
+    it("opens the first hit on Enter without reaching a document listener, also with a modifier, and not during a composition", async () => {
         render();
         const version = jumpVersion();
-        search("retrys");
+        await search("retrys");
 
         key("Enter", { isComposing: true });
         key("Enter", { keyCode: 229 });
@@ -225,9 +254,18 @@ describe("the settings search field", () => {
 });
 
 describe("a search jump", () => {
+    it("rings a custom panel on the first jump to its page", async () => {
+        render();
+        const matches = await search(language.customModels);
+        hit(matches, language.customModels, language.model, language.customModels).click();
+        flushSync();
+        await settle();
+        expect(page()?.querySelector('[data-setting-id="adv.customModels"] > .ring-2')).toBeTruthy();
+    });
+
     it("remounts the page with the section open and the row ringed, and finishing leaves both in place", async () => {
         render();
-        search("retrys");
+        typeQuery("retrys");
         key("Enter");
         await settle();
         const mounted = page()!;
@@ -250,7 +288,7 @@ describe("a search jump", () => {
 
     it("opens a section hit on Display's tab, and a finished jump does not reopen the section on a tab round trip", async () => {
         render();
-        hit(search("Custom CSS"), language.settingsSectionCustomCSS, language.display, language.theme).click();
+        hit(await search("Custom CSS"), language.settingsSectionCustomCSS, language.display, language.theme).click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(DISPLAY_MENU);
         await settle();
@@ -280,13 +318,13 @@ describe("a search jump", () => {
 
     it("reaches another Display tab from the Display page shown, with the row ringed", async () => {
         render();
-        hit(search(language.theme), language.theme, language.display, language.theme).click();
+        hit(await search(language.theme), language.theme, language.display, language.theme).click();
         flushSync();
         await settle();
         const first = page()!;
         expect(pressedTab()).toEqual([language.theme]);
 
-        hit(search(language.UISize), language.UISize, language.display, language.displayTabLayout).click();
+        hit(await search(language.UISize), language.UISize, language.display, language.displayTabLayout).click();
         flushSync();
         expect(page()).not.toBe(first);
         expect(pressedTab()).toEqual([language.displayTabLayout]);
@@ -296,7 +334,7 @@ describe("a search jump", () => {
 
     it("shows the note for a hidden hit, rings nothing, opens no section, and a later navigation clears the note", async () => {
         render();
-        const hidden = hit(search(language.chatHTML), language.chatHTML, language.display);
+        const hidden = hit(await search(language.chatHTML), language.chatHTML, language.display);
         expect(hidden.textContent).toContain(language.settingsSearch.hiddenHit);
         hidden.click();
         flushSync();
@@ -324,7 +362,12 @@ describe("a search jump", () => {
 
     it("opens the Prompt page on the hit's tab, every tab stacked in the legacy GUI", async () => {
         render();
-        hit(search(language.additionalPrompt), language.additionalPrompt, language.prompt, language.others).click();
+        hit(
+            await search(language.additionalPrompt),
+            language.additionalPrompt,
+            language.prompt,
+            language.others,
+        ).click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(PROMPT_SETTINGS_MENU);
         await settle();
@@ -341,7 +384,12 @@ describe("a search jump", () => {
         vi.advanceTimersByTime(SETTING_HIGHLIGHT_MS);
 
         settings.ui.useLegacyGUI = true;
-        hit(search(language.additionalPrompt), language.additionalPrompt, language.prompt, language.others).click();
+        hit(
+            await search(language.additionalPrompt),
+            language.additionalPrompt,
+            language.prompt,
+            language.others,
+        ).click();
         flushSync();
         expect(tabButtons(true)).toEqual([]);
         expect(tabButtons(false)).toEqual([]);
@@ -363,7 +411,7 @@ describe("a search jump", () => {
             [...page()!.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((button) =>
                 button.textContent?.includes(language.chatFormating),
             )!;
-        hit(search(language.chatFormating), language.chatFormating, language.modelProfiles.title).click();
+        hit(await search(language.chatFormating), language.chatFormating, language.modelProfiles.title).click();
         flushSync();
         expect(get(SettingsMenuIndex)).toBe(MODEL_PROFILES_SETTINGS_MENU);
         expect(page()!.querySelector("[data-profile-id=echo]")?.getAttribute("aria-pressed")).toBe("true");
@@ -376,7 +424,11 @@ describe("a search jump", () => {
         page()!.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
         flushSync();
         settings.modelPresets[0].mainSlot = { profileId: "missing" };
-        const dangling = hit(search(language.chatFormating), language.chatFormating, language.modelProfiles.title);
+        const dangling = hit(
+            await search(language.chatFormating),
+            language.chatFormating,
+            language.modelProfiles.title,
+        );
         expect(dangling.textContent).toContain(language.settingsSearch.noMainProfileHit);
         dangling.click();
         flushSync();

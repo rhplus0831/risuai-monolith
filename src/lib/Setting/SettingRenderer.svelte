@@ -8,7 +8,7 @@
 
     /**
      * Registry renderer: `src/ts/setting/utils.ts`'s `settingContext` uses the live views and supplied
-     * model info, or main/sub slot info from `src/ts/model/modellist.ts`. Rows passing `checkCondition`
+     * model info, or main slot info from `src/ts/model/modellist.ts`. Rows passing `checkCondition`
      * use `settingRegistry[item.type]`, keyed by id. Their `data-setting-id` anchor is `display: contents`;
      * search highlights its first boxed child (`src/ts/setting/settingJump.svelte.ts`).
      */
@@ -19,11 +19,9 @@
         modelProfile?: ModelProfileView;
         /** Optional modelInfo, derived automatically if not provided */
         modelInfo?: LLMModel;
-        /** Optional subModelInfo, derived automatically if not provided */
-        subModelInfo?: LLMModel;
     }
 
-    let { items, modelInfo, subModelInfo, modelProfile }: Props = $props();
+    let { items, modelInfo, modelProfile }: Props = $props();
 
     /**
      * What an item is to the spacing rule in this file's style block, which every anchor names through
@@ -49,12 +47,9 @@
 
     // Derive modelInfo if not provided
     let effectiveModelInfo = $derived(modelInfo ?? getModelInfoForMode("model", editedScope()));
-    let effectiveSubModelInfo = $derived(subModelInfo ?? getModelInfoForMode("submodel", editedScope()));
 
     // Build context for condition checks
-    let ctx: SettingContext = $derived(
-        settingContext({ modelProfile, modelInfo: effectiveModelInfo, subModelInfo: effectiveSubModelInfo }),
-    );
+    let ctx: SettingContext = $derived(settingContext({ modelProfile, modelInfo: effectiveModelInfo }));
 </script>
 
 {#each items as item (item.id)}

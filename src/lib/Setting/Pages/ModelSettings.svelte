@@ -16,8 +16,12 @@
     import ModelMenuTabs from "./Model/ModelMenuTabs.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
     import SettingsSections from "../SettingsSections.svelte";
+    import { setCustomComponents } from "src/ts/setting/customComponents";
+    import CustomModelsSettings from "./Advanced/CustomModelsSettings.svelte";
     import { modelAdditionalParamsItems, modelSettingsSections } from "src/ts/setting/modelSettingsData";
     import { currentJump } from "src/ts/setting/settingJump.svelte";
+
+    setCustomComponents<"Model">({ CustomModelsSettings });
 
     /**
      * Model preset page: main/sub pickers (`src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`),

@@ -74,10 +74,10 @@
   paging, and action rules. `src/ts/gui/dialogLayers.ts` names it `historyDialog`, and `src/ts/hotkey.ts` closes it on
   Escape unless `chatHistoryBusy` holds.
 - `src/lib/Setting/Pages/Storage/StorageChatHistory.svelte`: the Storage page's panel, registered as
-  `StorageChatHistory` in `src/ts/setting/customComponents.ts` and placed by the custom item `storage.chatHistoryPanel`
-  after the four settings in `src/ts/setting/storageSettingsData.ts`. Its header states the read, paging, and action
-  rules; it calls `readChatHistoryStatus`, `listChatHistoryLineages`, `runChatHistoryPass`, `deleteChatHistory`, and the
-  history file's three calls, and formats through the page's controller
+  `StorageChatHistory` in `src/lib/Setting/Pages/StorageSettings.svelte` and placed by the custom item
+  `storage.chatHistoryPanel` after the four settings in `src/ts/setting/storageSettingsData.ts`. Its header states the
+  read, paging, and action rules; it calls `readChatHistoryStatus`, `listChatHistoryLineages`, `runChatHistoryPass`,
+  `deleteChatHistory`, and the history file's three calls, and formats through the page's controller
   (`src/lib/Setting/Pages/Storage/storageContext.ts`).
 - `src/ts/drive/streamToFile.ts` `streamToFile`: the export's download into a file, shared with the backups.
 - `src/lib/SideBars/SideChatList.svelte` `withHistoryNote`: the sentence the chat trash's two delete-forever questions

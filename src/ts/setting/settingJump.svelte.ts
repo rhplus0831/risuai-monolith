@@ -1,7 +1,6 @@
 import { tick } from "svelte";
 import { get } from "svelte/store";
 import { SettingsMenuIndex, settingsOpen } from "../stores.svelte";
-import { requestDisplayTab } from "./displaySettingsData.svelte";
 import type { SettingHit, SettingOpener, SettingUnavailableReason } from "./searchIndex";
 
 /**
@@ -10,6 +9,21 @@ import type { SettingHit, SettingOpener, SettingUnavailableReason } from "./sear
  * or section hit scrolls and highlights; an unavailable hit shows a note; an available page or tab
  * hit only navigates.
  */
+
+/** The tab another page asked Display to open on its next mount (`requestDisplayTab`), or null. */
+let requestedDisplayTab: string | null = null;
+
+/** Make the next Display mount open the tab with this id (the Accessibility page's sizes link). */
+export function requestDisplayTab(id: string): void {
+    requestedDisplayTab = id;
+}
+
+/** Consume the tab id once. Display resolves it against the tabs it renders. */
+export function takeRequestedDisplayTab(): string | null {
+    const id = requestedDisplayTab;
+    requestedDisplayTab = null;
+    return id;
+}
 
 /** A recorded jump: the hit's destination, copied at `openSetting`. */
 export interface SettingJump {

@@ -30,7 +30,8 @@ import {
     translationSettingsSections,
 } from "./translationSettingsData";
 import type { SettingContext, SettingItem, SettingSection } from "./types";
-import { getFullSettingsData, resolveLanguageText, settingContext, updateSettingValue } from "./utils";
+import { getFullSettingsData } from "./searchIndex";
+import { resolveLanguageText, settingContext, updateSettingValue } from "./utils";
 import { voiceSettingsItems } from "./voiceSettingsData";
 
 // A sectioned page builds its sections by id from its leaf arrays, so every leaf item is placed
@@ -164,7 +165,7 @@ const duplicates = (ids: string[]) => ids.filter((id, index) => ids.indexOf(id) 
 describe("settings page sections", () => {
     it("applies Height Mode immediately and restores the stylesheet default on Normal", () => {
         installFlatDatabase({ characters: [], heightMode: "normal", sideBarSize: 0 });
-        const ctx = settingContext({ modelInfo: undefined, subModelInfo: undefined });
+        const ctx = settingContext({ modelInfo: undefined });
         const item = displaySettingsItems.find((item) => item.id === "adv.heightMode")!;
         const style = document.documentElement.style;
         for (const [value, height] of [

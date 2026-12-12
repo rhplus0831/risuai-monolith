@@ -49,7 +49,7 @@ import SettingText from "src/lib/Setting/Wrappers/SettingText.svelte";
 import SettingTextarea from "src/lib/Setting/Wrappers/SettingTextarea.svelte";
 import SettingSegmented from "src/lib/Setting/Wrappers/SettingSegmented.svelte";
 import SettingRenderer from "src/lib/Setting/SettingRenderer.svelte";
-import { activeMainProfile, activeModelPreset, activePersona, activePreset, settings } from "../settingsViews.svelte";
+import { activeMainProfile, activeModelPreset, activePreset, settings } from "../settingsViews.svelte";
 import { accessibilitySettingsItems } from "../../setting/accessibilitySettingsData";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
 import { translationSettingsItems } from "../../setting/translationSettingsData";
@@ -76,9 +76,7 @@ function ctx(): SettingContext {
         preset: activePreset,
         modelPreset: activeModelPreset,
         modelProfile: activeMainProfile,
-        persona: activePersona,
         modelInfo: undefined,
-        subModelInfo: undefined,
     } as unknown as SettingContext;
 }
 

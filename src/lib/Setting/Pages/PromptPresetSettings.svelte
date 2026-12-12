@@ -27,8 +27,12 @@
     import SettingRenderer from "../SettingRenderer.svelte";
     import { allBasicParameterItems } from "src/ts/setting/botSettingsParamsData";
     import SettingsSections from "../SettingsSections.svelte";
+    import { setCustomComponents } from "src/ts/setting/customComponents";
+    import BanCharacterSetSettings from "./Advanced/BanCharacterSetSettings.svelte";
     import { promptSettingsSections } from "src/ts/setting/promptSettingsData";
     import { currentJump } from "src/ts/setting/settingJump.svelte";
+
+    setCustomComponents<"PromptPreset">({ BanCharacterSetSettings });
 
     /**
      * The prompt preset's page: the selected prompt preset's sampling parameters, prompts and
@@ -88,7 +92,6 @@
     const jumpTab = currentJump()?.tab;
     let submenu = $state(settings.ui.useLegacyGUI ? -1 : typeof jumpTab === "number" ? jumpTab : 1);
     let modelInfo = $derived(getModelInfoForMode("model", editedScope()));
-    let subModelInfo = $derived(getModelInfoForMode("submodel", editedScope()));
 
     $effect(() => {
         if ((submenu === 2 || submenu === -1) && !editedPreset.promptTemplate) {
@@ -161,7 +164,7 @@
 
 {#if submenu === 1 || submenu === -1}
     <!-- Data-driven basic parameters -->
-    <SettingRenderer items={allBasicParameterItems} {modelInfo} {subModelInfo} />
+    <SettingRenderer items={allBasicParameterItems} {modelInfo} />
     {#if modelInfo.id === "textgen_webui" || modelInfo.id === "mancer" || modelInfo.id.startsWith("local_") || modelInfo.id.startsWith("hf:::")}
         <span class="text-textcolor first-handwritten-parameter">Repetition Penalty</span>
         <SliderInput
