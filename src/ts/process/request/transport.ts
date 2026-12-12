@@ -38,6 +38,7 @@ import { capturePluginContext, type PluginCallContext } from "src/ts/plugins/api
 import { tabTokenScope } from "src/ts/tokenizer";
 import { authFetch } from "src/ts/storage/serverAuth";
 import { epochMismatch, getResourceEpoch } from "src/ts/storage/resourceClient";
+import { readWithDeadline } from "src/ts/storage/readDeadline";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
 import { flushResources } from "src/ts/storage/resourceSync.svelte";
 import { saveInlayedSignature, setInlayAsset, writeInlayImage } from "../files/inlays";
@@ -87,7 +88,7 @@ function fail(result: string): ClientResponse {
     return { type: "fail", result };
 }
 
-/** A refusal that a retry would only repeat (the chat's binding). */
+/** A request that must not be replayed, such as a refused chat binding. */
 function refuse(result: string): ClientResponse {
     return { type: "fail", result, noRetry: true };
 }
@@ -510,7 +511,7 @@ type ReadOptions = {
     controller: AbortController;
     detach: () => void;
     clientId: string;
-    /** The request's chat: a remembered tool call is stored with it (none: this browser's own store). */
+    /** Only requests with a chat can remember tool calls for later prompts. */
     chatRef: ChatRef | null;
     /** The chat a parse without its own target runs on (the request's, else the one selected at its start). */
     parseChatRef: ChatRef | null;
@@ -520,6 +521,9 @@ type ReadOptions = {
     /** Whether the request's chats are still the ones it began with (a callback or record for a replaced chat is refused). */
     targetsHeld: () => boolean;
 };
+
+/** The server emits an idle comment after 15–30 seconds of silence (`server/src/llm/requests.ts`). */
+const EVENT_IDLE_MS = 45_000;
 
 async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions): Promise<ClientResponse> {
     if (options.controller.signal.aborted) {
@@ -540,6 +544,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
     let lane: Promise<void> = Promise.resolve();
     // One answer per callback id, computed once: a repeat (in flight or done) reuses it.
     const answers = new Map<string, Promise<LlmCallbackAnswer>>();
+    let toolAttempted = false;
     const mcpState = options.mcpState ?? { runLLMActive: false };
     /** Set when the request ended here (cancelled, failed): nothing more is handled or started. */
     let stopped = false;
@@ -587,6 +592,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
             let value: unknown;
             if (event.name === "mcpTool") {
                 // Dispatch against the chat that supplied the tool list.
+                toolAttempted = true;
                 value = await callTool(
                     event.payload.name,
                     event.payload.args,
@@ -749,7 +755,10 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
     const pump = async () => {
         try {
             while (true) {
-                const { done, value } = await reader.read();
+                // Bound only the network wait. Comments also reset it, and local inlay writes can take longer.
+                const { done, value } = await readWithDeadline(EVENT_IDLE_MS, language.chatLoadTimedOut, () =>
+                    reader.read(),
+                );
                 if (done) {
                     break;
                 }
@@ -794,7 +803,8 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 ? "Aborted"
                 : `${error instanceof Error ? error.message : error}`;
             if (!settled) {
-                respond(fail(message));
+                // A lost reply after a tool ran must not make the tab retry its side effects.
+                respond(toolAttempted ? refuse(message) : fail(message));
             } else if (stream) {
                 stream.error(new Error(message));
                 stream = null;

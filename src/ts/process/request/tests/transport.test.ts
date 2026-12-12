@@ -919,6 +919,48 @@ describe("the request body", () => {
 });
 
 describe("the events", () => {
+    it("counts keepalive comments as activity and stops a silent request after 45 seconds", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const controlled = controlledResponse();
+        stubs.fetch.mockResolvedValueOnce(controlled.response);
+        const pending = requestServer(baseArg(), "model", null);
+        controlled.event(accepted);
+        await vi.advanceTimersByTimeAsync(30_000);
+        controlled.push(": idle\n\n");
+        await vi.advanceTimersByTimeAsync(44_999);
+        const signal = posted()[0][1]!.signal!;
+        expect(signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal.aborted).toBe(true);
+        expect(await pending).toMatchObject({ type: "fail", result: language.chatLoadTimedOut });
+    });
+
+    it("prevents replay of an MCP tool after 45 seconds of silence", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const controlled = controlledResponse();
+        stubs.fetch.mockResolvedValueOnce(controlled.response);
+        const pending = requestServer(baseArg(), "model", null);
+        controlled.event(accepted);
+        controlled.event({ type: "callback", id: "tool", name: "mcpTool", payload: { name: "write", args: {} } });
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(stubs.callTool).toHaveBeenCalledOnce();
+        expect(await pending).toMatchObject({ type: "fail", result: language.chatLoadTimedOut, noRetry: true });
+    });
+
+    it("errors an exposed stream after 45 seconds with no bytes", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const controlled = controlledResponse();
+        stubs.fetch.mockResolvedValueOnce(controlled.response);
+        const pending = requestServer({ ...baseArg(), useStreaming: true }, "model", null);
+        controlled.event(accepted);
+        controlled.event({ type: "streaming" });
+        const response = await pending;
+        if (response.type !== "streaming") throw new Error("expected a stream");
+        await vi.advanceTimersByTimeAsync(45_000);
+        expect(posted()[0][1]!.signal!.aborted).toBe(true);
+        await expect(collect(response.result)).rejects.toThrow(language.chatLoadTimedOut);
+    });
+
     it("reads frames split across reads and inside a multibyte character, routes logs and notices, and answers the result", async () => {
         const controlled = controlledResponse();
         stubs.fetch.mockResolvedValueOnce(controlled.response);

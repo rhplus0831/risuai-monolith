@@ -60,7 +60,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
 - `src/ts/process/request/transport.ts` `requestServer`: the tab half of `POST /api/llm/request`; the server half is
   `server/src/routes/llm.ts`. A plugin callback's `channelCall` parentage: [plugins](plugin-sandbox.md).
   `requestServerOoc` posts an OOC answer to `POST /api/ooc/answer` and reads the same events
-  ([answer route](ooc-session.md#answer-route-flow)).
+  ([answer route](ooc-session.md#answer-route-flow)). The SSE reader times out after 45 seconds without bytes, counting
+  idle comments as activity. A timeout after an MCP call returns `noRetry` for a pending buffered reply.
 - `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
   `server/src/llm/shared.ts` (`applyParameters` for Plugin requests and WebLLM temperature, `applyAdditionalParameters`
   for WebLLM). The provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves
