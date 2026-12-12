@@ -147,6 +147,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 - Keep the request's [offered-tool check](llm-requests.md#provider-responses-and-tools) separate from registry lookup.
   See `mcp.ts` and `createJobTools` for call-only `internal:risuai` and the first-match routing rule.
+- Both hosts consider each exact MCP identifier once per discovery in first-seen order, even when several enabled
+  modules name a server whose handshake fails.
 - A job's tool set and a tab request's tools offer identical descriptors once (`dedupeToolDescriptors`,
   [LLM requests](llm-requests.md#server-request-layer)). A same-name descriptor that differs stays offered; its calls
   still route to the first match.

@@ -139,18 +139,15 @@ async function syncMCPs(
             }
         }
     };
-    const mcpUrls = getModuleMcps(chatRef);
-    if (additionalMCPs && additionalMCPs.length > 0) {
-        for (const mcp of additionalMCPs) {
-            if (!mcpUrls.includes(mcp)) {
-                mcpUrls.push(mcp);
-            }
-        }
+    // Distinct modules can name the same server. Retry a failed handshake on the next discovery.
+    const mcpUrls = new Set(getModuleMcps(chatRef));
+    for (const mcp of additionalMCPs ?? []) {
+        mcpUrls.add(mcp);
     }
     const callOnlyMCPUrlsThatIsNotInDefault: string[] = [];
     for (const mcp of callOnlyMCPUrls) {
-        if (!mcpUrls.includes(mcp)) {
-            mcpUrls.push(mcp);
+        if (!mcpUrls.has(mcp)) {
+            mcpUrls.add(mcp);
             callOnlyMCPUrlsThatIsNotInDefault.push(mcp);
         }
     }
@@ -257,7 +254,7 @@ async function syncMCPs(
     }
 
     for (const key of Object.keys(MCPs)) {
-        if (!mcpUrls.includes(key)) {
+        if (!mcpUrls.has(key)) {
             // A shared tab client stays as it is for a server job that uses it: only this reference
             // goes. A client another call is using is destroyed when that call ends.
             if (!TAB_MCP_IDENTIFIERS.includes(key)) {

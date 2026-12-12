@@ -274,6 +274,17 @@ it("lets one discovery leave without retiring another caller's connecting client
     expect(fakes.byUrl(X)).toMatchObject([{ destroyed: false }]);
 });
 
+it("attempts a failed remote once per discovery when several modules name it", async () => {
+    urls.set("a/1", [X, Y, X, X]);
+    fakes.FakeClient.handshakeGates.set(X, Promise.reject(new Error("unavailable")));
+    expect(await mcp.getTools(refA)).toMatchObject([{ mcpURL: Y }]);
+    expect(fakes.byUrl(X)).toMatchObject([{ handshakes: 1, destroyed: true }]);
+
+    fakes.FakeClient.handshakeGates.delete(X);
+    expect(await mcp.getTools(refA)).toMatchObject([{ mcpURL: X }, { mcpURL: Y }]);
+    expect(await mcp.callTool("roll", {}, refA)).toEqual([{ type: "text", text: `roll at ${X}` }]);
+});
+
 it("shares a failed connection across simultaneous discoveries and retries on the next request", async () => {
     fakes.FakeClient.handshakeGates.set(X, Promise.reject(new Error("unavailable")));
     const discover = () => mcp.getMCPTools(undefined, refA);
