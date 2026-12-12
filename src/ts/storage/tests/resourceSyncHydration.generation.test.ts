@@ -465,6 +465,22 @@ describe("a refusal for a generating message", () => {
         fake.lock!.acquire(B, { jobId: "J", generationId: "g1", token: "T" });
     };
 
+    it("shows the localized generation message when a blocked save prevents character trash or restore", async () => {
+        const { fake, sync, chat } = await boot();
+        lockB(fake);
+        chat.setMessageText(refK, "b", "locked");
+        chat.setMessageText(refK, "a", "waiting");
+        expect(await sync.trashCharacter("c")).toBe(false);
+        expect(alerts.normal).toHaveBeenCalledWith("generating");
+        expect(alerts.error).not.toHaveBeenCalled();
+        for (const action of [sync.trashCharacter, sync.restoreCharacter]) {
+            alerts.error.mockClear();
+            expect(await action("c")).toBe(false);
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith("generating");
+        }
+        expect(fake.requests.some(({ path }) => path.startsWith("/api/character-trash/"))).toBe(false);
+    });
+
     it("drops a refused edit of the locked message (also one queued meanwhile) and retries the other message's edit once after JOB_RETRY_MS without polling, shows each notice once, refuses a flush meanwhile, and the job's final reply wins", async () => {
         const { fake, sync, chat, text, mirrorChat, unloadWarning } = await boot();
         lockB(fake);

@@ -240,10 +240,10 @@ export { utf8ByteLength };
  * - Eligible record, chat, and order intent is mirrored to the page's draft journal. One serialized
  *   queue coalesces pre-dispatch deltas and debounces later outcomes; hide flushes run independently
  *   of the network. Creates wait at most 200 ms; a split chat batch waits for journal confirmation.
- * - A 409 reloads the conflicting records into the mirror (another tab or device wrote them) and
- *   shows `resourceReloaded` as the reload notice (`alertReloadNotice`: its own store, kept until the
- *   user dismisses it, so one notice per episode on screen); a 412 (the server was restored) stops saving and
- *   reloads the page. A server generation job reads its own configuration and refreshes character
+ * - A record conflict (409) can recognize a lost reply or merge concurrent edits, preserving local
+ *   work without a notice. Taking the server copy instead shows `resourceReloaded` through
+ *   `alertReloadNotice`, once on screen until dismissed. A 412 (the server was restored) stops saving
+ *   and reloads the page. A server generation job reads its own configuration and refreshes character
  *   records from the server, so a conflict reload of a character it runs on applies at once.
  * - A 409 entry with `reason: "generating"` (a server generation job owns a message the change
  *   touches) is not a reload: the work stays unsaved and is retried after `JOB_RETRY_MS`, and
@@ -252,8 +252,9 @@ export { utf8ByteLength };
  * - `applyHydration` applies a record a server job sent, without any outgoing write.
  * - Live updates (`noteRemoteChanges`, from the change feed, `network/eventFeed.ts`): records another
  *   writer committed are read by an independent refresh queue, only while this client
- *   has no unsent change of them; nothing is discarded and no notice is shown. A record with a local
- *   change waits: its save then lands (the update is older) or conflicts (the normal 409 path).
+ *   has no unsent change of them. Otherwise the update waits for the local save to land or conflict.
+ *   A remote character deletion discards that character's unsent chat work, showing the reload notice
+ *   if any such work was lost.
  *
  * Transport maps are plain; `saving` and the refusal inventory counter are reactive.
  */
@@ -6389,7 +6390,8 @@ export function beginMutationScope(): MutationScope {
 
 /**
  * `flushResources` refused: a change it must save waits for a generation (this tab's or a server job's).
- * `chats` are the chats whose changes wait (empty when only a record or a chat order waits).
+ * `chats` lists directly blocked chats. It can be empty for a record or order, or when a chat
+ * create or delete waits on a character's list read deferred by generation in this tab.
  */
 export class GenerationBlockedError extends Error {
     constructor(readonly chats: readonly ChatRef[] = []) {
@@ -6882,10 +6884,14 @@ async function submitCharacterTrash(action: CharacterTrashAction, captured: Char
 export const deleteCharacterForever = (captured: CharacterTrashCapture) => submitCharacterTrash("delete", captured);
 
 async function changeCharacterTrashMembership(action: "trash" | "restore", characterId: string): Promise<boolean> {
+    const notices = generatingNoticeCount();
     try {
         return await submitCharacterTrash(action, await captureCharacterTrash(characterId, false));
     } catch (error) {
-        if (!halted) alertError(error instanceof Error ? error.message : language.characterTrash.notSent);
+        if (halted) return false;
+        if (error instanceof GenerationBlockedError) {
+            if (generatingNoticeCount() === notices) alertError(language.chatGenerating);
+        } else alertError(error instanceof Error ? error.message : language.characterTrash.notSent);
         return false;
     }
 }
