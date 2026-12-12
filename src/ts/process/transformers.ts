@@ -125,11 +125,12 @@ export const runEmbedding = async (
     const result = await cachedExtractor.pipeline(texts, { pooling: "mean", normalize: true });
     const data = result.data as Float32Array;
     const lenPerText = data.length / texts.length;
-    let res: Float32Array[] = [];
+    const vectors: Float32Array[] = [];
     for (let i = 0; i < texts.length; i++) {
-        res.push(data.subarray(i * lenPerText, (i + 1) * lenPerText));
+        // IndexedDB clones the whole backing buffer for each hypaVector record.
+        vectors.push(data.slice(i * lenPerText, (i + 1) * lenPerText));
     }
-    return res ?? [];
+    return vectors;
 };
 
 /** The caption of an image (`vit-gpt2-image-captioning`), despite the name. Nothing in the tab calls it. */

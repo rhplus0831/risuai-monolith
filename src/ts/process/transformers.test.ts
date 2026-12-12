@@ -32,6 +32,21 @@ function extractor(value: number) {
 
 const mini = "Xenova/all-MiniLM-L6-v2";
 
+it("keeps one vector's bytes per individually cloned embedding record", async () => {
+    const { runEmbedding } = await import("./transformers");
+    const texts = Array.from({ length: 50 }, (_, i) => String(i));
+    const data = Float32Array.from({ length: texts.length * 384 }, (_, i) => i);
+    pipeline.mockResolvedValueOnce(async () => ({ data }));
+
+    const vectors = await runEmbedding(texts, mini, "wasm");
+    const stored = vectors.map((embedding, i) => structuredClone({ content: texts[i], embedding }));
+    expect(stored.reduce((sum, record) => sum + record.embedding.buffer.byteLength, 0)).toBe(data.byteLength);
+    expect(new Set(vectors.map((vector) => vector.buffer)).size).toBe(texts.length);
+    for (const [i, { embedding }] of stored.entries()) {
+        expect(embedding).toEqual(data.slice(i * 384, (i + 1) * 384));
+    }
+});
+
 it("can load WASM embeddings without Cache Storage", async () => {
     vi.stubGlobal("caches", undefined);
     const { runEmbedding } = await import("./transformers");
