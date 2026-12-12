@@ -23,9 +23,9 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
  */
 export type TokenCountCache = {
     /** The count under `key`, or null. */
-    get(key: string): number | null;
+    get(key: string | CountDigest): number | null;
     /** Stores `count` under `key`; a key already stored is left as it is. */
-    set(key: string, count: number): void;
+    set(key: string | CountDigest, count: number): void;
     close(): void;
     /** The row count (0 when the file could not be opened). */
     stats(): { rows: number };
@@ -38,10 +38,14 @@ const TOUCH_AFTER_MS = 60 * 60 * 1000;
 /** The maximum number of rows evicted in one write transaction. */
 const TRIM_ROWS_PER_SET = 256;
 
-/** A row's key: the SHA-256 of the caller's key, read as UTF-16. */
-export function tokenCountCacheKey(key: string): Buffer {
+/** Only the digest of a count key can bypass hashing on the way to SQLite. */
+type CountDigest = Buffer & { readonly countDigest: unique symbol };
+
+/** Reuse the scalar cache's digest for the lookup and any subsequent write. */
+export function tokenCountCacheKey(key: string | CountDigest): CountDigest {
+    if (typeof key !== "string") return key;
     // UTF-16, not UTF-8: two different lone surrogates must not become the same replacement character.
-    return createHash("sha256").update(Buffer.from(key, "utf16le")).digest();
+    return createHash("sha256").update(Buffer.from(key, "utf16le")).digest() as CountDigest;
 }
 
 /**

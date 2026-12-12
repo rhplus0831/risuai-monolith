@@ -115,6 +115,46 @@ function tokenizerForScope(scope: TokenCountScope) {
 }
 
 /**
+ * A history scan that just overflows an LRU otherwise evicts every next text before it can hit.
+ * Reserve one slot for the latest miss. When replacing it, skip admission to the LRU once if the
+ * text was recently evicted. Eight 16-bit hints per count cover scans several times the cache
+ * size in 24 KB for Google and 160 KB for local counts. Collisions can change admission choices,
+ * while counts always use the full digest.
+ */
+function countCacheForScans(capacity: number) {
+    const counts = new LRUMap<string, number>(capacity - 1);
+    let latest: { key: string; count: number } | undefined;
+    let evicted: Uint16Array | undefined;
+    return {
+        get(key: string) {
+            return latest?.key === key ? latest.count : counts.get(key);
+        },
+        set(key: string, count: number) {
+            if (counts.size < counts.capacity || counts.has(key)) {
+                counts.set(key, count);
+                return;
+            }
+            const previous = latest;
+            latest = { key, count };
+            if (!previous || previous.key === key) return;
+            evicted ??= new Uint16Array(capacity * 8);
+            const hash = Number.parseInt(previous.key.slice(0, 8), 16);
+            const slot = hash % evicted.length;
+            const hint = hash >>> 16;
+            if (hint !== 0 && evicted[slot] === hint) {
+                evicted[slot] = 0;
+                return;
+            }
+            const removed = counts.setpop(previous.key, previous.count);
+            if (removed?.evicted) {
+                const oldHash = Number.parseInt(removed.key.slice(0, 8), 16);
+                evicted[oldHash % evicted.length] = oldHash >>> 16;
+            }
+        },
+    };
+}
+
+/**
  * Local counts share a fixed-size, family-keyed LRU of `TOKEN_COUNT_LRU_SIZE` entries regardless of the setting.
  * With `useTokenizerCaching`, local ids have their own scope-keyed LRU bounded by `TOKEN_ID_CACHE_MAX_ENTRY_BYTES`
  * per entry and `TOKEN_ID_CACHE_MAX_BYTES` total.
@@ -132,10 +172,10 @@ export function createTokenCounter(options: {
 }) {
     const { tokenizers, countCache } = options;
     const fetchImpl = options.fetchImpl ?? fetch;
-    const localCountCache = new LRUMap<string, number>(TOKEN_COUNT_LRU_SIZE);
+    const localCountCache = countCacheForScans(TOKEN_COUNT_LRU_SIZE);
     const encodeCache = new Map<string, { ids: Encoded; bytes: number }>();
     let encodeCacheBytes = 0;
-    const googleCache = new LRUMap<string, number>(TOKEN_CACHE_SIZE);
+    const googleCache = countCacheForScans(TOKEN_CACHE_SIZE);
     const googleInFlight = new Map<string, PendingGoogleCount>();
     const googleQueue = new Set<() => void>();
     let googleActive = 0;
@@ -332,16 +372,13 @@ export function createTokenCounter(options: {
         if (idKey !== undefined && cached === undefined) {
             cacheIds(idKey, ids);
         }
-        localCountCache.set(tokenCountCacheKey(tokenCountKey(family, text)).toString("hex"), ids.length);
         return ids;
     }
 
     /**
-     * A local family's count checks the entry-bounded scalar LRU, the byte-bounded id LRU (with
-     * `useTokenizerCaching`), the persistent cache when present, then the tokenizer. Hits from ids or disk
-     * populate the scalar LRU. Fresh counts populate it and the persistent cache after the tokenizer succeeds
-     * and the caller's signal is checked. With a persistent cache and `useTokenizerCaching` off, a miss uses
-     * the tokenizer's count method. All other misses count the encoded ids.
+     * A local count checks the scalar LRU, the persistent cache when present, then the tokenizer.
+     * A worker sends back only the count. Standalone counters without a persistent cache count the
+     * encoded ids in process. Both keep the id cache exclusive to explicit encodes.
      * `onFallback` reports an uncached Google fallback to this caller (the count route marks its batch).
      */
     async function count(
@@ -364,17 +401,11 @@ export function createTokenCounter(options: {
             if (result.fallback) onFallback?.();
             return result.count;
         }
-        const key = tokenCountKey(choice.family, text);
-        const digest = tokenCountCacheKey(key).toString("hex");
+        const key = tokenCountCacheKey(tokenCountKey(choice.family, text));
+        const digest = key.toString("hex");
         const cached = localCountCache.get(digest);
         if (cached !== undefined) {
             return cached;
-        }
-        const idKey = encodeCacheKey(text, scope);
-        const ids = getCachedIds(idKey);
-        if (ids !== undefined) {
-            localCountCache.set(digest, ids.length);
-            return ids.length;
         }
         const stored = countCache?.get(key);
         if (stored !== undefined && stored !== null) {
@@ -383,20 +414,10 @@ export function createTokenCounter(options: {
             return stored;
         }
 
-        let result: number;
-        if (!countCache || idKey !== undefined) {
-            const ids = await encodeFamily(choice.family, text, signal);
-            signal?.throwIfAborted();
-            if (idKey !== undefined) {
-                cacheIds(idKey, ids);
-            }
-            result = ids.length;
-        } else {
-            result = await (signal
-                ? tokenizers.count(choice.family, text, signal)
-                : tokenizers.count(choice.family, text));
-            signal?.throwIfAborted();
-        }
+        const result = countCache
+            ? await (signal ? tokenizers.count(choice.family, text, signal) : tokenizers.count(choice.family, text))
+            : (await encodeFamily(choice.family, text, signal)).length;
+        signal?.throwIfAborted();
         localCountCache.set(digest, result);
         countCache?.set(key, result);
         return result;

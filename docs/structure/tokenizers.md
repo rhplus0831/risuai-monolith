@@ -66,9 +66,8 @@
   `createTokenCounter` fences cache writes and forwards the shared Google count's signal to its local fallback.
   `countLocal` takes no caller signal.
 - `count` checks its caches in the order its doc comment gives. A persistent hit fills the count LRU, so a same-family
-  model switch reads the disk once. With `useTokenizerCaching` on, the worker returns ids that also fill the id cache.
-  With it off, only the count crosses the worker boundary. A local `encode` also fills the count LRU. Google counts,
-  refusals, aborts, and `countLocal` leave both count caches untouched; `encode` leaves the persistent cache untouched.
+  model switch reads the disk once. Local count misses return a scalar from the worker. Only explicit `encode` calls use
+  the id cache. Google counts, refusals, aborts, `encode` and `countLocal` leave both local count caches untouched.
 - `createTokenCounter` shares Google work by text and model, including the local fallback after a non-200 response. See
   its doc comment for last-caller cancellation and the uncached fallback, and `requestGoogleCount` for the `totalTokens`
   validation and the remote deadline, which excludes queue time and the local fallback.
@@ -82,8 +81,9 @@
   persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
   tab's count LRU and the server's in-memory id LRU.
 - The server's count LRUs use fixed-size digests of `tokenCountKey` for local counts and of text and model ID for Google
-  counts. The id LRU is keyed by scope and text and bounded in bytes and entries. See the `tokens.ts` header and
-  `createTokenCounter` for the keys and the limits.
+  counts. Both reserve one entry for the latest miss and keep bounded eviction hints to reduce misses during repeated
+  history scans. Google counts remain process-local. The id LRU is keyed by scope and text and bounded in bytes and
+  entries. See the `tokens.ts` header and `createTokenCounter` for the keys and the limits.
 - `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
   hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses
   family identity and text, so two model scopes using one family can share a disk entry.

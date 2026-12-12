@@ -180,15 +180,32 @@ describe("the counter with a persistent cache", () => {
         expect(calls).toHaveLength(1);
     });
 
-    it("with caching on, a miss also fills the in-memory id cache that encode reads", async () => {
+    it("requests only the scalar on a count miss and keeps the id cache for explicit encodes", async () => {
         const { tokenizers, calls } = stubTokenizers();
         const cache = open();
         const counter = createTokenCounter({ tokenizers, countCache: cache });
         const on = scope({ useTokenizerCaching: true });
         expect(await counter.count("hello", on)).toBe(15);
+        expect(await counter.count("hello", on)).toBe(15);
+        expect(calls).toEqual([["count", "o200k_base", "hello"]]);
         expect((await counter.encode("hello", on)).length).toBe(15);
-        expect(calls).toEqual([["encode", "o200k_base", "hello"]]);
+        expect((await counter.encode("hello", on)).length).toBe(15);
+        expect(calls.slice(1)).toEqual([["encode", "o200k_base", "hello"]]);
         expect(cache.get(tokenCountKey("o200k_base", "hello"))).toBe(15);
+    });
+
+    it("keeps encodes out of the scalar caches and shares a digest across a persistent miss and write", async () => {
+        const { tokenizers } = stubTokenizers();
+        const cache = open();
+        const get = vi.spyOn(cache, "get");
+        const set = vi.spyOn(cache, "set");
+        const counter = createTokenCounter({ tokenizers, countCache: cache });
+        await counter.encode("bias", scope({ useTokenizerCaching: true }));
+        expect(cache.stats().rows).toBe(0);
+        expect(await counter.count("bias", scope())).toBe(14);
+        expect(get).toHaveBeenCalledExactlyOnceWith(tokenCountCacheKey(tokenCountKey("o200k_base", "bias")));
+        expect(set).toHaveBeenCalledTimes(1);
+        expect(set.mock.calls[0][0]).toBe(get.mock.calls[0][0]);
     });
 
     it("shares counts between models of one family and separates families", async () => {

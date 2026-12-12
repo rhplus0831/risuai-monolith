@@ -6,6 +6,7 @@ import path from "node:path";
 import { Tiktoken } from "@dqbd/tiktoken";
 import { LRUMap } from "mnemonist";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { tokenCountCacheKey } from "../data/tokenCountCache.ts";
 import { createWorkerTokenizers, LONG_TEXT_UNITS, type TokenizerWorkerPort } from "../prompt/tokenizers/workerHost.ts";
 import type { TokenizerWorkerCall } from "../prompt/tokenizers/worker.ts";
 import {
@@ -22,6 +23,7 @@ import {
     createTokenCounter,
     GOOGLE_COUNT_TIMEOUT_MS,
     TOKEN_CACHE_SIZE,
+    TOKEN_COUNT_LRU_SIZE,
     TOKEN_ID_CACHE_MAX_BYTES,
     TOKEN_ID_CACHE_MAX_ENTRY_BYTES,
     tokenCountKey,
@@ -539,10 +541,64 @@ describe("createTokenCounter", () => {
         expect(await counter.count("shared text", first)).toBe(7);
         expect(await counter.count("shared text", second)).toBe(7);
         expect(await counter.count("shared text", { ...second, useTokenizerCaching: true })).toBe(7);
-        expect(countCache.get).toHaveBeenCalledExactlyOnceWith(tokenCountKey("claude", "shared text"));
+        expect(countCache.get).toHaveBeenCalledExactlyOnceWith(
+            tokenCountCacheKey(tokenCountKey("claude", "shared text")),
+        );
         expect(count).not.toHaveBeenCalled();
         expect(tokenizers.encode).not.toHaveBeenCalled();
     });
+
+    it.each([
+        ["Google", TOKEN_CACHE_SIZE],
+        ["local", TOKEN_COUNT_LRU_SIZE],
+    ] as const)(
+        "reuses %s counts on ordered history scans larger than the %i-entry cache",
+        async (source, capacity) => {
+            const { tokenizers } = stubTokenizers();
+            let fetches = 0;
+            let reads = 0;
+            const fetchImpl: typeof fetch = async (_url, init) => {
+                fetches++;
+                const { contents } = JSON.parse(String(init?.body));
+                return Response.json({ totalTokens: Number(contents[0].parts[0].text) });
+            };
+            const countCache = {
+                get: () => {
+                    reads++;
+                    return 7;
+                },
+                set: vi.fn(),
+                close: vi.fn(),
+                stats: () => ({ rows: length }),
+            };
+            const length = capacity * 1.2;
+            const counter = createTokenCounter({ tokenizers, countCache, fetchImpl });
+            const selected =
+                source === "Google"
+                    ? scope({
+                          model: { tokenizer: LLMTokenizer.GoogleCloud, internalID: "model" },
+                          googleClaudeTokenizing: true,
+                          googleAccessToken: "test-google-key",
+                      })
+                    : scope();
+            const texts = Array.from({ length }, (_, i) => String(i));
+            const scan = async () => {
+                const results = [];
+                for (const text of texts) results.push(await counter.count(text, selected));
+                return results;
+            };
+            const work = () => (source === "Google" ? fetches : reads);
+            const first = await scan();
+            expect(work()).toBe(length);
+            for (let pass = 0; pass < 2; pass++) {
+                const before = work();
+                expect(await scan()).toEqual(first);
+                expect(work() - before).toBeLessThan(length / 2);
+                expect(work() - before).toBeGreaterThanOrEqual(length - capacity);
+            }
+            if (source === "Google") expect(reads).toBe(0);
+        },
+    );
 
     describe("with useTokenizerCaching", () => {
         it("calls the set with two arguments and rejects an aborted cache hit", async () => {
