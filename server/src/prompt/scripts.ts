@@ -68,7 +68,7 @@ export type ScriptCache = ReturnType<typeof createScriptCache>;
 
 export type SharedScriptCache = ReturnType<typeof createSharedScriptCache>;
 
-/** Server-wide LRU of pure editprocess results (including plain-text parses), keyed by SHA-256 hex digests. */
+/** Server-wide LRU of pure editprocess results and HypaV3 separator splits, keyed by SHA-256 hex digests. */
 export const createSharedScriptCache = createStringCache;
 
 function sharedScriptKey(data: string, chatID: number, scripts: customscript[], patterns: string[]): string {

@@ -13,6 +13,7 @@ import { normalizeHypaV3Presets } from "../data/normalize/collections.ts";
 import type { EmbeddingEnv } from "../prompt/embeddings.ts";
 import type { MemoryHost } from "../prompt/memory/host.ts";
 import { hypaMemoryV3 } from "../prompt/memory/hypav3.ts";
+import { createSharedScriptCache } from "../prompt/scripts.ts";
 import type { RegexOp, RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 
@@ -20,7 +21,7 @@ import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 // server normalizer) defaults invalid batch sizes, query counts, request limits,
 // gap thresholds, and non-finite numbers. Both
 // summarization loops end with an error instead of spinning when the batch does not advance (run
-// in a child process, so a broken guard cannot hang the run); and the summary chunk separator runs
+// in a child process, so a broken guard cannot hang the run); and custom summary separators run
 // on a script worker through `MemoryHost.regex`, with the worker's timeout or the chunking budget
 // returned as the memory step's error, the summaries kept, and an invalid pattern keeping the
 // former double-newline fallback without a worker call.
@@ -199,6 +200,7 @@ describe("summary chunk separator", () => {
                 embeddingsTouched = true;
                 throw new Error("no embeddings in this test");
             },
+            sharedScriptCache: createSharedScriptCache(),
             regex: (op, opts) => {
                 ops.push({ op, opts });
                 return regex(op, opts);
@@ -245,8 +247,28 @@ describe("summary chunk separator", () => {
     });
 
     describe.each(MODES)("%s", (_, experimental) => {
+        it("splits the default separator without a worker round trip per summary", async () => {
+            vi.spyOn(performance, "now").mockReturnValue(0);
+            const p = probe(async (op) => ({ value: op.input.split(new RegExp(op.pattern, op.flags)) }));
+            const summaries = Array.from({ length: 304 }, (_, i) => i + "\n\n" + SUMMARY);
+            const separator = createHypaV3Preset().settings.summaryChunkSeparator;
+            await expect(run(p, experimental, separator, summaries)).rejects.toThrow("no embeddings in this test");
+            expect(p.ops).toHaveLength(0);
+        });
+
+        it("reuses successful custom splits only for unchanged text and separator", async () => {
+            vi.spyOn(performance, "now").mockReturnValue(0);
+            const p = probe(async (op) => ({ value: op.input.split(new RegExp(op.pattern, op.flags)) }));
+            const split = (separator: string, texts: string[]) =>
+                expect(run(p, experimental, separator, texts)).rejects.toThrow("no embeddings in this test");
+            await split("/\\n+/", ["first", "second"]);
+            await split("/\\n+/", ["first", "edited"]);
+            await split("/\\n+/i", ["first", "edited"]);
+            expect(p.ops.map(({ op }) => op.input)).toEqual(["first", "second", "edited", "first", "edited"]);
+        });
+
         it.each([
-            ["\\n\\n", "\\n\\n", ""],
+            ["\\n+", "\\n+", ""],
             ["/\\n+/gi", "\\n+", "gi"],
         ])("sends the separator %s to the worker as a split", async (separator, pattern, flags) => {
             const p = probe(async (op) => ({ value: op.input.split(new RegExp(op.pattern, op.flags)) }));
@@ -276,11 +298,20 @@ describe("summary chunk separator", () => {
             expect(p.progressOpened()).toBe(false);
         });
 
+        it("rejects the local split when it consumes the chunking budget", async () => {
+            vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(100).mockReturnValue(5000);
+            const p = probe(unexpected);
+            const result = await run(p, experimental, "\\n\\n");
+            expect(result.error).toContain("5000 ms chunking budget exhausted");
+            expect(p.ops).toHaveLength(0);
+            expect(p.embeddingsTouched()).toBe(false);
+        });
+
         it("stops at the chunking budget instead of splitting every summary", async () => {
             // The step's start, the first split's budget check, then a clock past the budget.
             vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(100).mockReturnValue(6000);
             const p = probe(async () => ({ value: ["part"] }));
-            const result = await run(p, experimental, "\\n\\n", ["one", "two", "three"]);
+            const result = await run(p, experimental, "\\n+", ["one", "two", "three"]);
             expect(p.ops).toHaveLength(1);
             expect(p.ops[0].opts).toEqual({ deadlineMs: 1000 });
             expect(result.error).toBe(
@@ -298,7 +329,7 @@ describe("summary chunk separator", () => {
                 return { value: ["part"] };
             });
             // One summary: there is no later split whose pre-dispatch check could catch the overrun.
-            const result = await run(p, experimental, "\\n\\n", [SUMMARY]);
+            const result = await run(p, experimental, "\\n+", [SUMMARY]);
             expect(p.ops).toHaveLength(1);
             expect(p.ops[0].opts).toEqual({ deadlineMs: 1000 });
             expect(result.error).toBe(
@@ -317,7 +348,7 @@ describe("summary chunk separator", () => {
             vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(6000).mockReturnValue(6001);
             const p = probe(async () => ({ value: ["part"] }));
             p.host.separatorLimits = limits;
-            await expect(run(p, experimental, "\\n\\n")).rejects.toThrow("no embeddings in this test");
+            await expect(run(p, experimental, "\\n+")).rejects.toThrow("no embeddings in this test");
             // The lesser of the configured deadline and what is left of the configured budget.
             expect(p.ops.map((entry) => entry.opts)).toEqual([{ deadlineMs: 2000 }]);
             expect(p.embeddingsTouched()).toBe(true);
@@ -327,7 +358,7 @@ describe("summary chunk separator", () => {
             vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(8000);
             const p = probe(unexpected);
             p.host.separatorLimits = limits;
-            const result = await run(p, experimental, "\\n\\n", ["one", "two"]);
+            const result = await run(p, experimental, "\\n+", ["one", "two"]);
             expect(p.ops).toEqual([]);
             expect(result.error).toBe(
                 "[HypaV3] Summary chunk separator failed: Error: Summary chunk separator timed out: 8000 ms chunking budget exhausted",
@@ -344,7 +375,7 @@ describe("summary chunk separator", () => {
                 return { value: ["part"] };
             });
             within.host.separatorLimits = limits;
-            await expect(run(within, experimental, "\\n\\n")).rejects.toThrow("no embeddings in this test");
+            await expect(run(within, experimental, "\\n+")).rejects.toThrow("no embeddings in this test");
             expect(within.ops.map((entry) => entry.opts)).toEqual([{ deadlineMs: 2500 }]);
             now.mockReturnValue(0);
             const past = probe(async () => {
@@ -352,7 +383,7 @@ describe("summary chunk separator", () => {
                 return { value: ["part"] };
             });
             past.host.separatorLimits = limits;
-            const result = await run(past, experimental, "\\n\\n");
+            const result = await run(past, experimental, "\\n+");
             expect(past.ops).toHaveLength(1);
             expect(result.error).toBe(
                 "[HypaV3] Summary chunk separator failed: Error: Summary chunk separator timed out: 8000 ms chunking budget exhausted",

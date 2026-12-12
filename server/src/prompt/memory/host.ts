@@ -3,6 +3,7 @@ import type { OpenAIChat } from "../../../../shared/openai.ts";
 import type { requestDataResponse } from "../../llm/request.ts";
 import type { RegexOp, RegexOpResult } from "../../scripts/worker.ts";
 import type { EmbeddingEnv } from "../embeddings.ts";
+import type { SharedScriptCache } from "../scripts.ts";
 
 /**
  * The boundary of the server's memory algorithms: they read settings, make requests, embed, and count
@@ -54,6 +55,8 @@ export type MemoryHost = {
     recoverLocalModelFailure?(): void;
     /** A user regex on a script worker, under a per-task deadline and the run's abort signal. */
     regex(op: RegexOp, opts?: { deadlineMs?: number }): Promise<RegexOpResult>;
+    /** Successful custom summary splits share the server's bounded regex result cache. */
+    sharedScriptCache?: SharedScriptCache;
     /** HypaV3's summary separator limits; absent, the production ones (tests lengthen them). */
     separatorLimits?: HypaV3SeparatorLimits;
     /** Plain-text CBS with the same scope, budget and failure checks as `parseChatML`. */
@@ -76,8 +79,9 @@ export type MemoryHost = {
 
 /**
  * HypaV3's summary separator limits: the cumulative chunking budget of one memory step
- * (`SEPARATOR_BUDGET_MS`, 5,000 ms) and the most one split may take (`DEFAULT_REGEX_DEADLINE_MS`,
- * 1,000 ms; less when less of the budget is left).
+ * (`SEPARATOR_BUDGET_MS`, 5,000 ms) and the worker deadline for one split (`DEFAULT_REGEX_DEADLINE_MS`,
+ * 1,000 ms from worker dispatch, clamped to the remaining budget). Queue and startup time
+ * count toward the cumulative budget, which is checked again when the split returns.
  */
 export type HypaV3SeparatorLimits = { budgetMs: number; regexDeadlineMs: number };
 

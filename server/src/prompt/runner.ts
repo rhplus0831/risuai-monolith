@@ -878,6 +878,7 @@ export function createJobMemoryHost(arg: {
             }),
         embeddings: embeddingEnv,
         recoverLocalModelFailure: arg.recoverLocalModelFailure,
+        sharedScriptCache: deps.sharedScriptCache,
         regex: (op, opts) => untilAborted(deps.scriptWorkers.regex(op, opts), nativeCtx.signal),
         ...(deps.hypaV3SeparatorLimits ? { separatorLimits: deps.hypaV3SeparatorLimits } : {}),
         parse: (text) => services.parse(text, undefined),

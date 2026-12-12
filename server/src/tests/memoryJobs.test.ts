@@ -167,7 +167,7 @@ describe("HypaV3", () => {
         async () => {
             await patchSettings({ hypaV3: true });
             // A small recent share leaves summaries for the similarity search (their chunks embedded).
-            await patchHypaV3({ recentMemoryRatio: 0.1, similarMemoryRatio: 0.6 });
+            await patchHypaV3({ recentMemoryRatio: 0.1, similarMemoryRatio: 0.6, summaryChunkSeparator: "/\\n{2}/" });
             const chaId = await seedCharacter({
                 // Leave input unchanged while providing a worker call before the memory step.
                 extra: {
@@ -229,7 +229,7 @@ describe("HypaV3", () => {
                     .map((event) => (event.type === "stage" ? event.stage : event.type)),
             ).toEqual(["preparing", "memory", "preparing", "generating", "finishing", "done"]);
             const splits = regexes.mock.calls.filter(([op]) => op.op === "split");
-            regexes.mockRestore();
+            regexes.mockClear();
             expect(first.terminal?.type, JSON.stringify(first.terminal)).toBe("done");
             const made = summaries();
             // The summaries the similarity search embeds (the recent share aside) were split on a
@@ -238,7 +238,7 @@ describe("HypaV3", () => {
             expect(splits.map(([op]) => op.input)).toContain("Summary 1: events happened.\n\nPart two of 1.");
             expect(
                 splits.every(
-                    ([op, opts]) => op.pattern === "\\n\\n" && op.flags === "" && (opts?.deadlineMs ?? 0) > 1000,
+                    ([op, opts]) => op.pattern === "\\n{2}" && op.flags === "" && (opts?.deadlineMs ?? 0) > 1000,
                 ),
             ).toBe(true);
             expect(embedCalls.flatMap((call) => call.input)).toEqual(
@@ -281,16 +281,19 @@ describe("HypaV3", () => {
                 true,
             );
             expect(cacheRows()).toBeGreaterThan(0);
-            // The next send: the cached chunk vectors are not asked for again.
+            // The next send reuses both the custom split and the chunk vectors.
             upstream.length = 0;
             embedCalls.length = 0;
             const second = await job("send", chaId, { input: "Hello again", userMessageId: "u2" });
             expect(second.terminal?.type).toBe("done");
+            expect(regexes.mock.calls.some(([op]) => op.op === "split" && op.input === data.summaries[0].text)).toBe(
+                false,
+            );
             expect(
                 embedCalls.some((call) => call.input.some((text) => text.startsWith("Summary 1: events happened."))),
             ).toBe(false);
             expect(embedCalls.length).toBeGreaterThan(0);
-            await patchHypaV3({ recentMemoryRatio: 0.4, similarMemoryRatio: 0.4 });
+            await patchHypaV3({ recentMemoryRatio: 0.4, similarMemoryRatio: 0.4, summaryChunkSeparator: "\\n\\n" });
         },
         SLOW,
     );

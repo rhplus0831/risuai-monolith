@@ -14,7 +14,8 @@ import {
 } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { type BatchResult, type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
-import { DEFAULT_REGEX_DEADLINE_MS } from "../../scripts/workerPool.ts";
+import { MAX_REGEX_MATCHES, MAX_REGEX_OUTPUT_CHARS } from "../../scripts/worker.ts";
+import { DEFAULT_REGEX_DEADLINE_MS, MAX_REGEX_INPUT_CHARS } from "../../scripts/workerPool.ts";
 import {
     contextualChunkCacheKey,
     ContextualEmbeddingCountError,
@@ -54,8 +55,8 @@ import type { MemoryHost, MemoryTokenizer } from "./host.ts";
  *   similarity correction for those presets and searches with the recent messages alone.
  * - The progress store's writes are `progress` notices to the job's tab.
  * - The random selection's shuffle draws from the host's random source.
- * - `summaryChunkSeparator` is the owner's setting; valid regular expressions run on script workers
- *   with per-task deadlines and a cumulative chunking budget. Invalid patterns keep the tab's fallback.
+ * - `summaryChunkSeparator` defaults to a literal paragraph break. Custom patterns use the server's
+ *   bounded cache and script workers. Invalid patterns keep the tab's fallback.
  */
 
 interface SummaryChunk {
@@ -81,6 +82,9 @@ export const LOCAL_SUMMARIZATION_UNSUPPORTED = "Local summarization models are u
 const memoryPromptTag = "Past Events Summary";
 const summarySeparator = "\n\n";
 const SEPARATOR_BUDGET_MS = 5000;
+// A literal split of n characters yields at most n + 1 parts and n output characters.
+// Leave larger inputs to the worker, including its normal input and output checks.
+const SMALL_SPLIT_CHARS = Math.min(MAX_REGEX_INPUT_CHARS, MAX_REGEX_OUTPUT_CHARS, MAX_REGEX_MATCHES - 1);
 
 async function splitBySeparator(
     host: MemoryHost,
@@ -94,6 +98,31 @@ async function splitBySeparator(
     if (remaining <= 0) {
         throw new Error(`Summary chunk separator timed out: ${budgetMs} ms chunking budget exhausted`);
     }
+    const checkBudget = () => {
+        host.fence();
+        if (performance.now() - chunkingStartedAt >= budgetMs) {
+            throw new Error(`Summary chunk separator timed out: ${budgetMs} ms chunking budget exhausted`);
+        }
+    };
+    if ((separator === "\\n\\n" || separator === summarySeparator) && text.length <= SMALL_SPLIT_CHARS) {
+        const parts = text.split(summarySeparator);
+        checkBudget();
+        return parts;
+    }
+
+    const cache = text.length + separator.length <= SMALL_SPLIT_CHARS ? host.sharedScriptCache : undefined;
+    const key = cache
+        ? createHash("sha256")
+              .update(JSON.stringify(["hypaV3Split", separator, text]))
+              .digest("hex")
+        : "";
+    const hit = cache?.get(key);
+    if (hit !== undefined) {
+        const parts: string[] = JSON.parse(hit);
+        checkBudget();
+        return parts;
+    }
+
     let pattern = separator;
     let flags = "";
     try {
@@ -109,14 +138,20 @@ async function splitBySeparator(
         { op: "split", pattern, flags, input: text },
         { deadlineMs: Math.min(regexDeadlineMs, remaining) },
     );
-    host.fence();
-    if (performance.now() - chunkingStartedAt >= budgetMs) {
-        throw new Error(`Summary chunk separator timed out: ${budgetMs} ms chunking budget exhausted`);
-    }
+    checkBudget();
     if ("error" in result) {
         throw new Error(result.error);
     }
-    return result.value as string[];
+    const parts = result.value as string[];
+    // Capturing groups can enlarge the output or leave undefined parts that JSON would change.
+    if (
+        cache &&
+        parts.every((part) => typeof part === "string") &&
+        parts.reduce((length, part) => length + part.length, 0) <= SMALL_SPLIT_CHARS
+    ) {
+        cache.set(key, JSON.stringify(parts));
+    }
+    return parts;
 }
 
 /** Which main the scope's chat memory preset runs (`useExperimentalImpl`). */

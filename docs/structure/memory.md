@@ -320,8 +320,10 @@ lookahead starts at stored coverage and does not defer summaries.
     concurrency and requests per minute must be positive integers. Invalid values take their defaults.
     `resolveHypaV3Budget` owns the arithmetic. The oracle keeps its original ratio expressions.
   - Extend `MemoryHost`, the runner and task adapters, and the fixture's `hostOf` together. Check
-    `MemoryHost.separatorLimits` and `splitBySeparator` for server regex limits. Invalid separators use double newlines.
-    A worker error ends selection before embeddings.
+    `MemoryHost.separatorLimits` and `splitBySeparator` for server regex limits. Small summaries split locally on the
+    default double newline. Custom patterns run on script workers. Jobs and tasks reuse successful small splits by
+    separator and summary text in the [shared regex cache](server-generation.md#process-memory). Invalid patterns fall
+    back to double newlines. A worker error ends selection before embeddings.
 - Add summary metadata: the serializable types in `shared/memory.ts` (with `HypaV3Data`, `Summary`, and `DISPLAY_MODE`),
   `HypaV3Modal/types.ts`, the modal, and its child components. Keep the modal's `$derived`/`$effect.pre` patterns.
 
@@ -409,5 +411,6 @@ lookahead starts at stored coverage and does not defer summaries.
 
 - In `server/src/prompt/memory/memoryTasks.ts`, `endRunning` can publish a pending task's `queued` status after an abort
   callback already publishes it; status consumers must tolerate duplicate `queued` events for one task id.
-- HypaV3's dot products and sorts run on the server thread outside CBS limits. Summary separators use script workers.
-  The worker deadline starts at dispatch, so queueing can extend the chunking step beyond its budget.
+- HypaV3's dot products and sorts run on the server thread outside CBS limits. A summary separator's worker deadline
+  starts at dispatch. Queueing and startup count toward the cumulative 5,000 ms chunking budget. A split returning at or
+  past that budget fails selection and the send, even if the worker met its own deadline.

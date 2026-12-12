@@ -57,6 +57,7 @@ export type MemoryTaskHostDeps = {
     llm: Pick<LlmRequests, "runInJob">;
     embeddings: EmbeddingsService;
     scriptWorkers: Pick<ScriptWorkerPool, "regex">;
+    sharedScriptCache?: MemoryHost["sharedScriptCache"];
     tokens: Pick<TokenCounter, "encode" | "count">;
     rootDir: string;
     /** The CBS wall times of the task (`serverCbsLimits`; default the production ones, tests lengthen them). */
@@ -256,6 +257,7 @@ export function createMemoryTaskHost(arg: {
         completions: unavailable("openai-completions"),
         summarizer: unavailable("The local summarizer"),
         embeddings: embeddingEnv,
+        sharedScriptCache: deps.sharedScriptCache,
         regex: (op, opts) => fenced(() => untilAborted(deps.scriptWorkers.regex(op, opts), signal)),
         ...(deps.separatorLimits ? { separatorLimits: deps.separatorLimits } : {}),
         parse: (text) => parse(text),

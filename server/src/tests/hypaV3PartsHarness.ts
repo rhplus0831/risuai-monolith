@@ -19,6 +19,7 @@ import {
     planHypaV3Summaries,
     prepareHypaV3,
 } from "../prompt/memory/hypav3.ts";
+import { createSharedScriptCache } from "../prompt/scripts.ts";
 import { runRegexOp } from "../scripts/worker.ts";
 import {
     countTokens,
@@ -91,6 +92,7 @@ export function hostOf(scenario: Scenario, world: World, options: HostOptions = 
         completions: (body) => world.completions(body),
         summarizer: (text) => world.summarizer(text),
         embeddings,
+        sharedScriptCache: createSharedScriptCache(),
         regex: async (op) => runRegexOp(op),
         separatorLimits: UNHURRIED_HYPAV3_SEPARATOR,
         parse: (text) => text,

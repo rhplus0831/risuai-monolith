@@ -727,6 +727,7 @@ export function createServerContext(options: {
                   llm: llmRequests,
                   embeddings,
                   scriptWorkers,
+                  sharedScriptCache,
                   tokens: tokenCounter,
                   rootDir: options.rootDir,
                   ...(options.cbsTimeLimits ? { cbsTimeLimits: options.cbsTimeLimits } : {}),

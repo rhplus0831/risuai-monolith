@@ -20,6 +20,7 @@ import type { MemoryHost } from "../prompt/memory/host.ts";
 import { hypaMemoryV2 } from "../prompt/memory/hypav2.ts";
 import { hypaMemoryV3, LOCAL_SUMMARIZATION_UNSUPPORTED } from "../prompt/memory/hypav3.ts";
 import { supaMemory } from "../prompt/memory/supaMemory.ts";
+import { createSharedScriptCache } from "../prompt/scripts.ts";
 import { runRegexOp } from "../scripts/worker.ts";
 import {
     countTokens,
@@ -103,6 +104,7 @@ function hostOf(
         completions: (body) => world.completions(body),
         summarizer: (text) => world.summarizer(text),
         embeddings,
+        sharedScriptCache: createSharedScriptCache(),
         regex: async (op) => runRegexOp(op),
         parse: (text) => text,
         parseChatML: options.parseChatML ?? (() => null),

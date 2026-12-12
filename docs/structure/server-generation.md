@@ -358,10 +358,10 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   for memory retention and [receipts](#job-receipts) for restart recovery.
 - Epoch changes clear the kept outcomes, request index and cancellation tombstones. An old-epoch ended job stays through
   its grace. The feed's `generationSnapshot` lists only running jobs in the current epoch.
-- Generation jobs share a regex result LRU for `editprocess` (`createSharedScriptCache` and `sharedScriptKey` in
-  `server/src/prompt/scripts.ts`), consulted in `runScriptTail` after the job's own cache. Only a pure run enters it
-  ([script state](scripts-triggers.md#state)), so a script that runs CBS on markup, reads `@@repeat_back` or emits an
-  effect runs in the worker on each send. `app.ts` clears the LRU on maintenance and shutdown.
+- The server LRU (`createSharedScriptCache` in `server/src/prompt/scripts.ts`) holds [HypaV3 splits](memory.md#recipes)
+  and pure `editprocess` results. `runScriptTail` checks `sharedScriptKey` after its job cache. Scripts that parse CBS
+  markup, read `@@repeat_back` or emit effects run on a worker each send ([purity](scripts-triggers.md#state)). `app.ts`
+  clears the LRU on maintenance and shutdown.
 - See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
 
 ## Coupling
