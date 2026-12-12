@@ -5,6 +5,7 @@ import type { ChangeFeedEvent } from "../data/changeFeed.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import { DICE_TOOLS } from "../mcp/dice.ts";
+import { trimUntilPunctuation } from "../prompt/runner.ts";
 import * as resourceStores from "../data/resourceStore.ts";
 import type { ChatGroup, ChatOp } from "../../../shared/chats.ts";
 import type { requestDataResponse } from "../llm/request.ts";
@@ -44,6 +45,29 @@ import {
     streamedTexts,
     notices,
 } from "./promptRunnerHarness.ts";
+
+it("keeps whitespace after the last complete sentence without retrimming overlapping reply prefixes", () => {
+    const complete = "  Done。\t\n  ";
+    const reply = complete + "unfinished" + " \t\u00a0".repeat(64);
+    const trim = vi.spyOn(String.prototype, "trim");
+    let trimmedUnits = 0;
+    let result: string;
+    try {
+        result = trimUntilPunctuation(reply);
+        for (const input of trim.mock.contexts) {
+            if (typeof input === "string") trimmedUnits += input.length;
+        }
+    } finally {
+        trim.mockRestore();
+    }
+    expect(result).toBe(complete);
+    expect(trimmedUnits).toBeLessThanOrEqual(2 * reply.length);
+    expect(trimUntilPunctuation(complete)).toBe(complete);
+    expect(trimUntilPunctuation(" \tpart one\npart two ")).toBe(" \t");
+    expect(trimUntilPunctuation(" \u3000\n")).toBe(" \u3000\n");
+    expect(trimUntilPunctuation("No end")).toBe("");
+    expect(trimUntilPunctuation("e\u0301\nunfinished")).toBe("e\u0301\n");
+});
 
 // A send as a server job end to end (`server/src/prompt/runner.ts`): Half Streaming, reply stream
 // response checks, and in-place reply candidates.

@@ -147,79 +147,77 @@ function candidateNotice(job: RunningJob, code: CandidateNoticeCode): void {
 /** How often a streaming reply's raw text is checkpointed (the client's `CHECKPOINT_INTERVAL_MS`). */
 export const CHECKPOINT_INTERVAL_MS = 3000;
 
-/** `isLastCharPunctuation` of `src/ts/util.ts`. */
-export function isLastCharPunctuation(s: string): boolean {
-    const lastChar = s.trim().at(-1);
-    const punctuation = [
-        ".",
-        "!",
-        "?",
-        "。",
-        "！",
-        "？",
-        "…",
-        "@",
-        "#",
-        "$",
-        "%",
-        "^",
-        "&",
-        "*",
-        "(",
-        ")",
-        "-",
-        "_",
-        "+",
-        "=",
-        "{",
-        "}",
-        "[",
-        "]",
-        "|",
-        "\\",
-        ":",
-        ";",
-        "<",
-        ">",
-        ",",
-        ".",
-        "/",
-        "~",
-        "`",
-        " ",
-        "¡",
-        "¿",
-        "‽",
-        "⁉",
-        "'",
-        '"',
-    ];
-    if (
-        lastChar &&
-        !(
-            punctuation.indexOf(lastChar) !== -1 ||
-            // spacing modifier letters
-            (lastChar.charCodeAt(0) >= 0x02b0 && lastChar.charCodeAt(0) <= 0x02ff) ||
-            // combining diacritical marks
-            (lastChar.charCodeAt(0) >= 0x0300 && lastChar.charCodeAt(0) <= 0x036f) ||
-            // hebrew punctuation
-            (lastChar.charCodeAt(0) >= 0x0590 && lastChar.charCodeAt(0) <= 0x05cf) ||
-            // CJK symbols and punctuation
-            (lastChar.charCodeAt(0) >= 0x3000 && lastChar.charCodeAt(0) <= 0x303f)
-        )
-    ) {
-        return false;
-    }
-    return true;
+const replyPunctuation = new Set([
+    ".",
+    "!",
+    "?",
+    "。",
+    "！",
+    "？",
+    "…",
+    "@",
+    "#",
+    "$",
+    "%",
+    "^",
+    "&",
+    "*",
+    "(",
+    ")",
+    "-",
+    "_",
+    "+",
+    "=",
+    "{",
+    "}",
+    "[",
+    "]",
+    "|",
+    "\\",
+    ":",
+    ";",
+    "<",
+    ">",
+    ",",
+    "/",
+    "~",
+    "`",
+    "¡",
+    "¿",
+    "‽",
+    "⁉",
+    "'",
+    '"',
+]);
+
+function isReplyPunctuation(unit: string): boolean {
+    const code = unit.charCodeAt(0);
+    return (
+        replyPunctuation.has(unit) ||
+        (code >= 0x02b0 && code <= 0x02ff) || // Spacing modifier letters
+        (code >= 0x0300 && code <= 0x036f) || // Combining diacritical marks
+        (code >= 0x0590 && code <= 0x05cf) || // Hebrew punctuation
+        (code >= 0x3000 && code <= 0x303f) // CJK symbols and punctuation
+    );
 }
 
-/** `trimUntilPunctuation` of `src/ts/util.ts`. */
+/** Empty and whitespace-only replies count as terminated. */
+export function isLastCharPunctuation(s: string): boolean {
+    const last = s.trimEnd().at(-1);
+    return last === undefined || isReplyPunctuation(last);
+}
+
+/** Keep the whitespace after the last punctuation, including leading whitespace if no sentence ends. */
 export function trimUntilPunctuation(s: string): string {
-    let result = s;
-    while (result.length > 0 && !isLastCharPunctuation(result)) {
-        result = result.slice(0, -1);
+    let end = s.length;
+    // Walk each streamed snapshot backwards once. Only dropping a non-space moves the cut.
+    for (let i = s.length - 1; i >= 0; i--) {
+        const unit = s.charAt(i);
+        if (!unit.trim()) continue;
+        if (isReplyPunctuation(unit)) break;
+        end = i;
     }
-    return result;
+    return s.slice(0, end);
 }
 
 /** A non-archived character by id. */
