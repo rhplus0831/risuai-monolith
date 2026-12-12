@@ -107,7 +107,6 @@ export class MCPClient {
     url: string;
     sseEndpoint: string;
     accessToken: string | null = null;
-    sseResponses: Record<string, JsonRPC> = {};
     sseIdDone: Set<string | number> = new Set();
     protocolVersion: "2025-03-26" | "2024-11-05" = "2025-03-26";
     sses: {
@@ -120,7 +119,6 @@ export class MCPClient {
         addListener: (callback: (message: JsonRPC) => void | Promise<void>) => void;
         removeListener: (callback: (message: JsonRPC) => void | Promise<void>) => void;
     };
-    onDestroy: (() => void) | null = null;
     /**
      * Set by `destroy()`: the client starts no request, handshake, login step, or stream reader.
      * Late HTTP/SSE answers, lists, and tokens are refused by `assertOpen` with
@@ -178,7 +176,6 @@ export class MCPClient {
         url: string,
         arg: {
             accessToken?: string;
-            debug?: boolean;
         } = {},
     ) {
         this.url = url;
@@ -622,20 +619,6 @@ export class MCPClient {
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", onAbort);
         }
-    }
-
-    async getCapabilities() {
-        await this.checkHandshake();
-        return this.serverInfo?.capabilities || {};
-    }
-
-    async loadPrompt(mcpPrompt: MCPPrompt) {
-        await this.checkHandshake();
-        const d = await this.request("prompts/get", {
-            name: mcpPrompt.name,
-        });
-
-        return d;
     }
 
     /** A reconnect belongs to the client. Only the last caller leaving cancels it. */
@@ -1179,7 +1162,6 @@ export class MCPClient {
         this.sessionId = null;
         this.accessToken = null;
         this.sseEndpoint = null;
-        this.sseResponses = {};
         this.invalidateTools();
         const legacy = this.legacy;
         this.legacy = null;
@@ -1190,11 +1172,6 @@ export class MCPClient {
         }
         this.sseIdDone.clear();
         this.sses = [];
-        this.onDestroy?.();
-    }
-
-    ping() {
-        return this.request("ping");
     }
 
     /** Throws for a client `destroy()` retired (its credentials or session could replace a newer client's). */

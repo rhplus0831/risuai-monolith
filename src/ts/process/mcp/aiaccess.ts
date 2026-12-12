@@ -18,9 +18,6 @@ import type { MCPTool, RPCToolCallContent } from "./mcplib";
  * same guard across callbacks and retries, even if the registry replaces this client.
  */
 export class AIAccessClient extends MCPClientLike {
-    private directoryHandle: FileSystemDirectoryHandle | null = null;
-    private initialized: boolean = false;
-
     constructor() {
         super("internal:aiaccess");
         this.serverInfo.serverInfo.name = "AI Access Client";

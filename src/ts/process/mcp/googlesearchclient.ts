@@ -345,8 +345,4 @@ export class GoogleSearchClient extends MCPClientLike {
             return [{ type: "text", text: `Image search failed: ${errorMessage}` }];
         }
     }
-
-    destroy() {
-        this.initialized = false;
-    }
 }
