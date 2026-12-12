@@ -379,7 +379,7 @@ describe("server copies of presets and personas", () => {
 
 describe("bulk writers notify once per record they change", () => {
     it("updateSettings; a preset switch of either kind writes no record", async () => {
-        const { collectionStore, presets, settings, countNotifications } = await boot();
+        const { collectionStore, presets, selectionModule, settings, countNotifications } = await boot();
         const [, p2] = settings.presets.map((preset: any) => preset.id);
         const [, m2] = settings.modelPresets.map((preset: any) => preset.id);
         const notified = countNotifications();
@@ -395,7 +395,7 @@ describe("bulk writers notify once per record they change", () => {
         expect(notified.sort()).toEqual(["memoryTranslateMedia", "modelPresets", "modelProfiles", "presets", "ui"]);
         notified.length = 0;
         presets.changeToPreset(p2);
-        presets.changeToModelPreset(m2);
+        selectionModule.selectModelPreset(m2);
         expect(notified).toEqual([]);
     });
 

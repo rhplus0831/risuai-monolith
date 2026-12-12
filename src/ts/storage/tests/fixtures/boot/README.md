@@ -25,14 +25,15 @@ context. After answering the password prompt and waiting for `loadedStore`, it c
   `textgenWebUIStreamURL` `wss://localhost/api/`) differs from the stored `botPresets[0]`, which is a
   clone of `presetTemplate` (`maxResponse` 300, empty textgen URLs). Ids (`personas[0].id`) were
   random in the capture.
-- `default.risup`: `downloadPreset(0, "return")`. `downloadPreset` runs `saveCurrentPreset`
-  first, so the exported preset carries the effective root values (`maxResponse` 500), not the
-  dormant `botPresets[0]` payload.
+- The capture build made `default.risup` by calling `downloadPreset(0, "return")`. That version ran
+  `saveCurrentPreset` first, so the exported preset carries the effective root values (`maxResponse` 500).
 - `custom.risup`: `copyPreset(0)`, `changeToPreset` to the copy, then non-default values for
   `temperature`, `maxResponse`, `mainPrompt`, `NAIsettings` (exported as `NAISettings`),
   `reasoningEffort` (`reasonEffort`), `presetRegex` (`regex`), nested `ooba` and
   `reverseProxyOobaArgs`, `promptTemplate`, `seperateParameters` (with an `overrides` entry), and
-  the non-ASCII name `커스텀 プリセット ✓`, exported with `downloadPreset(id, "return")`.
+  the non-ASCII name `커스텀 プリセット ✓`, exported with the same return mode.
+
+The current `presetIds.test.ts` calls `downloadPreset(id)` and decodes the bytes sent to `downloadFile`.
 
 After that capture, the `theme` default `"metatron"` and the nine preset defaults
 `moduleIntergration`, `JinjaTemplate`, `jsonSchemaEnabled`, `jsonSchema`, `extractJson`,

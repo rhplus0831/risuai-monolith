@@ -77,7 +77,7 @@ import { isJsonData } from "./mutationValidation";
  * - `activePersona.<field>`: the selected persona, likewise (`name`, `icon`, `note`,
  *   `personaPrompt` with `PERSONA_DEFAULTS`, `largePortrait` as stored).
  *
- * The settings screen uses `editedPreset`, `editedModelPreset`, `editedMainProfile`/`editedSubProfile`,
+ * The settings screen uses `editedPreset`, `editedModelPreset`, `editedMainProfile`,
  * `editedPersona`, and `readEditedRoot`/`writeEditedRoot`; they resolve only the tab's selection,
  * never the open chat's binding. Chat-side readers keep the active family.
  *
@@ -779,7 +779,7 @@ export const activeModelPreset: ActiveModelPreset = buildPresetView<ActiveModelP
 );
 
 /**
- * A live profile view for an explicit slot or a slot getter (the active main/sub views). Its id
+ * A live profile view for an explicit slot or a slot getter. Its id
  * stays a profile id, and no missing profile is redirected. Defaults are read-only copies until
  * the whole field is assigned; changed writes on a missing or bare slot warn and are dropped.
  */
@@ -824,12 +824,6 @@ export function profileForSlot(
 export const activeMainProfile = profileForSlot(
     () => currentModelPresetRecord()?.mainSlot,
     () => modelPresetRecordForWrite()?.mainSlot,
-);
-
-/** The sub profile of the selected model preset, likewise. */
-export const activeSubProfile = profileForSlot(
-    () => currentModelPresetRecord()?.subSlot,
-    () => modelPresetRecordForWrite()?.subSlot,
 );
 
 function buildActivePersona(
@@ -900,12 +894,6 @@ export const editedMainProfile: ModelProfileView = profileForSlot(
     () => editedModelPresetTarget.forWrite()?.mainSlot,
 );
 
-/** The settings screen's sub profile: from the tab's selected model preset, never the open chat's binding. */
-export const editedSubProfile: ModelProfileView = profileForSlot(
-    () => resolveTabModelPreset()?.subSlot,
-    () => editedModelPresetTarget.forWrite()?.subSlot,
-);
-
 /** The settings screen's persona: the tab's selection, never the open chat's binding. */
 export const editedPersona: ActivePersona = buildActivePersona(resolveTabPersona, () =>
     untrack(() => findPersona(selection.personaId)),
@@ -914,11 +902,6 @@ export const editedPersona: ActivePersona = buildActivePersona(resolveTabPersona
 /** The settings screen's prompt preset record: the tab's selection, never the open chat's binding. */
 export function editedPresetRecord(): botPreset | undefined {
     return resolveTabPreset() as unknown as botPreset | undefined;
-}
-
-/** The settings screen's model preset record: the tab's selection, never the open chat's binding. */
-export function editedModelPresetRecord(): ModelPreset | undefined {
-    return resolveTabModelPreset();
 }
 
 /** The settings screen's persona record: the tab's selection, never the open chat's binding. */

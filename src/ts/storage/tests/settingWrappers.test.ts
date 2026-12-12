@@ -30,7 +30,7 @@ vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: stri
 import { changeLanguage, language } from "src/lang";
 import type { SettingContext, SettingItem, SettingSection } from "../../setting/types";
 import type { Database } from "../database.svelte";
-import { changeToModelPreset, changeToPreset } from "../presets.svelte";
+import { changeToPreset } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { applyRaw, recordData, setRecordWriteListener } from "../records.svelte";
@@ -395,7 +395,7 @@ describe("SettingCheck", () => {
         expect(check.onChange).toHaveBeenCalledTimes(1);
 
         profile("pb").useInstructPrompt = false;
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(box.checked).toBe(false);
         expect(check.onChange).toHaveBeenCalledTimes(1);
@@ -417,7 +417,7 @@ describe("SettingText", () => {
         expect(text.onChange).toHaveBeenCalledTimes(1);
 
         typeInto(input, "https://a3");
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(profile("pa").forceReplaceUrl).toBe("https://a3");
         expect(input.value).toBe("https://b");
@@ -595,7 +595,7 @@ describe("SettingSelect", () => {
         const visible = () => [...element.options].filter((option) => !option.disabled).map((option) => option.value);
         expect(visible()).toEqual(["chatml", "alpaca", "vicuna"]);
 
-        changeToModelPreset("b");
+        selectModelPreset("b");
         changeToPreset("b");
         flushSync();
         expect(visible()).toEqual(["chatml", "alpaca", "vicuna"]);
@@ -627,7 +627,7 @@ describe("SettingSelect", () => {
         expect(select.onChange).toHaveBeenCalledTimes(1);
         expect(select.onChange).toHaveBeenCalledWith("vicuna", expect.anything());
 
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(element.value).toBe("alpaca");
         expect(select.onChange).toHaveBeenCalledTimes(1);
@@ -760,14 +760,14 @@ describe("SettingSegmented", () => {
         segment(target, "Vicuna").click();
         expect(segmented.onChange).toHaveBeenCalledTimes(1);
 
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(active(target)).toBe("Alpaca");
         expect(segmented.onChange).toHaveBeenCalledTimes(1);
 
         // An edit and a switch in the same flush: the edit stays with the preset it was made on.
         segment(target, "ChatML").click();
-        changeToModelPreset("a");
+        selectModelPreset("a");
         flushSync();
         expect(profile("pb").instructChatTemplate).toBe("chatml");
         expect(profile("pa").instructChatTemplate).toBe("vicuna");
@@ -828,10 +828,10 @@ describe("SettingSegmented", () => {
             expect(segment(target, label)).toBeUndefined();
             expect(active(target)).toBeUndefined();
 
-            changeToModelPreset("b");
+            selectModelPreset("b");
             flushSync();
             expect(active(target)).toBe(label);
-            changeToModelPreset("a");
+            selectModelPreset("a");
             flushSync();
             expect(active(target)).toBeUndefined();
             expect(preset("a")[field]).toBe(saved);
@@ -1015,14 +1015,14 @@ describe("SettingRenderer", () => {
         expect(recordData<Record<string, unknown>>("ui")!.alwaysScrollToNewMessage).toBe(true);
         expect(settings.ui.alwaysScrollToNewMessage).toBe(true);
 
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(textarea()).not.toBeNull();
         typeInto(textarea()!, "{{ messages }}");
         expect(profile("pb").JinjaTemplate).toBe("{{ messages }}");
         expect(profile("pa").JinjaTemplate).not.toBe("{{ messages }}");
 
-        changeToModelPreset("a");
+        selectModelPreset("a");
         flushSync();
         expect(textarea()).toBeNull();
     });

@@ -564,7 +564,7 @@
                                 tabindex="0"
                                 onclick={async (e) => {
                                     e.stopPropagation();
-                                    downloadPreset(preset.id, "risupreset");
+                                    downloadPreset(preset.id);
                                 }}
                                 onkeydown={(e) => {
                                     if (e.key === "Enter" && e.currentTarget instanceof HTMLElement) {

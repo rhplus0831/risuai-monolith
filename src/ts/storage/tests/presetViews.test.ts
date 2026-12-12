@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // `selectedLoreBookPage`), and the preset actions (`presets.svelte.ts`) that changed with the layer
 // (`changeToPreset`, `applyPresetTemplate`, `copyPreset`, `importPreset`), and since the preset split
 // the model preset's own: `activeModelPreset` over the `modelPresets` collection,
-// `changeToModelPreset`, `copyModelPreset`, `removeModelPreset`, with the two selections independent of
+// `pickBinding`, `copyModelPreset`, `removeModelPreset`, with the two selections independent of
 // each other. Since the model profiles the model preset holds the slot choices, and the profile fields
 // (`maxContext`, ...) are served by `activeMainProfile` from the main slot's profile and at root;
 // `proxyKey` is removed: it is no root name, a write of it to a model preset or a profile is refused,
@@ -40,7 +40,6 @@ vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: stri
 
 import {
     applyPresetTemplate,
-    changeToModelPreset,
     changeToPreset,
     copyModelPreset,
     copyPreset,
@@ -52,29 +51,30 @@ import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { CredentialRefusedError, initializeRecords, resetRecords } from "../records.svelte";
 import { takeRecordFields } from "./takeRecordFields";
 import { selectCharacter, selection, selectLoreBookPage, selectModelPreset, selectPreset } from "../selection.svelte";
+import { pickBinding } from "../chatBindingPick";
 import { selectChat } from "../chatStore.svelte";
 import { installFlatDatabaseWithChats } from "./installFlatDatabase";
 import {
     activeMainProfile,
     activeModelPreset,
     activePreset,
-    activeSubProfile,
     currentModelPresetRecord,
     currentPresetRecord,
     editedMainProfile,
     editedModelPreset,
-    editedModelPresetRecord,
     editedPreset,
     editedPresetRecord,
     editedScope,
-    editedSubProfile,
     modelPresetRecordForWrite,
     presetRecordForWrite,
+    profileForSlot,
     readSettingsRoot,
     reconcileSelection,
     selectedLoreBookPage,
     selectedPresetIndex,
     settings,
+    tabSelectionIds,
+    writeEditedRoot,
     writeSettingsRoot,
 } from "../settingsViews.svelte";
 import { rootSnapshot } from "../snapshots.svelte";
@@ -492,7 +492,7 @@ describe("the selection indexes", () => {
     });
 });
 
-describe("changeToPreset, changeToModelPreset, and applyPresetTemplate", () => {
+describe("preset selection and applyPresetTemplate", () => {
     it("changeToPreset switches the prompt selection only: the model preset and its fields stay, and nothing is copied", () => {
         boot();
         const all = () => [preset("a"), preset("b"), modelPreset("a"), modelPreset("b"), ...modelProfiles()].map(text);
@@ -512,9 +512,9 @@ describe("changeToPreset, changeToModelPreset, and applyPresetTemplate", () => {
         expect(selection.presetId).toBe("b");
     });
 
-    it("changeToModelPreset switches the model selection only, independently of the prompt preset", () => {
+    it("the tab picker switches the model selection only, independently of the prompt preset", () => {
         boot();
-        changeToModelPreset("b");
+        expect(pickBinding("modelPresetId", "b", null)).toBe(true);
         expect(selection.modelPresetId).toBe("b");
         expect(selection.presetId).toBe("a");
         expect(modelPreset$.id).toBe("b");
@@ -537,16 +537,16 @@ describe("changeToPreset, changeToModelPreset, and applyPresetTemplate", () => {
         // The four combinations are reachable.
         changeToPreset("b");
         expect([selection.presetId, selection.modelPresetId]).toEqual(["b", "b"]);
-        changeToModelPreset("a");
+        expect(pickBinding("modelPresetId", "a", null)).toBe(true);
         expect([selection.presetId, selection.modelPresetId]).toEqual(["b", "a"]);
         expect(rootSnapshot()).toMatchObject({ temperature: 50, maxContext: 4000 });
-        changeToModelPreset("nope");
+        expect(pickBinding("modelPresetId", "nope", null)).toBe(false);
         expect(selection.modelPresetId).toBe("a");
     });
 
     it("activeModelPreset falls back to the first model preset when the selected one is gone, and drops a write meanwhile", () => {
         boot();
-        changeToModelPreset("b");
+        selectModelPreset("b");
         modelPresets().splice(1, 1);
         expect(selection.modelPresetId).toBe("b");
         expect(modelPresetRecordForWrite()).toBeUndefined();
@@ -566,7 +566,7 @@ describe("changeToPreset, changeToModelPreset, and applyPresetTemplate", () => {
 
     it("removeModelPreset removes the record, moves the selection off it, queues nothing, and never removes the last one", () => {
         boot();
-        changeToModelPreset("b");
+        selectModelPreset("b");
         expect(removeModelPreset("nope")).toBe(false);
         expect(removeModelPreset("b")).toBe(true);
         expect(modelPresets().map((entry) => entry.id)).toEqual(["a"]);
@@ -668,6 +668,8 @@ describe("edited preset views with a bound chat open", () => {
 
     it("active presets and profiles read the binding while edited views and scope read and write the tab selection", () => {
         openBoundChat();
+        const activeSub = profileForSlot(() => activeModelPreset.subSlot);
+        const editedSub = profileForSlot(() => editedModelPreset.subSlot);
         const boundBefore = plainClone([preset("b"), modelPreset("b"), profile("pb"), profile("sb")]);
         expect([
             activePreset.id,
@@ -675,28 +677,28 @@ describe("edited preset views with a bound chat open", () => {
             activeModelPreset.id,
             currentModelPresetRecord()?.id,
         ]).toEqual(["b", "b", "b", "b"]);
-        expect([activePreset.temperature, activeMainProfile.maxContext, activeSubProfile.maxContext]).toEqual([
+        expect([activePreset.temperature, activeMainProfile.maxContext, activeSub.maxContext]).toEqual([
             50, 5000, 7000,
         ]);
         expect([
             editedPreset.id,
             editedPresetRecord()?.id,
             editedModelPreset.id,
-            editedModelPresetRecord()?.id,
+            tabSelectionIds().modelPresetId,
         ]).toEqual(["a", "a", "a", "a"]);
         expect(editedScope()).toEqual({ presetId: "a", modelPresetId: "a" });
-        expect([editedPreset.temperature, editedModelPreset.name, editedMainProfile.id, editedSubProfile.id]).toEqual([
+        expect([editedPreset.temperature, editedModelPreset.name, editedMainProfile.id, editedSub.id]).toEqual([
             80,
             "A",
             "pa",
             "sa",
         ]);
-        expect([editedMainProfile.maxContext, editedSubProfile.maxContext]).toEqual([4000, 6000]);
+        expect([editedMainProfile.maxContext, editedSub.maxContext]).toEqual([4000, 6000]);
 
         editedPreset.temperature = 64;
         editedModelPreset.name = "Tab model edited";
         editedMainProfile.maxContext = 4100;
-        editedSubProfile.maxContext = 6100;
+        editedSub.maxContext = 6100;
         expect(preset("a")!.temperature).toBe(64);
         expect(modelPreset("a")!.name).toBe("Tab model edited");
         expect(profile("pa")!.maxContext).toBe(4100);
@@ -707,7 +709,7 @@ describe("edited preset views with a bound chat open", () => {
         selectPreset("b");
         selectModelPreset("b");
         expect(editedScope()).toEqual({ presetId: "b", modelPresetId: "b" });
-        expect([editedPreset.temperature, editedMainProfile.id, editedSubProfile.id]).toEqual([50, "pb", "sb"]);
+        expect([editedPreset.temperature, editedMainProfile.id, editedSub.id]).toEqual([50, "pb", "sb"]);
     });
 
     it("edited preset and profile writes with no selected record are dropped before reads repair the selection to the first records", () => {
@@ -720,7 +722,7 @@ describe("edited preset views with a bound chat open", () => {
             editedPreset.temperature = 1;
             editedModelPreset.name = "must be dropped";
             editedMainProfile.maxContext = 1;
-            editedSubProfile.maxContext = 2;
+            writeEditedRoot("subModel", "sub-b");
             expect(plainClone([presets(), modelPresets(), modelProfiles()])).toEqual(before);
             expect([selection.presetId, selection.modelPresetId]).toEqual(["gone", "gone"]);
             expect(editedPreset.temperature).toBe(80);
@@ -730,7 +732,7 @@ describe("edited preset views with a bound chat open", () => {
             expect(editedMainProfile.id).toBe("pa");
             expect(selection.modelPresetId).toBe("a");
             selectModelPreset("gone");
-            expect(editedSubProfile.id).toBe("sa");
+            expect(profileForSlot(editedModelPreset.subSlot).id).toBe("sa");
             expect(selection.modelPresetId).toBe("a");
             selectPreset("gone");
             selectModelPreset("gone");

@@ -44,7 +44,7 @@ vi.mock("src/ts/process/index.svelte", () => ({
 
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
-import { changeToModelPreset, changeToPreset, removeModelPreset } from "src/ts/storage/presets.svelte";
+import { changeToPreset, removeModelPreset } from "src/ts/storage/presets.svelte";
 import { selection, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -261,7 +261,7 @@ describe("the plugin setDatabase host setter", () => {
         // The model preset selection did not move with the prompt preset's.
         expect(mainProfile("a").maxContext).toBe(9200);
         expect(mainProfile("b").maxContext).toBe(5000);
-        changeToModelPreset("b");
+        selectModelPreset("b");
         await captured.api!.setDatabase({ maxContext: 9300 });
         expect(mainProfile("b").maxContext).toBe(9300);
         expect(mainProfile("a").maxContext).toBe(9200);
@@ -280,7 +280,7 @@ describe("the plugin setDatabase host setter", () => {
 
         // The user switches both presets while the prompt is open, then accepts.
         changeToPreset("b");
-        changeToModelPreset("b");
+        selectModelPreset("b");
         captured.confirm[0](true);
         await pending;
 
@@ -479,7 +479,7 @@ describe("the plugin setDatabase host setter", () => {
             expect(preset("a").temperature).toBe(80);
             expect(mainProfile("a").maxContext).toBe(4000);
             changeToPreset("b");
-            changeToModelPreset("b");
+            selectModelPreset("b");
             resumeRead();
             await pending;
 

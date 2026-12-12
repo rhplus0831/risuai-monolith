@@ -70,8 +70,17 @@ afterEach(() => {
 
 describe("updateSettings", () => {
     it("writes a forwarded key into the selected preset of its owner by id, and with presetId or modelPresetId into that preset after a switch", async () => {
-        const { sync, collectionStore, presets, selection, record, settings, settingsViews, activePreset } =
-            await boot();
+        const {
+            sync,
+            collectionStore,
+            presets,
+            selection,
+            selectionModule,
+            record,
+            settings,
+            settingsViews,
+            activePreset,
+        } = await boot();
         const [p1, p2] = settings.presets.map((preset: any) => preset.id);
         const [m1, m2] = settings.modelPresets.map((preset: any) => preset.id);
         // `maxContext` is a profile field written into the main slot's profile: give m2 its own main
@@ -94,7 +103,7 @@ describe("updateSettings", () => {
         expect(settings.modelPresets.every((preset: any) => !("maxContext" in preset))).toBe(true);
         // A caller that captured p1/m1 before an await writes there although p2/m2 are selected now.
         presets.changeToPreset(p2);
-        presets.changeToModelPreset(m2);
+        selectionModule.selectModelPreset(m2);
         expect(selection.presetId).toBe(p2);
         expect(selection.modelPresetId).toBe(m2);
         collectionStore.updateSettings({ temperature: 9, maxContext: 1999 }, { presetId: p1, modelPresetId: m1 });

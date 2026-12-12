@@ -6,7 +6,7 @@ import * as iris from "src/ts/iris";
 import { RisuAccessClient } from "src/ts/process/mcp/risuaccess";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
 import { selectTokenizer } from "../../../shared/tokenizerChoice.ts";
-import { activeMainProfile, activeSubProfile, settings } from "src/ts/storage/settingsViews.svelte";
+import { activeMainProfile, activeModelPreset, profileForSlot, settings } from "src/ts/storage/settingsViews.svelte";
 import { addModelProfile, setSubModelSlot } from "src/ts/storage/collectionStore.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
@@ -75,7 +75,7 @@ afterEach(async () => {
 
 it("shows the initial greeting and follows model changes with no saved dialogue", async () => {
     const preset = installFlatDatabase({ language: "en", aiModel: "gpt4o-chatgpt" });
-    const supported = activeSubProfile.id;
+    const supported = profileForSlot(activeModelPreset.subSlot).id;
     const unsupported = addModelProfile({ name: "Unsupported", modelId: "horde:::auto" });
     const notice = "It seems your current model doesn't support me responding";
     await openIris();
@@ -216,7 +216,7 @@ it.each([
 ])("uses Iris's proxy tokenizer selection for %s", async (override, family) => {
     installFlatDatabase({ language: "en", aiModel: "gpt4o", subModel: "reverse_proxy", irisDialogue: [greeting] });
     activeMainProfile.customTokenizer = "llama";
-    activeSubProfile.customTokenizer = override;
+    profileForSlot(activeModelPreset.subSlot).customTokenizer = override;
     await openIris();
     enterPrompt("Latest?");
     sendButton().click();

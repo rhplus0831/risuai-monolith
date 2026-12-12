@@ -101,7 +101,7 @@ const flush = (page: Page) =>
 /** What the tab's settings views read now (a plain copy). */
 const views = (page: Page) =>
     page.evaluate(async () => {
-        const { settings, activePreset, activeModelPreset, activeMainProfile, activeSubProfile, activePersona } =
+        const { settings, activePreset, activeModelPreset, activeMainProfile, profileForSlot, activePersona } =
             await import("/src/ts/storage/settingsViews.svelte.ts");
         const { selection } = await import("/src/ts/storage/selection.svelte.ts");
         const profile = (view: typeof activeMainProfile) => ({
@@ -116,7 +116,7 @@ const views = (page: Page) =>
                 preset: { id: activePreset.id, ...activePreset },
                 modelPreset: { id: activeModelPreset.id },
                 mainProfile: profile(activeMainProfile),
-                subProfile: profile(activeSubProfile),
+                subProfile: profile(profileForSlot(activeModelPreset.subSlot)),
                 persona: { id: activePersona.id, name: activePersona.name },
                 selection: {
                     presetId: selection.presetId,

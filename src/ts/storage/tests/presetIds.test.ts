@@ -50,7 +50,7 @@ import { detectPromptJSONType, promptConvertion } from "../../process/prompt";
 import { decodeRPack, encodeRPack } from "../../rpack/rpack_js";
 import { decryptBuffer } from "../../util";
 import type { botPreset, Database } from "../database.svelte";
-import { changeToModelPreset, changeToPreset, copyPreset, downloadPreset, importPreset } from "../presets.svelte";
+import { changeToPreset, copyPreset, downloadPreset, importPreset } from "../presets.svelte";
 import * as presetImport from "../presetImport";
 import { selection, selectModelPreset, selectPreset } from "../selection.svelte";
 import { llmSecretState } from "../llmSecrets.svelte";
@@ -88,6 +88,20 @@ async function decodeRisup(bytes: Uint8Array): Promise<Record<string, unknown>> 
     const container = decodeMsgpack(fflate.decompressSync(await decodeRPack(bytes)));
     expect(container).toMatchObject({ presetVersion: 2, type: "preset" });
     return decodeMsgpack(Buffer.from(await decryptBuffer(container.preset, "risupreset")));
+}
+
+/** Capture the file at the same download boundary used by the preset list. */
+async function downloadRisup(id: string): Promise<Uint8Array> {
+    const writer = vi.mocked(downloadFile).mockClear();
+    vi.mocked(alertNormal).mockClear();
+    await downloadPreset(id);
+    expect(writer).toHaveBeenCalledTimes(1);
+    const [filename, bytes] = writer.mock.calls[0];
+    const source = settings.presets.find((preset) => preset.id === id);
+    expect(filename).toBe(`${source?.name ?? ""}_preset.risup`);
+    expect(alertNormal).toHaveBeenCalledExactlyOnceWith(language.successExport);
+    if (!(bytes instanceof Uint8Array)) throw new Error("Expected a binary preset download");
+    return bytes;
 }
 
 /** `toEqual` ignores an own `undefined` property; the exports must not carry an `id` key at all. */
@@ -185,7 +199,7 @@ describe("the selected preset over a normalized list", () => {
         // field stays null (as `setPreset` always passed it through); the auxiliary models are the
         // selected model preset's.
         changeToPreset("nulls");
-        changeToModelPreset("nulls");
+        selectModelPreset("nulls");
         expect(activePreset.min_p).toBeNull();
         expect(activePreset.repetition_penalty).toBeNull();
         expect(activeModelPreset.auxSlots).toEqual({});
@@ -209,7 +223,7 @@ describe("the selected preset over a normalized list", () => {
             ],
         });
         changeToPreset("second");
-        changeToModelPreset("second");
+        selectModelPreset("second");
         expect(activePreset.temperature).toBe(20);
         expect(activeMainProfile.maxContext).toBe(2000);
 
@@ -245,7 +259,7 @@ describe("the selected preset over a normalized list", () => {
         expect(activeMainProfile.maxContext).toBe(2500);
         expect(settings.presets[1].temperature).toBe(26);
         // A model switch reads the other model preset and leaves the prompt selection.
-        changeToModelPreset("third");
+        selectModelPreset("third");
         expect(activeMainProfile.maxContext).toBe(3000);
         expect(activePreset.temperature).toBe(30);
         expect(selection.presetId).toBe("third");
@@ -259,11 +273,11 @@ describe("copyPreset and importPreset", () => {
         const source = { id: "ooc-source", name: "OOC preset", oocToggles };
         expect(normalizePreset(source).oocToggles).toEqual(oocToggles);
         bootWith({ botPresets: [source] });
-        const exported = await downloadPreset(source.id, "return");
-        expect((await decodeRisup(exported.buf as Uint8Array)).oocToggles).toEqual(oocToggles);
+        const exported = await downloadRisup(source.id);
+        expect((await decodeRisup(exported)).oocToggles).toEqual(oocToggles);
 
         bootWith();
-        const importedId = await importPreset({ name: "ooc.risup", data: exported.buf as Uint8Array });
+        const importedId = await importPreset({ name: "ooc.risup", data: exported });
         expect(settings.presets.find(({ id }) => id === importedId)?.oocToggles).toEqual(oocToggles);
     });
 
@@ -272,37 +286,34 @@ describe("copyPreset and importPreset", () => {
         selectPreset("");
     });
 
-    it.each([
-        ["risupreset", "MAX_PRESET_BYTES"],
-        ["return", "MAX_PRESET_BYTES"],
-        ["risupreset", "MAX_PRESET_FILE_BYTES"],
-        ["return", "MAX_PRESET_FILE_BYTES"],
-    ] as const)("refuses %s exports above %s before sharing or announcing success", async (type, limit) => {
-        bootWith();
-        const data = new TextEncoder().encode(JSON.stringify({ name: "From JSON", mainPrompt: "Some text." }));
-        const id = await importPreset({ name: "source.json", data });
-        const bytes = (await downloadPreset(id, "return")).buf as Uint8Array;
-        const size =
-            limit === "MAX_PRESET_BYTES"
-                ? fflate.decompressSync(await decodeRPack(bytes)).byteLength
-                : bytes.byteLength;
-        const reduced = vi.spyOn(presetImport, limit, "get").mockReturnValue(size - 1);
-        vi.mocked(downloadFile).mockClear();
-        vi.mocked(alertNormal).mockClear();
-        vi.mocked(alertError).mockClear();
-        try {
-            expect(await downloadPreset(id, type)).toBeUndefined();
-            expect(downloadFile).not.toHaveBeenCalled();
-            expect(alertNormal).not.toHaveBeenCalled();
-            expect(alertError).toHaveBeenCalledExactlyOnceWith(language.errors.presetExportTooLarge);
-            reduced.mockReturnValue(size);
-            const accepted = await downloadPreset(id, type);
-            expect(accepted.data.name).toBe("From JSON");
-            expect(downloadFile).toHaveBeenCalledTimes(type === "return" ? 0 : 1);
-        } finally {
-            reduced.mockRestore();
-        }
-    });
+    it.each(["MAX_PRESET_BYTES", "MAX_PRESET_FILE_BYTES"] as const)(
+        "refuses .risup exports above %s before downloading or announcing success",
+        async (limit) => {
+            bootWith();
+            const data = new TextEncoder().encode(JSON.stringify({ name: "From JSON", mainPrompt: "Some text." }));
+            const id = await importPreset({ name: "source.json", data });
+            const bytes = await downloadRisup(id);
+            const size =
+                limit === "MAX_PRESET_BYTES"
+                    ? fflate.decompressSync(await decodeRPack(bytes)).byteLength
+                    : bytes.byteLength;
+            const reduced = vi.spyOn(presetImport, limit, "get").mockReturnValue(size - 1);
+            vi.mocked(downloadFile).mockClear();
+            vi.mocked(alertNormal).mockClear();
+            vi.mocked(alertError).mockClear();
+            try {
+                expect(await downloadPreset(id)).toBeUndefined();
+                expect(downloadFile).not.toHaveBeenCalled();
+                expect(alertNormal).not.toHaveBeenCalled();
+                expect(alertError).toHaveBeenCalledExactlyOnceWith(language.errors.presetExportTooLarge);
+                reduced.mockReturnValue(size);
+                const accepted = await decodeRisup(await downloadRisup(id));
+                expect(accepted.name).toBe("From JSON");
+            } finally {
+                reduced.mockRestore();
+            }
+        },
+    );
 
     it.each(["risup", "risupreset"])("refuses a valid .%s that expands past the import budget", async (extension) => {
         bootWith();
@@ -329,8 +340,8 @@ describe("copyPreset and importPreset", () => {
         "refuses .$extension with presetVersion $presetVersion and type $type without importing or throwing",
         async ({ extension, presetVersion, type }) => {
             bootWith({ botPresets: [{ id: "source", name: "Source", temperature: 33 }] });
-            const exported = await downloadPreset("source", "return");
-            const container = decodeMsgpack(fflate.decompressSync(await decodeRPack(exported.buf as Uint8Array)));
+            const exported = await downloadRisup("source");
+            const container = decodeMsgpack(fflate.decompressSync(await decodeRPack(exported)));
             const compressed = fflate.compressSync(encodeMsgpack({ ...container, presetVersion, type }));
             const data = extension === "risup" ? await encodeRPack(compressed) : compressed;
             const before = plainClone(settings.presets);
@@ -382,15 +393,11 @@ describe("copyPreset and importPreset", () => {
         expect(Object.hasOwn(imported, "archived")).toBe(false);
     });
 
-    it("neither export format carries `archived`, so a shared file never arrives hidden in the recipient's archive", async () => {
+    it("a .risup export omits the archive flag so a shared file arrives active", async () => {
         bootWith({ botPresets: [{ id: "source", name: "Source", temperature: 33, archived: true }] });
-        const risup = await downloadPreset("source", "return");
-        expect(ownKeys(risup.data)).not.toContain("archived");
-        expect(ownKeys(risup.data)).toEqual([...EXPORTED_KEYS, "maxContext"].sort());
-        const decoded = await decodeRisup(risup.buf as Uint8Array);
+        const decoded = await decodeRisup(await downloadRisup("source"));
         expect(ownKeys(decoded)).not.toContain("archived");
-        const json = await downloadPreset("source", "json");
-        expect(ownKeys(json.data)).not.toContain("archived");
+        expect(ownKeys(decoded)).toEqual([...EXPORTED_KEYS, "maxContext"].sort());
         // The stored record keeps it: only the file leaves it out.
         expect(settings.presets[0].archived).toBe(true);
     });
@@ -481,18 +488,15 @@ describe(".risup round trip against the captured fixtures", () => {
             expect(imported.id).toMatch(UUID_V4);
             expect(imported.name).toBe(fixture.name);
 
-            const exported = await downloadPreset(imported.id, "return");
-            expect(exported.buf).toBeInstanceOf(Uint8Array);
-            expect(ownKeys(exported.data)).not.toContain("id");
+            const decoded = await decodeRisup(await downloadRisup(imported.id));
             // A prompt preset file: no credential, and no model field
             // but the compatibility `maxContext`: the main model's effective size, here the main
             // profile's since the override is off.
             for (const key of ["openAIKey", "proxyKey", "forceReplaceUrl", "aiModel"]) {
-                expect(Object.hasOwn(exported.data, key), key).toBe(false);
+                expect(Object.hasOwn(decoded, key), key).toBe(false);
             }
-            expect(exported.data.maxContext).toBe(activeMainProfile.maxContext);
+            expect(decoded.maxContext).toBe(activeMainProfile.maxContext);
 
-            const decoded = await decodeRisup(exported.buf as Uint8Array);
             expect(ownKeys(decoded)).not.toContain("id");
             expect(decoded).toEqual(exportOf(fixture));
             // The import itself, apart from the id, is the fixture preset's prompt fields: the
@@ -564,8 +568,8 @@ describe(".risup compatibility with the legacy reader", () => {
             expect(presetTemplate.maxContext).toBe(4000);
 
             await importPreset({ name, data: readFixture(name) });
-            const first = await downloadPreset(settings.presets[1].id, "return");
-            const decodedFirst = await decodeRisup(first.buf as Uint8Array);
+            const first = await downloadRisup(settings.presets[1].id);
+            const decodedFirst = await decodeRisup(first);
             // The export carries exactly the prompt keys (`name`, `image`, `PROMPT_PRESET_FIELDS`)
             // and the compatibility `maxContext`, an unset one as an explicit `undefined`.
             // `toStrictEqual` distinguishes a missing key from an `undefined` one (`toEqual` does not).
@@ -575,15 +579,15 @@ describe(".risup compatibility with the legacy reader", () => {
                 expect(Object.hasOwn(decodedFirst, key), key).toBe(true);
                 expect(decodedFirst[key], key).toBeUndefined();
             }
-            expect(Object.hasOwn(first.data, "proxyKey")).toBe(false);
-            expect(Object.hasOwn(first.data, "openAIKey")).toBe(false);
+            expect(Object.hasOwn(decodedFirst, "proxyKey")).toBe(false);
+            expect(Object.hasOwn(decodedFirst, "openAIKey")).toBe(false);
 
             // A second import/export cycle of the new export is a fixed point: the export's own
             // size (seeded on the first import) is kept, the flag stays off.
-            await importPreset({ name, data: first.buf as Uint8Array });
+            await importPreset({ name, data: first });
             expect(settings.presets).toHaveLength(3);
-            const second = await downloadPreset(settings.presets[2].id, "return");
-            expect(await decodeRisup(second.buf as Uint8Array)).toStrictEqual(exportOf(fixture, 12345));
+            const second = await downloadRisup(settings.presets[2].id);
+            expect(await decodeRisup(second)).toStrictEqual(exportOf(fixture, 12345));
 
             // The legacy reader stores the same prompt fields from the new export as from the
             // fixture: in particular `promptPreprocess` stays `undefined` (its working value kept),
@@ -609,25 +613,28 @@ describe(".risup compatibility with the legacy reader", () => {
         });
     }
 
-    it("the JSON export drops the unset fields, as the legacy JSON export did (JSON has no undefined)", async () => {
+    it("an import of legacy JSON takes the template default where JSON dropped an unset field", async () => {
         bootWith();
         await importPreset({ name: "default.risup", data: readFixture("default.risup") });
-        const exported = await downloadPreset(settings.presets[1].id, "json");
-        // The `.json` path hands the same object to the file writer; its JSON text has no unset key.
-        const text = JSON.stringify(exported.data);
-        expect(Object.hasOwn(exported.data, "promptPreprocess")).toBe(true);
-        expect(JSON.parse(text)).not.toHaveProperty("promptPreprocess");
-        expect(JSON.parse(text)).not.toHaveProperty("id");
-        expect(JSON.parse(text)).not.toHaveProperty("aiModel");
-        expect(JSON.parse(text).maxContext).toBe(activeMainProfile.maxContext);
+        const decoded = await decodeRisup(await downloadRisup(settings.presets[1].id));
+        expect(Object.hasOwn(decoded, "promptPreprocess")).toBe(true);
+        const text = JSON.stringify(decoded);
+        const legacy = JSON.parse(text);
+        expect(legacy).not.toHaveProperty("promptPreprocess");
+        expect(legacy).not.toHaveProperty("id");
+        expect(legacy).not.toHaveProperty("aiModel");
+        expect(legacy.maxContext).toBe(activeMainProfile.maxContext);
+        const id = await importPreset({ name: "legacy.json", data: new TextEncoder().encode(text) });
+        const imported = settings.presets.find((preset) => preset.id === id);
+        expect(imported?.promptPreprocess).toBe(false);
     });
 });
 
 // The prompt preset's context size override in the files (`maxContextOverride`,
 // `maxContextOverrideSize`; `maxContextOverrideOf` in `shared/sections.ts`): an import turns it on
 // only from a file's own flag and takes the file's own size when that is a finite number above 0,
-// else the file's upstream `maxContext` (the template's 4000 when the file lacks it); an export of
-// either format carries upstream's `maxContext` as the effective size, never 0.
+// else the file's upstream `maxContext` (the template's 4000 when the file lacks it); a .risup export
+// carries upstream's `maxContext` as the effective size, never 0.
 describe("the context size override in import and export", () => {
     beforeEach(() => {
         selectPreset("");
@@ -686,7 +693,7 @@ describe("the context size override in import and export", () => {
         expect(zero.maxContextOverrideSize).toBe(0);
     });
 
-    it("an export of either format carries the effective size as maxContext: the override when on and above 0, else the current main profile's, else 4000; the settings root stays the profile's", async () => {
+    it("a .risup export uses the effective context size and leaves the profile unchanged", async () => {
         bootWith({
             botPresets: [
                 { id: "on", name: "on", maxContextOverride: true, maxContextOverrideSize: 9000 },
@@ -700,25 +707,22 @@ describe("the context size override in import and export", () => {
         expect(readSettingsRoot("maxContext")).toBe(7000);
         expect(activeMainProfile.maxContext).toBe(7000);
 
-        const json = async (id: string) => JSON.parse(JSON.stringify((await downloadPreset(id, "json")).data));
-        const risup = async (id: string) => decodeRisup((await downloadPreset(id, "return")).buf as Uint8Array);
-
-        expect((await json("on")).maxContext).toBe(9000);
-        expect((await risup("on")).maxContext).toBe(9000);
-        expect((await json("on")).maxContextOverride).toBe(true);
-        expect((await json("on")).maxContextOverrideSize).toBe(9000);
+        const risup = async (id: string) => decodeRisup(await downloadRisup(id));
+        expect(await risup("on")).toMatchObject({
+            maxContext: 9000,
+            maxContextOverride: true,
+            maxContextOverrideSize: 9000,
+        });
         // The export of a preset that is not the selected one still reads the current main profile.
-        expect((await json("zero")).maxContext).toBe(7000);
         expect((await risup("zero")).maxContext).toBe(7000);
-        expect((await json("off")).maxContext).toBe(7000);
         expect((await risup("off")).maxContext).toBe(7000);
 
         // Never 0: a profile whose size is 0 (the editor allows it) exports the schema default.
         activeMainProfile.maxContext = 0;
-        expect((await json("off")).maxContext).toBe(PRESET_DEFAULTS.maxContext);
+        expect((await risup("off")).maxContext).toBe(PRESET_DEFAULTS.maxContext);
         expect((await risup("zero")).maxContext).toBe(PRESET_DEFAULTS.maxContext);
         expect(PRESET_DEFAULTS.maxContext).toBe(4000);
-        expect((await json("on")).maxContext).toBe(9000);
+        expect((await risup("on")).maxContext).toBe(9000);
         // The export never writes the profile.
         expect(activeMainProfile.maxContext).toBe(0);
         expect(settings.presets.find((preset) => preset.id === "zero")!.maxContextOverrideSize).toBe(0);

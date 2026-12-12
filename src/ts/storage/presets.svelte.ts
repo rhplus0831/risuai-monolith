@@ -52,13 +52,6 @@ export function changeToPreset(id: string) {
     }
 }
 
-/** Selects model preset `id` for this client. */
-export function changeToModelPreset(id: string) {
-    if (settings.modelPresets?.some((preset) => preset.id === id)) {
-        selectModelPreset(id);
-    }
-}
-
 /** Copies model preset `id` under a new id, keeping its profile references. Returns the new id. */
 export function copyModelPreset(id: string): string | undefined {
     const presets = settings.modelPresets;
@@ -131,24 +124,20 @@ async function encodePresetFile(preset: Record<string, unknown>): Promise<Uint8A
 }
 
 /**
- * Exports prompt preset `id` as a `.json` or `.risup` file (`return`: the data and the `.risup`
- * bytes, nothing downloaded): `name`, `image`, and every `PROMPT_PRESET_FIELDS` field; no id,
- * `archived`, or credential. Its one model field is upstream RisuAI's `maxContext`: the preset's
+ * Downloads prompt preset `id` as a `.risup` file with `name`, `image`, and every
+ * `PROMPT_PRESET_FIELDS` field. It omits the id, `archived`, and credentials.
+ * Its one model field is upstream RisuAI's `maxContext`. This uses the preset's
  * context size override (`maxContextOverrideOf`), else the main profile the views resolve now
  * (`editedMainProfile`) when its `maxContext` is above 0, else the `PRESET_DEFAULTS` value.
  */
-export async function downloadPreset(id: string, type: "json" | "risupreset" | "return" = "json") {
+export async function downloadPreset(id: string) {
     const source = settings.presets.find((preset) => preset.id === id);
     if (!source) {
         return;
     }
     const stored = plainClone(source) as unknown as Record<string, unknown>;
-    // A prompt preset file: `name`, `image`, and every prompt field, an unset one as an explicit
-    // `undefined`, as the export did before the settings were split into section records (the JSON
-    // copy drops them): an importer spreads `presetTemplate` under the file, so an absent key would take the
-    // template's value instead (`promptPreprocess: false`). No id, no credential, and one model
-    // field: `maxContext`, which upstream RisuAI applies on a preset switch, as the main model's
-    // effective size (the override, else the main profile's; never 0, which caps every prompt).
+    // Keep unset fields as explicit `undefined` keys. An importer spreads `presetTemplate` under the
+    // file, so an absent key would take the template's value instead (`promptPreprocess: false`).
     const pres: Record<string, unknown> = {};
     for (const field of [...PRESET_RECORD_FIELDS, ...PROMPT_PRESET_FIELDS]) {
         pres[field] = stored[field];
@@ -156,32 +145,14 @@ export async function downloadPreset(id: string, type: "json" | "risupreset" | "
     const profileContext = editedMainProfile.maxContext;
     pres.maxContext =
         maxContextOverrideOf(stored) ?? (isPositiveSize(profileContext) ? profileContext : PRESET_DEFAULTS.maxContext);
-    const fileName = typeof pres.name === "string" ? pres.name : "";
-
-    if (type === "json") {
-        downloadFile(fileName + "_preset.json", Buffer.from(JSON.stringify(pres, null, 2)));
-    } else if (type === "risupreset" || type === "return") {
-        const buf = await encodePresetFile(pres);
-        if (!buf) {
-            alertError(language.errors.presetExportTooLarge);
-            return;
-        }
-        if (type === "risupreset") {
-            downloadFile(fileName + "_preset.risup", buf);
-        } else {
-            return {
-                data: pres,
-                buf,
-            };
-        }
+    const buf = await encodePresetFile(pres);
+    if (!buf) {
+        alertError(language.errors.presetExportTooLarge);
+        return;
     }
-
+    const fileName = typeof pres.name === "string" ? pres.name : "";
+    downloadFile(fileName + "_preset.risup", buf);
     alertNormal(language.successExport);
-
-    return {
-        data: pres,
-        buf: null,
-    };
 }
 
 /**

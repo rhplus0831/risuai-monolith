@@ -56,8 +56,8 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
   `downloadPreset`, `applyPresetTemplate`, `copyModelPreset`, `removeModelPreset`).
 - For `.risup` and `.risupreset`, `importPreset` accepts files up to 17 MiB. `inflatePreset` in
   `src/ts/storage/presetImport.ts` streams up to 16 MiB of MessagePack, leaving room on disk for compression overhead on
-  encrypted bytes. `downloadPreset` enforces both limits on `.risup` exports, including returned bytes. JSON files are
-  unchanged. `characterURLImport` removes the `#import_preset=` fragment before decoding it.
+  encrypted bytes. `downloadPreset` writes a `.risup` file and enforces both limits. JSON imports skip these limits.
+  `characterURLImport` removes the `#import_preset=` fragment before decoding it.
 - `src/ts/storage/llmSecrets.svelte.ts`: masked state per write-only kind and the one credential write queue
   (`setSecret`, `clearSecret`, `deleteEntrySecret`, `setMaskedSecrets`, `mirrorFields`), each op tagged with its kind.
   `secretStatus` applies queued writes over the mask. `auxSecretSet` in `src/ts/storage/auxSecrets.ts` reads it for a

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // of every other name, `selectedLoreBookPage`, and the registry functions over the real context:
 // every registry item's binding read and written through the views, `getValue`/`bindPath`/`bindKey`
 // precedence, a `bindPath` into a `null` container, and the custom quote items. `activeModelPreset`
-// serves the slot fields, `activeMainProfile`/`activeSubProfile` the slots' profiles, and the model
+// serves the slot fields, `profileForSlot` each slot's profile, and the model
 // root names are derived: `aiModel`/`subModel`/`seperateModels` the slots' model ids, the profile
 // fields the main profile's.
 
@@ -44,7 +44,7 @@ vi.mock("../../translator/translator", () => ({
 
 import { characterList } from "../characterStore.svelte";
 import type { Database } from "../database.svelte";
-import { changeToModelPreset, changeToPreset } from "../presets.svelte";
+import { changeToPreset } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
 import { recordData, setRecordWriteListener, trackedRecord, type RecordKind } from "../records.svelte";
 import {
@@ -62,7 +62,6 @@ import {
     ACTIVE_PRESET_FIELDS,
     activeMainProfile,
     activeModelPreset,
-    activeSubProfile,
     activePersona,
     activePreset,
     currentModelPresetRecord,
@@ -71,6 +70,7 @@ import {
     isSettingsRootKey,
     missingScopeTarget,
     PresetTargetGoneError,
+    profileForSlot,
     readEditedRoot,
     readSettingsRoot,
     scopedPresetRoot,
@@ -541,9 +541,10 @@ describe("activeModelPreset", () => {
         expect(activeMainProfile.localNetworkMode).toBe(false);
         // A missing profile field reads its default; the sub slot's profile has its own view.
         expect(activeMainProfile.forceReplaceUrl).toBe(PRESET_DEFAULTS.forceReplaceUrl);
-        expect(activeSubProfile.id).toBe("sub");
-        expect(activeSubProfile.modelId).toBe("model-sub");
-        expect(activeSubProfile.maxContext).toBe(PRESET_DEFAULTS.maxContext);
+        const subProfile = profileForSlot(activeModelPreset.subSlot);
+        expect(subProfile.id).toBe("sub");
+        expect(subProfile.modelId).toBe("model-sub");
+        expect(subProfile.maxContext).toBe(PRESET_DEFAULTS.maxContext);
         expect(readSettingsRoot("subModel")).toBe("model-sub");
         // The prompt fields, `image`, `proxyKey`, and the profile fields are not served by the model
         // preset view; the profile view serves no slot or prompt field.
@@ -593,7 +594,7 @@ describe("activeModelPreset", () => {
         expect(activeModelPreset.id).toBe("a");
         expect(activeMainProfile.maxContext).toBe(4100);
         expect(activePreset.id).toBe("b");
-        changeToModelPreset("b");
+        selectModelPreset("b");
         expect(activeModelPreset.id).toBe("b");
         expect(activeMainProfile.maxContext).toBe(5000);
         expect(activePreset.id).toBe("b");
@@ -618,7 +619,7 @@ describe("activeModelPreset", () => {
         profile("pa").maxContext = 4001;
         flushSync();
         expect(probe.seen).toEqual([4000, 4001]);
-        changeToModelPreset("b");
+        selectModelPreset("b");
         flushSync();
         expect(probe.seen).toEqual([4000, 4001, 5000]);
         // A prompt switch is no read of the model preset.
@@ -631,7 +632,7 @@ describe("activeModelPreset", () => {
         });
         expect(writer.runs()).toBe(1);
         expect(profile("pb").maxContext).toBe(9100);
-        changeToModelPreset("a");
+        selectModelPreset("a");
         flushSync();
         expect(writer.runs()).toBe(1);
         expect(profile("pa").maxContext).toBe(4001);
@@ -952,7 +953,7 @@ describe("readSettingsRoot / writeSettingsRoot", () => {
 describe("scopedPresetRoot (a request's captured pair)", () => {
     it("reads a forwarded root name from the owner of the captured pair, whatever is selected, and from the selection without a scope", () => {
         changeToPreset("b");
-        changeToModelPreset("b");
+        selectModelPreset("b");
         const captured = { presetId: "a", modelPresetId: "a" };
         expect(scopedPresetRoot(captured, "temperature")).toBe(80);
         expect(scopedPresetRoot(captured, "aiModel")).toBe("model-a");
@@ -973,7 +974,7 @@ describe("scopedPresetRoot (a request's captured pair)", () => {
     // refused, never redirected to the selection.
     it("never reads the selection for a captured pair whose record is gone", () => {
         changeToPreset("b");
-        changeToModelPreset("b");
+        selectModelPreset("b");
         trackedRecord<any[]>("modelPresets")!.splice(0, 1);
         const captured = { presetId: "a", modelPresetId: "a" };
         expect(() => scopedPresetRoot(captured, "aiModel")).toThrow(PresetTargetGoneError);
@@ -1133,7 +1134,7 @@ describe("the registry over the views", () => {
         expect(timeout.condition!(ctx)).toBe(false);
         changeToPreset("b");
         expect(timeout.condition!(ctx)).toBe(false);
-        changeToModelPreset("b");
+        selectModelPreset("b");
         expect(timeout.condition!(ctx)).toBe(true);
         // The registry writes a profile key into the selected model preset's main profile by its root name.
         setSettingValue({ ...timeout, onChange: undefined }, 123, ctx);
