@@ -1458,14 +1458,15 @@ async function requestNovelList(arg: RequestDataArgumentExtended): Promise<reque
     if (!response.ok) {
         return {
             type: "fail",
-            result: response.data,
+            result: typeof response.data === "string" ? response.data : JSON.stringify(response.data),
         };
     }
 
-    if (response.data.error) {
+    const error = response.data.error;
+    if (error) {
         return {
             type: "fail",
-            result: `${response.data.error.replace("token", "api key")}`,
+            result: typeof error === "string" ? error.replace("token", "api key") : JSON.stringify(error),
         };
     }
 

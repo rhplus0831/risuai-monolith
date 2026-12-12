@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { getEventListeners } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1327,6 +1328,46 @@ describe("a request's row (over the request layer)", () => {
             JSON.stringify({ choices: [{ message: { role: "assistant", content: "done" } }] }),
         ];
         expect(row.responseBytes).toBe(utf8(answers[0]) + utf8(answers[1]));
+        await registry.dispose();
+    });
+
+    it.each([401, 200])("ends the job request and redacts a structured NovelList error (HTTP %i)", async (status) => {
+        const key = "novellist-SENTINEL";
+        const records = makeRecords({ preset: { aiModel: "novellist" }, secrets: { novellistAPI: key } });
+        const { registry, history } = harness(records, () =>
+            json({ error: { code: "invalid_api_key", message: `Rejected ${key}` } }, status),
+        );
+        const spec = jobSpec(records);
+        const result = await registry.runInJob(spec);
+        expect(registry.liveIds()).toEqual([]);
+        expect(getEventListeners(spec.signal, "abort")).toHaveLength(0);
+        const row = newest(history);
+        expect(result).toMatchObject({
+            type: "fail",
+            result: expect.stringContaining("Rejected [redacted]"),
+            request: { id: row.id, providerCode: "invalid_api_key" },
+        });
+        expect(row).toMatchObject({
+            jobId: spec.jobId,
+            status: "error",
+            completedAt: expect.any(Number),
+            httpStatus: status,
+            providerCode: "invalid_api_key",
+            error: result.result,
+            exchanges: [{ response: expect.stringContaining("Rejected [redacted]") }],
+        });
+        expect(JSON.stringify([result, row])).not.toContain(key);
+        await registry.dispose();
+    });
+
+    it("keeps NovelList HTTP error text and rewrites token only in a provider error message", async () => {
+        const records = makeRecords({ preset: { aiModel: "novellist" } });
+        const { registry } = harness(records, (_call, index) =>
+            index === 0 ? new Response("Invalid token", { status: 401 }) : json({ error: "Invalid token" }),
+        );
+        const spec = jobSpec(records);
+        expect(await registry.runInJob(spec)).toMatchObject({ type: "fail", result: "Invalid token" });
+        expect(await registry.runInJob(spec)).toMatchObject({ type: "fail", result: "Invalid api key" });
         await registry.dispose();
     });
 
