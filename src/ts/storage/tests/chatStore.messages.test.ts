@@ -738,30 +738,38 @@ describe("message positions", () => {
         expect(ids(chat.findChat(ref))).toEqual(["a", "inserted", "renamed", "c", "new-tail"]);
     });
 
-    it("reactive missing-id reads find an appended row in effects and derived values", async () => {
-        const { chat, ref } = await boot();
+    it.each([
+        { placement: "at the tail", anchor: undefined, expectedPosition: 3 },
+        { placement: "between a and b", anchor: { after: "a" }, expectedPosition: 1 },
+    ])("updates reactive reads when a missing id is inserted $placement", async ({ anchor, expectedPosition }) => {
+        const { chat, ref, server } = await boot();
         const { createProbe } = await import("./reactiveProbe.svelte");
         const { flushSync } = await import("svelte");
         // Start with a cached index so the reads depend on the miss itself.
         expect(chat.messagePositionOf(ref, "a")).toBe(0);
         const position = createProbe(() => chat.messagePositionOf(ref, "later"));
+        const derivedPosition = createProbe(position.derived);
         const row = createProbe(() => chat.heldMessageById(ref, "later"));
         try {
             expect(position.seen).toEqual([-1]);
+            expect(derivedPosition.seen).toEqual([-1]);
             expect(position.derived()).toBe(-1);
             expect(row.seen).toEqual([undefined]);
             expect(row.derived()).toBeUndefined();
 
-            chat.appendMessage(ref, m("later", "Now present"));
+            chat.appendMessage(ref, m("later", "Now present"), { anchor });
             flushSync();
 
-            expect(position.seen).toEqual([-1, 3]);
-            expect(position.derived()).toBe(3);
+            expect(position.seen).toEqual([-1, expectedPosition]);
+            expect(derivedPosition.seen).toEqual([-1, expectedPosition]);
+            expect(position.derived()).toBe(expectedPosition);
             expect(row.seen).toEqual([undefined, m("later", "Now present")]);
             expect(row.derived()).toEqual(m("later", "Now present"));
         } finally {
+            derivedPosition.dispose();
             position.dispose();
             row.dispose();
+            server.close();
         }
     });
 
