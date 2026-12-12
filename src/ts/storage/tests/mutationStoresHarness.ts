@@ -95,8 +95,18 @@ async function loadMutationGraph(also?: () => Promise<unknown>) {
 
 export async function bootMutations(install: (server: StoreBackedServer) => void) {
     const fake = await StoreBackedServer.create();
-    // The test file's `authFetch` mock reads the server from its hoisted holder: install it first.
-    install(fake);
+    try {
+        // The test file's `authFetch` mock reads the server from its hoisted holder: install it first.
+        install(fake);
+        return await bootTab(fake);
+    } catch (error) {
+        // A rejected boot returns no handle for the caller to close.
+        fake.close();
+        throw error;
+    }
+}
+
+async function bootTab(fake: StoreBackedServer) {
     fake.set("presets", "main", [{ name: "p1" }, { name: "p2" }]);
     fake.set("modelPresets", "main", [{ name: "m1" }, { name: "m2" }]);
     fake.set("modules", "main", []);
@@ -158,9 +168,8 @@ export async function bootMutations(install: (server: StoreBackedServer) => void
         await tick();
         await sync.flushResources();
     } catch (error) {
-        // The caller has no boot result to clean up. Keep any other tabs in this test running.
+        // Stop only this tab before its store closes. Other tabs in the test may still be running.
         sync.stopResourceSync();
-        fake.close();
         throw error;
     }
     fake.requests.length = 0;
