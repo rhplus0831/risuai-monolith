@@ -200,7 +200,8 @@ import { writerGreeting, windowStillConfirmed, type WriterCeiling, type WriterWi
  * - A historical write (`historical`, a backfill or a live window before stored evidence) leaves current
  *   state alone: it merges into no later event, rewrites no scene, moves no thread, and neither patches
  *   nor adds outgoing links to pages in `frozenPages`. Relationship shifts remain event evidence. New
- *   pages outside the frozen set still take patches and links.
+ *   pages outside the frozen set still take patches and links. Earlier evidence can add holders and
+ *   sources to a live fact without rewriting its content or changing its recency.
  * - Custom prompts: under the preset's `fineTuning`, its own ChatML is each call's whole frame
  *   (`parseCustomFrame`), with the same slots and the same validation of the answer. The run and its
  *   receipts carry `customPrompt`, a stored input is replayed only under the same mode, and a frame that
@@ -1595,6 +1596,7 @@ export function createStructuredWriter(
                 !admission.repeated && admission.event.knowledge.length > 0
                     ? applyEventFacts({
                           facts: liveFacts,
+                          preserveCurrent: arg.historical !== undefined && !isRebuildTrigger(arg.trigger),
                           event: admission.event,
                           livePages: new Set(
                               [...pages, ...plan.created].filter(({ type }) => type !== "scene").map(({ id }) => id),

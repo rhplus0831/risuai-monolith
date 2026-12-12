@@ -787,6 +787,50 @@ describe("structured memory tasks", () => {
         }
     });
 
+    it("adds evidence and holders from an earlier window without replacing a later fact", async () => {
+        const t = structuredHarness();
+        const later = event("later", [
+            { messageId: "m4", index: 3, hash: messageSourceHash(t.chat("k1")!.message[3]) },
+        ]);
+        const fact = {
+            id: "return",
+            fact: "Cara returned to the castle.",
+            visibility: "common" as const,
+            subjectPageId: "castle",
+            holders: [],
+            quote: "Char line 4 of the story.",
+            axes: { persistence: 1, change: 1, reach: 1 },
+            grade: 3,
+            provenance: [later.id],
+            sources: later.sources,
+            locked: false,
+            updatedAt: 1,
+        };
+        writeMemory(t.store, "c", "k1", {
+            events: [later],
+            pages: memoryRecords(["farm", "castle", "cara"]).pages,
+            facts: [fact],
+        });
+        const earlier = {
+            pageId: "cara",
+            factId: fact.id,
+            fact: "Cara will return to the farm.",
+            subjectPageId: "farm",
+            quote: "Char line 2 of the story.",
+            stance: "knows" as const,
+            axes: { persistence: 2, change: 2, reach: 2 },
+        };
+        await recordOnly(t, analysis({ knowledge: [earlier] }));
+        const recorded = eventRecord(t);
+        expect(recorded.knowledge).toMatchObject([earlier]);
+        expect(t.store.memory.readRecord("c", "k1", "facts", fact.id)?.data).toEqual({
+            ...fact,
+            provenance: [later.id, recorded.id],
+            sources: [...later.sources, ...recorded.sources],
+            holders: [{ pageId: "cara", stance: "knows", sinceEventId: recorded.id }],
+        });
+    });
+
     it.each(["active", "stale", "retracted"] as const)(
         "automatically repairs an earlier event without changing the present when the later event is %s",
         async (status) => {

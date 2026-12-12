@@ -78,6 +78,8 @@ export function mergeFactHolders(
 
 export function applyEventFacts(arg: {
     facts: readonly MemoryFact[];
+    /** Older live windows can add support to existing facts. Backfill protects live facts at the swap. */
+    preserveCurrent?: boolean;
     event: Pick<MemoryEventWrite, "id" | "knowledge" | "sources">;
     livePages: ReadonlySet<string>;
     now: number;
@@ -116,13 +118,18 @@ export function applyEventFacts(arg: {
                 ...existing,
                 visibility: item.visibility === "common" ? "common" : existing.visibility,
                 holders: mergeFactHolders(existing.holders, [...incoming.values()]),
-                ...(!existing.userCorrected && text ? { fact: text } : {}),
-                ...(!existing.userCorrected && subjectPageId ? { subjectPageId } : {}),
-                ...(item.quote.trim() ? { quote: item.quote } : {}),
-                ...(item.axes ? { axes: item.axes, grade } : {}),
                 ...mergeFactEvidence(existing, { provenance: [event.id], sources: event.sources }),
-                updatedAt: now,
             };
+            if (!arg.preserveCurrent || index >= arg.facts.length) {
+                if (!existing.userCorrected && text) next.fact = text;
+                if (!existing.userCorrected && subjectPageId) next.subjectPageId = subjectPageId;
+                if (item.quote.trim()) next.quote = item.quote;
+                if (item.axes) {
+                    next.axes = item.axes;
+                    next.grade = grade;
+                }
+                next.updatedAt = now;
+            }
             delete next.unsupported;
             facts[index] = next;
         } else {

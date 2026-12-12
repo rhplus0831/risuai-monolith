@@ -241,6 +241,10 @@ a page with a supplied alias suggesting a same-kind duplicate. `aliasCollision` 
 `heldAutoPromote` threshold an active entry can be patched in the same run. Commits prune entries live pages already
 represent.
 
+For a live historical window, `applyEventFacts` can add evidence and holders to an unlocked fact, make it common or
+clear `unsupported`. Its text, subject, quote, axes, grade and timestamp stay current. New facts are still admitted.
+[Backfill](rebuild.md#backfill) merges staged facts at the swap.
+
 ### The scene page
 
 `commitPages` creates a missing scene even without an analysis scene. `rewriteScene` applies fields without patching and
