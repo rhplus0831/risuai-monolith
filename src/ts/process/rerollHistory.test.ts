@@ -112,6 +112,29 @@ afterAll(() => {
     server.close();
 });
 
+it("applies a synchronous tail edit without serializing the whole draft or adopting caller-owned rows", () => {
+    const ref = freshChat([m("u", "Hello", "user"), m("r", "First")]);
+    const reply = m("u", "Second");
+    let edited!: Message[];
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+        editChatSync(ref, (draft) => {
+            draft.message.splice(1, 1, reply);
+            edited = draft.message;
+        });
+        expect(stringify.mock.calls.filter(([value]) => value?.message === edited)).toHaveLength(0);
+    } finally {
+        stringify.mockRestore();
+    }
+    expect(reply.chatId).toBe("u");
+    expect(ids(ref)[1]).not.toBe("u");
+    edited[0].data = "Later edit";
+    reply.data = "Later reply";
+    expect(texts(ref)).toEqual(["Hello", "Second"]);
+    commit();
+    expect(server.texts("c", ref.chatId)).toEqual(["Hello", "Second"]);
+});
+
 describe("createRerollHistory", () => {
     it("undo in chat B after a reroll in chat A leaves B's reply and ids alone", () => {
         const history = createRerollHistory();

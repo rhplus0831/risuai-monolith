@@ -5735,12 +5735,28 @@ export function applyChatResult(
         console.warn("[Chat] A change to a chat whose character's chats were replaced meanwhile is dropped");
         return refuse("target");
     }
-    const next = clone<Chat>(result);
+    const baseMessages = new Map(baseline.chat.message.map((message) => [message.chatId!, message]));
+    const { message: rows, ...metadata } = result;
+    if (rows != null && !Array.isArray(rows)) throw new Error("chat.message must be an array");
+    // Compare rows before copying them. Only the top level of an unchanged row can be touched by
+    // id and translation repairs. Changed and inserted rows still need independent JSON copies.
+    const changedRows: Message[] = [];
+    const next: Chat = {
+        ...clone<Omit<Chat, "message">>(metadata),
+        message: Array.from(rows ?? [], (row) => {
+            const before = baseMessages.get(row?.chatId!);
+            if (!before) return clone<Message>(row);
+            const original = JSON.stringify(before);
+            const text = JSON.stringify(row);
+            const copy: Message = original === text ? { ...before } : JSON.parse(text);
+            const normalized = dropInvalidTranslation(copy) ? JSON.stringify(copy) : text;
+            if (original !== normalized) changedRows.push(copy);
+            return copy;
+        }),
+    };
     delete (next as Chat & { __risuReadToken?: string }).__risuReadToken;
     // A result without the character-derived defaults gets them (it never unsets them).
     prepareChatInput(next, requireCharacter(ref.chaId));
-    next.message ??= [];
-    const baseMessages = new Map(baseline.chat.message.map((message) => [message.chatId!, message]));
     const currentMessages = new Map(current.message.map((message) => [message.chatId!, message]));
     const currentIds = new Set(currentMessages.keys());
     prepareMessages(next.message, undefined, baseMessages);
@@ -5759,10 +5775,8 @@ export function applyChatResult(
             conflict(`message.${id}.remove`);
             return false;
         });
-    const changedMessages = next.message.filter((message) => {
-        const before = baseMessages.get(message.chatId!);
-        return before !== undefined && JSON.stringify(before) !== JSON.stringify(message);
-    });
+    // A duplicate id repaired above makes that row an insertion.
+    const changedMessages = changedRows.filter((message) => baseMessages.has(message.chatId!));
     const survivorsBefore = baseline.chat.message.map((message) => message.chatId!).filter((id) => resultIds.has(id));
     const survivorsAfter = next.message.map((message) => message.chatId!).filter((id) => baseMessages.has(id));
     const reordered = survivorsBefore.some((id, index) => survivorsAfter[index] !== id);
