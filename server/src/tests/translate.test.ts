@@ -1,7 +1,7 @@
 // @vitest-environment node
 import type http from "node:http";
 import { serve } from "@hono/node-server";
-import { afterEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
+import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import type { MessageTranslation } from "../../../shared/database.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -9,13 +9,7 @@ import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 import type { GenerationRunner, RunningJob } from "../jobs/generationJobs.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { TRANSLATION_DEADLINE_MS, type TranslateMessageRequest } from "../translation/runner.ts";
-import {
-    allowListenerOrigin,
-    allowTestLoopbackOrigin,
-    createResourceTestClient,
-    type ResourceTestClient,
-    waitFor,
-} from "./testSupport.ts";
+import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
 import { deferred, group, m, silenceTranslationLogs, tr } from "./translateHarness.ts";
 
 const TRANSLATE = "/api/translate/message";
@@ -632,24 +626,33 @@ describe("POST /api/translate/message with the Echo model", () => {
         }
     });
 
+    const proxyProfile = {
+        modelId: "reverse_proxy",
+        forceReplaceUrl: "https://provider.test/v1/chat/completions",
+        customProxyRequestModel: "mock-model",
+        customAPIFormat: 0,
+    };
+
+    async function translateWithOfflineProvider() {
+        const provider = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("translation provider offline"));
+        try {
+            const result = await translate(req("r"));
+            const requests = provider.mock.calls.map(([url, init]) => [init?.method, String(url)]);
+            expect(requests).toEqual([["POST", proxyProfile.forceReplaceUrl]]);
+            return result;
+        } finally {
+            provider.mockRestore();
+        }
+    }
+
     it("answers 502 with the request layer's failure text when the provider request fails", async () => {
-        // Nothing listens on port 9: the test wants the refused connection.
-        onTestFinished(allowTestLoopbackOrigin("http://127.0.0.1:9"));
         await seed();
-        // A reverse proxy at a port nothing listens on: the request fails without a retry.
         const profiles = await single("modelProfiles");
-        profiles.data[0] = {
-            ...profiles.data[0],
-            modelId: "reverse_proxy",
-            forceReplaceUrl: "http://127.0.0.1:9/v1/chat/completions",
-            customProxyRequestModel: "mock-model",
-            customAPIFormat: 0,
-        };
+        profiles.data[0] = { ...profiles.data[0], ...proxyProfile };
         await write("modelProfiles", profiles.data);
-        const failed = await translate(req("r"));
+        const failed = await translateWithOfflineProvider();
         expect(failed.status, JSON.stringify(failed.body)).toBe(502);
-        expect(typeof failed.body.error).toBe("string");
-        expect(failed.body.error.length).toBeGreaterThan(0);
+        expect(failed.body.error).toMatch(/translation provider offline/);
         expect((await message("r")).translation).toBeUndefined();
         expect(runner().runningCount()).toBe(0);
     });
@@ -658,15 +661,8 @@ describe("POST /api/translate/message with the Echo model", () => {
         "aborts a dispatched provider fetch waiting for response %s at the translation deadline and allows a retry",
         async (stage) => {
             await seed();
-            const url = "https://provider.test/v1/chat/completions";
             const profiles = await single("modelProfiles");
-            profiles.data[0] = {
-                ...profiles.data[0],
-                modelId: "reverse_proxy",
-                forceReplaceUrl: url,
-                customProxyRequestModel: "mock-model",
-                customAPIFormat: 0,
-            };
+            profiles.data[0] = { ...profiles.data[0], ...proxyProfile };
             await write("modelProfiles", profiles.data);
 
             const entered = deferred<AbortSignal>();
@@ -690,7 +686,7 @@ describe("POST /api/translate/message with the Echo model", () => {
             };
             let hold = true;
             const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-                expect(String(input)).toBe(url);
+                expect(String(input)).toBe(proxyProfile.forceReplaceUrl);
                 if (!hold) return Response.json(answer);
                 const signal = init!.signal!;
                 if (stage === "headers") {
@@ -743,23 +739,12 @@ describe("POST /api/translate/message with the Echo model", () => {
         },
     );
 
-    // A step on a profile runs on that profile, not the slot.
-    it("runs a step on a profile on that profile: a dead connection fails the run (502) where the slot's Echo answers, a deleted profile fails it by name, and nothing is stored", async () => {
-        // Nothing listens on port 9: the test wants the refused connection.
-        onTestFinished(allowTestLoopbackOrigin("http://127.0.0.1:9"));
+    it("reports offline and missing step profiles without saving and succeeds on the inherited Echo slot", async () => {
         await seed();
         const profiles = await single("modelProfiles");
         await write("modelProfiles", [
             ...profiles.data,
-            {
-                ...profiles.data[0],
-                id: "dead",
-                name: "Dead",
-                modelId: "reverse_proxy",
-                forceReplaceUrl: "http://127.0.0.1:9/v1/chat/completions",
-                customProxyRequestModel: "mock-model",
-                customAPIFormat: 0,
-            },
+            { ...profiles.data[0], ...proxyProfile, id: "offline", name: "Offline" },
         ]);
         const stepsOn = (model: { mode: "inherit" } | { mode: "profile"; profileId: string }) =>
             createTranslatorPreset("Steps", {
@@ -769,11 +754,11 @@ describe("POST /api/translate/message with the Echo model", () => {
         const usePreset = (model: Parameters<typeof stepsOn>[0]) =>
             patch("translatorPresets", { items: [stepsOn(model)], selectedId: "steps" });
 
-        await usePreset({ mode: "profile", profileId: "dead" });
-        const dead = await translate(req("r"));
-        expect(dead.status, JSON.stringify(dead.body)).toBe(502);
-        expect(typeof dead.body.error).toBe("string");
-        expect(dead.body.error).not.toContain("connection it names");
+        await usePreset({ mode: "profile", profileId: "offline" });
+        const offline = await translateWithOfflineProvider();
+        expect(offline.status, JSON.stringify(offline.body)).toBe(502);
+        expect(offline.body.error).toMatch(/translation provider offline/);
+        expect(offline.body.error).not.toContain("connection it names");
         expect((await message("r")).translation).toBeUndefined();
 
         await usePreset({ mode: "profile", profileId: "deleted-profile" });
