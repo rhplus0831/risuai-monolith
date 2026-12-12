@@ -26,6 +26,7 @@ import { isBarrierFailure, type JobChannel } from "../jobs/channel.ts";
 import { markFailure } from "../jobs/generationJobs.ts";
 import { type ChatBindingRefusal, checkChatBinding, readChatBindingState } from "../jobs/chatBinding.ts";
 import { tokenScopeFromTab, type TokenCounter, type TokenCountScope } from "../prompt/tokens.ts";
+import { LuaRunEndedError } from "../lua/runEnded.ts";
 import type { ClaudeObserver } from "./claudeObserver.ts";
 import type { PluginProviderAnswer, RequestContext } from "./context.ts";
 import { messages } from "./messages.ts";
@@ -829,6 +830,11 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             return error;
         };
         const endWith = (message: string, endsJob: boolean) => {
+            // A successful Lua return withdraws its unfinished requests. A tool or callback
+            // reporting that cancellation must not end the job serving the next handler.
+            if (spec.signal.reason instanceof LuaRunEndedError) {
+                return spec.signal.reason;
+            }
             const error = fatal(message);
             if (endsJob) {
                 spec.endJob(redactor.text(message), { requestId: id });

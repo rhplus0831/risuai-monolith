@@ -3,6 +3,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { MessageChannel, type MessagePort, type ResourceLimits, Worker } from "node:worker_threads";
 import { createRequestLimiter, type EgressDeps, serverLuaRequest } from "../lua/egress.ts";
+import { LuaRunEndedError } from "../lua/runEnded.ts";
 import type { RegexScriptEffect } from "../../../shared/scripts/regex.ts";
 import {
     DEFAULT_LUA_CPU_MS,
@@ -67,13 +68,6 @@ const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
 };
 
 export type LuaIdentity = LuaRunInput["identity"];
-
-/** A successful Lua return cancels any host calls the script left running. */
-export class LuaRunEndedError extends DOMException {
-    constructor() {
-        super("The Lua run has ended", "AbortError");
-    }
-}
 
 export type HostContext = {
     identity: LuaIdentity;

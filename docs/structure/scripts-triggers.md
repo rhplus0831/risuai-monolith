@@ -24,6 +24,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `server/src/lua/runtime.ts`: the Lua engine in a worker (`createLuaRuntime`, `LUA_PRELUDE`, `declareBuiltins`,
   including `request` and `logMain`). Check `installValueGuard` and `installHook` when upgrading wasmoon.
   `server/src/lua/bindings.ts`: a job's Lua and trigger host functions (`createLuaBindings`, `LuaJobFatalError`).
+  `server/src/lua/runEnded.ts`: `LuaRunEndedError` tells host calls and their model requests that Lua returned.
   `server/src/lua/egress.ts` owns `request` admission, address pinning and limits (`serverLuaRequest`,
   `validateEgressUrl`).
 - `server/src/prompt/scripts.ts`: job and transform adapters for the script worker (`runScriptTail`,

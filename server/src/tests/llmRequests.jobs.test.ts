@@ -23,6 +23,7 @@ import { messages } from "../llm/messages.ts";
 import { requestChatDataOuter } from "../llm/outer.ts";
 import { loadRequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { watchFirstByte } from "../llm/transport.ts";
+import { LuaRunEndedError } from "../lua/runEnded.ts";
 import { waitFor } from "./testSupport.ts";
 import {
     afterTool,
@@ -176,6 +177,8 @@ describe("a job's in-process request (runInJob)", () => {
             [{ outcome: "refused", refusal: "nesting", error: "deep" }, 0, 1],
             [{ outcome: "failed", failure: "barrier", error: "stale" }, 0, 1],
             [{ outcome: "disconnected", error: "gone" }, 0, 1],
+            [{ outcome: "timedOut", error: "deadline" }, 0, 1],
+            [{ outcome: "aborted", error: "channel closed" }, 0, 1],
         ] as [CallbackResult, number, number][]) {
             const { registry, calls: made } = harness(records, () => chat("done"));
             const { spec, ended } = jobSpec(records, { intercept });
@@ -187,6 +190,29 @@ describe("a job's in-process request (runInJob)", () => {
             }
             expect(ended, JSON.stringify(intercept)).toHaveLength(ends);
             expect(registry.liveIds()).toEqual([]);
+            await registry.dispose();
+        }
+    });
+
+    it("cancels an interceptor left pending on Lua return without ending the job", async () => {
+        const records = makeRecords();
+        const { registry, calls } = harness(records, () => chat("never"));
+        const controller = new AbortController();
+        const reason = new LuaRunEndedError();
+        const { spec, ended } = jobSpec(records, { signal: controller.signal });
+        let callbackSignal: AbortSignal | undefined;
+        spec.channel.callback = async (_name, _payload, options) => {
+            callbackSignal = options?.signal;
+            controller.abort(reason);
+            return { outcome: "aborted" };
+        };
+        try {
+            await expect(registry.runInJob(spec)).rejects.toBe(reason);
+            expect(callbackSignal?.reason).toBe(reason);
+            expect(ended).toEqual([]);
+            expect(calls).toEqual([]);
+            expect(registry.liveIds()).toEqual([]);
+        } finally {
             await registry.dispose();
         }
     });
@@ -433,6 +459,28 @@ describe("a job's MCP tools (runInJob)", () => {
         expect(spentLive.calls).toEqual([]);
         await waitFor(() => live.registry.liveIds().length === 0);
         await live.registry.dispose();
+    });
+
+    it("cancels a tool left pending on Lua return without ending the job or making a follow-up", async () => {
+        const records = makeRecords();
+        const controller = new AbortController();
+        const reason = new LuaRunEndedError();
+        const { registry, calls } = harness(records, () => chat("", { tool_calls: [toolCall("echo", {})] }));
+        const { tools } = jobTools({
+            call: async () => {
+                controller.abort(reason);
+                throw reason;
+            },
+        });
+        const job = spec(records, tools, false, controller.signal);
+        try {
+            await expect(registry.runInJob(job.spec)).rejects.toBe(reason);
+            expect(job.ended).toEqual([]);
+            expect(calls).toHaveLength(1);
+            expect(registry.liveIds()).toEqual([]);
+        } finally {
+            await registry.dispose();
+        }
     });
 
     it("ends the job when a tool throws (a fatal outcome), while a text failure result goes back to the model as ordinary input", async () => {

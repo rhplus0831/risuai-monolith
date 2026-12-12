@@ -72,7 +72,8 @@ import {
     writeStorageFile,
 } from "../routes/storage.ts";
 import { type EmbeddingEnv, type EmbeddingsService, HypaProcesser } from "../prompt/embeddings.ts";
-import { type HostContext, type LuaHost, LuaRunEndedError } from "../scripts/workerPool.ts";
+import type { HostContext, LuaHost } from "../scripts/workerPool.ts";
+import { LuaRunEndedError } from "./runEnded.ts";
 import {
     createJobTools,
     type JobTools,
