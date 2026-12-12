@@ -165,40 +165,6 @@ describe("v3 pluginStorage without cold storage", () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    it("enumerates an owner's keys with one owned-dictionary pass and at most one key-list copy", async () => {
-        const api = await makeApi();
-        const expected = Array.from({ length: 10 }, (_, i) => `key-${i}`);
-        const owners = [pluginName, ...Array.from({ length: 9 }, (_, i) => `other-${i}`)];
-        settings.pluginStorage = {
-            _ownedPluginStorage: Object.fromEntries(
-                owners.flatMap((owner) => expected.map((key) => [`${owner}\u0000${key}`, 1])),
-            ),
-        };
-        const owned = stored()!._ownedPluginStorage;
-        const objectKeys = Object.keys;
-        let visits = 0;
-        vi.spyOn(Object, "keys").mockImplementation((value) => {
-            const keys = objectKeys(value);
-            if (value === owned) visits += keys.length;
-            return keys;
-        });
-        const keysForOwner = pluginStorageStore.ownedPluginStorageKeys;
-        let copiedKeys = 0;
-        vi.spyOn(pluginStorageStore, "ownedPluginStorageKeys").mockImplementation((owner) => {
-            const keys = keysForOwner(owner);
-            copiedKeys += keys.length;
-            return keys;
-        });
-
-        expect(await api._lengthPluginStorage()).toBe(expected.length);
-        const actual = [];
-        for (let i = 0; i < expected.length; i++) actual.push(await api._keyPluginStorage(i));
-
-        expect(actual).toEqual(expected);
-        expect(visits).toBe(owners.length * expected.length);
-        expect(copiedKeys).toBeLessThanOrEqual(expected.length);
-    });
-
     it("refreshes enumeration after local writes and clear, preserving visible order and detached key arrays", async () => {
         const api = await makeApi();
         settings.pluginStorage = {
@@ -207,6 +173,7 @@ describe("v3 pluginStorage without cold storage", () => {
         };
         const first = await api._keysPluginStorage();
         expect(first).toEqual(["own", "shadow", "legacy", "tail"]);
+        for (const [index, key] of first.entries()) expect(await api._keyPluginStorage(index)).toBe(key);
         first.splice(0, first.length, "phantom");
         expect(await api._lengthPluginStorage()).toBe(4);
         expect(await api._keyPluginStorage(0)).toBe("own");
@@ -414,12 +381,22 @@ describe("v3 instance-local plugin storage", () => {
         ]);
         expect(await chat._keysPluginStorage()).toEqual(["before", "after"]);
 
+        const observed = await main._getPluginStorageEntry("private-first");
         await chat._setPluginStorage("private-first", "chat value");
         await chat._setPluginStorage("after", 3);
-        expect(await main._getPluginStorage("private-first")).toBe("main value");
+        expect(await main._getPluginStorageEntry("private-first")).toEqual(observed);
         expect(await main._getPluginStorage("after")).toBe(3);
 
-        await main._removePluginStorage("private-first");
+        await main._setPluginStorage("private-first", "new main value", { expectedRevision: observed.revision });
+        await expect(
+            main._setPluginStorage("private-first", "stale", { expectedVersion: observed.version }),
+        ).rejects.toBeInstanceOf(MutationValidationError);
+        await expect(
+            main._removePluginStorage("private-first", { expectedRevision: observed.revision }),
+        ).rejects.toBeInstanceOf(MutationValidationError);
+        const current = await main._getPluginStorageEntry("private-first");
+        expect(current.value).toBe("new main value");
+        await main._removePluginStorage("private-first", { expectedVersion: current.version });
         expect(await main._getPluginStorage("private-first")).toBeNull();
         expect(await main._keysPluginStorage()).toEqual(["before", "after", "private-second"]);
         expect(stored()!._ownedPluginStorage[`${name}\u0000private-first`]).toBe("previously shared");

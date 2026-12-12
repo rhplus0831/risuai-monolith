@@ -340,33 +340,35 @@ describe("owned plugin storage installation", () => {
 });
 
 describe("owned storage administration", () => {
-    it("reuses one owned-dictionary traversal for count, indexed keys, and detached key lists", async () => {
-        const { pluginStorageStore: ps, settings } = await boot();
+    it("reuses the owned dictionary index across counts, indexed keys, and detached lists", async () => {
+        const { pluginStorageStore: ps } = await boot();
         const owners = Array.from({ length: 10 }, (_, i) => `owner-${i}`);
         const keys = Array.from({ length: 10 }, (_, i) => `key-${i}`);
-        ps.replacePluginCustomStorage(
-            {
-                _ownedPluginStorage: Object.fromEntries(
-                    owners.flatMap((owner) => keys.map((key) => [`${owner}\u0000${key}`, 1])),
-                ),
-            },
-            await currentStorageRevision(),
-        );
-        const owned = settings.pluginStorage._ownedPluginStorage;
-        const objectKeys = Object.keys;
-        let visits = 0;
-        vi.spyOn(Object, "keys").mockImplementation((value) => {
-            const result = objectKeys(value);
-            if (value === owned) visits += result.length;
-            return result;
+        const entries = owners.flatMap((owner) => keys.map((key) => [`${owner}\u0000${key}`, 1]));
+        let scans = 0;
+        // Observe this record alone. Install it as a server copy so the write path does not
+        // detach the probe. The first lookup warms the index for every owner in this revision.
+        const { applyRaw } = await import("../records.svelte");
+        applyRaw("pluginStorage", {
+            _ownedPluginStorage: new Proxy(Object.fromEntries(entries), {
+                ownKeys(target) {
+                    scans++;
+                    return Reflect.ownKeys(target);
+                },
+            }),
         });
 
         expect(ps.ownedPluginStorageKeyCount(owners[0])).toBe(keys.length);
-        expect(keys.map((_, i) => ps.ownedPluginStorageKeyAt(owners[0], i))).toEqual(keys);
+        expect(scans).toBeGreaterThan(0);
+        const warm = scans;
+        for (const owner of owners) {
+            expect(ps.ownedPluginStorageKeyCount(owner)).toBe(keys.length);
+            expect(keys.map((_, i) => ps.ownedPluginStorageKeyAt(owner, i))).toEqual(keys);
+        }
         ps.ownedPluginStorageKeys(owners[0]).splice(0, keys.length, "phantom");
         expect(ps.ownedPluginStorageKeys(owners[0])).toEqual(keys);
         expect(ps.ownedPluginStorageKeyAt(owners[0], keys.length)).toBeNull();
-        expect(visits).toBe(owners.length * keys.length);
+        expect(scans).toBe(warm);
     });
 
     it.each(["whole record", "feed entry patch"])(
