@@ -387,7 +387,8 @@ describe("PlaygroundSubtitle", () => {
         deviceSampleRate = sampleRate;
         nextDecodeAudio = async (rate) => fakeAudioBuffer(rate, 4096, channels);
         deps.selectFileByDom.mockResolvedValueOnce([makeFile(name)]);
-        deps.auxFetch.mockResolvedValueOnce(new Response("WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n"));
+        const transcript = "WEBVTT\n\n00:00.125 --> 00:00.875\nHello from the pier";
+        deps.auxFetch.mockResolvedValueOnce(new Response(transcript));
         const { response } = streamingResponse(["```webvtt\nWEBVTT\n\n00:00.000 --> 00:01.000\nBonjour\n```"]);
         deps.requestChatData.mockResolvedValueOnce(response);
 
@@ -409,10 +410,16 @@ describe("PlaygroundSubtitle", () => {
 
         expect(deps.alertError).not.toHaveBeenCalled();
         expect(deps.auxFetch).toHaveBeenCalledTimes(1);
-        const auxInit = deps.auxFetch.mock.calls[0][2];
+        const [operation, url, auxInit] = deps.auxFetch.mock.calls[0];
+        expect(operation).toBe("openai-whisper");
+        expect(url).toBe("https://api.openai.com/v1/audio/transcriptions");
+        expect(auxInit?.method).toBe("POST");
         expect(auxInit?.signal).toBeInstanceOf(AbortSignal);
         expect(auxInit?.signal?.aborted).toBe(false);
-        const file = (auxInit?.body as FormData).get("file") as File;
+        const form = auxInit?.body as FormData;
+        expect(form.get("model")).toBe("whisper-1");
+        expect(form.get("response_format")).toBe("vtt");
+        const file = form.get("file") as File;
         expect(file.name).toBe("audio.mp3");
         const frame = new Uint8Array(await file.arrayBuffer());
         // MPEG-1 Layer III sync/version/layer, sampling frequency and channel mode.
@@ -421,7 +428,12 @@ describe("PlaygroundSubtitle", () => {
         expect(frame[3] >> 6 === 3 ? 1 : 2).toBe(channels);
 
         expect(deps.requestChatData).toHaveBeenCalledTimes(1);
-        expect(deps.requestChatData.mock.calls[0][2]).toBe(auxInit?.signal);
+        const [{ formated }, mode, signal] = deps.requestChatData.mock.calls[0];
+        expect(mode).toBe("model");
+        expect(signal).toBe(auxInit?.signal);
+        expect(formated).toContainEqual(
+            expect.objectContaining({ role: "user", content: expect.stringContaining(transcript) }),
+        );
         expect(target.querySelector("pre")?.textContent).toContain("Bonjour");
     });
 

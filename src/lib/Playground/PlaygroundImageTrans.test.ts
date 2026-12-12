@@ -253,15 +253,22 @@ it("keeps prompt edits when changing the font and output after a mode switch", a
     expect(alertError).not.toHaveBeenCalled();
 });
 
-it("encodes only the selected source pixels and places the overlay in the same bounds", async () => {
+it("sends the selected source pixels and places the overlay in the same bounds", async () => {
     const { drag, canvas, canvasContext, succeed, output } = await openPlayground("manual");
     vi.mocked(canvas.getBoundingClientRect).mockReturnValue(new DOMRect(0, 0, 200, 200));
+    const crop = "data:image/png;base64,AQ==";
+    vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(function (this: HTMLCanvasElement) {
+        return this === canvas ? "data:image/png;base64,AA==" : crop;
+    });
     drag([25, 50], [125, 75]);
     await succeed();
 
     const encoded = vi.mocked(HTMLCanvasElement.prototype.toDataURL).mock.contexts[0] as HTMLCanvasElement;
     expect([encoded.width, encoded.height]).toEqual([200, 50]);
     expect(canvasContext.drawImage).toHaveBeenCalledWith(expect.any(Image), 50, 100, 200, 50, 0, 0, 200, 50);
+    expect(vi.mocked(requestChatData).mock.calls[0][0].formated).toMatchObject([
+        { role: "user", multimodals: [{ type: "image", base64: crop }] },
+    ]);
     expect(JSON.parse(output()!)[0]).toMatchObject({ x_min: 0.125, x_max: 0.625, y_min: 0.25, y_max: 0.375 });
 });
 
