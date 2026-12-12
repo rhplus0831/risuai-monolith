@@ -5,6 +5,7 @@ import { WebSocket as WsClient } from "ws";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAll, terminal } from "./llmRequestsHarness.ts";
 import { parseLlmRequestBody } from "../routes/llm.ts";
 import { dynamicModelOf } from "../../../shared/llm/models.ts";
 import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
@@ -47,7 +48,7 @@ const SECRET = {
 
 type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: Buffer; closed: boolean };
 const upstreamRequests: Seen[] = [];
-let upstreamMode: "chat" | "stall" | "redirect" | "error" | "error-text" = "chat";
+let upstreamMode: "chat" | "structured" | "stall" | "redirect" | "error" | "error-text" = "chat";
 let upstream: { url: string; close(): void };
 const realFetch = globalThis.fetch;
 
@@ -107,7 +108,10 @@ async function startProvider() {
                     {
                         message: {
                             role: "assistant",
-                            content: `answer to ${JSON.parse(seen.body.toString()).messages.at(-1).content}`,
+                            content:
+                                upstreamMode === "structured"
+                                    ? JSON.stringify({ answer: "forty-two" })
+                                    : `answer to ${JSON.parse(seen.body.toString()).messages.at(-1).content}`,
                         },
                     },
                 ],
@@ -212,13 +216,9 @@ function body(
     };
 }
 
-async function events(res: Response): Promise<LlmRequestEvent[]> {
+async function events(res: Response, onEvent?: (event: LlmRequestEvent) => Promise<void>) {
     expect(res.headers.get("content-type")).toContain("text/event-stream");
-    const text = await res.text();
-    return text
-        .split("\n\n")
-        .filter((frame) => frame.startsWith("data: "))
-        .map((frame) => JSON.parse(frame.slice("data: ".length)));
+    return readAll(res.body!, onEvent);
 }
 
 beforeAll(async () => {
@@ -250,7 +250,7 @@ afterEach(async () => {
 });
 
 describe("POST /api/llm/request", () => {
-    it("runs the request with the stored settings and answers an SSE stream; the answer route settles its callbacks", async () => {
+    it("uses the stored settings and records the SSE response with redacted request headers", async () => {
         const ids = await seed();
         const res = await client.json("/api/llm/request", body(ids));
         expect(res.status).toBe(200);
@@ -274,6 +274,38 @@ describe("POST /api/llm/request", () => {
         expect(JSON.parse(row!.exchanges![0].header)).toMatchObject({ Authorization: "[redacted]" });
         expect(row!.exchanges![0].response).toContain("answer to hi");
         expect(JSON.stringify(row)).not.toContain(SECRET.proxy);
+    });
+
+    it("settles schema and extraction callbacks through the answer route and rejects invalid answers", async () => {
+        const ids = await seed();
+        upstreamMode = "structured";
+        const schema = "interface Answer {\n  answer: string\n}";
+        const extractJson = "{{getvar::path}}";
+        const request = body(ids, { schema, extractJson });
+        const res = await client.json("/api/llm/request", request);
+        let requestId: string | undefined;
+        const asked: string[] = [];
+        const got = await events(res, async (event) => {
+            if (event.type === "accepted") requestId = event.id;
+            if (event.type !== "callback" || event.name !== "cbs") return;
+            expect(requestId).toBeDefined();
+            asked.push(event.payload.text);
+            const response = await client.json(
+                `/api/llm/request/${requestId}/answer`,
+                {
+                    clientId: request.clientId,
+                    callbackId: event.id,
+                    outcome: "answered",
+                    value: event.payload.text === extractJson ? "answer" : schema,
+                },
+                {},
+                null,
+            );
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({ accepted: true });
+        });
+        expect(asked).toEqual([schema, extractJson]);
+        expect(terminal(got)).toEqual([{ type: "result", response: { type: "success", result: "forty-two" } }]);
 
         const unknown = await client.json("/api/llm/request/nope/answer", {
             clientId: "tab-1",
