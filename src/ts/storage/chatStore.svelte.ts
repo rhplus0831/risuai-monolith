@@ -9833,12 +9833,16 @@ async function readFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefine
     try {
         if (!isMember(ref)) return undefined;
         const running = loading.get(keyOf(ref.chaId, ref.chatId));
-        if (running?.lifetime === lifetimeOf(ref.chaId)) await running.promise;
-        if (!isLoaded(ref)) await readUnloaded(ref.chaId, [ref.chatId], lifetimeOf(ref.chaId));
+        if (running?.lifetime === owner) {
+            await running.promise;
+            if (owner !== lifetimeOf(ref.chaId)) return undefined;
+        }
+        if (!isLoaded(ref)) await readUnloaded(ref.chaId, [ref.chatId], owner);
         if (owner !== lifetimeOf(ref.chaId)) return undefined;
         const state = chatWindow(ref);
         if (state?.hasOlder || state?.hasNewer) {
             await loadChat(ref);
+            if (owner !== lifetimeOf(ref.chaId)) return undefined;
             const remaining = chatWindow(ref);
             if (remaining?.hasOlder || remaining?.hasNewer) throw new Error(language.chatLoadPendingWrites);
         }

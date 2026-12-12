@@ -139,24 +139,26 @@ describe("loading chat summaries", () => {
         expect(b).toBe(a);
     });
 
-    it("keeps a response from an earlier owner lifetime out of a reassembled summary", async () => {
+    it.each(["direct", "joined"])("keeps an earlier owner's %s read out of a reassembled summary", async (mode) => {
         const { chat, server, ref } = await boot();
         onTestFinished(() => server.close());
         assembleSummaries(chat, server);
         const { read, release } = holdChatRead(server);
 
+        const window = mode === "joined" ? chat.ensureChatWindowLoaded(ref) : undefined;
         const earlier = chat.ensureChatLoaded(ref);
         expect(read).toHaveBeenCalledTimes(1);
         assembleSummaries(chat, server);
         release();
 
+        if (window) expect(await window).toBeUndefined();
         expect(await earlier).toBeUndefined();
         expect(chat.findChat(ref)).toBeUndefined();
         expect(texts(await chat.ensureChatLoaded(ref))).toEqual(["A", "B", "C"]);
         expect(read).toHaveBeenCalledTimes(2);
     });
 
-    it.each(["reset", "added member"])("rechecks the list after completing a held window (%s)", async (change) => {
+    it.each(["reset", "reopen", "add"])("rechecks the list after completing a held window (%s)", async (change) => {
         const { chat, server, ref, character } = await boot();
         onTestFinished(() => server.close());
         expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
@@ -166,6 +168,10 @@ describe("loading chat summaries", () => {
         const added = { id: "j", name: "Other", message: [m("n", "New")], note: "", localLore: [] };
         if (change === "reset") {
             chat.installCharacterChats("c", [added], character());
+        } else if (change === "reopen") {
+            assembleSummaries(chat, server);
+            await chat.ensureChatWindowLoaded(ref);
+            expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
         } else {
             server.chatBatch([
                 { characterId: "c", chatId: "j", baseRevision: null, ops: [{ op: "create", chat: added }] },
@@ -176,8 +182,9 @@ describe("loading chat summaries", () => {
         }
         release();
         const all = await loading;
-        if (change === "reset") {
+        if (change !== "add") {
             expect(all).toEqual([]);
+            if (change === "reopen") expect(chat.chatWindow(ref)?.hasOlder).toBe(true);
         } else {
             expect(all.map(({ id }) => id)).toEqual(["k", "j"]);
             expect(all.map(texts)).toEqual([["A", "B", "C"], ["New"]]);
