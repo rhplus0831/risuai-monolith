@@ -6,6 +6,7 @@ import type { ChatOp } from "../../../shared/chats.ts";
 import { MAX_CANDIDATES_BYTES_PER_MESSAGE } from "../../../shared/rerollCandidates.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
+import { CHECKPOINT_INTERVAL_MS } from "../prompt/runner.ts";
 import { chat, createCharacter, group, kinds, registerChatStoreHooks, stores, tempDir } from "./chatStoreHarness.ts";
 import { installSnapshot } from "./stagedRestore.ts";
 import { api, deferred, job, patchProviders, providerState, readChat, seedCharacter } from "./promptRunnerHarness.ts";
@@ -261,16 +262,19 @@ describe("candidate eviction at reroll commit", () => {
                 ],
             });
             const original = (await readChat(chaId)).data.message[1];
-            const entered = deferred<void>();
-            const release = deferred<void>();
+            const requested = deferred<void>();
+            const startStream = deferred<void>();
+            const firstChunk = deferred<void>();
+            const finishStream = deferred<void>();
             providerState.mode = {
-                chunks: ["Replacement"],
+                chunks: ["Replace", "ment"],
+                holdBeforeChunk: { index: 1, until: finishStream.promise },
                 delayMs: 0,
                 ...(ending === "failure" ? { status: 500 } : {}),
             };
             providerState.onRequest = async () => {
-                entered.resolve();
-                await release.promise;
+                requested.resolve();
+                await startStream.promise;
             };
             const accepted = deferred<string>();
             const pending = job(
@@ -278,30 +282,49 @@ describe("candidate eviction at reroll commit", () => {
                 chaId,
                 { rerollMessageId: "r" },
                 {
+                    onChunk: () => firstChunk.resolve(),
                     onEvent(event) {
                         if (event.type === "accepted") accepted.resolve(event.jobId);
                     },
                 },
             );
             onTestFinished(async () => {
-                release.resolve();
+                startStream.resolve();
+                finishStream.resolve();
                 providerState.onRequest = null;
-                await pending;
+                try {
+                    await pending;
+                } finally {
+                    vi.useRealTimers();
+                }
             });
-            await entered.promise;
-            const during = (await readChat(chaId)).data.message[1];
-            expect(during.candidates).toEqual(original.candidates);
-            expect(during.candidatesRevision).toBe(original.candidatesRevision);
+            const expectOriginalCandidates = async (text: string) => {
+                const during = (await readChat(chaId)).data.message[1];
+                expect(during.data).toBe(text);
+                expect(during.candidates).toEqual(original.candidates);
+                expect(during.selected).toBe(original.selected);
+                expect(during.candidatesRevision).toBe(original.candidatesRevision);
+            };
+            await Promise.race([requested.promise, pending]);
+            await expectOriginalCandidates("");
             if (ending === "abort")
                 expect(
                     (await api(`/api/generations/${await accepted.promise}?clientId=tab`, { method: "DELETE" })).status,
                 ).toBe(200);
-            release.resolve();
+            if (ending === "commit") vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+            startStream.resolve();
+            if (ending === "commit") {
+                await Promise.race([firstChunk.promise, pending]);
+                await vi.advanceTimersByTimeAsync(CHECKPOINT_INTERVAL_MS);
+                await expectOriginalCandidates("Replace");
+            }
+            finishStream.resolve();
             const result = await pending;
             const final = (await readChat(chaId)).data.message[1];
             if (ending === "commit") {
                 expect(result.terminal?.type).toBe("done");
                 expect(final.candidates).toHaveLength(16);
+                expect(final.selected).toBe(15);
                 expect(
                     final.candidates.slice(0, -1).map(({ id, data }: { id: string; data: string }) => ({ id, data })),
                 ).toEqual(candidates.slice(1));
