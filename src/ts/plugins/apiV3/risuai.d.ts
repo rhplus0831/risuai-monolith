@@ -164,10 +164,22 @@ interface MCPToolCallResourceContent {
     };
 }
 
+/** Link to a named resource returned from an MCP tool call. */
+interface MCPToolCallResourceLinkContent {
+    type: 'resource_link';
+    uri: string;
+    name: string;
+    mimeType?: string;
+}
+
 /**
  * Content types that can be returned from an MCP tool call
  */
-type MCPToolCallContent = MCPToolCallTextContent | MCPToolCallImageAudioContent | MCPToolCallResourceContent;
+type MCPToolCallContent =
+    | MCPToolCallTextContent
+    | MCPToolCallImageAudioContent
+    | MCPToolCallResourceContent
+    | MCPToolCallResourceLinkContent;
 
 // ============================================================================
 // TTS Hook Types

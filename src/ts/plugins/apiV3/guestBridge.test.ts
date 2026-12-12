@@ -434,6 +434,12 @@ describe("the guest bridge's data copies", () => {
             } else {
                 const text: string = reply.result;
             }
+            const callTool: Parameters<typeof risuai.registerMCP>[2] = async () => [
+                { type: 'resource_link', uri: 'file:///notes', name: 'Notes' },
+                { type: 'resource_link', uri: 'file:///guide', name: 'Guide', mimeType: 'text/plain' },
+            ];
+            // @ts-expect-error Resource links require a name.
+            const unnamed: MCPToolCallContent = { type: 'resource_link', uri: 'file:///notes' };
             const root = await risuai.getRootDocument();
             if (!root) return;
             const pending: Promise<SafeElement> = root.createElement('div');

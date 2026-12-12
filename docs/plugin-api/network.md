@@ -157,7 +157,8 @@ still belongs to that instance.
 
 - `{ type: 'text', text: string }` — plain text result
 - `{ type: 'image' | 'audio', data: string, mimeType: string }` — base64 media
-- `{ type: 'resource', resource: { uri, mimeType, text } }` — resource reference
+- `{ type: 'resource', resource: { uri, mimeType, text } }` — embedded resource text
+- `{ type: 'resource_link', uri: string, name: string, mimeType?: string }` — link to a named resource
 
 ## Fetch Logs
 
