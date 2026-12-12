@@ -361,13 +361,15 @@ export function createPromptTailHarness() {
         const ws = new WebSocket(url);
         let timer: ReturnType<typeof setTimeout> | undefined;
         let closedEarly = false;
+        // Always wait for the handshake, including when the peer closes before sending a terminal.
         const closed = new Promise<void>((resolve) => {
-            ws.onclose = () => resolve();
+            ws.addEventListener("close", () => resolve(), { once: true });
         });
         const ended = new Promise<void>((resolve, reject) => {
             timer = setTimeout(() => reject(new Error("Timed out waiting for the job terminal")), 45_000);
             ws.onopen = opened;
             ws.onerror = () => reject(new Error("Job owner socket failed"));
+            ws.onclose = ({ code }) => reject(new Error(`Job owner socket closed before the terminal (code ${code})`));
             ws.onmessage = async (message) => {
                 try {
                     const event = JSON.parse(String(message.data));
@@ -390,6 +392,9 @@ export function createPromptTailHarness() {
                     reject(error);
                 }
             };
+        }).finally(() => {
+            clearTimeout(timer);
+            ws.onclose = null;
         });
         try {
             await ended;
@@ -401,7 +406,6 @@ export function createPromptTailHarness() {
             await jobs.drain();
             throw error;
         } finally {
-            clearTimeout(timer);
             opened();
             ws.close();
             await closed;
