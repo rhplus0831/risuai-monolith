@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { Hono } from "hono";
-import type { ChatWindowRequest } from "../../../shared/resources.ts";
+import type { ChatGroup } from "../../../shared/chats.ts";
+import type { ChatWindowRequest, ResourceBatchResult, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import { createChangeFeed } from "../data/changeFeed.ts";
+import type { ResourceStore } from "../data/resourceStore.ts";
 import { registerResourceRoutes } from "../routes/resources.ts";
 import type { AppEnv } from "../types.ts";
 import {
@@ -13,6 +15,7 @@ import {
     kinds,
     m,
     memoryStore,
+    messageIds,
     registerChatStoreHooks,
     tempDir,
 } from "./chatStoreHarness.ts";
@@ -20,6 +23,67 @@ import {
 registerChatStoreHooks();
 
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+function resourcePost(store: ResourceStore) {
+    const app = new Hono<AppEnv>();
+    registerResourceRoutes(app, {
+        store,
+        kinds,
+        auth: { checkAuth: async () => null } as unknown as Parameters<typeof registerResourceRoutes>[1]["auth"],
+        limiter: async (_c, next) => {
+            await next();
+        },
+        maintenance: { active: false, assertOpen() {}, enter: () => () => {} },
+    });
+    return (path: string, body: unknown) =>
+        app.request(path, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-resource-epoch": store.epoch() },
+            body: JSON.stringify(body),
+        });
+}
+
+it.each(["kept", "duplicate"] as const)(
+    "omits only unchanged message IDs on create, replace and retry with %s IDs",
+    async (mode) => {
+        const store = memoryStore();
+        store.applyChanges({ ops: [createCharacter("c")] });
+        const post = resourcePost(store);
+        const send = async (change: ChatGroup) => {
+            const response = await post("/api/resources/batch", { chats: [change] });
+            expect(response.status).toBe(200);
+            return ((await response.json()) as ResourceBatchResult).chats![0];
+        };
+        const attempts = [];
+        for (const op of ["create", "replace"] as const) {
+            const id = op === "create" ? "a" : "x";
+            const message = [m(id, "first"), m(mode === "duplicate" ? id : "b", op)];
+            const change: ChatGroup = {
+                ...group("k", store.chatRevision("c", "k"), [
+                    { op, chat: { name: "K", note: "", localLore: [], message } },
+                ]),
+                groupId: op,
+                omitUnchangedMessageIds: true,
+            };
+            const applied = await send(change);
+            attempts.push({ change, applied });
+            expect(applied.revision).toBe(store.chatRevision("c", "k"));
+            const ids = messageIds(store, "k");
+            if (mode === "kept") {
+                expect(ids).toEqual([id, "b"]);
+                expect(applied, op).not.toHaveProperty("messageIds");
+            } else {
+                expect(ids).toEqual([id, expect.any(String)]);
+                expect(ids[1]).not.toBe(id);
+                expect(applied.messageIds, op).toEqual(ids);
+            }
+        }
+        // The create receipt must still carry its original corrections after the transcript changed.
+        for (const { change, applied } of attempts) {
+            expect(await send({ ...change, retry: true }), change.groupId).toEqual(applied);
+        }
+    },
+);
 
 describe("windowed chat reads and byte budget", () => {
     it.each(["matching revision", "omitAllMeta"] as const)(
@@ -80,9 +144,9 @@ describe("windowed chat reads and byte budget", () => {
         },
     );
 
-    it("validates all-metadata omission flags on the resource read route", async () => {
+    it("validates and honors metadata omission flags on the resource read route", async () => {
         const store = memoryStore();
-        store.applyChanges({
+        const created = store.applyChanges({
             ops: [createCharacter("c")],
             chats: [
                 group("k", null, [
@@ -90,22 +154,10 @@ describe("windowed chat reads and byte budget", () => {
                 ]),
             ],
         });
-        const app = new Hono<AppEnv>();
-        registerResourceRoutes(app, {
-            store,
-            kinds,
-            auth: { checkAuth: async () => null } as unknown as Parameters<typeof registerResourceRoutes>[1]["auth"],
-            limiter: async (_c, next) => {
-                await next();
-            },
-            maintenance: { active: false, assertOpen() {}, enter: () => () => {} },
-        });
+        const revision = created.chats[0].revision!;
+        const post = resourcePost(store);
         const read = (flags: object) =>
-            app.request("/api/resources/read", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ refs: [], chatWindows: [{ characterId: "c", id: "k", ...flags }] }),
-            });
+            post("/api/resources/read", { refs: [], chatWindows: [{ characterId: "c", id: "k", ...flags }] });
         for (const flags of [
             { omitAllMeta: "true" },
             { omitAllMeta: 0 },
@@ -116,20 +168,21 @@ describe("windowed chat reads and byte budget", () => {
             { metaIfNotRevision: "r".repeat(257) },
         ])
             expect((await read(flags)).status, JSON.stringify(flags)).toBe(400);
-        for (const flags of [{ omitAllMeta: false }, { omitAllMeta: true }, { metaIfNotRevision: "r".repeat(256) }]) {
+        for (const [flags, omitted] of [
+            [{ omitAllMeta: false }, false],
+            [{ omitAllMeta: true }, true],
+            [{ metaIfNotRevision: "r".repeat(256) }, false],
+            [{ metaIfNotRevision: revision }, true],
+        ] as const) {
             const response = await read(flags);
             expect(response.status).toBe(200);
-            const answer = (
-                (await response.json()) as {
-                    chatWindows: { metaOmitted?: boolean; data: { name?: string; message: unknown[] } }[];
-                }
-            ).chatWindows[0];
-            if ("omitAllMeta" in flags && flags.omitAllMeta) {
-                expect(answer.metaOmitted).toBe(true);
+            const answer = ((await response.json()) as ResourceReadRefsResult).chatWindows![0];
+            if (omitted) {
+                expect(answer).toMatchObject({ revision, metaOmitted: true });
                 expect(answer.data).toEqual({ message: [m("a")] });
             } else {
                 expect(answer).not.toHaveProperty("metaOmitted");
-                expect(answer.data.name).toBe("K");
+                expect(answer.data?.name).toBe("K");
             }
         }
     });
