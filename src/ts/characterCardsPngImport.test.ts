@@ -232,10 +232,16 @@ describe("PNG streaming entry points", () => {
             slice: vi.fn((start: number, end: number) => new Blob([bytes.slice(start, end)])),
         };
         const before = b.ids();
+        const decode = vi.spyOn(TextDecoder.prototype, "decode");
         const id = await b.cards.importCharacterProcess({
             name: "rereadable.png",
             data: kind === "bytes" ? bytes : (blob as unknown as Blob),
         });
+        const decoded = decode.mock.results.map((result) => result.value);
+        for (const value of values) {
+            const asset = Buffer.from(JSON.stringify(value)).toString("base64");
+            expect(decoded.filter((text) => text === asset)).toHaveLength(1);
+        }
         if (kind === "Blob-like") {
             expect(blob.stream).toHaveBeenCalledTimes(2);
             expect(blob.arrayBuffer).not.toHaveBeenCalled();
@@ -254,6 +260,32 @@ describe("PNG streaming entry points", () => {
         );
         expect(alerts.wait).not.toHaveBeenCalled();
         expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it("saves picked portraits without foreign card data and preserves other text and image bytes", async () => {
+        const b = await boot();
+        const { selectCharImg } = await import("./characters");
+        const util = await import("./util");
+        const db = await import("./storage/database.svelte");
+        const save = vi.spyOn(db, "saveImage").mockResolvedValue("assets/picked.png");
+        const extra = { Comment: "details", Unknown: "other text" };
+        const data = pngWithText({
+            chara: cardV2("Old"),
+            Comment: extra.Comment,
+            "chara-ext-asset_:1": "one",
+            ccv3: cardV3("New"),
+            "chara-ext-asset_2": "two",
+            Unknown: extra.Unknown,
+        });
+        vi.spyOn(util, "selectSingleFile").mockResolvedValue({ name: "picked.png", data });
+        await selectCharImg("c");
+        expect(save).toHaveBeenCalledOnce();
+        const saved = save.mock.calls[0][0];
+        const expected = pngWithText(extra);
+        expect(saved.length).toBe(expected.length);
+        expect(new Uint8Array(saved)).toEqual(expected);
+        expect(plain(b.character("c").extentions.pngExif)).toEqual(b.PngChunk.read(expected, ["Comment"]));
+        expect(b.character("c").image).toBe("assets/picked.png");
     });
 
     it("rereads a Blob asset's byte range after uploads settle to re-upload a missing canonical key", async () => {

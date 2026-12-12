@@ -10,8 +10,8 @@ import { blobToUint8Array } from "./util";
  * keyword from the first 70 bytes of a chunk's data (no NUL there: the empty key).
  *
  * CRC is checked only with `checkCrc`, which no production caller passes (tests do), and `readGenerator` checks it
- * only for bytes in hand, never for a stream or a streamed `Blob`. `write` and `trim` drop every `tEXt` chunk of the
- * image; `streamWriter` drops only the card's.
+ * only for bytes in hand, never for a stream or a streamed `Blob`. `write` drops every `tEXt` chunk of the image.
+ * `streamWriter` drops only `chara` and `ccv3`.
  */
 
 /**
@@ -145,14 +145,20 @@ export const PngChunk = {
      * `File` is one) is streamed with `stream()`, or read into bytes where `stream` is missing (happy-dom).
      * A `Blob` is anything that is neither bytes nor a stream: no `instanceof Blob`, since in tests
      * `Response.blob()` is not the environment's `Blob`.
-     * With `ranges`, text chunks also carry the value's absolute byte offsets (`start` inclusive,
-     * `end` exclusive), only when a NUL is found within the first 70 data bytes. Without it, yields
-     * stay `{ key, value }`. Finishing or closing releases buffered input and cancels/unlocks the
+     * With `ranges`, text chunks also carry absolute byte offsets (`start` inclusive, `end` exclusive)
+     * for their value (true) or their whole chunk ("chunk"), only for a NUL in the first 70 data bytes.
+     * A key rejected by `decodeValue` yields an empty value and keeps its range.
+     * Finishing or closing releases buffered input and cancels/unlocks the
      * stream reader; the stripped image yielded with `returnTrimed` remains usable.
      */
     readGenerator: async function* (
         input: Blob | Uint8Array | ReadableStream<Uint8Array>,
-        arg: { checkCrc?: boolean; returnTrimed?: boolean; ranges?: boolean } = {},
+        arg: {
+            checkCrc?: boolean;
+            returnTrimed?: boolean;
+            ranges?: boolean | "chunk";
+            decodeValue?: (key: string) => boolean;
+        } = {},
     ): AsyncGenerator<{ key: string; value: string; start?: number; end?: number } | AppendableBuffer, null> {
         let data: Uint8Array | null = null;
         let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -174,11 +180,11 @@ export const PngChunk = {
             }
         }
 
-        async function slice(start: number, end: number): Promise<Uint8Array> {
+        async function slice(start: number, end: number, readThrough = end): Promise<Uint8Array> {
             if (data) {
-                return data.slice(start, end);
+                return data.subarray(start, end);
             } else {
-                while (end > readableStreamData.length()) {
+                while (readThrough > readableStreamData.length()) {
                     const rs = await reader.read();
                     if (!rs.value && rs.done) {
                         return new Uint8Array(0);
@@ -223,18 +229,22 @@ export const PngChunk = {
                     await appendTrimed(await slice(pos, pos + 12 + len));
                     break;
                 } else if (typeString === "tEXt") {
-                    const chunkData = await slice(pos + 8, pos + 8 + len);
+                    const dataStart = pos + 8;
+                    const dataEnd = dataStart + len;
+                    // Consume the whole chunk for the sliding window, copying only its keyword until needed.
+                    const header = await slice(dataStart, Math.min(dataStart + 70, dataEnd), dataEnd);
+                    const nul = header.indexOf(0);
                     let key = "";
                     let value = "";
                     let range: { start: number; end: number } | undefined;
-                    for (let i = 0; i < 70; i++) {
-                        if (chunkData[i] === 0) {
-                            key = new TextDecoder().decode(chunkData.slice(0, i));
-                            value = new TextDecoder().decode(chunkData.slice(i + 1));
-                            if (arg.ranges) {
-                                range = { start: pos + 8 + i + 1, end: pos + 8 + len };
-                            }
-                            break;
+                    if (nul >= 0) {
+                        key = new TextDecoder().decode(header.subarray(0, nul));
+                        const start = dataStart + nul + 1;
+                        if (!arg.decodeValue || arg.decodeValue(key)) {
+                            value = new TextDecoder().decode(await slice(start, dataEnd));
+                        }
+                        if (arg.ranges) {
+                            range = arg.ranges === "chunk" ? { start: pos, end: dataEnd + 4 } : { start, end: dataEnd };
                         }
                     }
                     yield { key, value, ...range };
@@ -261,28 +271,6 @@ export const PngChunk = {
                 }
             }
         }
-    },
-
-    trim: (data: Uint8Array) => {
-        let pos = 8;
-        let newData: Uint8Array[] = [];
-        while (pos < data.length) {
-            const len = data[pos] * 0x1000000 + data[pos + 1] * 0x10000 + data[pos + 2] * 0x100 + data[pos + 3];
-            const type = data.slice(pos + 4, pos + 8);
-            const typeString = new TextDecoder().decode(type);
-            if (typeString === "IEND") {
-                newData.push(data.slice(pos, pos + 12 + len));
-                break;
-            }
-            if (typeString === "tEXt") {
-                pos += 12 + len;
-            } else {
-                newData.push(data.slice(pos, pos + 12 + len));
-                pos += 12 + len;
-            }
-        }
-        newData.push(data.slice(pos));
-        return Buffer.concat(newData);
     },
 
     write: async (

@@ -23,7 +23,7 @@ Read the module header or the named entrypoint with its code.
   `importCharacterProcess`, `readPngCard`, `importPngCard`, `readCharxCard`, `importCharxCard`,
   `importCharacterCardSpec`, `convertOffSpecCards`. Export: `exportChar`, `exportCharacterCard`, `createBaseV2`,
   `createBaseV3`, `JSON_EXPORT_ASSET_LIMIT`. Its header holds the `statics.imports` counting rule.
-- `src/ts/pngChunk.ts`: `PngChunk` (`readGenerator`, `trim`, `streamWriter`), the in-tab PNG text chunks.
+- `src/ts/pngChunk.ts`: `PngChunk` (`readGenerator`, `read`, `write`, `streamWriter`), the in-tab PNG text chunks.
 - `src/ts/process/processzip.ts`: `CharXImporter` and `CharXWriter`, the in-tab CharX codecs.
 - `shared/charxImport.ts`: the entry rules and zip parsers used by `server/src/routes/importCharx.ts`. See
   [server file imports](server-backups.md#file-imports), including the PNG reader in `server/src/routes/importPng.ts`.
@@ -325,6 +325,8 @@ files. Both document the dispatch to the card, preset and module importers.
   `exportCharacterCard` writes their bytes without `compressExportImage` and renames a CharX `.json` file to `.bin`,
   since CharX readers skip non-card `.json` entries. Import rebuilds `vits` from the mapping and throws when a mapped
   asset is missing.
+- `selectCharImg` removes `chara`, `ccv3` and `chara-ext-asset_*` text chunks from a PNG picked as a character portrait.
+  It preserves other text chunks and copies supported metadata into `extentions.pngExif`.
 - Embedded card and module image assets take the `compressImage` path, which uses `db.imageCompression` and leaves
   stored originals alone. The outer portrait of a PNG card uses `reencodeImage` in `src/ts/process/files/inlays.ts`,
   preserving PNG bytes. See `doLossyCompression` in `src/ts/media/compressImage/lossyCompression.ts` for encoding, and

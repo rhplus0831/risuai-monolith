@@ -247,7 +247,7 @@ function createPngTextAssetLoader(value: string): AssetSaveItem["load"] {
 // Finish the counting frame before uploads so its last chunk cannot stay in the suspended importer.
 async function countPngAssetChunks(input: Blob | Uint8Array): Promise<number> {
     let count = 0;
-    for await (const chunk of PngChunk.readGenerator(input)) {
+    for await (const chunk of PngChunk.readGenerator(input, { decodeValue: () => false })) {
         if (chunk instanceof AppendableBuffer) {
             break;
         }
@@ -282,9 +282,9 @@ async function countPngAssetChunks(input: Blob | Uint8Array): Promise<number> {
  * a cap, so the kept text can be longer (`PngChunk` caps no chunk). The `chara-ext-asset_<id>` chunks feed
  * `saveAssets` as they are read, written in batches (`POST /api/assets/write`), the reader held back once a batch's
  * worth is waiting; they are stored before the card's text is read, so before its questions (`importPngCard`).
- * For a `File` or `Blob`, asset loaders retain only the Blob and the value's byte range, re-reading and decoding
- * that slice on each load, including the queue's final missing-asset repair. Streams, byte arrays, and readers
- * without ranges keep the chunk text in their loaders until the queue finishes.
+ * The counting pass reads keywords only. For a `File` or `Blob`, the importer leaves asset values undecoded
+ * and retains only the Blob and byte ranges, decoding each slice on load, including missing-asset repair.
+ * Streams, byte arrays, and readers without ranges keep the chunk text in their loaders until the queue finishes.
  */
 export async function importCharacterProcess<T extends boolean = false>(f: {
     name: string;
@@ -392,6 +392,7 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
     const readGenerator = PngChunk.readGenerator(f.data, {
         returnTrimed: true,
         ranges: true,
+        decodeValue: (key) => key === "chara" || key === "ccv3" || (!blob && key.startsWith("chara-ext-asset_")),
     });
     const assets: { [key: string]: string } = {};
     // The asset chunks feed the save queue as they are read: the queue pulls the next chunk only when

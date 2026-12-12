@@ -131,14 +131,13 @@ export async function selectCharImg(chaId: string) {
     if (!selected) {
         return;
     }
-    const img = selected.data;
+    let img = selected.data;
     const pngExif: Record<string, string> = {};
 
     const type = getImageType(img);
 
     try {
         if (type === "PNG" && isCharacter) {
-            const gen = PngChunk.readGenerator(img);
             const allowedChunk = [
                 "parameters",
                 "Comment",
@@ -151,20 +150,24 @@ export async function selectCharImg(chaId: string) {
                 "Warning",
                 "Copyright",
             ];
+            // A picked card contributes its picture, never its card JSON or embedded assets.
+            // Keep every other byte, including unrecognized text and its original CRC.
+            const kept: Uint8Array[] = [];
+            let from = 0;
+            const gen = PngChunk.readGenerator(img, {
+                ranges: "chunk",
+                decodeValue: (key) => allowedChunk.includes(key),
+            });
             for await (const chunk of gen) {
-                if (chunk instanceof AppendableBuffer) {
-                    continue;
-                }
-                if (!chunk) {
-                    continue;
-                }
-                if (chunk.value.length > 20_000) {
-                    continue;
-                }
-                if (allowedChunk.includes(chunk.key)) {
+                if (!chunk || chunk instanceof AppendableBuffer) continue;
+                if (chunk.key === "chara" || chunk.key === "ccv3" || chunk.key.startsWith("chara-ext-asset_")) {
+                    kept.push(img.subarray(from, chunk.start));
+                    from = chunk.end;
+                } else if (allowedChunk.includes(chunk.key) && chunk.value.length <= 20_000) {
                     pngExif[chunk.key] = chunk.value;
                 }
             }
+            if (from) img = Buffer.concat([...kept, img.subarray(from)]);
         }
     } catch (error) {
         console.error(error);
