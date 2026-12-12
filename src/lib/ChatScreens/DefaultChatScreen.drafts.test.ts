@@ -46,58 +46,96 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 
 setupComposerTests(io, transcript);
 
-it.each(["waiting", "in flight", "switch chat", "provider fallback"])(
-    "sends only the requested reverse translation on Enter (%s)",
-    async (stage) => {
-        const ui = await mountComposer();
-        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+async function reverseComposer(provider: "google" | "deepl" = "google") {
+    const ui = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
+    const replies: ReturnType<typeof deferred<Response>>[] = [];
+    vi.spyOn(await import("src/ts/globalApi.svelte"), "globalFetch").mockImplementation((url, arg) => {
         const result = deferred<Response>();
-        const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
-        const translate = vi
-            .spyOn(await import("src/ts/globalApi.svelte"), "globalFetch")
-            .mockImplementation((url, arg) => globalFetchFromResponse(() => result.promise, url, arg));
-        io.createJob.mockImplementation(() => new Promise(() => {}));
-        ui.type("Older translation");
-        settings.ui.sendWithEnter = true;
-        settings.memoryTranslateMedia.useAutoTranslateInput = true;
-        if (stage === "provider fallback") settings.memoryTranslateMedia.translatorType = "deepl";
-        flushSync();
-        const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
-        box.value = "새 초안";
-        box.dispatchEvent(new Event("input", { bubbles: true }));
-        if (stage === "in flight") await vi.advanceTimersByTimeAsync(300);
-        for (let i = 0; i < 2; i++) {
-            box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-        }
+        replies.push(result);
+        return globalFetchFromResponse(() => result.promise, url, arg);
+    });
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    ui.type("Older translation");
+    settings.ui.sendWithEnter = true;
+    settings.memoryTranslateMedia.useAutoTranslateInput = true;
+    settings.memoryTranslateMedia.translatorType = provider;
+    flushSync();
+    const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+    box.value = "새 초안";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const press = async (button = false) => {
+        if (button) ui.click(ui.target.querySelector(".button-icon-send"));
+        else box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
         await vi.advanceTimersByTimeAsync(0);
         flushSync();
-        expect(translate).toHaveBeenCalledOnce();
-        expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
-        expect(io.createJob).not.toHaveBeenCalled();
+    };
+    const finish = async () => {
+        replies
+            .at(-1)!
+            .resolve(
+                Response.json(provider === "deepl" ? { translations: [{ text: "New draft" }] } : [[["New draft"]]]),
+            );
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+    };
+    return { ui, settings, box, press, finish, replies };
+}
+
+it.each(["waiting", "in flight", "button"])("sends the pending reverse translation once (%s)", async (stage) => {
+    const { ui, box, press, finish, replies } = await reverseComposer();
+    if (stage === "in flight") await vi.advanceTimersByTimeAsync(300);
+    await press(stage === "button");
+    await press(stage === "button");
+    expect(replies).toHaveLength(1);
+    expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
+    expect(io.createJob).not.toHaveBeenCalled();
+    await finish();
+    await until(() => io.createJob.mock.calls.length > 0);
+    expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
+    expect([ui.input().value, box.value]).toEqual(["", ""]);
+});
+
+it.each(["switch chat", "change persona", "add attachment"])(
+    "drops a deferred send after a user change (%s)",
+    async (stage) => {
+        const { ui, settings, box, press, finish } = await reverseComposer();
+        await press();
         if (stage === "switch chat") {
             selectChat("c", "b");
             flushSync();
             await until(() => ui.input().value === "B from a previous page");
-        }
-        if (stage === "provider fallback") {
-            result.resolve(Response.json({}, { status: 400 }));
-            await vi.advanceTimersByTimeAsync(0);
+        } else if (stage === "change persona") {
+            settings.personas = [...settings.personas, { id: "other", name: "Other", personaPrompt: "", icon: "" }];
+            const { chatBindingPatch } = await import("src/ts/storage/chatBinding.svelte");
+            chatBindingPatch({ chaId: "c", chatId: "a" }, { personaId: "other" });
             flushSync();
-            expect(io.alertError).toHaveBeenCalledOnce();
-            expect(box.value).toBe("새 초안");
-            expect(io.createJob).not.toHaveBeenCalled();
-            return;
-        }
-        result.resolve(Response.json([[["New draft"]]]));
+        } else await attachHookAudio(ui);
+        await finish();
+        expect(ui.input().value).toBe(stage === "switch chat" ? "B from a previous page" : "New draft");
+        if (stage !== "switch chat") expect(box.value).toBe("새 초안");
+        expect(io.createJob).not.toHaveBeenCalled();
+    },
+);
+
+it.each(["deepl", "google"] as const)(
+    "retries a failed reverse translation on the next send (%s)",
+    async (provider) => {
+        const { box, press, finish, replies } = await reverseComposer(provider);
+        await press();
+        replies[0].resolve(Response.json({}, { status: 400 }));
         await vi.advanceTimersByTimeAsync(0);
-        if (stage === "switch chat") {
-            expect(io.createJob).not.toHaveBeenCalled();
-            expect(ui.input().value).toBe("B from a previous page");
-        } else {
-            await until(() => io.createJob.mock.calls.length > 0);
-            expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
-            expect([ui.input().value, box.value]).toEqual(["", ""]);
-        }
+        flushSync();
+        expect(io.alertError).toHaveBeenCalledOnce();
+        expect(box.value).toBe("새 초안");
+        expect(io.createJob).not.toHaveBeenCalled();
+        await press();
+        expect(replies).toHaveLength(2);
+        expect(io.createJob).not.toHaveBeenCalled();
+        await finish();
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
     },
 );
 
@@ -1015,7 +1053,7 @@ it("enables the draft Send button after a slash command releases its reservation
     expect(io.createJob.mock.calls[0][0].context.input).toBe(reviewed);
 });
 
-async function attachHookAudio(ui: Awaited<ReturnType<typeof mountHookComposer>>) {
+async function attachHookAudio(ui: Awaited<ReturnType<typeof mountComposer>>) {
     const written = new Promise<void>((resolve) => {
         io.inlayWritten = resolve;
     });

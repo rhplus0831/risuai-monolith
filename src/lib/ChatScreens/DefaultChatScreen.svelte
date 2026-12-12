@@ -971,17 +971,31 @@
     }
     function sendTranslated() {
         const ref = currentChatRef();
-        if (!ref || isScreenBusy(ref) || bindingIncomplete) return send();
+        if (!ref || !settings.memoryTranslateMedia.useAutoTranslateInput || isScreenBusy(ref) || bindingIncomplete)
+            return send();
         const owner = chatOwnerToken(ref.chaId);
         const display = displayGeneration;
+        // A deferred send must not pick up a new destination, hook or attachment while translating.
+        const context = () =>
+            JSON.stringify([
+                chatBinding(ref),
+                currentChat?.characterVersionId,
+                currentChat?.draftHookId,
+                composer.files,
+            ]);
+        const submitted = context();
+        const draft = composer.draft;
         inputTranslation.sendTranslated(() => {
             if (
                 display === displayGeneration &&
                 chatShown &&
                 chatKey === chatKeyOf(ref) &&
-                chatOwnerToken(ref.chaId) === owner
-            )
+                chatOwnerToken(ref.chaId) === owner &&
+                composer.draft === draft &&
+                context() === submitted
+            ) {
                 return send();
+            }
         });
     }
     async function sendContinue() {
@@ -2703,7 +2717,7 @@
                         </button>
                     {:else}
                         <button
-                            onclick={send}
+                            onclick={sendTranslated}
                             class="flex justify-center border-y border-darkborderc items-center text-textcolor p-3 peer-focus:border-textcolor hover:bg-blue-500 hover:text-white transition-colors button-icon-send"
                             style:height={inputHeight}
                         >

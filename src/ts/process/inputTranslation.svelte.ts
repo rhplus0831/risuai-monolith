@@ -37,17 +37,20 @@ type TranslationRun = {
 /** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
+    let retryReverse: (() => boolean) | undefined;
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
 
     function invalidate() {
         const previous = active;
         active = undefined;
+        retryReverse = undefined;
         previous?.flush?.();
         previous?.controller.abort();
     }
 
-    /** A translation-box send skips the remaining delay or joins the provider request already running. */
+    /** Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press. */
     function sendTranslated(send: () => unknown) {
+        if (!active && retryReverse?.()) void run(true);
         if (!active?.reverse) return send();
         active.send ??= send;
         active.flush?.();
@@ -80,13 +83,13 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
         const work: TranslationRun = { controller: new AbortController(), reverse };
         active = work;
-        const ownsDraft = () =>
-            active === work &&
+        const unchanged = () =>
             deps.enabled() &&
             deps.getChatKey() === chatKey &&
             deps.getText(sourceField) === source &&
-            deps.getText(destinationField) === destination &&
-            !composing[destinationField];
+            deps.getText(destinationField) === destination;
+        const ownsDraft = () => active === work && unchanged() && !composing[destinationField];
+        if (reverse) retryReverse = unchanged;
 
         try {
             await new Promise<void>((resolve) => {
@@ -100,9 +103,10 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             if (!ownsDraft() || deps.isExperimental() !== experimental) return;
             const failure = { failed: false };
             const translated = await deps.translate(source, reverse, work.controller.signal, failure);
-            if (translated && ownsDraft()) {
+            if (translated && !failure.failed && ownsDraft()) {
+                retryReverse = undefined;
                 deps.setText(destinationField, translated);
-                if (!failure.failed && !composing[sourceField]) work.send?.();
+                if (!composing[sourceField]) work.send?.();
             }
         } catch (error) {
             if (ownsDraft()) deps.onError?.(error);
