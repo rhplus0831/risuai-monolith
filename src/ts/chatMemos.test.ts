@@ -3,6 +3,7 @@ import { MAX_CHAT_MEMOS } from "../../shared/chatMemos.ts";
 import type { Chat, ChatMemo, Message } from "../../shared/database.ts";
 import {
     addChatMemo,
+    canAddChatMemo,
     chatMemoSourceLine,
     listChatMemos,
     removeChatMemo,
@@ -44,6 +45,7 @@ function expectMemoMerge(entries: Record<string, ChatMemo>, removals: readonly s
 
 beforeEach(() => {
     vi.clearAllMocks();
+    store.chatWindow.mockReturnValue(undefined);
     holdChat();
     store.heldMessageById.mockImplementation((target, id) =>
         store.findChat(target)?.message.find((message) => message.chatId === id),
@@ -124,6 +126,26 @@ test("refuses to add a memo at the chat's memo limit without writing", () => {
 
     expect(addChatMemo(ref, "One more", undefined, now, () => memoId)).toStrictEqual({ ok: false, reason: "limit" });
 
+    expect(store.mergeChatMeta).not.toHaveBeenCalled();
+});
+
+test("refuses writes while a newer chat window omits the memo map, even if older entries are still visible", () => {
+    holdChat({ [memoId]: storedMemo });
+    store.chatWindow.mockReturnValue({
+        startIndex: 1,
+        totalMessages: 2,
+        hasOlder: true,
+        hasNewer: false,
+        omittedMeta: ["memos"],
+        memoCount: 1,
+        oocCount: 0,
+    });
+    const missing = { ok: false, reason: "missing" };
+    expect(canAddChatMemo(ref)).toBe(false);
+    expect(addChatMemo(ref, "New memo")).toEqual(missing);
+    expect(saveChatMemo(ref, memoId, "Edited memo")).toEqual(missing);
+    expect(removeChatMemo(ref, memoId)).toEqual(missing);
+    expect(setChatMemoPinned(ref, memoId, true)).toEqual(missing);
     expect(store.mergeChatMeta).not.toHaveBeenCalled();
 });
 

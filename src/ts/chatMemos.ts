@@ -2,14 +2,7 @@ import { v4 as uuid } from "uuid";
 import { chatMemosError, MAX_CHAT_MEMOS } from "../../shared/chatMemos.ts";
 import type { Chat, ChatMemo, Message } from "../../shared/database.ts";
 import type { DeepReadonly } from "../../shared/readonly.ts";
-import {
-    chatWindow,
-    chatMetaCount,
-    findChat,
-    heldMessageById,
-    mergeChatMeta,
-    type ChatRef,
-} from "./storage/chatStore.svelte";
+import { chatWindow, findChat, heldMessageById, mergeChatMeta, type ChatRef } from "./storage/chatStore.svelte";
 
 export type ChatMemoItem = { id: string; memo: DeepReadonly<ChatMemo> };
 
@@ -35,15 +28,15 @@ export function listChatMemos(ref: ChatRef): ChatMemoItem[] {
         );
 }
 
-/** Reads whether the loaded chat has room for another memo. */
+/** A newer window can omit memos while the previous revision's cards remain visible. */
+function chatWithLoadedMemos(ref: ChatRef) {
+    return chatWindow(ref)?.omittedMeta.includes("memos") ? undefined : findChat(ref);
+}
+
+/** Whether the memo map is loaded and has room for another memo. */
 export function canAddChatMemo(ref: ChatRef): boolean {
-    const chat = findChat(ref);
-    return (
-        chat !== undefined &&
-        (chatWindow(ref)?.omittedMeta.includes("memos")
-            ? chatMetaCount(ref, "memos") < MAX_CHAT_MEMOS
-            : hasMemoSpace(chat.memos))
-    );
+    const chat = chatWithLoadedMemos(ref);
+    return chat !== undefined && hasMemoSpace(chat.memos);
 }
 
 function hasMemoSpace(memos: MemoMap): boolean {
@@ -88,9 +81,9 @@ export function addChatMemo(
     now = Date.now(),
     createId: () => string = uuid,
 ): ChatMemoWriteResult {
-    const chat = findChat(ref);
+    const chat = chatWithLoadedMemos(ref);
     if (!chat) return { ok: false, reason: "missing" };
-    if (!canAddChatMemo(ref)) return { ok: false, reason: "limit" };
+    if (!hasMemoSpace(chat.memos)) return { ok: false, reason: "limit" };
     const memo = editedMemo(text, messageIds, now);
     if (!memo) return { ok: false, reason: "empty" };
     return writeMemo(ref, createId(), memo);
@@ -104,10 +97,10 @@ export function saveChatMemo(
     messageIds?: readonly string[],
     now = Date.now(),
 ): ChatMemoWriteResult {
-    const chat = findChat(ref);
+    const chat = chatWithLoadedMemos(ref);
     if (!chat) return { ok: false, reason: "missing" };
     const stored = memoById(chat.memos, id);
-    if (!stored && !canAddChatMemo(ref)) return { ok: false, reason: "limit" };
+    if (!stored && !hasMemoSpace(chat.memos)) return { ok: false, reason: "limit" };
     const memo = editedMemo(text, messageIds, now, stored);
     if (!memo) return { ok: false, reason: "empty" };
     return writeMemo(ref, id, memo);
@@ -115,14 +108,14 @@ export function saveChatMemo(
 
 /** Queues a removal even if the loaded chat already lacks this memo. */
 export function removeChatMemo(ref: ChatRef, id: string): ChatMemoWriteResult {
-    if (!findChat(ref)) return { ok: false, reason: "missing" };
+    if (!chatWithLoadedMemos(ref)) return { ok: false, reason: "missing" };
     mergeChatMeta(ref, "memos", {}, [id]);
     return { ok: true, id };
 }
 
 /** Pins or unpins a stored memo without changing either timestamp. */
 export function setChatMemoPinned(ref: ChatRef, id: string, pinned: boolean): ChatMemoWriteResult {
-    const stored = memoById(findChat(ref)?.memos, id);
+    const stored = memoById(chatWithLoadedMemos(ref)?.memos, id);
     if (!stored) return { ok: false, reason: "missing" };
     mergeChatMeta(ref, "memos", {}, [], undefined, "write", { [id]: pinned });
     return { ok: true, id };

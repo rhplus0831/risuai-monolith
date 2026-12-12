@@ -109,8 +109,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - The answer's merge carries `ifOocUnanswered`: the server skips it when the stored exchange is gone or already answered
   (`oocAnswerRefusals`), so the first stored answer wins, and the losing tab rereads with a notice.
 - Memo actions in `MemoPanel.svelte` use `src/ts/chatMemos.ts` to merge by card id. The tab checks individual entries
-  before queuing; the server checks the [combined map](server-resources.md#chat-writes-and-checkpoints).
-  `ChatMemoWriteResult` reports local admission. See `saveChatMemo` for recreating a removed card.
+  before queuing; the server checks the [combined map](server-resources.md#chat-writes-and-checkpoints). While a window
+  omits memos, the panel disables writes and the writers return `missing` in `ChatMemoWriteResult`, even if the previous
+  revision's cards remain visible. See `saveChatMemo` for recreating a removed card.
 - Two `meta` conditions never coalesce with other ops. `setChatMemoPinned` sends `memoPins`, which changes only the flag
   of a memo still stored. `setChatMeta`'s `expectFolderId` unsets only the folder the caller saw, for folder deletion in
   `SideChatList.svelte`.

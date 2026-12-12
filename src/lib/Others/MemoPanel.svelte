@@ -315,7 +315,7 @@
             <button
                 type="button"
                 class="rounded-md border border-darkborderc px-3 py-1 hover:bg-selected"
-                disabled={conflicted}
+                disabled={!metaReady || conflicted}
                 onclick={save}
             >
                 {language.chatMemos.save}
@@ -415,9 +415,10 @@
                             <div class="flex justify-end gap-2">
                                 <button
                                     type="button"
-                                    class="p-1 text-textcolor2 hover:text-textcolor"
+                                    class="p-1 text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
                                     title={item.memo.pinned ? language.chatMemos.unpin : language.chatMemos.pin}
                                     aria-label={item.memo.pinned ? language.chatMemos.unpin : language.chatMemos.pin}
+                                    disabled={!metaReady}
                                     onclick={() => togglePin(item)}
                                 >
                                     {#if item.memo.pinned}
@@ -431,7 +432,7 @@
                                     class="p-1 text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
                                     title={language.chatMemos.edit}
                                     aria-label={language.chatMemos.edit}
-                                    disabled={draft !== null}
+                                    disabled={!metaReady || draft !== null}
                                     onclick={() => startEdit(item)}
                                 >
                                     <PencilIcon size={18} />
@@ -441,7 +442,7 @@
                                     class="p-1 text-textcolor2 hover:text-textcolor disabled:opacity-50 disabled:cursor-not-allowed"
                                     title={language.chatMemos.delete}
                                     aria-label={language.chatMemos.delete}
-                                    disabled={draft !== null}
+                                    disabled={!metaReady || draft !== null}
                                     onclick={() => remove(item.id)}
                                 >
                                     <TrashIcon size={18} />

@@ -177,6 +177,26 @@ it("shows the empty state and explains that memos are not in the prompt", () => 
     expect(button(labels.add).disabled).toBe(false);
 });
 
+it("disables the previous memo cards while a newer window reloads their map", () => {
+    install({ original });
+    vi.spyOn(chatStore, "chatWindow").mockReturnValue({
+        startIndex: 1,
+        totalMessages: 2,
+        hasOlder: true,
+        hasNewer: false,
+        omittedMeta: ["memos"],
+        memoCount: 1,
+        oocCount: 0,
+    });
+    const hydrate = vi.spyOn(chatStore, "ensureChatMetaLoaded").mockResolvedValue(undefined);
+    open();
+    expect(hydrate).toHaveBeenCalledWith(ref, ["memos"]);
+    for (const label of [labels.add, labels.pin, labels.edit, labels.delete]) {
+        expect(button(label).disabled, label).toBe(true);
+    }
+    expect(merge).not.toHaveBeenCalled();
+});
+
 it("adds, cancels and edits plain text with only one editor at a time", async () => {
     install({ original, other });
     open();
