@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     REQUEST_HISTORY_SHARE_OLDER_COPIES_REMAIN,
     type RequestHistoryJob,
-    type RequestHistoryPage,
     type RequestHistoryRecord,
     type RequestHistoryShareBody,
     type RequestHistoryShareList,
@@ -22,7 +21,7 @@ import {
 // nothing for a job it did not time or a failed read, and gone once the filter is cleared.
 
 const deps = vi.hoisted(() => ({
-    listRequestHistory: vi.fn<() => Promise<RequestHistoryPage>>(),
+    listRequestHistory: vi.fn<typeof import("src/ts/network/requestHistory").listRequestHistory>(),
     readRequestHistory: vi.fn<typeof import("src/ts/network/requestHistory").readRequestHistory>(),
     bodyBytes: vi.fn<(record: RequestHistoryRecord) => number>(),
     shareRequestHistory: vi.fn<(body: RequestHistoryShareBody) => Promise<RequestHistoryShareResult>>(),
@@ -32,27 +31,18 @@ const deps = vi.hoisted(() => ({
     alertConfirm: vi.fn<() => Promise<boolean>>(),
     alertError: vi.fn<(text: string) => void>(),
 }));
-vi.mock("src/ts/network/requestHistory", () => ({
-    // The transport's error shape (status and the body's `code`), without loading the real transport.
-    RequestHistoryError: class RequestHistoryError extends Error {
-        constructor(
-            message: string,
-            readonly status: number,
-            readonly code: string | null = null,
-        ) {
-            super(message);
-        }
-    },
-    listRequestHistory: () => deps.listRequestHistory(),
+vi.mock("src/ts/network/requestHistory", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/network/requestHistory")>()),
+    listRequestHistory: deps.listRequestHistory,
     readRequestHistory: async (...args: Parameters<typeof deps.readRequestHistory>) => {
         const detail = await deps.readRequestHistory(...args);
         if (detail) args[1]?.onBodyBytes?.(deps.bodyBytes(detail));
         return detail;
     },
-    readRequestHistoryJob: (id: string) => deps.readRequestHistoryJob(id),
-    deleteRequestHistory: () => deps.deleteRequestHistory(),
-    shareRequestHistory: (body: RequestHistoryShareBody) => deps.shareRequestHistory(body),
-    listRequestHistoryShares: () => deps.listRequestHistoryShares(),
+    readRequestHistoryJob: deps.readRequestHistoryJob,
+    deleteRequestHistory: deps.deleteRequestHistory,
+    shareRequestHistory: deps.shareRequestHistory,
+    listRequestHistoryShares: deps.listRequestHistoryShares,
 }));
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
@@ -114,8 +104,13 @@ const record = (item: RequestHistorySummary): RequestHistoryRecord => ({
     exchanges: [],
     truncation: {},
 });
+const CHAT = { chaId: "c", chatId: "k" };
 /** Two rows of one job and a standalone one, newest first as the server lists them. */
-const ROWS = [summary(REQ(3), null), summary(REQ(2), JOB), summary(REQ(1), JOB)];
+const ROWS = [
+    summary(REQ(3), null, { ...CHAT, modelId: "standalone-model" }),
+    summary(REQ(2), JOB, { ...CHAT, modelId: "second-model" }),
+    summary(REQ(1), JOB, { ...CHAT, modelId: "first-model" }),
+];
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -163,10 +158,12 @@ async function open(jobId: string | null = null) {
     const buttons = () => [...target.querySelectorAll("button")];
     const button = (label: string, within: Element = target) =>
         [...within.querySelectorAll("button")].find((b) => b.textContent?.trim() === label) ?? null;
-    /** The row's outer box, found by its (shortened) request id in the expanded meta. */
+    /** The fixture's distinct model labels stay visible when filtering changes row positions. */
     const rowBox = (id: string) => {
-        const boxes = [...target.querySelectorAll(":scope > div.flex.flex-col > div")];
-        return boxes[ROWS.findIndex((row) => row.id === id)];
+        const model = ROWS.find((row) => row.id === id)!.modelId!;
+        const row = buttons().find((button) => button.textContent?.includes(model));
+        if (!row) throw new Error(`Missing request for ${model}`);
+        return row.parentElement!;
     };
     const expand = async (id: string) => {
         (rowBox(id).querySelector("button") as HTMLButtonElement).click();
@@ -491,8 +488,25 @@ describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
 
     it("collapses rows on chat and job filters while reusing completed details and the global shares list until Delete all", async () => {
         const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
-        vi.mocked(currentChatRef).mockReturnValueOnce({ chaId: "c", chatId: "k" });
+        vi.mocked(currentChatRef).mockReturnValueOnce(CHAT);
+        const allRows = [
+            summary(REQ(5), null, { chaId: "other", chatId: "k", modelId: "other-owner-model" }),
+            summary(REQ(4), null, { chaId: "c", chatId: "other", modelId: "other-chat-model" }),
+            ...ROWS,
+        ];
+        deps.listRequestHistory.mockImplementation(async ({ chaId, chatId, jobId } = {}) => ({
+            items: allRows.filter(
+                (row) =>
+                    (!chaId || chaId === row.chaId) &&
+                    (!chatId || chatId === row.chatId) &&
+                    (!jobId || jobId === row.jobId),
+            ),
+            next: null,
+        }));
         const view = await open();
+        expect(view.text()).toContain("other-owner-model");
+        expect(view.text()).toContain("other-chat-model");
+        expect(view.text()).toContain("standalone-model");
         await view.expand(REQ(1));
         expect(view.text()).toContain(REQ(1));
         expect(deps.listRequestHistoryShares).toHaveBeenCalledTimes(1);
@@ -507,6 +521,13 @@ describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
                     .click();
             await settle();
             expect(deps.listRequestHistory).toHaveBeenCalledTimes(1);
+            const [query] = deps.listRequestHistory.mock.calls[0];
+            expect(query).toMatchObject(CHAT);
+            expect(query?.jobId ?? null).toBe(filter === "job" ? JOB : null);
+            expect(view.text()).not.toContain("other-owner-model");
+            expect(view.text()).not.toContain("other-chat-model");
+            expect(view.text().includes("standalone-model")).toBe(filter !== "job");
+            expect(view.text()).toContain("first-model");
             expect(view.text()).not.toContain(REQ(1));
             await view.expand(REQ(1));
             expect(view.text()).toContain(REQ(1));

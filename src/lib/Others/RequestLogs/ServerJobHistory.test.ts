@@ -13,10 +13,11 @@ import type { RequestHistoryJob, RequestHistoryJobPage } from "../../../../share
 // has some, answering with its id.
 
 const deps = vi.hoisted(() => ({
-    listRequestHistoryJobs: vi.fn<(query: Record<string, unknown>) => Promise<RequestHistoryJobPage>>(),
+    listRequestHistoryJobs: vi.fn<typeof import("src/ts/network/requestHistory").listRequestHistoryJobs>(),
 }));
-vi.mock("src/ts/network/requestHistory", () => ({
-    listRequestHistoryJobs: (query: Record<string, unknown>) => deps.listRequestHistoryJobs(query),
+vi.mock("src/ts/network/requestHistory", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("src/ts/network/requestHistory")>()),
+    listRequestHistoryJobs: deps.listRequestHistoryJobs,
 }));
 vi.mock("src/ts/storage/characterStore.svelte", () => ({
     findCharacter: (id: string) => (id === "c" ? { name: "Rin" } : undefined),
@@ -116,13 +117,26 @@ describe("the jobs list", () => {
         expect(button("Load more")).toBeUndefined();
     });
 
-    it("reloads with the open chat's ids for This chat only", async () => {
-        deps.listRequestHistoryJobs.mockResolvedValue({ items: [job("a")], next: null });
+    it("keeps only this chat's jobs when an older Load more page arrives after the filter changed", async () => {
+        let finishPage!: (page: RequestHistoryJobPage) => void;
+        const pending = new Promise<RequestHistoryJobPage>((resolve) => (finishPage = resolve));
+        deps.listRequestHistoryJobs
+            .mockResolvedValueOnce({ items: [job("all", { chatId: "elsewhere" })], next: "7" })
+            .mockReturnValueOnce(pending)
+            .mockResolvedValueOnce({ items: [job("here", { kind: "command" })], next: null });
         await open();
+        await click(button("Load more"));
+        expect(deps.listRequestHistoryJobs).toHaveBeenLastCalledWith({ cursor: "7", chaId: null, chatId: null });
         const check = target.querySelector<HTMLInputElement>("input[type=checkbox]");
         check!.click();
         await settle();
         expect(deps.listRequestHistoryJobs).toHaveBeenLastCalledWith({ cursor: null, chaId: "c", chatId: "k" });
+        expect(rows()[0].textContent).toContain("Command");
+        finishPage({ items: [job("late", { kind: "preview", chatId: "elsewhere" })], next: "3" });
+        await settle();
+        expect(rows()).toHaveLength(1);
+        expect(rows()[0].textContent).toContain("Command");
+        expect(button("Load more")).toBeUndefined();
     });
 
     it("shows a failed load with Retry, and the empty notice", async () => {

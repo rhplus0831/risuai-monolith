@@ -101,7 +101,7 @@ describe("DiagnosticsPanel", () => {
         expect(deps.downloadFile).not.toHaveBeenCalled();
     });
 
-    it("Refresh builds again (one build at a time), replaces the text, and clears the notice", async () => {
+    it("Refresh clears the notice and updates the report used by Copy, Download and Save", async () => {
         deps.createDiagnosticReport.mockResolvedValueOnce(REPORT_A);
         const panel = open();
         await settle();
@@ -126,6 +126,20 @@ describe("DiagnosticsPanel", () => {
         await settle();
         expect(panel.report()).toBe(REPORT_B);
         expect(panel.text()).toContain(language.diagnosticsServerUnavailable);
+        deps.copyText.mockResolvedValueOnce(true);
+        deps.downloadFile.mockResolvedValueOnce(undefined);
+        panel.copy()!.click();
+        await settle();
+        panel.download()!.click();
+        await settle();
+        expect(deps.copyText.mock.calls).toEqual([[REPORT_B]]);
+        expect(deps.downloadFile.mock.calls).toEqual([[expect.any(String), REPORT_B]]);
+        expect(deps.saveDiagnosticReport.mock.calls).toEqual([[REPORT_A]]);
+        deps.saveDiagnosticReport.mockResolvedValueOnce({ ok: true, name: null });
+        panel.save()!.click();
+        await settle();
+        expect(deps.saveDiagnosticReport.mock.calls).toEqual([[REPORT_A], [REPORT_B]]);
+        expect(deps.createDiagnosticReport).toHaveBeenCalledTimes(2);
     });
 
     it("Copy copies the report shown and says so briefly, or says it could not; Download hands the report shown to `downloadFile` under a stamped name", async () => {
