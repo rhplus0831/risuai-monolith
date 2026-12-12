@@ -1,10 +1,6 @@
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import {
-        chatFollowsHead,
-        effectiveCharacter,
-        settledEffectiveCharacter,
-    } from "src/ts/storage/characterVersions.svelte";
+    import { chatFollowsHead, settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { localLoreDraft, useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { DetachedWrapperError, recordValueIdentity } from "src/ts/storage/records.svelte";
@@ -16,7 +12,9 @@
     import {
         chatOwnerToken,
         currentChatRef,
-        ensureChatLoaded,
+        ensureChatWindowLoaded,
+        findChat,
+        pinChat,
         selectedChat,
         setChatMeta,
     } from "../../../ts/storage/chatStore.svelte";
@@ -24,9 +22,8 @@
     import { alertConfirm, alertError, alertMd } from "../../../ts/alert";
     import Check from "../../UI/GUI/CheckInput.svelte";
     import TextInput from "../../UI/GUI/TextInput.svelte";
-    import { offOverrideIds } from "../../../../shared/lore/overrides.ts";
     import LoreEntryFields from "./LoreEntryFields.svelte";
-    import LoreBookList, { LORE_SELECTION, type LoreSelection } from "./LoreBookList.svelte";
+    import LoreBookList, { LORE_SELECTION, type LoreSelection, useLoreLinks } from "./LoreBookList.svelte";
 
     /**
      * One lorebook row (an entry, a folder with its nested list, or a chat's `child` link) and its open body.
@@ -48,8 +45,8 @@
      * and the owner token before either dialog. A character entry whose ids the captured chat links
      * (`child`) while the chat follows its head (`chatFollowsHead`) is not removed while that chat is
      * fenced: the click is refused before the dialogs when the selected chat shows such a link, and
-     * again after them, once `ensureChatLoaded` has the chat and the owner token and head-following
-     * state still hold; otherwise `onRemove` (verifying the captured identity) and the removal of
+     * again after them, once `ensureChatWindowLoaded` has the pinned chat and the owner token and
+     * head-following state still hold; otherwise `onRemove` (verifying the captured identity) and the removal of
      * the matching links in one `setChatMeta` run together. A pinned chat, a chat that fails to load,
      * or a replaced owner leaves pinned or unrelated chat links untouched. A chat-local row (a child
      * link or a nested folder member included) is removed only through its list's draft, with no
@@ -99,10 +96,7 @@
     let open = $derived(isOpen);
     const shownOpen = $derived(open || forceOpen);
 
-    // Overrides match the lore of the card the chat uses: a chat pinned to a character version matches its snapshot's.
-    const offIds = $derived(
-        offOverrideIds(effectiveCharacter()?.globalLore ?? [], selectedChat()?.loreOverrides ?? []),
-    );
+    const links = useLoreLinks();
     // The selected chat's lore is fenced: the local activation checkbox writes it from any tab.
     const chatFenced = $derived.by(() => {
         const ref = currentChatRef();
@@ -110,8 +104,8 @@
     });
 
     function hasLinkParent(book: loreBook) {
-        if (!book.id) return false;
-        const parent = settledEffectiveCharacter()?.globalLore?.find((entry) => entry.id === book.id);
+        if (!book.id || !settledEffectiveCharacter()) return false;
+        const parent = links.parent(book.id);
         return !!parent && parent.mode !== "folder" && parent.mode !== "child";
     }
     function canActivateLocally(book: loreBook) {
@@ -127,7 +121,7 @@
             localLoreDraft.key === `${ref.chaId}\u0000${ref.chatId}` &&
             localLoreDraft.value.includes(book) &&
             hasLinkParent(book) &&
-            !offIds.has(book.id)
+            !links.isOff(book.id)
         );
     }
     function isLocallyActivated(book: loreBook) {
@@ -192,7 +186,7 @@
     function getParentLoreName(book: loreBook) {
         if (book.mode === "child") {
             // A chat's link names an entry of the card that chat uses.
-            const value = effectiveCharacter()?.globalLore?.find((e) => e.id === book.id);
+            const value = links.parent(book.id);
             if (value) {
                 return value.comment.length === 0
                     ? value.key.length === 0
@@ -312,39 +306,43 @@
                         alertError(language.chatGenerating);
                         return;
                     }
-                    if (members.length > 0) {
-                        if (!(await alertConfirm(language.folderRemoveConfirm))) return;
-                    }
-                    if (!(await alertConfirm(removeMessage))) return;
-                    if (!cascades || !chatTarget) {
-                        onRemove(expectedIdentity);
-                        return;
-                    }
+                    const unpin = cascades ? pinChat(chatTarget) : undefined;
+                    try {
+                        if (members.length > 0) {
+                            if (!(await alertConfirm(language.folderRemoveConfirm))) return;
+                        }
+                        if (!(await alertConfirm(removeMessage))) return;
+                        if (!cascades || !chatTarget) {
+                            onRemove(expectedIdentity);
+                            return;
+                        }
 
-                    let chat: Awaited<ReturnType<typeof ensureChatLoaded>>;
-                    try {
-                        // The captured chat may have been evicted while a dialog was open.
-                        chat = await ensureChatLoaded(chatTarget);
-                    } catch (error) {
-                        onRemove(expectedIdentity);
-                        alertError(error);
-                        return;
-                    }
-                    const localLore =
-                        chat && chatOwnerToken(chatTarget.chaId) === chatOwner && chatFollowsHead(chatTarget)
-                            ? (chat.localLore ?? [])
-                            : [];
-                    const linked = localLore.some(isRemovedChild);
-                    // Refused before the entry goes: removing it alone would leave the chat's links behind.
-                    if (linked && loreWriteFenced(chatTarget)) {
-                        alertError(language.chatGenerating);
-                        return;
-                    }
-                    if (!onRemove(expectedIdentity) || !linked) return;
-                    try {
-                        setChatMeta(chatTarget, { localLore: localLore.filter((entry) => !isRemovedChild(entry)) });
-                    } catch (error) {
-                        alertError(error);
+                        try {
+                            await ensureChatWindowLoaded(chatTarget);
+                        } catch (error) {
+                            onRemove(expectedIdentity);
+                            alertError(error);
+                            return;
+                        }
+                        const chat = findChat(chatTarget);
+                        const localLore =
+                            chat && chatOwnerToken(chatTarget.chaId) === chatOwner && chatFollowsHead(chatTarget)
+                                ? (chat.localLore ?? [])
+                                : [];
+                        const linked = localLore.some(isRemovedChild);
+                        // Refused before the entry goes: removing it alone would leave the chat's links behind.
+                        if (linked && loreWriteFenced(chatTarget)) {
+                            alertError(language.chatGenerating);
+                            return;
+                        }
+                        if (!onRemove(expectedIdentity) || !linked) return;
+                        try {
+                            setChatMeta(chatTarget, { localLore: localLore.filter((entry) => !isRemovedChild(entry)) });
+                        } catch (error) {
+                            alertError(error);
+                        }
+                    } finally {
+                        unpin?.();
                     }
                 }}
             >
@@ -385,7 +383,7 @@
             </button>
         {/if}
     </div>
-    {#if value.mode === "child" && offIds.has(value.id)}
+    {#if value.mode === "child" && links.isOff(value.id)}
         <p class="text-xs text-textcolor2 mt-1">{language.chatLoreOverrides.linkOffNotice}</p>
     {/if}
     {#if shownOpen}
@@ -444,7 +442,7 @@
                                 name={language.alwaysActiveInChat}
                             />
                         </div>
-                        {#if offIds.has(value.id)}
+                        {#if links.isOff(value.id)}
                             <p class="text-xs text-textcolor2 mt-1">{language.chatLoreOverrides.linkOffNotice}</p>
                         {/if}
                     {/if}

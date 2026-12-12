@@ -38,6 +38,7 @@ import {
     assembleChats,
     findChat,
     forgetCharacter,
+    hasChatPin,
     seedChats,
     selectChat,
     setChatMeta,
@@ -187,7 +188,7 @@ function edit(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
     control.dispatchEvent(new Event("change", { bubbles: true }));
     flushSync();
 }
-// The dialog and ensureChatLoaded continuations run with a controlled clock; no real sleep.
+// The dialog and chat window continuations run with a controlled clock; no real sleep.
 async function settle() {
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(0);
@@ -489,6 +490,30 @@ it("releases an unedited override without a dialog, deciding after the chat load
     expect(stored().loreOverrides).toEqual([]);
     expect(pressed("Dragon")).toBe(strings.original);
     expect(characterWrites).not.toHaveBeenCalled();
+});
+
+it("holds a chat window through an edited override release confirmation", async () => {
+    const source = entry("Dragon", { id: "dragon" });
+    forgetCharacter(ref.chaId);
+    install({ globalLore: [source], overrides: [{ entry: { ...source, content: "Edited" }, off: false }] });
+    const fixture = chatWindowFixture(ref);
+    fixture.stored.message = [
+        { chatId: "m0", role: "user", data: "Older" },
+        { chatId: "m1", role: "user", data: "Shown" },
+    ];
+    await fixture.page(1, 1);
+    render();
+    const accept = holdConfirmation();
+    setState("Dragon", strings.original);
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(strings.releaseConfirm);
+    expect(hasChatPin(ref)).toBe(true);
+    accept(true);
+    await settle();
+    expect(hasChatPin(ref)).toBe(false);
+    expect(stored().loreOverrides).toEqual([]);
+    expect(fixture.fullReads()).toBe(0);
+    expect(stored().message.map((row) => row.chatId)).toEqual(["m1"]);
 });
 
 it("confirms an edited release, keeps the old segment when cancelled, and removes every override with the id", async () => {

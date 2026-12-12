@@ -6,7 +6,7 @@
     import {
         chatOwnerToken,
         currentChatRef,
-        ensureChatLoaded,
+        ensureChatWindowLoaded,
         findChat,
         pinChat,
         selectedChat,
@@ -40,10 +40,10 @@
      *
      * Release (an entry back to Original, and a folder's bulk release of the overrides its indicator counts by the
      * owner's current keys: entry overrides and nested folders that are off, never the folder's own) captures the
-     * chat ref, owner token, and target ids, reloads the captured chat, and rechecks the owner and fence. Only an
+     * chat ref, owner token, and target ids, pins the chat window, and rechecks the owner and fence. Only an
      * entry release re-reads its owner's lore by the captured `chaId`, to confirm only when a collected copy differs
      * from its owner entry (an owner folder's copy never counts); bulk always confirms the collected count and keeps
-     * its captured ids. After a dialog it reloads and rechecks the owner, the fence, and the collected overrides
+     * its captured ids. After a dialog it rechecks the owner, the fence, and the collected overrides
      * again, writing nothing if they changed; then one `setChatMeta` removes every override with a target id.
      *
      * Orphans: delete and move target the selected override object, never every duplicate id; move, only for an on
@@ -345,8 +345,9 @@
             const chat = findChat(ref);
             return chat && chatOwnerToken(ref.chaId) === owner && !refuseFenced(ref) ? chat : undefined;
         }
+        const unpin = pinChat(ref);
         try {
-            await ensureChatLoaded(ref);
+            await ensureChatWindowLoaded(ref);
             let chat = captured();
             if (!chat) return;
             const collected = collect(chat);
@@ -356,7 +357,7 @@
                 const count = new Set(collected.map((override) => override.entry.id)).size;
                 const strings = language.chatLoreOverrides;
                 if (!(await alertConfirm(bulk ? strings.releaseAllConfirm(count) : strings.releaseConfirm))) return;
-                await ensureChatLoaded(ref);
+                await ensureChatWindowLoaded(ref);
                 chat = captured();
                 if (!chat || JSON.stringify($state.snapshot(collect(chat))) !== before) return;
             }
@@ -364,6 +365,8 @@
             setChatMeta(ref, { loreOverrides });
         } catch (error) {
             alertError(error);
+        } finally {
+            unpin();
         }
     }
     function settledOrphanVersion(

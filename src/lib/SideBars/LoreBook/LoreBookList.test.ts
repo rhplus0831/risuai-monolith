@@ -71,9 +71,17 @@ vi.mock("src/ts/alert", async () =>
 import LoreBookList from "./LoreBookList.svelte";
 import { language } from "src/lang";
 import { beginLocalSend } from "src/ts/process/localSends";
+import * as versions from "src/ts/storage/characterVersions.svelte";
+import * as overrides from "../../../../shared/lore/overrides.ts";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import { findChat, selectChat, setChatMeta, setChatWorkListener } from "src/ts/storage/chatStore.svelte";
+import {
+    findChat,
+    forgetCharacter,
+    selectChat,
+    setChatMeta,
+    setChatWorkListener,
+} from "src/ts/storage/chatStore.svelte";
 import {
     applyRaw,
     patchRawCharacter,
@@ -82,6 +90,7 @@ import {
     setRecordWriteListener,
 } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { loreBook } from "src/ts/storage/database.svelte";
 
@@ -185,6 +194,61 @@ afterEach(async () => {
     if (instance) await unmount(instance);
     instance = null;
     target.remove();
+});
+
+it("shares the open-folder count across folder rows", () => {
+    install({ alpha: [] });
+    selectCharacter("alpha");
+    const folders = reactiveProps({
+        list: Array.from({ length: 12 }, (_, i) => folder(`Folder ${i}`, String(i))),
+    }).list;
+    let scans = 0;
+    const externalLoreBooks = new Proxy(folders, {
+        get(list, key, receiver) {
+            if (key === "includes") scans++;
+            return Reflect.get(list, key, receiver);
+        },
+    });
+    instance = mount(LoreBookList, { target, props: { externalLoreBooks } });
+    flushSync();
+    const last = rows().at(-1)!;
+    scans = 0;
+    open(last);
+    expect(rows().filter((row) => row.classList.contains("no-sort"))).toHaveLength(folders.length);
+    expect(scans).toBe(1);
+    last.querySelector("button")!.click();
+    flushSync();
+    expect(target.querySelector(".no-sort")).toBeNull();
+});
+
+it("matches off overrides once for child links in the root and a nested list", () => {
+    const ref = { chaId: "alpha", chatId: "k-alpha" };
+    const books = Array.from({ length: 6 }, (_, i) => entry(`Entry ${i}`, { id: String(i) }));
+    install({ alpha: books });
+    selectCharacter(ref.chaId);
+    selectChat(ref.chaId, ref.chatId);
+    setChatMeta(ref, {
+        localLore: [
+            folder("Folder", "f"),
+            ...books.map(({ id }, i) =>
+                entry("", { mode: "child", id, folder: i % 2 ? "f" : undefined, alwaysActive: true }),
+            ),
+        ],
+    });
+    render({ submenu: 1 });
+    open(rows()[0]);
+    const match = vi.spyOn(overrides, "offOverrideIds");
+    try {
+        setChatMeta(ref, { loreOverrides: [{ entry: books[1], off: true }] });
+        flushSync();
+        expect(target.textContent).toContain(language.chatLoreOverrides.linkOffNotice);
+        expect(match).toHaveBeenCalledTimes(1);
+        setChatMeta(ref, { loreOverrides: [] });
+        flushSync();
+        expect(target.textContent).not.toContain(language.chatLoreOverrides.linkOffNotice);
+    } finally {
+        match.mockRestore();
+    }
 });
 
 it("marks an entry added inside a folder as current lore", () => {
@@ -925,6 +989,34 @@ describe("LoreBookList bulk selection", () => {
         }
     });
 
+    it.each(["single", "bulk"])("keeps the chat window when a %s deletion removes a child link", async (action) => {
+        forgetCharacter(ref.chaId);
+        start([entry("Book", { id: "book" })], [entry("", { mode: "child", id: "book" })]);
+        const fixture = chatWindowFixture(ref);
+        fixture.stored.message = [
+            { chatId: "m0", role: "user", data: "Older" },
+            { chatId: "m1", role: "user", data: "Shown" },
+        ];
+        await fixture.page(1, 1);
+        flushSync();
+        const written = new Promise<void>((resolve) =>
+            setCharacterWriteListener({ character: () => resolve(), membership: vi.fn() }),
+        );
+        if (action === "single") {
+            removeButton(rows()[0]).click();
+        } else {
+            click(language.loreBulk.select);
+            click(language.loreBulk.selectVisible);
+            click(language.loreBulk.deleteSelected);
+        }
+        await written;
+        flushSync();
+        expect(globalLore(ref.chaId)).toEqual([]);
+        expect(findChat(ref)?.localLore).toEqual([]);
+        expect(fixture.fullReads()).toBe(0);
+        expect(findChat(ref)?.message.map((row) => row.chatId)).toEqual(["m1"]);
+    });
+
     it("confirms bulk deletion, refuses a fenced link, and removes the selected entries with their child links", async () => {
         const kept = entry("Kept", { id: "kept" });
         const books = [entry("One", { id: "one" }), entry("Two", { id: "two" }), kept];
@@ -1328,6 +1420,41 @@ describe("LoreBookList filter", () => {
         expect(visibleLabels()).toEqual(["Other", "Shield", "Helm", "해적선", "Folder", "Beta", "Gamma"]);
         expect(detail(folderRow())).toBe(nested);
         expect(detail(beta)).not.toBeNull();
+    });
+
+    it("reuses the first matching owner id for child names and search without rescanning on a query", () => {
+        const ref = { chaId: "alpha", chatId: "k-alpha" };
+        const books = Array.from({ length: 12 }, (_, i) => entry(`Entry ${i}`, { id: String(i) }));
+        install({ alpha: [...books, entry("Duplicate", { id: "11" })] });
+        selectCharacter(ref.chaId);
+        selectChat(ref.chaId, ref.chatId);
+        setChatMeta(ref, { localLore: books.map(({ id }) => entry("", { mode: "child", id, alwaysActive: true })) });
+        const current = versions.effectiveCharacter()!;
+        let reads = 0;
+        const globalLore = new Proxy(current.globalLore, {
+            get(list, key, receiver) {
+                if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+                return Reflect.get(list, key, receiver);
+            },
+        });
+        const view = vi.spyOn(versions, "effectiveCharacter").mockReturnValue({ ...current, globalLore });
+        try {
+            render({ submenu: 1 });
+            reads = 0;
+            search("Entry 11");
+            expect(visibleLabels()).toEqual(["Entry 11"]);
+            expect(reads).toBe(0);
+            search("Duplicate");
+            expect(visibleLabels()).toEqual([]);
+            current.globalLore[11].id = "other";
+            flushSync();
+            // Editing the owner does not refilter until the query changes.
+            expect(visibleLabels()).toEqual([]);
+            search("Dup");
+            expect(visibleLabels()).toEqual(["Duplicate"]);
+        } finally {
+            view.mockRestore();
+        }
     });
 
     it("matches a chat's child link on the linked entry, and resets the query when the character, the tab, or the chat changes", () => {

@@ -88,9 +88,10 @@
   head-lore delete cascades and fences onto pinned chats.
 - `LoreBookSetting` auto-open (`settledEffectiveCharacter`) and `LoreOverrideList` orphan rendering and `resolveOrphan`
   gate on settled snapshot state, rendering `language.loading`, `characterVersions.loadFailed`, or
-  `characterVersions.pinnedGoneNotice` while loading, failed, or missing. `resolveOrphan` pins the chat through
-  confirmation. A [chat window](chat-store.md#selection) holds both lore lists, so Delete and Move can recheck the
-  selected override object without fetching the transcript.
+  `characterVersions.pinnedGoneNotice` while loading, failed, or missing.
+- A [chat window](chat-store.md#selection) holds both lore lists. Override release, orphan Delete and Move and character
+  lore deletion with a child-link cascade pin the chat through confirmation and recheck the current lists without
+  loading the full transcript. Orphan actions recheck the selected override object itself.
 - Bulk selection belongs to the root `LoreBookList` and holds entries by `recordValueIdentity`, so an entry replaced by
   another writer drops out. Selection turns drag off. Bulk active, move and delete each write the whole list once and
   recheck the chat draft and fence for chat lore. Folders cannot be selected.

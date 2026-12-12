@@ -1,6 +1,32 @@
 <script module lang="ts">
+    import { getContext, setContext } from "svelte";
+    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { selectedChat } from "src/ts/storage/chatStore.svelte";
+    import { offOverrideIds } from "../../../../shared/lore/overrides.ts";
     import { type loreBook } from "src/ts/storage/database.svelte";
     import { type PreparedQuery, matchesAny } from "src/ts/util/koreanSearch";
+
+    // The root list and its nested rows all resolve links against the same card, including pinned versions.
+    const LORE_LINKS = Symbol("loreLinks");
+    function createLoreLinks() {
+        const parents = $derived.by(() => {
+            const first = new Map<string, loreBook>();
+            for (const book of effectiveCharacter()?.globalLore ?? []) {
+                if (!first.has(book.id)) first.set(book.id, book);
+            }
+            return first;
+        });
+        const offIds = $derived(
+            offOverrideIds(effectiveCharacter()?.globalLore ?? [], selectedChat()?.loreOverrides ?? []),
+        );
+        return {
+            parent: (id: string) => parents.get(id),
+            isOff: (id: string) => offIds.has(id),
+        };
+    }
+    export function useLoreLinks() {
+        return getContext<ReturnType<typeof createLoreLinks>>(LORE_LINKS) ?? setContext(LORE_LINKS, createLoreLinks());
+    }
 
     /**
      * The one filter of a recursive list: the outermost `LoreBookList` owns the query and the
@@ -69,11 +95,11 @@
 
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { chatFollowsHead, effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { chatFollowsHead } from "src/ts/storage/characterVersions.svelte";
     import LoreBookData from "./LoreBookData.svelte";
     import Sortable from "sortablejs/modular/sortable.core.esm.js";
     import { DetachedWrapperError, recordValueIdentity, replaceRecordList } from "src/ts/storage/records.svelte";
-    import { getContext, onDestroy, onMount, setContext, tick, untrack } from "svelte";
+    import { onDestroy, onMount, tick, untrack } from "svelte";
     import { sleep, sortableOptions } from "src/ts/util";
     import { v4 } from "uuid";
     import { alertConfirm, alertError } from "src/ts/alert";
@@ -81,9 +107,9 @@
     import {
         chatOwnerToken,
         currentChatRef,
-        ensureChatLoaded,
+        ensureChatWindowLoaded,
+        findChat,
         pinChat,
-        selectedChat,
         setChatMeta,
     } from "src/ts/storage/chatStore.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
@@ -123,6 +149,7 @@
     const currentCharacter = $derived(selectedCharacter());
     // The selected chat's local lorebook is edited on a copy that is saved through the chat module.
     const localLore = useLocalLoreDraft();
+    const links = useLoreLinks();
 
     interface Props {
         submenu?: number;
@@ -185,15 +212,7 @@
             }
             addedFrom = Math.min(addedFrom, books.length);
             if (!prepared) return null;
-            return untrack(() =>
-                filterMatches(
-                    books,
-                    prepared,
-                    // A chat's link names an entry of the card that chat uses.
-                    (id) => effectiveCharacter()?.globalLore.find((e) => e.id === id),
-                    addedFrom,
-                ),
-            );
+            return untrack(() => filterMatches(books, prepared, links.parent, addedFrom));
         } catch (error) {
             // The list can belong to a removed record (for example a deleted module).
             if (error instanceof DetachedWrapperError) return prepared ? new Set<loreBook>() : null;
@@ -698,10 +717,9 @@
             const confirmed = editableBooks(session);
             if (!confirmed) return;
             const needsLinks = confirmed.some((book) => targets.has(recordValueIdentity(book)) && book.id);
-            const chat =
-                chatTarget && chatFollowsHead(chatTarget) && needsLinks
-                    ? await ensureChatLoaded(chatTarget)
-                    : undefined;
+            const needsChat = chatTarget && chatFollowsHead(chatTarget) && needsLinks;
+            if (needsChat) await ensureChatWindowLoaded(chatTarget);
+            const chat = needsChat ? findChat(chatTarget) : undefined;
             const live = editableBooks(session);
             if (!live) return;
 
@@ -796,8 +814,9 @@
     let openedRefs = $state(new Set<loreBook>()); // Track both folders + lorebooks (for UI state)
 
     // Track list membership, never filter visibility: hidden rows keep their open details.
+    const heldBooks = $derived(new Set(readBooks()));
     $effect(() => {
-        const held = new Set(readBooks());
+        const held = heldBooks;
         untrack(() => {
             const refs = new Set([...openedRefs].filter((book) => held.has(book)));
             const hadDetails = openedDetails > 0;
@@ -814,15 +833,11 @@
         });
     });
 
-    // Derived state to calculate number of open folders
-    let openFolders = $derived(() => {
+    const openFolders = $derived.by(() => {
         let count = 0;
         for (const ref of openedRefs) {
             // A ref the list no longer holds may be a removed record element: never read it.
-            if (!listHolding(ref)) continue;
-            if (ref && typeof ref === "object" && "mode" in ref && ref.mode === "folder") {
-                count++;
-            }
+            if (heldBooks.has(ref) && ref?.mode === "folder") count++;
         }
         return count;
     });
@@ -956,7 +971,7 @@
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
                             {ancestorHidden}
-                            openFolders={openFolders()}
+                            {openFolders}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
@@ -992,7 +1007,7 @@
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
                             {ancestorHidden}
-                            openFolders={openFolders()}
+                            {openFolders}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
@@ -1028,7 +1043,7 @@
                             forceOpen={filterOpens(book, i)}
                             hidden={filteredOut(book)}
                             {ancestorHidden}
-                            openFolders={openFolders()}
+                            {openFolders}
                             isLastInContainer={book === lastVisibleItem}
                             onRemove={(expectedIdentity) => removeEntry(book, expectedIdentity)}
                             onFolderActive={(active) => setFolderActive(book, active)}
