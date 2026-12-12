@@ -17,12 +17,12 @@ the export and the rubric below, graded by a person.
   key lines, no quoted line repeats across turns, and the summary is a sentence in other words, so an
   event embeds four texts as a real writer's would. Pure and seeded: its own PRNG, no clock, no random ids. Twenty turns is the least a story holds every beat
   the probes need. Nothing generated is committed; the word lists and the rules are the fixture.
-- `scriptedWriter.ts`: the chat upstream (`createScriptedChat`), which tells analysis, patch,
-  compaction, and HypaV3 summary requests apart by their frames, checks an analysis request holds its
-  window's message text, a patch request its admitted event, and a compaction request the section
-  body the script wrote, and throws on anything else; and the embedding upstream
-  (`createScriptedEmbeddings`, `lexicalEmbedding`): a signed 256-slot hash of `lexicalTerms`,
-  normalized. Both record what they were asked.
+- `scriptedWriter.ts` supplies two upstreams. `createScriptedChat` recognizes analysis, patch,
+  compaction and HypaV3 summary requests by their frames. Analysis must include the reply and each
+  message's text under its own ID. The writer can omit the user message. Patch requests must show
+  the admitted event and compaction requests the section body the script wrote. The embedding
+  upstream (`createScriptedEmbeddings`, `lexicalEmbedding`) uses a normalized, signed 256-slot hash
+  of `lexicalTerms`. Both record what they were asked.
 - `harness.ts`: `createFixture` puts the story's chat in a real resource store on a temp dir, with the
   real request layer, embeddings over a real vector cache (wrapped only to count reads), the token
   counter over injected tokenizers, and the real memory task service. `rebuild` records the chat
@@ -35,9 +35,11 @@ the export and the rubric below, graded by a person.
   `applySetup` retracts an event through the event repair, edits a message through `applyChanges`, or
   hides a page. `createStubTokenizers`
   gives a deterministic count for a gate; the tool injects the real tokenizers.
-- `evaluate.ts`: pure scoring and the ledger. `resolveLabel` maps `event:<turn>` (by the reply's
-  message id in an event's sources), `page:<title>`, and `thread:<title>` to records and throws on an
-  unresolved label. `scoreProbe` scores one probe over a send's manifest and card text;
+- `evaluate.ts` scores probes and builds the ledger. `resolveLabel` matches `event:<turn>` by the
+  reply's message ID in an event's sources and `page:<title>` by exact title. A
+  `thread:<turn>:<title>` label requires both the title and the opening event for that turn
+  (`openedBy`). An older `thread:<title>` label works only when the title is unique among the
+  threads in the send's records. `scoreProbe` scores the manifest and card text.
   `summarizeScores` gives the rates per kind over distinct records. `writerLedger`, `sendLedger`,
   `analysisOverhead`, and `analysisSlotSizes` count the captured calls and sends with any counter.
 - `measure.ts`: the measurements that need no story: cache reads beside `addText`, checkpoint saves
@@ -70,6 +72,11 @@ Capture is needed records found over distinct needed records, exclusion forbidde
 distinct forbidden records, both over the manifest (`selected.items`, none of them verified by a final
 prompt). A label that names no record throws: it is a fixture error, never a miss.
 
+The `needed-thread` probe asks about the promise made at the start of the final scene. In the
+1,000-turn English story with seed 16, `thread:997:Nessa's promise to Pell` names that promise.
+Selecting only the earlier promise with the same title from turn 993 misses it. When comparing with
+older scores based on title alone, rerun the probe if multiple open threads shared the title.
+
 ## Running
 
 ```
@@ -91,11 +98,14 @@ the story did not expect. Temp databases go under `--dir` (default the OS temp d
   the best lexical cosine between the query and the records it mirrors. The lanes column splits flow
   items by reason (`timeline` for a full line, `recent` for a title); capture counts either, and
   capture beyond titles leaves out a record selected by its title alone.
-- `ledger`: writer input and output tokens by call kind (analysis, patch, compaction) and, on the same
-  chat in a second store, HypaV3's summary calls; per send, the card's tokens and the raw history
-  kept, under each tokenizer family. Same `maxContext`, same memory budget, no random lane. A
-  token-shape ledger: HypaV3's summaries are a fixed share of their window, so it compares nothing
-  about capture. Then the recent timeline rows: every probe sent again at 16,384 and 32,768 tokens of
+- `ledger` compares the writer's analysis, patch and compaction token counts with HypaV3's summary
+  calls on the same chat in a second store. For each tokenizer family it also reports each send's
+  card tokens and raw history. Both algorithms count every retained non-card entry, including
+  older uncovered turns that fit outside the protected window. Earlier Structured Memory ledgers
+  counted only protected entries, so rerun those comparisons when extra history fits.
+  Both algorithms share `maxContext` and the memory budget, with no random lane. HypaV3 summaries
+  take a fixed share of their window, so this comparison measures token use only.
+  For the recent timeline rows the tool sends every probe again at 16,384 and 32,768 tokens of
   context (memory a fifth) and at a memory maximum of 50,000 (tokens mode, 131,072 of context), each
   under the default `auto` split and under "before" (`manual`, flow target 0, pages 2,000, events
   1,500, evidence 700, threads 300: the title-only card). Per lane target and spend, the events the
@@ -112,10 +122,11 @@ the story did not expect. Temp databases go under `--dir` (default the OS temp d
   over 1k to 8k warm texts with a fresh processor per pass and the clock advanced 61 seconds before
   each read and each `addText` so both include overdue touches. The scripted embedding answers without
   real I/O, so a production send yields once more, at the query's embedding call, than this one.
-- `checkpoint`: a first and a second save through the real transaction, on the fixture's records and
-  on 2,000 synthetic runs of 32 KiB, with journal and synchronous modes; then the same page work
-  replayed step by step on a scratch table, labelled an attribution with its residual, not a split of
-  the real save.
+- `checkpoint` times two real saves on the fixture's records and on 2,000 synthetic runs of 32 KiB,
+  with journal and synchronous modes reported. A separate scratch-table replay estimates the cost
+  of page work for messages and all memory record kinds, with its residual shown separately. Earlier
+  replays omitted fact rows, so rerun both sides when comparing byte counts or page totals for chats
+  with facts.
 - `estimate`: the cost preview (`memoryWorkCost`, bytes over three plus a constant per call) against
   the analysis calls' actual input under each family, the patch and compaction calls listed beside
   and never counted against it, the per-call overhead over the window's raw text for the first and

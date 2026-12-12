@@ -24,19 +24,23 @@ export type ResolvedLabel = { label: string; kind: LabelKind; id: string };
 
 type Records = Pick<MemoryRecords, "events" | "pages" | "threads">;
 
+/** Prefer the current event when a re-record retired an earlier event citing the same reply. */
+function eventAtTurn(records: Records, turn: number) {
+    const messageId = charMessageId(turn);
+    const citing = records.events.filter((event) => event.sources.some((source) => source.messageId === messageId));
+    return citing.find(({ status }) => status !== "retracted") ?? citing[0];
+}
+
 /**
- * The record a label names: `event:<turn>` the event citing that turn's reply (an active one first, since
- * a re-record retires its predecessor), `page:<title>` and `thread:<title>` by exact title. A label that
- * names nothing throws, so a typo cannot read as a miss.
+ * Resolve events by their turns' replies, pages by title and threads by title and opening event.
+ * Older `thread:<title>` labels still work when the title is unique.
  */
 export function resolveLabel(label: string, records: Records): ResolvedLabel {
     const colon = label.indexOf(":");
     const kind = label.slice(0, colon);
     const name = label.slice(colon + 1);
     if (kind === "event") {
-        const messageId = charMessageId(Number(name));
-        const citing = records.events.filter((event) => event.sources.some((source) => source.messageId === messageId));
-        const event = citing.find(({ status }) => status !== "retracted") ?? citing[0];
+        const event = eventAtTurn(records, Number(name));
         if (event) {
             return { label, kind: "event", id: event.id };
         }
@@ -46,9 +50,14 @@ export function resolveLabel(label: string, records: Records): ResolvedLabel {
             return { label, kind: "page", id: page.id };
         }
     } else if (kind === "thread") {
-        const thread = records.threads.find(({ title }) => title === name);
-        if (thread) {
-            return { label, kind: "thread", id: thread.id };
+        const qualified = /^(\d+):(.*)$/.exec(name);
+        const title = qualified?.[2] ?? name;
+        const opening = qualified && eventAtTurn(records, Number(qualified[1]));
+        const matches = records.threads.filter(
+            (thread) => thread.title === title && (!qualified || (opening && thread.openedBy === opening.id)),
+        );
+        if (matches.length === 1) {
+            return { label, kind: "thread", id: matches[0].id };
         }
     }
     throw new Error(`Unresolved label ${label}`);

@@ -78,7 +78,7 @@ const probe = (overrides: Partial<Probe> = {}): Probe => ({
 
 const item = (id: string, lane: MemoryManifestItem["lane"] = "events"): MemoryManifestItem => ({
     id,
-    kind: lane === "pages" ? "page" : "event",
+    kind: lane === "pages" ? "page" : lane === "threads" ? "thread" : "event",
     lane,
     tokens: 1,
     reason: "selected",
@@ -341,6 +341,29 @@ describe("structured memory evaluation", () => {
         ]);
     });
 
+    it("scores the final promise when an earlier promise with the same title is still open", async () => {
+        const story = generateStory({ language: "en", turns: 1000, seed: 16 });
+        const promise = story.probes.find(({ id }) => id === "needed-thread")!;
+        // Both openings fall in the final eight turns. Keep their original message IDs.
+        story.turns = story.turns.slice(-8);
+        const { title, who } = story.turns.at(-4)!.analysis.openThreads.add[0];
+        const f = fixture({ story, algorithm: "structuredMemory" });
+        await f.rebuild();
+        const records = f.records();
+        const matches = records.threads.filter((thread) => thread.title === title);
+        expect(
+            matches.map(({ openedBy }) => records.events.find(({ id }) => id === openedBy)?.sources.at(-1)?.messageId),
+        ).toEqual(["t0993c", "t0997c"]);
+        const [previous, current] = matches;
+        const partner = records.pages.find((page) => page.title === who[1])!;
+        const score = (id: string) =>
+            scoreProbe(promise, { items: [item(id, "threads"), item(partner.id, "pages")], cardText: "" }, records);
+        expect(score(current.id).pass).toBe(true);
+        expect(score(previous.id).pass).toBe(false);
+        expect(resolveLabel(threadLabel(title, 993), records).id).toBe(previous.id);
+        expect(() => resolveLabel(`thread:${title}`, records)).toThrow("Unresolved label");
+    });
+
     it("resolves labels to records and rejects every unresolved scoring label", () => {
         const records = plainRecords();
         records.events.unshift({ ...event("old", [1]), status: "retracted" });
@@ -350,7 +373,7 @@ describe("structured memory evaluation", () => {
             kind: "page",
             id: "p",
         });
-        expect(resolveLabel(threadLabel("Keep the promise"), records)).toEqual({
+        expect(resolveLabel("thread:Keep the promise", records)).toEqual({
             label: "thread:Keep the promise",
             kind: "thread",
             id: "t",
