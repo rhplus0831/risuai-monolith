@@ -212,9 +212,10 @@
   The answer is that file with its `Content-Length`. A second export returns 409 `running` until cleanup completes.
 - The export's tracked lifetime, its one finalizer, and why a cut download never looks whole: see the header of
   `server/src/routes/chatHistory.ts` and `stagedCopyStream`.
-- The import's walk takes a file with exactly the store's layout, plus none, either, or both retention indexes when each
-  one's stored SQL text matches `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes
-  on open. The `SCHEMA_VERSION` stays the same.
+- Before `integrity_check`, the import checks the file version and store layout, refusing added table checks and
+  generated columns. Either, both or neither retention index may be present. Each present index must match the stored
+  SQL from `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes on open. The
+  `SCHEMA_VERSION` stays the same.
 - Capture reuse, reads and file imports share `parseHistoryMemoryManifest`. Earlier version-1 manifests may omit
   `facts`. The parser supplies an empty list in memory and keeps the original page hash. The other three lists (`pages`,
   `events`, `threads`) are required. Every supplied list must contain only chunk hashes.

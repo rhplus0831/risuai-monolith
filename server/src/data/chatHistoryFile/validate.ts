@@ -28,10 +28,11 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  * made beside it, and nothing in it runs beyond reading) and checked whole; any failure refuses the
  * whole file with a `ChatHistoryFileRefusal` naming the first row that failed:
  *
- * - The file: `integrity_check`, UTF-8, `user_version` equal to the store's, and exactly the store's
+ * - The file: UTF-8, `user_version` equal to the store's, and exactly the store's
  *   base objects plus none, either, or both optional retention indexes with their exact stored SQL
  *   and columns (no other table, index, view, or trigger), each table with the store's columns (hidden
- *   and generated ones included), strictness, indexes and their columns, and foreign keys.
+ *   and generated ones included), strictness, indexes and their columns, and foreign keys. Only
+ *   after this admission does `integrity_check` verify the file.
  * - Pages: each text's SHA-256 is its hash and its UTF-8 length its `bytes`.
  * - Lineages: positive safe-integer seqs, resource ids for the chat, one lineage per chat, string names,
  *   and `orphanedAt` null or a safe integer. The examined key is not checked: the import clears it.
@@ -168,8 +169,14 @@ function layoutOf(db: DatabaseSync, optionalIndexes: ReadonlyMap<string, { sql: 
             }
             return true;
         })
-        // Other objects keep the layout-only comparison; older files may spell their SQL differently.
-        .map(({ type, name, tableName }) => ({ type, name, tableName }));
+        // Older files may spell the base SQL differently. CHECK constraints are invisible to
+        // table_xinfo, and no version of the store creates them or virtual tables.
+        .map(({ type, name, tableName, sql }) => {
+            if (type === "table" && (!/^CREATE TABLE\b/i.test(sql ?? "") || /\bCHECK\b/i.test(sql ?? ""))) {
+                throw new ChatHistoryFileRefusal("The chat history file's tables are not this server's");
+            }
+            return { type, name, tableName };
+        });
     const tables = objects
         .filter((object) => object.type === "table")
         .map(({ name }) => ({
@@ -222,10 +229,6 @@ function storeLayout(): StoreLayout {
 function checkFile(source: DatabaseSync): void {
     try {
         const { encoding } = source.prepare("PRAGMA encoding").get() as { encoding: string };
-        const integrity = source.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
-        if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
-            throw new ChatHistoryFileRefusal("The chat history file is damaged");
-        }
         if (encoding !== "UTF-8") {
             throw new ChatHistoryFileRefusal("The chat history file is not UTF-8");
         }
@@ -236,6 +239,11 @@ function checkFile(source: DatabaseSync): void {
         const expected = storeLayout();
         if (layoutOf(source, expected.optionalIndexes) !== expected.base) {
             throw new ChatHistoryFileRefusal("The chat history file's tables are not this server's");
+        }
+        // The integrity scan can evaluate index expressions from the file.
+        const integrity = source.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
+        if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
+            throw new ChatHistoryFileRefusal("The chat history file is damaged");
         }
     } catch (error) {
         if (error instanceof ChatHistoryFileRefusal) {

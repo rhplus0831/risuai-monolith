@@ -222,6 +222,35 @@ it("exports a consistent compact file across a capture write and imports readabl
     expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }, { lineage: "same" }] });
 });
 
+it("checks the history version and layout before integrity, then walks the rows", async () => {
+    const client = await start();
+    const file = await exported(client);
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    validateChatHistoryFile(file);
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    const integrity = statements.indexOf("PRAGMA integrity_check");
+    expect(integrity).toBeGreaterThan(-1);
+    for (const sql of ["PRAGMA user_version", "PRAGMA main.table_xinfo", "PRAGMA main.index_xinfo"]) {
+        const header = statements.findIndex((statement) => statement.startsWith(sql));
+        expect(header).toBeGreaterThan(-1);
+        expect(header).toBeLessThan(integrity);
+    }
+    expect(statements.findIndex((sql) => sql.includes("FROM historyPages"))).toBeGreaterThan(integrity);
+});
+
+it.each([
+    "PRAGMA user_version = 999",
+    "CREATE INDEX extra_history_index ON historyPages (bytes)",
+    "DROP TABLE historyMeta; CREATE TABLE historyMeta (key TEXT PRIMARY KEY, value TEXT NOT NULL CHECK (length(value) >= 0)) STRICT",
+])("refuses an unsupported history schema before integrity (%s)", async (sql) => {
+    const client = await start();
+    const file = await exported(client);
+    withDb(file, (db) => db.exec(sql));
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect(() => validateChatHistoryFile(file)).toThrow(/version|tables/);
+    expect(prepare).not.toHaveBeenCalledWith("PRAGMA integrity_check");
+});
+
 it("omits both optional retention indexes from the export while keeping them on the live history file", async () => {
     const client = await start();
     await seed(client);
