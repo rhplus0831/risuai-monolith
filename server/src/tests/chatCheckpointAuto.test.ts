@@ -407,6 +407,40 @@ describe("automatic chat checkpoints", () => {
         }
     });
 
+    it("recaptures Structured Memory changed after staging without a chat revision change", () => {
+        const s = setup();
+        s.policy();
+        const { characterId, chatId } = ref;
+        const { memory } = s.store;
+        const writeThread = (title: string) =>
+            memory.write(
+                characterId,
+                chatId,
+                { epoch: s.store.epoch(), baseRevision: memory.readContents(characterId, chatId)!.revision },
+                { threads: [{ id: "promise", title, who: [], state: "open" }] },
+            );
+        writeThread("Original");
+        const revision = s.revision();
+        const apply = s.store.applyChanges.bind(s.store);
+        // Commit the memory edit between the capture and its first real transaction.
+        vi.spyOn(s.store, "applyChanges").mockImplementationOnce((batch, options) => {
+            writeThread("Updated");
+            return apply(batch, options);
+        });
+
+        s.service.autoSave(characterId, chatId);
+
+        expect(s.revision()).toBe(revision);
+        const saved = s.autos();
+        expect(saved).toMatchObject([{ userTurns: 1 }]);
+        expect(s.baseline()).toBe(1);
+        const capture = s.store.checkpoints.readMemory(characterId, chatId, saved[0].id);
+        if (!capture?.captured) throw new Error("Checkpoint missed Structured Memory");
+        expect(capture.texts.threads.map((text) => JSON.parse(text))).toEqual([
+            { id: "promise", title: "Updated", who: [], state: "open" },
+        ]);
+    });
+
     it("skips a busy or missing chat and saves after the job releases its slot", async () => {
         const s = setup();
         s.policy();
