@@ -35,6 +35,9 @@ aux-model selector, and playground tools.
 - `src/ts/process/stableDiff.ts`: `stableDiff` builds the emotion prompt, `generateAIImage` handles image delivery, and
   `generateAIImageForProvider` holds backend requests. See the module header for the provider list and cancellation
   rules, and `applyImageOrientation` for the NovelAI size adjustment.
+- NovelAI and WaveSpeed use existing inline reference bytes when present. For
+  [new uploads](settings-i18n.md#media-storage-and-hotkey-pages), `uploadedReference` reads the asset at generation time
+  with the caller's signal. A missing uploaded asset stops the request.
 - `src/ts/process/naiCharacterPrompts.ts`: `buildNAICharacterPrompts` builds the NovelAI v4 and v4.5 per-character
   captions and `characterPrompts` from `NAIImageGenOptions` (`shared/naiImageOptions.ts`); `naiEmphasis` converts
   SD-style parentheses to NovelAI emphasis.

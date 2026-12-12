@@ -1309,7 +1309,7 @@ export interface NAIImgConfig {
     legacy_uc: boolean;
     v4_prompt: NAIImgConfigV4Prompt;
     v4_negative_prompt: NAIImgConfigV4NegativePrompt;
-    //add vibe
+    // Older records may include this array. Each request builds its own from the selected Vibe encoding.
     reference_image_multiple?: string[];
     reference_strength_multiple?: number[];
     vibe_data?: NAIVibeData;
@@ -1353,18 +1353,19 @@ interface NAIImgConfigV4CharCaption {
 interface NAIVibeData {
     identifier: string;
     version: number;
-    type: string;
-    image: string;
-    id: string;
     encodings: {
         [key: string]: {
             [key: string]: NAIVibeEncoding;
         };
     };
-    name: string;
-    thumbnail: string;
-    createdAt: number;
-    importInfo: {
+    thumbnail?: string;
+    // Older imports included the entire Vibe file.
+    type?: string;
+    image?: string;
+    id?: string;
+    name?: string;
+    createdAt?: number;
+    importInfo?: {
         model: string;
         information_extracted: number;
         strength: number;

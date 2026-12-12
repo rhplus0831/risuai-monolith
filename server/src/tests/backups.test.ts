@@ -379,7 +379,22 @@ describe("POST /api/backups/export", () => {
         const ui = (await (await s.get("ui", "main")).json()) as { data: Record<string, unknown> };
         await putSingleton("ui", { ...ui.data, customBackground: "assets/bg.png" });
         await putSingleton("presets", [{ name: "P", image: "assets/preset.png" }]);
-        for (const key of ["alice", "happy", "me", "folder", "bg", "preset", "unreferenced"]) {
+        await putSingleton("memoryTranslateMedia", {
+            NAIImgConfig: { image: "assets/input.png", character_image: "assets/style.png" },
+        });
+        await putSingleton("secrets", { wavespeedImage: { reference_image: "assets/reference.png" } });
+        for (const key of [
+            "alice",
+            "happy",
+            "me",
+            "folder",
+            "bg",
+            "preset",
+            "unreferenced",
+            "input",
+            "style",
+            "reference",
+        ]) {
             await writeAsset(s, `assets/${key}.png`, key.toUpperCase());
         }
 
@@ -389,8 +404,11 @@ describe("POST /api/backups/export", () => {
             "assets/alice.png",
             "assets/bg.png",
             "assets/folder.png",
+            "assets/input.png",
             "assets/me.png",
             "assets/preset.png",
+            "assets/reference.png",
+            "assets/style.png",
         ];
         expect(manifest.partial).toBe(true);
         expect([...manifest.assets].sort()).toEqual(selected);

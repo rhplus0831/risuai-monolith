@@ -336,6 +336,25 @@ describe("NovelAI Vibe files", () => {
         expect(config.reference_strength_multiple).toEqual([0.6]);
     });
 
+    it("saves only the validated Vibe preview and encodings without resetting unrelated legacy data", async () => {
+        const target = openVibe(valid);
+        const preview = target.querySelector<HTMLImageElement>('img[alt="Vibe Preview"]')!;
+        const compact = { ...valid, thumbnail: "data:image/png;base64,AQ==" };
+        const file = { ...compact, image: "A".repeat(4096), name: "source", importInfo: { model: "v4full" } };
+        vi.spyOn(util, "selectSingleFile").mockResolvedValueOnce({
+            name: "reference.naiv4vibe",
+            data: new TextEncoder().encode(JSON.stringify(file)),
+        });
+        preview.closest("button")!.click();
+        await tick();
+        flushSync();
+        const config = settings.memoryTranslateMedia.NAIImgConfig;
+        expect(preview.getAttribute("src")).toBe(compact.thumbnail);
+        expect.soft(config.reference_image_multiple).toEqual(["saved"]);
+        expect(JSON.stringify(config.vibe_data)).toHaveLength(JSON.stringify(compact).length);
+        expect(config.vibe_data).toEqual(compact);
+    });
+
     it.each(malformed)("refuses %s before replacing any saved Vibe fields", async (_, vibe) => {
         const target = openVibe(valid, [0.4]);
         const saved = JSON.stringify(settings.memoryTranslateMedia.NAIImgConfig);
@@ -547,7 +566,7 @@ describe("reference image uploads", () => {
         vi.spyOn(globalApi, "getThumbSrc").mockImplementation(async (path) => "/" + path);
     });
 
-    it("keeps WaveSpeed preview and bytes from the latest upload when an older save finishes last", async () => {
+    it("keeps only the latest WaveSpeed asset when an older save finishes last", async () => {
         vi.useFakeTimers();
         const { target } = await waveSpeed();
         const older = heldSave();
@@ -570,7 +589,7 @@ describe("reference image uploads", () => {
         flushSync();
         expect(settings.secrets.wavespeedImage).toMatchObject({
             reference_image: "assets/newer.png",
-            reference_base64image: "Ag==",
+            reference_base64image: "",
         });
         expect(preview(target)?.getAttribute("src")).toBe("/assets/newer.png");
     });
@@ -626,10 +645,12 @@ describe("reference image uploads", () => {
         });
     });
 
-    it.each([
+    const slots = [
         { slot: "character reference", image: "character_image", bytes: "character_base64image" },
         { slot: "image to image", image: "image", bytes: "base64image" },
-    ] as const)("keeps a deleted NovelAI $slot clear when its save finishes", async ({ image, bytes }) => {
+    ] as const;
+
+    function novelAi(image: string, bytes: string) {
         installFlatDatabase({
             characters: [],
             sdProvider: "novelai",
@@ -641,7 +662,24 @@ describe("reference image uploads", () => {
                 [bytes]: "AA==",
             },
         });
-        const target = mountPage();
+        return mountPage();
+    }
+
+    it.each(slots)("stores the new NovelAI $slot asset without retaining inline bytes", async ({ image, bytes }) => {
+        const target = novelAi(image, bytes);
+        await tick();
+        vi.spyOn(util, "selectSingleFile").mockResolvedValueOnce({ name: "input.png", data: new Uint8Array(3072) });
+        vi.spyOn(globalApi, "saveAsset").mockResolvedValueOnce("assets/new.png");
+        upload(target).click();
+        await tick();
+        await tick();
+        const config = settings.memoryTranslateMedia.NAIImgConfig;
+        expect(config[image]).toBe("assets/new.png");
+        expect(config[bytes]).toHaveLength(0);
+    });
+
+    it.each(slots)("keeps a deleted NovelAI $slot clear when its save finishes", async ({ image, bytes }) => {
+        const target = novelAi(image, bytes);
         await tick();
         const savingImage = heldSave();
         chooseImages(1);

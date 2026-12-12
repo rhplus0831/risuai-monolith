@@ -4,7 +4,7 @@ import { RESOURCE_KIND } from "./resources.ts";
 export type PartialBackupAsset = {
     key: string;
     owner: string;
-    role: "profile" | "persona" | "background" | "folder" | "folderFile" | "preset";
+    role: "profile" | "persona" | "background" | "folder" | "folderFile" | "preset" | "imageReference";
 };
 
 function object(value: unknown): Record<string, unknown> {
@@ -13,12 +13,26 @@ function object(value: unknown): Record<string, unknown> {
         : {};
 }
 
+/** The three upload slots. Only the compatible export fills inline fields on its detached copy. */
+export function backupImageReferences(data: Readonly<Record<string, unknown>>) {
+    const references: { key: string; config: Record<string, unknown>; inline: string }[] = [];
+    const add = (config: Record<string, unknown>, key: unknown, inline: string) => {
+        if (typeof key === "string" && key.startsWith("assets/")) references.push({ key, config, inline });
+    };
+    const novel = object(data.NAIImgConfig);
+    const wave = object(data.wavespeedImage);
+    add(novel, novel.image, "base64image");
+    add(novel, novel.character_image, "character_base64image");
+    add(wave, wave.reference_image, "reference_base64image");
+    return references;
+}
+
 /**
  * The asset categories of a partial archive: character/group profile images, the profile image of
  * each version snapshot's card (a `characterVersions` record, owned by the card's name), persona
  * icons (the selected user icon lives on its persona), UI background, folder images (`img` and
- * `imgFile`), and prompt-preset images. Inlays, emotions, additional assets, VITS files, and card
- * assets are excluded, for a snapshot's card as for a character.
+ * `imgFile`), prompt-preset images, and image generation references. Inlays, emotions, additional
+ * assets, VITS files, and card assets are excluded, for a snapshot's card as for a character.
  * Only logical `assets/` keys qualify; duplicate keys keep the last owner/role.
  * The export-scrub worker selects from the snapshot the server archives. The inventory in
  * `src/ts/drive/backuplocal.ts` uses the selection to label missing keys.
@@ -39,6 +53,8 @@ export function selectPartialBackupAssets(records: Iterable<{ kind: string; data
             add(card.image, card.name, "profile");
         } else if (kind === RESOURCE_KIND.ui) {
             add(object(data).customBackground, "", "background");
+        } else if (kind === RESOURCE_KIND.memoryTranslateMedia || kind === RESOURCE_KIND.secrets) {
+            for (const { key } of backupImageReferences(object(data))) add(key, "", "imageReference");
         } else if (Array.isArray(data)) {
             for (const value of data) {
                 const item = object(value);

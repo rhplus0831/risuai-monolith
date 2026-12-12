@@ -89,7 +89,13 @@ vi.mock("../globalApi.svelte", async () =>
 );
 vi.mock("../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock(mocks.alerts));
 vi.mock("src/lang", () => ({
-    language: { partialBackupFirstConfirm: "first?", partialBackupSecondConfirm: "second?" },
+    language: {
+        partialBackupFirstConfirm: "first?",
+        partialBackupImagesMissing: "Missing images",
+        partialBackupSecondConfirm: "second?",
+        imageGeneration: "Image Generation",
+        upstreamImport: { roles: { imageReference: "Reference Image" } },
+    },
 }));
 
 import { setResourceEpoch } from "../storage/resourceClient";

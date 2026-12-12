@@ -1,3 +1,4 @@
+import { backupImageReferences } from "../../../../shared/backups.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import type { UpstreamAssetReference, UpstreamAssetRole } from "../../../../shared/upstreamBackup.ts";
 import { isPlainObject } from "../../../../shared/valueKinds.ts";
@@ -26,8 +27,8 @@ export function decodeNestedAssetJson(value: string, jsonDepth: number): unknown
  * names it, in this order: character and group images, emotions, additional assets, VITS files, card
  * assets (`ccAssets` `uri`), the GPT-SoVITS reference audio, the user icon and background, persona
  * icons and embedded modules, folder images (`img`, `imgFile`), preset images, and module assets and
- * icons, then retained plugin custom values. Every field is optional and read defensively, since
- * neither the store's normalizers nor upstream check asset list shapes. Values that are not `assets/`
+ * icons, image generation references, then retained plugin custom values. Every field is optional and
+ * read defensively, since neither the store's normalizers nor upstream check asset list shapes. Values that are not `assets/`
  * keys (`embeded://`, `ccdefault:`, data URIs, URLs) are not assets. Plugin strings holding JSON
  * objects or arrays are walked with at most two decoding layers along each value's path.
  */
@@ -85,6 +86,9 @@ export function collectUpstreamAssetReferences(db: Readonly<Record<string, unkno
     for (const entry of objects(db.modules)) {
         module(entry, entry.name);
     }
+    if (db.NAIImgConfig || db.wavespeedImage) {
+        for (const { key } of backupImageReferences(db)) add(key, "", "imageReference");
+    }
     if (isPlainObject(db.pluginCustomStorage)) {
         for (const [owner, value] of Object.entries(db.pluginCustomStorage)) {
             const pending: { value: unknown; jsonDepth: number }[] = [{ value, jsonDepth: 0 }];
@@ -128,6 +132,12 @@ export function collectAssetReferences(records: Iterable<{ kind: string; data: u
                 if (isPlainObject(data) && isPlainObject(data.card)) {
                     characters.push(data.card);
                 }
+                break;
+            case RESOURCE_KIND.memoryTranslateMedia:
+                if (isPlainObject(data)) db.NAIImgConfig = data.NAIImgConfig;
+                break;
+            case RESOURCE_KIND.secrets:
+                if (isPlainObject(data)) db.wavespeedImage = data.wavespeedImage;
                 break;
             case RESOURCE_KIND.ui:
                 if (isPlainObject(data)) {

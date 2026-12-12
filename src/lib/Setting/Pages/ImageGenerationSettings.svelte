@@ -46,7 +46,7 @@
     let mounted = true;
     onDestroy(() => (mounted = false));
 
-    async function uploadImage(slot: keyof typeof uploadTokens, apply: (assetId: string, base64: string) => void) {
+    async function uploadImage(slot: keyof typeof uploadTokens, apply: (assetId: string) => void) {
         const token = ++uploadTokens[slot];
         const img = await selectSingleFile(["jpg", "jpeg", "png", "webp"]);
         if (!img || !mounted || token !== uploadTokens[slot]) return;
@@ -54,7 +54,8 @@
         const assetId = await saveAsset(img.data);
         if (!mounted || token !== uploadTokens[slot]) return;
 
-        batchRecordWrites(() => apply(assetId, Buffer.from(img.data).toString("base64")));
+        // Clear any inline copy from a previous upload in the same write as the new asset ID.
+        batchRecordWrites(() => apply(assetId));
     }
 
     function clearWavespeedReferenceImage() {
@@ -536,14 +537,16 @@
                             return;
                         }
 
-                        // Store the vibe data
-                        settings.memoryTranslateMedia.NAIImgConfig.vibe_data = vibeData;
+                        // Keep the format markers for validation on reopen. Generation uses only the encodings.
+                        const { version, identifier, thumbnail, encodings } = vibeData;
+                        settings.memoryTranslateMedia.NAIImgConfig.vibe_data = {
+                            version,
+                            identifier,
+                            thumbnail,
+                            encodings,
+                        };
 
-                        // Set the thumbnail as preview image for display
-                        if (vibeData.thumbnail) {
-                            // Clear the array and add the thumbnail
-                            settings.memoryTranslateMedia.NAIImgConfig.reference_image_multiple = [];
-
+                        if (thumbnail) {
                             // Set default model selection based on current model
                             if (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-full")) {
                                 settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = "v4full";
@@ -674,10 +677,10 @@
             <button
                 class="mb-2"
                 onclick={() =>
-                    uploadImage("novelAiCharacter", (assetId, base64) => {
+                    uploadImage("novelAiCharacter", (assetId) => {
                         const config = settings.memoryTranslateMedia.NAIImgConfig;
                         config.character_image = assetId;
-                        config.character_base64image = base64;
+                        config.character_base64image = "";
                     })}
             >
                 {#if !settings.memoryTranslateMedia.NAIImgConfig.character_image || settings.memoryTranslateMedia.NAIImgConfig.character_image === ""}
@@ -754,10 +757,10 @@
             <button
                 class="mb-2"
                 onclick={() =>
-                    uploadImage("novelAiI2I", (assetId, base64) => {
+                    uploadImage("novelAiI2I", (assetId) => {
                         const config = settings.memoryTranslateMedia.NAIImgConfig;
                         config.image = assetId;
-                        config.base64image = base64;
+                        config.base64image = "";
                     })}
             >
                 {#if !settings.memoryTranslateMedia.NAIImgConfig.image || settings.memoryTranslateMedia.NAIImgConfig.image === ""}
@@ -1153,10 +1156,10 @@
                 <button
                     class="mb-2"
                     onclick={() =>
-                        uploadImage("wavespeedReference", (assetId, base64) => {
+                        uploadImage("wavespeedReference", (assetId) => {
                             const config = settings.secrets.wavespeedImage;
                             config.reference_image = assetId;
-                            config.reference_base64image = base64;
+                            config.reference_base64image = "";
                         })}
                 >
                     {#if !settings.secrets.wavespeedImage.reference_image || settings.secrets.wavespeedImage.reference_image === ""}

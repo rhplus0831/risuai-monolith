@@ -1907,6 +1907,7 @@ export const languageEnglish = {
             vits: "VITS file",
             ccAsset: "Card asset",
             sovitsReference: "GPT-SoVITS reference audio",
+            imageReference: "Reference Image",
             userIcon: "User icon",
             background: "Background",
             persona: "Persona icon",
@@ -5273,10 +5274,11 @@ export const languageEnglish = {
         "Plugin {} wants to apply its styles to the whole app, which can alter the UI or load external resources.\n\nIf declined, the panel opens without those styles. Allow this?",
     createFolderOnBranch: "Create Folder on Branch",
     hamburgerButtonBottom: "Move Menu Button to Bottom of Sidebar",
+    partialBackupImagesMissing: "Partial backup saved. These images were missing and could not be included.",
     partialBackupFirstConfirm:
-        "Save a partial local backup?\n\nIncluded: database (chats, characters, modules, plugins, prompts, settings), profile/user/persona/folder/preset icons, and custom backgrounds.\n\nExcluded: emotion images, extra character assets, VITS voice files, plugin files, and other media.\n\nFor a complete backup, use regular Local Backup instead. Continue?",
+        "Save a partial local backup?\n\nIncluded: database (chats, characters, modules, plugins, prompts, settings), profile/user/persona/folder/preset icons, custom backgrounds, and image generation references.\n\nExcluded: emotion images, extra character assets, VITS voice files, plugin files, and other media.\n\nFor a complete backup, use regular Local Backup instead. Continue?",
     partialBackupSecondConfirm:
-        "Confirm partial local backup?\n\nOnly main profile icons are saved—emotion images, extra character assets, VITS files, and other media will NOT be in this file.\n\nProceed with partial backup?",
+        "Confirm partial local backup?\n\nEmotion images, extra character assets, VITS files, and plugin files will be left out.\n\nProceed with partial backup?",
     backupDiscardedChanges:
         "Another device updated some of the same data while preparing this backup. Its version was included instead of your conflicting changes.",
     backupRefusedChanges:

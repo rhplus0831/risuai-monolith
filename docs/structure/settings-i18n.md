@@ -137,11 +137,12 @@ Pages live in `src/lib/Setting/Pages/`.
 - `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at
   `settings.memoryTranslateMedia.comfyConfig.workflow`. `importComfyWorkflow` stores the original JSON text after a
   syntax check and keeps the current workflow on cancel or a parse error.
-- The NovelAI Vibe picker checks every model's encoding parameters before replacing the saved file. A malformed saved
-  file keeps its upload and Delete controls. An absent reference strength displays the generation default of 0.5 until
-  edited.
-- `uploadImage` commits the reference asset ID and base64 in one `batchRecordWrites` call after saving the asset. Each
-  slot supersedes its earlier uploads on a new pick or clear, and unmount fences pending commits.
+- The NovelAI Vibe picker validates every model's encoding parameters and saves the version, identifier, thumbnail and
+  encodings. A malformed saved file keeps its upload and Delete controls. An absent reference strength displays the
+  generation default of 0.5 until edited.
+- After saving the asset, `uploadImage` sets the reference ID and clears any legacy inline bytes in a single
+  `batchRecordWrites` call. A new pick or clear supersedes earlier uploads for its slot. Unmount fences pending commits.
+  See [image generation](media-aux.md#image-generation) for reads.
 - Choosing a WaveSpeed text-to-image model clears the reference mode and image and ignores any pending upload's result.
   Image-to-image models keep the reference. The picker sorts by display name, using the model ID for a missing name.
 - `StorageSettings` (menu 23): its sections read the page's `Storage/storageController.svelte.ts` (via

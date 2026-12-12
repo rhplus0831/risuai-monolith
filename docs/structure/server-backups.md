@@ -84,8 +84,9 @@ Realm bodies capped at 4 KiB).
 - Snapshots and v2 archives copy every resource row and chat, so they keep `characterVersions` snapshots and
   `Chat.characterVersionId`. The full export maps each row through `collectAssetReferences`, which reads a snapshot's
   `card` as a character, so a file only a snapshot names is archived.
-- The export accepts an optional boolean `partial`. The [client](backup-sync-hub.md#flows) sends `true` for profile
-  assets and omits it for a full export. Explicit `false` also requests a full export. Other values return 400.
+- The export accepts an optional boolean `partial`. The [client](backup-sync-hub.md#flows) sends `true` for the
+  categories in `selectPartialBackupAssets`, including image generation references. Omitting it or sending `false`
+  requests a full export. Other values return 400.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes. The importer hashes content
   while copying each named asset and reuses the digest only when the staged file's identity, size, mtime and ctime still

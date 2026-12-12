@@ -77,7 +77,9 @@ vi.mock("../storage/selection.svelte", async (importOriginal) => ({
 }));
 vi.mock("src/lang", () => ({
     language: {
+        imageGeneration: "Image Generation",
         partialBackupFirstConfirm: "first?",
+        partialBackupImagesMissing: "Missing images",
         partialBackupSecondConfirm: "second?",
         backupDiscardedChanges: "changes replaced",
         backupRefusedChanges: "Refused local changes were left out of the backup.",
@@ -105,7 +107,7 @@ vi.mock("src/lang", () => ({
         upstreamImport: {
             examples: "e.g.",
             settingOwner: "Settings",
-            roles: { profile: "Profile image" },
+            roles: { profile: "Profile image", imageReference: "Reference Image" },
             missingMore: (count: number) => `and ${count} more`,
             phases: {
                 decode: "Reading the database",
@@ -221,6 +223,7 @@ import {
     setMutationAdmission,
     setResourceEpoch,
 } from "../storage/resourceClient";
+import { settings } from "../storage/settingsViews.svelte";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
 import {
     LoadLocalBackup,
@@ -763,6 +766,9 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
 
 describe("SavePartialLocalBackup", () => {
     it("asks twice, lets the server select the images from its snapshot, and labels what it could not find", async () => {
+        settings.memoryTranslateMedia.NAIImgConfig = {
+            image: "assets/input.png",
+        } as typeof settings.memoryTranslateMedia.NAIImgConfig;
         const stream = streamed(
             archive({
                 partial: true,
@@ -772,6 +778,7 @@ describe("SavePartialLocalBackup", () => {
                     "assets/group.png",
                     "assets/folder.png",
                     "assets/preset.png",
+                    "assets/input.png",
                     "assets/x.png",
                 ],
             }),
@@ -788,6 +795,7 @@ describe("SavePartialLocalBackup", () => {
         expect(report).toContain("**Profile Image** (from *Group*)");
         expect(report).toContain("**F Folder Image** (from *Folder*)");
         expect(report).toContain("**P Preset Image** (from *Preset*)");
+        expect(report).toContain("**Reference Image** (from *Image Generation*)");
         // A key the client never saw (another writer's image) is still reported, by its file.
         expect(report).toContain("**Unknown Asset**  \n  *File: assets/x.png*");
     });

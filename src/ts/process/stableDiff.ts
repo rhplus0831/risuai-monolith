@@ -210,6 +210,21 @@ function imageErrorText(data: unknown): string {
     return typeof data === "string" ? data : JSON.stringify(data);
 }
 
+/** New uploads store only an asset ID. A missing upload must not silently turn into a text-only request. */
+async function uploadedReference(assetId: string, signal?: AbortSignal): Promise<string | null> {
+    if (!assetId) return "";
+    try {
+        const bytes = await readAsset(assetId, { signal });
+        signal?.throwIfAborted();
+        if (bytes) return bytes.toString("base64");
+        alertError(language.errors.noData);
+    } catch (error) {
+        signal?.throwIfAborted();
+        alertError(error);
+    }
+    return null;
+}
+
 async function generateAIImageForProvider(
     genPrompt: string,
     currentChar: character,
@@ -434,24 +449,24 @@ async function generateAIImageForProvider(
             }
         }
 
+        // Keep the destination and image options paired with the selected references across asset reads.
+        const { NAIImgUrl, NAII2I, NAIImgConfig: config } = settings.memoryTranslateMedia;
+        const { style_aware, legacy_uc, image, base64image, strength, noise } = config;
         if (
-            settings.memoryTranslateMedia.NAIImgConfig.reference_mode === "character" &&
-            (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-full") ||
-                settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-curated"))
+            config.reference_mode === "character" &&
+            (model.includes("nai-diffusion-4-5-full") || model.includes("nai-diffusion-4-5-curated"))
         ) {
             let base64img = "";
-            if (
-                !settings.memoryTranslateMedia.NAIImgConfig.character_image ||
-                settings.memoryTranslateMedia.NAIImgConfig.character_image === ""
-            ) {
-                const charimg = currentChar.image;
-                const img = await readAsset(charimg, { signal });
+            if (!config.character_image) {
+                const img = await readAsset(currentChar.image, { signal });
                 signal?.throwIfAborted();
-                if (img) {
-                    base64img = Buffer.from(img).toString("base64");
-                }
+                if (img) base64img = img.toString("base64");
             } else {
-                base64img = settings.memoryTranslateMedia.NAIImgConfig.character_base64image;
+                const reference =
+                    config.character_base64image || (await uploadedReference(config.character_image, signal));
+                signal?.throwIfAborted();
+                if (reference === null) return false;
+                base64img = reference;
             }
 
             try {
@@ -520,11 +535,10 @@ async function generateAIImageForProvider(
                 commonReq.body.parameters.director_reference_descriptions = [
                     {
                         caption: {
-                            base_caption:
-                                "character" + (settings.memoryTranslateMedia.NAIImgConfig.style_aware ? "&style" : ""),
+                            base_caption: "character" + (style_aware ? "&style" : ""),
                             char_captions: [],
                         },
-                        legacy_uc: settings.memoryTranslateMedia.NAIImgConfig.legacy_uc,
+                        legacy_uc,
                     },
                 ];
                 commonReq.body.parameters.director_reference_images = [base64img];
@@ -533,31 +547,27 @@ async function generateAIImageForProvider(
             }
         }
 
-        if (settings.memoryTranslateMedia.NAII2I) {
+        if (NAII2I) {
             let seed = random(0, 1000000000);
 
             let base64img = "";
-            if (
-                !settings.memoryTranslateMedia.NAIImgConfig.image ||
-                settings.memoryTranslateMedia.NAIImgConfig.image === ""
-            ) {
-                const charimg = currentChar.image;
-
-                const img = await readAsset(charimg, { signal });
+            if (!image) {
+                const img = await readAsset(currentChar.image, { signal });
                 signal?.throwIfAborted();
-                if (img) {
-                    base64img = Buffer.from(img).toString("base64");
-                }
+                if (img) base64img = img.toString("base64");
             } else {
-                base64img = settings.memoryTranslateMedia.NAIImgConfig.base64image;
+                const reference = base64image || (await uploadedReference(image, signal));
+                signal?.throwIfAborted();
+                if (reference === null) return false;
+                base64img = reference;
             }
 
             if (base64img) {
                 reqlist = commonReq;
                 reqlist.body.action = "img2img";
                 reqlist.body.parameters.image = base64img;
-                reqlist.body.parameters.strength = settings.memoryTranslateMedia.NAIImgConfig.strength || 0.7;
-                reqlist.body.parameters.noise = settings.memoryTranslateMedia.NAIImgConfig.noise || 0;
+                reqlist.body.parameters.strength = strength || 0.7;
+                reqlist.body.parameters.noise = noise || 0;
             }
         } else {
             reqlist = commonReq;
@@ -567,22 +577,18 @@ async function generateAIImageForProvider(
             let da: { ok: boolean; data: any };
             if (auxSecretSet("NAIApiKey")) {
                 try {
-                    const response = await auxFetch(
-                        "novelai-image",
-                        resolveNovelAIImageTarget(settings.memoryTranslateMedia.NAIImgUrl),
-                        {
-                            method: "POST",
-                            body: reqlist.body,
-                            signal,
-                        },
-                    );
+                    const response = await auxFetch("novelai-image", resolveNovelAIImageTarget(NAIImgUrl), {
+                        method: "POST",
+                        body: reqlist.body,
+                        signal,
+                    });
                     da = { ok: response.ok, data: new Uint8Array(await response.arrayBuffer()) };
                 } catch (error) {
                     signal?.throwIfAborted();
                     da = { ok: false, data: `${error}` };
                 }
             } else {
-                da = await globalFetch(settings.memoryTranslateMedia.NAIImgUrl, { ...reqlist, abortSignal: signal });
+                da = await globalFetch(NAIImgUrl, { ...reqlist, abortSignal: signal });
             }
             signal?.throwIfAborted();
 
@@ -990,11 +996,21 @@ async function generateAIImageForProvider(
         // Prompt
         body.prompt = genPrompt;
 
+        const requestEndpoint = `https://api.wavespeed.ai/api/v3/${config.model}`;
+        const loras = Array.isArray(config.loras)
+            ? config.loras
+                  .filter((lora) => lora && lora.path && lora.path.trim() !== "")
+                  .map(({ path, scale }) => ({ path, scale: typeof scale === "number" ? scale : 1.0 }))
+            : undefined;
+
         // reference image
         let base64img = "";
         if (config.reference_mode === "image") {
             // reference: uploaded image
-            base64img = config.reference_base64image;
+            const reference = config.reference_base64image || (await uploadedReference(config.reference_image, signal));
+            signal?.throwIfAborted();
+            if (reference === null) return false;
+            base64img = reference;
         } else if (config.reference_mode === "character") {
             // reference: auto use the character's default image
             const charimg = currentChar.image;
@@ -1008,23 +1024,11 @@ async function generateAIImageForProvider(
             body.images = [base64img];
         }
 
-        // LoRAs
-        if (config.loras && Array.isArray(config.loras)) {
-            body.loras = [];
-            for (const lora of config.loras) {
-                if (lora && lora.path && lora.path.trim() !== "") {
-                    body.loras.push({
-                        path: lora.path,
-                        scale: typeof lora.scale === "number" ? lora.scale : 1.0,
-                    });
-                }
-            }
-        }
+        if (loras) body.loras = loras;
 
         // Request
         try {
             // First: submit task
-            const requestEndpoint = `https://api.wavespeed.ai/api/v3/${config.model}`;
             const requestResponse = await fetchAuxiliaryImageJson("wavespeed-submit", requestEndpoint, {
                 signal,
                 body: body,

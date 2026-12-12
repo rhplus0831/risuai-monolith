@@ -331,7 +331,7 @@ export function registerUpstreamExportRoutes(
             let result: UpstreamExportStageResult;
             try {
                 result = await runUpstreamExportWorker(
-                    { copyFile: copy, databaseFile, request, now: now() },
+                    { savePath, copyFile: copy, databaseFile, request, now: now() },
                     {
                         signal: AbortSignal.any([signal, staging.signal]),
                         resourceLimits: {

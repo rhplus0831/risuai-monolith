@@ -37,7 +37,7 @@ try {
         if (partial) {
             // Select from the exact copy being archived, without reading or normalizing chats.
             const rows = archived
-                .prepare("SELECT kind, id, data FROM resources WHERE kind IN (?, ?, ?, ?, ?, ?)")
+                .prepare("SELECT kind, id, data FROM resources WHERE kind IN (?, ?, ?, ?, ?, ?, ?, ?)")
                 .all(
                     RESOURCE_KIND.characters,
                     RESOURCE_KIND.characterVersions,
@@ -45,6 +45,8 @@ try {
                     RESOURCE_KIND.ui,
                     RESOURCE_KIND.characterOrder,
                     RESOURCE_KIND.presets,
+                    RESOURCE_KIND.memoryTranslateMedia,
+                    RESOURCE_KIND.secrets,
                 );
             selectedKeys = selectPartialBackupAssets(
                 rows.map((row) => ({ kind: row.kind as string, data: JSON.parse(row.data as string) })),

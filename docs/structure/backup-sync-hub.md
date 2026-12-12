@@ -68,6 +68,8 @@ and keeps what spans files.
   `SavePartialLocalBackup` labels the server's missing entries with that inventory. `selectPartialBackupAssets` selects
   from the archived snapshot on the server. Full export includes regular asset files within the archive size limit and
   lists keys it cannot archive as missing.
+- Native and compatible archives include NovelAI and WaveSpeed reference assets. The tab inventory copies their IDs to
+  label missing images. See `backupImageReferences` in `shared/backups.ts`.
 - For a `characterVersions` snapshot, `selectPartialBackupAssets` takes its card's profile image, the category it takes
   for a character. See [server backups](server-backups.md#archive-export-and-import) for the full export's asset walk.
 - RisuAI-compatible export uses `SaveUpstreamLocalBackup` for the key choice and report confirmation. After the flush,
@@ -156,6 +158,8 @@ and keeps what spans files.
   copy to `buildUpstreamDatabase` and writes `database.risudat` with `writeUpstreamDatabase`. That writer streams
   MessagePack through gzip and removes the partial file once the output passes `MAX_ARCHIVE_RECORD_BYTES`. The download
   route streams assets by basename before the database.
+- Before encoding, `stageUpstreamExport` fills empty legacy image-generation fields from the corresponding uploaded
+  assets within the single-upload limit. Only the detached export gets inline bytes.
 - `buildUpstreamDatabase` shares the section, collection, selection, and character helpers in
   `server/src/data/databaseProjection.ts` with `loadJobScope`.
 - See `upstreamPreset` and `upstreamHypaV3Presets` for preset projection and conversion to upstream memory ratios. The

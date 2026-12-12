@@ -2,7 +2,7 @@ import { alertError, alertNormal, alertStore, alertWait, alertMd, alertConfirm }
 import { buildBackupInventory, type BackupInventory } from "../storage/snapshots.svelte";
 import { language } from "src/lang";
 import { type BackupArchiveManifest, RESOURCE_KIND } from "../../../shared/resources.ts";
-import { selectPartialBackupAssets } from "../../../shared/backups.ts";
+import { backupImageReferences, selectPartialBackupAssets } from "../../../shared/backups.ts";
 import {
     exportBackup,
     importBackup,
@@ -30,7 +30,7 @@ type AssetInfo = { charName: string; assetName: string };
 
 /**
  * Full-backup missing warnings cover this tab's character/group images and emotions, character
- * additional/VITS/card assets, selected user icon, and background. Other resource references are
+ * additional/VITS/card assets, selected user icon, background, and image generation references. Other resource references are
  * outside this inventory; the server's full export includes every asset that resolves to a regular
  * file within the archive's size limit and lists the rest as missing.
  */
@@ -73,6 +73,12 @@ function referencedAssets(db: BackupInventory): Map<string, AssetInfo> {
     if (db.customBackground) {
         assetMap.set(db.customBackground, { charName: "User Settings", assetName: "Custom Background" });
     }
+    for (const { key } of backupImageReferences(db)) {
+        assetMap.set(key, {
+            charName: language.imageGeneration,
+            assetName: language.upstreamImport.roles.imageReference,
+        });
+    }
     return assetMap;
 }
 
@@ -88,12 +94,18 @@ function partialAssets(db: BackupInventory): Map<string, AssetInfo> {
         { kind: RESOURCE_KIND.ui, data: { customBackground: db.customBackground } },
         { kind: RESOURCE_KIND.characterOrder, data: db.characterOrder },
         { kind: RESOURCE_KIND.presets, data: db.botPresets },
+        { kind: RESOURCE_KIND.memoryTranslateMedia, data: { NAIImgConfig: db.NAIImgConfig } },
+        { kind: RESOURCE_KIND.secrets, data: { wavespeedImage: db.wavespeedImage } },
     ]);
     for (const { key, owner, role } of entries) {
         const labels: Record<typeof role, AssetInfo> = {
             profile: { charName: owner || "Unknown Character", assetName: "Profile Image" },
             persona: { charName: "Persona", assetName: `${owner} Icon` },
             background: { charName: "User Settings", assetName: "Custom Background" },
+            imageReference: {
+                charName: language.imageGeneration,
+                assetName: language.upstreamImport.roles.imageReference,
+            },
             folder: { charName: "Folder", assetName: `${owner} Folder Image` },
             folderFile: { charName: "Folder", assetName: `${owner} Folder Image File` },
             preset: { charName: "Preset", assetName: `${owner} Preset Image` },
@@ -304,7 +316,7 @@ export async function SavePartialLocalBackup() {
         reportMissing(
             result.manifest.missing,
             assetMap,
-            "Partial backup successful, but the following profile images were missing and skipped:\n\n",
+            language.partialBackupImagesMissing + "\n\n",
             result.discarded,
             result.refused,
         );

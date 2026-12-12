@@ -126,6 +126,7 @@ export type UpstreamAssetRole =
     | "vits"
     | "ccAsset"
     | "sovitsReference"
+    | "imageReference"
     | "userIcon"
     | "background"
     | "persona"

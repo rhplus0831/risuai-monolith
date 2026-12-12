@@ -329,6 +329,55 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
         expect(withDb.openAIKey).toBe(SECRET);
     });
 
+    it("exports image references as assets and fills inline copies only in the compatible database", async () => {
+        const s = await server();
+        for (const [kind, data] of [
+            [
+                "memoryTranslateMedia",
+                {
+                    NAIImgConfig: {
+                        image: "assets/input.png",
+                        base64image: "",
+                        character_image: "assets/style.png",
+                        character_base64image: "",
+                    },
+                },
+            ],
+            ["secrets", { wavespeedImage: { reference_image: "assets/input.png", reference_base64image: "" } }],
+        ] as const) {
+            const { revision } = (await (await s.get(kind, "main")).json()) as { revision: string };
+            expect((await s.put(kind, "main", { baseRevision: revision, data })).status).toBe(200);
+        }
+        for (const name of ["input", "style"]) {
+            expect((await writeAsset(s, `assets/${name}.png`, name)).status).toBe(200);
+        }
+        const { token, report } = await prepare(s);
+        expect(report.missing).toEqual([]);
+        const records = parseArchive(await download(s, token));
+        const db = decode(records.at(-1)!);
+        const input = Buffer.from("input").toString("base64");
+        expect(db.NAIImgConfig).toMatchObject({
+            base64image: input,
+            character_base64image: Buffer.from("style").toString("base64"),
+        });
+        expect(db.wavespeedImage.reference_base64image).toBe(input);
+        expect(records.map((r) => r.name)).toEqual(["input.png", "style.png", "database.risudat"]);
+        const saved = await (await s.get("memoryTranslateMedia", "main")).json();
+        expect(saved).toHaveProperty("data.NAIImgConfig.base64image", "");
+    });
+
+    it("reports a missing preview asset while preserving its inline legacy bytes", async () => {
+        const s = await server();
+        const { revision } = (await (await s.get("memoryTranslateMedia", "main")).json()) as { revision: string };
+        const key = "assets/preview.png";
+        const data = { NAIImgConfig: { image: key, base64image: "AQID" } };
+        expect((await s.put("memoryTranslateMedia", "main", { baseRevision: revision, data })).status).toBe(200);
+        const { token, report } = await prepare(s);
+        expect(report.missing).toEqual([{ key, role: "imageReference", owner: "" }]);
+        const db = decode(parseArchive(await download(s, token)).at(-1)!);
+        expect(db.NAIImgConfig).toMatchObject(data.NAIImgConfig);
+    });
+
     it("archives plugin-only assets, reports missing plugin values, and ignores text, property names and device buckets", async () => {
         const s = await server();
         const retained = {

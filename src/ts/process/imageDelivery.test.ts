@@ -59,6 +59,7 @@ vi.mock("src/lib/UI/GUI/Button.svelte", async (importOriginal) => {
 import { CharEmotion } from "../stores.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
+import * as assetClient from "../storage/assetClient";
 import * as resourceSync from "../storage/resourceSync.svelte";
 import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
@@ -368,6 +369,99 @@ describe("generated image delivery", () => {
             });
             expect(deps.alert, provider).not.toHaveBeenCalled();
         }
+    });
+});
+
+describe("uploaded image references", () => {
+    it.each(["novelai", "wavespeed"] as const)(
+        "sends the saved %s image bytes with the caller's signal",
+        async (provider) => {
+            const { signal } = new AbortController();
+            const asset = "assets/input.png";
+            const read = vi.spyOn(assetClient, "readAsset").mockResolvedValue(Buffer.from([1, 2, 3]));
+            const media = settings.memoryTranslateMedia;
+            media.sdProvider = provider;
+            media.NAII2I = true;
+            media.NAIImgConfig.image = asset;
+            Object.assign(settings.secrets.wavespeedImage, { reference_mode: "image", reference_image: asset });
+            deps.globalFetch.mockResolvedValue({
+                ok: true,
+                data: new Uint8Array([1, 2, 3]),
+                headers: { "content-type": "image/png" },
+            });
+            deps.auxFetchJson.mockImplementation(async (_op, url) => wavespeedTask(url));
+            deps.zip.mockResolvedValue(uri);
+
+            const work = generateAIImage("garden", char, "blurry", "inlay", { signal });
+            // A settings edit during the read must not route the previous image to the next model.
+            media.NAIImgUrl = "https://other.test";
+            media.NAIImgConfig.strength = 0.2;
+            settings.secrets.wavespeedImage.model = "another-model";
+            await expect(work).resolves.toBe(uri);
+            expect(read).toHaveBeenCalledExactlyOnceWith(asset, { signal });
+            if (provider === "novelai") {
+                expect(deps.globalFetch.mock.calls[0][0]).toBe("https://novelai.test");
+                expect(deps.globalFetch.mock.calls[0][1].body).toMatchObject({
+                    action: "img2img",
+                    parameters: { image: "AQID", strength: 0.7 },
+                });
+            } else {
+                expect(deps.auxFetchJson.mock.calls[0][2].body.images).toEqual(["AQID"]);
+            }
+        },
+    );
+
+    it("builds NovelAI request arrays from the selected Vibe encoding", async () => {
+        const media = settings.memoryTranslateMedia;
+        media.sdProvider = "novelai";
+        media.NAIImgModel = "nai-diffusion-4-full";
+        Object.assign(media.NAIImgConfig, {
+            reference_mode: "vibe",
+            vibe_model_selection: "v4full",
+            InfoExtracted: 0.25,
+            reference_image_multiple: ["legacy"],
+            reference_strength_multiple: [0.4],
+            vibe_data: {
+                version: 1,
+                identifier: "novelai-vibe-transfer",
+                encodings: {
+                    v4full: { first: { params: { information_extracted: 0.25 }, encoding: "encoded" } },
+                },
+            },
+        });
+        deps.globalFetch.mockResolvedValue({ ok: true, data: new Uint8Array([1, 2, 3]) });
+        deps.zip.mockResolvedValue(uri);
+        await generateAIImage("garden", char, "blurry", "inlay");
+        expect(deps.globalFetch.mock.calls[0][1].body.parameters).toMatchObject({
+            reference_image_multiple: ["encoded"],
+            reference_strength_multiple: [0.4],
+        });
+    });
+
+    it("stops before submitting when a WaveSpeed reference is missing", async () => {
+        settings.memoryTranslateMedia.sdProvider = "wavespeed";
+        Object.assign(settings.secrets.wavespeedImage, { reference_mode: "image", reference_image: "assets/gone.png" });
+        vi.spyOn(assetClient, "readAsset").mockResolvedValue(null);
+        deps.auxFetchJson.mockResolvedValue({ ok: false, status: 400, data: "refused" });
+        expect(await generateAIImage("garden", char, "blurry", "inlay")).toBe(false);
+        expect(deps.alert).toHaveBeenCalledOnce();
+        expect(deps.auxFetchJson).not.toHaveBeenCalled();
+    });
+
+    it("cancels a pending NovelAI image read before submitting", async () => {
+        const media = settings.memoryTranslateMedia;
+        media.sdProvider = "novelai";
+        media.NAII2I = true;
+        media.NAIImgConfig.image = "assets/input.png";
+        const controller = new AbortController();
+        const reading = deferred<Buffer>();
+        vi.spyOn(assetClient, "readAsset").mockReturnValue(reading.promise);
+        const work = generateAIImage("garden", char, "blurry", "inlay", { signal: controller.signal });
+        controller.abort();
+        reading.resolve(Buffer.from([1, 2, 3]));
+        await expect(work).rejects.toBe(controller.signal.reason);
+        expect(deps.globalFetch).not.toHaveBeenCalled();
+        expect(deps.alert).not.toHaveBeenCalled();
     });
 });
 
@@ -703,21 +797,32 @@ describe("cancellable image generation", () => {
             vi.stubGlobal("Image", ControlledImage);
         });
 
-        it("finishes with the original NovelAI character reference when image decoding fails", async () => {
-            let result: string | false | undefined;
-            const work = generateAIImage("garden", char, "blurry", "inlay").then((value) => {
-                result = value;
-            });
-            await decoding.promise;
-            expect(image.src).toBe(`data:image/png;base64,${reference}`);
-            image.onerror?.(new Event("error"));
-            await vi.advanceTimersByTimeAsync(0);
+        it.each(["legacy", "asset"])(
+            "finishes with the original %s NovelAI character reference when image decoding fails",
+            async (source) => {
+                const read = vi.spyOn(assetClient, "readAsset").mockResolvedValue(Buffer.from(reference, "base64"));
+                if (source === "asset") {
+                    settings.memoryTranslateMedia.NAIImgConfig.character_image = "assets/reference.png";
+                    settings.memoryTranslateMedia.NAIImgConfig.character_base64image = "";
+                }
+                let result: string | false | undefined;
+                const work = generateAIImage("garden", char, "blurry", "inlay").then((value) => {
+                    result = value;
+                });
+                await decoding.promise;
+                expect(read).toHaveBeenCalledTimes(source === "asset" ? 1 : 0);
+                expect(image.src).toBe(`data:image/png;base64,${reference}`);
+                image.onerror?.(new Event("error"));
+                await vi.advanceTimersByTimeAsync(0);
 
-            expect(result).toBe(uri);
-            await work;
-            expect(deps.globalFetch.mock.lastCall![1].body.parameters.director_reference_images).toEqual([reference]);
-            expect(deps.alert).not.toHaveBeenCalled();
-        });
+                expect(result).toBe(uri);
+                await work;
+                expect(deps.globalFetch.mock.lastCall![1].body.parameters.director_reference_images).toEqual([
+                    reference,
+                ]);
+                expect(deps.alert).not.toHaveBeenCalled();
+            },
+        );
 
         it("settles a cancellation while the NovelAI character reference is still decoding", async () => {
             const controller = new AbortController();

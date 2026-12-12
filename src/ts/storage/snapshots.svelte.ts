@@ -15,6 +15,7 @@ import {
     readSettingsRoot,
     type PresetScope,
     SETTINGS_ROOT_KEYS,
+    settings,
     selectedLoreBookPage,
     selectedPersonaIndex,
     selectedPresetIndex,
@@ -248,6 +249,8 @@ export type BackupCharacterAssets = Pick<character, "name" | "image" | "emotionI
 /** What the backup's missing-asset report and partial backup read (`drive/backuplocal.ts`). */
 export type BackupInventory = {
     characters: BackupCharacterAssets[];
+    NAIImgConfig: Pick<Database["NAIImgConfig"], "image" | "character_image">;
+    wavespeedImage: Pick<Database["wavespeedImage"], "reference_image">;
 } & Pick<Database, "userIcon" | "customBackground" | "personas" | "characterOrder" | "botPresets">;
 
 /** The backup inventory: the characters' asset fields and the settings that name assets, copied. */
@@ -267,6 +270,13 @@ export function buildBackupInventory(): BackupInventory {
                     ccAssets: assets.ccAssets,
                 }) as BackupCharacterAssets;
             }),
+        NAIImgConfig: {
+            image: settings.memoryTranslateMedia.NAIImgConfig?.image,
+            character_image: settings.memoryTranslateMedia.NAIImgConfig?.character_image,
+        },
+        wavespeedImage: {
+            reference_image: settings.secrets.wavespeedImage?.reference_image,
+        },
         userIcon: plainClone(readSettingsRoot("userIcon")) as Database["userIcon"],
         customBackground: plainClone(readSettingsRoot("customBackground")) as Database["customBackground"],
         personas: plainClone(readSettingsRoot("personas")) as Database["personas"],
