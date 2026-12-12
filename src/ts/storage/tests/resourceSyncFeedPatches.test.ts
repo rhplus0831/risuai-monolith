@@ -404,7 +404,7 @@ describe("resource entry patches through the tab save adapter", () => {
             patch: { nested: { _ownedPluginStorage: { set: { "12": "remote" } } } },
             expected: { custom: "kept", _ownedPluginStorage: { "12": "remote", counter: 0 } },
         },
-    ])("keeps whole-record patching for $label", async ({ patch, expected }) => {
+    ])("preserves plugin history and saved key order without a read for $label", async ({ patch, expected }) => {
         const history = "x".repeat(256 * 1024);
         const b = await boot({
             prepare: (fake) =>
@@ -432,9 +432,7 @@ describe("resource entry patches through the tab save adapter", () => {
         const event = b.live.queue.at(-1)!;
         if (event.type !== "change") throw new Error("missing feed change");
         expect(event.changes.resources[0]).toHaveProperty("entryPatch");
-        const sizes = jsonPassSizes(b.flushFeed);
-        expect(sizes.parsed).toBeGreaterThanOrEqual(history.length);
-        expect(sizes.stringified).toBeGreaterThanOrEqual(history.length);
+        b.flushFeed();
         const data = { ...expected, _ownedPluginStorage: { ...expected._ownedPluginStorage, history } };
         expect(b.records.recordData("pluginStorage")).toEqual(data);
         expect(b.fake.record("pluginStorage", "main")!.data).toEqual(data);

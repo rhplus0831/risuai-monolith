@@ -71,7 +71,6 @@ type CharacterStore = typeof import("../characterStore.svelte");
 type Selection = typeof import("../selection.svelte");
 type Secrets = typeof import("../llmSecrets.svelte");
 
-const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
 const m = (id: string, data: string, role: "user" | "char" = "user") => ({ role, data, chatId: id }) as any;
 const chat = (id: string, messages: any[] = []) =>
     ({ id, name: id, note: "", localLore: [], message: messages }) as any;
@@ -234,8 +233,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
-    else Reflect.deleteProperty(globalThis, "location");
+    vi.unstubAllGlobals();
     server.current?.close();
 });
 

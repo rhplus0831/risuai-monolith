@@ -79,7 +79,6 @@ const read = (entries: Partial<Record<"chats" | "windows" | "summaries" | "named
     collections: [],
     ...entries,
 });
-const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location")!;
 
 /**
  * Boots the adapter and the chat module from summaries, the way `loadData` does, against a
@@ -134,7 +133,7 @@ async function boot() {
     addingDocument.mockRestore();
     await tick();
     await sync.flushResources();
-    const bootBatches = fake.batchCount();
+    expect(fake.batchCount()).toBe(0);
     fake.requests.length = 0;
     fake.feedEvents.length = 0;
 
@@ -199,7 +198,6 @@ async function boot() {
         downloads,
         live,
         flushFeed,
-        bootBatches,
         reads,
         loadedIds,
         remoteMeta,
@@ -222,7 +220,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    Object.defineProperty(globalThis, "location", originalLocation);
+    vi.unstubAllGlobals();
     server.current?.close();
 });
 
