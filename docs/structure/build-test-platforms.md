@@ -395,8 +395,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   `readCommand`, which the CLIs only print.
 - See the [assets guide](assets.md#tests) for the focused command for `e2e/storedFileSrc.spec.ts` and the related
   browser probes.
-- Not tested: the worker's `/sw/check` response, the `fetch` handler's default `/sw/*` and `/tf` responses, default push
-  title and body, and the userscript. Verify those manually.
+- Not tested: the worker's default `/sw/*` response, default push title and body, and the userscript. Verify those
+  manually.
 - Not tested: CLI exit codes and output streams of the documentation scripts other than `docs:contracts`, `docs:find`,
   and `docs:read`.
 - Not tested: the dev runner's process handling (process groups, the lock, the readiness wait); verify it manually when

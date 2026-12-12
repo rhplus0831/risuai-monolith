@@ -5,8 +5,8 @@
  * `src/ts/bootstrap.ts` (`registerSw`, `probeSw`), `src/ts/globalApi.svelte.ts` (`getFileSrc`), and
  * `src/ts/characterCards.ts` (`characterURLImport`, `importPendingShare`).
  *
- * Routes: `/sw/download/<id>`, `/sw/check/<hex>`, `/sw/img/<hex>`, `/sw/register/<hex>`, `/sw/init`, `/sw/share`, and `/tf`
- * with any path under it (always 404); any other `/sw/<x>` answers the text `<x>`. Every other request,
+ * Routes: `/sw/download/<id>`, `/sw/check/<hex>`, `/sw/img/<hex>`, `/sw/register/<hex>`, `/sw/init`, and `/sw/share`.
+ * Any other `/sw/<x>` answers the text `<x>`. Every other request,
  * navigations included, falls through without `respondWith`, except the direct-asset loads.
  *
  * Direct assets: a same-origin `/api/asset/` request is signed (`fetchAsset`) only when it is `GET` or
@@ -118,13 +118,7 @@ self.addEventListener('fetch', (event) => {
                     break
                 }
                 case "check":{
-                    let targetUrl = url
-                    const headers = event.request.headers
-                    const headerUrl = headers.get('x-register-url')
-                    if(headerUrl){
-                        targetUrl.pathname = decodeURIComponent(headerUrl)
-                    }
-                    event.respondWith(checkCache(targetUrl))
+                    event.respondWith(checkCache(url))
                     break
                 }
                 case "img": {
@@ -132,16 +126,7 @@ self.addEventListener('fetch', (event) => {
                     break
                 }
                 case "register": {
-                    let targetUrl = url
-                    const headers = event.request.headers
-                    const headerUrl = headers.get('x-register-url')
-                    if(headerUrl){
-                        targetUrl.pathname = decodeURIComponent(headerUrl)
-                    }
-                    const noContentType = headers.get('x-no-content-type') === 'true'
-                    event.respondWith(
-                        registerCache(targetUrl, event.request.arrayBuffer(), noContentType)
-                    )
+                    event.respondWith(registerCache(url, event.request.body ?? event.request.blob()))
                     break
                 }
                 case "init":{
@@ -162,7 +147,8 @@ self.addEventListener('fetch', (event) => {
                             for(const kind of ['character', 'preset', 'module']){
                                 const file = formData.get(kind)
                                 if(file instanceof File){
-                                    await registerCache(`/sw/share/${kind}`, file.arrayBuffer(), true)
+                                    // An untyped Blob keeps the shared file's MIME type out of the response.
+                                    await registerCache(new URL(`/sw/share/${kind}`, self.location.origin), file.slice())
                                     return Response.redirect(new URL(`/#share_${kind}`, self.location.origin), 303)
                                 }
                             }
@@ -182,11 +168,6 @@ self.addEventListener('fetch', (event) => {
             event.respondWith(new Response(`${error}`))
         }
     }
-    if(path[1] === 'tf'){{
-        event.respondWith(new Response("Cannot find resource from cache", {
-            status: 404
-        }))
-    }}
 })
 
 /**
@@ -367,13 +348,7 @@ async function fetchAsset(request){
 async function checkCache(url){
     const cache = await caches.open('risuCache')
 
-    if(url.pathname.startsWith("/sw/check")) {
-        url.pathname = "/sw/img" + url.pathname.slice(9);
-        return new Response(JSON.stringify({
-            "able": !!(await cache.match(url))
-        }))
-    }
-
+    url.pathname = "/sw/img" + url.pathname.slice("/sw/check".length)
     return new Response(JSON.stringify({
         "able": !!(await cache.match(url))
     }))
@@ -407,33 +382,18 @@ async function getSource(url, request = null){
 }
 
 /**
- * Stores `buffer` in `risuCache`. A relative string resolves against the worker origin; a URL object is
- * accepted too. Without `noContentType` the second path segment becomes `img` (`/sw/register/<hex>` is
- * stored as `/sw/img/<hex>`) and the entry is labelled `image/png` whatever its bytes are. With it (the
- * share receiver) the path is kept as given and no content type is stored.
+ * Store a shared Blob or a registered request body directly in `risuCache`. A registered asset
+ * becomes `/sw/img/<hex>` labelled `image/png` whatever its bytes are.
  */
-async function registerCache(urlr, buffer, noContentType = false){
+async function registerCache(url, body){
     const cache = await caches.open('risuCache')
-    const url = new URL(urlr, self.location.origin)
-    if(!noContentType){
-        let path = url.pathname.split('/')
-        path[2] = 'img'
-        url.pathname = path.join('/')
+    const headers = { 'cache-control': 'max-age=604800' }
+    if(url.pathname.startsWith('/sw/register')){
+        url.pathname = '/sw/img' + url.pathname.slice('/sw/register'.length)
+        headers['content-type'] = 'image/png'
     }
-    const buf = new Uint8Array(await buffer)
-    let headers = {
-        "cache-control": "max-age=604800",
-        "content-type": "image/png"
-    }
-    if(noContentType){
-        delete headers["content-type"]
-    }
-    await cache.put(url, new Response(buf, {
-        headers
-    }))
-    return new Response(JSON.stringify({
-        "done": true
-    }))
+    await cache.put(url, new Response(await body, { headers }))
+    return new Response(JSON.stringify({ done: true }))
 }
 // Web Push for chat completions.
 const NOTIFICATION_LOGO = '/logo_192.png'

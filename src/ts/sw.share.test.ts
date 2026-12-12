@@ -175,7 +175,13 @@ describe("PWA share receiver", () => {
             },
         });
         const sw = worker();
-        redirected(await sw.post(["module"]), "/#share_module");
+        const read = vi.spyOn(File.prototype, "arrayBuffer");
+        try {
+            redirected(await sw.post(["module"]), "/#share_module");
+            expect(read).not.toHaveBeenCalled();
+        } finally {
+            read.mockRestore();
+        }
         expect(sw.open).toHaveBeenCalledWith("risuCache");
         expect([...sw.entries.keys()]).toEqual([origin + "/sw/share/module"]);
         const stored = sw.entries.get(origin + "/sw/share/module")!;
@@ -208,13 +214,21 @@ describe("PWA share receiver", () => {
         expect(sw.entries.size).toBe(0);
     });
 
-    it("still registers asset bytes when the caller supplies a URL object", async () => {
+    it("stores a registered asset body at the matching image URL and reports its availability", async () => {
         const sw = worker();
         const bytes = new Uint8Array([137, 80, 78, 71, 0, 255]);
-        const response = await sw.dispatch(new Request(origin + "/sw/register/6162", { method: "POST", body: bytes }));
+        const check = async () => (await sw.dispatch(new Request(origin + "/sw/check/6162"))).json();
+        expect(await check()).toEqual({ able: false });
+        const request = new Request(origin + "/sw/register/6162", { method: "POST", body: bytes });
+        const read = vi.spyOn(request, "arrayBuffer");
+        const response = await sw.dispatch(request);
+        expect(read).not.toHaveBeenCalled();
+        expect(await check()).toEqual({ able: true });
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ done: true });
         const stored = await sw.dispatch(new Request(origin + "/sw/img/6162"));
+        expect(stored.headers.get("content-type")).toBe("image/png");
+        expect(stored.headers.get("cache-control")).toBe("max-age=604800");
         expect(new Uint8Array(await stored.arrayBuffer())).toEqual(bytes);
     });
 });
