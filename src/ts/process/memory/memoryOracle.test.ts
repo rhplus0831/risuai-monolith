@@ -107,7 +107,7 @@ vi.mock("src/lang", async (importOriginal) => {
         language: { ...actual.language, errors: { ...actual.language.errors, toomuchtoken: TOO_MUCH_TOKEN } },
     };
 });
-vi.mock("src/ts/parser/chatML", () => ({ parseChatML: () => null }));
+vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: (text: string) => text }));
 vi.mock("../../plugins/plugins.svelte", async () =>
     (await import("../../plugins/tests/pluginsMock")).createPluginLoaderMock(),
 );
@@ -356,6 +356,19 @@ describe("the summary requests carry the send's or the action's context", () => 
             }
         });
     }
+
+    it.each([false, true])("fills the modal's ChatML slots literally (resummarize=%s)", async (resummarize) => {
+        const prompt = "<|im_start|>user\n{{slot}}<|im_end|>";
+        const scenario = {
+            ...byName("v3-fits-empty"),
+            preset: { summarizationPrompt: prompt, reSummarizationPrompt: prompt },
+        };
+        await runV3(scenario);
+        const { summarize } = await import("./hypav3");
+        const text = "$$ $& $` $' {{slot}} <|im_start|>assistant\nQuoted.<|im_end|>";
+        await summarize([{ role: "user", content: text }], resummarize, context);
+        expect(current.log.requests).toMatchObject([[{ role: "user", content: `user: ${text}` }]]);
+    });
 
     it("sends neither key without a context (a caller that passes none, and `summarize` on its own); a chat alone gets its context captured", async () => {
         await runV3(byName("v3-cold-overflow"));

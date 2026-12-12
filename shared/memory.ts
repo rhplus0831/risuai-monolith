@@ -1,3 +1,4 @@
+import type { OpenAIChat } from "./openai.ts";
 import type { StructuredMemorySettings } from "./structuredMemory.ts";
 
 /**
@@ -91,6 +92,27 @@ export function isVoyageEmbeddingModel(model: string): boolean {
 export function voyageKeyMissing(model: string): Error {
     const name = (VOYAGE_CONTEXT_MODELS[model] ?? VOYAGE_EMBEDDING_MODELS[model])?.name ?? "Voyage";
     return new Error(`${name} requires a Voyage API Key`);
+}
+
+/** Parse the summary template first so chat text stays literal through ChatML, CBS and slot replacement. */
+export function summaryMessages(
+    prompt: string,
+    chat: string,
+    parseChatML: (text: string) => OpenAIChat[] | null,
+): OpenAIChat[] {
+    const messages = parseChatML(prompt);
+    if (!messages) {
+        return [
+            { role: "user", content: chat },
+            { role: "system", content: prompt },
+        ];
+    }
+    const fill = (text: string) => text.replaceAll("{{slot}}", () => chat);
+    return messages.map((message) => ({
+        ...message,
+        content: fill(message.content),
+        ...(message.thoughts && { thoughts: message.thoughts.map(fill) }),
+    }));
 }
 
 /** HypaV2's runtime value: summaries (`mainChunks`) and their retrieval pieces (`chunks`). */

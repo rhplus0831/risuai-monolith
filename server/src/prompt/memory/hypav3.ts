@@ -17,6 +17,7 @@ import {
     remapHypaV3MetricsByIdentity,
     type SerializableHypaV3Data,
     type Summary,
+    summaryMessages,
 } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { type BatchResult, type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
@@ -2686,8 +2687,8 @@ function sanitizeSummaryContent(content: string): string {
 
 /**
  * One summary of `oaiMessages` (a window, or the recent chats of the similarity correction): inlay
- * tokens become `[Image]`, the preset's (re)summarization prompt with `{{slot}}` expanded goes through
- * `host.parseChatML`, and the job's `memory` request answers; `<Thoughts>` blocks are stripped. An
+ * tokens become `[Image]`, the preset's (re)summarization prompt goes through `host.parseChatML`
+ * before `{{slot}}` expands, and the job's `memory` request answers. `<Thoughts>` blocks are stripped. An
  * empty answer throws. A local summarization model (anything but `subModel`) throws
  * `LOCAL_SUMMARIZATION_UNSUPPORTED`.
  */
@@ -2708,16 +2709,7 @@ export async function summarize(
           ? "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
           : settings.summarizationPrompt;
 
-    const formated: OpenAIChat[] = host.parseChatML(summarizationPrompt.replaceAll("{{slot}}", strMessages)) ?? [
-        {
-            role: "user",
-            content: strMessages,
-        },
-        {
-            role: "system",
-            content: summarizationPrompt,
-        },
-    ];
+    const formated = summaryMessages(summarizationPrompt, strMessages, host.parseChatML);
 
     // API
     if (settings.summarizationModel === "subModel") {

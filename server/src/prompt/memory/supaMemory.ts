@@ -1,5 +1,6 @@
 import type { Chat, character } from "../../../../shared/database.ts";
 import { removeThoughtsBlocks } from "../../../../shared/llm/responseChecks.ts";
+import { summaryMessages } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { stringlizeChat } from "../../llm/stringlize.ts";
 import { HypaProcesser } from "../embeddings.ts";
@@ -289,17 +290,7 @@ export async function supaMemory(
                     };
                 }
             } else {
-                const parsedPrompt = host.parseChatML(supaPrompt.replaceAll("{{slot}}", stringlizedChat));
-                const promptbody: OpenAIChat[] = parsedPrompt ?? [
-                    {
-                        role: "user",
-                        content: stringlizedChat,
-                    },
-                    {
-                        role: "system",
-                        content: supaPrompt,
-                    },
-                ];
+                const promptbody = summaryMessages(supaPrompt, stringlizedChat, host.parseChatML);
                 const da = await host.request(promptbody);
                 if (da.type !== "success") {
                     const reason = da.type === "fail" ? host.redact(da.result) : "Unexpected response type";

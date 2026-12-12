@@ -5,7 +5,7 @@ import type { OpenAIChat } from "../index.svelte";
 import { requestChatData } from "../request/request";
 import { chatCompletion } from "../webllm";
 import { replaceInlayTokens } from "src/ts/util/inlayTokens";
-import type { HypaV3Preset, HypaV3Settings } from "../../../../shared/memory.ts";
+import { type HypaV3Preset, type HypaV3Settings, summaryMessages } from "../../../../shared/memory.ts";
 import { chatHypaV3Preset, chatMemoryProfileId, type ChatMemoryInput } from "../../../../shared/chatMemory.ts";
 import { chatEntry, currentChatRef, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { capturePluginContext, type PluginCallContext } from "src/ts/plugins/apiV3/pluginContext";
@@ -35,8 +35,8 @@ function sanitizeSummaryContent(content: string): string {
 
 /**
  * One summary of `oaiMessages` (`isResummarize` picks the re-summarization prompt): inlay tokens
- * become `[Image]`, the prompt with `{{slot}}` expanded goes through `parseChatML` for the context's
- * chat, and then:
+ * become `[Image]` and the prompt goes through `parseChatML` for the context's chat before
+ * `{{slot}}` expands.
  * - `subModel`: `requestChatData(..., "memory")` with the chat's named connection and plugin context
  *   (`context`, else captured now); `<Thoughts>` blocks are stripped.
  * - Any other value is a WebLLM model: `chatCompletion` with the system message first; `<think>`
@@ -75,19 +75,9 @@ export async function summarizeWithSettings(
           ? "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
           : settings.summarizationPrompt;
 
-    const formated: OpenAIChat[] = parseChatML(
-        summarizationPrompt.replaceAll("{{slot}}", strMessages),
-        context?.chatRef ?? context?.pluginContext?.chatRef,
-    ) ?? [
-        {
-            role: "user",
-            content: strMessages,
-        },
-        {
-            role: "system",
-            content: summarizationPrompt,
-        },
-    ];
+    const formated = summaryMessages(summarizationPrompt, strMessages, (text) =>
+        parseChatML(text, context?.chatRef ?? context?.pluginContext?.chatRef),
+    );
 
     // API
     if (settings.summarizationModel === "subModel") {

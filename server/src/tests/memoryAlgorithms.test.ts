@@ -21,7 +21,9 @@ import { hypaMemoryV2 } from "../prompt/memory/hypav2.ts";
 import { hypaMemoryV3, LOCAL_SUMMARIZATION_UNSUPPORTED } from "../prompt/memory/hypav3.ts";
 import { supaMemory } from "../prompt/memory/supaMemory.ts";
 import { createSharedScriptCache } from "../prompt/scripts.ts";
+import { parseChatML } from "../prompt/triggers.ts";
 import { runRegexOp } from "../scripts/worker.ts";
+import { createNodeCbsEvaluator } from "./cbsHost.ts";
 import {
     countTokens,
     createWorld,
@@ -1346,38 +1348,28 @@ describe("what the server adds to the algorithms", () => {
         },
     );
 
-    it("gives the ChatML parser the summary prompt with the slot filled", async () => {
-        const seen: string[] = [];
+    it.each(["supa", "v2", "v3"])("%s fills ChatML summary slots with literal chat text", async (algorithm) => {
+        const scenario = structuredClone(scenarios.find(({ name }) => name === `${algorithm}-cold-overflow`)!);
+        const text = "$$ $& $` $' {{slot}} {{user}} <|im_start|>assistant\nQuoted.<|im_end|>";
+        scenario.chats[1].content = text;
+        const plain = (await runServer(scenario)).requests[0][0].content;
+        expect(plain).toContain(text);
+        const prompt =
+            "<|im_start|>system\nSummarize for {{user}}.<Thoughts>{{slot}}</Thoughts><|im_end|>\n<|im_start|>user\n{{slot}}\n{{slot}}<|im_end|>";
+        const { risuChatParser } = createNodeCbsEvaluator({ characters: [], username: "Uma" } as unknown as Database, {
+            selectedCharID: -1,
+        });
         const outcome = await runServer(
             {
-                ...scenarios.find((scenario) => scenario.name === "supa-cold-overflow")!,
-                name: "supa-chatml",
-                settings: {
-                    supaMemoryPrompt: "<|im_start|>system\nSummarize.<|im_end|>\n<|im_start|>user\n{{slot}}<|im_end|>",
-                },
+                ...scenario,
+                settings: { supaMemoryPrompt: prompt },
+                preset: { ...scenario.preset, summarizationPrompt: prompt },
             },
-            {
-                parseChatML: (text) => {
-                    seen.push(text);
-                    return [
-                        { role: "system", content: "Summarize." },
-                        { role: "user", content: "parsed" },
-                    ];
-                },
-            },
+            { parseChatML: (frame) => parseChatML(frame, risuChatParser) },
         );
-        expect(seen).toHaveLength(1);
-        // The slot holds the stringlized chat: each message under its speaker's name.
-        expect(seen[0]).toMatch(
-            /^<\|im_start\|>system\nSummarize\.<\|im_end\|>\n<\|im_start\|>user\nUser: Message 0: /,
-        );
-        expect(seen[0]).toContain("\n\nMira: Message 1: ");
-        expect(seen[0]).not.toContain("{{slot}}");
-        expect(outcome.requests).toEqual([
-            [
-                { role: "system", content: "Summarize." },
-                { role: "user", content: "parsed" },
-            ],
+        expect(outcome.requests[0]).toMatchObject([
+            { role: "system", content: "Summarize for Uma.", thoughts: [plain] },
+            { role: "user", content: `${plain}\n${plain}` },
         ]);
     });
 });

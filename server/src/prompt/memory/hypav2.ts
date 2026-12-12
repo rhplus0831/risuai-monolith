@@ -1,5 +1,10 @@
 import type { Chat, character } from "../../../../shared/database.ts";
-import { type HypaV2Data, readableChatMemos, type SerializableHypaV2Data } from "../../../../shared/memory.ts";
+import {
+    type HypaV2Data,
+    readableChatMemos,
+    type SerializableHypaV2Data,
+    summaryMessages,
+} from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { HypaProcesser } from "../embeddings.ts";
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
@@ -69,20 +74,7 @@ async function summary(
             };
         }
     } else {
-        const parsedPrompt = host.parseChatML(supaPrompt.replaceAll("{{slot}}", stringlizedChat));
-
-        const promptbody: OpenAIChat[] = (
-            parsedPrompt ?? [
-                {
-                    role: "user",
-                    content: stringlizedChat,
-                },
-                {
-                    role: "system",
-                    content: supaPrompt,
-                },
-            ]
-        ).map((message) => ({
+        const promptbody = summaryMessages(supaPrompt, stringlizedChat, host.parseChatML).map((message) => ({
             ...message,
             memo: "supaPrompt",
         }));
