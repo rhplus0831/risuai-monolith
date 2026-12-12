@@ -1084,6 +1084,20 @@ describe("persisted reply candidates", () => {
         },
     );
 
+    it("returns a refusal without advancing the chat revision when the selected reply has been removed", () => {
+        const store = memoryStore();
+        init(store);
+        const candidatesRevision = row(store).candidatesRevision!;
+        write(store, [{ op: "remove", ids: ["r"] }]);
+        const before = chat(store, "k")!;
+        expect(before.data.message.map((message) => message.chatId)).toEqual(["u"]);
+
+        const result = write(store, [select("first", candidatesRevision)]).chats[0];
+        expect(result).toMatchObject({ revision: before.revision, selections: ["refused"] });
+        expect(result.targets).toBeUndefined();
+        expect(chat(store, "k")).toEqual(before);
+    });
+
     it.each(["older reply", "two-reply tail", "user tail"])(
         "refuses a candidate switch on a %s without changing the chat",
         (tail) => {
