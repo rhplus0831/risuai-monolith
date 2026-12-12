@@ -3,9 +3,10 @@ import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { openApp } from "../util/playwright/stack.mjs";
 import { chatBindingFixture } from "../util/playwright/modelProfiles.mjs";
 
-// The restore notice as the terminal notice (`live-updates.md` "Restore halt", `global-api.md`
-// `alertTerminal` and `TerminalNotice.svelte`), in the real app against the isolated stack of
-// `playwright.config.ts`. Before the fix a transform the restore refused (412 EpochMismatch)
+// Only acknowledgement should dismiss a restore notice and reload the page.
+// The isolated stack in `playwright.config.ts` exercises `alertTerminal` in `src/ts/alert.ts`
+// and the OK button in `src/lib/Others/TerminalNotice.svelte`. See `live-updates.md`
+// (Restore halt) and `global-api.md`. Before the fix a refused transform (412 EpochMismatch)
 // toasted over the notice, the toast's end cleared the shared alert store, and the page reloaded
 // about a second later without the user's acknowledgement. What only the browser shows:
 // - a refused transform shows the notice and no toast; ordinary alerts (toast, error, wait, clear)

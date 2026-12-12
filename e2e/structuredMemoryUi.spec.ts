@@ -674,6 +674,8 @@ test("held-only updates explain both holds and Apply now reports no changes", as
     });
 });
 
+// The export button in `src/lib/SideBars/OpenChatHeader.svelte` starts the HTML download
+// through `src/ts/characters.ts`.
 test("Korean HTML export downloads the transcript and shows the localized memory exclusion notice", async ({
     context,
     baseURL,

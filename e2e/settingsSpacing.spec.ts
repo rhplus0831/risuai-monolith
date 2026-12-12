@@ -249,6 +249,7 @@ function displayTabs(themeFields: string[]) {
     ];
 }
 
+// Measure the neighbors and margins emitted by `src/lib/Setting/SettingRenderer.svelte`.
 function measureSpacing(contentSelector: string) {
     const root = document.querySelector(contentSelector)!;
     const anchors = Array.from(root.querySelectorAll<HTMLElement>("[data-setting-id]"));
@@ -425,6 +426,7 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
             row: ["adv.remPunc", "acc.localActivationInGlobalLorebook", "acc.bulkEnabling"],
         });
 
+        // Choose the profile in `src/lib/Setting/Pages/ModelProfilesSettings.svelte` to expose the Jinja fields.
         const chatFormat = ["chatFormat.template", "chatFormat.jinjaTemplate"];
         await visit({
             name: "Connections / Chat Formatting",
@@ -481,6 +483,7 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
                 "params.presencePenalty",
             ],
         });
+        // `src/lib/Setting/Pages/PromptPresetSettings.svelte` also has handwritten parameter rows.
         await test.step("Prompt preset / Parameters / handwritten labels have a 1rem gap", async () => {
             const override = content.locator('[data-setting-id="params.maxContextOverride"]');
             const size = content.locator('[data-setting-id="params.maxContextOverrideSize"]');

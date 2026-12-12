@@ -242,6 +242,7 @@ test("the chat screen follows its settings: send with Enter, the auto-translate 
         { sendWithEnter: true, iconsize: 100, theme: "", waifuWidth: 100 },
         { translator: "ko", useAutoTranslateInput: false },
     );
+    // Use the keyboard and translation menu in `src/lib/ChatScreens/DefaultChatScreen.svelte`.
     const composer = s.page.locator("textarea.text-input-area");
 
     // Send with Enter on: Enter sends.
@@ -279,7 +280,7 @@ test("the chat screen follows its settings: send with Enter, the auto-translate 
     expect((await s.api("/api/resources/memoryTranslateMedia/main")).body.data.useAutoTranslateInput).toBe(false);
     await s.page.keyboard.press("Escape");
 
-    // The icon size: the avatar follows the ui record (`iconsize * 3.5 / 100` rem).
+    // The avatar in `src/lib/ChatScreens/Chat.svelte` follows the UI record (`iconsize * 3.5 / 100` rem).
     const avatarWidth = () =>
         s.page.evaluate(() => {
             const avatar = document.querySelector<HTMLElement>(
@@ -394,11 +395,12 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
         await setPlayground(page, landmark);
         expect(s.errors, `playground page ${page}`).toEqual([]);
     }
-    // The embedding page's custom model binds the secrets section's nested fields.
+    // The custom model in `src/lib/Playground/PlaygroundEmbedding.svelte` binds the nested fields.
     await setPlayground(3, heading("Embedding"));
     await s.page.locator("select").first().selectOption("custom");
     const url = s.page.locator("input").nth(1);
     await expect(url).toBeVisible();
+    // Open Chat through its card in `src/lib/Playground/PlaygroundMenu.svelte`.
     await setPlayground(1, heading("Playground"));
     await s.page.locator("button").filter({ hasText: /chat/i }).first().click();
     await expect(s.page).toHaveURL(/\/playground\/chat\/[^/]+$/);
@@ -407,8 +409,8 @@ test("the playground pages and the Iris modal mount without an error; the Iris m
 
     await setPlayground(0);
 
-    // The Iris modal: the intro line, and the unsupported-model notice following the sub slot (Iris
-    // asks in mode `otherAx`, which falls back to the sub slot), set to a profile of that model.
+    // `src/lib/Others/IrisModal.svelte` shows the intro and follows the sub model for its compatibility
+    // notice. Mode `otherAx` falls back to the sub slot.
     const setSubModel = (model: string) =>
         s.page.evaluate(async (model) => {
             const { applyModelFixtureSettings } = await import("/util/playwright/modelProfiles.browser.mjs");

@@ -182,6 +182,7 @@ test("Stage 5A: health scans and atomic plugin uninstall remove owned data", asy
         });
         expect((await serverRecord(client, "pluginStorage")).data).toMatchObject(storage);
 
+        // The scan in `src/lib/Setting/Pages/Storage/StorageHealth.svelte` reports the seeded data.
         await test.step("Scan Data Health from Storage settings", async () => {
             await page.goto("/settings/storage");
             const panel = page.getByRole("region", { name: "Data health", exact: true });
@@ -195,6 +196,7 @@ test("Stage 5A: health scans and atomic plugin uninstall remove owned data", asy
             await expect(panel.getByText("No data health issues found.", { exact: true })).toBeVisible();
         });
 
+        // Exercise the stored-data checkbox in `src/lib/Setting/Pages/PluginSettings.svelte`.
         await test.step("Remove the plugin and its data in the same response", async () => {
             await openPlugins(page);
             const row = pluginRow(page, name);
@@ -353,6 +355,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
             ],
         });
 
+        // The filter in `src/lib/Setting/Pages/PersonaSettings.svelte` also searches notes.
         await test.step("Find a persona inside a folder by its note", async () => {
             await page.goto("/settings/persona");
             const search = page.getByPlaceholder("Search personas by name or note");
@@ -366,6 +369,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
             await expect(nonmatch).toHaveCount(0);
         });
 
+        // Drive the bulk and add controls in `src/lib/Setting/Pages/PromptSettings.svelte`.
         await test.step("Expand and collapse prompt items, then add by type", async () => {
             await page.goto("/settings/prompt-template");
             const blockNames = page.locator(".contain input").and(page.getByRole("textbox"));
@@ -382,6 +386,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
             expect(persisted.data[0].promptTemplate).toMatchObject([...items, { type: "authornote" }]);
         });
 
+        // `src/lib/SideBars/LoreBook/LoreBookList.svelte` applies the toolbar action to selected rows.
         await test.step("Bulk edit two lore entries and leave the third alone", async () => {
             await page.goto(chatPath);
             await openLoreEditor(page);
@@ -406,6 +411,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
         const nav = page.getByRole("navigation", { name: "Message navigation" });
         const last = transcriptRow(page, messages.at(-1)!.chatId!);
 
+        // Use the navigation controls in `src/lib/ChatScreens/DefaultChatScreen.svelte`.
         await test.step("Navigate to the greeting, neighboring messages, a turn and the bottom", async () => {
             await expect(last).toBeInViewport({ timeout: 30_000 });
             await button(nav, "Jump to message number").click();
@@ -430,6 +436,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
             await expect(first).not.toBeInViewport();
         });
 
+        // The greeting row in `src/lib/ChatScreens/Chat.svelte` owns the exclusion toggle.
         await test.step("Persist the greeting exclusion on just the open chat", async () => {
             await button(nav, "Jump to top").click();
             await expect(firstMessage).toBeInViewport();
@@ -449,6 +456,7 @@ test("Stage 5B: persona search, prompt and lore editing, chat controls and deskt
             await expect(firstMessage).toHaveClass(/\bopacity-50\b/);
         });
 
+        // Set the shortcut from `src/ts/setting/interactionSettingsData.ts` before typing in the composer.
         await test.step("Switch the desktop shortcut and observe the actual send", async () => {
             const setMode = async (mode: string) => {
                 await page.goto("/settings/interaction");
@@ -572,6 +580,7 @@ test("Stage 5C: preset and plugin folders, character catalog and cross-character
                 open: () => openPlugins(page),
             },
         ] as const;
+        // Prompt and model folders use `src/lib/Setting/botpreset.svelte`. The plugin page has its own controls.
         for (const { kind, name, item, open } of folders) {
             await test.step(`Create and persist a folder for ${item.name}`, async () => {
                 await open();
@@ -602,6 +611,7 @@ test("Stage 5C: preset and plugin folders, character catalog and cross-character
             });
         }
 
+        // Apply the sort and favorites filters in `src/lib/Others/GridCatalog.svelte`.
         await test.step("Sort and filter characters, then duplicate through the context menu", async () => {
             await page.goto("/characters");
             await button(page, "Grid").click();
@@ -621,6 +631,7 @@ test("Stage 5C: preset and plugin folders, character catalog and cross-character
             await button(page, "Favorites only").click();
             await expect(zuluCard).toBeVisible();
 
+            // `src/lib/Others/CharacterContextMenu.svelte` dispatches the duplicate action to `src/ts/characters.ts`.
             await button(alphaCard, `Character actions: ${alpha.name}`).click();
             const menu = page.getByRole("menu", { name: `Character actions: ${alpha.name}` });
             await menu.getByRole("menuitem", { name: "Duplicate Character", exact: true }).click();
@@ -643,6 +654,7 @@ test("Stage 5C: preset and plugin folders, character catalog and cross-character
             }
         });
 
+        // The Recent Chats tab mounts `src/lib/UI/RecentChatsList.svelte`.
         await test.step("See previews, relative times and status, then search and open a recent chat", async () => {
             await button(page, "Recent Chats").click();
             // Seed the tab-local notification through the completion handler, without starting another generation.

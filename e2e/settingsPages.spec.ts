@@ -69,8 +69,9 @@ test("settings pages mount their controls, stay clean on a second visit, and sav
         const content = page.locator(".rs-setting-cont-4");
         const heading = (name: string) => content.getByRole("heading", { name, exact: true });
         const setting = (id: string) => content.locator(`[data-setting-id="${id}"]`);
-        // Each page has a distinct landmark inside the settings body. The three Model tabs
-        // share their heading, so identify them by their own controls.
+        // Check each page mounted by `src/lib/Setting/Settings.svelte` and the sections in
+        // `src/lib/Setting/SettingsSections.svelte`. The three Model tabs share a heading,
+        // so identify them by their own controls.
         const pages = [
             [
                 1,
@@ -161,8 +162,8 @@ test("settings pages mount their controls, stay clean on a second visit, and sav
         await visitAll();
         expect(batches).toEqual([]);
 
-        // A section field through `bind:checked` (Interaction), and a nested section field through
-        // `bind:value` (Image Generation: `NAIImgConfig.width`).
+        // `src/lib/Setting/Pages/InteractionSettings.svelte` binds the Swipe Regenerate checkbox
+        // declared in `src/ts/setting/interactionSettingsData.ts`.
         const swipe = await read<boolean>(page, "swipe");
         await openSettings(page, 22);
         const label = await page.evaluate(async () => (await import("/src/lang/index.ts")).language.SwipeRegenerate);
@@ -178,6 +179,7 @@ test("settings pages mount their controls, stay clean on a second visit, and sav
         });
         await settle(page);
         batches.length = 0;
+        // The width input in `src/lib/Setting/Pages/ImageGenerationSettings.svelte` writes a nested value.
         const before = await read<{ width: number }>(page, "NAIImgConfig");
         await openSettings(page, 19);
         const width = content

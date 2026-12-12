@@ -327,6 +327,8 @@ async function openMenu(page: Page, name: string) {
     await transcript.getByText(name, { exact: true }).click();
 }
 
+// `src/ts/parser/transformClient.ts` paints the stored result from `src/ts/parser/transformResults.ts`
+// while the server confirms it.
 test("compressed transforms survive home and reload, painting stored text before confirmation", async ({
     context,
     baseURL,
@@ -582,6 +584,7 @@ test("Timeline keeps unloaded retracted citations and Remove subsequent deletes 
             try {
                 await openMenu(page, "Structured Memory");
                 await expect.poll(() => loadingFullChat).toBe(true);
+                // `src/lib/Others/StructuredMemory/TimelineTab.svelte` must keep cleanup gated during the read.
                 await panel.getByRole("button", { name: /^Timeline/ }).click();
                 await panel.getByRole("button", { name: "Manage", exact: true }).click();
                 await expect(panel.getByText(event.title, { exact: true })).toBeVisible();
@@ -710,6 +713,7 @@ for (const viewportDependent of [false, true]) {
 test.describe("workerless HTTP cache", () => {
     test.use({ serviceWorkers: "block" });
 
+    // The mounted image goes through getFileSrc in `src/ts/globalApi.svelte.ts` on both visits.
     test("readAsset without a service worker revalidates content-named chat images with HTTP 304", async ({
         context,
         baseURL,
@@ -872,6 +876,8 @@ test("an older detached window keeps whole-chat CBS values and labels unloaded O
             expect(window.ids).not.toContain("m159");
             expect(window.startIndex).toBeGreaterThan(0);
             await expect(row(page, "m20")).toContainText("last=159 index=20 previous=Whole-chat tail sentinel");
+            // `src/lib/ChatScreens/ContextMeter.svelte` and `src/lib/Others/OocPanel.svelte` must both
+            // recognize the incomplete window.
             await expect(page.getByText("Context report not loaded", { exact: true })).toBeVisible();
             await openMenu(page, "OOC session");
             const panel = page.getByRole("dialog", { name: "OOC session", exact: true });
@@ -887,6 +893,7 @@ test("an older detached window keeps whole-chat CBS values and labels unloaded O
                 }),
             ).toHaveCount(0);
             await panel.getByRole("button", { name: "Close OOC session" }).click();
+            // Check the loaded-message count in `src/lib/SideBars/DevTool.svelte`.
             await page.locator("button:has(> svg.lucide-wrench)").click();
             await page.getByRole("button", { name: "Tokens", exact: true }).click();
             await expect(page.getByText("Loaded Messages", { exact: true })).toBeVisible();

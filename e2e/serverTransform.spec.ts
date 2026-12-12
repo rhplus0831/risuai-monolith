@@ -396,6 +396,8 @@ test("a non-last locked row without a stream chunk keeps its body, shows a spinn
     expect(s.errors).toEqual([]);
 });
 
+// The menu in `src/lib/ChatScreens/Chat.svelte` calls rerenderMessage in
+// `src/ts/parser/transformClient.ts` for the selected row.
 test("Re-render asks again for that message only, bypassing the cache", async ({ context, baseURL }) => {
     const s = await session(context, baseURL!);
     const chatId = randomUUID();

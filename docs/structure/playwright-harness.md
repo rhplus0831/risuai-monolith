@@ -132,10 +132,11 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
 2. `selectSpecs` follows relative imports through `e2e/` and `util/playwright/`. It also matches mentions in the spec
    itself, including a repository path in a comment, a unique file name or a fixture directory. For a script named only
    by page imports, `pageImportUses` and `touchedNames` can narrow the set to specs reading affected names.
-3. Check unnamed files and skipped specs against the domain guide. Name paths exercised only by UI actions in the spec.
-   `util/agentE2e.test.ts` checks these selections for suggestions, Structured Memory and its Log. Extensionless imports
-   keep missing higher-priority paths and follow the first readable file. Deleting a preferred helper still selects its
-   importers when a fallback takes over.
+3. Check unnamed paths and skipped specs against the domain guide. In the spec, name the repository path beside each UI
+   action under test. A page import used to inspect state can otherwise hide a change to the handler the UI calls.
+   `util/agentE2e.test.ts` checks individual paths, including duplicate file names. Extensionless imports keep missing
+   higher-priority paths and follow the first readable file. Deleting a preferred helper still selects its importers
+   when a fallback takes over.
 4. On a cache miss, `acquireLock` waits for the e2e lock, then `waitForE2ePorts` checks stack ports before Playwright
    starts. `--no-lock` skips only the lock. Specs share a server store, so failed specs have no isolated rerun.
 
