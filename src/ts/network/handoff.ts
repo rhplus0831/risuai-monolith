@@ -126,7 +126,7 @@ export async function handOffJob(jobId: string, target: string): Promise<void> {
         reminder.timer = setTimeout(() => {
             if (reminders.get(jobId) !== reminder) return;
             reminders.delete(jobId);
-            const offer = get(offers).get(jobId);
+            const offer = offers.get(jobId);
             if (
                 getResourceEpoch() === epoch &&
                 offer?.epoch === epoch &&
@@ -147,8 +147,7 @@ export async function handOffJob(jobId: string, target: string): Promise<void> {
     }
 }
 
-const offers = writable<ReadonlyMap<string, HandoffOffer>>(new Map());
-export const handoffOffers = readonly(offers);
+let offers = new Map<string, HandoffOffer>();
 const claiming = new Set<string>();
 const evaluated = new WeakMap<HandoffOffer, number>();
 const retryAttempts = new WeakMap<HandoffOffer, number>();
@@ -179,38 +178,30 @@ export function replaceHandoffOffers(snapshot: readonly HandoffOffer[]): void {
             .filter((offer) => offer.state === "open" && offer.epoch === getResourceEpoch())
             .map((offer) => [offer.jobId, offer]),
     );
-    for (const [jobId, offer] of get(offers)) {
+    for (const [jobId, offer] of offers) {
         if (next.get(jobId) !== offer) clearRetry(jobId);
     }
-    offers.set(next);
+    offers = next;
     evaluateOffers();
 }
 
 /** Wrong-epoch and unknown feed frames never alter the loaded epoch's offers. */
 export function receiveHandoffOffer(offer: HandoffOffer): void {
     if (offer.epoch !== getResourceEpoch()) return;
-    offers.update((current) => {
-        const next = new Map(current);
-        if (offer.state === "open") {
-            if (current.get(offer.jobId) !== offer) clearRetry(offer.jobId);
-            next.set(offer.jobId, offer);
-        } else if (offer.state === "closed") {
-            clearRetry(offer.jobId);
-            next.delete(offer.jobId);
-        }
-        return next;
-    });
+    if (offer.state === "open") {
+        if (offers.get(offer.jobId) !== offer) clearRetry(offer.jobId);
+        offers.set(offer.jobId, offer);
+    } else if (offer.state === "closed") {
+        clearRetry(offer.jobId);
+        offers.delete(offer.jobId);
+    }
     evaluateOffers();
 }
 
 function dropOffer(offer: HandoffOffer) {
-    if (get(offers).get(offer.jobId) !== offer) return;
+    if (offers.get(offer.jobId) !== offer) return;
     clearRetry(offer.jobId);
-    offers.update((current) => {
-        const next = new Map(current);
-        next.delete(offer.jobId);
-        return next;
-    });
+    offers.delete(offer.jobId);
 }
 
 function clearRetry(jobId: string) {
@@ -220,7 +211,7 @@ function clearRetry(jobId: string) {
 
 function retryOffer(offer: HandoffOffer, revision: number) {
     const current = () =>
-        get(offers).get(offer.jobId) === offer && offer.epoch === getResourceEpoch() && revision === acceptanceRevision;
+        offers.get(offer.jobId) === offer && offer.epoch === getResourceEpoch() && revision === acceptanceRevision;
     const attempts = retryAttempts.get(offer) ?? 0;
     if (!current() || attempts >= HANDOFF_MAX_RETRIES || retryTimers.has(offer.jobId)) return;
     const timer = setTimeout(
@@ -238,7 +229,7 @@ function retryOffer(offer: HandoffOffer, revision: number) {
 }
 
 function evaluateOffers() {
-    for (const offer of get(offers).values()) {
+    for (const offer of offers.values()) {
         if (claiming.has(offer.jobId) || evaluated.get(offer) === acceptanceRevision) continue;
         clearRetry(offer.jobId);
         claiming.add(offer.jobId);
@@ -249,7 +240,7 @@ function evaluateOffers() {
             .finally(() => {
                 claiming.delete(offer.jobId);
                 // New offers or an opt-in while a rejected evaluation unwinds must be reconsidered.
-                const next = get(offers).get(offer.jobId);
+                const next = offers.get(offer.jobId);
                 if (next && (next !== offer || revision !== acceptanceRevision)) evaluateOffers();
             });
     }
@@ -285,7 +276,7 @@ async function takeOffer(offer: HandoffOffer, revision: number): Promise<void> {
     const allowed = () =>
         (own || !pluginsWithheldHere()) &&
         (offer.target === self || (own && offer.reason === "absent") || (!own && !offer.target && get(acceptHandoffs)));
-    const current = () => offer.epoch === getResourceEpoch() && get(offers).get(offer.jobId) === offer;
+    const current = () => offer.epoch === getResourceEpoch() && offers.get(offer.jobId) === offer;
     if (!current() || !allowed()) return;
     const release = jobs.holdGenerationPluginWork();
     try {

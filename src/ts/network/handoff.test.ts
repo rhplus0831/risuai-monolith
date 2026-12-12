@@ -248,35 +248,40 @@ it("skips repeated lookups for an absent foreign job while acceptance is off and
     expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("foreign");
 });
 
-it("automatically claims a self-targeted offer after a transient lookup failure and one-second backoff", async () => {
-    const { ResourceRequestError } = await import("../storage/resourceClient");
-    stubs.current.mockRejectedValueOnce(new ResourceRequestError(503, "Service unavailable"));
-    const candidate = offer("retry-current", { target: "self" });
-    handoff.receiveHandoffOffer(candidate);
-    await settleOffers();
-    expect(stubs.current).toHaveBeenCalledExactlyOnceWith({ chaId: "character", chatId: "retry-current" });
-    expect(get(handoff.handoffOffers).get(candidate.jobId)).toBe(candidate);
-    expect(get(handoff.acceptHandoffs)).toBe(false);
-    expect(stubs.takeover).not.toHaveBeenCalled();
-    expect(stubs.follow).not.toHaveBeenCalled();
+it.each(["once", "twice"])(
+    "automatically claims a self-targeted offer received %s after a transient lookup failure and one-second backoff",
+    async (delivery) => {
+        const { ResourceRequestError } = await import("../storage/resourceClient");
+        stubs.current.mockRejectedValueOnce(new ResourceRequestError(503, "Service unavailable"));
+        const candidate = offer("retry-current", { target: "self" });
+        handoff.receiveHandoffOffer(candidate);
+        await settleOffers();
+        expect(stubs.current).toHaveBeenCalledExactlyOnceWith({ chaId: "character", chatId: "retry-current" });
+        // Replaying the same offer must preserve its original retry.
+        if (delivery === "twice") handoff.receiveHandoffOffer(candidate);
+        expect(get(handoff.acceptHandoffs)).toBe(false);
+        expect(stubs.takeover).not.toHaveBeenCalled();
+        expect(stubs.follow).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(999);
-    await settleOffers();
-    expect(stubs.current).toHaveBeenCalledTimes(1);
-    expect(stubs.takeover).not.toHaveBeenCalled();
-    expect(stubs.follow).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(999);
+        await settleOffers();
+        expect(stubs.current).toHaveBeenCalledTimes(1);
+        expect(stubs.takeover).not.toHaveBeenCalled();
+        expect(stubs.follow).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(1);
-    await settleOffers();
-    expect(stubs.current).toHaveBeenCalledTimes(2);
-    expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("retry-current");
-    expect(stubs.follow).toHaveBeenCalledExactlyOnceWith(
-        "retry-current",
-        { chaId: "character", chatId: "retry-current" },
-        undefined,
-        { ticket: "ticket:retry-current" },
-    );
-});
+        await vi.advanceTimersByTimeAsync(1);
+        await settleOffers();
+        expect(stubs.current).toHaveBeenNthCalledWith(2, { chaId: "character", chatId: "retry-current" });
+        expect(stubs.current).toHaveBeenCalledTimes(2);
+        expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("retry-current");
+        expect(stubs.follow).toHaveBeenCalledExactlyOnceWith(
+            "retry-current",
+            { chaId: "character", chatId: "retry-current" },
+            undefined,
+            { ticket: "ticket:retry-current" },
+        );
+    },
+);
 
 it("drops an unavailable takeover offer without following or retrying after backoff or opt-in", async () => {
     // The claim client resolves null for HTTP 404 and 409.
@@ -284,7 +289,6 @@ it("drops an unavailable takeover offer without following or retrying after back
     handoff.receiveHandoffOffer(offer("unavailable", { target: "self" }));
     await settleOffers();
     expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("unavailable");
-    expect(get(handoff.handoffOffers).size).toBe(0);
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     await settleOffers();
@@ -294,6 +298,7 @@ it("drops an unavailable takeover offer without following or retrying after back
 
     handoff.acceptHandoffs.set(true);
     await settleOffers();
+    expect(stubs.current).toHaveBeenCalledTimes(1);
     expect(stubs.takeover).toHaveBeenCalledTimes(1);
     expect(stubs.follow).not.toHaveBeenCalled();
 });
@@ -315,7 +320,12 @@ it("cancels a pending retry when a closed offer frame arrives during backoff", a
     expect(stubs.current).toHaveBeenCalledTimes(1);
     expect(stubs.takeover).not.toHaveBeenCalled();
     expect(stubs.follow).not.toHaveBeenCalled();
-    expect(get(handoff.handoffOffers).has(candidate.jobId)).toBe(false);
+
+    handoff.acceptHandoffs.set(true);
+    await settleOffers();
+    expect(stubs.current).toHaveBeenCalledTimes(1);
+    expect(stubs.takeover).not.toHaveBeenCalled();
+    expect(stubs.follow).not.toHaveBeenCalled();
 });
 
 it("leaves every foreign offer while withheld and retains the own-job acceptance rules", async () => {

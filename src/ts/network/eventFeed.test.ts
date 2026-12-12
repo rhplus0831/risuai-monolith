@@ -307,35 +307,48 @@ describe("the live-update socket client", () => {
     });
 
     it("replaces handoff offers from hello, updates open and closed offers, and ignores unknown frames", async () => {
-        const { acceptHandoffs, handoffOffers } = await import("./handoff");
+        const { acceptHandoffs } = await import("./handoff");
+        const jobs = await import("./generationJobs");
+        const lookup = vi.spyOn(jobs, "readChatGeneration").mockImplementation(async ({ chatId }) => ({
+            jobId: chatId === "chat-a" ? "job-a" : "job-b",
+            kind: "send",
+            owned: true,
+        }));
+        // Opting in rechecks each open offer. An owned preferred job stays open without a takeover.
+        async function openChats() {
+            await vi.dynamicImportSettled();
+            lookup.mockClear();
+            acceptHandoffs.set(true);
+            await vi.dynamicImportSettled();
+            await vi.advanceTimersByTimeAsync(0);
+            acceptHandoffs.set(false);
+            return lookup.mock.calls.map(([ref]) => ref.chatId);
+        }
         acceptHandoffs.set(false);
         const offer = {
             epoch: "E1",
             jobId: "job-a",
             characterId: "c",
-            chatId: "k",
+            chatId: "chat-a",
             state: "open",
             reason: "preferred",
         } as const;
         const ws = await started();
         ws.frame({ type: "hello", epoch: "E1", handoffs: [offer] });
-        await vi.advanceTimersByTimeAsync(0);
-        expect([...get(handoffOffers).keys()]).toEqual(["job-a"]);
-        ws.frame({ type: "handoff", ...offer, jobId: "job-b" });
-        expect([...get(handoffOffers).keys()]).toEqual(["job-a", "job-b"]);
+        expect(await openChats()).toEqual(["chat-a"]);
+        ws.frame({ type: "handoff", ...offer, jobId: "job-b", chatId: "chat-b" });
+        expect(await openChats()).toEqual(["chat-a", "chat-b"]);
         ws.frame({ type: "handoff", ...offer, state: "closed" });
-        expect([...get(handoffOffers).keys()]).toEqual(["job-b"]);
-        const before = get(handoffOffers);
+        expect(await openChats()).toEqual(["chat-b"]);
         ws.frame({ ...offer, type: "future-frame", changes: change, handoffs: [], state: "closed", epoch: "E2" });
-        expect(get(handoffOffers)).toEqual(before);
+        expect(await openChats()).toEqual(["chat-b"]);
         expect(mocks.noteRemoteChanges).not.toHaveBeenCalled();
         expect(mocks.epochMismatch).not.toHaveBeenCalled();
         expect(ws.closed).toBe(false);
         ws.frame({ type: "hello", epoch: "E1", handoffs: [offer] });
-        expect([...get(handoffOffers).keys()]).toEqual(["job-a"]);
+        expect(await openChats()).toEqual(["chat-a"]);
         ws.frame({ type: "hello", epoch: "E1" });
-        expect(get(handoffOffers).size).toBe(0);
-        await vi.dynamicImportSettled();
+        expect(await openChats()).toEqual([]);
     });
 
     it("advertises in-place reroll only after the current connection's hello and clears it while reconnecting", async () => {
