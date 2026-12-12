@@ -178,8 +178,8 @@ export type AssemblyHost = {
         id: string,
         caption?: (dataUrl: string) => Promise<string>,
     ): Promise<{ type: string; data: string; width?: number; height?: number } | null>;
-    /** `readImage` of a stored asset path. */
-    readAsset(path: string): Promise<Uint8Array | null>;
+    /** The PNG data URL of a stored asset, or null when missing. */
+    readAsset(path: string): Promise<string | null>;
     /** `getModuleAssets(chatRef)`. */
     moduleAssets(): readonly (readonly [string, string, string])[];
     /** `getModuleToggles(chatRef)`. */
@@ -1932,29 +1932,30 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             }
         }
 
-        const assetPromises: Promise<void>[] = [];
-        formatedChat = formatedChat.replace(/\{\{asset_?prompt::(.+?)\}\}/gimsu, (match, p1) => {
-            const moduleAssets = host.moduleAssets();
-            const assets = [...(currentChar.additionalAssets ?? []), ...moduleAssets];
-            const asset = assets.find((v) => v[0] === p1);
-            const readInto = (path: string) =>
-                assetPromises.push(
-                    (async () => {
-                        const assetDataBuf = (await host.readAsset(path)) ?? new Uint8Array();
-                        multimodal.push({
-                            type: "image",
-                            base64: `data:image/png;base64,${Buffer.from(assetDataBuf).toString("base64")}`,
-                        });
-                    })(),
-                );
-            if (asset) {
-                readInto(asset[1]);
-            } else if (p1 === "icon") {
-                readInto(currentChar.image ?? "");
+        // Scripts can change the active modules between messages. Within this message, resolve each
+        // path once and keep one image per match in prompt order, independent of file cache hits.
+        let moduleAssets: ReturnType<AssemblyHost["moduleAssets"]> | undefined;
+        let reads: Map<string, Promise<string | null>> | undefined;
+        const assetPromises: Promise<string | null>[] = [];
+        formatedChat = formatedChat.replace(/\{\{asset_?prompt::(.+?)\}\}/gimsu, (_match, name: string) => {
+            const asset =
+                currentChar.additionalAssets?.find((v) => v[0] === name) ??
+                (moduleAssets ??= host.moduleAssets()).find((v) => v[0] === name);
+            const path = asset ? asset[1] : name === "icon" ? (currentChar.image ?? "") : undefined;
+            if (path !== undefined) {
+                reads ??= new Map();
+                let read = reads.get(path);
+                if (!read) {
+                    read = host.readAsset(path);
+                    reads.set(path, read);
+                }
+                assetPromises.push(read);
             }
             return "";
         });
-        await Promise.all(assetPromises);
+        for (const data of await Promise.all(assetPromises)) {
+            multimodal.push({ type: "image", base64: data ?? "data:image/png;base64," });
+        }
         host.fence();
 
         const chat: OpenAIChat = {
@@ -2540,7 +2541,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                             chats = chats.map((original) => {
                                 const cached = systemizedEntries.get(original);
                                 if (cached) return cached;
-                                const [copy] = systemizeChat([clone(original)]);
+                                const [copy] = systemizeChat([copyHistoryEntry(original)]);
                                 systemizedEntries.set(original, copy);
                                 const source = sourceOf.get(original);
                                 if (source) sourceOf.set(copy, source);

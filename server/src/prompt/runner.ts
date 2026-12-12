@@ -110,7 +110,6 @@ import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/setting
 import { serializeToolSchemas } from "../llm/toolSchemas.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import type { JobToolSet } from "../mcp/jobTools.ts";
-import { readStorageFile } from "../routes/storage.ts";
 import {
     type AssembledPrompt,
     type AssemblyMemoryJob,
@@ -1651,6 +1650,8 @@ async function runSpeaker(arg: {
         const interceptions = interceptionMessages(requestDb.requestInterceptions, "model");
         const insertedMessages = [...interceptions.start, ...interceptions.end];
         const inlayImages = deps.inlayImages ?? createInlayImageCache(deps.savePath);
+        let assetModules: ReturnType<typeof jobModules> = [];
+        let moduleAssets: readonly (readonly [string, string, string])[] = [];
         const assembled: AssembledPrompt | null = await assemblePrompt(
             {
                 db,
@@ -1682,15 +1683,17 @@ async function runSpeaker(arg: {
                 runEditRequest: (formated) => scripts.editRequest(currentChar, formated),
                 readInlay: (id, caption) =>
                     bindings.readInlay(id, (asset, mime) => inlayImages.read(asset, mime, caption)),
-                readAsset: (path) => readStorageFile(deps.savePath, path),
+                readAsset: async (path) => (await inlayImages.read(path, "image/png"))?.data ?? null,
                 moduleAssets: () => {
-                    let assets: readonly (readonly [string, string, string])[] = [];
-                    for (const module of jobModules(scope)) {
-                        if (module?.assets) {
-                            assets = assets.concat(module.assets);
-                        }
+                    const active = jobModules(scope);
+                    if (
+                        active.length !== assetModules.length ||
+                        active.some((module, i) => module !== assetModules[i])
+                    ) {
+                        assetModules = active;
+                        moduleAssets = active.flatMap((module) => module.assets ?? []);
                     }
-                    return assets;
+                    return moduleAssets;
                 },
                 moduleToggles: () => {
                     let toggles = "";

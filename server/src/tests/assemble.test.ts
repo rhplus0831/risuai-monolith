@@ -1233,6 +1233,26 @@ describe("the context report", () => {
         expect(texts).toEqual([...range, "--", ...range]);
     });
 
+    it("reads each repeated asset path once per message and keeps module lookup behind character assets", async () => {
+        const { host, run } = contextAssembly({
+            maxContext: 1000,
+            greeting: "",
+            messages: [{ chatId: "photo", data: "{{asset_prompt::day}}{{assetprompt::day}}{{asset_prompt::night}}" }],
+            character: { additionalAssets: [["day", "sun", "png"]] },
+        });
+        const modules = vi.spyOn(host, "moduleAssets").mockReturnValue([
+            ["day", "shadow", "png"],
+            ["night", "sun", "png"],
+        ]);
+        const read = vi.spyOn(host, "readAsset");
+        const { formated } = await run();
+        expect(formated[0].multimodals).toEqual(Array(3).fill({ type: "image", base64: "data:image/png;base64," }));
+        expect({ reads: read.mock.calls.map(([path]) => path), lists: modules.mock.calls.length }).toEqual({
+            reads: ["sun"],
+            lists: 1,
+        });
+    });
+
     it("preserves original roles on an overlapping chat card when the other card sends history as system", async () => {
         const { run, chat } = contextAssembly({
             greeting: "",
@@ -1244,12 +1264,16 @@ describe("the context report", () => {
             template: [CHAT_CARD, { type: "chat", rangeStart: 0, rangeEnd: "end", chatAsOriginalOnSystem: true }],
         });
         const before = structuredClone(chat.message);
+        const clone = vi.spyOn(globalThis, "structuredClone");
         const { formated } = await run();
+        expect(clone.mock.calls.filter(([value]) => (value as OpenAIChat | undefined)?.memo)).toHaveLength(0);
         expect(formated.map(({ role, content }) => ({ role, content }))).toEqual([
             { role: "system", content: "user: hello\n\nassistant: reply" },
             { role: "user", content: "hello" },
             { role: "assistant", content: "reply" },
         ]);
+        formated[0].thoughts!.push("system-only thought");
+        expect(formated[1].thoughts).toEqual([]);
         expect(chat.message).toEqual(before);
     });
 

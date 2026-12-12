@@ -33,15 +33,7 @@ it("reuses unchanged image inlays between jobs and retries captions after a fail
         .spyOn(transformers, "runImageCaption")
         .mockImplementation(async (url) => (url === image("red") ? "Red kite" : "Tan kite"));
     onTestFinished(() => caption.mockRestore());
-    const reads: MockInstance<FileHandle["readFile"]>[] = [];
-    const open = fs.open;
-    const spy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        const handle = await open(...args);
-        if (args[0] === file) reads.push(vi.spyOn(handle, "readFile"));
-        return handle;
-    });
-    onTestFinished(() => spy.mockRestore());
-    const readCount = () => reads.reduce((total, read) => total + read.mock.calls.length, 0);
+    const readCount = countReads(file);
     const check = async (message: object) => {
         expect(await preview()).toMatchObject({
             type: "done",
@@ -72,6 +64,47 @@ it("reuses unchanged image inlays between jobs and retries captions after a fail
     await fs.unlink(file);
     await check({ content: expect.stringMatching(/^See\s*$/) });
 });
+
+it("reuses unchanged asset prompt images and refreshes replaced files", async () => {
+    const file = path.join(rootDir, "save", "assets", "flag.png");
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "red");
+    const chaId = await seedCharacter({
+        name: "Ann",
+        extra: { additionalAssets: [["flag", "assets/flag.png", "png"]] },
+        messages: [{ role: "user", chatId: "photo", data: "See {{asset_prompt::flag}}" }],
+    });
+    const readCount = countReads(file);
+    const check = async (color: string) => {
+        const base64 = "data:image/png;base64," + Buffer.from(color).toString("base64");
+        expect(await runPromptJob("preview", chaId)).toMatchObject({
+            type: "done",
+            result: {
+                messages: expect.arrayContaining([
+                    expect.objectContaining({ memo: "photo", multimodals: [{ type: "image", base64 }] }),
+                ]),
+            },
+        });
+    };
+    for (let i = 0; i < 3; i++) await check("red");
+    expect.soft(readCount()).toBe(1);
+    await fs.writeFile(file + ".tmp", "tan");
+    await fs.rename(file + ".tmp", file);
+    await check("tan");
+    expect(readCount()).toBe(2);
+});
+
+function countReads(file: string) {
+    const reads: MockInstance<FileHandle["readFile"]>[] = [];
+    const open = fs.open;
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] === file) reads.push(vi.spyOn(handle, "readFile"));
+        return handle;
+    });
+    onTestFinished(() => spy.mockRestore());
+    return () => reads.reduce((total, read) => total + read.mock.calls.length, 0);
+}
 
 it("keeps cleared and oversized captions out of later prompts and distinguishes MIME types", async () => {
     const savePath = path.join(rootDir, "save");
