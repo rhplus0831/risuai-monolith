@@ -27,8 +27,8 @@ vi.mock("../../alert", async () =>
     }),
 );
 vi.mock("../../util", () => ({
-    base64url: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url"),
-    getKeypairStore: async (name: string) => keypairs.get(name) ?? null,
+    base64url: vi.fn((bytes: Uint8Array) => Buffer.from(bytes).toString("base64url")),
+    getKeypairStore: vi.fn(async (name: string) => keypairs.get(name) ?? null),
     saveKeypairStore: async (name: string, pair: CryptoKeyPair) => {
         keypairs.set(name, pair);
     },
@@ -489,6 +489,31 @@ describe("localized failures", () => {
 });
 
 describe("authFetch", () => {
+    it("shares the checked signing key across requests and proxy calls but signs each token afresh", async ({
+        onTestFinished,
+    }) => {
+        const { getKeypairStore, base64url } = await import("../../util");
+        const exported = vi.spyOn(crypto.subtle, "exportKey");
+        const signed = vi.spyOn(crypto.subtle, "sign");
+        onTestFinished(() => {
+            exported.mockRestore();
+            signed.mockRestore();
+        });
+        prompts.answers = ["pw"];
+        const [a, b, proxy] = await Promise.all([
+            auth$.authFetch("/api/ping"),
+            auth$.authFetch("/api/ping"),
+            auth$.getNodeServerProxyAuth(),
+        ]);
+        const c = await auth$.authFetch("/api/ping");
+        for (const response of [a, b, c]) expect(await response.json()).toEqual({ ok: true });
+        expect(auth.registered.has(jwtPublicKeyThumb(proxy))).toBe(true);
+        // One probe, three requests and one proxy call.
+        expect([getKeypairStore, exported, signed, base64url].map((fn) => vi.mocked(fn).mock.calls.length)).toEqual([
+            1, 1, 5, 15,
+        ]);
+    });
+
     it("aborts one caller waiting for shared authentication without dispatching it or cancelling the other caller", async () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         let enter!: () => void;

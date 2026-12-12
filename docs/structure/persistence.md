@@ -181,8 +181,9 @@ local deletion, permission revocations, and restore handling.
   any `secrets` credential leaf. Direct view and wrapper writes follow the [credential boundary](#record-wrappers).
 - `exportAsDataset` snapshots character fields before awaiting `readChatsDetached`, which flushes pending saves and
   refuses a stale read on a relevant discard or save refusal. The export skips archived groups and trashed chats.
-- Requests share the first sign-in check (`checkAuth` in `serverAuth.ts`). A caller's signal ends only its own wait
-  (`abortable`). See `authFetch` for the pre-dispatch fence.
+- Requests share the first sign-in check (`checkAuth` in `serverAuth.ts`). On success the tab keeps the signing key and
+  exported public key. Each request gets a fresh signature. A caller's signal ends only its own wait (`abortable`). See
+  `authFetch` for the pre-dispatch fence.
 - `authCheckStep` bounds key acquisition with signing, and each auth route's fetch with its body read, at
   `AUTH_CHECK_STEP_DEADLINE_MS`. Prompts and alerts run outside the bound. A timeout releases the shared check for the
   next caller, and a late expired step cannot install an auth result. `getKeyPair` documents why a late step starts no

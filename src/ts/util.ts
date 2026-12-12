@@ -934,17 +934,16 @@ export async function saveKeypairStore(name: string, keyPair: CryptoKeyPair) {
             publicKey: keyPair.publicKey,
         };
 
-        const request = store.put(data, "dpop");
-
-        request.onsuccess = () => resolve(true);
-        request.onerror = (event) => reject((event.target as IDBRequest).error);
-    });
+        store.put(data, "dpop");
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => reject(tx.error);
+    }).finally(() => db.close());
 }
 
 /** Reads `DPoPDB` v1 / `name || "DPoPStore"` / `dpop` as a CryptoKeyPair, null if absent; IDB errors reject. */
 export async function getKeypairStore(name: string): Promise<CryptoKeyPair | null> {
     const db = await openKeypairStoreDB(name);
-    return new Promise((resolve, reject) => {
+    return new Promise<CryptoKeyPair | null>((resolve, reject) => {
         const tx = db.transaction(name || "DPoPStore", "readonly");
         const store = tx.objectStore(name || "DPoPStore");
         const request = store.get("dpop");
@@ -962,7 +961,7 @@ export async function getKeypairStore(name: string): Promise<CryptoKeyPair | nul
         };
 
         request.onerror = (event) => reject((event.target as IDBRequest).error);
-    });
+    }).finally(() => db.close());
 }
 
 /** Unpadded byte encoding used for JWT segments by `src/ts/storage/serverAuth.ts`. */

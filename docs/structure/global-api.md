@@ -181,8 +181,8 @@
   They cover terminal acknowledgement, Iris persistence, the sidebar's chat options entry, and the alert layer above a
   full-screen plugin. No focused tests here are tagged slow.
 - `multisend.test.ts` covers picking multiple attachments and `translationSettingsData.test.ts` covers the JSON cache
-  picker. Most `src/ts/util.ts` helpers lack focused tests, including `selectMultipleFileHandles` and the IndexedDB DPoP
-  keypair store.
+  picker. `util.test.ts` checks IndexedDB DPoP keypair store reads, writes, and connection cleanup. Most
+  `src/ts/util.ts` helpers lack focused tests, including `selectMultipleFileHandles`.
 - Not tested in browser: status replacement during the gap between queued dialogs and native file-picker cancellation.
 
 ## Known Hazards

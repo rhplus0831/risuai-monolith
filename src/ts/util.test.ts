@@ -1,3 +1,4 @@
+import { IDBDatabase, IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./globalApi.svelte", async () => (await import("./tests/globalApiMock")).createGlobalApiMock());
@@ -22,6 +23,24 @@ beforeEach(() => {
 afterEach(() => {
     document.body.replaceChildren();
     records.resetRecords();
+});
+
+it("closes each key store connection after reads and writes, including failed transactions", async ({
+    onTestFinished,
+}) => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const closed = vi.spyOn(IDBDatabase.prototype, "close");
+    onTestFinished(() => {
+        closed.mockRestore();
+        vi.unstubAllGlobals();
+    });
+
+    expect(await util.getKeypairStore("node")).toBeNull();
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    await util.saveKeypairStore("node", pair);
+    expect((await util.getKeypairStore("node"))?.privateKey.extractable).toBe(false);
+    await expect(util.getKeypairStore("missing")).rejects.toThrow();
+    expect(closed).toHaveBeenCalledTimes(4);
 });
 
 function pickerInput() {

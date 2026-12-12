@@ -58,9 +58,19 @@ async function getKeyPair(signal?: AbortSignal): Promise<CryptoKeyPair> {
     return savingKeyPair;
 }
 
+// The key that passed this tab's check. A failed or expired check leaves the next attempt free to reread the store.
+let checkedKey: { privateKey: CryptoKey; publicKey: JsonWebKey } | undefined;
+
+async function readSigningKey(signal?: AbortSignal) {
+    const keyPair = await getKeyPair(signal);
+    signal?.throwIfAborted();
+    const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
+    return { privateKey: keyPair.privateKey, publicKey };
+}
+
 /** A fresh `risu-auth` token for this browser's key. */
 async function createAuth(signal?: AbortSignal) {
-    const keyPair = await getKeyPair(signal);
+    const key = checkedKey ?? (await readSigningKey(signal));
     signal?.throwIfAborted();
     const iat = Math.floor((Date.now() + serverClockOffsetMs) / 1000);
 
@@ -68,24 +78,22 @@ async function createAuth(signal?: AbortSignal) {
         alg: "ES256",
         typ: "JWT",
     };
-    const publicKey = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
-    signal?.throwIfAborted();
     const payload = {
         iat,
         exp: iat + TOKEN_LIFETIME_SECONDS,
-        pub: publicKey,
+        pub: key.publicKey,
     };
+    const unsigned = JSONStringlifyAndbase64Url(header) + "." + JSONStringlifyAndbase64Url(payload);
     const sig = await crypto.subtle.sign(
         {
             name: "ECDSA",
             hash: "SHA-256",
         },
-        keyPair.privateKey,
-        Buffer.from(JSONStringlifyAndbase64Url(header) + "." + JSONStringlifyAndbase64Url(payload)),
+        key.privateKey,
+        Buffer.from(unsigned),
     );
     const sigString = base64url(new Uint8Array(sig));
-    const token = JSONStringlifyAndbase64Url(header) + "." + JSONStringlifyAndbase64Url(payload) + "." + sigString;
-    return { token, publicKey, iat };
+    return { token: unsigned + "." + sigString, key, iat };
 }
 
 function failedResponseMessage(text: string, fallback: () => string): string {
@@ -128,12 +136,11 @@ async function login(passwordDigest: string, publicKey: JsonWebKey) {
     }
 }
 
-let authChecked = false;
 let checking: Promise<void> | null = null;
 
 /** One auth check (and password prompt) at a time; parallel requests wait for it. */
 async function checkAuth() {
-    if (authChecked) {
+    if (checkedKey) {
         return;
     }
     checking ??= runAuthCheck().finally(() => {
@@ -143,7 +150,7 @@ async function checkAuth() {
 }
 
 async function testAuth() {
-    const { token, publicKey, iat } = await authCheckStep(createAuth);
+    const { token, key, iat } = await authCheckStep(createAuth);
     const { response, text } = await readAuthAnswer("/api/test_auth", { headers: { "risu-auth": token } });
     let status: unknown;
     try {
@@ -159,13 +166,13 @@ async function testAuth() {
     const hasTime = Number.isFinite(serverTime) && new Date(serverTime).toUTCString() === date;
     if (hasTime) serverClockOffsetMs = serverTime - Date.now();
     const skewed = hasTime && Math.abs(serverTime / 1000 - iat) >= TOKEN_LIFETIME_SECONDS;
-    return { status, publicKey, skewed };
+    return { status, key, skewed };
 }
 
 async function runAuthCheck() {
     // A clock error can look like an unknown key. Retry only the probe, once, before asking for a password.
     const first = await testAuth();
-    const { status, publicKey } = first.status === "incorrect" && first.skewed ? await testAuth() : first;
+    const { status, key } = first.status === "incorrect" && first.skewed ? await testAuth() : first;
     if (status === "unset" || status === "incorrect") {
         const prompt = status === "unset" ? language.setNodePassword : language.inputNodePassword;
         const rawPassword = await alertInput(prompt, undefined, undefined, { secret: true });
@@ -176,9 +183,9 @@ async function runAuthCheck() {
         if (status === "unset") {
             await setPassword(passwordDigest);
         }
-        await login(passwordDigest, publicKey);
+        await login(passwordDigest, key.publicKey);
     }
-    authChecked = true;
+    checkedKey = key;
 }
 
 /** Makes sure this browser's key is registered (prompting for the password once if needed). */
