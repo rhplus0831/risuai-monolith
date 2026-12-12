@@ -246,7 +246,16 @@ it.each(["missing", "check failure"])(
         vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
         const bytes = [new Uint8Array([1]), new Uint8Array([2])];
         const keys = bytes.map((b) => `assets/${createHash("sha256").update(b).digest("hex")}.png`);
-        const items = bytes.map((b) => ({ load: vi.fn(async () => b) }));
+        // The replay loaders share scratch space. Each upload must still match its own key.
+        const scratch = new Uint8Array(1);
+        const items = bytes.map((b) => ({
+            load: vi
+                .fn(async () => {
+                    scratch.set(b);
+                    return scratch;
+                })
+                .mockResolvedValueOnce(b),
+        }));
         const disk = new Map<string, Uint8Array>();
         const events: string[] = [];
         vi.mocked(assetKey).mockImplementation(async (b) => keys[b[0] - 1]);
@@ -265,10 +274,35 @@ it.each(["missing", "check failure"])(
                 : Response.json({ missing: [keys[0]] });
         });
         expect(await saveAssets(items)).toEqual(keys);
-        expect(events).toEqual(
-            failure === "missing" ? ["upload", "final check", "upload"] : ["upload", "final check", "upload", "upload"],
-        );
+        expect(events).toEqual(["upload", "final check", "upload"]);
+        const repaired = vi.mocked(saveAssetBatch).mock.calls[1][0];
+        expect(repaired.map(({ key }) => key)).toEqual(failure === "missing" ? [keys[0]] : keys);
+        expect(repaired.every(({ sha256 }) => sha256 === undefined)).toBe(true);
         expect(items.map((item) => item.load.mock.calls.length)).toEqual(failure === "missing" ? [2, 1] : [2, 2]);
         expect([...disk.entries()].sort()).toEqual(keys.map((key, i) => [key, bytes[i]]).sort());
     },
 );
+
+it("bounds forced completion uploads and stops reloading if a batch is aborted", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const controller = new AbortController();
+    const items = Array.from({ length: 501 }, (_, index) => ({
+        load: vi.fn(() => new Uint8Array([index & 255, index >> 8])),
+    }));
+    vi.mocked(assetKey).mockImplementation(
+        async (bytes) => `assets/${createHash("sha256").update(bytes).digest("hex")}.png`,
+    );
+    vi.mocked(authFetch).mockImplementation(async (_, init) =>
+        Response.json({ missing: JSON.parse(init!.body as string).names }),
+    );
+    const repairs: number[] = [];
+    vi.mocked(saveAssetBatch).mockImplementation(async (batch) => {
+        if (!batch[0].sha256) {
+            repairs.push(batch.length);
+            controller.abort("stop");
+        }
+    });
+    await expect(saveAssets(items, { signal: controller.signal })).rejects.toBe("stop");
+    expect(repairs).toEqual([500]);
+    expect(items[500].load).toHaveBeenCalledTimes(1);
+});

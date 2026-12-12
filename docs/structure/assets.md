@@ -86,7 +86,8 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
 
 - Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
   under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
-  Keep item loaders replayable through that check and any later import hand-off.
+  A failed check replays all canonical items in bounded batches without `sha256` so every record is written. Keep item
+  loaders replayable through that check and any later import hand-off.
 - The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes. Its
   Scan, holding a report, starts with `startStorageScanCompact` (`compact=1`, only `{ running, version }`) and reads the
   report only when the version moved or the scan is not running.

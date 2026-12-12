@@ -247,8 +247,9 @@ type LoadedAsset = { index: number; key: string; bytes: Uint8Array | null; size:
  * `writeAssets` in `src/ts/storage/assetClient.ts` skips bytes the server holds verified; a custom
  * id is always sent. An item whose hash key another item of this call already carries is not sent
  * again when it has no `customId`. After draining, all canonical keys are checked again; missing
- * keys (all keys after a failed check) are reloaded, hash-checked, and rewritten. A final pass lasting
- * an hour refuses the handoff. Custom ids are always uploaded and are not presence-checked.
+ * keys (all keys after a failed check) are reloaded, hash-checked, and rewritten one bounded batch at
+ * a time. A final pass lasting an hour refuses the handoff. Custom ids are always uploaded and are
+ * not presence-checked.
  *
  * `onProgress(done, total)` runs for each item once it settles: when its batch is written or fails,
  * or when its `load()` throws; `total` is the item count, or for an async iterable the items taken
@@ -280,7 +281,7 @@ export async function saveAssets(
     const errors: unknown[] = [];
     // Hash keys already in a batch of this call (written, being written, or waiting).
     const batchedKeys = new Set<string>();
-    const replay = new Map<string, AssetSaveItem>();
+    const replay = new Map<string, { item: AssetSaveItem; size: number }>();
     let open: LoadedAsset[] = [];
     let openRecords = 0;
     let openBytes = 0;
@@ -384,7 +385,6 @@ export async function saveAssets(
                 if (halted()) {
                     return;
                 }
-                if (!item.customId && assetContentHash(key) && !replay.has(key)) replay.set(key, item);
                 if (!item.customId && batchedKeys.has(key)) {
                     open.push({ index, key, bytes: null, size: 0 });
                 } else {
@@ -395,6 +395,7 @@ export async function saveAssets(
                     const size = 8 + keyEncoder.encode(key).byteLength + data.byteLength;
                     // assetKey already hashed these bytes; custom ids never attest to their content.
                     const sha256 = item.customId ? undefined : (assetContentHash(key) ?? undefined);
+                    if (sha256) replay.set(key, { item, size });
                     open.push({ index, key, bytes: data, size, sha256 });
                     openRecords += 1;
                     openBytes += size;
@@ -477,15 +478,34 @@ export async function saveAssets(
         console.warn("Asset completion check failed; rewriting canonical assets", error);
         missing = new Set(replay.keys());
     }
+    let repairs: { key: string; bytes: Uint8Array }[] = [];
+    let repairBytes = 0;
     for (const key of missing) {
-        const item = replay.get(key)!;
+        // Use the original framed size to release the previous batch before reloading the next item.
+        const { item, size } = replay.get(key)!;
+        if (
+            repairs.length &&
+            (repairs.length >= ASSET_BATCH_CLIENT_RECORDS || repairBytes + size > ASSET_BATCH_CLIENT_BYTES)
+        ) {
+            await saveAssetBatch(repairs, signal ? { signal } : undefined);
+            if (signal?.aborted) throw abortReason(signal);
+            repairs = [];
+            repairBytes = 0;
+        } else if (repairs.length) {
+            // The next loader may reuse the preceding item's buffer. A single record needs no copy.
+            const previous = repairs[repairs.length - 1];
+            previous.bytes = new Uint8Array(previous.bytes);
+        }
         const bytes = await item.load();
         if (signal?.aborted) throw abortReason(signal);
-        if ((await assetKey(bytes, "", item.fileName ?? "")) !== key)
-            throw new Error(language.errors.assetReloadChanged);
-        // Omit sha256 to force publication: the failed end check must not become another old skip.
-        await saveAssetBatch([{ key, bytes }], signal ? { signal } : undefined);
+        const reloadedKey = await assetKey(bytes, "", item.fileName ?? "");
+        if (signal?.aborted) throw abortReason(signal);
+        if (reloadedKey !== key) throw new Error(language.errors.assetReloadChanged);
+        // Omit sha256 to force publication without another presence check.
+        repairs.push({ key, bytes });
+        repairBytes += size;
     }
+    if (repairs.length) await saveAssetBatch(repairs, signal ? { signal } : undefined);
     if (signal?.aborted) throw abortReason(signal);
     if (replay.size && performance.now() - claimStart >= ASSET_LEASE_MS)
         throw new Error(language.errors.assetClaimsExpired);
