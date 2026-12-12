@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { startStack } from "../stack.mjs";
+import { readListenConfig } from "../../../server/src/listenConfig.ts";
+import { startMeasurementServer, startStack } from "../stack.mjs";
 
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", async (importOriginal) => ({
@@ -40,6 +43,7 @@ function child(error?: Error) {
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     spawn.mockReset();
 });
 
@@ -67,4 +71,46 @@ it("returns the Vite spawn failure after stopping the server and removing its st
     await startup;
     expect(server.signalCode).toBe("SIGTERM");
     expect(existsSync(workDir)).toBe(false);
+});
+
+it("waits for its production listener and temporary store before contacting a responsive port", async () => {
+    const dist = await mkdtemp(path.join(tmpdir(), "measurement-dist-"));
+    onTestFinished(() => rm(dist, { recursive: true, force: true }));
+    await writeFile(path.join(dist, "index.html"), "test build");
+    vi.stubEnv("RISU_DIST", path.relative(process.cwd(), dist));
+    vi.stubEnv("RISU_SAVE_DIR", dist);
+    vi.stubEnv("RISU_DIAGNOSTICS_DIR", dist);
+    vi.stubEnv("RISU_DIAGNOSTICS_MAX_BYTES", "invalid");
+    vi.stubEnv("RISU_AGENT_DEV_AUTH_BYPASS", "1");
+    vi.stubEnv("PORT", "6407");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const http = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+    const spawned = Promise.withResolvers<{ server: ReturnType<typeof child>; cwd: string; env: NodeJS.ProcessEnv }>();
+    spawn.mockImplementationOnce((_command, _args, { cwd, env }) => {
+        const server = child();
+        onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+        spawned.resolve({ server, cwd, env });
+        return server;
+    });
+
+    const startup = startMeasurementServer(6263);
+    const { server, cwd, env } = await spawned.promise;
+    const listen = readListenConfig(env, cwd);
+    expect(listen.authBypass).toBe(false);
+    expect(path.dirname(listen.savePath)).toBe(cwd);
+    expect(env.RISU_DIAGNOSTICS_DIR).toBeUndefined();
+    expect(env.RISU_DIAGNOSTICS_MAX_BYTES).toBeUndefined();
+    expect(await readFile(path.join(cwd, "dist/index.html"), "utf8")).toBe("test build");
+    server.stdout.write("[Server] http://127.0.0.1:6407/\n[Server] Stor");
+    await vi.advanceTimersToNextTimerAsync();
+    expect(http).not.toHaveBeenCalled();
+
+    server.stdout.write(`age: ${listen.savePath}\n`);
+    await vi.runAllTimersAsync();
+    const measurement = await startup;
+    expect(measurement.baseURL).toBe("http://127.0.0.1:6407");
+    expect(http).toHaveBeenCalledTimes(1);
+    await measurement.stop();
+    expect(server.signalCode).toBe("SIGTERM");
+    expect(existsSync(cwd)).toBe(false);
 });

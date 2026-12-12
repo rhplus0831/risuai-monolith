@@ -35,7 +35,7 @@
 // (`character-recreate` within 2 MiB of `home`), the booted big character deleted frees at least 2 MiB, and no
 // page error or unexpected egress.
 //
-// Env: `RISU_DIST` (another build), `HEAP_OUT` (keep the snapshots in this directory; by default
+// Env: `PORT` (default 6264), `RISU_DIST` (another build), `HEAP_OUT` (keep the snapshots in this directory; by default
 // they go to a temporary directory and are deleted), `HEAP_ANALYZE_MB` (the analysis heap, default
 // 16000), `HEAP_STEPS` (comma-separated step names: only these, and `boot`, are captured and
 // analysed; every step's UI actions still run, since each starts from the state the one before
@@ -44,15 +44,15 @@
 // styled reply, before), `DEBUG` (server output).
 //
 // Usage: pnpm build && node util/playwright/measureHeap.mjs
-import { spawn, execFile } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, repoRoot, unexpectedEgress } from "./stack.mjs";
+import { chromePath, isolateContext, repoRoot, startMeasurementServer, unexpectedEgress } from "./stack.mjs";
 
 const MODULES = 12;
 const ASSETS_PER_MODULE = 11_000;
@@ -72,38 +72,12 @@ if (STYLE_COPIES !== 1 && STYLE_COPIES !== STYLED_REPLIES) {
 }
 const CHAT_FONT_FACES = STYLE_COPIES * ROW_FONT_FACES;
 const RECREATED_CHARACTERS = 3;
-const port = 6264;
-const base = `http://localhost:${port}`;
-
-const dist = process.env.RISU_DIST ? path.resolve(process.env.RISU_DIST) : path.join(repoRoot, "dist");
-if (!existsSync(path.join(dist, "index.html"))) {
-    console.error("No production build: run `pnpm build` first.");
-    process.exit(1);
-}
 
 const results = [];
 const check = (name, ok, detail) => {
     results.push(ok);
     console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` ${JSON.stringify(detail)}`}`);
 };
-
-// Another server on the port would be seeded and measured instead of this one.
-if (
-    await fetch(`${base}/api/test_auth`).then(
-        () => true,
-        () => false,
-    )
-) {
-    console.error(`Port ${port} is in use: stop the other server first.`);
-    process.exit(1);
-}
-
-const keepSnapshots = process.env.HEAP_OUT !== undefined;
-const snapshotDir = keepSnapshots
-    ? path.resolve(process.env.HEAP_OUT)
-    : await mkdtemp(path.join(os.tmpdir(), "risu-heap-"));
-await mkdir(snapshotDir, { recursive: true });
-const analyzeHeapMB = Number(process.env.HEAP_ANALYZE_MB ?? 16000);
 
 const STEPS = [
     "boot",
@@ -133,48 +107,14 @@ if (unknownSteps.length > 0) {
     process.exit(1);
 }
 
-const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-measure-"));
-await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
-await mkdir(path.join(workDir, "server"));
-await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
-await symlink(dist, path.join(workDir, "dist"), "dir");
-await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
-// The store stays in `workDir` whatever the shell exports (as `startStack` in `stack.mjs` does).
-const { RISU_HOST, RISU_SAVE_DIR, RISU_AGENT_DEV_AUTH_BYPASS, ...inheritedEnv } = process.env;
-// Not `<workDir>/save`: the server logs a store path other than `<cwd>/save` (see `listening`).
-const savePath = path.join(workDir, "heap-save");
-const server = spawn(process.execPath, [path.join(repoRoot, "server/src/main.ts")], {
-    cwd: workDir,
-    env: { ...inheritedEnv, PORT: String(port), RISU_SAVE_DIR: savePath },
-    stdio: ["ignore", "pipe", process.env.DEBUG ? "inherit" : "ignore"],
-});
-// This child's own listen callback (`server/src/main.ts`) logs its URL and, the store not being
-// `<cwd>/save`, its storage path: both lines prove that the port answering is this child.
-let serverOutput = "";
-const listening = new Promise((resolve, reject) => {
-    server.stdout.on("data", (chunk) => {
-        if (process.env.DEBUG) process.stdout.write(chunk);
-        serverOutput += chunk;
-        if (serverOutput.includes(`:${port}/`) && serverOutput.includes(`[Server] Storage: ${savePath}`)) resolve();
-    });
-    server.once("exit", (code) => reject(new Error(`the server exited (${code})`)));
-});
-listening.catch(() => {});
-const waitForServer = async () => {
-    await Promise.race([
-        listening,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("the server did not start")), 30_000)),
-    ]);
-    for (let i = 0; i < 150; i++) {
-        try {
-            const response = await fetch(`${base}/api/test_auth`);
-            if (response.status && server.exitCode === null) return;
-        } catch {}
-        if (server.exitCode !== null) throw new Error(`the server exited (${server.exitCode})`);
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    throw new Error("the server did not answer");
-};
+const keepSnapshots = process.env.HEAP_OUT !== undefined;
+const snapshotDir = keepSnapshots
+    ? path.resolve(process.env.HEAP_OUT)
+    : await mkdtemp(path.join(os.tmpdir(), "risu-heap-"));
+await mkdir(snapshotDir, { recursive: true });
+const analyzeHeapMB = Number(process.env.HEAP_ANALYZE_MB ?? 16000);
+
+let server;
 let browser = null;
 
 const hex = (i, salt) => ((i * 2654435761 + salt * 40503) >>> 0).toString(16).padStart(8, "0");
@@ -205,7 +145,8 @@ const fontStyle = (family) =>
     `<p class="heap-font">가나다라마바사</p>`;
 
 try {
-    await waitForServer();
+    server = await startMeasurementServer(6264);
+    const base = server.baseURL;
     browser = await chromium.launch({ executablePath: chromePath, headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const blocked = await isolateContext(context);
@@ -873,15 +814,7 @@ try {
     if (keepSnapshots) console.log(`\nsnapshots kept in ${snapshotDir}`);
 } finally {
     await browser?.close().catch((error) => console.error(`closing the browser: ${error}`));
-    if (server.exitCode === null) {
-        const exited = new Promise((resolve) => server.once("exit", () => resolve(true)));
-        server.kill();
-        if (!(await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve(false), 10_000))]))) {
-            server.kill("SIGKILL");
-            await exited;
-        }
-    }
-    await rm(workDir, { recursive: true, force: true, maxRetries: 5 }).catch((error) => console.error(`${error}`));
+    await server?.stop();
     if (!keepSnapshots) {
         await rm(snapshotDir, { recursive: true, force: true }).catch((error) => console.error(`${error}`));
     }

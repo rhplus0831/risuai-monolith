@@ -4,6 +4,7 @@
 // dev server proxying to it. Used by `playwright.config.ts` and the `util/playwright/` scripts.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import os from "node:os";
@@ -82,25 +83,24 @@ export async function isolateContext(context) {
     return blocked;
 }
 
-async function waitForHttp(url, child, timeoutMs) {
+async function waitForHttp(url, child, timeoutMs, isListening) {
+    const assertRunning = () => {
+        const status = child.exitCode ?? child.signalCode;
+        if (status !== null) throw new Error(`${url}: process exited with ${status}`);
+    };
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
-            throw new Error(`${url}: process exited with ${child.exitCode}`);
-        }
-        try {
-            const res = await fetch(url);
-            if (res.ok) {
-                // A leaked stack on the same port could answer while this child dies on EADDRINUSE;
-                // give the child a moment and require it to still be running.
-                await new Promise((resolve) => setTimeout(resolve, 500));
-                if (child.exitCode !== null) {
-                    throw new Error(`${url}: process exited with ${child.exitCode}`);
-                }
+        assertRunning();
+        if (!isListening || isListening()) {
+            const res = await fetch(url, { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) }).catch(
+                () => null,
+            );
+            if (res?.ok) {
+                // Without a bind signal another listener could answer while this child dies on EADDRINUSE.
+                if (!isListening) await new Promise((resolve) => setTimeout(resolve, 500));
+                assertRunning();
                 return;
             }
-        } catch {
-            // not listening yet
         }
         await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -130,10 +130,84 @@ function stop(child, signal = "SIGTERM") {
     });
 }
 
+async function prepareServerDirectory(workDir) {
+    // Link `public/` for the script workers' `public/lua/json.lua` and `server/assets/` for tokenizer
+    // payloads; copy the app version. `rm` removes the links without touching the repository files.
+    await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
+    await mkdir(path.join(workDir, "server"));
+    await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
+    await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
+}
+
+function serverEnvironment() {
+    const {
+        RISU_HOST,
+        RISU_SAVE_DIR,
+        RISU_DIAGNOSTICS_DIR,
+        RISU_DIAGNOSTICS_MAX_BYTES,
+        RISU_AGENT_DEV_AUTH_BYPASS,
+        RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS,
+        RISU_PASSWORD_SHA256,
+        NODE_OPTIONS,
+        ...env
+    } = process.env;
+    return env;
+}
+
+/** Serve a production build on loopback. Resolve RISU_DIST before linking it into a fresh working directory. */
+export async function startMeasurementServer(defaultPort) {
+    const port = Number(process.env.PORT ?? defaultPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
+    const baseURL = `http://127.0.0.1:${port}`;
+    const dist = path.resolve(process.env.RISU_DIST ?? path.join(repoRoot, "dist"));
+    if (!existsSync(path.join(dist, "index.html"))) throw new Error("No production build: run `pnpm build` first.");
+    const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-measure-"));
+    const savePath = path.join(workDir, "measure-save");
+    let server;
+    const cleanup = async () => {
+        await stop(server);
+        await rm(workDir, { recursive: true, force: true, maxRetries: 5 });
+    };
+    try {
+        await prepareServerDirectory(workDir);
+        await symlink(dist, path.join(workDir, "dist"), "dir");
+        // main.ts prints the URL and non-default store from this child's listen callback.
+        // Do not send even the readiness request to a listener that already owns the port.
+        let listening = false;
+        let output = "";
+        server = await run(
+            process.execPath,
+            [path.join(repoRoot, "server/src/main.ts")],
+            {
+                cwd: workDir,
+                env: {
+                    ...serverEnvironment(),
+                    PORT: String(port),
+                    RISU_HOST: "127.0.0.1",
+                    RISU_SAVE_DIR: savePath,
+                    RISU_LOG_LEVEL: "info",
+                },
+            },
+            (chunk) => {
+                if (process.env.DEBUG) process.stderr.write(chunk);
+                if (listening) return;
+                output += chunk;
+                listening =
+                    output.includes(`[Server] ${baseURL}/\n`) && output.includes(`[Server] Storage: ${savePath}\n`);
+            },
+        );
+        await waitForHttp(`${baseURL}/api/test_auth`, server, 30_000, () => listening);
+        return { baseURL, workDir, stop: cleanup };
+    } catch (error) {
+        await cleanup();
+        throw error;
+    }
+}
+
 /**
- * Drops the shell's RISU_HOST, RISU_SAVE_DIR and RISU_AGENT_DEV_AUTH_BYPASS from the server's inherited
- * environment, then pins RISU_SAVE_DIR to the fresh work directory's save/. The store starts empty
- * and the repository save/ is never touched; auth is real unless serverEnv explicitly overrides it.
+ * Drops inherited listener, store, diagnostics, dev override, password seed and preload settings.
+ * Pins RISU_SAVE_DIR to the fresh work directory's save/. The store starts empty and authentication
+ * runs normally unless serverEnv explicitly overrides it.
  * `stop()` ends both the server and Vite and deletes the work directory.
  *
  * `restartServer({ signal, serverEnv })` stops the server (SIGTERM by default, for graceful shutdown) and starts it again over
@@ -150,25 +224,14 @@ function stop(child, signal = "SIGTERM") {
  */
 export async function startStack({ serverPort = 6101, vitePort = 5201, log, serverEnv = {} } = {}) {
     const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-playwright-"));
-    // Link `public/` for the script workers' `public/lua/json.lua` and `server/assets/` for tokenizer
-    // payloads; copy the app version. `rm` removes the links without touching the repository files.
-    await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
-    await mkdir(path.join(workDir, "server"));
-    await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
-    await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
     const deniedFile = path.join(workDir, "denied-egress.log");
-    if (!serverEnv.NODE_OPTIONS) {
-        const guard = path.join(workDir, "egress-guard.mjs");
-        await writeFile(guard, egressGuard(deniedFile));
-        serverEnv = { ...serverEnv, NODE_OPTIONS: `--import=${guard}` };
-    }
     // A listener pinned to IPv4 cannot answer localhost when Node resolves it to ::1.
     const host = serverEnv.RISU_HOST?.trim() ?? "";
     const serverURL = `http://${isIPv4(host) && host.startsWith("127.") ? host : "localhost"}:${serverPort}`;
     const baseURL = `http://localhost:${vitePort}`;
     // The listener and the storage are the harness's own, whatever the shell exports for
     // `pnpm dev:agent` (`server/src/listenConfig.ts`): the store stays in `workDir`, auth is real.
-    const { RISU_HOST, RISU_SAVE_DIR, RISU_AGENT_DEV_AUTH_BYPASS, ...inheritedEnv } = process.env;
+    const inheritedEnv = serverEnvironment();
     const startServer = (overrides = {}) =>
         run(
             process.execPath,
@@ -188,6 +251,12 @@ export async function startStack({ serverPort = 6101, vitePort = 5201, log, serv
     let server;
     let vite;
     try {
+        await prepareServerDirectory(workDir);
+        if (!serverEnv.NODE_OPTIONS) {
+            const guard = path.join(workDir, "egress-guard.mjs");
+            await writeFile(guard, egressGuard(deniedFile));
+            serverEnv = { ...serverEnv, NODE_OPTIONS: `--import=${guard}` };
+        }
         server = await startServer();
         await waitForHttp(`${serverURL}/api/test_auth`, server, 30_000);
         vite = await run(

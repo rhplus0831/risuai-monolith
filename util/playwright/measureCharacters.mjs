@@ -20,28 +20,15 @@
 // this script's version before 2026-10-16). The checks:
 // the typed description and the dragged order are on the server, no page error, no unexpected egress.
 //
+// PORT defaults to 6262.
 // Usage: pnpm build && node util/playwright/measureCharacters.mjs
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, repoRoot, unexpectedEgress } from "./stack.mjs";
+import { chromePath, isolateContext, startMeasurementServer, unexpectedEgress } from "./stack.mjs";
 
 const FRAME_MS = 16;
 const WARMUP = 3;
 const RUNS = 10;
-const port = 6262;
-const base = `http://localhost:${port}`;
-
-// `RISU_DIST` measures another build (a baseline built from an earlier commit).
-const dist = process.env.RISU_DIST ?? path.join(repoRoot, "dist");
-if (!existsSync(path.join(dist, "index.html"))) {
-    console.error("No production build: run `pnpm build` first.");
-    process.exit(1);
-}
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -59,31 +46,10 @@ const stats = (values) => {
     return { n: sorted.length, median: +at(0.5).toFixed(2), p95: +at(0.95).toFixed(2), max: +sorted.at(-1).toFixed(2) };
 };
 
-const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-measure-chars-"));
-await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
-await mkdir(path.join(workDir, "server"));
-await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
-await symlink(dist, path.join(workDir, "dist"), "dir");
-await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
-const server = spawn(process.execPath, [path.join(repoRoot, "server/src/main.ts")], {
-    cwd: workDir,
-    env: { ...process.env, PORT: String(port) },
-    stdio: process.env.DEBUG ? "inherit" : "ignore",
-});
-const waitForServer = async () => {
-    for (let i = 0; i < 150; i++) {
-        try {
-            const response = await fetch(`${base}/api/test_auth`);
-            if (response.status) return;
-        } catch {}
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    throw new Error("the server did not start");
-};
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
-
+const { baseURL: base, stop } = await startMeasurementServer(6262);
+let browser;
 try {
-    await waitForServer();
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const blocked = await isolateContext(context);
     const pageErrors = [];
@@ -400,10 +366,8 @@ try {
     console.error(error);
     results.push(false);
 } finally {
-    await browser.close();
-    server.kill("SIGTERM");
-    await new Promise((r) => setTimeout(r, 500));
-    await rm(workDir, { recursive: true, force: true });
+    await browser?.close().catch((error) => console.error(`closing the browser: ${error}`));
+    await stop();
 }
 
 const failed = results.filter((ok) => !ok).length;

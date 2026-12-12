@@ -36,24 +36,23 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // CHUNK_MS=20 (0 writes back to back, awaiting only socket backpressure),
 // MAX_ROWS=2000 (rows to mount, capped by LONG_MESSAGES; limits round up in 15-row steps,
 // with at least the initial 30 rows when available),
-// RISU_DIST=<production build directory>, RISU_CHROME=<Chrome executable>, DEBUG=1 (server logs).
+// PORT=6263, RISU_DIST=<production build directory>, RISU_CHROME=<Chrome executable>, DEBUG=1 (server logs).
 // Fast-chunk example: CHUNK_MS=0 MAX_ROWS=600 node util/playwright/measureChats.mjs
 import { CHAT_ROW_CAP } from "../../shared/chatLoadPages.ts";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import http from "node:http";
-import os from "node:os";
-import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { chromePath, clearSafeBootAttempts, isolateContext, repoRoot, unexpectedEgress } from "./stack.mjs";
+import {
+    chromePath,
+    clearSafeBootAttempts,
+    isolateContext,
+    startMeasurementServer,
+    unexpectedEgress,
+} from "./stack.mjs";
 
 const WARMUP = 3;
 const RUNS = 10;
-const port = 6263;
-const base = `http://localhost:${port}`;
 const CHUNKS = Number(process.env.CHUNKS ?? 200);
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 20);
 const LONG_MESSAGES = Number(process.env.LONG_MESSAGES ?? 2000);
@@ -73,12 +72,6 @@ if (
     );
 }
 const streamSettings = `LONG_MESSAGES=${LONG_MESSAGES}, CHUNKS=${CHUNKS}, CHUNK_MS=${CHUNK_MS}`;
-
-const dist = process.env.RISU_DIST ?? path.join(repoRoot, "dist");
-if (!existsSync(path.join(dist, "index.html"))) {
-    console.error("No production build: run `pnpm build` first.");
-    process.exit(1);
-}
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -106,34 +99,14 @@ const provider = http.createServer(async (req, res) => {
     res.write("data: [DONE]\n\n");
     res.end();
 });
-await new Promise((r) => provider.listen(0, "127.0.0.1", () => r()));
-const providerBase = `http://127.0.0.1:${provider.address().port}`;
 
-const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-measure-chats-"));
-await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
-await mkdir(path.join(workDir, "server"));
-await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
-await symlink(dist, path.join(workDir, "dist"), "dir");
-await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
-const server = spawn(process.execPath, [path.join(repoRoot, "server/src/main.ts")], {
-    cwd: workDir,
-    env: { ...process.env, PORT: String(port) },
-    stdio: process.env.DEBUG ? "inherit" : "ignore",
-});
-const waitForServer = async () => {
-    for (let i = 0; i < 150; i++) {
-        try {
-            const response = await fetch(`${base}/api/test_auth`);
-            if (response.status) return;
-        } catch {}
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    throw new Error("the server did not start");
-};
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
-
+const { baseURL: base, stop } = await startMeasurementServer(6263);
+let browser;
 try {
-    await waitForServer();
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const providerBase = `http://127.0.0.1:${provider.address().port}`;
+    browser = await chromium.launch({ executablePath: chromePath, headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await clearSafeBootAttempts(context);
     const blocked = await isolateContext(context);
@@ -683,11 +656,9 @@ try {
     console.error(error);
     results.push(false);
 } finally {
-    await browser.close();
-    server.kill("SIGTERM");
+    await browser?.close().catch((error) => console.error(`closing the browser: ${error}`));
     provider.close();
-    await new Promise((r) => setTimeout(r, 500));
-    await rm(workDir, { recursive: true, force: true });
+    await stop();
 }
 
 const failed = results.filter((ok) => !ok).length;

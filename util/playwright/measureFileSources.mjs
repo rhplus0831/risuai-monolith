@@ -38,18 +38,13 @@
 //
 // Env: `RISU_DIST` (another build), `FILESRC_MODES` (comma-separated, default `sw,no-sw`),
 // `FILESRC_STEPS` (comma-separated `files,thumb`, default both; `thumb` alone skips the old seed),
-// `DEBUG` (server output). The port is 6265 (the heap driver's is 6264).
+// `DEBUG` (server output). `PORT` defaults to 6265.
 //
 // Usage: pnpm build && node util/playwright/measureFileSources.mjs
-import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, repoRoot, unexpectedEgress } from "./stack.mjs";
+import { chromePath, isolateContext, startMeasurementServer, unexpectedEgress } from "./stack.mjs";
 
 const AVATARS = 20;
 const AVATAR_SIDE = 400;
@@ -62,8 +57,6 @@ const CHAT_ASSETS = 4;
 const THUMB_AVATARS = 100;
 const THUMB_WIDTH = 1024;
 const THUMB_HEIGHT = 1536;
-const port = 6265;
-const base = `http://localhost:${port}`;
 const MODES = (process.env.FILESRC_MODES ?? "sw,no-sw")
     .split(",")
     .map((mode) => mode.trim())
@@ -81,28 +74,11 @@ if (STEPS.length === 0 || STEPS.some((step) => step !== "files" && step !== "thu
     process.exit(1);
 }
 
-const dist = process.env.RISU_DIST ? path.resolve(process.env.RISU_DIST) : path.join(repoRoot, "dist");
-if (!existsSync(path.join(dist, "index.html"))) {
-    console.error("No production build: run `pnpm build` first.");
-    process.exit(1);
-}
-
 const results = [];
 const check = (name, ok, detail) => {
     results.push(ok);
     console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail === undefined ? "" : ` ${JSON.stringify(detail)}`}`);
 };
-
-// Another server on the port would be seeded and measured instead of this one.
-if (
-    await fetch(`${base}/api/test_auth`).then(
-        () => true,
-        () => false,
-    )
-) {
-    console.error(`Port ${port} is in use: stop the other server first.`);
-    process.exit(1);
-}
 
 // The file-source fixtures stay incompressible; the thumbnail fixtures use a colored gradient.
 const png = (width, height = width, gradient = false) => {
@@ -148,49 +124,6 @@ const png = (width, height = width, gradient = false) => {
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const MiB = 1048576;
 const mb = (bytes) => (bytes / MiB).toFixed(1);
-
-const workDir = await mkdtemp(path.join(os.tmpdir(), "risu-filesrc-"));
-await symlink(path.join(repoRoot, "public"), path.join(workDir, "public"), "dir");
-await mkdir(path.join(workDir, "server"));
-await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
-await symlink(dist, path.join(workDir, "dist"), "dir");
-await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
-// The store stays in `workDir` whatever the shell exports (as `startStack` in `stack.mjs` does).
-const { RISU_HOST, RISU_SAVE_DIR, RISU_AGENT_DEV_AUTH_BYPASS, ...inheritedEnv } = process.env;
-// Not `<workDir>/save`: the server logs a store path other than `<cwd>/save` (see `listening`).
-const savePath = path.join(workDir, "filesrc-save");
-const server = spawn(process.execPath, [path.join(repoRoot, "server/src/main.ts")], {
-    cwd: workDir,
-    env: { ...inheritedEnv, PORT: String(port), RISU_SAVE_DIR: savePath },
-    stdio: ["ignore", "pipe", process.env.DEBUG ? "inherit" : "ignore"],
-});
-// This child's own listen callback (`server/src/main.ts`) logs its URL and, the store not being
-// `<cwd>/save`, its storage path: both lines prove that the port answering is this child.
-let serverOutput = "";
-const listening = new Promise((resolve, reject) => {
-    server.stdout.on("data", (chunk) => {
-        if (process.env.DEBUG) process.stdout.write(chunk);
-        serverOutput += chunk;
-        if (serverOutput.includes(`:${port}/`) && serverOutput.includes(`[Server] Storage: ${savePath}`)) resolve();
-    });
-    server.once("exit", (code) => reject(new Error(`the server exited (${code})`)));
-});
-listening.catch(() => {});
-const waitForServer = async () => {
-    await Promise.race([
-        listening,
-        new Promise((_, reject) => setTimeout(() => reject(new Error("the server did not start")), 30_000)),
-    ]);
-    for (let i = 0; i < 150; i++) {
-        try {
-            const response = await fetch(`${base}/api/test_auth`);
-            if (response.status && server.exitCode === null) return;
-        } catch {}
-        if (server.exitCode !== null) throw new Error(`the server exited (${server.exitCode})`);
-        await new Promise((r) => setTimeout(r, 200));
-    }
-    throw new Error("the server did not answer");
-};
 
 // Wraps the page's object URL calls before any app script runs: live URLs with their Blob sizes, and
 // the count ever created.
@@ -299,10 +232,9 @@ const trackImages = () => {
     };
 };
 
+const { baseURL: base, stop } = await startMeasurementServer(6265);
 let browser = null;
 try {
-    await waitForServer();
-
     // One mode in a fresh browser (a fresh profile: no worker, no Cache Storage from the last one).
     let auth = null;
     let epoch = null;
@@ -1035,15 +967,7 @@ try {
     }
 } finally {
     await browser?.close().catch((error) => console.error(`closing the browser: ${error}`));
-    if (server.exitCode === null) {
-        const exited = new Promise((resolve) => server.once("exit", () => resolve(true)));
-        server.kill();
-        if (!(await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve(false), 10_000))]))) {
-            server.kill("SIGKILL");
-            await exited;
-        }
-    }
-    await rm(workDir, { recursive: true, force: true, maxRetries: 5 }).catch((error) => console.error(`${error}`));
+    await stop();
 }
 
 const failed = results.filter((ok) => !ok).length;
