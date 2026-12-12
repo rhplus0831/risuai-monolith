@@ -919,6 +919,27 @@ describe("what the server adds to the algorithms", () => {
     });
 
     it.each([
+        ["v3", { summaries: {} }],
+        ["v3", { summaries: [null] }],
+        ["v3", { summaries: [{ text: "Remember this", chatMemos: {} }] }],
+        ["v3", { summaries: [{ text: "Remember this", chatMemos: [42] }] }],
+        ["v2", { mainChunks: {} }],
+        ["v2", { chunks: "invalid" }],
+        ["v2", { mainChunks: [null] }],
+        ["v2", { mainChunks: [{ id: 1, text: "Remember this", chatMemos: "m0" }] }],
+        ["v2", { mainChunks: [{ id: 1, text: "Remember this", chatMemos: [42] }] }],
+        ["v2", { mainChunks: [{ id: 1, text: "Remember this", chatMemos: ["m0"] }], chunks: [null] }],
+    ] as const)("refuses malformed %s data before summarizing or writing over %j", async (algorithm, data) => {
+        const scenario = scenarios.find(({ name }) => name === `${algorithm}-cold-overflow`)!;
+        const room = { [algorithm === "v3" ? "hypaV3Data" : "hypaV2Data"]: data };
+        const outcome = await runServer({ ...scenario, room });
+        expect(outcome.result).toMatchObject({ chats: scenario.chats, error: expect.stringMatching(/invalid saved/i) });
+        expect(outcome.result).not.toHaveProperty("memory");
+        expect(outcome.requests).toEqual([]);
+        expect(outcome.http).toEqual([]);
+    });
+
+    it.each([
         { algorithm: "v3", field: "hypaV3Data", data: {}, missing: "summaries" },
         {
             algorithm: "v3",
@@ -929,6 +950,12 @@ describe("what the server adds to the algorithms", () => {
         { algorithm: "v2", field: "hypaV2Data", data: {}, missing: "both chunk lists" },
         { algorithm: "v2", field: "hypaV2Data", data: { chunks: [], lastMainChunkID: 0 }, missing: "mainChunks" },
         { algorithm: "v2", field: "hypaV2Data", data: { mainChunks: [], lastMainChunkID: 0 }, missing: "chunks" },
+        {
+            algorithm: "v2",
+            field: "hypaV2Data",
+            data: { mainChunks: [{ id: 1, text: "Legacy summary", chatMemos: {}, lastChatMemo: "u1" }], chunks: [] },
+            missing: "memo list after legacy Set serialization",
+        },
     ] as const)(
         "reads stored $algorithm metadata missing $missing without rewriting it",
         async ({ algorithm, field, data }) => {

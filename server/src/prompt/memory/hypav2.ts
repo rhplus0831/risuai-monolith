@@ -1,5 +1,5 @@
 import type { Chat, character } from "../../../../shared/database.ts";
-import type { HypaV2Data, SerializableHypaV2Data } from "../../../../shared/memory.ts";
+import { type HypaV2Data, readableChatMemos, type SerializableHypaV2Data } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
 import { HypaProcesser } from "../embeddings.ts";
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
@@ -267,21 +267,30 @@ function toSerializableHypaV2Data(data: HypaV2Data): SerializableHypaV2Data {
     };
 }
 
-function toHypaV2Data(data: SerializableHypaV2Data): HypaV2Data {
+function toHypaV2Data(data: SerializableHypaV2Data): HypaV2Data | null {
     const mainChunks = data.mainChunks ?? [];
-    // Handle corrupted data due to invalid json serialization
-    mainChunks.forEach((mainChunk) => {
-        if (!Array.isArray(mainChunk.chatMemos)) {
-            mainChunk.chatMemos = [];
-        }
-    });
+    const chunks = data.chunks ?? [];
+    if (
+        typeof data !== "object" ||
+        Array.isArray(data) ||
+        !Array.isArray(mainChunks) ||
+        !Array.isArray(chunks) ||
+        mainChunks.some(
+            (chunk) =>
+                typeof chunk?.text !== "string" ||
+                !Number.isFinite(chunk.id) ||
+                !readableChatMemos(chunk.chatMemos, "v2"),
+        ) ||
+        chunks.some((chunk) => typeof chunk?.text !== "string" || !Number.isFinite(chunk.mainChunkID))
+    )
+        return null;
 
     return {
         ...data,
-        chunks: data.chunks ?? [],
+        chunks,
         mainChunks: mainChunks.map((mainChunk) => ({
             ...mainChunk,
-            chatMemos: new Set(mainChunk.chatMemos),
+            chatMemos: new Set(Array.isArray(mainChunk.chatMemos) ? mainChunk.chatMemos : []),
         })),
     };
 }
@@ -333,11 +342,19 @@ export async function hypaMemoryV2(
     // The job's final token recheck keeps the response budget free afterwards.
     currentTokens -= db.maxResponse;
 
-    if (room.hypaV2Data) {
+    if (room.hypaV2Data != null) {
         if (isOldHypaV2Data(room.hypaV2Data)) {
             data = convertOldToNewHypaV2Data(room.hypaV2Data, sourceOrder);
         } else {
-            data = toHypaV2Data(room.hypaV2Data);
+            const saved = toHypaV2Data(room.hypaV2Data);
+            if (!saved) {
+                return {
+                    currentTokens,
+                    chats,
+                    error: "[HypaV2] Invalid saved memory chunks. Check this chat's memory data.",
+                };
+            }
+            data = saved;
         }
     }
 

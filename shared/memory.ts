@@ -224,6 +224,13 @@ export interface SerializableSummary extends Omit<Summary, "chatMemos"> {
     chatMemos: (string | null)[];
 }
 
+/** A missing list is empty. Older V2 saves also serialized a Set as an empty object. */
+export function readableChatMemos(memos: unknown, version: "v2" | "v3"): boolean {
+    if (memos == null) return true;
+    if (Array.isArray(memos)) return memos.every((memo) => memo == null || typeof memo === "string");
+    return version === "v2" && typeof memos === "object" && Object.keys(memos).length === 0;
+}
+
 // A job's memory write (`server/src/prompt/assemble.ts`) is built from the chat as stored at the
 // write, not from the copy its algorithm read before the summarization await: a change saved
 // meanwhile (the HypaV3 modal, the HypaV2 editor, another tab) is kept, and the job's own changes

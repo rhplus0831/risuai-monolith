@@ -13,6 +13,7 @@ import {
     type HypaV3Preset,
     type HypaV3Settings,
     mergeHypaV3Write,
+    readableChatMemos,
     remapHypaV3MetricsByIdentity,
     type SerializableHypaV3Data,
     type Summary,
@@ -72,7 +73,7 @@ interface SummaryChunk {
 /**
  * A V3 step's result: the prompt history (`chats`, the memory card first after a selection) and its
  * count, the `hypaV3Data` to write as `memory`, and `error` when the step failed. A failure returns
- * the incoming `chats`; an invalid-settings failure (`prepareHypaV3`) also has no `memory`.
+ * the incoming `chats`. Invalid settings or saved summaries (`prepareHypaV3`) also return no `memory`.
  */
 export interface HypaV3Result {
     currentTokens: number;
@@ -511,6 +512,17 @@ export async function prepareHypaV3(
                 currentTokens,
                 chats,
                 error: `${logPrefix} The sum of Recent Memory Ratio and Similar Memory Ratio is greater than 1.`,
+            },
+        };
+    }
+
+    if (room.hypaV3Data != null && !readableSummaries(room.hypaV3Data)) {
+        return {
+            ok: false,
+            result: {
+                currentTokens,
+                chats,
+                error: `${logPrefix} Invalid saved summaries. Check this chat's memory data.`,
             },
         };
     }
@@ -2596,6 +2608,17 @@ export function createHypaV3SourceValidator(
         }
         return true;
     };
+}
+
+/** Missing lists are empty. Reject malformed entries before orphan cleanup could remove them. */
+function readableSummaries(data: SerializableHypaV3Data): boolean {
+    const summaries = data.summaries ?? [];
+    return (
+        typeof data === "object" &&
+        !Array.isArray(data) &&
+        Array.isArray(summaries) &&
+        summaries.every((summary) => typeof summary?.text === "string" && readableChatMemos(summary.chatMemos, "v3"))
+    );
 }
 
 function toHypaV3Data(serialData: SerializableHypaV3Data): HypaV3Data {

@@ -252,7 +252,9 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
 
 - `shared/memory.ts` owns shapes and merge identities: runtime `chatMemos` are message-id `Set`s, stored values are
   lists referencing `Message.chatId`; changing ids orphans summaries. Server readers treat missing V3 `summaries` or
-  `chatMemos` and V2 `mainChunks` or `chunks` as empty at conversion, without rewriting stored metadata.
+  `chatMemos` and V2 `mainChunks` or `chunks` as empty at conversion, without rewriting stored metadata. V2 also treats
+  a legacy `chatMemos` of `{}` as empty. Malformed lists and entries stop the step with an error before any summary
+  request or memory write.
 - The memory card `memo` values `supaMemory` and `hypaMemory` are special-cased in `assemblePrompt`; do not rename them.
 
 ### Memory writes
