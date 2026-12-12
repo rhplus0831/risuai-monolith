@@ -133,6 +133,7 @@ import {
     popUpEditorStore,
     popupStore,
     ReloadChatPointer,
+    ReloadGUIPointer,
     reloadChatKey,
 } from "src/ts/stores.svelte";
 import { readLLMCacheEntry, writeLLMCacheEntry } from "src/ts/translator/translator";
@@ -1301,6 +1302,38 @@ describe("the rendered path is unchanged", () => {
         expect(hoisted.translateHTML.mock.calls.length).toBe(calls);
         expect(fetchCalls).toEqual([]);
     });
+
+    it.each(["body reload", "index shift"])(
+        "keeps an explicit rendered translation choice on %s until the auto flag changes",
+        async (change) => {
+            vi.useFakeTimers();
+            const { ref } = boot(`rendered-${change}`, { autoTranslate: true, target: "rendered" });
+            const ui = render();
+            const settle = async () => {
+                flushSync();
+                await vi.advanceTimersByTimeAsync(20);
+                await ui.instance.whenRendered();
+            };
+            await settle();
+            expect(ui.text()).toBe("[T]A");
+            ui.click(ui.toggle());
+            await settle();
+            expect(ui.text()).toBe("A");
+            hoisted.translateHTML.mockClear();
+
+            if (change === "body reload") ReloadGUIPointer.update((value) => value + 1);
+            else ui.instance.updateRow({ idx: 1 });
+            await settle();
+            expect(ui.text()).toBe("A");
+            expect(hoisted.translateHTML).not.toHaveBeenCalled();
+
+            setChatMeta(ref, { autoTranslate: false });
+            await settle();
+            setChatMeta(ref, { autoTranslate: true });
+            await settle();
+            expect(ui.text()).toBe("[T]A");
+        },
+    );
 
     it("a row without a message id (the greeting) keeps the rendered path under `message`", async () => {
         boot("k10", { autoTranslate: true, translation: tr("ㄱ", "A") });

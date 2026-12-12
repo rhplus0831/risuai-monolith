@@ -158,6 +158,8 @@
         msgDisplay?: string;
         name?: string;
         role: string | null;
+        /** Whether the row already owns a rendered translation choice when its body mounts. */
+        explicitTranslation?: boolean;
         translated: boolean;
         translating: boolean;
         retranslate: boolean;
@@ -208,6 +210,7 @@
         firstMessage = false,
         msgDisplay,
         role,
+        explicitTranslation = false,
         translated = $bindable(false),
         translating = $bindable(false),
         retranslate = $bindable(false),
@@ -231,11 +234,11 @@
     // svelte-ignore non_reactive_update
     let lastParsed = "";
     let lastCharArg: string | simpleCharacterArgument = null;
-    let lastChatId = -10;
+    let lastMessageKey: string | number | undefined;
     /** The chat's `autoTranslate` the row last started from: a change starts it again. */
     let lastAutoTranslate: boolean | null = null;
     let lastAutoDecision: boolean | undefined;
-    /** Explicit choices persist until the character, chat index or auto-translate flag changes. */
+    /** A row with a message id keeps its choice when paging changes its local index. */
     let userOwnsTranslation = false;
     let lastCacheProbe: { key?: string; data: string; prefix: string; mode: string; policyVersion: number } | undefined;
     let lastRenderedRevision: number | null = null;
@@ -666,8 +669,10 @@
             }
             // Read before any await, so a change of the chat's flag renders again (and restarts the row).
             const auto = autoTranslate;
-            const restartAuto = !isEqual(lastCharArg, charArg) || chatID !== lastChatId || auto !== lastAutoTranslate;
-            if (restartAuto) userOwnsTranslation = false;
+            const messageKey = messageId ?? chatID;
+            const restartAuto =
+                !isEqual(lastCharArg, charArg) || messageKey !== lastMessageKey || auto !== lastAutoTranslate;
+            if (restartAuto) userOwnsTranslation = explicitTranslation;
             else if (lastAutoDecision !== undefined && translated !== lastAutoDecision) userOwnsTranslation = true;
             if (retranslate) userOwnsTranslation = true;
 
@@ -702,7 +707,7 @@
                 const rememberProbe = () => {
                     if (signal?.aborted || destroyed || run !== parseRun) return;
                     lastCharArg = charArg;
-                    lastChatId = chatID;
+                    lastMessageKey = messageKey;
                     lastAutoTranslate = auto;
                     lastAutoDecision = userOwnsTranslation ? undefined : translateText;
                     lastCacheProbe = cacheOnly

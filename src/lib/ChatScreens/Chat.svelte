@@ -495,6 +495,15 @@
     let storedFresh = $derived(storedMessage ? freshTranslation(storedMessage) : null);
     /** The chat's `autoTranslate` (off for a row outside a chat): its translations show without a click. */
     let chatAutoShow = $derived(chatAutoTranslate(displayedChat));
+    // The click overrides this default for the row, including while its body is unmounted for editing.
+    // A new message or auto-translation setting starts from the default again.
+    let explicitTranslation = $derived.by(() => {
+        character?.chaId;
+        displayedChat?.chatId;
+        editorMessageId ?? idx;
+        chatAutoShow;
+        return false;
+    });
     /** The row asks for the translation: its choice (kept across a remount), else the chat's `autoTranslate`. */
     let storedWanted = $derived(
         storedPath && displayedChat && messageId
@@ -1119,6 +1128,7 @@
             toggleStoredTranslation();
             return;
         }
+        explicitTranslation = true;
         translated = !translated;
     }
 
@@ -1147,6 +1157,7 @@
     async function requestRetranslation() {
         if (retranslationDisabled) return;
         if (!storedPath) {
+            explicitTranslation = true;
             retranslate = true;
             return;
         }
@@ -2194,6 +2205,7 @@
                     renderRevision={chatBodyRevision}
                     {onMixedRender}
                     role={role ?? null}
+                    {explicitTranslation}
                     bind:translated
                     bind:translating
                     bind:retranslate

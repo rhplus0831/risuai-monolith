@@ -108,6 +108,9 @@
 
 - `Chats.svelte` keeps row heights (`rowHeights`), holds, locks, and anchors per mount. The row remount counters
   (`ReloadChatPointer`, `reloadChatKey`) are under [UI state](ui-theming.md#state).
+- On the rendered translation path, `Chat` retains an explicit toggle or retranslation across body remounts and window
+  index changes. A different character, chat, message (index for an unidentified row), or auto-translate flag resets the
+  choice. Automatic cache checks stay with the body. See [rendered translation](translation.md#rendered-translation).
 - The draft store keys original and stored-translation text by chat ref, message ID, and editor kind. Original reply
   drafts also key by selected candidate and generation. See `resolveEditorKind` for the move into the first candidate
   slot. `BookmarkList` passes `bookmarkMessageId` so a preview shares its message's original draft.
@@ -197,11 +200,12 @@
 - `checkIfAtBottom` in `Chats.svelte` reads layout when the transcript needs to decide whether to follow. Decision: chat
   rendering perf series and slice 3f (2026-10-14, 2026-10-16), Audit Findings and Performance Leftovers,
   [archive](../archived-plan/README.md); Found Issues Clearance (owner, 2026-11-09).
-- Older rows do not rerender merely because the chat length changes. Length-dependent CBS updates when that row next
-  renders (edit, reload, remount, etc.). Decision: `docs/reports/surveys/risunest-ideas.md`.
 
 ### Gotchas
 
+- An append can rerender older messages. For non-plain display CBS, `Chat.displayParseArg` tracks
+  [chat coordinates](chat-store.md#selection), so an append reruns the pre-pass and changes output such as
+  `{{lastmessageid}}`. Plain text skips that dependency.
 - The reader lock covers eligible near rows above the view at its first pass. Near rows are those the containment
   observer sees within two viewport heights. A row that crosses above it later can still grow during the scroll. A
   scrollbar drag takes no lock. Growth within an in-view row moves content below the growth point, for example when

@@ -452,6 +452,9 @@ it("leaves plain and scalar display text windowed while giving the row its absol
     instance.updateRow({ message: "{{char}}|{{chatindex}}|{{lastmessageid}}" });
     await finishDisplay();
     expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Owner|3|3");
+    chatStore.appendMessage(ref, { role: "char", chatId: "newer", data: "Next" });
+    await finishDisplay();
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe("Owner|3|4");
     expect(fixture.fullReads()).toBe(0);
     expect(chatStore.chatWindow(ref)?.hasOlder).toBe(true);
 });
