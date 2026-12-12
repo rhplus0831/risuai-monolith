@@ -5,7 +5,14 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertError, alertMd } from "src/ts/alert";
-import { findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
+import {
+    applyServerGeneration,
+    endServerJob,
+    findChat,
+    selectChat,
+    setChatMeta,
+} from "src/ts/storage/chatStore.svelte";
+import * as serverAuth from "src/ts/storage/serverAuth";
 import { selectCharacter, selectPersona } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import DevTool from "./DevTool.svelte";
@@ -215,11 +222,11 @@ it.each([
     );
 });
 
-it("labels token counts as loaded messages for either partial window and as current chat once complete", async () => {
+function installTokenChat() {
     vi.useFakeTimers();
     vi.spyOn(tokenizer, "getCharToken").mockResolvedValue({ persistant: 0, dynamic: 0 });
-    vi.spyOn(tokenizer, "getChatToken").mockResolvedValue(17);
     installFlatDatabaseWithChats({
+        useTokenizerCaching: true,
         characters: [
             {
                 chaId: "c",
@@ -240,14 +247,60 @@ it("labels token counts as loaded messages for either partial window and as curr
     });
     selectCharacter("c");
     selectChat("c", "k");
-    const fixture = chatWindowFixture({ chaId: "c", chatId: "k" });
-    await fixture.page(1, 1);
+    return { chaId: "c", chatId: "k" };
+}
+
+function openTokens() {
     target = document.createElement("div");
     document.body.append(target);
     component = mount(DevTool, { target });
     flushSync();
     [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "Tokens")!.click();
     flushSync();
+}
+
+it("counts a streamed reply once after it settles without posting partial replies", async () => {
+    const ref = installTokenChat();
+    const count = vi.spyOn(tokenizer, "getChatToken");
+    const batches: string[][] = [];
+    vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
+        expect(path).toBe("/api/tokens/count");
+        const { texts } = JSON.parse(String(init?.body)) as { texts: string[] };
+        batches.push(texts);
+        return Response.json({ counts: texts.map((text) => text.length) });
+    });
+    openTokens();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(target.textContent).toContain("2 Tokens");
+    expect(batches).toEqual([["A", "B"]]);
+    batches.length = 0;
+    count.mockClear();
+
+    const update = { jobId: "job", messageId: "b", generationId: "generation" };
+    for (const [seq, text] of ["Br", "Bri", "Brig", "Bright"].entries()) {
+        applyServerGeneration(ref, { ...update, text, seq });
+        vi.advanceTimersToNextFrame();
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(findChat(ref).message[1].data).toBe(text);
+    }
+    expect.soft(count).not.toHaveBeenCalled();
+    expect.soft(batches).toEqual([]);
+    expect.soft(target.textContent).toContain(language.streaming);
+    endServerJob(update.jobId);
+    flushSync();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(count).toHaveBeenCalledTimes(1);
+    expect(batches).toEqual([["Bright"]]);
+    expect(target.textContent).toContain("7 Tokens");
+});
+
+it("labels token counts as loaded messages for either partial window and as current chat once complete", async () => {
+    const ref = installTokenChat();
+    vi.spyOn(tokenizer, "getChatToken").mockResolvedValue(17);
+    const fixture = chatWindowFixture(ref);
+    await fixture.page(1, 1);
+    openTokens();
     expect(target.textContent).toContain(language.loadedChatWindow);
     await vi.advanceTimersByTimeAsync(0);
     flushSync();

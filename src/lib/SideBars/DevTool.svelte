@@ -17,6 +17,7 @@
         findChat,
         mergeChatMeta,
         selectedChat,
+        streamingEntry,
     } from "src/ts/storage/chatStore.svelte";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
@@ -213,13 +214,18 @@
             <span>Character Dynamic</span>
             <div class="p-2 text-center">{token.dynamic} Tokens</div>
         {/await}
-        {#await getChatToken(currentChat)}
-            <span>{chatTokenLabel}</span>
-            <div class="p-2 text-center">Loading...</div>
-        {:then token}
-            <span>{chatTokenLabel}</span>
-            <div class="p-2 text-center">{token} Tokens</div>
-        {/await}
+        <span>{chatTokenLabel}</span>
+        <div class="p-2 text-center">
+            {#if streamingEntry(currentChatRef())}
+                {language.streaming}
+            {:else}
+                {#await getChatToken(currentChat)}
+                    Loading...
+                {:then token}
+                    {token} Tokens
+                {/await}
+            {/if}
+        </div>
         {#if activePreset.promptTemplate}
             {#await tokenizePreset(activePreset.promptTemplate)}
                 <span>Prompt Template</span>

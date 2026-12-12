@@ -56,8 +56,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   label, card version, and date. Row and choices are disabled while a switch runs or the chat generates, and the picker
   closes when the panel's chat changes.
 - `src/lib/SideBars/ChatDraftHookPanel.svelte`: chat-specific Draft hook choice (`draftHookId`, `setChatMeta`).
-- `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot. `src/lib/SideBars/Toggles.svelte` owns
-  per-chat prompt toggles. Its select and text controls fill the remaining row width and wrap below long labels.
+- `src/lib/SideBars/DevTool.svelte` owns prompt/lore previews and autopilot. Its Tokens panel waits for the selected
+  chat's `streamingEntry` to clear before counting held messages so it sends no growing reply prefixes to the tokenizer.
+- `src/lib/SideBars/Toggles.svelte` owns per-chat prompt toggles. Its select and text controls fill the remaining row
+  width and wrap below long labels.
 - `src/ts/gui/branches.ts` (`getChatBranches`): the character's active chats as a greeting and message tree. The sidebar
   opens the view in `src/lib/Others/AlertComp.svelte`, which pins the chats before loading and releases them when the
   view closes.
