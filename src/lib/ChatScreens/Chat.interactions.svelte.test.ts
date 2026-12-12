@@ -5,7 +5,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import type { MemoryReceipt } from "../../../shared/structuredMemory.ts";
-import type { TransformRequest } from "../../../shared/transform.ts";
+import type { TransformRequest, TransformResponse } from "../../../shared/transform.ts";
 import type { ResourceReadRefsResult } from "../../../shared/resources.ts";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -18,7 +18,7 @@ vi.mock("src/ts/translator/translator", async (importOriginal) => ({
 }));
 
 import { language } from "src/lang";
-import { alertInput, alertSelect, alertToast, doingAlert } from "src/ts/alert";
+import { alertError, alertInput, alertSelect, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
@@ -1242,16 +1242,14 @@ describe("actions from a historical message window", () => {
         vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
             expect(path).toBe("/api/transform");
             const body = JSON.parse(init!.body as string) as TransformRequest;
-            return Response.json({
-                results: body.targets.map((target) => ({
-                    id: target.id,
-                    ok: true,
-                    text: target.source,
-                    emotions: [],
-                    key: target.id,
-                    cached: false,
-                })),
-            });
+            const results: TransformResponse["results"] = [];
+            const same: TransformResponse["same"] = [];
+            for (const { id, knownKey, source } of body.targets) {
+                // A cached message can send only its digest. Confirm the existing text in that case.
+                if (source === undefined) same.push({ id, key: knownKey! });
+                else results.push({ id, ok: true, text: source, emotions: [], key: id, cached: false });
+            }
+            return Response.json({ results, same });
         });
     });
 
@@ -1430,16 +1428,10 @@ describe("actions from a historical message window", () => {
         expect(chat.chatWindow(ref)?.omittedMeta).toEqual(["memos", "oocLog"]);
     });
 
-    it.each(["shift", "dialog"] as const)(
-        "removes the full captured suffix through %s after hydrating, with a pin until completion",
+    it.each(["shift", "dialog", "failed read"] as const)(
+        "pins the historical chat until suffix removal settles (%s)",
         async (action) => {
-            const { chat, resolve } = await windowedChat();
-            const release = vi.fn();
-            const pin = chat.pinChat;
-            vi.spyOn(chat, "pinChat").mockImplementation((target) => {
-                release.mockImplementation(pin(target));
-                return release;
-            });
+            const { chat, resolve, read } = await windowedChat();
             settings.ui.askRemoval = false;
             settings.ui.instantRemove = true;
             let choose!: (value: string) => void;
@@ -1452,25 +1444,35 @@ describe("actions from a historical message window", () => {
             const row = renderChat("second reply");
             await settle(16);
             await row.instance.whenRendered();
+            const failure = new Error("History unavailable");
+            if (action === "failed read") read.mockRejectedValueOnce(failure);
+            expect(chat.hasChatPin(ref)).toBe(false);
             row.element
                 .querySelector(".button-icon-remove")!
                 .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: action === "shift" }));
             expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(["message"]);
             expect(alertSelect).not.toHaveBeenCalled();
-            expect(release).not.toHaveBeenCalled();
+            expect(chat.hasChatPin(ref)).toBe(true);
             resolve();
             await settle();
             if (action === "dialog") {
                 expect(alertSelect).toHaveBeenCalledTimes(1);
-                expect(release).not.toHaveBeenCalled();
+                expect(chat.hasChatPin(ref)).toBe(true);
                 appendMessage(ref, { role: "char", chatId: "late", data: "Arrived while choosing" });
                 choose("2");
                 await settle();
             }
-            expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(
-                action === "dialog" ? ["before", "late"] : ["before"],
-            );
-            expect(release).toHaveBeenCalledTimes(1);
+            expect(chat.hasChatPin(ref)).toBe(false);
+            if (action === "failed read") {
+                expect(alertError).toHaveBeenCalledWith(failure);
+                expect(alertSelect).not.toHaveBeenCalled();
+                expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(["message"]);
+                expect(chat.chatHasUnackedWork(ref)).toBe(false);
+            } else {
+                expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(
+                    action === "dialog" ? ["before", "late"] : ["before"],
+                );
+            }
         },
     );
 

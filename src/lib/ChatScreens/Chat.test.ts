@@ -104,7 +104,9 @@ import {
     appendMessage,
     applyServerGeneration,
     assembleChats,
+    chatHasUnackedWork,
     chatList,
+    chatOwnerToken,
     chatWindow,
     createChat,
     endServerJob,
@@ -171,12 +173,13 @@ const fetchCalls: { path: string; body: Record<string, unknown> }[] = [];
 let revision = 1;
 
 /**
- * Installs the records and holds chat `chatId` of character `c` (messages a "A", b "B"), selected.
+ * Installs the records and holds chat `chatId` of character `c` (messages a and b, defaulting to "A" and "B"), selected.
  * `autoTranslate` is the chat's own field; `translator` the target language (`ko`).
  */
 function boot(
     chatId: string,
     options: {
+        message?: string;
         translation?: MessageTranslation;
         autoTranslate?: boolean;
         target?: "message" | "rendered";
@@ -226,7 +229,7 @@ function boot(
         message: [
             {
                 role: "char",
-                data: "A",
+                data: options.message ?? "A",
                 chatId: "a",
                 ...(options.translation ? { translation: options.translation } : {}),
             },
@@ -1658,6 +1661,25 @@ it.each([
 );
 
 describe("message removal 3-way choice (VDL-23)", () => {
+    async function openRemovalChoice() {
+        settings.ui.askRemoval = true;
+        settings.ui.instantRemove = true;
+        const row = render();
+        await row.instance.whenRendered();
+        const choice = deferred<string>();
+        hoisted.alerts.select.mockReturnValueOnce(choice.promise);
+        row.click(row.target.querySelector(".button-icon-remove"));
+        await tick();
+        expect(hoisted.alerts.select).toHaveBeenCalledOnce();
+        return {
+            row,
+            async choose(answer: string) {
+                choice.resolve(answer);
+                await tick();
+            },
+        };
+    }
+
     it.each([
         { label: "Escape / empty dismissal", answer: "", remaining: ["a", "b", "c"] },
         { label: "explicit Cancel", answer: "0", remaining: ["a", "b", "c"] },
@@ -1666,46 +1688,38 @@ describe("message removal 3-way choice (VDL-23)", () => {
         { label: "remove captured suffix only", answer: "2", remaining: ["c"] },
     ])("$label ($answer) removes the exact intended messages", async ({ answer, remaining }) => {
         const { ref } = boot(`remove-${answer || "empty"}`);
-        settings.ui.askRemoval = true;
-        settings.ui.instantRemove = true;
-        const row = render();
-        await row.instance.whenRendered();
-
-        hoisted.alerts.confirm.mockResolvedValueOnce(true);
-        const selectGate = deferred<string>();
-        hoisted.alerts.select.mockReturnValueOnce(selectGate.promise);
-
-        row.click(row.target.querySelector(".button-icon-remove"));
-        await vi.waitFor(() => expect(hoisted.alerts.select).toHaveBeenCalledOnce());
+        const { choose } = await openRemovalChoice();
 
         // Append a new message while the choice dialog waits; even suffix removal must only delete pre-captured IDs.
         appendMessage(ref, { role: "char", data: "C", chatId: "c" });
 
-        selectGate.resolve(answer);
-        await tick();
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await choose(answer);
 
         expect(findChat(ref)!.message.map((entry) => entry.chatId)).toEqual(remaining);
     });
 
+    it("ignores a pending suffix removal when a new owner reuses the chat and message ids", async () => {
+        const { ref } = boot("remove-owner");
+        const owner = chatOwnerToken(ref.chaId);
+        const { choose } = await openRemovalChoice();
+
+        boot(ref.chatId, { message: "Replacement" });
+        expect(chatOwnerToken(ref.chaId)).not.toBe(owner);
+        await choose("2");
+
+        expect(findChat(ref)?.message).toEqual([
+            { role: "char", chatId: "a", data: "Replacement" },
+            { role: "user", chatId: "b", data: "B" },
+        ]);
+        expect(chatHasUnackedWork(ref)).toBe(false);
+    });
+
     it("refuses deletion with a generating error when the message locks while awaiting confirmation, and keeps immediate Shift-delete", async () => {
         const { ref } = boot("remove-lock-and-shift");
-        settings.ui.askRemoval = true;
-        settings.ui.instantRemove = true;
-        const row = render();
-        await row.instance.whenRendered();
-
-        hoisted.alerts.confirm.mockResolvedValueOnce(true);
-        const selectGate = deferred<string>();
-        hoisted.alerts.select.mockReturnValueOnce(selectGate.promise);
-
-        row.click(row.target.querySelector(".button-icon-remove"));
-        await vi.waitFor(() => expect(hoisted.alerts.select).toHaveBeenCalledOnce());
+        const { row, choose } = await openRemovalChoice();
         setReplyLock(ref, "a");
         try {
-            selectGate.resolve("1");
-            await tick();
-            await new Promise((resolve) => setTimeout(resolve, 0));
+            await choose("1");
             expect(hoisted.alerts.error).toHaveBeenCalledWith(language.chatGenerating);
             expect(findChat(ref)!.message.map((entry) => entry.chatId)).toEqual(["a", "b"]);
         } finally {
