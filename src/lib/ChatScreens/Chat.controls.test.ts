@@ -920,13 +920,12 @@ it.each([
         expect(title).toBe(language.branchedText.replace("{}", old.name));
     } else {
         expect(globalApi.chatFoldedState.data).toBeNull();
-        if (state === "changed selection") expect(chatStore.currentChatRef()).toBeNull();
+        expect(chatStore.currentChatRef()).toEqual(state === "changed selection" ? null : ref);
         if (state === "missing point") expect(alertNormal).toHaveBeenCalledWith(language.messageSearch.messageGone);
         if (state === "declined read") {
             expect(alertError).toHaveBeenCalledOnce();
             expect(alertNormal).not.toHaveBeenCalled();
         }
-        if (state === "trashed" || state === "deleted") expect(chatStore.currentChatRef()).toEqual(ref);
     }
     expect(chatStore.hasChatPin(source)).toBe(false);
 });
