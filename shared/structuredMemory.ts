@@ -205,14 +205,16 @@ export const STRUCTURED_MEMORY_HIGHLIGHT_KINDS = [
 export type StructuredMemoryHighlightKind = (typeof STRUCTURED_MEMORY_HIGHLIGHT_KINDS)[number];
 
 /**
- * The seven character slots reported by retrieval. Prose sections use `identity` and `currentState`,
- * relationships have their own list, and entries address the other four slots. `currentState` holds
- * what the character is doing now; `condition` holds bodily state and tracked values that outlast a scene.
+ * The eight character slots reported by retrieval. Prose sections use `identity` and `currentState`,
+ * relationships have their own list, and entries address the five structured item slots. `currentState`
+ * holds what the character is doing now; `condition` holds bodily state and tracked values that outlast
+ * a scene; `abilities` holds distinct powers, skills, and innate capabilities.
  */
 export const CHARACTER_SECTION_SLOTS = [
     "identity",
     "currentState",
     "condition",
+    "abilities",
     "relationships",
     "goals",
     "inventory",
@@ -221,7 +223,7 @@ export const CHARACTER_SECTION_SLOTS = [
 export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 
 export const CHARACTER_PROSE_SLOTS = ["identity", "currentState"] as const;
-export const CHARACTER_ENTRY_SLOTS = ["condition", "goals", "inventory", "openContinuity"] as const;
+export const CHARACTER_ENTRY_SLOTS = ["condition", "abilities", "goals", "inventory", "openContinuity"] as const;
 
 /** Standard prose and entry slots, free headings, and ownership for each page type. */
 export const PAGE_SLOT_SCHEMAS = {
@@ -288,6 +290,7 @@ export const PAGE_SLOT_SCHEMAS = {
 /** Entry slot names accepted by parsers before the owning page type is known. */
 export const ALL_PAGE_ENTRY_SLOTS = [
     "condition",
+    "abilities",
     "goals",
     "inventory",
     "openContinuity",

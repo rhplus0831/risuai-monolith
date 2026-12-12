@@ -85,12 +85,12 @@ builds fresh patch rows.
 
 `PAGE_SLOT_SCHEMAS` splits typed non-scene pages into standard prose slots (`character`: `identity`, `currentState`;
 `location`: `overview`, `currentState`; `faction`: `overview`, `currentState`; `item`: `overview`, `currentState`;
-`concept`: `overview`, `rules`) and structured `MemoryPage.entries` slots (`character`: `condition`, `goals`,
-`inventory`, `openContinuity`; `location`: `features`, `occupants`; `faction`: `members`, `goals`; `item`: `properties`,
-`holders`; `concept`: `examples`). `note` keeps free prose headings, even when a heading shares an entry slot name, and
-`currentState` omits `(was: ...)` lines on typed pages. Entries are keyed by `pageEntryKey(slot, label)`. The writer
-names one item with `heading` and `entryLabel`, using only `upsert` or `delete`. Optional `targetPageId` links to
-another live non-scene page; `targetThreadId` names a listed thread. Omitted link fields retain existing links.
+`concept`: `overview`, `rules`) and structured `MemoryPage.entries` slots (`character`: `condition`, `abilities`,
+`goals`, `inventory`, `openContinuity`; `location`: `features`, `occupants`; `faction`: `members`, `goals`; `item`:
+`properties`, `holders`; `concept`: `examples`). `note` keeps free prose headings, even when a heading shares an entry
+slot name, and `currentState` omits `(was: ...)` lines on typed pages. Entries are keyed by `pageEntryKey(slot, label)`.
+The writer names one item with `heading` and `entryLabel`, using only `upsert` or `delete`. Optional `targetPageId`
+links to another live non-scene page; `targetThreadId` names a listed thread. Omitted link fields retain existing links.
 
 `showTargets` prioritizes `condition` entries on characters, then relevant entries, then the remaining unlocked entries
 within `promptPatchChars`. Locked entries and `entriesNotShown` stay unseen for admission. Locked legacy sections

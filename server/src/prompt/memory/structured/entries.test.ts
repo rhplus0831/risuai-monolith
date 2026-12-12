@@ -345,6 +345,7 @@ it("enforces legacy character slot locks even after entries exist and snapshots 
                     "identity",
                     "currentState",
                     "condition",
+                    "abilities",
                     "relationships",
                     "goals",
                     "inventory",
@@ -568,7 +569,7 @@ it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page pri
     expect(pageItems.find(({ id }) => id === "harbor")?.reason).toBe("linked");
     expect(adaItem.slots).toEqual({
         included: ["identity", "currentState", "condition", "goals", "inventory"],
-        omitted: { relationships: "empty", openContinuity: "empty" },
+        omitted: { abilities: "empty", relationships: "empty", openContinuity: "empty" },
     });
 });
 function reasonOrTrue(_id: string, _items: unknown[]) {
@@ -985,4 +986,147 @@ it("refuses merging character pages when either holds a locked legacy section in
         noteMerged.changes.pages!.find(({ id }) => id === "note-b")!.sections.find(({ heading }) => heading === "goals")
             ?.locked,
     ).toBe(true);
+});
+
+it("patches character abilities entries with concept links, legacy section conversion, and lock protection", () => {
+    const concept: MemoryPage = {
+        ...memoryRecords(["aether"], "Aether Law").pages[0],
+        type: "concept",
+        sections: [sec("overview", "Shared arcane law")],
+    };
+    const ada = charPage("ada", "Ada", {
+        sections: [sec("identity", "Courier"), sec("abilities", "- Old frost trick", false)],
+    });
+
+    // Creating an abilities entry links to a concept page and converts the unlocked legacy abilities section.
+    const shown1 = showTargets([{ page: ada, candidate: { targetId: "ada", confidence: 1, reason: "New power" } }]);
+    const changes1: PageChanges = new Map();
+    const warnings1 = applyPatches({
+        changes: changes1,
+        pages: new Map([
+            [ada.id, ada],
+            [concept.id, concept],
+        ]),
+        patches: [
+            {
+                pageId: "ada",
+                heading: "abilities",
+                entryLabel: "Frost Step",
+                targetPageId: "aether",
+                op: "upsert",
+                body: "Blinks across frost within ten paces.",
+            },
+        ],
+        seen: shown1.seen,
+        seenEntries: shown1.seenEntries,
+        stamp: stamp("e-create"),
+    });
+    expect(warnings1).toEqual([]);
+    const created = changes1.get("ada")!.page;
+    expect(created.sections.some(({ heading }) => heading === "abilities")).toBe(false);
+    expect(created.entries).toEqual([
+        expect.objectContaining({
+            slot: "abilities",
+            label: "Frost Step",
+            text: "Blinks across frost within ten paces.",
+            targetPageId: "aether",
+        }),
+    ]);
+    expect(created.history).toEqual(
+        expect.arrayContaining([
+            expect.objectContaining({
+                heading: "abilities",
+                kind: "delete",
+                before: expect.objectContaining({ body: "- Old frost trick" }),
+            }),
+        ]),
+    );
+
+    // Updating the existing abilities entry preserves its concept link and replaces its text cleanly.
+    const shown2 = showTargets([{ page: created, candidate: { targetId: "ada", confidence: 1, reason: "Mastery" } }]);
+    const changes2: PageChanges = new Map();
+    const warnings2 = applyPatches({
+        changes: changes2,
+        pages: new Map([
+            [created.id, created],
+            [concept.id, concept],
+        ]),
+        patches: [
+            {
+                pageId: "ada",
+                heading: "abilities",
+                entryLabel: "Frost Step",
+                op: "upsert",
+                body: "Blinks twenty paces, costing heavy stamina.",
+            },
+        ],
+        seen: shown2.seen,
+        seenEntries: shown2.seenEntries,
+        stamp: stamp("e-update"),
+    });
+    expect(warnings2).toEqual([]);
+    const updated = changes2.get("ada")!.page;
+    expect(updated.entries).toEqual([
+        expect.objectContaining({
+            slot: "abilities",
+            label: "Frost Step",
+            text: "Blinks twenty paces, costing heavy stamina.",
+            targetPageId: "aether",
+        }),
+    ]);
+
+    // A locked abilities entry refuses writer overwrite.
+    const lockedEntryPage: MemoryPage = {
+        ...updated,
+        entries: updated.entries!.map((item) => ({ ...item, locked: true })),
+    };
+    const shown3 = showTargets([
+        { page: lockedEntryPage, candidate: { targetId: "ada", confidence: 1, reason: "Locked" } },
+    ]);
+    const changes3: PageChanges = new Map();
+    const warnings3 = applyPatches({
+        changes: changes3,
+        pages: new Map([[lockedEntryPage.id, lockedEntryPage]]),
+        patches: [
+            {
+                pageId: "ada",
+                heading: "abilities",
+                entryLabel: "Frost Step",
+                op: "upsert",
+                body: "Attempted overwrite",
+            },
+        ],
+        seen: shown3.seen,
+        seenEntries: shown3.seenEntries,
+        stamp: stamp("e-locked-entry"),
+    });
+    expect(warnings3).toEqual([expect.objectContaining({ kind: "lockedSection", heading: "abilities" })]);
+    expect(changes3.has("ada")).toBe(false);
+
+    // A locked legacy abilities section refuses creating structured abilities entries.
+    const lockedLegacy = charPage("ada-legacy", "Ada Legacy", {
+        sections: [sec("identity", "Courier"), sec("abilities", "- Frozen legacy", true)],
+    });
+    const shown4 = showTargets([
+        { page: lockedLegacy, candidate: { targetId: "ada-legacy", confidence: 1, reason: "Locked legacy" } },
+    ]);
+    const changes4: PageChanges = new Map();
+    const warnings4 = applyPatches({
+        changes: changes4,
+        pages: new Map([[lockedLegacy.id, lockedLegacy]]),
+        patches: [
+            {
+                pageId: "ada-legacy",
+                heading: "abilities",
+                entryLabel: "Frost Step",
+                op: "upsert",
+                body: "Blocked by lock",
+            },
+        ],
+        seen: shown4.seen,
+        seenEntries: shown4.seenEntries,
+        stamp: stamp("e-locked-legacy"),
+    });
+    expect(warnings4).toEqual([expect.objectContaining({ kind: "lockedSection", heading: "abilities" })]);
+    expect(changes4.has("ada-legacy")).toBe(false);
 });

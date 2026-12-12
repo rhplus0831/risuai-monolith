@@ -1334,13 +1334,14 @@ it("groups character page Read facts by perspective and hides empty slots with a
 
     // Empty entry slots and their placeholder lines are hidden in Read mode; empty fields appear in one line.
     expect(query('[data-memory-entry-slot="inventory"]')).not.toBeNull();
-    for (const emptySlot of ["condition", "goals", "openContinuity"]) {
+    for (const emptySlot of ["condition", "abilities", "goals", "openContinuity"]) {
         expect(query(`[data-memory-entry-slot="${emptySlot}"]`)).toBeNull();
     }
     expect(query("[data-memory-entry-empty]")).toBeNull();
     const emptyLine = query("[data-memory-page-empty-fields]");
     expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.currentState);
     expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.condition);
+    expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.abilities);
     expect(emptyLine?.textContent).toContain(language.structuredMemory.pages.headings.relationships);
     expect(emptyLine?.textContent).not.toContain(language.structuredMemory.pages.headings.inventory);
 
@@ -1363,6 +1364,10 @@ it("groups character page Read facts by perspective and hides empty slots with a
     // Clicking "Add in Manage" switches to Manage where empty entry slots and maintenance badges appear.
     click("[data-memory-page-empty-manage]");
     await settle();
+    expect(query('[data-memory-entry-slot="abilities"]')?.textContent).toContain(
+        language.structuredMemory.pages.headings.abilities,
+    );
+    expect(query('[data-memory-entry-slot="abilities"] [data-memory-entry-empty]')).not.toBeNull();
     expect(query('[data-memory-entry-slot="goals"] [data-memory-entry-empty]')).not.toBeNull();
     expect(query('[data-memory-page-fact-item="f-knows"]')?.textContent).toContain(
         language.structuredMemory.facts.badges.locked,

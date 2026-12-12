@@ -123,6 +123,7 @@ describe("structured character relationships retrieval", () => {
             omitted: {
                 identity: "empty",
                 condition: "empty",
+                abilities: "empty",
                 relationships: "filtered",
                 goals: "empty",
                 inventory: "empty",

@@ -3778,6 +3778,7 @@ export const languageKorean = {
                 identity: "정체성 및 개요",
                 currentState: "현재 상태",
                 condition: "몸 상태 및 수치",
+                abilities: "능력 및 특성",
                 relationships: "인물 관계",
                 knowledge: "알고 있는 정보",
                 goals: "목표 및 동기",

@@ -3915,6 +3915,7 @@ export const languageEnglish = {
                 identity: "Identity",
                 currentState: "Current state",
                 condition: "Condition and stats",
+                abilities: "Abilities and traits",
                 relationships: "Relationships",
                 knowledge: "Knowledge",
                 goals: "Goals",

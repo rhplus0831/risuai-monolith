@@ -190,6 +190,7 @@ describe("the context report", () => {
                     identity: "empty",
                     currentState: "empty",
                     condition: "empty",
+                    abilities: "empty",
                     relationships: "empty",
                     goals: "empty",
                     openContinuity: "empty",

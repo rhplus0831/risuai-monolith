@@ -321,7 +321,7 @@ counts bound text that holds headings, fences or `---`.
   `MemoryPageHistoryEntry` for how history represents section and whole-page changes.
 - `PAGE_SLOT_SCHEMAS` defines allowed prose and entry slots per page type (`note` keeps free headings). On characters, a
   section's `heading` holds a `CHARACTER_SECTION_SLOTS` key and a stored page can lack a slot until a patch adds it; the
-  seven manifest slots remain stable, new character prose uses `CHARACTER_PROSE_SLOTS`, and character list items use
+  eight manifest slots remain stable, new character prose uses `CHARACTER_PROSE_SLOTS`, and character list items use
   `CHARACTER_ENTRY_SLOTS`. See `MemorySection` and `applyPageEdit` for heading rules.
 - `MemoryPage.namedByUser` marks a title or alias list a person chose with a [page tool](pages.md#rename-and-aliases);
   absent means the writer's naming.

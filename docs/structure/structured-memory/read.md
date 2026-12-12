@@ -283,7 +283,7 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   matched entries (by pin, cast link, label mention, or similarity; ranked by pin, cast link, similarity, then recency,
   same as non-condition character entries). `always` pages offer all standard prose and entries (relationships stay
   filtered), and legacy non-slot headings on typed pages are ignored on read.
-- The seven manifest slots report inclusion or empty, filtered, cold, and not-matched reasons. Suppressed-only slots are
+- The eight manifest slots report inclusion or empty, filtered, cold, and not-matched reasons. Suppressed-only slots are
   omitted from those reports. Entry vectors and target labels resolve titles only from visible pages, so `never` titles
   cannot appear through an entry link.
 

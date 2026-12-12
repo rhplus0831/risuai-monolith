@@ -299,6 +299,9 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
     click('[data-memory-entry-id="ent-1"] [data-memory-entry-release]');
     await settle();
 
+    // Abilities slot renders with its English heading in Manage mode
+    expect(query('[data-memory-entry-slot="abilities"]')?.textContent).toContain("Abilities and traits");
+
     // Add a new goal entry in goals slot
     click('[data-memory-entry-slot="goals"] [data-memory-entry-add]');
     flushSync();

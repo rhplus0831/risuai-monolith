@@ -1197,9 +1197,95 @@ describe("structured memory retrieval", () => {
             omitted: {
                 identity: "not-matched",
                 condition: "empty",
+                abilities: "empty",
                 relationships: "filtered",
             },
         });
+    });
+
+    it("omits irrelevant character abilities on auto pages and includes them on mention, similarity, or cast link", async () => {
+        const ada = (targetPageId?: string) =>
+            page("Ada", {
+                type: "character",
+                sections: [section("currentState", "Waiting at the gate")],
+                entries: [
+                    {
+                        id: "e-ab",
+                        slot: "abilities",
+                        label: "Frost Step",
+                        text: "Blinks across ice within ten paces",
+                        ...(targetPageId ? { targetPageId } : {}),
+                        locked: false,
+                        updatedAt: 1,
+                        provenance: [],
+                        sources: [],
+                    },
+                ],
+            });
+
+        // Irrelevant with embeddings available -> not-matched; with embeddings disabled -> cold.
+        const coldHost = harness((text) => {
+            const score = text.includes(": abilities - Frost Step:") ? 0.2 : text.includes(": ") ? 0.2 : 1;
+            return [score, Math.sqrt(1 - score * score)];
+        });
+        const unmatched = await retrieveLanes(
+            coldHost.host,
+            input({ events: [], settings: pageSettings(), stage: ["Ada"], pages: [ada()] }),
+        );
+        expect(items(unmatched, "pages").find(({ id }) => id === "Ada")?.slots).toMatchObject({
+            included: ["currentState"],
+            omitted: { abilities: "not-matched" },
+        });
+
+        const disabled = await retrieveLanes(
+            coldHost.host,
+            input({ events: [], settings: pageSettings(), stage: ["Ada"], pages: [ada()] }),
+            { embeddings: false },
+        );
+        expect(items(disabled, "pages").find(({ id }) => id === "Ada")?.slots).toMatchObject({
+            included: ["currentState"],
+            omitted: { abilities: "cold" },
+        });
+
+        // Included when the ability's label is mentioned (even without embeddings).
+        const mentioned = await retrieveLanes(
+            coldHost.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                stage: ["Ada"],
+                entries: [{ messageId: "m1", role: "user", text: "Ada prepares Frost Step." }],
+                pages: [ada()],
+            }),
+            { embeddings: false },
+        );
+        const mentionedAda = items(mentioned, "pages").find(({ id }) => id === "Ada")!;
+        expect(mentionedAda.line).toContain("abilities: - Frost Step: Blinks across ice within ten paces");
+        expect(mentionedAda.slots?.included).toContain("abilities");
+
+        // Included when matched by similarity.
+        const matchedHost = harness((text) => {
+            const score = text.includes(": abilities - Frost Step:") ? 0.9 : text.includes(": ") ? 0.2 : 1;
+            return [score, Math.sqrt(1 - score * score)];
+        });
+        const similar = await retrieveLanes(
+            matchedHost.host,
+            input({ events: [], settings: pageSettings(), stage: ["Ada"], pages: [ada()] }),
+        );
+        expect(items(similar, "pages").find(({ id }) => id === "Ada")?.slots?.included).toContain("abilities");
+
+        // Included when linked to a page on stage.
+        const linked = await retrieveLanes(
+            coldHost.host,
+            input({
+                events: [],
+                settings: pageSettings(),
+                stage: ["Ada", "Aether"],
+                pages: [ada("Aether"), page("Aether", { type: "concept", sections: [section("overview", "Law")] })],
+            }),
+            { embeddings: false },
+        );
+        expect(items(linked, "pages").find(({ id }) => id === "Ada")?.slots?.included).toContain("abilities");
     });
 
     it("ignores legacy stored character knowledge sections while matching note custom knowledge headings", async () => {
@@ -1336,6 +1422,7 @@ describe("structured memory retrieval", () => {
             omitted: {
                 identity: "empty",
                 condition: "empty",
+                abilities: "empty",
                 relationships: "filtered",
                 goals: "empty",
                 openContinuity: "empty",

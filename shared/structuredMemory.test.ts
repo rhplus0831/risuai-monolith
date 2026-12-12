@@ -416,7 +416,17 @@ it("applies section budgets by page type and character identity", () => {
 
 it("splits prose and entry slots by page type", () => {
     expect(CHARACTER_PROSE_SLOTS).toEqual(["identity", "currentState"]);
-    expect(CHARACTER_ENTRY_SLOTS).toEqual(["condition", "goals", "inventory", "openContinuity"]);
+    expect(CHARACTER_ENTRY_SLOTS).toEqual(["condition", "abilities", "goals", "inventory", "openContinuity"]);
+    expect(CHARACTER_SECTION_SLOTS).toEqual([
+        "identity",
+        "currentState",
+        "condition",
+        "abilities",
+        "relationships",
+        "goals",
+        "inventory",
+        "openContinuity",
+    ]);
     expect(CHARACTER_SECTION_SLOTS).not.toContain("knowledge");
     expect(MEMORY_PATCH_OPS).toContain("delta");
     expect(pageEntryKey("inventory", "  Iron   Sword ")).toBe("inventory:iron sword");
@@ -426,6 +436,7 @@ it("splits prose and entry slots by page type", () => {
     expect(STRUCTURED_MEMORY_LIMITS.entryTextWarningChars).toBe(500);
     expect(ALL_PAGE_ENTRY_SLOTS).toEqual([
         "condition",
+        "abilities",
         "goals",
         "inventory",
         "openContinuity",
@@ -450,6 +461,10 @@ it("splits prose and entry slots by page type", () => {
     expect(isFreeHeadingPageType("location")).toBe(false);
     expect(isPageProseSlot("concept", "rules")).toBe(true);
     expect(isPageProseSlot("concept", "currentState")).toBe(false);
+    expect(isPageEntrySlot("character", "abilities")).toBe(true);
+    for (const nonCharacter of ["location", "faction", "item", "concept", "scene", "note"] as const) {
+        expect(isPageEntrySlot(nonCharacter, "abilities")).toBe(false);
+    }
     expect(isPageEntrySlot("faction", "members")).toBe(true);
     expect(isPageEntrySlot("item", "members")).toBe(false);
     expect(PAGE_SLOT_SCHEMAS.character.hasRelationships).toBe(true);

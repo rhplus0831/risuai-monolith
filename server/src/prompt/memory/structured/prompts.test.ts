@@ -307,6 +307,7 @@ const characterSlotRules = [
     },
     { heading: "currentState", openings: ["- currentState holds"] },
     { heading: "condition", openings: ["- condition holds"] },
+    { heading: "abilities", openings: ["- abilities holds"] },
     { heading: "relationships", openings: ["- relationships are"] },
     { heading: "goals", openings: ["- goals holds"] },
     { heading: "inventory", openings: ["- inventory holds"] },
@@ -417,13 +418,19 @@ it.each([
     },
 );
 
-const allEntrySlotOpenings = ["- condition holds", "- goals holds", "- inventory holds", "- openContinuity holds"];
+const allEntrySlotOpenings = [
+    "- condition holds",
+    "- abilities holds",
+    "- goals holds",
+    "- inventory holds",
+    "- openContinuity holds",
+];
 it.each(characterSlotRules.filter(({ heading }) => heading !== "relationships"))(
     "includes $heading rules only for editable or empty character sections or entries",
     ({ heading, openings }) => {
         const character: PatchRow = { ...locationPatchRow, type: "character" };
         const characterOpenings = ["- A character page uses identity and currentState"];
-        const isEntrySlot = ["condition", "goals", "inventory", "openContinuity"].includes(heading);
+        const isEntrySlot = ["condition", "abilities", "goals", "inventory", "openContinuity"].includes(heading);
         const cases: { name: string; row: PatchRow; openings: string[]; protection?: string }[] = [
             {
                 name: "editable",
@@ -683,7 +690,8 @@ it("guides analysis and patch calls on location, item, faction, and conservative
     const { analysis, patch } = defaultPrompts();
     expect(analysis.rules).toMatch(/^- pageCandidates name the pages whose facts these messages establish or change:/m);
     expect(analysis.rules).toMatch(/^- Also create or update non-character pages .*"location".*"item".*"faction"/m);
-    expect(analysis.rules).toContain('Keep "concept" conservative');
+    expect(analysis.rules).toContain('Keep "concept" out of static background world lore');
+    expect(analysis.rules).toContain('use "concept" (never a single character\'s identity)');
     expect(analysis.rules).toMatch(/listed location, item, faction, or concept page, name that page by "targetId"/);
     expect(patch.rules).toMatch(/^- A location page uses overview prose/m);
     expect(patch.rules).toMatch(/^- A faction page uses overview prose/m);
@@ -1017,20 +1025,18 @@ it("reserves patch space for taken-back text before bodies and tells the writer 
     ).toBeLessThanOrEqual(LIMITS.promptPatchChars);
     expect(slots.rules).toContain("change it only when the event contradicts them");
     expect(slots.rules).toContain("do not write that text again");
-    for (const slot of ["identity", "currentState", "goals", "inventory", "openContinuity"]) {
+    for (const slot of ["identity", "currentState", "abilities", "goals", "inventory", "openContinuity"]) {
         expect(slots.rules, slot).toMatch(new RegExp(`^- ${slot} holds `, "m"));
     }
     expect(slots.rules).toMatch(/^- relationships are per-target entries /m);
     expect(slots.rules).toContain("never write one into a body");
     expect(slots.rules).toContain('A section marked disputed holds two values, the second on a "[disputed]" line');
     expect(slots.rules).toMatch(/^- A page's "reason" is .*not itself evidence/m);
-    expect(slots.rules).toMatch(
-        /^- identity holds what lasts .*A role that comes from the situation .* is currentState, not identity/m,
-    );
+    expect(slots.rules).toMatch(/^- identity holds a concise core overview .* out of identity/m);
     expect(slots.rules).toMatch(/^- A fact with one current value .* conflict "change"/m);
-    expect(slots.rules).toMatch(/^- identity grows: .* every existing sentence kept/m);
+    expect(slots.rules).toMatch(/^- identity grows only with core biographical facts/m);
     expect(slots.rules).toMatch(
-        /^- Whenever you upsert identity, re-read each existing sentence .* has ended or been resolved/m,
+        /^- Whenever you upsert identity, re-read each existing sentence .* individual "abilities" entry patches/m,
     );
 });
 
@@ -1076,7 +1082,9 @@ it("asks the analysis call to report identity facts and ended situations as iden
         window: { messages: [], sources: [] },
         speaker: () => "Cara",
     });
-    expect(slots.rules).toMatch(/^- When these messages newly establish a lasting fact .* section "identity"/m);
+    expect(slots.rules).toMatch(
+        /^- When these messages newly establish a core biographical fact .* section "identity"/m,
+    );
     expect(slots.rules).toMatch(/^- Read each sentence of a listed page's identity .* has ended or been resolved/m);
 });
 
@@ -1283,7 +1291,7 @@ it("triggers entry rules and protections from structured character entries", () 
     };
     const rules = patchSlots({ language: "English", rows: [row], event }).rules;
     expect(rules).not.toContain("- Prefer a delta when");
-    for (const slot of ["condition", "goals", "inventory", "openContinuity"]) {
+    for (const slot of ["condition", "abilities", "goals", "inventory", "openContinuity"]) {
         expect(rules).toMatch(new RegExp(`^- ${slot} holds `, "m"));
     }
     expect(rules).toContain("entriesNotShown");
@@ -1396,4 +1404,45 @@ it("applies custom relationshipStandingSoftChars and triggers relationship patch
     }).rules;
     expect(customSoft).toContain("in at most 320 characters");
     expect(customSoft).not.toContain("in at most 150 characters");
+});
+
+it("routes identity, abilities, concept, knowledge, and unchanged entries in analysis and patch prompts while keeping the patch prefix split", () => {
+    const { analysis, patch } = defaultPrompts();
+    expect(analysis.rules).toContain("secret ability, weakness, or true identity");
+    expect(analysis.rules).toContain("entries and moreEntries name items already recorded");
+    expect(analysis.rules).toContain("already-listed ability or item is used or mentioned unchanged");
+    expect(analysis.rules).toContain(
+        "Exclude distinct powers, magic, combat techniques, or signature skills from identity.",
+    );
+    expect(analysis.rules).toMatch(/^- When these messages newly reveal, alter the mastery.*section "abilities"/m);
+
+    expect(patch.rules).toContain("individual condition, abilities, goals, inventory and openContinuity entries");
+    expect(patch.rules).toMatch(/^- abilities holds the character's distinct powers.*heading "abilities"/m);
+    expect(patch.rules).toContain("live non-scene concept or item page");
+
+    const host = { parseChatML: (text: string) => parseChatML(text, (text) => text) };
+    const event = memoryRecords(["event"]).events[0];
+    const slots = patchSlots({
+        language: "English",
+        event,
+        rows: [
+            {
+                id: "ada",
+                type: "character",
+                title: "Ada",
+                sections: [{ heading: "identity", body: "Courier who casts Frostbite." }],
+                entries: [{ slot: "abilities", label: "Frostbite", text: "Chills metal on touch." }],
+                notShown: [],
+            },
+        ],
+    });
+    const built = assemblePatchPrompt(host, "", slots);
+    expect(built.cacheableSystemPrefix).toBe(true);
+    expect(built.formated.map(({ role }) => role)).toEqual(["system", "system", "user"]);
+    expect(built.formated[0].content).toContain("- abilities holds the character's distinct powers");
+    expect(
+        built.formated[0].content.endsWith(
+            `- A "(was: ...)" line is code's record of the value a change replaced: never write one into a body, which holds only what is true now.`,
+        ),
+    ).toBe(true);
 });
