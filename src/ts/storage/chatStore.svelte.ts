@@ -595,7 +595,24 @@ const storedGenerationText = new Map<string, { generationId: string; seq: number
  * Server generations this tab's job events said are over (`retireGeneration`): their late events are
  * dropped, and so is a feed lock that names one.
  */
-const retiredGenerations = new Set<string>();
+const retiredGenerations = new Set<bigint | string>();
+// No time or count cut-off is safe for independent feeds. Keep the server's lowercase UUIDs as
+// exact 128-bit values. Other spellings remain distinct strings, including uppercase and bare hex.
+function generationKey(id: string): bigint | string {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+        ? BigInt("0x" + id.replaceAll("-", ""))
+        : id;
+}
+
+// Repeated chunks of a live reply need no UUID conversion. Retirement invalidates this last miss.
+let lastLiveGeneration: string | undefined;
+function isRetiredGeneration(id: string): boolean {
+    if (id === lastLiveGeneration) return false;
+    if (retiredGenerations.has(generationKey(id))) return true;
+    lastLiveGeneration = id;
+    return false;
+}
+
 /**
  * Messages (`messageKeyOf`) the change feed announced as locked by a generation job of any tab or
  * device or an adopted whole read → the generation, the chat revision of the
@@ -617,7 +634,8 @@ const feedLocks = new Map<string, { generationId: string; revision: string | nul
  * caller bumps `lockState` when this returns true.
  */
 function retireGeneration(generationId: string): boolean {
-    retiredGenerations.add(generationId);
+    if (lastLiveGeneration === generationId) lastLiveGeneration = undefined;
+    retiredGenerations.add(generationKey(generationId));
     let moved = false;
     for (const [messageKey, lock] of feedLocks) {
         if (lock.generationId === generationId) {
@@ -2574,7 +2592,7 @@ function scheduleStreamFrame() {
 function showStreamText(target: ChatRef & { messageId: string }) {
     const messageKey = messageKeyOf(target, target.messageId);
     const entry = serverGenerations.get(messageKey);
-    if (!entry || entry.seq < 0 || retiredGenerations.has(entry.generationId)) {
+    if (!entry || entry.seq < 0 || isRetiredGeneration(entry.generationId)) {
         return;
     }
     const mark = serverWatermarks.get(messageKey);
@@ -2626,7 +2644,7 @@ export function applyServerGeneration(
     ref: ChatRef,
     update: { jobId: string; messageId: string; generationId: string; text: string; seq: number },
 ): boolean {
-    if (retiredGenerations.has(update.generationId)) {
+    if (isRetiredGeneration(update.generationId)) {
         return false;
     }
     const chat = heldChat(ref);
@@ -2693,7 +2711,7 @@ export function applyServerGeneration(
  * displayed checkpoint in place.
  */
 export function applyServerGenerationChunk(ref: ChatRef, jobId: string, chunk: GenerationChunkEvent): boolean {
-    if (retiredGenerations.has(chunk.generationId)) {
+    if (isRetiredGeneration(chunk.generationId)) {
         return true;
     }
     // A reply-only recovery cannot install a missing message. Wait for the job's chat copy;
@@ -2859,9 +2877,7 @@ export function noteRemoteStreaming(streaming: readonly ChatStreaming[], changes
 function replaceChatFeedLocks(key: string, revision: string | null, streaming: readonly StreamingMessage[]): boolean {
     const prefix = `${key}\u0000`;
     const listed = new Map(
-        streaming
-            .filter((entry) => !retiredGenerations.has(entry.generationId))
-            .map((entry) => [entry.messageId, entry]),
+        streaming.filter((entry) => !isRetiredGeneration(entry.generationId)).map((entry) => [entry.messageId, entry]),
     );
     let moved = false;
     for (const [messageKey, lock] of feedLocks) {
@@ -2902,7 +2918,7 @@ export function replaceFeedLocks(snapshot: readonly ChatStreamingSnapshot[]) {
     const desired = new Map<string, { generationId: string; revision: string | null; streamed: boolean }>();
     for (const chat of snapshot) {
         for (const { messageId, generationId, seq } of chat.streaming) {
-            if (retiredGenerations.has(generationId)) {
+            if (isRetiredGeneration(generationId)) {
                 continue;
             }
             const messageKey = messageKeyOf({ chaId: chat.characterId, chatId: chat.id }, messageId);
@@ -3300,7 +3316,7 @@ function settleJobHydration(
             if (
                 message &&
                 serverGenerations.get(messageKey)?.generationId !== entry.generationId &&
-                !retiredGenerations.has(entry.generationId)
+                !isRetiredGeneration(entry.generationId)
             ) {
                 serverGenerations.set(messageKey, {
                     jobId: job.jobId,
@@ -3411,7 +3427,7 @@ function keepStreamedRows(ref: ChatRef, data: Chat, job?: ChatHydrationJob) {
             buffer.seq <= mark.seq ||
             buffer.jobId !== job?.jobId ||
             buffer.generationId !== mark.generationId ||
-            retiredGenerations.has(buffer.generationId)
+            isRetiredGeneration(buffer.generationId)
         )
             continue;
         const held = current?.message[positionOf(key, current, id!)];
@@ -3691,7 +3707,7 @@ function resolveJobChatPatch(
                 buffer.generationId === active.generationId &&
                 active.seq >= 0 &&
                 buffer.seq > active.seq &&
-                !retiredGenerations.has(buffer.generationId)
+                !isRetiredGeneration(buffer.generationId)
                     ? { ...message, data: buffer.text }
                     : message;
             ownedRows.add(effective);
@@ -3709,7 +3725,7 @@ function resolveJobChatPatch(
             buffer.jobId !== job.jobId ||
             buffer.generationId !== streamed.generationId ||
             buffer.seq < 0 ||
-            retiredGenerations.has(streamed.generationId) ||
+            isRetiredGeneration(streamed.generationId) ||
             !active ||
             active.generationId !== streamed.generationId ||
             active.seq !== streamed.seq ||
@@ -10022,7 +10038,7 @@ function windowReadRows(
         if (
             messageKey &&
             buffer &&
-            !retiredGenerations.has(buffer.generationId) &&
+            !isRetiredGeneration(buffer.generationId) &&
             (!active || active.generationId === buffer.generationId)
         ) {
             const watermark = serverWatermarks.get(messageKey);

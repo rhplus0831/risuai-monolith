@@ -195,6 +195,29 @@ describe("feed locks of a generation this tab's job saw end", () => {
         chat.noteRemoteStreaming([{ characterId: "c", id: "k", streaming: [{ messageId, generationId, seq }] }]);
     const chatKey = "c\u0000k";
 
+    it("retains compact exact UUIDs without conflating differently spelled generation ids", () => {
+        const generationId = "00000000-0000-4000-8000-0000000000ab";
+        const update = { jobId: "uuid", messageId: "a", generationId, text: "A", seq: 0 };
+        expect(chat.applyServerGeneration(ref, update)).toBe(true);
+        const added = vi.spyOn(Set.prototype, "add");
+        chat.endServerJob(update.jobId);
+        const keys = added.mock.calls.map(([value]) => value);
+        added.mockRestore();
+        expect(chat.applyServerGeneration(ref, { ...update, seq: 1 })).toBe(false);
+        for (const other of [
+            generationId.toUpperCase(),
+            generationId.replaceAll("-", ""),
+            generationId.slice(0, -1) + "c",
+        ]) {
+            feed("a", other);
+            expect(chat.isMessageLocked(ref, "a")).toBe(true);
+            feed("a", generationId);
+            expect(chat.isMessageLocked(ref, "a")).toBe(false);
+        }
+        expect(keys).not.toContain(generationId);
+        expect(keys).toContain(BigInt("0x" + generationId.replaceAll("-", "")));
+    });
+
     it("releases the feed lock at the job's end, before the feed's empty list arrives", () => {
         chat.applyServerGeneration(ref, { jobId: "E1", messageId: "a", generationId: "e1", text: "A", seq: 0 });
         feed("a", "e1");

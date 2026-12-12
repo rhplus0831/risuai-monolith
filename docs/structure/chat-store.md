@@ -57,8 +57,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   `loreOverrides` change as `patchLore`, when that is smaller. `patchText` replaces a span only in the exact text its
   `baseLength` and `baseHash` name; `patchLore` names entries by `id` (an override's `entry.id`) and conflicts on a
   stored entry it omits. Consecutive edits to the same entries can fold when order and required stored ids stay the
-  same. The journal stores the whole-value op (`journalForm`). An unanswered compact resend is journaled as refused work
-  for explicit recovery, since an unconditional replay could overwrite text or bring back lore another writer removed.
+  same.
+- The journal stores the whole-value op (`journalForm`). An unanswered compact resend is journaled as refused work for
+  explicit recovery, since an unconditional replay could overwrite text or bring back lore another writer removed.
 - `chatWorkBody` requests `omitUnchangedMessageIds` for create and replace groups. A rename always returns every id by
   position, including on replay, so `adoptMessageIds` can update the mirror and queued edits.
 - `validateChatInput` checks every imported chat before writes. `prepareMessages` assigns missing, invalid and duplicate
@@ -221,8 +222,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 ### Locks and streaming
 
 - `retireGeneration` releases the generation's feed lock before the feed's own release can arrive on its separate
-  socket. [Feed lock installation](live-updates.md#feed-locks) excludes retired generations from every delivery.
-  `detachServerJob` leaves the feed lock in place so the tab can follow the generation again.
+  socket. [Feed lock installation](live-updates.md#feed-locks) excludes retired generations from every delivery. The tab
+  keeps retired ids for the session because even a delayed read can name one. It stores canonical UUIDs as 128-bit
+  integers. `detachServerJob` leaves the feed lock in place so the tab can follow the generation again.
 - `refreshCharacter`'s `hydrate` list read waits for `isCharacterStreamedHere`. A flush that needs this read rejects
   with `GenerationBlockedError`. The owning character record is [accepted immediately](resource-sync.md#conflicts).
 - Character permanent deletion and different-id replacement refuse locally on `isCharacterGenerating` in
