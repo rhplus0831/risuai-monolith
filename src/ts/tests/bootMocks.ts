@@ -39,21 +39,18 @@ type BootModules = {
     pushNotifications: typeof import("../network/pushNotifications");
 };
 
-/** Shared, complete boot service doubles. Invoke inside each file's hoisted vi.mock factory;
- * overrides keep each suite's own handles and plugin startup controls. Boot service modules are referenced only as types here.
- */
-export function createBootMock<K extends keyof BootModules>(
-    module: K,
-    overrides: Partial<BootModules[K]> = {},
-): BootModules[K] {
-    const defaults = {
-        serverAuth: createServerAuthMock(),
-        alert: createAlertMock(),
-        serverCommands: createServerCommandsMock(),
-        assetClient: createAssetClientMock({
+type BootFactories = { [K in keyof BootModules]: () => BootModules[K] };
+
+const factories: BootFactories = {
+    serverAuth: createServerAuthMock,
+    alert: createAlertMock,
+    serverCommands: createServerCommandsMock,
+    assetClient: () =>
+        createAssetClientMock({
             readAsset: vi.fn<BootModules["assetClient"]["readAsset"]>(async () => Buffer.from([137, 80, 78, 71])),
         }),
-        resourceSync: {
+    resourceSync() {
+        return {
             unloadWarning: { active: false },
             uninstallPluginWithStorage: vi.fn<BootModules["resourceSync"]["uninstallPluginWithStorage"]>(),
             captureCharacterTrash: vi.fn<BootModules["resourceSync"]["captureCharacterTrash"]>(),
@@ -108,8 +105,10 @@ export function createBootMock<K extends keyof BootModules>(
                     super();
                 }
             },
-        },
-        characterCards: {
+        } satisfies BootModules["resourceSync"];
+    },
+    characterCards() {
+        return {
             importCharacter: vi.fn<BootModules["characterCards"]["importCharacter"]>(),
             importCharacterProcess: vi.fn<
                 BootModules["characterCards"]["importCharacterProcess"]
@@ -128,8 +127,10 @@ export function createBootMock<K extends keyof BootModules>(
             showRealmInfoStore: writable(null),
             JSON_EXPORT_ASSET_LIMIT: 64 * 1024 * 1024,
             hubAdditionalHTML: writable(""),
-        },
-        plugins: {
+        } satisfies BootModules["characterCards"];
+    },
+    plugins() {
+        return {
             updatePlugin: vi.fn<BootModules["plugins"]["updatePlugin"]>(),
             importPlugin: vi.fn<BootModules["plugins"]["importPlugin"]>(),
             loadPlugins: vi.fn<BootModules["plugins"]["loadPlugins"]>(),
@@ -143,8 +144,10 @@ export function createBootMock<K extends keyof BootModules>(
             reloadPluginsWhenIdle: vi.fn<BootModules["plugins"]["reloadPluginsWhenIdle"]>(async () => "applied"),
             bootPluginLoadOutcome: Promise.resolve("applied"),
             allowedDbKeys: [],
-        },
-        permissionStore: {
+        } satisfies BootModules["plugins"];
+    },
+    permissionStore() {
+        return {
             seedPluginPermissions: vi.fn<BootModules["permissionStore"]["seedPluginPermissions"]>(),
             loadPluginPermissions: vi.fn<BootModules["permissionStore"]["loadPluginPermissions"]>(),
             hasPermissionGrant: vi.fn<BootModules["permissionStore"]["hasPermissionGrant"]>(),
@@ -162,19 +165,25 @@ export function createBootMock<K extends keyof BootModules>(
             onPluginPrivateNetworkChange: vi.fn<BootModules["permissionStore"]["onPluginPrivateNetworkChange"]>(
                 () => () => {},
             ),
-        },
-        router: {
+        } satisfies BootModules["permissionStore"];
+    },
+    router() {
+        return {
             browserHistory: vi.fn<BootModules["router"]["browserHistory"]>(),
             baseRouteOfState: vi.fn<BootModules["router"]["baseRouteOfState"]>(),
             layerRouteOfState: vi.fn<BootModules["router"]["layerRouteOfState"]>(),
             openRoute: vi.fn<BootModules["router"]["openRoute"]>(),
             startRouter: vi.fn<BootModules["router"]["startRouter"]>(() => () => {}),
-        },
-        browserLocalImport: {
+        } satisfies BootModules["router"];
+    },
+    browserLocalImport() {
+        return {
             sameLocalValue: vi.fn<BootModules["browserLocalImport"]["sameLocalValue"]>(),
             importBrowserLocalData: vi.fn<BootModules["browserLocalImport"]["importBrowserLocalData"]>(),
-        },
-        modules: {
+        } satisfies BootModules["browserLocalImport"];
+    },
+    modules() {
+        return {
             exportModule: vi.fn<BootModules["modules"]["exportModule"]>(),
             exportModuleLegacy: vi.fn<BootModules["modules"]["exportModuleLegacy"]>(),
             readModule: vi.fn<BootModules["modules"]["readModule"]>(),
@@ -192,8 +201,10 @@ export function createBootMock<K extends keyof BootModules>(
             getModuleMcps: vi.fn<BootModules["modules"]["getModuleMcps"]>(),
             applyModule: vi.fn<BootModules["modules"]["applyModule"]>(),
             moduleUpdate: vi.fn<BootModules["modules"]["moduleUpdate"]>(),
-        },
-        parser: {
+        } satisfies BootModules["modules"];
+    },
+    parser() {
+        return {
             resetAssetsCache: vi.fn<BootModules["parser"]["resetAssetsCache"]>(),
             invalidateFileSrcCache: vi.fn<BootModules["parser"]["invalidateFileSrcCache"]>(),
             ParseMarkdown: vi.fn<BootModules["parser"]["ParseMarkdown"]>(),
@@ -210,14 +221,18 @@ export function createBootMock<K extends keyof BootModules>(
             applyMarkdownToNode: vi.fn<BootModules["parser"]["applyMarkdownToNode"]>(),
             risuUnescape: vi.fn<BootModules["parser"]["risuUnescape"]>(),
             assetRegex: /assets\/[^\s]+/g,
-        },
-        transformClient: {
+        } satisfies BootModules["parser"];
+    },
+    transformClient() {
+        return {
             captureTransform: vi.fn<BootModules["transformClient"]["captureTransform"]>(),
             rerenderMessage: vi.fn<BootModules["transformClient"]["rerenderMessage"]>(),
             resetTransformEffects: vi.fn<BootModules["transformClient"]["resetTransformEffects"]>(),
             serverProcessScript: vi.fn<BootModules["transformClient"]["serverProcessScript"]>(),
-        },
-        inlays: {
+        } satisfies BootModules["transformClient"];
+    },
+    inlays() {
+        return {
             seedInlays: vi.fn<BootModules["inlays"]["seedInlays"]>(),
             noteRemoteInlay: vi.fn<BootModules["inlays"]["noteRemoteInlay"]>(),
             reconcileInlays: vi.fn<BootModules["inlays"]["reconcileInlays"]>(),
@@ -242,21 +257,29 @@ export function createBootMock<K extends keyof BootModules>(
             holdInlayClaims: vi.fn<BootModules["inlays"]["holdInlayClaims"]>(),
             releaseInlayClaims: vi.fn<BootModules["inlays"]["releaseInlayClaims"]>(),
             setInlayClaimSource: vi.fn<BootModules["inlays"]["setInlayClaimSource"]>(() => async () => true),
-        },
-        animation: {
+        } satisfies BootModules["inlays"];
+    },
+    animation() {
+        return {
             updateAnimationSpeed: vi.fn<BootModules["animation"]["updateAnimationSpeed"]>(),
-        },
-        guisize: {
+        } satisfies BootModules["animation"];
+    },
+    guisize() {
+        return {
             updateGuisize: vi.fn<BootModules["guisize"]["updateGuisize"]>(),
             guiSizeText: vi.fn<BootModules["guisize"]["guiSizeText"]>(),
             textAreaSize: writable(0),
             sideBarSize: writable(0),
             textAreaTextSize: writable(0),
-        },
-        observer: {
+        } satisfies BootModules["guisize"];
+    },
+    observer() {
+        return {
             startObserveDom: vi.fn<BootModules["observer"]["startObserveDom"]>(),
-        },
-        modellist: {
+        } satisfies BootModules["observer"];
+    },
+    modellist() {
+        return {
             registerModelDynamic: vi.fn<BootModules["modellist"]["registerModelDynamic"]>(),
             getModelInfo: vi.fn<BootModules["modellist"]["getModelInfo"]>(),
             getModelInfoForMode: vi.fn<BootModules["modellist"]["getModelInfoForMode"]>(),
@@ -269,8 +292,10 @@ export function createBootMock<K extends keyof BootModules>(
             OpenAIParameters: OpenAIParameters,
             ClaudeParameters: ClaudeParameters,
             LLMModels: [],
-        },
-        eventFeed: {
+        } satisfies BootModules["modellist"];
+    },
+    eventFeed() {
+        return {
             serverRerollsInPlace: vi.fn(() => false),
             awaitServerRerollsInPlace: vi.fn(async () => false),
             REROLL_HELLO_WAIT_MS: 5_000,
@@ -280,8 +305,10 @@ export function createBootMock<K extends keyof BootModules>(
             AUTH_REFRESH_MS: 3 * 60_000,
             RECONCILE_DEADLINE_MS: 30_000,
             feedConnected: writable(false),
-        },
-        pushNotifications: {
+        } satisfies BootModules["eventFeed"];
+    },
+    pushNotifications() {
+        return {
             reconcilePush: vi.fn<BootModules["pushNotifications"]["reconcilePush"]>(),
             enablePushOnThisBrowser: vi.fn<BootModules["pushNotifications"]["enablePushOnThisBrowser"]>(),
             disablePushOnThisBrowser: vi.fn<BootModules["pushNotifications"]["disablePushOnThisBrowser"]>(),
@@ -297,10 +324,18 @@ export function createBootMock<K extends keyof BootModules>(
                 busy: false,
                 error: null,
             }),
-        },
-    } satisfies BootModules;
-    const modules: BootModules = defaults;
-    return { ...modules[module], ...overrides };
+        } satisfies BootModules["pushNotifications"];
+    },
+};
+
+/** Build fresh defaults for the requested service inside each file's hoisted vi.mock factory.
+ * Overrides keep each suite's own handles and plugin startup controls.
+ */
+export function createBootMock<K extends keyof BootModules>(
+    module: K,
+    overrides: Partial<BootModules[K]> = {},
+): BootModules[K] {
+    return { ...factories[module](), ...overrides };
 }
 
 type ColorSchemeModule = typeof import("../gui/colorscheme");
