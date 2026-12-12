@@ -2,6 +2,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { readFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import type { Context, Hono, MiddlewareHandler } from "hono";
+import { LRUMapWithDelete } from "mnemonist";
 import { type DurableFs, mkdirDurableSync, writeFileDurable, writeFileDurableSync } from "../data/durableWrite.ts";
 import { createOrderedWriter, type OrderedWriter } from "../data/orderedWriter.ts";
 import { readJsonBody } from "../http/body.ts";
@@ -159,6 +160,19 @@ export function createAuthStore(
     }
     let knownPublicKeysHashes = readKnownPublicKeys(knownPublicKeysPath);
 
+    // Share imports across concurrent requests, keeping only registered public keys in this store.
+    const verificationKeys = new LRUMapWithDelete<string, Promise<webcrypto.CryptoKey>>(64);
+    function verificationKey(hash: string, jwk: unknown) {
+        const cached = verificationKeys.get(hash);
+        if (cached) return cached;
+        const imported = importPublicKey(jwk);
+        verificationKeys.set(hash, imported);
+        imported.catch(() => {
+            if (verificationKeys.peek(hash) === imported) verificationKeys.delete(hash);
+        });
+        return imported;
+    }
+
     async function verifyJwt(token: string | undefined): Promise<JwtFailure | Authorization> {
         if (bypass) {
             return { expiresAt: null };
@@ -181,7 +195,8 @@ export function createAuthStore(
             if (jsonPayload.exp < now) {
                 return "expired";
             }
-            if (!knownPublicKeysHashes.has(hashJSON(jsonPayload.pub))) {
+            const hash = hashJSON(jsonPayload.pub);
+            if (!knownPublicKeysHashes.has(hash)) {
                 return "unknown_key";
             }
             //only support ECDSA for now
@@ -190,7 +205,7 @@ export function createAuthStore(
             }
             const isValid = await webcrypto.subtle.verify(
                 { name: "ECDSA", hash: { name: "SHA-256" } },
-                await importPublicKey(jsonPayload.pub),
+                await verificationKey(hash, jsonPayload.pub),
                 signature,
                 Buffer.from(`${jsonHeaderB64}.${jsonPayloadB64}`),
             );

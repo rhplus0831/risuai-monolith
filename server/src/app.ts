@@ -1159,9 +1159,6 @@ export function createServerContext(options: {
     // names no screen); any other unknown path or asset miss stays a 404.
     app.get("*", (c, next) => (isClientRoutePath(c.req.path) ? serveIndex(c) : next()));
 
-    app.get("*", createStaticCache(distPath));
-    app.get("*", serveStatic({ root: distPath }));
-
     registerProxyRoutes(app, {
         auth,
         auxAdmission: (c) => {
@@ -1582,6 +1579,10 @@ export function createServerContext(options: {
         staging: realmStaging,
         realmOrigin: options.realm?.downloadOrigin,
     });
+
+    // Static files are the fallback. A registered GET or HEAD must not probe dist before serving its route.
+    app.get("*", createStaticCache(distPath));
+    app.get("*", serveStatic({ root: distPath }));
 
     diagnostics.record({ kind: "lifecycle", phase: "boot" });
     // Synchronous: nothing is served yet.

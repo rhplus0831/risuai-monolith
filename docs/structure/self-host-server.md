@@ -249,7 +249,8 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
    `incorrect` and the clocks differ by at least that lifetime, the tab checks once more before prompting. The
    [asset worker](build-test-platforms.md#direct-assets) learns its own offset from a 401 before its single retry.
 3. The tab's `createAuth` signs the JWT for authenticated HTTP and WebSocket upgrades. See `verifyJwt`, `failureBodies`,
-   and `isAuthorizedToken` in `server/src/routes/auth.ts` for expiry checks and failures.
+   and `isAuthorizedToken` in `server/src/routes/auth.ts` for expiry checks and failures. Each auth store reuses up to
+   64 imported public keys. Each request still checks registration, expiration and signature.
 
 ### Request bodies
 
@@ -347,8 +348,9 @@ asset layout has no reader or migration.
   `readJsonBody` in `server/src/http/body.ts` and preserve its UTF-8 and content-type rules.
 - Keep the [four client-IP buckets](#rate-limits) separate. Preserve the Express behavior documented by `compileTrust`
   and `rateLimitKey`.
-- Serve the flagged page through `serveCachedIndex` before the static handler and preserve `setCacheHeaders` for the
-  other files. `attachWebSocket` dispatches generation and live-update upgrades from one Node listener.
+- Serve the flagged page through `serveCachedIndex`. Register both static handlers after the API routes and preserve
+  `setCacheHeaders` for static files. `attachWebSocket` dispatches generation and live-update upgrades from one Node
+  listener.
 - The server uses one local `save/` directory and one process. Docker persistence depends on the `/app/save` volume;
   removing it loses user data and registered keys.
 - Preserve the global cap and route-specific exceptions in [Request bodies](#request-bodies). Keep JSON decoding
@@ -434,8 +436,8 @@ for runner and timing rules.
 
 - Storage namespace folders are trusted: a symlinked `save/assets` directory is followed, although individual file opens
   reject symlinks where the OS supports it.
-- Static serving precedes the asset route. A file emitted under `dist/api/asset/` would be served before asset
-  authentication and headers. Keep API paths out of the Vite public and build output.
+- Keep API paths out of the Vite public and build output. Unmatched GET and HEAD requests still fall through to static
+  serving, including under `/api/`.
 - Reverse proxies must preserve encoded path segments. Decoding `%2F` can split a resource id containing a slash.
 - The `Dockerfile` `HEALTHCHECK` fetches plain HTTP from `127.0.0.1:$PORT`. A container that mounts certificates into
   the certificate folder `server/src/main.ts` reads (HTTPS listener), or sets `RISU_HOST` to an address `127.0.0.1` does

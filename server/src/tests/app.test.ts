@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from "node:child_process";
 import { createHash, webcrypto } from "node:crypto";
-import {
+import syncFs, {
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -13,6 +13,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import os from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -496,6 +497,24 @@ describe("GET / and /index.html", () => {
         expect(updated.headers.get("last-modified")).toBe(updatedAt.toUTCString());
     });
 
+    it("answers registered GET and HEAD routes without probing dist", async () => {
+        const { app, rootDir } = freshServer();
+        const stat = vi.spyOn(fsPromises, "stat");
+        const statSync = vi.spyOn(syncFs, "statSync");
+        syncBuiltinESMExports();
+        try {
+            const route = "/api/test_auth";
+            expect(await (await app.request(route)).json()).toEqual({ status: "unset" });
+            expect((await app.request(route, { method: "HEAD" })).status).toBe(200);
+            const probes = [...stat.mock.calls, ...statSync.mock.calls];
+            expect(probes.filter(([file]) => file === path.join(rootDir, "dist", route))).toHaveLength(0);
+        } finally {
+            stat.mockRestore();
+            statSync.mockRestore();
+            syncBuiltinESMExports();
+        }
+    });
+
     it("serves other static files raw and keeps 404 for missing paths and non-GET entry requests", async () => {
         const { app, rootDir } = freshServer();
         writeFileSync(path.join(rootDir, "dist", "other.html"), TEST_INDEX_HTML);
@@ -714,6 +733,31 @@ describe("auth routes", () => {
         ).toHaveLength(1);
         const success = await app.request("/api/test_auth", { headers: { "risu-auth": await signer.jwt() } });
         expect(await success.json()).toEqual({ status: "success" });
+    });
+
+    it("reuses an imported public key across requests while verifying every signature", async () => {
+        const { app } = freshServer({ password: "pw" });
+        const signer = await createSigner();
+        expect((await app.request("/api/login", json({ password: "pw", publicKey: signer.publicJwk }))).ok).toBe(true);
+        const check = async () => {
+            const headers = { "risu-auth": await signer.jwt() };
+            return (await app.request("/api/test_auth", { headers })).json();
+        };
+        const imports = vi.spyOn(webcrypto.subtle, "importKey");
+        const verifies = vi.spyOn(webcrypto.subtle, "verify");
+        try {
+            imports.mockRejectedValueOnce(new Error("transient failure"));
+            expect(await check()).toEqual({ status: "incorrect" });
+            imports.mockClear();
+            const responses = await Promise.all([check(), check()]);
+            responses.push(await check());
+            expect(responses).toEqual(Array(3).fill({ status: "success" }));
+            expect(verifies).toHaveBeenCalledTimes(3);
+            expect(imports).toHaveBeenCalledTimes(1);
+        } finally {
+            imports.mockRestore();
+            verifies.mockRestore();
+        }
     });
 
     it("rejects the empty-string SHA-256 digest during initial password setup while keeping status unset", async () => {
