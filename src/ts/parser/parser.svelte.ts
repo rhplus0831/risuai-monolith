@@ -1058,6 +1058,8 @@ function trimmer(str: string) {
     return str.trim().replace(/[_ -.]/g, "");
 }
 
+const INLAY_BATCH_SIZE = 4;
+
 /**
  * Expands `{{inlay::id}}`, `{{inlayed::id}}`, and `{{inlayeddata::id}}` (the last two wrapped in a
  * `risu-inlay-image` block) from `getInlayMedia` (`src/ts/process/files/inlays.ts`: the asset key, no bytes).
@@ -1070,56 +1072,51 @@ function trimmer(str: string) {
  */
 async function parseInlayAssets(data: string, signal?: AbortSignal, rejectFailedAssetReads = false) {
     signal?.throwIfAborted();
-    const inlayMatch = data.match(/{{(inlay|inlayed|inlayeddata)::(.+?)}}/g);
-    if (inlayMatch) {
-        for (const inlay of inlayMatch) {
-            const inlayType = inlay.startsWith("{{inlayed") ? "inlayed" : "inlay";
-            const id = inlay.substring(inlay.indexOf("::") + 2, inlay.length - 2);
-            let prefix = inlayType !== "inlay" ? `<div class="risu-inlay-image">` : "";
-            let postfix = inlayType !== "inlay" ? `</div>\n\n` : "";
+    const markers = /{{(inlay|inlayed|inlayeddata)::(.+?)}}/g;
+    let match = markers.exec(data);
+    if (!match) return data;
 
-            // Images use getFileSrc; audio and video use direct asset URLs with a capable controlling
-            // worker, otherwise typed object URLs per asset key. Object URLs stay pinned for
-            // cached renders and translations.
-            const media = await readRenderIO(() => getInlayMedia(id), signal);
-            if (!media) {
-                continue;
-            }
-            if (media.type === "signature" || (media.type === "image" && settings.ui.hideAllImages)) {
-                data = data.replace(inlay, "");
-                continue;
-            }
-            const url =
-                media.type === "image"
-                    ? await readRenderFileSrc(media.asset, signal, rejectFailedAssetReads)
-                    : (getDirectAssetSrc(media.asset) ??
-                      (await readRenderIO(() => getInlayObjectUrl(id), signal)) ??
-                      "");
-            if (!url) {
-                continue;
-            }
+    const expand = async ([tag, type, id]: RegExpExecArray) => {
+        const media = await readRenderIO(() => getInlayMedia(id), signal);
+        if (!media) return tag;
+        if (media.type === "signature" || (media.type === "image" && settings.ui.hideAllImages)) return "";
+
+        let html: string;
+        if (media.type === "image") {
+            const url = await readRenderFileSrc(media.asset, signal, rejectFailedAssetReads);
+            if (!url) return tag;
+            html = `<img src="${url}"/>`;
+        } else if (media.type === "audio" || media.type === "video") {
+            const url = getDirectAssetSrc(media.asset) ?? (await readRenderIO(() => getInlayObjectUrl(id), signal));
+            if (!url) return tag;
             const mime = assetMimeType(assetExtension(media.asset));
             const sourceType = mime === "application/octet-stream" ? "" : ` type="${mime}"`;
-            switch (media.type) {
-                case "image":
-                    data = data.replace(inlay, `${prefix}<img src="${url}"/>${postfix}`);
-                    break;
-                case "video":
-                    data = data.replace(
-                        inlay,
-                        `${prefix}<video controls><source src="${url}"${sourceType}></video>${postfix}`,
-                    );
-                    break;
-                case "audio":
-                    data = data.replace(
-                        inlay,
-                        `${prefix}<audio controls><source src="${url}"${sourceType}></audio>${postfix}`,
-                    );
-                    break;
-            }
+            html = `<${media.type} controls><source src="${url}"${sourceType}></${media.type}>`;
+        } else return tag;
+        return type === "inlay" ? html : `<div class="risu-inlay-image">${html}</div>\n\n`;
+    };
+
+    // Bound simultaneous media reads and apply results (including failures) in marker order.
+    let output = "";
+    let from = 0;
+    while (match) {
+        const batch: RegExpExecArray[] = [];
+        while (match && batch.length < INLAY_BATCH_SIZE) {
+            batch.push(match);
+            match = markers.exec(data);
+        }
+        // Observe every rejection up front, even when an earlier marker fails first.
+        const results = batch.map((marker) => expand(marker).catch((error: unknown) => ({ error })));
+        for (const [i, pending] of results.entries()) {
+            const result = await pending;
+            signal?.throwIfAborted();
+            if (typeof result !== "string") throw result.error;
+            const marker = batch[i];
+            output += data.slice(from, marker.index) + result;
+            from = marker.index + marker[0].length;
         }
     }
-    return data;
+    return output + data.slice(from);
 }
 
 export interface simpleCharacterArgument {

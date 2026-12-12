@@ -36,8 +36,8 @@ edits.
 ### Inlays
 
 - `src/ts/parser/parser.svelte.ts` `parseInlayAssets` expands tags using `src/ts/process/files/inlays.ts`
-  `getInlayMedia`. See those contracts for media, missing records and
-  [thought signatures](../llm-requests.md#provider-responses-and-tools).
+  `getInlayMedia`. It reads up to four inlays at once per render and applies results and errors in marker order. See
+  those contracts for media, missing records and [thought signatures](../llm-requests.md#provider-responses-and-tools).
 - Audio and video use `getDirectAssetSrc` with a capable controlling worker and `getInlayObjectUrl` otherwise. Keep
   `shared/assetMime.ts` `assetMimeType` shared between `<source>`, the asset response and fallback Blobs. See
   [asset sources](../assets.md#asset-sources) for URL lifetime.

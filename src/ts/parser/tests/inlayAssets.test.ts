@@ -102,6 +102,67 @@ describe("additional asset media rendering", () => {
 });
 
 describe("inlay media rendering", () => {
+    it("overlaps bounded metadata and fallback reads while keeping marker order", async () => {
+        const ids = ["a", "b", "c", "d", "a", "e", "f", "g", "h"];
+        const metadata: number[] = [];
+        const media: number[] = [];
+        // Reads started before the first one settles share a batch.
+        const read = async (batches: number[]) => {
+            if (!batches.length) batches.push(0);
+            batches[batches.length - 1]++;
+            await Promise.resolve();
+            if (batches.at(-1)) batches.push(0);
+        };
+        vi.mocked(getInlayMedia).mockImplementation(async (id) => {
+            await read(metadata);
+            return { type: "audio", asset: `assets/${id}.ogg` };
+        });
+        vi.mocked(getInlayObjectUrl).mockImplementation(async (id) => {
+            await read(media);
+            if (id === "a") await Promise.resolve();
+            return `blob:https://risu.test/${id}`;
+        });
+
+        const html = await ParseMarkdown(ids.map((id) => `{{inlay::${id}}}`).join(" "), null, "normal", -1, {}, null);
+        const body = document.createElement("div");
+        body.innerHTML = html;
+        expect([...body.querySelectorAll("audio source")].map((node) => node.getAttribute("src"))).toEqual(
+            ids.map((id) => `blob:https://risu.test/${id}`),
+        );
+        for (const waves of [metadata, media]) {
+            expect.soft(waves.filter(Boolean)).toEqual([4, 4, 1]);
+        }
+    });
+
+    it("reports the first failing marker in text order and stops before the next batch", async () => {
+        const first = new Error("First metadata unavailable");
+        vi.mocked(getInlayMedia).mockImplementation(async (id) => {
+            if (id === "first") {
+                await Promise.resolve();
+                throw first;
+            }
+            throw new Error("Later metadata unavailable");
+        });
+        const input = "{{inlay::first}}" + "{{inlay::later}}".repeat(4);
+        await expect(ParseMarkdown(input, null, "normal", -1, {}, null)).rejects.toBe(first);
+        expect(getInlayMedia).toHaveBeenCalledTimes(4);
+        expect(getInlayObjectUrl).not.toHaveBeenCalled();
+    });
+
+    it("stops before reading media or starting another inlay batch after an abort", async () => {
+        const controller = new AbortController();
+        const abort = new DOMException("Render stopped", "AbortError");
+        vi.mocked(getInlayMedia).mockImplementation(async (id) => {
+            await Promise.resolve();
+            controller.abort(abort);
+            return { type: "video", asset: `assets/${id}.webm` };
+        });
+        const input = "{{inlay::one}}".repeat(7);
+        await expect(ParseMarkdown(input, null, "normal", -1, {}, null, controller.signal)).rejects.toBe(abort);
+        expect(getInlayMedia).toHaveBeenCalledTimes(4);
+        expect(getInlayObjectUrl).not.toHaveBeenCalled();
+    });
+
     it("distinguishes signature metadata from a missing inlay and hides only the signature marker", async () => {
         vi.mocked(getInlayMedia).mockRestore();
         seedInlays([
