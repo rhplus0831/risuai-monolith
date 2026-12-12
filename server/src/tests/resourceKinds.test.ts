@@ -81,7 +81,7 @@ type KindCase = {
     update: unknown;
     updated: unknown;
     checkUpdated?: (data: any) => void;
-    /** Keys the stored data must not carry (dropped by the normalizer). */
+    /** Keys the stored record or each collection item must drop. */
     absent?: string[];
     /** Substrings the stored JSON must not carry (a credential the normalizer drops). */
     forbidden?: string[];
@@ -89,6 +89,18 @@ type KindCase = {
     invalid: unknown;
     refused: string | RegExp;
 };
+
+function expectDroppedFields(c: KindCase, data: unknown) {
+    for (const key of c.absent ?? []) {
+        if (Array.isArray(data)) {
+            for (const [index, item] of data.entries()) {
+                expect(item, `${c.kind}[${index}]`).not.toHaveProperty(key);
+            }
+        } else {
+            expect(data, c.kind).not.toHaveProperty(key);
+        }
+    }
+}
 
 const CASES: KindCase[] = [
     {
@@ -417,7 +429,7 @@ const CASES: KindCase[] = [
         // A repeated id is re-keyed; an empty list becomes one default again.
         update: [
             { id: "m1", name: "Two" },
-            { id: "m1", name: "Three" },
+            { id: "m1", name: "Three", maxContext: 5 },
         ],
         updated: [expect.objectContaining({ id: "m1", name: "Two" }), expect.objectContaining({ name: "Three" })],
         checkUpdated: (data) => {
@@ -459,7 +471,7 @@ const CASES: KindCase[] = [
         // A repeated id is re-keyed.
         update: [
             { id: "p1", name: "Two" },
-            { id: "p1", name: "Three" },
+            { id: "p1", name: "Three", mainSlot: { profileId: "p1" } },
         ],
         updated: [expect.objectContaining({ id: "p1", name: "Two" }), expect.objectContaining({ name: "Three" })],
         checkUpdated: (data) => {
@@ -814,9 +826,7 @@ describe("every registered kind over the resource routes", () => {
             const first = (await put.json()) as Stored;
             expect(first.epoch).toBe(s.epoch);
             expect(first.data).toEqual(c.stored);
-            for (const key of c.absent ?? []) {
-                expect(first.data).not.toHaveProperty(key);
-            }
+            expectDroppedFields(c, first.data);
             for (const text of c.forbidden ?? []) {
                 expect(JSON.stringify(first.data)).not.toContain(text);
             }
@@ -856,9 +866,7 @@ describe("every registered kind over the resource routes", () => {
             expect(token(second)).toEqual({ ...token(first.revision), revision: token(first.revision).revision + 1 });
             const after = (await (await s.get(c.kind, id)).json()) as Stored;
             expect(after).toEqual({ epoch: s.epoch, revision: second, data: c.updated });
-            for (const key of c.absent ?? []) {
-                expect(after.data).not.toHaveProperty(key);
-            }
+            expectDroppedFields(c, after.data);
             c.checkUpdated?.(after.data);
 
             // A stale batch op lists its conflict with the current revision and applies nothing.

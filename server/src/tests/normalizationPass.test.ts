@@ -1015,11 +1015,17 @@ describe("legacy character speech credentials at store open and restore", () => 
         return id!;
     }
 
-    it("handles unrelated Unicode escapes on a stamped open and still converts an escaped speech field", () => {
+    it("preserves unrelated Unicode escapes on a stamped open and still converts an escaped speech field", () => {
         const file = seedLegacy();
         const unrelated = String.raw`{"chaId":"speaker","name":"\u3042","desc":"\\user \u0061"}`;
         raw(file, "UPDATE resources SET data = ? WHERE kind = 'characters'", unrelated);
-        open(file, defaults, CLEAN_A);
+        const unchanged = open(file, defaults, CLEAN_A);
+        expect(rawRows(file).find((row) => row.kind === "characters")).toMatchObject({
+            id: "speaker",
+            data: unrelated,
+            revision: 1,
+        });
+        expect(unchanged.writeCount()).toBe(0);
         stores.pop()!.close();
         const escaped = JSON.stringify(legacy("speaker", "synthetic")).replace("apiKey", String.raw`\u0061pi\u004bey`);
         raw(file, "UPDATE resources SET data = ? WHERE kind = 'characters'", escaped);

@@ -53,8 +53,12 @@ describe("normalizeModule", () => {
 describe("the modules normalizer", () => {
     it("returns a valid list unchanged and refuses a malformed module by its index", () => {
         const list = [{ id: "a", name: "A", lorebook: [{ content: "<char> @@end" }] }, { id: "b" }];
-        expect(normalizeModules(list)).toBe(list);
-        expect(JSON.stringify(normalizeModules(list))).toBe(JSON.stringify(list));
+        const original = structuredClone(list);
+        const items = [...list];
+        const normalized = normalizeModules(list);
+        expect(normalized).toBe(list);
+        expect(normalized).toStrictEqual(original);
+        for (const [index, item] of items.entries()) expect(normalized[index]).toBe(item);
         expect(() => normalizeModules([{ id: "a" }, { id: "b", lorebook: "x" }])).toThrow(
             new ResourceValidationError("modules[1]: a module's lorebook must be a list"),
         );
