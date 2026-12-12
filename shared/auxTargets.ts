@@ -1,3 +1,5 @@
+import { SECRET_QUERY_FIELDS } from "./logRedaction.ts";
+
 /**
  * Pure endpoint builders for auxiliary providers with a stored URL. Keep the callers' string
  * operations, including their trailing-slash quirks; URL parsing and admission belong to the server.
@@ -13,10 +15,21 @@ export function resolveOpenAICompatImageTarget(url: string): string {
     return url;
 }
 
-/** Matches hypamemory.ts: trim first, then append after removing just one trailing slash. */
+/** Keep query and fragment bytes intact when appending to the tab's custom embedding path. */
 export function resolveCustomEmbeddingsTarget(url: string): string {
     url = url.trim();
-    return url.endsWith("/embeddings") ? url : url.replace(/\/$/, "") + "/embeddings";
+    const [path] = url.split(/[?#]/, 1);
+    return path.endsWith("/embeddings") ? url : path.replace(/\/$/, "") + "/embeddings" + url.slice(path.length);
+}
+
+/** Input to the custom vector cache digest. Preserve routing parameter order and duplicates, omitting credentials. */
+export function customEmbeddingRoute(url: URL): string {
+    return JSON.stringify([
+        url.protocol,
+        url.host,
+        url.pathname,
+        [...url.searchParams].filter(([name]) => !SECRET_QUERY_FIELDS.has(name.toLowerCase())),
+    ]);
 }
 
 /** Matches translator.ts: remove one trailing slash before checking for the translate suffix. */

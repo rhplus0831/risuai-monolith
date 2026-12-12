@@ -1,6 +1,8 @@
 import os from "node:os";
 import { createHash } from "node:crypto";
 import type { Database } from "../../../shared/database.ts";
+import { customEmbeddingRoute } from "../../../shared/auxTargets.ts";
+import { SECRET_QUERY_FIELDS } from "../../../shared/logRedaction.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import {
     type HypaModel,
@@ -23,8 +25,8 @@ import type { TransformersService } from "./transformers.ts";
  *
  * What differs from the tab, on purpose:
  * - The vectors are in the server's `VectorCache`, not LocalForage. The cache keys keep the client's
- *   bases (text, model, custom-model and Voyage suffixes); custom keys add a versioned routing URL
- *   digest, and grouped contextual document keys add the chunk position and key version. The cache
+ *   bases (text, model, custom-model suffix and endpoint digest, Voyage suffixes). Grouped contextual
+ *   document keys add the chunk position and key version. The cache
  *   holds vectors only: a hit is rebuilt with the text it was asked for, which is what the client
  *   stored with it.
  * - The providers are called from the server: OpenAI with the stored memory key (`supaMemoryKey`, a
@@ -449,7 +451,7 @@ function requestRedactor(url: string, authorization?: string): (text: string) =>
         const parsed = new URL(url);
         secrets.push(decodeURIComponent(parsed.username), decodeURIComponent(parsed.password));
         for (const [name, value] of parsed.searchParams) {
-            if (EMBEDDING_SECRET_QUERY_FIELDS.has(name.toLowerCase())) secrets.push(value);
+            if (SECRET_QUERY_FIELDS.has(name.toLowerCase())) secrets.push(value);
         }
     } catch {
         // The fetch reports an invalid URL; the redactor still covers its credential-named fields.
@@ -740,26 +742,6 @@ function resolveCustomEmbeddingUrl(customEmbeddingUrl: string): string {
     return url.href;
 }
 
-/** Credential query names, matching shared/logRedaction.ts; URLSearchParams decodes names before comparison. */
-const EMBEDDING_SECRET_QUERY_FIELDS = new Set([
-    "key",
-    "api_key",
-    "apikey",
-    "token",
-    "access_token",
-    "auth",
-    "auth_token",
-    "secret",
-    "password",
-    "passwd",
-    "pwd",
-    "sig",
-    "signature",
-    "credential",
-    "session_id",
-    "session",
-]);
-
 /** The embedding space shared by document and query keys; credentials never enter it. */
 function embeddingSpaceKey(env: EmbeddingEnv, model: HypaModel, customEmbeddingUrl: string): string {
     if (model !== "custom") return model;
@@ -768,19 +750,7 @@ function embeddingSpaceKey(env: EmbeddingEnv, model: HypaModel, customEmbeddingU
     let endpoint = "invalid-url";
     try {
         const url = new URL(resolveCustomEmbeddingUrl(customEmbeddingUrl));
-        // Preserve routing query order and duplicates, but omit credentials, userinfo and fragments.
-        // Keep the effective pathname's trailing slash: servers can route it differently.
-        // Digest the framed URL so query names and values cannot introduce a pipe into the key.
-        endpoint = createHash("sha256")
-            .update(
-                JSON.stringify([
-                    url.protocol,
-                    url.host,
-                    url.pathname,
-                    [...url.searchParams].filter(([name]) => !EMBEDDING_SECRET_QUERY_FIELDS.has(name.toLowerCase())),
-                ]),
-            )
-            .digest("hex");
+        endpoint = createHash("sha256").update(customEmbeddingRoute(url)).digest("hex");
     } catch {
         // An invalid URL cannot produce vectors; never put its raw, possibly credentialed text in a key.
     }

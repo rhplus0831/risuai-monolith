@@ -71,6 +71,38 @@ describe("auxiliary embedding credentials", () => {
         expect(deps.auxSecretSet).toHaveBeenCalledWith("hypaCustomSettings.key");
     });
 
+    it("adds the embeddings path before query and fragment on both transports", async () => {
+        const processor = new HypaProcesser("custom", "https://embed.test/v1/?model=a%2Fb#section");
+        const expected = "https://embed.test/v1/embeddings?model=a%2Fb#section";
+        await processor.getEmbeds("garden");
+        deps.auxSecretSet.mockReturnValue(false);
+        await processor.getEmbeds("garden");
+        expect.soft(deps.auxFetchJson.mock.calls[0][1]).toBe(expected);
+        expect(deps.globalFetch.mock.calls[0][0]).toBe(expected);
+    });
+
+    it("keeps document vectors separate across custom endpoints and reuses each warm cache", async () => {
+        const cache = new Map<string, unknown>();
+        deps.auxSecretSet.mockReturnValue(false);
+        const search = async (route: string, vector: number[]) => {
+            const processor = new HypaProcesser("custom", "https://embed.test/v1?model=" + route);
+            processor.forage = {
+                getItem: async (key: string) => cache.get(key),
+                setItem: async (key: string, value: unknown) => cache.set(key, value),
+            } as unknown as LocalForage;
+            deps.globalFetch.mockResolvedValue({ ok: true, data: { data: [{ embedding: vector }] } });
+            await processor.addText(["garden"]);
+            expect(await processor.similaritySearchScored("tree")).toEqual([["garden", 1]]);
+        };
+        await search("north", [1, 0]);
+        await search("south", [0, 1]);
+        await search("north", [1, 0]);
+        await search("south", [0, 1]);
+        expect(cache.size).toBe(2);
+        expect([...cache.keys()].join(" ")).not.toMatch(/embed\.test|north|south/);
+        expect(deps.globalFetch).toHaveBeenCalledTimes(6);
+    });
+
     it("Voyage embeddings use the auxiliary operation from both public callers and keep missing-key refusal", async () => {
         await voyageEmbeds("voyage4", ["garden"], "document");
         const processor = new HypaProcesser("voyage4");

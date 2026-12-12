@@ -1,11 +1,11 @@
 import { auxSecretSet } from "../../storage/auxSecrets";
-import { resolveCustomEmbeddingsTarget } from "../../../../shared/auxTargets.ts";
+import { Sha256 } from "@aws-crypto/sha256-js";
+import { customEmbeddingRoute, resolveCustomEmbeddingsTarget } from "../../../../shared/auxTargets.ts";
 import { settings } from "../../storage/settingsViews.svelte";
 import { auxFetchJson } from "../../network/auxFetch";
 import localforage from "localforage";
 import { globalFetch } from "src/ts/globalApi.svelte";
 import { runEmbedding } from "../transformers";
-import { appendLastPath } from "src/ts/util";
 import { textHash } from "../../../../shared/textHash.ts";
 import { isContextModel, getContextProvider } from "./contextualEmbedding";
 import {
@@ -21,8 +21,8 @@ import {
  * the tab's HypaV3 copy, and the embedding playground. Every other embedding user is on the server
  * (`server/src/prompt/embeddings.ts`, a port of this file), which shares no vectors with it.
  *
- * Document vectors are cached in the LocalForage store `hypaVector` under `text|model` (with the custom
- * model's name, `-<model>`); query vectors are not cached. `testText` caches by the raw text alone.
+ * Document vectors are cached in the LocalForage store `hypaVector` under `text|model`. Custom models also
+ * include the request model and a digest of the routing URL. Query vectors are not cached.
  */
 
 export type { HypaModel } from "../../../../shared/memory.ts";
@@ -149,14 +149,7 @@ export class HypaProcesser {
         }
         let gf = null;
         if (this.model === "custom") {
-            if (!this.customEmbeddingUrl) {
-                throw new Error("Custom model requires a Custom Server URL");
-            }
-            const { customEmbeddingUrl } = this;
-            const replaceUrl = customEmbeddingUrl.endsWith("/embeddings")
-                ? customEmbeddingUrl
-                : appendLastPath(customEmbeddingUrl, "embeddings");
-
+            const target = this.customTarget();
             const fetchArgs = {
                 body: {
                     input: input,
@@ -167,12 +160,12 @@ export class HypaProcesser {
             };
 
             gf = auxSecretSet("hypaCustomSettings.key")
-                ? await auxFetchJson(
-                      "custom-embeddings",
-                      resolveCustomEmbeddingsTarget(this.customEmbeddingUrl),
-                      fetchArgs,
-                  ).catch((error) => ({ ok: false, data: `${error}`, status: 400 }))
-                : await globalFetch(replaceUrl.toString(), fetchArgs);
+                ? await auxFetchJson("custom-embeddings", target, fetchArgs).catch((error) => ({
+                      ok: false,
+                      data: `${error}`,
+                      status: 400,
+                  }))
+                : await globalFetch(target, fetchArgs);
         }
         if (this.model === "ada" || this.model === "openai3small" || this.model === "openai3large") {
             const models = {
@@ -214,24 +207,37 @@ export class HypaProcesser {
         return result;
     }
 
+    private customTarget() {
+        if (!this.customEmbeddingUrl) throw new Error("Custom model requires a Custom Server URL");
+        return resolveCustomEmbeddingsTarget(this.customEmbeddingUrl);
+    }
+
+    private embeddingSpaceKey() {
+        if (this.model !== "custom") return this.model;
+        const model = settings.secrets.hypaCustomSettings?.model?.trim();
+        const url = new URL(this.customTarget());
+        const hash = new Sha256();
+        hash.update(customEmbeddingRoute(url));
+        return `custom${model ? "-" + model : ""}|endpoint-v2:${Buffer.from(hash.digestSync()).toString("hex")}`;
+    }
+
     async testText(text: string) {
-        const forageResult: number[] = await this.forage.getItem(text);
+        const key = this.model === "custom" ? `${text}|${this.embeddingSpaceKey()}|test` : text;
+        const forageResult: number[] = await this.forage.getItem(key);
         if (forageResult) {
             return forageResult;
         }
         const vec = (await this.embedDocuments([text]))[0];
-        await this.forage.setItem(text, vec);
+        await this.forage.setItem(key, vec);
         return vec;
     }
 
     async addText(texts: string[]) {
-        const suffix =
-            this.model === "custom" && settings.secrets.hypaCustomSettings?.model?.trim()
-                ? `-${settings.secrets.hypaCustomSettings.model.trim()}`
-                : "";
+        if (texts.length === 0) return;
+        const space = this.embeddingSpaceKey();
 
         for (let i = 0; i < texts.length; i++) {
-            const itm: memoryVector = await this.forage.getItem(texts[i] + "|" + this.model + suffix);
+            const itm: memoryVector = await this.forage.getItem(texts[i] + "|" + space);
             if (itm) {
                 itm.alreadySaved = true;
                 this.vectors.push(itm);
@@ -260,7 +266,7 @@ export class HypaProcesser {
         for (let i = 0; i < memoryVectors.length; i++) {
             const vec = memoryVectors[i];
             if (!vec.alreadySaved) {
-                await this.forage.setItem(texts[i] + "|" + this.model + suffix, vec);
+                await this.forage.setItem(texts[i] + "|" + space, vec);
             }
         }
 

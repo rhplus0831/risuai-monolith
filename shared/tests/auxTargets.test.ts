@@ -31,6 +31,9 @@ describe("stored auxiliary endpoint resolvers", () => {
             ["  https://embed.example/v1/  ", "https://embed.example/v1/embeddings"],
             ["https://embed.example/v1/embeddings/", "https://embed.example/v1/embeddings/embeddings"],
             ["https://embed.example/v1//", "https://embed.example/v1//embeddings"],
+            ["https://embed.example/v1/?model=a%2Fb#route", "https://embed.example/v1/embeddings?model=a%2Fb#route"],
+            ["https://embed.example/v1/embeddings?model=b", "https://embed.example/v1/embeddings?model=b"],
+            ["https://embed.example/v1#section", "https://embed.example/v1/embeddings#section"],
         ]) {
             expect(resolveCustomEmbeddingsTarget(stored), stored).toBe(expected);
         }

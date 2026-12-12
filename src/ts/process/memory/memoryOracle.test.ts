@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -181,10 +182,19 @@ describe("the browser memory algorithms against the recorded fixture", () => {
         expect(clientScenarios.length).toBeGreaterThan(0);
     });
 
+    // The frozen fixture predates endpoint-specific custom vectors. Only v3 uses today's tab processor.
+    const endpoint = createHash("sha256")
+        .update(JSON.stringify(["http:", "embed.test", "/v1/embeddings", []]))
+        .digest("hex");
     for (const scenario of clientScenarios) {
         it(`${scenario.name}: the client's outcome is the fixture's`, async () => {
             const outcome = await runClient(scenario);
-            expect(outcome).toEqual(fixture!.cases[scenario.name]);
+            const expected = fixture!.cases[scenario.name];
+            const cacheKeys =
+                scenario.algorithm === "v3"
+                    ? expected.cacheKeys.map((key) => key.replace(/\|custom-em$/, `|custom-em|endpoint-v2:${endpoint}`))
+                    : expected.cacheKeys;
+            expect(outcome).toEqual({ ...expected, cacheKeys });
         });
     }
 });

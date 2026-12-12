@@ -15,7 +15,8 @@ export const SECRET_HEADERS: ReadonlySet<string> = new Set([
     "set-cookie",
 ]);
 
-const SECRET_QUERY_FIELDS = new Set([
+/** Lowercase credential query names shared by URL masking and embedding cache identity. */
+export const SECRET_QUERY_FIELDS: ReadonlySet<string> = new Set([
     "key",
     "api_key",
     "apikey",

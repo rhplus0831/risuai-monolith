@@ -79,12 +79,15 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ### Embedding credentials
 
-- A custom embedding URL appends `/embeddings` to its pathname only when needed, preserving its query and fragment.
+- Both tab transports and server generation append `/embeddings` before the query and fragment. The tab's
+  `resolveCustomEmbeddingsTarget` in `shared/auxTargets.ts` checks for the suffix first and removes one trailing slash
+  when appending. Server generation strips all trailing slashes before the suffix check.
 - Embedding provider credentials stay inside the server embedding layer and its `MemoryHost` boundary; module comments
   own redaction and cache-key rules. Never expose credentials in CBS or Lua values, notices, errors, logs, or cache
   rows.
-- A custom endpoint's vector space is `embeddingSpaceKey` in `server/src/prompt/embeddings.ts`: a digest of the routing
-  URL without credentials, so endpoints that differ only in a query value such as `?model=` never share vectors.
+- In both processors, `embeddingSpaceKey` includes the custom model and a SHA-256 digest of the resolved routing URL
+  (`customEmbeddingRoute` in `shared/auxTargets.ts`). Routing parameters such as `?model=` distinguish vector spaces.
+  Userinfo, credential parameters and fragments are omitted. Old tab custom vectors without the digest are cache misses.
 
 ### Embedding flights
 
