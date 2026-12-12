@@ -23,7 +23,6 @@ import {
     type ModelPreset,
     type ModelProfile,
     type ModelSlot,
-    type RisuPersona,
 } from "../../../shared/database.ts";
 import { isRecordId } from "../../../shared/ids.ts";
 import {
@@ -35,7 +34,7 @@ import {
 } from "../../../shared/itemFolders.ts";
 import { ModuleShapeError, normalizeModule, type RisuModule } from "../../../shared/modules.ts";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
-import { normalizePersonaModules, normalizePersonas, PERSONA_DEFAULTS } from "../../../shared/personas.ts";
+import { normalizePersonas } from "../../../shared/personas.ts";
 import {
     newPersonaId,
     newPresetId,
@@ -53,7 +52,7 @@ import type { TranslatorPreset } from "../../../shared/settings.ts";
 import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import { valueKindOf } from "../../../shared/valueKinds.ts";
 import { definitionNeedsProfile } from "../../../shared/llm/modelSlots.ts";
-import { notePluginArgumentListChange, notePluginArgumentsChanged } from "../plugins/pluginArgumentRevision";
+import { notePluginArgumentsChanged } from "../plugins/pluginArgumentRevision";
 import {
     detach,
     MutationTargetGoneError,
@@ -138,7 +137,7 @@ function checkSettingKey(key: string, value: unknown): "preset" | "section" {
         throw new MutationValidationError(key, "LLM credentials are not written through updateSettings");
     }
     if (personaKeys.has(key)) {
-        throw new MutationValidationError(key, "a persona field is written through updatePersona");
+        throw new MutationValidationError(key, "persona fields belong to the personas collection");
     }
     if (selectionKeys.has(key)) {
         throw new MutationValidationError(
@@ -253,41 +252,6 @@ export function removePersona(id: string): boolean {
         dropItemFromFolders("personaFolders", id);
     });
     return true;
-}
-
-/**
- * Sets fields of the persona with `id` (not the id itself); `modules` must be a list of strings and
- * is stored in its canonical form (`normalizePersonaModules`), as the server stores it. Throws
- * `MutationTargetGoneError` when it does not exist.
- */
-export function updatePersona(id: string, patch: Record<string, unknown>) {
-    const prepared = detachPatch(patch, (field, value) => {
-        if (field === "id") {
-            throw new MutationValidationError(field, "a persona's id cannot be changed");
-        }
-        if (Object.hasOwn(PERSONA_DEFAULTS, field) && typeof value !== "string") {
-            throw new MutationValidationError(field, "expected a string");
-        }
-        if (
-            field === "modules" &&
-            value !== undefined &&
-            !(Array.isArray(value) && value.every((entry) => typeof entry === "string"))
-        ) {
-            throw new MutationValidationError(field, "expected a list of module ids");
-        }
-    }).map(([field, value]): [string, unknown] =>
-        field === "modules" && value !== undefined ? [field, normalizePersonaModules(value)] : [field, value],
-    );
-    const index = (settings.personas ?? []).findIndex((entry) => entry?.id === id);
-    if (index === -1) {
-        throw new MutationTargetGoneError(`persona ${id}`);
-    }
-    batchRecordWrites(() => {
-        const next = writeEntries(settings.personas[index] as unknown as Record<string, unknown>, prepared);
-        if (next) {
-            settings.personas[index] = next as unknown as RisuPersona;
-        }
-    });
 }
 
 /** A module in its canonical form (`normalizeModule`), as `MutationValidationError` when malformed. */
@@ -520,17 +484,9 @@ export function checkPluginInput(plugin: unknown, key = "plugin"): asserts plugi
     }
 }
 
-function checkedPlugin(key: string, plugin: unknown): RisuPlugin {
-    checkPluginInput(plugin, key);
+function checkedPlugin(plugin: unknown): RisuPlugin {
+    checkPluginInput(plugin);
     return detach(plugin) as unknown as RisuPlugin;
-}
-
-/** Replaces the installed plugin list (each entry an object with a name). */
-export function setPlugins(list: unknown) {
-    requireArray("plugins", list);
-    const next = Array.from(list, (plugin, index) => checkedPlugin(`plugins[${index}]`, plugin));
-    notePluginArgumentListChange(settings.plugins, next);
-    settings.plugins = next;
 }
 
 /**
@@ -540,7 +496,7 @@ export function setPlugins(list: unknown) {
  * set them.
  */
 export function upsertPlugin(plugin: unknown) {
-    const entry = checkedPlugin("plugin", plugin);
+    const entry = checkedPlugin(plugin);
     delete entry.allowLegacyUnsafeWrites;
     delete entry.completionWait;
     delete entry.completionQuietSeconds;

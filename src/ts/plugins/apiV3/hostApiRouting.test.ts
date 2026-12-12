@@ -854,12 +854,20 @@ describe("the full setter's plugins key", () => {
     it("a list with a malformed last entry, or a non-list, asks nothing and keeps the installed plugins", async () => {
         const api = await makeApi();
         await api.setDatabase({ plugins: [newPlugin("valid"), { script: "no name" }], theme: "landed" });
+        const malformed = [Array(1), [null], [{}], [{ name: "" }], [{ name: 1 }]];
+        for (const plugins of malformed) {
+            await api.setDatabase({ plugins });
+            expect(plain(settings.plugins)).toEqual([installed]);
+        }
         await api.setDatabase({ plugins: "nope" });
         expect(alerts.confirm).not.toHaveBeenCalled();
         expect(plain(settings.plugins)).toEqual([installed]);
         expect(ui().theme).toBe("landed");
         expect(warnings()).toEqual([
             expect.stringMatching(/^\[Plugin\] Refused the database key plugins;.*plugins\[1\]/),
+            ...malformed.map(() =>
+                expect.stringMatching(/^\[Plugin\] Refused the database key plugins;.*plugins\[0\]/),
+            ),
             expect.stringMatching(/^\[Plugin\] Refused the database key plugins;.*expected a list/),
         ]);
     });

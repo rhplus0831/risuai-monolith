@@ -214,6 +214,7 @@ describe("updateSettings", () => {
 
     it("refuses credentials, persona and selection keys, unknown keys, wrong kinds, and non-data values", async () => {
         const { collectionStore, refusedEach, validation } = await boot();
+        expect(() => collectionStore.updateSettings({ userNote: "note" })).toThrow(/personas collection/);
         const patches = [
             { openAIKey: "sk" },
             { proxyKey: "x" },
@@ -326,21 +327,30 @@ describe("personas", () => {
         await refused(() => collectionStore.addPersona("x"), validation.MutationValidationError);
     });
 
-    it("updatePersona refuses the id and non-string persona fields, throws for a missing persona, and stores prototype-named keys", async () => {
+    it("setPersonas validates the whole list, defaults malformed fields and keeps prototype-named keys", async () => {
         const { sync, collectionStore, record, settings, activePersona, refused, validation } = await boot();
         const id = settings.personas[0].id;
-        await refused(() => collectionStore.updatePersona(id, { id: "other" }), validation.MutationValidationError);
-        await refused(() => collectionStore.updatePersona(id, { name: 1 }), validation.MutationValidationError);
-        await refused(() => collectionStore.updatePersona(id, { note: undefined }), validation.MutationValidationError);
-        await refused(() => collectionStore.updatePersona("nope", { name: "x" }), validation.MutationTargetGoneError);
-        collectionStore.updatePersona(id, { name: "Renamed", extra: 1, constructor: 1, hasOwnProperty: "h" });
-        collectionStore.updatePersona(id, { extra: undefined });
+        for (const invalid of [{ id: 1n }, { name: () => "x" }, { note: Number.NaN }]) {
+            await refused(
+                () => collectionStore.setPersonas([{ id, name: "Changed" }, invalid]),
+                validation.MutationValidationError,
+            );
+        }
+        collectionStore.setPersonas([{ id, name: 1, note: undefined, extra: 1 }]);
+        expect(plain(settings.personas[0])).toMatchObject({ id, name: "User", note: "", extra: 1 });
+        collectionStore.setPersonas([{ id, name: "Renamed", constructor: 1, hasOwnProperty: "h" }]);
         expect(activePersona.name).toBe("Renamed");
         expect(settings.personas[0].id).toBe(id);
         expect(plain(settings.personas[0])).toMatchObject({ constructor: 1, hasOwnProperty: "h" });
         expect(plain(settings.personas[0])).not.toHaveProperty("extra");
         await sync.flushResources();
         expect(record("personas")[0]).toMatchObject({ id, name: "Renamed", constructor: 1, hasOwnProperty: "h" });
+
+        const { DetachedWrapperError } = await import("../records.svelte");
+        const retained = settings.personas[0];
+        collectionStore.setPersonas([{ id: "other", name: "Other" }]);
+        await sync.flushResources();
+        await refused(() => (retained.name = "stale edit"), DetachedWrapperError);
     });
 });
 
@@ -665,7 +675,7 @@ describe("character order, plugins, and OAuth entries", () => {
 
     it("upsertPlugin drops either incoming auxiliary switch on first install", async () => {
         const { sync, collectionStore, record, settings } = await boot();
-        collectionStore.setPlugins([]);
+        settings.plugins = [];
         for (const neededForAuxRequests of [true, false]) {
             collectionStore.upsertPlugin({
                 name: String(neededForAuxRequests),
@@ -686,7 +696,9 @@ describe("character order, plugins, and OAuth entries", () => {
         const { sync, collectionStore, record, settings } = await boot();
         for (const installed of [true, false, undefined]) {
             const owned = installed === undefined ? {} : { neededForAuxRequests: installed };
-            collectionStore.setPlugins([{ name: "notes", script: "old", ...owned }]);
+            settings.plugins = [];
+            collectionStore.upsertPlugin({ name: "notes", script: "old" });
+            if (installed !== undefined) settings.plugins[0].neededForAuxRequests = installed;
             for (const incoming of [true, false, undefined]) {
                 collectionStore.upsertPlugin({
                     name: "notes",
@@ -703,19 +715,17 @@ describe("character order, plugins, and OAuth entries", () => {
 
     it("upsertPlugin keeps the predecessor's completion and instance settings on replacement", async () => {
         const { sync, collectionStore, record, settings } = await boot();
-        collectionStore.setPlugins([
-            {
-                name: "plug",
-                script: "old",
-                enabled: false,
-                realArg: { old: "value" },
-                displayName: "Old name",
-                completionWait: true,
-                completionQuietSeconds: 7,
-                chatInstances: true,
-                instanceLocalKeys: ["old-guard"],
-            },
-        ]);
+        collectionStore.upsertPlugin({
+            name: "plug",
+            script: "old",
+            enabled: false,
+            realArg: { old: "value" },
+            displayName: "Old name",
+        });
+        settings.plugins[0].completionWait = true;
+        settings.plugins[0].completionQuietSeconds = 7;
+        settings.plugins[0].chatInstances = true;
+        settings.plugins[0].instanceLocalKeys = ["old-guard"];
         const incoming = {
             name: "plug",
             script: "new",
@@ -751,7 +761,7 @@ describe("character order, plugins, and OAuth entries", () => {
 
     it("upsertPlugin strips supplied completion and instance settings on first install", async () => {
         const { sync, collectionStore, record, settings } = await boot();
-        collectionStore.setPlugins([]);
+        settings.plugins = [];
         collectionStore.upsertPlugin({
             name: "new",
             script: "new script",
@@ -768,7 +778,7 @@ describe("character order, plugins, and OAuth entries", () => {
 
     it("upsertPlugin strips supplied completion and instance settings when the predecessor has none", async () => {
         const { sync, collectionStore, record, settings } = await boot();
-        collectionStore.setPlugins([{ name: "plug", script: "old", displayName: "Old name" }]);
+        collectionStore.upsertPlugin({ name: "plug", script: "old", displayName: "Old name" });
         collectionStore.upsertPlugin({
             name: "plug",
             script: "new",
@@ -783,15 +793,15 @@ describe("character order, plugins, and OAuth entries", () => {
         expect(record("plugins")).toEqual(expected);
     });
 
-    it("setPlugins, upsertPlugin, and setPluginArgument write the plugin list by name", async () => {
+    it("upsertPlugin and setPluginArgument write the plugin list by name", async () => {
         const { sync, collectionStore, record, settings, refused, validation } = await boot();
-        for (const list of [Array(1), [null], [{}], [{ name: "" }], [{ name: 1 }], {}]) {
-            await refused(() => collectionStore.setPlugins(list), validation.MutationValidationError);
+        for (const plugin of [undefined, null, {}, { name: "" }, { name: 1 }, []]) {
+            await refused(() => collectionStore.upsertPlugin(plugin), validation.MutationValidationError);
         }
-        await refused(() => collectionStore.upsertPlugin({ name: "" }), validation.MutationValidationError);
         collectionStore.upsertPlugin({ name: "plug", realArg: { a: "2" }, version: 2 });
         collectionStore.upsertPlugin({ name: "other", realArg: {} });
-        collectionStore.setPlugins([...plain(settings.plugins), { name: "plug", realArg: {} }]);
+        // A legacy list can contain two plugins with the same name.
+        settings.plugins.push({ ...settings.plugins[0], realArg: {} });
         expect(settings.plugins.map((plugin: any) => plugin.name)).toEqual(["plug", "other", "plug"]);
         // Every plugin with that name, as `setArg` does.
         expect(collectionStore.setPluginArgument("plug", "k", "v")).toBe(true);

@@ -803,8 +803,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
 
     /**
-     * `updatePersona(id, { personaPrompt })`: the one entry of the personas list, the others kept,
-     * read again on the one retry; false when detached or the persona is gone (never recreated).
+     * Updates the matching persona prompt and rereads the list on retry. Returns false when
+     * detached or the persona is gone, leaving the other entries untouched.
      */
     const patchPersonaPrompt = (personaId: string, value: string, ctx: HostContext): boolean => {
         fence(ctx);

@@ -9,7 +9,7 @@ import type { RisuModule } from "../../../../shared/modules.ts";
 // (never by namespace, never an MCP module), each module once in stored order, for the selected chat
 // and for a chat passed by ref; a link change is seen at once (the cache keys the links apart from
 // the legacy id lists, and the legacy lists apart from each other); `moduleUpdate` clears the
-// background embedding when the last module with one is unlinked; `updatePersona` stores the
+// background embedding when the last module with one is unlinked; `setPersonas` stores the
 // canonical links and the server text equals the mirror. The server's `jobModules` answers the
 // same lists for the same data (`server/src/tests/jobModules.test.ts`).
 
@@ -83,7 +83,13 @@ async function boot() {
     chat.selectChat("c", "k");
     const modules = await import("../../process/modules");
     const ids = (chatRef?: { chaId: string; chatId: string }) => modules.getModules(chatRef).map((entry) => entry.id);
-    return { ...booted, binding, modules, ids, tabPersonaId, minaId };
+    const mina = () => booted.settings.personas.find((persona) => persona.id === minaId)!;
+    const tabPersona = booted.settings.personas.find((persona) => persona.id === tabPersonaId)!;
+    const setLinks = (modules: unknown) =>
+        collectionStore.setPersonas(
+            booted.settings.personas.map((persona) => (persona.id === minaId ? { ...persona, modules } : persona)),
+        );
+    return { ...booted, binding, modules, ids, tabPersonaId, minaId, mina, tabPersona, setLinks };
 }
 
 beforeAll(() => warmMutationGraph(() => import("./reactiveProbe.svelte")), 60_000);
@@ -131,7 +137,7 @@ describe("getModules with persona module links", () => {
             customModuleToggle: "embedded-toggle",
             mcp: { url: "http://embedded" },
         };
-        h.collectionStore.updatePersona(h.minaId, { embeddedModule: embedded });
+        h.mina().embeddedModule = embedded;
         h.collectionStore.setEnabledModules(["global", "shared-ns"]);
         expect(h.ids(refK)).toEqual(["global", "plain", "nsmod", "shared-ns"]);
         expect(h.modules.getModules(refK).map((module) => module.name)).toEqual([
@@ -159,21 +165,23 @@ describe("getModules with persona module links", () => {
     });
 
     it("reads same-id embedded replacements and each ref's bound persona when the stored-module cache is warm", async () => {
-        const { collectionStore: c, minaId, tabPersonaId, binding, modules, chat } = await boot();
+        const { mina, tabPersona, tabPersonaId, binding, modules, chat } = await boot();
         const embedded = (name: string): RisuModule => ({
             id: "shared-embedded",
             name,
             description: "",
             assets: [[name, `assets/${name}.png`, "png"]],
         });
-        c.updatePersona(minaId, { modules: [], embeddedModule: embedded("Mina first") });
-        c.updatePersona(tabPersonaId, { modules: [], embeddedModule: embedded("Other persona") });
+        mina().modules = [];
+        mina().embeddedModule = embedded("Mina first");
+        tabPersona.modules = [];
+        tabPersona.embeddedModule = embedded("Other persona");
         chat.setChatMeta(refJ, { modules: [] });
         binding.chatBindingPatch(refJ, { personaId: tabPersonaId });
         const names = (ref = refK) => modules.getModules(ref).map((module) => module.name);
         expect(names()).toEqual(["Global", "Mina first"]);
         expect(names()).toEqual(["Global", "Mina first"]);
-        c.updatePersona(minaId, { embeddedModule: embedded("Mina replaced") });
+        mina().embeddedModule = embedded("Mina replaced");
         expect(names()).toEqual(["Global", "Mina replaced"]);
         expect(modules.getModuleAssets(refK)).toEqual([["Mina replaced", "assets/Mina replaced.png", "png"]]);
         // Same enabled ids, linked ids and embedded id; only the bound object's contents differ.
@@ -207,11 +215,12 @@ describe("getModules with persona module links", () => {
     });
 
     it("counts only the chat's bound persona: not the tab's selection, not an unbound chat, not a deleted persona", async () => {
-        const { ids, chat, binding, collectionStore, settings, tabPersonaId, minaId, activePersona } = await boot();
+        const { ids, chat, binding, collectionStore, settings, tabPersonaId, tabPersona, minaId, activePersona } =
+            await boot();
         // At `j` (unbound) the view shows the tab's persona; its links never activate.
         chat.selectChat("c", "j");
         expect(activePersona.id).toBe(tabPersonaId);
-        collectionStore.updatePersona(tabPersonaId, { modules: ["plain"] });
+        tabPersona.modules = ["plain"];
         expect(ids()).toEqual(["global", "nsmod"]);
         expect(ids(refJ)).toEqual(["global", "nsmod"]);
         // Mina's links still follow the chat bound to her, selected or not.
@@ -233,23 +242,23 @@ describe("getModules with persona module links", () => {
     });
 
     it("sees a link change at once, through a mutation or a write to the record, and keys the links apart from the legacy ids", async () => {
-        const { ids, settings, collectionStore, minaId } = await boot();
+        const { ids, setLinks, collectionStore, mina } = await boot();
         // A linked text that is a namespace resolves nothing...
-        collectionStore.updatePersona(minaId, { modules: ["shared-ns"] });
+        setLinks(["shared-ns"]);
         expect(ids(refK)).toEqual(["global"]);
         // ...while the same enabled text resolves the module (with the old joined key, `global` +
         // `shared-ns` in either source read as one key and the first answer would have been served).
-        collectionStore.updatePersona(minaId, { modules: [] });
+        setLinks([]);
         collectionStore.setEnabledModules(["global", "shared-ns"]);
         expect(ids(refK)).toEqual(["global", "nsmod"]);
         collectionStore.setEnabledModules(["global"]);
         expect(ids(refK)).toEqual(["global"]);
 
         // The persona editor writes the record itself (as `largePortrait` is written).
-        const mina = settings.personas.find((persona) => persona.id === minaId)!;
-        mina.modules = [...(mina.modules ?? []), "plain"];
+        const persona = mina();
+        persona.modules = [...(persona.modules ?? []), "plain"];
         expect(ids(refK)).toEqual(["global", "plain"]);
-        mina.modules = mina.modules!.filter((id) => id !== "plain");
+        persona.modules = persona.modules.filter((id) => id !== "plain");
         expect(ids(refK)).toEqual(["global"]);
 
         // The legacy ids are keyed as a list, not a joined text: `a-b` and `a`,`b` are different keys.
@@ -260,7 +269,7 @@ describe("getModules with persona module links", () => {
     });
 
     it("a tracked read of getModules follows a link change by itself: the module effect needs no explicit dependency on the links", async () => {
-        const { ids, settings, collectionStore, binding, minaId } = await boot();
+        const { ids, setLinks, binding, mina } = await boot();
         // The probe and the flush after the boot's `vi.resetModules()`, in the stores' module
         // generation: a `flushSync` imported before it flushes another runtime instance's queue.
         const { createProbe } = await import("./reactiveProbe.svelte");
@@ -268,12 +277,11 @@ describe("getModules with persona module links", () => {
         // As the `$effect` in `stores.svelte.ts` (`moduleUpdate`) reads the links: through `getModules`.
         const probe = createProbe(() => ids());
         expect(probe.seen).toEqual([["global", "plain"]]);
-        collectionStore.updatePersona(minaId, { modules: [] });
+        setLinks([]);
         flushSync();
         expect(probe.seen.at(-1)).toEqual(["global"]);
         // The persona editor's write to the record is seen too.
-        const mina = settings.personas.find((persona) => persona.id === minaId)!;
-        mina.modules = ["plain"];
+        mina().modules = ["plain"];
         flushSync();
         expect(probe.seen.at(-1)).toEqual(["global", "plain"]);
         // And a binding change.
@@ -284,54 +292,49 @@ describe("getModules with persona module links", () => {
     });
 
     it("moduleUpdate clears the background embedding when the last module with one is unlinked", async () => {
-        const { modules, stores, collectionStore, minaId } = await boot();
+        const { modules, stores, mina } = await boot();
         modules.moduleUpdate();
         expect(get(stores.moduleBackgroundEmbedding)).toBe("\n<bg/>\n");
-        collectionStore.updatePersona(minaId, { modules: [] });
+        mina().modules = [];
         modules.moduleUpdate();
         expect(get(stores.moduleBackgroundEmbedding)).toBe("");
-        collectionStore.updatePersona(minaId, { modules: ["plain"] });
+        mina().modules = ["plain"];
         modules.moduleUpdate();
         expect(get(stores.moduleBackgroundEmbedding)).toBe("\n<bg/>\n");
     });
 });
 
-describe("updatePersona with modules", () => {
-    it("refuses a non-list and a list with a non-string, stores the canonical links, removes the field on undefined, and the server text equals the mirror", async () => {
-        const { sync, collectionStore, record, settings, refused, validation, minaId } = await boot();
-        const mina = () => plain(settings.personas.find((persona) => persona.id === minaId));
-        const stored = () => record("personas").find((persona: any) => persona.id === minaId);
-        // The boot's writes saved first: `refused` compares the server text across its own flush.
+describe("setPersonas with modules", () => {
+    it("refuses non-data, normalizes malformed links and saves the same links as the mirror", async () => {
+        const { sync, setLinks, record, settings, refused, validation, minaId, mina } = await boot();
+        const stored = () => record("personas").find((persona: { id: string }) => persona.id === minaId);
+        // Save boot writes before comparing server text across each refused mutation.
         await sync.flushResources();
         expect(stored().modules).toEqual(["plain", "global", "missing", "shared-ns", "mcpmod"]);
         expect(record("personas")).toEqual(plain(settings.personas));
-        await refused(
-            () => collectionStore.updatePersona(minaId, { modules: "plain" }),
-            validation.MutationValidationError,
-        );
-        await refused(
-            () => collectionStore.updatePersona(minaId, { modules: ["plain", 1] }),
-            validation.MutationValidationError,
-        );
-        await refused(
-            () => collectionStore.updatePersona(minaId, { modules: null }),
-            validation.MutationValidationError,
-        );
+        for (const invalid of [() => "plain", ["plain", 1n], [Number.NaN]]) {
+            await refused(() => setLinks(invalid), validation.MutationValidationError);
+        }
+        setLinks("plain");
+        expect(mina().modules).toEqual([]);
+        setLinks(["plain", 1]);
+        expect(mina().modules).toEqual(["plain"]);
+        setLinks(null);
+        expect(mina().modules).toEqual([]);
 
-        collectionStore.updatePersona(minaId, { modules: ["b", "a", "b", " ", "", "a"] });
+        setLinks(["b", "a", "b", " ", "", "a"]);
         expect(mina().modules).toEqual(["b", "a"]);
         await sync.flushResources();
         expect(stored().modules).toEqual(["b", "a"]);
-        // The server's normalized text is the client's projection.
         expect(record("personas")).toEqual(plain(settings.personas));
 
-        collectionStore.updatePersona(minaId, { modules: [] });
+        setLinks([]);
         expect(mina().modules).toEqual([]);
         await sync.flushResources();
         expect(stored().modules).toEqual([]);
 
-        collectionStore.updatePersona(minaId, { modules: undefined });
-        expect(mina()).not.toHaveProperty("modules");
+        setLinks(undefined);
+        expect(plain(mina())).not.toHaveProperty("modules");
         await sync.flushResources();
         expect(stored()).not.toHaveProperty("modules");
         expect(record("personas")).toEqual(plain(settings.personas));

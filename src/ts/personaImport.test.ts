@@ -238,7 +238,7 @@ describe("importUserPersona adds the persona through addPersona", () => {
 // started.
 describe("exportUserPersona", () => {
     it("exports the persona selected at its start, though the selection and the persona change while its icon is read", async () => {
-        const { persona, collectionStore, selection } = await boot();
+        const { persona, collectionStore, selection, settings } = await boot();
         const globalApi = await import("./globalApi.svelte");
         const { PngChunk } = await import("./pngChunk");
         const { selectPersona } = await import("./storage/selection.svelte");
@@ -268,7 +268,8 @@ describe("exportUserPersona", () => {
         expect(vi.mocked(globalApi.readImage).mock.calls).toEqual([["icon-a"]]);
         // While the icon is read: another persona is selected, and the exported one is edited.
         selectPersona("pb");
-        collectionStore.updatePersona("pa", { name: "Changed", personaPrompt: "changed", note: "changed" });
+        Object.assign(settings.personas[0], { name: "Changed", personaPrompt: "changed", note: "changed" });
+        expect(settings.personas[0].id).toBe("pa");
         expect(selection.personaId).toBe("pb");
         release();
         for (let i = 0; i < 100 && !settled; i++) {

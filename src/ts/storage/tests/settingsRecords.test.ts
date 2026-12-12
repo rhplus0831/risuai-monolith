@@ -399,13 +399,19 @@ describe("bulk writers notify once per record they change", () => {
         expect(notified).toEqual([]);
     });
 
-    it("updatePersona and updateModule commit a multi-field patch once; updateModule patches the live module in place", async () => {
+    it("setPersonas and updateModule each notify once for multiple fields and keep the live module in place", async () => {
         const { collectionStore, settings, countNotifications } = await boot();
         const moduleId = collectionStore.addModule({ name: "M", description: "d", lorebook: [] });
         const personaId = settings.personas[0].id;
         const retainedModule = settings.modules[0];
         const notified = countNotifications();
-        collectionStore.updatePersona(personaId, { name: "N", personaPrompt: "pp", note: "nn" });
+        collectionStore.setPersonas([{ id: personaId, name: "N", personaPrompt: "pp", note: "nn" }]);
+        expect(plain(settings.personas[0])).toMatchObject({
+            id: personaId,
+            name: "N",
+            personaPrompt: "pp",
+            note: "nn",
+        });
         expect(notified).toEqual(["personas"]);
         notified.length = 0;
         collectionStore.updateModule(moduleId, { name: "M2", description: "d2", custom: { a: 1 } });
