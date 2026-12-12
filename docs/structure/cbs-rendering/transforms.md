@@ -36,8 +36,9 @@ JWT + epoch, authenticated limiter; each route's contract is its registration's 
 
 - `POST /api/transform` and `POST /api/transform/continue` (`server/src/routes/transform.ts` `registerTransformRoutes`;
   `TransformRequest`, `TransformContinueRequest`, `TransformResponse`): the script transform's two calls, with
-  [confirmations](#transform-confirmations) and source elision on the first. `compressedJson` cuts a 30-message 200
-  answer to about a ninth of its bytes ([measured](../../reports/measurements/server/transform-response-2026-12-03.md)).
+  [confirmations](#transform-confirmations) and source elision on the first. `boundResponse` reuses measured entry JSON
+  for `compressedJsonText`. Compression cuts a 30-message 200 answer to about a ninth of its bytes
+  ([measured](../../reports/measurements/server/transform-response-2026-12-03.md)).
 - A 30-message transform miss spends about 3% of its time in per-target setup and the rest in each target's Lua and
   script stages, so its targets share only the scope load
   ([profiled](../../reports/measurements/server/transform-miss-profile-2026-12-03.md)).

@@ -13,7 +13,7 @@ import {
 } from "../../../shared/transform.ts";
 import { isValidResourceId, type ResourceStore } from "../data/resourceStore.ts";
 import { readJsonBody } from "../http/body.ts";
-import { compressedJson } from "../http/compressedJson.ts";
+import { compressedJsonText } from "../http/compressedJson.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import { characterVersionGoneBody } from "../jobs/effectiveCharacter.ts";
 import { CharacterVersionGoneError, ChatBindingError } from "../jobs/jobScope.ts";
@@ -258,7 +258,7 @@ export function parseTransformContinue(body: Record<string, unknown>): Transform
  * full { results } for non-cancelled targets; cancelling all pending targets releases the snapshot
  * without a run slot.
  * `same` belongs only to the first call (`server/src/prompt/transform.ts` partitionKnownResults).
- * Both routes send 200 answers through `compressedJson` and mark every answer `Cache-Control: no-store`.
+ * Both routes send 200 answers through `compressedJsonText` and mark every answer `Cache-Control: no-store`.
  * Authenticated before the 8 MiB body cap (`MAX_TRANSFORM_BODY_BYTES`, 413), rate-limited, the
  * resource epoch checked (412 `EpochMismatch`). Malformed bodies, including a knownKey other than
  * 64 lowercase hex characters or an invalid source/sourceDigest pair, are 400. Digest-only targets
@@ -298,7 +298,11 @@ export function registerTransformRoutes(
     const answer = async <T>(
         c: Parameters<MiddlewareHandler<AppEnv>>[0],
         parse: (body: Record<string, unknown>) => T | string,
-        run: (body: T, signal: AbortSignal, respond: (value: unknown) => Promise<Response>) => Promise<Response>,
+        run: (
+            body: T,
+            signal: AbortSignal,
+            respond: (value: unknown, serialize: () => string) => Promise<Response>,
+        ) => Promise<Response>,
     ) => {
         const read = await readJsonBody(c);
         if (!read.ok) {
@@ -316,7 +320,7 @@ export function registerTransformRoutes(
             return c.json({ error: "EpochMismatch", epoch: store.epoch() }, 412);
         }
         try {
-            return await run(body, c.req.raw.signal, (value) => compressedJson(c, value));
+            return await run(body, c.req.raw.signal, (_value, serialize) => compressedJsonText(c, serialize()));
         } catch (error) {
             if (error instanceof TransformUnavailableError) {
                 c.header("Retry-After", "5");

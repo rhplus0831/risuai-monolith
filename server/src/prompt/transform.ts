@@ -65,6 +65,7 @@ const MAX_ACTIVE = 4;
 const MAX_QUEUED = 32;
 /** Includes texts, emotions, correlation fields and JSON escaping on either call. */
 const MAX_RESPONSE_BYTES = MAX_TRANSFORM_REQUEST_TEXT_BYTES;
+const EMPTY_RESPONSE_JSON = JSON.stringify({ results: [] });
 /** Snapshots waiting for their second call across all clients. */
 const MAX_SNAPSHOTS = 16;
 /** Request-owned retained memory of one snapshot: its projection and each target's setup, copies and texts. */
@@ -205,17 +206,32 @@ function partitionKnownResults(
     };
 }
 
+type Respond<T> = (answer: TransformResponse, serialize: () => string) => Promise<T>;
+
 /** Reserve small refusals for every target before spending the response budget on full payloads. */
-function boundResponse(response: TransformResponse): TransformResponse {
+function boundResponse(response: TransformResponse) {
     const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+    // Keep at most one response's worth of measured JSON. An oversized batch can have many
+    // more bytes in cache hits than it can deliver.
+    let remaining = MAX_RESPONSE_BYTES;
+    const encoded = new Map<object, string>();
+    const measure = <T extends object>(entry: T) => {
+        const json = JSON.stringify(entry);
+        const size = Buffer.byteLength(json);
+        if (size <= remaining) {
+            encoded.set(entry, json);
+            remaining -= size;
+        }
+        return { entry, size };
+    };
     const refusal = (entry: { id: string }, size: number): TransformResult => ({
         id: entry.id,
         ok: false,
         error: "The render's texts are over the limit of one request",
-        ...(size + bytes({ results: [] }) > MAX_RESPONSE_BYTES ? { permanent: true } : {}),
+        ...(size + EMPTY_RESPONSE_JSON.length > MAX_RESPONSE_BYTES ? { permanent: true } : {}),
     });
-    const results = response.results.map((entry) => ({ entry, size: bytes(entry) }));
-    const pending = response.pending?.map((entry) => ({ entry, size: bytes(entry) }));
+    const results = response.results.map(measure);
+    const pending = response.pending?.map(measure);
     let used = bytes({
         ...response,
         results: [...results, ...(pending ?? [])].map(({ entry, size }) => refusal(entry, size)),
@@ -237,7 +253,18 @@ function boundResponse(response: TransformResponse): TransformResponse {
             else bounded.results.push(refusal(entry, size));
         }
     }
-    return bounded;
+    // Assemble after pending refusals have pruned the snapshot. Each fragment is JSON.stringify
+    // output, including refusals and any accepted entry that did not fit in the temporary map.
+    const serialize = () => {
+        const { results, pending, ...rest } = bounded;
+        const encode = (entry: object) => encoded.get(entry) ?? JSON.stringify(entry);
+        const fields = [`"results":[${results.map(encode).join(",")}]`];
+        const metadata = JSON.stringify(rest).slice(1, -1);
+        if (metadata) fields.push(metadata);
+        if (pending) fields.push(`"pending":[${pending.map(encode).join(",")}]`);
+        return `{${fields.join(",")}}`;
+    };
+    return { bounded, serialize };
 }
 
 /**
@@ -867,18 +894,14 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         };
     };
 
-    const transform = async <T>(
-        request: TransformRequest,
-        signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<T>,
-    ): Promise<T> => {
+    const transform = async <T>(request: TransformRequest, signal: AbortSignal, respond: Respond<T>): Promise<T> => {
         const life = admit();
         const unlink = link(signal, life.controller);
         let kept: Snapshot | null = null;
         let reservation: ReturnType<typeof reservationFor> | null = null;
         let release: (() => void) | null = null;
         const answer = async (response: TransformResponse) => {
-            const bounded = boundResponse(response);
+            const { bounded, serialize } = boundResponse(response);
             if (kept) {
                 const ids = new Set(bounded.pending?.map((entry) => entry.id));
                 for (const id of kept.runs.keys()) if (!ids.has(id)) kept.runs.delete(id);
@@ -890,7 +913,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 }
             }
             stillValid(life);
-            const result = await respond(bounded);
+            const result = await respond(bounded, serialize);
             stillValid(life);
             return result;
         };
@@ -1066,7 +1089,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
     const resume = async <T>(
         request: TransformContinueRequest,
         signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<T>,
+        respond: Respond<T>,
     ): Promise<T> => {
         admitCheck();
         const snapshot = snapshots.get(request.snapshotId);
@@ -1097,7 +1120,8 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         try {
             // Cancellation must free snapshots even when all render slots are occupied.
             // This acknowledgement has no variable payload and never needs compression.
-            if (request.texts.every((entry) => "cancelled" in entry)) return await respond({ results: [] });
+            if (request.texts.every((entry) => "cancelled" in entry))
+                return await respond({ results: [] }, () => EMPTY_RESPONSE_JSON);
             try {
                 release = await acquire(life);
             } catch (error) {
@@ -1121,7 +1145,8 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 }
             }
             stillValid(life);
-            const result = await respond(boundResponse({ results }));
+            const { bounded, serialize } = boundResponse({ results });
+            const result = await respond(bounded, serialize);
             stillValid(life);
             return result;
         } finally {
@@ -1144,28 +1169,20 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
 
     /** HTTP callers build their response buffer before the render's finally releases its slot. */
     function serveTransform(request: TransformRequest, signal: AbortSignal): Promise<TransformResponse>;
-    function serveTransform<T>(
-        request: TransformRequest,
-        signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<T>,
-    ): Promise<T>;
+    function serveTransform<T>(request: TransformRequest, signal: AbortSignal, respond: Respond<T>): Promise<T>;
     function serveTransform(
         request: TransformRequest,
         signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<unknown> = async (answer) => answer,
+        respond: Respond<unknown> = async (answer) => answer,
     ) {
         return track(transform(request, signal, respond));
     }
     function serveResume(request: TransformContinueRequest, signal: AbortSignal): Promise<TransformResponse>;
-    function serveResume<T>(
-        request: TransformContinueRequest,
-        signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<T>,
-    ): Promise<T>;
+    function serveResume<T>(request: TransformContinueRequest, signal: AbortSignal, respond: Respond<T>): Promise<T>;
     function serveResume(
         request: TransformContinueRequest,
         signal: AbortSignal,
-        respond: (answer: TransformResponse) => Promise<unknown> = async (answer) => answer,
+        respond: Respond<unknown> = async (answer) => answer,
     ) {
         return track(resume(request, signal, respond));
     }

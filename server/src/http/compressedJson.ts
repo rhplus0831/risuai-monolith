@@ -81,8 +81,12 @@ export function pickEncoding(header: string | undefined): ResponseEncoding | nul
  * middleware sets after the handler (`Cache-Control`, rate limits, `Connection`) are kept.
  */
 export async function compressedJson(c: Context, value: unknown, status: 200 | 202 = 200): Promise<Response> {
+    return compressedJsonText(c, JSON.stringify(value), status);
+}
+
+/** The same negotiation for routes that already serialized their answer to enforce a byte limit. */
+export async function compressedJsonText(c: Context, text: string, status: 200 | 202 = 200): Promise<Response> {
     c.header("Vary", "Accept-Encoding", { append: true });
-    const text = JSON.stringify(value);
     // UTF-8 never takes fewer bytes than UTF-16 code units, so only a short text needs counting.
     const large = text.length >= COMPRESS_MIN_BYTES || Buffer.byteLength(text) >= COMPRESS_MIN_BYTES;
     const encoding = large ? pickEncoding(c.req.header("accept-encoding")) : null;
