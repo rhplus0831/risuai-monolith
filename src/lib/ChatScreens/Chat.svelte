@@ -137,7 +137,7 @@
     import { v4 as uuidv4, v4 } from "uuid";
     import { language } from "../../lang";
     import { isChatBusy } from "src/ts/process/chatStatus.svelte";
-    import { alertConfirm, alertSelect, alertError, alertInput, alertRequestData } from "../../ts/alert";
+    import { alertConfirm, alertSelect, alertError, alertInput, alertNormal, alertRequestData } from "../../ts/alert";
     import {
         ParseMarkdown,
         risuChatParser,
