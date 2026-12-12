@@ -1,6 +1,5 @@
 import { defineConfig, normalizePath, transformWithOxc, type Plugin } from "vite";
 import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
-import wasm from "vite-plugin-wasm";
 import strip from "@rollup/plugin-strip";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
@@ -72,14 +71,8 @@ export default defineConfig(({ command, mode }) => {
             boundedImageResources,
             svelte({
                 preprocess: vitePreprocess(),
-                onwarn: (warning, handler) => {
-                    // disable a11y warnings
-                    if (warning.code.startsWith("a11y-")) return;
-                    handler(warning);
-                },
             }),
             tailwindcss(),
-            wasm(),
             clientDiagnostics,
             command === "build"
                 ? {

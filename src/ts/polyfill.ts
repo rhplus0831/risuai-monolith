@@ -1,4 +1,3 @@
-import { ReadableStream, WritableStream, TransformStream } from "web-streams-polyfill";
 import { Buffer as BufferPolyfill } from "buffer";
 import { polyfill as dragPolyfill } from "mobile-drag-drop";
 import { scrollBehaviourDragImageTranslateOverride } from "mobile-drag-drop/scroll-behaviour";
@@ -6,13 +5,10 @@ import rfdc from "rfdc";
 import { isIOS } from "./platform";
 
 /**
- * The globals the app assumes, installed by this module's side effects: `safeStructuredClone`, `Buffer` (replaced
- * unconditionally), and the `WritableStream`, `ReadableStream`, and `TransformStream` ponyfills (only where the global
- * is nullish). On iOS, or without native drag and drop, it also sets `globalThis.polyfilledDragDrop` and then applies
- * the `mobile-drag-drop` polyfill; an error in the detection or the installation is ignored, and a partial effect is
- * not rolled back. `src/main.ts` imports this module first, so the app graph loads with the globals in place; this
- * module's own dependencies evaluate before the assignments. `src/vite-env.d.ts` declares `Buffer` and
- * `safeStructuredClone`.
+ * This module installs `safeStructuredClone` and replaces the global `Buffer`. The build targets have native streams.
+ * On iOS or without native drag and drop, it applies `mobile-drag-drop`. Errors during detection or installation
+ * are ignored and partial effects remain. `src/main.ts` imports this module first so the globals are available
+ * before the app graph loads. `src/vite-env.d.ts` declares `Buffer` and `safeStructuredClone`.
  */
 
 const rfdcClone = rfdc({
@@ -49,8 +45,3 @@ try {
 globalThis.safeStructuredClone = safeStructuredClone;
 
 globalThis.Buffer = BufferPolyfill;
-globalThis.WritableStream = globalThis.WritableStream ?? WritableStream;
-//@ts-expect-error ponyfill ReadableStream type is incompatible with globalThis.ReadableStream
-globalThis.ReadableStream = globalThis.ReadableStream ?? ReadableStream;
-//@ts-expect-error ponyfill TransformStream type is incompatible with globalThis.TransformStream
-globalThis.TransformStream = globalThis.TransformStream ?? TransformStream;

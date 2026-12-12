@@ -1,13 +1,19 @@
 import "./ts/polyfill";
-import "core-js/actual";
+// APIs beyond Vite's browser baseline used by drafts, memory views, PDF.js, Monaco and memory run queries.
+import "core-js/modules/es.array.to-reversed";
+import "core-js/modules/es.array.to-sorted";
+import "core-js/modules/es.promise.try";
+import "core-js/modules/es.promise.with-resolvers";
+import "core-js/modules/es.symbol.dispose";
+import "core-js/modules/web.url-search-params.size";
 import { mount } from "svelte";
 import { isNodeServer } from "./ts/platform";
 import NodeServerRequired from "./lib/Others/NodeServerRequired.svelte";
 
 /**
- * The client entry (`index.html`). `./ts/polyfill` stays ahead of the other entry imports, `core-js/actual` next: its
- * own dependencies evaluate first, and its globals (`safeStructuredClone`, `Buffer`, and the rest) are in place before
- * the app graph loads. A failed chunk load (`vite:preloadError`) alerts the user to refresh.
+ * The client entry (`index.html`). Keep `./ts/polyfill` first and the required core-js modules next so
+ * `safeStructuredClone`, `Buffer` and the browser polyfills are in place before the app graph loads.
+ * A failed chunk load (`vite:preloadError`) alerts the user to refresh.
  *
  * `isNodeServer` (`src/ts/platform.ts`) picks the path. Served by the self-host server, the app starts through the
  * dynamic `./boot` import. Otherwise only `NodeServerRequired` mounts and `#preloading` is removed: the app graph
