@@ -71,8 +71,12 @@ describe("ThanksPage", () => {
             "https://sv.risuai.xyz/patreon/list",
             expect.objectContaining({ method: "GET" }),
         );
-        expect(page.textContent).toContain("Gold Name");
-        expect(page.textContent).toContain("Copper Name");
+        const names = (tier: string) =>
+            [...page.querySelectorAll("h3")]
+                .find((heading) => heading.textContent === tier)
+                ?.nextElementSibling?.textContent?.trim();
+        expect(names("Supporter V")).toBe("Gold Name");
+        expect(names("Supporter I")).toBe("Copper Name");
         expect(page.textContent).not.toContain(language.supporterListLoadFailed);
     });
 });

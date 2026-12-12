@@ -1,10 +1,11 @@
 import { flushSync, mount, unmount } from "svelte";
 import { expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertError } from "src/ts/alert";
 import { readStorageReport } from "src/ts/storage/assetLifecycleClient";
 import { repairDataHealth, scanDataHealth } from "src/ts/storage/dataHealthClient";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import type { DataHealthReport } from "../../../../../shared/dataHealth.ts";
 import StorageSettings from "../StorageSettings.svelte";
@@ -29,7 +30,9 @@ vi.mock(
         }) satisfies typeof import("src/ts/storage/dataHealthClient"),
 );
 
-it("shows Data Health in Storage, scans, and applies only the confirmed repair", async ({ onTestFinished }) => {
+it("shows Data Health and waits for a successful save before applying the confirmed repair", async ({
+    onTestFinished,
+}) => {
     vi.useFakeTimers();
     onTestFinished(() => {
         vi.restoreAllMocks();
@@ -79,7 +82,14 @@ it("shows Data Health in Storage, scans, and applies only the confirmed repair",
         repaired: { remove_orphan_chats: 1 },
         report: afterRepair,
     });
-    const flush = vi.spyOn(resourceSync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
+    const saving = deferred();
+    const flush = vi
+        .spyOn(resourceSync, "flushResources")
+        .mockImplementationOnce(async () => {
+            await saving.promise;
+            throw new Error("Pending changes could not be saved");
+        })
+        .mockResolvedValue({ discarded: [], refused: [] });
 
     const target = document.createElement("div");
     document.body.append(target);
@@ -116,7 +126,7 @@ it("shows Data Health in Storage, scans, and applies only the confirmed repair",
     orphanCheckbox.click();
     flushSync();
     expect(button(copy.repair).disabled).toBe(false);
-    vi.mocked(alertConfirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.mocked(alertConfirm).mockResolvedValueOnce(false).mockResolvedValue(true);
     button(copy.repair).click();
     await settle();
     expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(copy.confirm);
@@ -126,6 +136,21 @@ it("shows Data Health in Storage, scans, and applies only the confirmed repair",
     button(copy.repair).click();
     await settle();
     expect(flush).toHaveBeenCalledExactlyOnceWith();
+    expect(button(copy.repair).disabled).toBe(true);
+    expect(orphanCheckbox.disabled).toBe(true);
+    expect(repairDataHealth).not.toHaveBeenCalled();
+
+    saving.resolve();
+    await settle();
+    expect(alertError).toHaveBeenCalledExactlyOnceWith("Error: Pending changes could not be saved");
+    expect(repairDataHealth).not.toHaveBeenCalled();
+    expect(button(copy.scan).disabled).toBe(false);
+    expect(button(copy.repair).disabled).toBe(false);
+    expect(orphanCheckbox.checked).toBe(true);
+
+    button(copy.repair).click();
+    await settle();
+    expect(flush).toHaveBeenCalledTimes(2);
     expect(repairDataHealth).toHaveBeenCalledExactlyOnceWith({ actions: ["remove_orphan_chats"] }, "scan-epoch");
     expect(section.textContent).toContain(copy.snapshotCreated.replace("{id}", "safety-snapshot"));
     expect(section.textContent).not.toContain("orphan-id");
