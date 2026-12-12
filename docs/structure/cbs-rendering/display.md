@@ -65,9 +65,11 @@ edits.
    ([Shared styles](#shared-styles)). Eligible rows reuse it on remount from `finishedRows` (the `ChatBody` header),
    gated by `Chat.svelte`'s `displayCbsReady`.
 
-- On a windowed chat `matcherArg.chatID` stays the held offset; the client adds `absoluteChatIndex` and `totalMessages`
-  ([`chatCoordinates`](../chat-store.md#selection)) and loads the chat (`ensureFullChatLoaded`) before a
-  `displayPrePass` or `ParseMarkdown` style that `isCbsHistoryFree` cannot prove.
+- On a windowed chat `matcherArg.chatID` stays the held offset. The client reads missing `absoluteChatIndex` and
+  `totalMessages` on demand ([`chatCoordinates`](../chat-store.md#selection)) and loads the chat
+  (`ensureFullChatLoaded`) before a `displayPrePass` or `ParseMarkdown` style that `isCbsHistoryFree` cannot prove. A
+  style uses held rows while this tab streams into the chat or has unacknowledged work. Mounted rows refresh after the
+  deferred read succeeds.
 - While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
   keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
   `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an

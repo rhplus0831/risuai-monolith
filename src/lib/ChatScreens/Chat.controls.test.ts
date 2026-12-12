@@ -574,32 +574,43 @@ it.each(["stream", "unacknowledged edit"] as const)(
     },
 );
 
-it("keeps refused style history reads on held rows until work settles, without loading again for each chunk", async () => {
+it.each(["stream", "unacknowledged edit"] as const)("defers style history reads until %s settles", async (work) => {
     vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(0);
     const source = `<risu-style>${Buffer.from('.proof { --history: "{{previouschatlog::0}}"; }').toString("hex")}</risu-style>`;
     const fixture = await windowedRow(source);
-    chatStore.setMessageText(ref, "held-user", "Held user.");
+    if (work === "stream")
+        chatStore.applyServerGeneration(ref, {
+            jobId: "history-reader",
+            messageId: "message",
+            generationId: "style-history",
+            text: source,
+            seq: 1,
+        });
+    else chatStore.setMessageText(ref, "held-user", "Held user.");
     await render("off", { message: source, idx: 1 });
     await finishDisplay();
     expect(target.querySelector(".chattext style")?.textContent).toContain('"Held user."');
-    expect(fixture.fullReads()).toBe(1);
+    expect.soft(fixture.fullReads()).toBe(0);
     for (const chunk of ["one", "two"]) {
         instance.updateRow({ message: `${source}${chunk}` });
         await finishDisplay();
         expect(target.querySelector(".chattext style")?.textContent).toContain('"Held user."');
     }
-    expect.soft(fixture.fullReads()).toBe(1);
-    const pending = chatStore.takeChatWork(new Set());
-    chatStore.ackChatWork(
-        pending,
-        pending.groups.map((group) => ({
-            characterId: group.characterId,
-            id: group.chatId,
-            revision: "00000000-0000-0000-0000-000000000000:1:2",
-        })),
-        [],
-    );
-    expect(chatStore.chatHasUnackedWork(ref)).toBe(false);
+    expect.soft(fixture.fullReads()).toBe(0);
+    if (work === "stream") chatStore.endServerJob("history-reader");
+    else {
+        const pending = chatStore.takeChatWork(new Set());
+        chatStore.ackChatWork(
+            pending,
+            pending.groups.map((group) => ({
+                characterId: group.characterId,
+                id: group.chatId,
+                revision: "00000000-0000-0000-0000-000000000000:1:2",
+            })),
+            [],
+        );
+        expect(chatStore.chatHasUnackedWork(ref)).toBe(false);
+    }
     // Drain both controlled frames used by settled display recovery.
     flushSync();
     await vi.advanceTimersByTimeAsync(16);
@@ -607,7 +618,7 @@ it("keeps refused style history reads on held rows until work settles, without l
     await vi.advanceTimersByTimeAsync(16);
     await finishDisplay();
     expect(target.querySelector(".chattext style")?.textContent).toContain('"Older user."');
-    expect(fixture.fullReads()).toBe(2);
+    expect(fixture.fullReads()).toBe(1);
 });
 
 it("retries a refused history load when the held window changes without a new text chunk", async () => {

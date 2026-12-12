@@ -1132,6 +1132,7 @@ export interface simpleCharacterArgument {
 }
 
 function parseThoughtsAndTools(data: string) {
+    if (!data.includes("<Thoughts>") && !data.includes("<tool_call>")) return data;
     // A complete outer block keeps its nested markup. An incomplete one leaves
     // complete children visible, even while the rest of a message is streaming.
     const stack: number[] = [];
@@ -1178,8 +1179,8 @@ function parseThoughtsAndTools(data: string) {
  *    so Markdown and the sanitizer leave that CSS alone; the trim step scopes any ordinary styles too;
  * 6. Markdown (`renderHighlightableMarkdown`), in `normal` and `notrim` modes only;
  * 7. before return in every mode, inspect ordinary and decoded hex style bodies. If the selected chat is
- *    windowed and any body is unproven, await a full read coalesced per chat. A refused load leaves evaluation
- *    on held rows; unchanged busy work never retries per chunk. Work/window changes retry once idle, and
+ *    windowed and any body is unproven, await a full read coalesced per chat. Busy chats and refused loads
+ *    leave evaluation on held rows. Work/window changes retry once idle, and
  *    successful hydration refreshes affected mounted rows, including their streaming style caches. This also
  *    covers `notrim`: ChatBody trims it later, and the trim CBS-parses each style for the selected chat;
  * 8. `trimMarkdown`, except in `notrim`, which answers the Markdown output unsanitized.
@@ -1454,7 +1455,7 @@ function loadStyleHistory(
 ): Promise<void> | undefined {
     if (admission.flight) return admission.flight;
     if (!state.active || !(state.window?.hasOlder || state.window?.hasNewer)) return;
-    if (admission.attempted >= 0 && (state.busy || admission.attempted === admission.version)) return;
+    if (state.busy || admission.attempted === admission.version) return;
     admission.attempted = admission.version;
     admission.flight = ensureFullChatLoaded(admission.ref)
         .then(
@@ -1647,8 +1648,9 @@ export function trimMarkdown(data: string, metadata?: MarkdownRenderMetadata) {
     }
 
     restoreRenderStyles(root, metadata);
-    noteRenderText(root.innerHTML, metadata);
-    return root.innerHTML;
+    const html = root.innerHTML;
+    noteRenderText(html, metadata);
+    return html;
 }
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -1710,7 +1712,7 @@ export function trimMarkdownSharingStyles(
         return { html: "", styles: [] };
     }
     restoreRenderStyles(root, metadata);
-    noteRenderText(root.innerHTML, metadata);
+    if (metadata) noteRenderText(root.innerHTML, metadata);
     prepare?.(root);
     const styles: ChatStyle[] = [];
     for (const style of Array.from(root.querySelectorAll("style"))) {
