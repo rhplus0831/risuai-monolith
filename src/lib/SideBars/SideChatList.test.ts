@@ -191,10 +191,30 @@ afterEach(async () => {
 
 const byChaId = (chaId: string) => characterList().find((entry) => entry?.chaId === chaId)!;
 
+function pressWithDeferredConfirmation(control: HTMLElement) {
+    let answer!: (confirmed: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => (answer = resolve));
+    vi.mocked(alertConfirm).mockClear().mockReturnValueOnce(pending);
+    control.click();
+    return answer;
+}
+
 function renderSide(chaId: string) {
     const target = document.createElement("div");
     document.body.appendChild(target);
-    mounted.push(mount(SideChatList, { target, props: { chara: byChaId(chaId) } }));
+    // Sidebar passes the selected character reactively, including while a dialog is open.
+    const selected = writable(byChaId(chaId));
+    const chara = fromStore(selected);
+    mounted.push(
+        mount(SideChatList, {
+            target,
+            props: {
+                get chara() {
+                    return chara.current;
+                },
+            },
+        }),
+    );
     flushSync();
     const newChat = () =>
         [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === language.newChat)!;
@@ -207,7 +227,7 @@ function renderSide(chaId: string) {
     };
     /** The options button of the row showing `name`. */
     const options = (name: string) => rowButtons(name)[0];
-    return { target, newChat, options, rowButtons };
+    return { target, selected, newChat, options, rowButtons };
 }
 
 function renderModal() {
@@ -507,77 +527,75 @@ describe("a chat whose folder does not exist", () => {
         ];
         setChatMeta({ chaId: "c", chatId: "k" }, { folderId: "b" });
         setChatMeta({ chaId: "c", chatId: "j" }, { folderId: "a" });
-        let confirm!: (value: boolean) => void;
-        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirm = resolve)));
         const { target } = renderSide("c");
         const folderB = target.querySelector<HTMLElement>('[data-risu-chat-folder-idx="1"]')!;
         expect(folderB.textContent).toContain("Folder B");
-        const trash = [...folderB.querySelector("button")!.querySelectorAll<HTMLElement>('[role="button"]')][2];
-        trash.click();
-        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalledWith(`${language.removeConfirm}Folder B`));
+        const confirm = pressWithDeferredConfirmation(
+            folderB.querySelector<HTMLElement>('[role="button"]:has(svg.lucide-trash)')!,
+        );
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(`${language.removeConfirm}Folder B`);
 
         const unset = vi.spyOn(chatStore, "setChatMeta");
+        onTestFinished(() => unset.mockRestore());
         // Another tab's folder arrives at the front while the confirm is open.
         byChaId("c").chatFolders = [{ id: "x", name: "Folder X", folded: false }, ...byChaId("c").chatFolders];
         flushSync();
         confirm(true);
-        await vi.waitFor(() => expect(byChaId("c").chatFolders.map((folder) => folder.id)).toEqual(["x", "a"]));
+        await tick();
+        expect(byChaId("c").chatFolders.map((folder) => folder.id)).toEqual(["x", "a"]);
         expect(unset).toHaveBeenCalledWith({ chaId: "c", chatId: "k" }, {}, ["folderId"], "write", "b");
         expect(chatEntry({ chaId: "c", chatId: "k" })).not.toHaveProperty("folderId");
         expect(chatEntry({ chaId: "c", chatId: "j" })?.folderId).toBe("a");
     });
 
-    it("a folder delete confirmed after the selection moved to another character changes only the first", async () => {
-        byChaId("c").chatFolders = [{ id: "same", name: "Shared", folded: false }];
-        byChaId("g").chatFolders = [{ id: "same", name: "Shared", folded: false }];
-        setChatMeta({ chaId: "c", chatId: "k" }, { folderId: "same" });
-        setChatMeta({ chaId: "g", chatId: "gk" }, { folderId: "same" });
-        let confirm!: (value: boolean) => void;
-        vi.mocked(alertConfirm).mockImplementationOnce(() => new Promise<boolean>((resolve) => (confirm = resolve)));
-        const target = document.createElement("div");
-        document.body.appendChild(target);
-        // The selected character as `Sidebar.svelte` passes it, read through the prop at each access.
-        let selected = byChaId("c");
-        mounted.push(
-            mount(SideChatList, {
-                target,
-                props: {
-                    get chara() {
-                        return selected;
-                    },
-                },
-            }),
+    it("deletes only the original owner's folder after switching to another character during confirmation", async () => {
+        installFlatDatabaseWithChats({
+            characters: ["c", "d"].map((chaId) => ({
+                chaId,
+                type: "character",
+                name: chaId,
+                chatFolders: [{ id: "same", name: `Folder ${chaId}`, folded: false }],
+                chats: [chat("k", { folderId: "same" })],
+            })),
+        });
+        const { target, selected } = renderSide("c");
+        const folder = () => target.querySelector<HTMLElement>('[data-risu-chat-folder-idx="0"]')!;
+        const confirm = pressWithDeferredConfirmation(
+            folder().querySelector<HTMLElement>('[role="button"]:has(svg.lucide-trash)')!,
         );
-        flushSync();
-        const folder = target.querySelector<HTMLElement>('[data-risu-chat-folder-idx="0"]')!;
-        [...folder.querySelector("button")!.querySelectorAll<HTMLElement>('[role="button"]')][2].click();
-        await vi.waitFor(() => expect(alertConfirm).toHaveBeenCalled());
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(`${language.removeConfirm}Folder c`);
 
-        selected = byChaId("g");
+        selected.set(byChaId("d"));
+        flushSync();
+        expect(folder().textContent).toContain("Folder d");
         confirm(true);
-        await vi.waitFor(() => expect(byChaId("c").chatFolders).toEqual([]));
+        await tick();
+        expect(byChaId("c").chatFolders).toEqual([]);
         expect(chatEntry({ chaId: "c", chatId: "k" })).not.toHaveProperty("folderId");
-        expect(byChaId("g").chatFolders.map((entry) => entry.id)).toEqual(["same"]);
-        expect(chatEntry({ chaId: "g", chatId: "gk" })?.folderId).toBe("same");
+        expect(byChaId("d").chatFolders).toEqual([{ id: "same", name: "Folder d", folded: false }]);
+        expect(chatEntry({ chaId: "d", chatId: "k" })?.folderId).toBe("same");
     });
 });
 
 // The folder color dialogs resolve the character and the folder by the ids captured before the
 // first dialog, never by the row's `#each` item or `chara`.
 describe("a folder color chosen while the folders change", () => {
-    /** The first dialog answers "change color" at once; the color list waits for `pick`. */
-    function holdColorDialog() {
+    /** Enter the color picker and leave its answer pending while the test changes the selection or folders. */
+    async function openColorDialog(target: HTMLElement, index: number) {
         let pick!: (value: string) => void;
-        vi.mocked(alertSelect).mockClear();
         vi.mocked(alertSelect)
+            .mockClear()
             .mockImplementationOnce(async () => "0")
             .mockImplementationOnce(() => new Promise<string>((resolve) => (pick = resolve)));
-        return (color: string) => pick(color === "" ? "" : String(["red", "green", "blue"].indexOf(color)));
-    }
-    const colorButton = (target: HTMLElement, index: number) => {
         const folder = target.querySelector<HTMLElement>(`[data-risu-chat-folder-idx="${index}"]`)!;
-        return [...folder.querySelector("button")!.querySelectorAll<HTMLElement>('[role="button"]')][0];
-    };
+        folder.querySelector<HTMLElement>('[role="button"]:has(svg.lucide-menu)')!.click();
+        await tick();
+        expect(alertSelect).toHaveBeenCalledTimes(2);
+        return async (color: string) => {
+            pick(color === "" ? "" : String(["red", "green", "blue"].indexOf(color)));
+            await tick();
+        };
+    }
     const colors = (chaId: string) => byChaId(chaId).chatFolders.map((folder) => [folder.id, folder.color]);
 
     it.each([
@@ -585,13 +603,9 @@ describe("a folder color chosen while the folders change", () => {
         ["red", "red"],
     ])("applies only a color choice and keeps the existing color on dismissal (%s)", async (choice, expected) => {
         byChaId("c").chatFolders = [{ id: "a", name: "Folder A", folded: false, color: "blue" }];
-        const pick = holdColorDialog();
         const { target } = renderSide("c");
-        colorButton(target, 0).click();
-        await tick();
-        expect(alertSelect).toHaveBeenCalledTimes(2);
-        pick(choice);
-        await tick();
+        const pick = await openColorDialog(target, 0);
+        await pick(choice);
         expect(colors("c")).toEqual([["a", expected]]);
     });
 
@@ -600,15 +614,12 @@ describe("a folder color chosen while the folders change", () => {
             { id: "a", name: "Folder A", folded: false },
             { id: "b", name: "Folder B", folded: false },
         ];
-        const pick = holdColorDialog();
         const { target } = renderSide("c");
-        colorButton(target, 1).click();
-        await vi.waitFor(() => expect(alertSelect).toHaveBeenCalledTimes(2));
+        const pick = await openColorDialog(target, 1);
 
         byChaId("c").chatFolders = [{ id: "x", name: "Folder X", folded: false }, ...byChaId("c").chatFolders];
         flushSync();
-        pick("green");
-        await vi.waitFor(() => expect(colors("c")).toContainEqual(["b", "green"]));
+        await pick("green");
         expect(colors("c")).toEqual([
             ["x", undefined],
             ["a", undefined],
@@ -621,47 +632,26 @@ describe("a folder color chosen while the folders change", () => {
             { id: "a", name: "Folder A", folded: false },
             { id: "b", name: "Folder B", folded: false },
         ];
-        const pick = holdColorDialog();
         const { target } = renderSide("c");
-        colorButton(target, 0).click();
-        await vi.waitFor(() => expect(alertSelect).toHaveBeenCalledTimes(2));
+        const pick = await openColorDialog(target, 0);
 
         byChaId("c").chatFolders = byChaId("c").chatFolders.filter((folder) => folder.id !== "a");
         flushSync();
-        pick("red");
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        flushSync();
+        await pick("red");
         expect(colors("c")).toEqual([["b", undefined]]);
     });
 
     it("recolors the first character's folder after the selection moved to another character", async () => {
         byChaId("c").chatFolders = [{ id: "same", name: "Shared", folded: false }];
         byChaId("g").chatFolders = [{ id: "same", name: "Shared G", folded: false }];
-        const pick = holdColorDialog();
-        const target = document.createElement("div");
-        document.body.appendChild(target);
-        // The selected character as `Sidebar.svelte` passes it: a reactive prop.
-        const selected = writable(byChaId("c"));
-        const chara = fromStore(selected);
-        mounted.push(
-            mount(SideChatList, {
-                target,
-                props: {
-                    get chara() {
-                        return chara.current;
-                    },
-                },
-            }),
-        );
-        flushSync();
-        colorButton(target, 0).click();
-        await vi.waitFor(() => expect(alertSelect).toHaveBeenCalledTimes(2));
+        const { target, selected } = renderSide("c");
+        const pick = await openColorDialog(target, 0);
 
         selected.set(byChaId("g"));
         flushSync();
         expect(target.querySelector('[data-risu-chat-folder-idx="0"]')!.textContent).toContain("Shared G");
-        pick("blue");
-        await vi.waitFor(() => expect(colors("c")).toEqual([["same", "blue"]]));
+        await pick("blue");
+        expect(colors("c")).toEqual([["same", "blue"]]);
         expect(colors("g")).toEqual([["same", undefined]]);
     });
 });
@@ -1096,21 +1086,7 @@ describe("the chat list filter", () => {
     });
 
     it("resets when the character changes, not when the server replaces the same character's record", () => {
-        const target = document.createElement("div");
-        document.body.appendChild(target);
-        const selected = writable(byChaId("c"));
-        const chara = fromStore(selected);
-        mounted.push(
-            mount(SideChatList, {
-                target,
-                props: {
-                    get chara() {
-                        return chara.current;
-                    },
-                },
-            }),
-        );
-        flushSync();
+        const { target, selected } = renderSide("c");
         type(target, "boat");
         applyRawCharacter("c", { ...JSON.parse(JSON.stringify(byChaId("c"))), name: "C refreshed" });
         selected.set(byChaId("c"));
@@ -1311,14 +1287,6 @@ describe("trash actions in the chat lists", () => {
         }
 
         const trashCount = (target: HTMLElement) => button(target, "Trash")!.textContent?.match(/\d+/)?.[0];
-
-        function pressWithDeferredConfirmation(control: HTMLButtonElement) {
-            let answer!: (confirmed: boolean) => void;
-            const pending = new Promise<boolean>((resolve) => (answer = resolve));
-            vi.mocked(alertConfirm).mockClear().mockReturnValueOnce(pending);
-            control.click();
-            return answer;
-        }
 
         const deleteRequests = () =>
             server.requests
