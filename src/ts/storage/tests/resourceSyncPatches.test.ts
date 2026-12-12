@@ -680,35 +680,42 @@ describe("lost acknowledgements", () => {
         expect(reads()).toBe(0);
     });
 
-    it("recognizes a lost acknowledgement of a character patch on the retry's 409 by JSON value (the server keeps its key order): no reload, no notice", async () => {
-        const { fake, sync, live, character, record, revision, ops, agree, noNotice } = await boot();
-        const element = character("c");
-        // No feed echo: it would settle the lost write before the retry (the 409 path is tested here).
-        live.paused = true;
-        fake.dropNextBatchResponse = true;
-        // The edit moves `desc` to the end of the local record and changes `name`; the server's
-        // record keeps `desc` where it was: same value, different text.
-        const desc = element.desc;
-        delete element.desc;
-        element.desc = desc;
-        element.name = "lost";
-        const flushing = sync.flushResources();
-        // The answer is lost; the flush waits out its backoff before the retry.
+    it("saves a revert on the revision of a lost character patch when the retry reads the same value in a different key order", async () => {
+        const h = await boot();
+        // Pause the feed so the retry has to read the server's copy after a 409.
+        h.live.paused = true;
+        h.fake.dropNextBatchResponse = true;
+        const base = h.revision("characters", "c");
+        const { desc, ...rest } = h.projected();
+        const saved = rest.name;
+        // Replacing the record moves `desc` to the end. A delete and re-add on the proxy keeps its position.
+        expect(h.characterStore.replaceCharacterFields({ ...rest, name: "lost", desc })).toBe(true);
+        const flushing = h.sync.flushResources();
         await vi.advanceTimersByTimeAsync(0);
-        expect(ops()).toEqual([expect.objectContaining({ patch: { set: { name: "lost" }, remove: [] } })]);
-        expect(record("characters", "c").name).toBe("lost");
-        expect(Object.keys(record("characters", "c")).at(-1)).not.toBe("desc");
-        // The retry: a stale base (409), read back, recognized as this tab's own write.
+        const patch = expect.objectContaining({ baseRevision: base, patch: { set: { name: "lost" }, remove: [] } });
+        expect(h.ops()).toEqual([patch]);
+        const landed = h.revision("characters", "c");
+        const stored = h.record("characters", "c");
+        expect(stored.name).toBe("lost");
+        const local = h.projected();
+        expect(local).toEqual(stored);
+        expect(Object.keys(local)).not.toEqual(Object.keys(stored));
+
+        // Against the boot revision this looks unchanged. Against the lost write it is a new edit.
+        h.character("c").name = saved;
         expect(await settleFlush(flushing)).toEqual({ discarded: [], refused: [] });
-        expect(fake.batchCount()).toBe(2);
-        expect(sync.heldRecordRevision("characters", "c")).toBe(revision("characters", "c"));
-        expect(element.name).toBe("lost");
-        agree("characters", "c");
-        noNotice();
-        // Nothing more goes out: the held text is this tab's, equal to the mirror.
-        await sync.flushResources();
+        expect(await h.sync.flushResources()).toEqual({ discarded: [], refused: [] });
+        expect(h.reads()).toBe(1);
+        expect(h.record("characters", "c").name).toBe(saved);
+        expect(h.ops()).toEqual([
+            patch,
+            patch,
+            expect.objectContaining({ baseRevision: landed, patch: { set: { name: saved }, remove: [] } }),
+        ]);
+        h.agree("characters", "c");
+        h.noNotice();
         await vi.advanceTimersByTimeAsync(2000);
-        expect(fake.batchCount()).toBe(2);
+        expect(h.fake.batchCount()).toBe(3);
     });
     it("keeps a local edit made while the answer was lost: the retry merges it without a discard and saves it", async () => {
         const { fake, sync, character, record, revision, agree, noNotice } = await boot();

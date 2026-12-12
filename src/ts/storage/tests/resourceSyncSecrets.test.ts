@@ -2,7 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SecretPath } from "../../../../shared/llmSecrets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
-import { FakeResourceServer } from "./fakeResourceServer";
+import { deferred, FakeResourceServer } from "./fakeResourceServer";
 import { settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
@@ -163,7 +163,6 @@ describe("a queued credential write", () => {
         secrets.setSecret(path, "sk-new-SENTINEL-BBBB");
         expect(secrets.secretStatus(path)).toEqual({ set: true, hint: "", pending: true });
         expect(settings.llmSecrets.openAIKey).toBe("");
-        // A queued write is unsaved work: the unload warning shows.
         expect(unload()).toBe(true);
         await sync.flushResources();
         expect(requestLog(fake)).toEqual(["POST /api/resources/batch", "PUT /api/llm-secrets/openAIKey"]);
@@ -180,12 +179,16 @@ describe("a queued credential write", () => {
         expect(fake.requests).toHaveLength(2);
         expect(unload()).toBe(false);
 
-        // Two short keys share a masked status; each acknowledged replacement still bumps the version,
-        // and `awaitSecretWrites` is the barrier that sends it.
+        // The key alone should trigger a browser warning and keep the remote host busy.
         secrets.setSecret(path, "short-1");
+        expect(unload()).toBe(true);
+        expect(sync.unloadWarning.active).toBe(true);
         await sync.awaitSecretWrites();
+        expect(unload()).toBe(false);
+        expect(sync.unloadWarning.active).toBe(false);
         expect(secrets.secretStatus(path)).toEqual({ set: true, hint: "", pending: false });
         expect(secrets.secretVersion(path)).toBe(2);
+        // A second short key has the same masked status but still advances the version.
         secrets.setSecret(path, "short-2");
         await sync.awaitSecretWrites();
         expect(secrets.secretVersion(path)).toBe(3);
@@ -397,26 +400,44 @@ describe("adopting the server's record after a write or a reread", () => {
         expect(fake.requests).toEqual([]);
     });
 
-    it("keeps a local sibling edit made during the write and sends it next on the acknowledged revision", async () => {
+    it("keeps a local sibling edit made during the credential PUT and saves it on the acknowledged revision", async () => {
         const { fake, sync, secrets, settings } = await boot();
+        const committed = deferred<string>();
+        const release = deferred();
+        server.current = {
+            async fetch(path: string, init?: RequestInit) {
+                const response = await fake.fetch(path, init);
+                if (path === "/api/llm-secrets/openAIKey" && init?.method === "PUT") {
+                    committed.resolve(fake.get("llmSecrets", "main")!.revision);
+                    await release.promise;
+                }
+                return response;
+            },
+        };
         settings.ui.zoomsize = 5;
         secrets.setSecret(flat("openAIKey"), "sk-y");
-        fake.beforeNextBatch = () => {
+        const flushing = sync.flushResources();
+        const revision = await committed.promise;
+        try {
+            expect(fake.data("llmSecrets", "main").openAIKey).toBe("sk-y");
+            expect(secrets.secretStatus(flat("openAIKey")).pending).toBe(true);
             settings.llmSecrets.vertexClientEmail = "edited-during";
-        };
-        const first = await sync.flushResources();
-        expect(first.discarded).toEqual([]);
+        } finally {
+            release.resolve();
+        }
+        expect((await flushing).discarded).toEqual([]);
         expect(requestLog(fake)).toEqual(["POST /api/resources/batch", "PUT /api/llm-secrets/openAIKey"]);
-        expect(fake.data("llmSecrets", "main").openAIKey).toBe("sk-y");
         expect(settings.llmSecrets.vertexClientEmail).toBe("edited-during");
         const second = await sync.flushResources();
         expect(second.discarded).toEqual([]);
         expect(alerts.normal).not.toHaveBeenCalled();
-        const sibling = fake
-            .batchBodies()
-            .at(-1)!
-            .ops.find((op) => op.kind === "llmSecrets");
-        expect(sibling.data).toMatchObject({ vertexClientEmail: "edited-during" });
+        expect(fake.batchCount()).toBe(2);
+        const [sibling] = fake.batchBodies()[1].ops;
+        expect(sibling).toMatchObject({
+            kind: "llmSecrets",
+            baseRevision: revision,
+            data: { vertexClientEmail: "edited-during" },
+        });
         expect(sibling.data).not.toHaveProperty("openAIKey");
         expect(sibling.data).not.toHaveProperty("credentials");
         expect(fake.data("llmSecrets", "main")).toMatchObject({
