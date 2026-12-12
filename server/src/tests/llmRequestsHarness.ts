@@ -10,7 +10,6 @@ import type { ResourceStore } from "../data/resourceStore.ts";
 import type { CallbackResult } from "../../../shared/jobs.ts";
 import { createLlmRequests, type JobRequestSpec, type LlmRequestsOptions } from "../llm/requests.ts";
 import { loadRequestDb, tokenScopeFor } from "../llm/settings.ts";
-import { sleep } from "./testSupport.ts";
 
 // Shared request registry fixtures, including a fake store, recording upstream, and job request specs.
 
@@ -239,37 +238,52 @@ export const json = (data: unknown, status = 200) =>
     new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 export const chat = (content: string, extra: Record<string, unknown> = {}) =>
     json({ choices: [{ message: { role: "assistant", content, ...extra } }] });
-/** An SSE upstream body; with `signal` it errors when the fetch is aborted, as a socket would. */
-export const sse = (frames: string[], delayMs = 0, signal?: AbortSignal) =>
-    new Response(
+const encodeFrame = (frame: string) => new TextEncoder().encode(`data: ${frame}\n\n`);
+const eventStream = (body: ReadableStream<Uint8Array>) =>
+    new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+
+/** Enqueue one chunk per frame and close immediately. */
+export const sse = (frames: string[]) =>
+    eventStream(
         new ReadableStream<Uint8Array>({
-            async start(controller) {
-                let ended = false;
-                let wake = () => {};
-                signal?.addEventListener("abort", () => {
-                    if (!ended) {
-                        ended = true;
-                        controller.error(new DOMException("aborted", "AbortError"));
-                        wake();
-                    }
-                });
-                for (const frame of frames) {
-                    if (ended) {
-                        return;
-                    }
-                    controller.enqueue(new TextEncoder().encode(`data: ${frame}\n\n`));
-                    if (delayMs) {
-                        await Promise.race([sleep(delayMs), new Promise<void>((resolve) => (wake = resolve))]);
-                    }
-                }
-                if (!ended) {
-                    ended = true;
-                    controller.close();
-                }
+            start(controller) {
+                for (const frame of frames) controller.enqueue(encodeFrame(frame));
+                controller.close();
             },
         }),
-        { status: 200, headers: { "content-type": "text/event-stream" } },
     );
+
+/** A provider that sends one chunk and stays open until a failure, abort or reader cancellation. */
+export function heldSse(frame: string) {
+    type FirstChunk = { signal: AbortSignal; fail: (error: Error) => void };
+    let sent!: (chunk: FirstChunk) => void;
+    const firstChunk = new Promise<FirstChunk>((resolve) => {
+        sent = resolve;
+    });
+    function respond({ signal }: Pick<Upstream, "signal">) {
+        let detach!: () => void;
+        return eventStream(
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    const fail = (error: Error) => {
+                        detach();
+                        controller.error(error);
+                    };
+                    const abort = () => fail(new DOMException("aborted", "AbortError"));
+                    detach = () => signal.removeEventListener("abort", abort);
+                    signal.addEventListener("abort", abort, { once: true });
+                    controller.enqueue(encodeFrame(frame));
+                    sent({ signal, fail });
+                },
+                cancel() {
+                    detach();
+                },
+            }),
+        );
+    }
+    return { respond, firstChunk };
+}
+
 /** Whether the upstream request is the follow-up after a tool result (the tool tests answer it differently). */
 export const afterTool = (call: Upstream) =>
     (JSON.parse(call.body).messages as { role: string }[]).some((message) => message.role === "tool");

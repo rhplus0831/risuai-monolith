@@ -18,6 +18,7 @@ import {
     chat,
     fakeStore,
     harness,
+    heldSse,
     JOB_TARGETS,
     jobSpec,
     json,
@@ -486,25 +487,11 @@ describe("a streaming request", () => {
     it("ends a stream whose upstream fails after it began with one `error` terminal", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
-        const { registry } = harness(
-            records,
-            () =>
-                new Response(
-                    new ReadableStream<Uint8Array>({
-                        async start(controller) {
-                            controller.enqueue(
-                                new TextEncoder().encode(
-                                    `data: ${JSON.stringify({ choices: [{ delta: { content: "a" } }] })}\n\n`,
-                                ),
-                            );
-                            await sleep(30);
-                            controller.error(new Error(`socket reset by ${SECRET}`));
-                        },
-                    }),
-                    { status: 200, headers: { "content-type": "text/event-stream" } },
-                ),
-        );
-        const { events, raw } = await run(registry, body({ useStreaming: true }));
+        const upstream = heldSse(JSON.stringify({ choices: [{ delta: { content: "a" } }] }));
+        const { registry } = harness(records, upstream.respond);
+        const { events, raw } = await run(registry, body({ useStreaming: true }), async (event) => {
+            if (event.type === "chunk") (await upstream.firstChunk).fail(new Error(`socket reset by ${SECRET}`));
+        });
         expect(types(events).filter((type) => type !== "log")).toEqual(["accepted", "streaming", "chunk", "error"]);
         expect(raw).not.toContain(SECRET);
         expect(registry.liveCount()).toBe(0);
@@ -757,18 +744,11 @@ describe("the lifecycle", () => {
         await registry.dispose();
     });
 
-    it("ends a request when its client goes away mid-stream: the upstream fetch is aborted, the entry removed, and nothing is delivered later", async () => {
+    it("aborts the upstream fetch and ends the request when its client leaves after the first chunk", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
-        let upstreamSignal: AbortSignal | undefined;
-        const { registry } = harness(records, (call) => {
-            upstreamSignal = call.signal;
-            return sse(
-                ["Hel", "lo", "wor", "ld"].map((part) => JSON.stringify({ choices: [{ delta: { content: part } }] })),
-                20,
-                call.signal,
-            );
-        });
+        const upstream = heldSse(JSON.stringify({ choices: [{ delta: { content: "Hel" } }] }));
+        const { registry } = harness(records, upstream.respond);
         const controller = new AbortController();
         const { events } = await run(
             registry,
@@ -782,7 +762,7 @@ describe("the lifecycle", () => {
         );
         expect(types(events).filter((type) => type !== "log")).toEqual(["accepted", "streaming", "chunk", "error"]);
         expect(terminal(events)).toEqual([{ type: "error", message: "The client went away" }]);
-        expect(upstreamSignal?.aborted).toBe(true);
+        expect((await upstream.firstChunk).signal.aborted).toBe(true);
         expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
@@ -790,29 +770,26 @@ describe("the lifecycle", () => {
     it("ends a request whose stream the reader cancelled", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
-        let upstreamSignal: AbortSignal | undefined;
-        const { registry } = harness(records, (call) => {
-            upstreamSignal = call.signal;
-            return sse([JSON.stringify({ choices: [{ delta: { content: "a" } }] })], 1000, call.signal);
-        });
+        const upstream = heldSse(JSON.stringify({ choices: [{ delta: { content: "a" } }] }));
+        const { registry } = harness(records, upstream.respond);
         const started = registry.start(body({ useStreaming: true }), new AbortController().signal);
         if (!started.ok) {
             throw new Error("not started");
         }
         const reader = started.stream.getReader();
-        await reader.read();
+        expect((await reader.read()).done).toBe(false);
+        const { signal } = await upstream.firstChunk;
         await reader.cancel();
-        await waitFor(() => registry.liveCount() === 0);
-        expect(upstreamSignal?.aborted).toBe(true);
+        expect(signal.aborted).toBe(true);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
     it("caps the live requests per client and refuses new ones during maintenance and after shutdown began", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
-        const { registry } = harness(records, (call) =>
-            sse([JSON.stringify({ choices: [{ delta: { content: "a" } }] })], 5000, call.signal),
-        );
+        const upstream = heldSse(JSON.stringify({ choices: [{ delta: { content: "a" } }] }));
+        const { registry } = harness(records, upstream.respond);
         const started: ReadableStream<Uint8Array>[] = [];
         for (let i = 0; i < MAX_REQUESTS_PER_CLIENT; i++) {
             const result = registry.start(body({ useStreaming: true }), new AbortController().signal);
@@ -825,9 +802,11 @@ describe("the lifecycle", () => {
         });
         expect(registry.liveCount()).toBe(MAX_REQUESTS_PER_CLIENT + 1);
 
+        const { signal } = await upstream.firstChunk;
         registry.pause("The server data is being replaced");
         expect(registry.start(body(), new AbortController().signal)).toMatchObject({ ok: false, status: 503 });
-        await waitFor(() => registry.liveCount() === 0);
+        expect(signal.aborted).toBe(true);
+        expect(registry.liveCount()).toBe(0);
         for (const stream of started) {
             expect(terminal(await readAll(stream))).toEqual([
                 { type: "error", message: "The server data is being replaced" },

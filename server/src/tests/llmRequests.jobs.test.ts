@@ -31,6 +31,7 @@ import {
     chat,
     fakeStore,
     harness,
+    heldSse,
     JOB_TARGETS,
     jobSpec,
     json,
@@ -274,14 +275,16 @@ describe("a job's in-process request (runInJob)", () => {
         expect(normal.registry.liveCount()).toBe(0);
 
         const controller = new AbortController();
-        const slow = harness(records, (call) => sse([frame("a"), frame("b")], 5000, call.signal));
+        const upstream = heldSse(frame("a"));
+        const slow = harness(records, upstream.respond);
         const streaming = await slow.registry.runInJob(
             jobSpec(records, { streaming: true, signal: controller.signal }).spec,
         );
         expect(streaming.type).toBe("streaming");
         expect(slow.registry.liveCount()).toBe(1);
         controller.abort(new Error("stop"));
-        await waitFor(() => slow.registry.liveCount() === 0);
+        expect((await upstream.firstChunk).signal.aborted).toBe(true);
+        expect(slow.registry.liveCount()).toBe(0);
         await expect(
             (streaming as { result: ReadableStream<StreamResponseChunk> }).result.getReader().read(),
         ).rejects.toThrow("stop");
@@ -977,25 +980,23 @@ describe("the child interceptor of a job callback", () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
         let settled: (() => void) | null = null;
-        const { registry } = harness(
-            records,
-            (call) => sse([JSON.stringify({ choices: [{ delta: { content: "a" } }] })], 5000, call.signal),
-            {
-                parentCallback: (_jobId, _clientId, _callbackId, onSettled) => {
-                    settled = onSettled;
-                    return {
-                        channel: { callback: async () => ({ outcome: "refused", refusal: "unregistered" }) } as never,
-                        targets: { ...JOB_TARGETS },
-                        unwatch() {},
-                        endJob() {},
-                    };
-                },
+        const upstream = heldSse(JSON.stringify({ choices: [{ delta: { content: "a" } }] }));
+        const { registry } = harness(records, upstream.respond, {
+            parentCallback: (_jobId, _clientId, _callbackId, onSettled) => {
+                settled = onSettled;
+                return {
+                    channel: { callback: async () => ({ outcome: "refused", refusal: "unregistered" }) } as never,
+                    targets: { ...JOB_TARGETS },
+                    unwatch() {},
+                    endJob() {},
+                };
             },
-        );
+        });
         const started = registry.start(body({ useStreaming: true }, { channelCall }), new AbortController().signal);
         expect(started.ok).toBe(true);
-        await waitFor(() => settled !== null);
+        const { signal } = await upstream.firstChunk;
         settled!();
+        expect(signal.aborted).toBe(true);
         const events = await readAll((started as { stream: ReadableStream<Uint8Array> }).stream);
         expect(terminal(events)).toEqual([
             { type: "error", message: "The job callback this request ran inside ended" },
@@ -1525,7 +1526,7 @@ describe("the request observer", () => {
         expect(status(streamed.seen)).toBe("success");
 
         const left = observe();
-        const e = harness(records, (call) => sse([frame("a"), frame("b")], 20, call.signal), left.options);
+        const e = harness(records, heldSse(frame("a")).respond, left.options);
         const controller = new AbortController();
         const re = await run(
             e.registry,
@@ -1620,14 +1621,18 @@ describe("the request observer", () => {
 
         const left = observe();
         const controller = new AbortController();
-        const slow = harness(streaming, (call) => sse([frame("a"), frame("b")], 5000, call.signal), left.options);
+        const upstream = heldSse(frame("a"));
+        const slow = harness(streaming, upstream.respond, left.options);
         const open = await slow.registry.runInJob(
             jobSpec(streaming, { streaming: true, signal: controller.signal }).spec,
         );
-        expect(open.type).toBe("streaming");
-        await waitFor(() => left.kinds().includes("firstByte"));
+        if (open.type !== "streaming") throw new Error(`Expected a stream, got ${open.type}`);
+        const reader = open.result.getReader();
+        expect((await reader.read()).value?.["0"]).toBe("a");
         controller.abort(new Error("stop"));
-        await waitFor(() => slow.registry.liveCount() === 0);
+        await expect(reader.read()).rejects.toThrow("stop");
+        expect((await upstream.firstChunk).signal.aborted).toBe(true);
+        expect(slow.registry.liveCount()).toBe(0);
         expect(left.kinds()).toEqual(["begin", "firstByte", "finish"]);
         expect(status(left.seen)).toBe("aborted");
         await Promise.all([normal.registry.dispose(), slow.registry.dispose()]);
