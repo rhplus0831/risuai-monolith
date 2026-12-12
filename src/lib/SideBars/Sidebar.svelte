@@ -1,6 +1,7 @@
 <script module lang="ts">
     import { lazyComponent } from "src/ts/gui/lazyComponent.svelte";
 
+    const characterEditor = lazyComponent(() => import("./CharConfig.svelte"));
     const devToolScreen = lazyComponent(() => import("./DevTool.svelte"));
 </script>
 
@@ -46,7 +47,6 @@
     } from "@lucide/svelte";
     import { addCharacter, changeChar } from "../../ts/characters";
     import { isArchivedGroup } from "src/ts/storage/archivedGroup";
-    import CharConfig from "./CharConfig.svelte";
     import { language } from "../../lang";
     import isEqual from "lodash/isEqual";
     import SidebarAvatar from "./SidebarAvatar.svelte";
@@ -1249,7 +1249,9 @@
                     <devToolScreen.component />
                 {/if}
             {:else if $botMakerMode}
-                <CharConfig />
+                {#if characterEditor.component}
+                    <characterEditor.component />
+                {/if}
             {:else if selection.chatOpen}
                 <OpenChatPanel chara={currentCharacter} />
             {:else}

@@ -1,6 +1,7 @@
 <script lang="ts">
     import { language } from "src/lang";
     import { findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { sideBarStore } from "src/ts/stores.svelte";
     import { tokenScopeKey, tokenizeAccurate } from "src/ts/tokenizer";
     import { createTokenCountField } from "src/ts/tokenCountField";
     import { onDestroy, untrack } from "svelte";
@@ -45,6 +46,12 @@
     });
 
     $effect(() => {
+        // Both layouts keep the editor mounted while the sidebar is closed.
+        if (!$sideBarStore) {
+            tokenField.reset();
+            noteTokens = 0;
+            return;
+        }
         const text = note;
         let input: NoteTokenCountInput;
         try {

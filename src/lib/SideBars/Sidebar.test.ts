@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Keep the rail, its avatars, the character index, and persisted stores real; the editor panels
 // and unrelated services are outside these rendering and drag/drop cases.
-vi.mock("./CharConfig.svelte", () => ({ default: () => {} }));
+const editor = vi.hoisted(() => ({ imports: 0, mount: vi.fn() }));
+vi.mock("./CharConfig.svelte", () => {
+    editor.imports++;
+    return { default: editor.mount };
+});
 vi.mock("./SideChatList.svelte", () => ({ default: () => {} }));
 vi.mock("./OpenChatPanel.svelte", () => ({ default: () => {} }));
 vi.mock("./DevTool.svelte", () => ({ default: () => {} }));
@@ -37,7 +41,7 @@ import type { Database } from "src/ts/storage/database.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { additionalHamburgerMenu } from "src/ts/stores.svelte";
+import { additionalHamburgerMenu, botMakerMode } from "src/ts/stores.svelte";
 import Sidebar from "./Sidebar.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -48,6 +52,7 @@ beforeEach(() => {
 afterEach(async () => {
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     additionalHamburgerMenu.length = 0;
+    botMakerMode.set(false);
     document.body.replaceChildren();
 });
 
@@ -101,6 +106,21 @@ function drag(source: HTMLElement, destination: HTMLElement) {
     dispatch(source, "dragend");
     flushSync();
 }
+
+it("defers the character editor module until its tab opens", async () => {
+    renderRail(["root"]);
+    selectCharacter("root");
+    flushSync();
+    await vi.dynamicImportSettled();
+    expect(editor.imports).toBe(0);
+
+    botMakerMode.set(true);
+    flushSync();
+    await vi.dynamicImportSettled();
+    flushSync();
+    expect(editor.imports).toBe(1);
+    expect(editor.mount).toHaveBeenCalledOnce();
+});
 
 describe("Sidebar character rail", () => {
     it("exposes hamburger plugin actions in the menu sidebar until unregistered", () => {

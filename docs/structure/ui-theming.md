@@ -34,8 +34,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 ### Sidebar
 
 - `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_SIDEBAR_DRAG_TYPE`, `checkCharOrder`), pane
-  selection and `--sidebar-gutter` contract, and chat status badges. The `memory` badge comes from memory tasks and
-  `health` comes from [Structured Memory](structured-memory/read.md#the-health-badge).
+  selection and `--sidebar-gutter` contract, and chat status badges. `CharConfig` and `DevTool` load on first use. The
+  `memory` badge comes from memory tasks and `health` comes from
+  [Structured Memory](structured-memory/read.md#the-health-badge).
 - Plugin buttons registered at `hamburger` appear on the rail when `menuSideBar` is enabled and in the top or bottom
   hamburger menu otherwise. All three placements use `additionalHamburgerMenu`.
 - `src/lib/SideBars/chatStatus.ts` owns badge priority and the character and folder aggregates (`groupMemoryCount`,
@@ -163,8 +164,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 - Use `createTokenCountField` (`src/ts/tokenCountField.ts`) for editor counts. Its header and
   [tab token counting](tokenizers.md#tab-token-counting) define the lifecycle. See `ContextMeter` for a scoped draft
-  estimate and `src/lib/SideBars/ChatNoteEditor.svelte` for a field count. `CharConfig` updates its fields only while
-  its main tab shows them, so other tabs send no count.
+  estimate and `src/lib/SideBars/ChatNoteEditor.svelte` for a field count. Closing the sidebar resets the note count and
+  cancels any pending work while the editor stays mounted. `CharConfig` updates its fields only while its main tab shows
+  them, so other tabs send no count.
 - A Request Rule opens `PopupEditor.svelte` in `literal` mode. `startPopupEditorSession` selects `plaintext`, and the
   popup counts the literal text while editing, with Preview hidden. A default Markdown session counts CBS-expanded text
   in Preview.

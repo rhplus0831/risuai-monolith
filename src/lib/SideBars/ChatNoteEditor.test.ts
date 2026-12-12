@@ -21,6 +21,7 @@ import { language } from "src/lang";
 import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { activeMainProfile } from "src/ts/storage/settingsViews.svelte";
+import { sideBarStore } from "src/ts/stores.svelte";
 import { tokenizeAccurate } from "src/ts/tokenizer";
 import ChatNoteEditor from "./ChatNoteEditor.svelte";
 
@@ -106,6 +107,7 @@ function deferredCount() {
 
 beforeEach(() => {
     vi.useFakeTimers();
+    sideBarStore.set(true);
     vi.stubGlobal("requestIdleCallback", undefined);
     vi.stubGlobal("cancelIdleCallback", undefined);
     tokenize.mockReset().mockResolvedValue(37);
@@ -123,6 +125,38 @@ afterEach(async () => {
 });
 
 describe("ChatNoteEditor token counting", () => {
+    it("waits for an open sidebar and cancels a count if it closes", async () => {
+        const idle = installIdleCallbacks();
+        sideBarStore.set(false);
+        const editor = renderEditor("Hidden");
+        idle.fire();
+        await settle();
+        expect(tokenize).not.toHaveBeenCalled();
+        expect(idle.request).not.toHaveBeenCalled();
+
+        const pending = deferredCount();
+        tokenize.mockReturnValueOnce(pending.promise);
+        sideBarStore.set(true);
+        flushSync();
+        idle.fire();
+        expect(tokenize).toHaveBeenCalledExactlyOnceWith("Hidden", undefined, expect.any(AbortSignal));
+        sideBarStore.set(false);
+        flushSync();
+        expect(tokenize.mock.calls[0][2]?.aborted).toBe(true);
+        pending.resolve(99);
+        editor.edit("Latest");
+        await advance(400);
+        expect(tokenize).toHaveBeenCalledOnce();
+        expect(editor.tokens()).toBe(`0 ${language.tokens}`);
+
+        sideBarStore.set(true);
+        flushSync();
+        idle.fire();
+        await settle();
+        expect(tokenize.mock.calls.map(([text]) => text)).toEqual(["Hidden", "Latest"]);
+        expect(editor.tokens()).toBe(`37 ${language.tokens}`);
+    });
+
     it("keeps the first count idle and recounts an unchanged note after a main model change", async () => {
         const idle = installIdleCallbacks();
         tokenize.mockImplementation(async () => (activeMainProfile.modelId === "gpt4om" ? 29 : 11));
