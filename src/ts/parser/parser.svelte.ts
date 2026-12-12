@@ -7,7 +7,7 @@ import {
 } from "./cssImportTrust.svelte";
 import { assetLookupName, boundedDistance } from "./assetSearch";
 import type { ChatStyle } from "./chatStyles";
-import { escapeHtml, sanitizeExportHtml } from "./safeHtml";
+import { parseGuiHtml, sanitizeExportHtml } from "./safeHtml";
 import { untrack } from "svelte";
 import { type AnyClientCharacter, characterList } from "../storage/characterStore.svelte";
 import {
@@ -1963,18 +1963,13 @@ export type { CbsConditions };
 // client supplies its host here.
 type ClientCbsEvaluator = CbsEvaluator & { readonly host: CbsHost };
 let cbsEvaluator: ClientCbsEvaluator | null = null;
-let guiCbsEvaluator: ClientCbsEvaluator | null = null;
 
 /** Keep the proof's reads on the exact host captured by this evaluator. */
 function createClientCbsEvaluator(host: CbsHost): ClientCbsEvaluator {
     return { ...createCbsEvaluator(host), host };
 }
 
-function clientCbsEvaluator(renderMode?: "gui"): ClientCbsEvaluator {
-    if (renderMode === "gui") {
-        guiCbsEvaluator ??= createClientCbsEvaluator(clientCbsHost(renderMode));
-        return guiCbsEvaluator;
-    }
+function clientCbsEvaluator(): ClientCbsEvaluator {
     cbsEvaluator ??= createClientCbsEvaluator(clientCbsHost());
     return cbsEvaluator;
 }
@@ -2072,12 +2067,11 @@ const tabCbsDatabase = cbsDatabase();
 // Allow 2 s of UI-thread time per top-level parse (each row's pre-pass is one); the budget resets for each.
 const CLIENT_CBS_LIMITS: CbsLimits = { maxWork: DEFAULT_CBS_MAX_WORK, maxMs: 2_000 };
 
-function clientCbsHost(renderMode?: "gui"): CbsHost {
+function clientCbsHost(): CbsHost {
     return {
         limits: CLIENT_CBS_LIMITS,
         getDatabase: () => tabCbsDatabase,
         getUserName: getUserName,
-        formatName: renderMode === "gui" ? escapeHtml : undefined,
         getPersonaPrompt: getPersonaPrompt,
         safeStructuredClone: safeStructuredClone,
         // A parse with a `chatRef` reads and writes that chat's variables, not the selected chat's.
@@ -2113,7 +2107,7 @@ function clientCbsHost(renderMode?: "gui"): CbsHost {
 /** `CbsParseArg` as the client passes it: `chara` may be a chat-free client character. */
 export type ClientCbsParseArg = Omit<CbsParseArg, "chara"> & {
     chara?: CbsParseArg["chara"] | AnyClientCharacter | null;
-    /** Keeps scalar names as text while preserving the owner's GUI template markup. */
+    /** Keeps CBS results as text while preserving the owner's GUI template markup. */
     renderMode?: "gui";
 };
 
@@ -2152,12 +2146,18 @@ export function risuChatParser(da: string, arg: ClientCbsParseArg = {}): string 
             return risuChatParserScoped(da, arg, ids);
         }
     }
-    if (isCbsPlainText(da)) {
-        return clientCbsEvaluator(arg.renderMode).risuChatParser(da, sharedParseArg(arg));
-    }
-    return withParseOwner(arg, () =>
-        clientCbsEvaluator(arg.renderMode).risuChatParser(da, sharedParseArg(withChatCoordinates(arg))),
-    );
+    return parseClientCbs(clientCbsEvaluator(), da, arg);
+}
+
+function parseClientCbs(evaluator: ClientCbsEvaluator, text: string, arg: ClientCbsParseArg): string {
+    if (isCbsPlainText(text)) return evaluator.risuChatParser(text, sharedParseArg(arg));
+    return withParseOwner(arg, () => {
+        const input = sharedParseArg(withChatCoordinates(arg));
+        if (arg.renderMode === "gui") {
+            return parseGuiHtml(text, (source) => evaluator.risuChatParser(source, input), CLIENT_CBS_LIMITS);
+        }
+        return evaluator.risuChatParser(text, input);
+    });
 }
 
 /** Uses the same bound preset, persona, character and chat reads as the eventual display parse. */
@@ -2170,15 +2170,10 @@ export function isDisplayCbsHistoryFree(text: string, arg: ClientCbsParseArg = {
         if (arg.chatRef) {
             const ids = chatDisplayIds(arg.chatRef);
             if (ids.presetId && ids.modelPresetId && ids.personaId) {
-                return isCbsHistoryFree(
-                    text,
-                    scopedCbsEvaluator(ids, arg.renderMode).host,
-                    sharedParseArg(arg),
-                    hasNewer,
-                );
+                return isCbsHistoryFree(text, scopedCbsEvaluator(ids).host, sharedParseArg(arg), hasNewer);
             }
         }
-        return isCbsHistoryFree(text, clientCbsEvaluator(arg.renderMode).host, sharedParseArg(arg), hasNewer);
+        return isCbsHistoryFree(text, clientCbsEvaluator().host, sharedParseArg(arg), hasNewer);
     });
 }
 
@@ -2215,23 +2210,15 @@ export function risuChatParserScoped(
     arg: ClientCbsParseArg,
     scope: { presetId: string; modelPresetId: string; personaId: string },
 ): string {
-    if (isCbsPlainText(da)) {
-        return scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(da, sharedParseArg(arg));
-    }
-    return withParseOwner(arg, () =>
-        scopedCbsEvaluator(scope, arg.renderMode).risuChatParser(da, sharedParseArg(withChatCoordinates(arg))),
-    );
+    return parseClientCbs(scopedCbsEvaluator(scope), da, arg);
 }
 
-function scopedCbsEvaluator(
-    scope: { presetId: string; modelPresetId: string; personaId: string },
-    renderMode?: "gui",
-): ClientCbsEvaluator {
+function scopedCbsEvaluator(scope: { presetId: string; modelPresetId: string; personaId: string }): ClientCbsEvaluator {
     // Every captured id is part of the key: the cached evaluator closes over its scope.
-    const key = JSON.stringify([scope.presetId, scope.modelPresetId, scope.personaId, renderMode]);
+    const key = JSON.stringify([scope.presetId, scope.modelPresetId, scope.personaId]);
     let evaluator = scopedEvaluators.get(key);
     if (!evaluator) {
-        const base = clientCbsHost(renderMode);
+        const base = clientCbsHost();
         const personaOf = () => {
             const persona = settings.personas?.find((entry) => entry?.id === scope.personaId);
             if (!persona) {

@@ -253,6 +253,54 @@ it("rich copy keeps the sender name literal while preserving template formatting
     expect(doc.querySelector("p")?.textContent).toBe(message);
 });
 
+it("custom GUI keeps character defaults, stored chat variables, nested CBS and message text literal", async () => {
+    const value = "First <strong>note</strong> & more";
+    const stored = 'Two "quotes" & <em>details</em>';
+    const last = "Final <span>line</span>";
+    updateCharacter(ref.chaId, { defaultVariables: `entry=${value}`, desc: "About {{getvar::entry}}" });
+    chatStore.mergeChatMeta(ref, "scriptstate", { $stored: stored, $rows: JSON.stringify([stored]) });
+    chatStore.patchMessage(ref, "message", { data: last });
+    settings.ui.theme = "customHTML";
+    const cbs = "{{getvar::entry}}|{{getvar::stored}}|{{description}}|{{lastmessage}}";
+    const expected = `${value}|${stored}|About ${value}|${last}`;
+    settings.ui.guiHTML =
+        '<div class="owner-template"><style>/* owner */</style>{{#if 1}}<strong>A &amp; B</strong>' +
+        `<span class="values">${cbs}</span>{{/}}` +
+        "{{#each {{getvar::rows}} as item}}<p>{{slot::item}}</p>{{/}}</div>";
+    expect(parser.risuChatParser(cbs)).toBe(expected);
+    await render();
+    const box = target.querySelector(".owner-template")!;
+    expect(box.querySelector("strong")?.textContent).toBe("A & B");
+    expect(box.querySelector("style")?.textContent?.trim()).toBe("/* owner */");
+    const values = box.querySelector(".values")!;
+    expect(values.textContent).toBe(expected);
+    expect(values.children).toHaveLength(0);
+    expect(box.querySelector("p")?.textContent).toBe(stored);
+    expect(box.querySelector("p")?.children).toHaveLength(0);
+    expect(parser.risuChatParser(cbs, { chatRef: ref })).toBe(expected);
+});
+
+it("custom GUI applies conditions and loops before the browser builds table rows", async () => {
+    settings.ui.theme = "customHTML";
+    settings.ui.guiHTML =
+        '<table class="owner-table">{{#if 0}}<tr><td>Hidden</td></tr>{{/}}' +
+        "{{#each [1,2] as n}}<tr><td>{{slot::n}}</td></tr>{{/}}</table>";
+    await render();
+    expect(Array.from(target.querySelectorAll(".owner-table td"), (cell) => cell.textContent)).toEqual(["1", "2"]);
+});
+
+it("custom GUI quotes attribute values and keeps style text owned by the template", async () => {
+    const value = 'New "label" & more';
+    chatStore.mergeChatMeta(ref, "scriptstate", { $label: value, $css: "/* from a variable */" });
+    settings.ui.theme = "customHTML";
+    settings.ui.guiHTML =
+        '<div class="owner-template"><style>{{getvar::css}}</style><span class="title {{getvar::label}}">Tag</span></div>';
+    await render();
+    const box = target.querySelector(".owner-template")!;
+    expect(box.querySelector("span")?.className).toBe(`title ${value}`);
+    expect(box.textContent).not.toContain("from a variable");
+});
+
 it.each(["name", "nickname"] as const)(
     "custom GUI keeps the character %s, bot alias, and persona as text while prompt CBS keeps raw names",
     async (source) => {

@@ -136,10 +136,11 @@ edits.
 
 - Before `{@html}`, pass rendered chat Markdown through `trimMarkdown` or `trimMarkdownSharingStyles`. The `notrim` mode
   returns an intermediate result.
-- For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. The GUI host supplies
-  `formatName` to escape the `char`/`bot` and `user` substitutions before the template becomes HTML. Ordinary CBS hosts
-  keep raw names. HTML chat exports and rich copy also escape scalar names. Export bodies pass through
-  `sanitizeExportHtml` after transformations.
+- For custom GUI templates, `Chat.svelte` calls `risuChatParser` with `renderMode: "gui"`. `parseGuiHtml` keeps the
+  owner's tags separate while evaluating CBS, then escapes the result once. Blocks can select and repeat elements. Text,
+  classes and links can use substitutions. Keep CSS literal in `style` elements and attributes. To select styles with
+  CBS, put the condition around the element. Ordinary CBS keeps raw values. HTML chat exports and rich copy escape
+  scalar names. Export bodies pass through `sanitizeExportHtml` after transformations.
 - An aborted render still meets `ChatBody`'s run guards and the `isCurrent` fences.
 - A new setting or input that changes rendered HTML must join `ChatBody`'s `streamContext`, and Markdown syntax that
   reaches across blocks must make `stableStreamingPrefix` return `null`; otherwise a streaming row keeps stale settled

@@ -94,7 +94,6 @@ export function registerCBS(arg: CBSRegisterArg) {
         registerFunction,
         getDatabase,
         getUserName,
-        formatName = (name: string) => name,
         getPersonaPrompt,
         risuChatParser,
         makeArray,
@@ -157,16 +156,16 @@ export function registerCBS(arg: CBSRegisterArg) {
             }
             const currentChar = contextChar(matcherArg);
             if (currentChar?.type === "character") {
-                return formatName(currentChar.nickname || currentChar.name);
+                return currentChar.nickname || currentChar.name;
             }
             if (matcherArg.chara) {
                 if (typeof matcherArg.chara === "string") {
-                    return formatName(matcherArg.chara);
+                    return matcherArg.chara;
                 } else {
-                    return formatName(matcherArg.chara.name);
+                    return matcherArg.chara.name;
                 }
             }
-            return currentChar ? formatName(currentChar.nickname || currentChar.name) : null;
+            return currentChar ? currentChar.nickname || currentChar.name : null;
         },
         alias: ["bot"],
         description:
@@ -179,7 +178,7 @@ export function registerCBS(arg: CBSRegisterArg) {
             if (matcherArg.consistantChar) {
                 return "username";
             }
-            return formatName(getUserName(matcherArg.chatRef));
+            return getUserName(matcherArg.chatRef);
         },
         alias: [],
         description:
