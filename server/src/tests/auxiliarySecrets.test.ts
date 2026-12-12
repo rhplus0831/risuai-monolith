@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { REQUEST_HISTORY_SHARE_PATH } from "../../../shared/requestHistory.ts";
@@ -86,6 +87,9 @@ function expectKeys(data: Record<string, any>, value: (index: number) => unknown
 describe("write-only auxiliary credentials", () => {
     it("sets and clears every credential through /api/secrets with masked answers, preserving the LLM route family", async () => {
         const s = await server();
+        using reader = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"), { readOnly: true });
+        const select = reader.prepare("SELECT data FROM resources WHERE kind = 'secrets' AND id = 'main'");
+        const committed = () => JSON.parse(select.get()!.data as string);
         for (const [index, leaf] of leaves.entries()) {
             const baseRevision = (await read(s)).revision;
             const value = `replacement-SENTINEL-${String(index + 100).padStart(4, "0")}`;
@@ -97,14 +101,14 @@ describe("write-only auxiliary credentials", () => {
             expect(body.revision).not.toBe(baseRevision);
             expect(getLeaf(body.data, leaf)).toEqual({ set: true, hint: String(index + 100).padStart(4, "0") });
             expect(JSON.stringify(body)).not.toContain(value);
-            expect(getLeaf(await storedSnapshot(s), leaf)).toBe(value);
+            expect(getLeaf(committed(), leaf)).toBe(value);
             const cleared = await s.request(
                 `/api/secrets/${leaf.join("/")}?baseRevision=${encodeURIComponent(body.revision)}`,
                 { method: "DELETE" },
             );
             expect(cleared.status).toBe(200);
             expect(getLeaf(((await cleared.json()) as any).data, leaf)).toEqual({ set: false, hint: "" });
-            expect(getLeaf(await storedSnapshot(s), leaf)).toBe("");
+            expect(getLeaf(committed(), leaf)).toBe("");
         }
         const llm = (await (await s.get("llmSecrets", "main")).json()) as { revision: string };
         const answer = await s.json(
