@@ -1020,6 +1020,7 @@
         const ref = { ...chatRef };
         const pageId = copy.data.id;
         const selection = previewSelection;
+        const atRefresh = refresh;
         const before = contents;
         const beforeFacts = structuredFacts;
         const submitted = edit.kind === "factAdd" ? pageFactDraft.submit() : undefined;
@@ -1035,6 +1036,7 @@
         recordController?.abort();
         factsController?.abort();
         factsRead++;
+        let pageRevision: string | undefined;
         if (result.outcome === "ok" && result.value.kind === "facts") {
             const { data, revision } = result.value;
             structuredFacts = data
@@ -1043,6 +1045,7 @@
             contents = { ...before, revision };
             factsRevision = revision;
             if (copy?.data.id === pageId && previewSelection === selection) {
+                if (copy.revision === before.revision) pageRevision = revision;
                 copy = { ...copy, revision };
                 if (edit.kind === "factAdd" && pageFactDraft.saved(submitted)) pageFactOpen = false;
             }
@@ -1053,10 +1056,17 @@
         }
         // A timed-out write may have committed, so its revision must be read before another mutation.
         factsRequestKey = "";
-        await readContents();
+        const refreshed = await readContents();
         if (!mounted || !sameChat(ref)) return;
         sending = false;
-        if (selectedId) void readRecord(selectedId);
+        // Fact edits leave page data alone. Catch up if a refresh skipped the record while sending.
+        const current =
+            pageRevision !== undefined &&
+            refreshed?.revision === pageRevision &&
+            refresh === atRefresh &&
+            previewSelection === selection &&
+            recordFailure === null;
+        if (selectedId && !current) void readRecord(selectedId);
     }
 
     function startPageFact() {

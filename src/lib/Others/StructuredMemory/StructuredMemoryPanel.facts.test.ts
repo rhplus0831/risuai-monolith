@@ -261,6 +261,7 @@ function serveFactsAndPages(initialFacts?: MemoryFact[], options: { paused?: boo
         return fallback(url, init, fetchOptions);
     });
     return {
+        pages,
         replaceFacts(next: MemoryFact[]) {
             currentFacts = next;
             currentRev = `rev-${++revCount}`;
@@ -432,6 +433,31 @@ it("shows the first saved fact once in both Manage and Read without a refresh", 
         language.structuredMemory.pages.facts.title,
     );
     expect(reads("facts")).toHaveLength(1);
+    expect(reads("records/pages/ada")).toHaveLength(1);
+});
+
+it.each(["refresh", "newer contents"])("rereads the page after %s during a fact edit", async (change) => {
+    const state = serveFactsAndPages([]);
+    const serve = io.authFetch.getMockImplementation()!;
+    const edit = deferred<void>();
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        const answer = await serve(url, init, options);
+        if (url.endsWith("/edits")) await edit.promise;
+        return answer;
+    });
+    await saveFirstPageFact();
+    if (change === "refresh") {
+        click("[data-memory-panel-refresh]");
+        await settle();
+    } else {
+        state.pages[0].sections[0].body = "Tower guard";
+        state.replaceFacts([]);
+    }
+    expect(reads("records/pages/ada")).toHaveLength(1);
+    edit.resolve();
+    await settle();
+    expect(reads("records/pages/ada")).toHaveLength(2);
+    expect(query("[data-memory-section-body]")?.textContent).toBe(state.pages[0].sections[0].body);
 });
 
 it("keeps a saved fact visible when adding a different chat without selecting it", async () => {
