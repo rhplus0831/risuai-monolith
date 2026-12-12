@@ -24,6 +24,8 @@ export type Records = Record<string, unknown> & {
     chats?: Record<string, Record<string, unknown>>;
 };
 
+type ModelOverrides = { preset?: Record<string, unknown>; secrets?: Record<string, unknown>; proxyKey?: string };
+
 /**
  * The settings records. `overrides.preset` mixes the prompt preset's fields and the profile's
  * (`aiModel` is its `modelId`): each normalizer keeps its own, so the prompt preset `p` and the
@@ -31,12 +33,9 @@ export type Records = Record<string, unknown> & {
  * key: the `reverse_proxy` profile binds the named key `proxy` (`overrides.proxyKey`, else `SECRET`)
  * unless the preset names its own `credentialId`.
  */
-export function makeRecords(
-    overrides: { preset?: Record<string, unknown>; secrets?: Record<string, unknown>; proxyKey?: string } = {},
-): Records {
+export function modelRecords(overrides: ModelOverrides) {
     const { aiModel = "reverse_proxy", ...fields } = overrides.preset ?? {};
     return {
-        providers: normalizeProviders({}),
         llmSecrets: normalizeLlmSecrets({
             credentials: { proxy: { key: overrides.proxyKey ?? SECRET } },
             ...overrides.secrets,
@@ -59,6 +58,13 @@ export function makeRecords(
         modelPresets: normalizeModelPresets([
             { id: "m", name: "m", mainSlot: { profileId: "main" }, subSlot: { profileId: "main" } },
         ]),
+    };
+}
+
+export function makeRecords(overrides: ModelOverrides = {}): Records {
+    return {
+        providers: normalizeProviders({}),
+        ...modelRecords(overrides),
         personas: normalizePersonas([
             { id: "u", name: "Uma" },
             { id: "b", name: "Bound" },
@@ -151,9 +157,19 @@ export function harness(
     respond: (call: Upstream, index: number) => Response | Promise<Response>,
     options: Partial<LlmRequestsOptions> = {},
 ) {
-    const calls: Upstream[] = [];
+    return recordingHarness(records, (call) => call, respond, options);
+}
+
+/** Capture can timestamp the upstream call before even an already-aborted fetch is rejected. */
+export function recordingHarness<Call extends Upstream>(
+    records: Records,
+    record: (call: Upstream) => Call,
+    respond: (call: Call, index: number) => Response | Promise<Response>,
+    options: Partial<LlmRequestsOptions>,
+) {
+    const calls: Call[] = [];
     const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
-        const call: Upstream = {
+        const call = record({
             url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
             method: init.method ?? "GET",
             headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
@@ -164,7 +180,7 @@ export function harness(
                       ? new TextDecoder().decode(init.body as Uint8Array)
                       : "",
             signal: init.signal as AbortSignal,
-        };
+        });
         calls.push(call);
         if (call.signal?.aborted) {
             // As `fetch` does with an already-aborted signal.
@@ -176,7 +192,7 @@ export function harness(
         store: fakeStore(records),
         kinds,
         tokens: { encode: async () => [7], count: async () => 1 } as never,
-        vertexTokens: { get: async () => "vertex-token", clear() {} } as never,
+        vertexTokens: { get: async () => "vertex-token", clear() {} },
         claudeObserver: { register() {}, reset() {}, dispose() {} } as never,
         parentCallback: () => null,
         fetchImpl,

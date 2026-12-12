@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LLMFormat } from "../../../shared/llm.ts";
 import type { LlmRequestBody, LlmRequestEvent, ToolDescriptor } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
-import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
-import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import {
     createRequestHistory,
@@ -18,8 +16,7 @@ import {
 } from "../data/requestHistory.ts";
 import { createHistoryObserver } from "../llm/historyObserver.ts";
 import { createRedactor } from "../llm/redact.ts";
-import { createLlmRequests, type JobRequestSpec, type LlmRequestsOptions } from "../llm/requests.ts";
-import { loadRequestDb, tokenScopeFor } from "../llm/settings.ts";
+import type { JobRequestSpec, LlmRequests, LlmRequestsOptions } from "../llm/requests.ts";
 import {
     createTransport,
     deferFirstByte,
@@ -27,7 +24,21 @@ import {
     type FetchLogEntry,
     STREAM_CAPTURE_BYTES,
 } from "../llm/transport.ts";
-import { fakeStore, kinds } from "./llmRequestsHarness.ts";
+import {
+    afterTool,
+    body,
+    chat,
+    jobSpec as requestJobSpec,
+    json,
+    modelRecords,
+    noTools,
+    PROVIDER,
+    recordingHarness,
+    type Records,
+    SECRET,
+    terminal,
+    type Upstream as RequestCall,
+} from "./llmRequestsHarness.ts";
 
 // Every request the server request layer admits writes its row in the durable history through
 // `createHistoryObserver` (`server/src/llm/historyObserver.ts`), with its prompt, model, exchanges,
@@ -46,24 +57,16 @@ import { fakeStore, kinds } from "./llmRequestsHarness.ts";
 // `requestHistory.test.ts`, the observer's contract in `llmRequests.jobs.test.ts`, the HTTP wiring in
 // `llmRoutes.test.ts`.
 
-const SECRET = "sk-proxy-SENTINEL-1111";
 const CLAUDE_KEY = "sk-ant-SENTINEL-3333";
 const GOOGLE_KEY = "AIza-SENTINEL-4444";
 const VERTEX_TOKEN = "vertex-token-SENTINEL-7777";
 const BEDROCK_KEY = "AKIAEXAMPLE:bedrock-secret-SENTINEL-6666:us-east-1";
-const PROVIDER = "https://mock.test/v1/chat/completions";
 const CHAT = { chaId: "c", chatId: "k" };
 const encode = (text: string) => new TextEncoder().encode(text);
 const utf8 = (text: string) => Buffer.byteLength(text, "utf8");
 
 // ---------------------------------------------------------------------------------------------
-// The settings records, the store, and the request layer over a recording upstream (as
-// `llmRequestsHarness.ts` builds them, plus `providers` and `secrets` overrides and the history).
-
-type Records = Record<string, unknown> & {
-    characters?: Record<string, unknown>;
-    chats?: Record<string, Record<string, unknown>>;
-};
+// Capture uses one bound chat and disables provider retries unless a case opts in.
 
 function makeRecords(
     overrides: {
@@ -72,45 +75,14 @@ function makeRecords(
         providers?: Record<string, unknown>;
     } = {},
 ): Records {
-    const { aiModel = "reverse_proxy", ...fields } = overrides.preset ?? {};
     return {
         providers: normalizeProviders({ requestRetrys: 0, ...overrides.providers }),
-        llmSecrets: normalizeLlmSecrets({
-            credentials: { proxy: { key: SECRET } },
-            ...overrides.secrets,
-        }),
-        customModels: [],
-        credentials: [{ id: "proxy", name: "Proxy key", type: "custom" }],
-        presets: normalizePresets([{ id: "p", name: "p", ...overrides.preset }]),
-        modelProfiles: normalizeModelProfiles([
-            {
-                id: "main",
-                name: "main",
-                forceReplaceUrl: PROVIDER,
-                customProxyRequestModel: "mock-model",
-                customAPIFormat: LLMFormat.OpenAICompatible,
-                ...(aiModel === "reverse_proxy" && !("credentialId" in fields) ? { credentialId: "proxy" } : {}),
-                ...fields,
-                modelId: aiModel,
-            },
-        ]),
-        modelPresets: normalizeModelPresets([
-            { id: "m", name: "m", mainSlot: { profileId: "main" }, subSlot: { profileId: "main" } },
-        ]),
+        ...modelRecords(overrides),
         personas: normalizePersonas([{ id: "u", name: "Uma" }]),
         characters: { c: { chaId: "c", name: "Cara" } },
         chats: { "c/k": { modelPresetId: "m", promptPresetId: "p", bindedPersona: "u" } },
     };
 }
-
-const ids = {
-    presetId: "p",
-    modelPresetId: "m",
-    personaId: "u",
-    selectedPersonaId: "u",
-    selectedCharacterId: "c",
-    speakerId: null,
-};
 
 const dirs: string[] = [];
 const stores: RequestHistory[] = [];
@@ -122,43 +94,7 @@ function openHistory(): RequestHistory {
     return store;
 }
 
-function body(arg: Record<string, unknown> = {}, extra: Partial<LlmRequestBody> = {}): LlmRequestBody {
-    return {
-        clientId: "client-a",
-        mode: "model",
-        context: {
-            presetId: "p",
-            modelPresetId: "m",
-            personaId: "u",
-            selectedPersonaId: "u",
-            selectedCharacterId: "c",
-            speakerId: null,
-            mainModel: { imageInput: false },
-            tokenizer: {
-                aiModel: "reverse_proxy",
-                currentPluginProvider: "",
-                modelTokenizer: 1,
-                pluginTokenizer: "none",
-                customTokenizer: "",
-                googleClaudeTokenizing: false,
-                useTokenizerCaching: false,
-            },
-        },
-        arg: { formated: [{ role: "user", content: "hi" }], bias: {}, useStreaming: false, ...arg },
-        tools: [],
-        toolRecords: {},
-        ...extra,
-    };
-}
-
-type Upstream = {
-    url: string;
-    method: string;
-    headers: Record<string, string>;
-    body: string;
-    signal: AbortSignal;
-    at: number;
-};
+type Upstream = RequestCall & { at: number };
 
 /**
  * The request layer over `records`, its upstream `respond`, and a fresh history written by the
@@ -169,39 +105,12 @@ function harness(
     respond: (call: Upstream, index: number) => Response | Promise<Response>,
     options: Partial<LlmRequestsOptions> & { content?: boolean } = {},
 ) {
-    const calls: Upstream[] = [];
     let tick = 1000;
     const now = () => tick++;
-    const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
-        const call: Upstream = {
-            url: typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,
-            method: init.method ?? "GET",
-            headers: Object.fromEntries(new Headers(init.headers as Record<string, string>)),
-            body:
-                typeof init.body === "string"
-                    ? init.body
-                    : init.body
-                      ? new TextDecoder().decode(init.body as Uint8Array)
-                      : "",
-            signal: init.signal as AbortSignal,
-            at: now(),
-        };
-        calls.push(call);
-        if (call.signal?.aborted) {
-            throw new DOMException("This operation was aborted", "AbortError");
-        }
-        return await respond(call, calls.length - 1);
-    }) as typeof fetch;
     const history = openHistory();
     const { content = true, ...rest } = options;
-    const registry = createLlmRequests({
-        store: fakeStore(records),
-        kinds,
-        tokens: { encode: async () => [7], count: async () => 1 } as never,
-        vertexTokens: { get: async () => VERTEX_TOKEN, clear() {} } as never,
-        claudeObserver: { register() {}, reset() {}, dispose() {} } as never,
-        parentCallback: () => null,
-        fetchImpl,
+    const { registry, calls } = recordingHarness(records, (call) => ({ ...call, at: now() }), respond, {
+        vertexTokens: { get: async () => VERTEX_TOKEN, clear() {} },
         now,
         observer: createHistoryObserver(history, { content: () => content }),
         ...rest,
@@ -221,11 +130,7 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<LlmRequestEv
 }
 
 /** Runs one tab request to its end. */
-async function run(
-    registry: ReturnType<typeof createLlmRequests>,
-    request: LlmRequestBody,
-    signal = new AbortController().signal,
-) {
+async function run(registry: LlmRequests, request: LlmRequestBody, signal = new AbortController().signal) {
     const started = registry.start(request, signal);
     if (!started.ok) {
         throw new Error(`start refused: ${started.status} ${started.error}`);
@@ -234,12 +139,6 @@ async function run(
     return { id: started.id, events };
 }
 
-const terminal = (events: LlmRequestEvent[]) =>
-    events.filter((event) => event.type === "result" || event.type === "end" || event.type === "error");
-const json = (data: unknown, status = 200) =>
-    new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-const chat = (content: string, extra: Record<string, unknown> = {}) =>
-    json({ choices: [{ message: { role: "assistant", content, ...extra } }] });
 const frame = (text: string) => JSON.stringify({ choices: [{ delta: { content: text } }] });
 const sseText = (frames: string[]) => frames.map((f) => `data: ${f}\n\n`).join("");
 /** An optional signal holds the stream open after its last frame, like an upstream still generating. */
@@ -316,19 +215,6 @@ const chunked = (
         }),
         init,
     );
-const afterTool = (call: Upstream) =>
-    (JSON.parse(call.body).messages as { role: string }[]).some((message) => message.role === "tool");
-
-function noTools(): JobRequestSpec["tools"] {
-    return {
-        descriptors: [],
-        charge: () => true,
-        limit: 64,
-        call: async (name) => {
-            throw new Error(`no tool is offered: ${name}`);
-        },
-    };
-}
 
 /** A job's request over `records` (a `send` of chat `k`). */
 function jobSpec(
@@ -340,38 +226,10 @@ function jobSpec(
         formated?: unknown[];
     } = {},
 ): JobRequestSpec {
-    const loaded = loadRequestDb(fakeStore(records), kinds, ids);
-    return {
-        jobId: "job",
-        loaded,
-        mode: "model",
-        arg: {
-            formated: (options.formated ?? [{ role: "user", content: "hi" }]) as never,
-            bias: {},
-            useStreaming: options.streaming === true,
-        },
-        source: "send",
-        chatRef: CHAT,
-        messageId: "m1",
-        tokenScope: tokenScopeFor(loaded.db),
-        mainModelImageInput: false,
-        channel: {
-            notice() {},
-            ask: async () => ({ outcome: "aborted" }),
-            callback: async () => ({ outcome: "refused", refusal: "unregistered", error: "none" }),
-        },
-        parseCbs: (text) => text,
-        inlays: {
-            saveSignature: async (id) => id,
-            writeImage: async (image) => image.id,
-            setAsset: async () => {},
-        },
-        alertError: () => {},
-        endJob: () => {},
-        tools: options.tools ?? noTools(),
-        toolCalls: { read: () => undefined, write: () => {} },
-        signal: options.signal ?? new AbortController().signal,
-    };
+    const { formated, ...rest } = options;
+    const { spec } = requestJobSpec(records, { ...rest, source: "send", chatRef: CHAT, messageId: "m1" });
+    if (formated) spec.arg.formated = formated as JobRequestSpec["arg"]["formated"];
+    return spec;
 }
 
 /** The newest row (a job's request has no id the caller sees). */
