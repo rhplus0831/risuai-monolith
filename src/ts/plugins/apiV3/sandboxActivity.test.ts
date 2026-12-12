@@ -2,6 +2,7 @@ import { runInNewContext } from "node:vm";
 import { MessageChannel as NodeMessageChannel, MessagePort as NodeMessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SandboxHost } from "./factory";
+import { chatOutputArguments } from "../pluginHooks";
 import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
 import { controlCollection } from "./tests/controlledCollection";
 
@@ -101,6 +102,55 @@ afterEach(() => {
     host.terminate();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+it("posts database reads without walking chat messages for transferables", async () => {
+    const visited = vi.fn(() => "message text");
+    const message = {
+        get data() {
+            return visited();
+        },
+    };
+    api.getDatabase = () => ({ characters: [{ chats: [{ message: [message, message, message] }] }] });
+    const answer = await callHost({ type: "CALL_ROOT", reqId: "read", method: "getDatabase" });
+    expect(answer.result.characters[0].chats[0].message).toHaveLength(3);
+    expect(visited).not.toHaveBeenCalled();
+});
+
+it("keeps direct binary results and nested callback buffers in the transfer list", async () => {
+    settledScript();
+    const image = new Uint8Array([1, 2]);
+    api.readImage = () => image;
+    await callHost({ type: "CALL_ROOT", reqId: "read", method: "readImage" });
+    expect(lastPosted().ports).toEqual([image.buffer]);
+    const invoke = await callbackFromGuest();
+    const audio = new Uint8Array([3]);
+    const pending = invoke({ audio });
+    const transfers = lastPosted().ports;
+    send({ type: "CALLBACK_RETURN", reqId: lastPosted().data.reqId, result: 1 });
+    await expect(pending).resolves.toBe(1);
+    expect(transfers).toEqual([audio.buffer]);
+});
+
+it("skips the transfer scan only for the job's chat output argument", async () => {
+    settledScript();
+    const invoke = await callbackFromGuest();
+    const visited = vi.fn(() => "text");
+    const chat = {
+        message: [
+            {
+                get data() {
+                    return visited();
+                },
+            },
+        ],
+    };
+    const arg = { char: { chats: [chat] }, chat, characterIndex: 0, chatIndex: 0, messageIndex: 0 };
+    chatOutputArguments.add(arg);
+    const pending = invoke(arg);
+    send({ type: "CALLBACK_RETURN", reqId: lastPosted().data.reqId });
+    await pending;
+    expect(visited).not.toHaveBeenCalled();
 });
 
 it("round-trips a database storage observation through the sandbox without enumerating it", async () => {

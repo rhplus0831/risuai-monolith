@@ -45,6 +45,8 @@ export type EditFunction = (content: string) => string | null | undefined | Prom
 export type ReplacerFunction = (content: OpenAIChat[], type: string) => OpenAIChat[] | Promise<OpenAIChat[]>;
 export type AfterRequestReplacerFunction = (content: string, type: string) => string | Promise<string>;
 type ChatOutputListenerArg = { char: any; chat: any; characterIndex: number; chatIndex: number; messageIndex: number };
+/** Only the job's JSON payloads can bypass the sandbox's nested transferable scan. */
+export const chatOutputArguments = new WeakSet<ChatOutputListenerArg>();
 export type ChatOutputListener = (arg: ChatOutputListenerArg) => void | Promise<void>;
 
 type PluginHookFunctions = {

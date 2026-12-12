@@ -62,7 +62,7 @@ import type { Chat } from "../../../shared/database.ts";
 import type { character } from "../storage/database.svelte";
 import { loadedV3Runtime } from "../plugins/apiV3/runtime";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
-import { jobHooks, pluginHooks } from "../plugins/pluginHooks";
+import { chatOutputArguments, jobHooks, pluginHooks } from "../plugins/pluginHooks";
 import { pluginsWithheldHere } from "../plugins/devicePlugins";
 import {
     type ChatHydrationJob,
@@ -1479,14 +1479,16 @@ async function runChatOutputListeners(
                     throw new CallbackFailed("hook", "The chat the output listeners run for is gone");
                 }
                 try {
-                    await invokeHook(listener, context, {
+                    const argument = {
                         // The legacy shape a plugin listener gets: the speaker with its chats.
                         char: withChatsCopy(plain(card ?? speaker), undefined, detached),
                         chat: plain(chat),
                         characterIndex,
                         chatIndex,
                         messageIndex: chat.message.findIndex((message) => message.chatId === messageId),
-                    });
+                    };
+                    chatOutputArguments.add(argument);
+                    await invokeHook(listener, context, argument);
                 } catch (error) {
                     console.error(error);
                 }

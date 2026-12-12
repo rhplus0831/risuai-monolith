@@ -115,6 +115,8 @@ describe("the reply tail's callbacks", () => {
                         messageIndex: 1,
                     }),
                 );
+                const { chatOutputArguments } = await import("../plugins/pluginHooks");
+                expect(chatOutputArguments.has(listener.mock.calls[0][0])).toBe(true);
                 expect(deps.contexts).toEqual([hookContext("worker-output")]);
                 expect(tx.answers).toEqual([{ type: "answer", id: "worker-output", outcome: "answered", value: true }]);
                 expect(selection.selection.characterId).toBe("elsewhere");

@@ -14,6 +14,17 @@
  */
 
 import { PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
+import { chatOutputArguments } from "../pluginHooks";
+
+// These API reads return JSON data. Other APIs and arbitrary IPC callbacks can carry nested buffers.
+const jsonReads = new Set([
+    "getDatabase",
+    "getChats",
+    "getChar",
+    "getCharacter",
+    "getCharacterFromIndex",
+    "getChatFromIndex",
+]);
 
 type MsgType =
     | "CALL_ROOT"
@@ -751,7 +762,10 @@ export class SandboxHost {
                                 reqId,
                                 args: sanitizedArgs,
                             };
-                            const transferables = this.collectTransferables(message);
+                            const transferables: Transferable[] = [];
+                            for (const arg of sanitizedArgs) {
+                                if (!chatOutputArguments.has(arg)) this.collectTransferables(arg, transferables);
+                            }
                             receiver.postMessage(message, "*", transferables);
                         } catch (error) {
                             for (const id of allocatedRefs) this.instanceRegistry.delete(id);
@@ -1183,7 +1197,10 @@ export class SandboxHost {
                     } = this.replaceStreamsWithPorts(response.result, releaseAbortControllers);
                     response.result = streamResult;
                     streamCleanups = cleanups;
-                    transferables = this.collectTransferables(response, streamPorts);
+                    transferables =
+                        data.type === "CALL_ROOT" && jsonReads.has(methodName)
+                            ? streamPorts
+                            : this.collectTransferables(streamResult, streamPorts);
                 } catch (err: any) {
                     rollbackStreams();
                     delete response.result;
