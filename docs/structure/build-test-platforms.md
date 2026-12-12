@@ -362,12 +362,13 @@ See [test-harness](test-harness.md) for test rules and slow cases. For the docum
 `pnpm --silent test:agent src/ts/bootstrap.serviceWorker.test.ts src/ts/sw.*.test.ts server/src/tests/swAuth.test.ts`.
 
 - `src/ts/sw.share.test.ts` (node) runs `public/sw.js` under `node:vm` with a fake `self`, an in-memory `caches`, and
-  Node's `Request`/`Response`/`FormData`; the manifest's `share_target` is read from `public/manifest.json`. A fake
-  `clients` drives `notificationclick` and a fake `registration` drives `push`. For the push records it adds a
-  `fake-indexeddb` factory, `IDBKeyRange`, its own `Date`, and timers under test control.
+  Node's `Request`/`Response`/`FormData`. It reads `share_target` from `public/manifest.json`. Fake `clients` drive
+  `notificationclick` with real `MessageChannel` replies and a controlled fallback deadline. `WorkerMessageChannel`
+  registers both ports for cleanup. A fake `registration` drives `push`. Push records use a `fake-indexeddb` factory,
+  `IDBKeyRange`, a test `Date` and controlled timers.
 - `src/ts/sw.asset.test.ts` (node) runs `public/sw.js` the same way with a `fake-indexeddb` factory holding a real
   WebCrypto key, a recording `fetch`, its own `Date`, and a fake `caches` for the `/sw/img/` route.
-- `src/ts/sw.download.test.ts` checks one-use download responses, cancellation and expiry.
+- `src/ts/sw.download.test.ts` checks one-use download responses, cancellation and the 30-second expiry.
 - `src/ts/sw.traffic.test.ts` (node) runs it with a fake `PerformanceObserver` and `clients` for the worker's traffic
   report, which the [traffic meter](diagnostics.md#browser) counts.
 - `server/src/tests/swAuth.test.ts` is the signer parity check: it signs with the worker's code and checks the token
@@ -376,11 +377,13 @@ See [test-harness](test-harness.md) for test rules and slow cases. For the docum
   checks the console and browser recorder together.
 - Build identity and the standalone Vite project:
   `pnpm --silent test:agent shared/tests/buildInfo.test.ts server/src/tests/buildInfo.test.ts` (node, no slow tags). The
-  server suite uses temporary git repositories and build files and captures compiler output paths in memory.
+  server suite uses temporary git repositories and build files and captures compiler output paths in memory. Its Git
+  fixture gives the committer's local date, the author's date and the UTC date distinct values.
 - `util/agentDevHost.test.ts` and `util/agentDataSandbox.test.ts` (node) cover the `dev:agent` runner's host resolution
-  and the sandbox.
+  and preservation of the old sandbox when a database backup or directory replacement fails.
 - `util/headlessHostConfig.test.ts` covers host settings, platform paths, redaction and retry timing.
-- `util/headlessHost.test.ts` runs the CLI body under `node:vm` with a fake clock, browser and sockets.
+- `util/headlessHost.test.ts` runs the CLI under `node:vm` with a fake clock, browser and sockets, including update
+  handling while plugins are off.
 - For the real host, run `util/playwright/offline.sh node util/playwright/checkHeadlessHost.mjs` on Linux. The
   [browser check](playwright-harness.md#check-and-measurement-scripts) is outside the test gate. Windows and macOS
   process behavior requires manual verification.
@@ -390,6 +393,8 @@ See [test-harness](test-harness.md) for test rules and slow cases. For the docum
   `tsc` for untracked inputs and edited installed declarations. A compiler stub changes an ignored input mid-run to
   check cache admission. To exercise real compiler output, run `pnpm check` twice and check that a type error in each of
   a `.svelte`, a `server/`, an `e2e/`, and a `util/` file is reported.
+- Documentation and test inventory suites use `createTempTree` in `util/tests/tempTree.ts`. It registers cleanup for the
+  temporary directory before writing any fixture files.
 - `util/{docsBudget,docsFind,docsRead,docsOwner,docsContracts,docsLedger,docsDue,guideReads}.test.ts` (node) run the
   documentation scripts through exported functions over temporary fixtures; `docsDue` uses temporary git repositories to
   check ownership, commit counts, and verification records. `docsContracts.test.ts` also checks CLI output and exit
