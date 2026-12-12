@@ -53,6 +53,8 @@ Identifiers the flows below name are not repeated here.
   [remote send](network-jobs.md#remote-send) flow owns the HTTP reads woken by `remoteCommand` and `remoteCommandState`.
   `feedConnected` drives the host lock screen as soon as the tab gets that hello, while revision reconciliation may
   still be pending.
+- Each tab waits 250 ms after the last device name edit to register it. A hello or change to worker eligibility or host
+  mode sends the latest name immediately and cancels the pending registration.
 - See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress. The hello task
   snapshot and `memoryTask` frames feed the [memory task fences](memory.md#background-memory-task).
 - The opt-in [traffic meter](diagnostics.md#browser) counts registration on send and incoming frame bytes before

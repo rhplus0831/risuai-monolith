@@ -61,9 +61,9 @@ import {
  * Handoff offers go to `handoff.ts`: hello replaces them, and open/closed frames update one job.
  * Remote command bodies go to the host over HTTP; sender state frames wake `remoteSend.ts`,
  * which reads the result over HTTP and reconciles waiting commands after each same-epoch hello.
- * Hello and `clients` replace presence there. The tab registers after each same-epoch hello and
- * when its name, worker preference, host mode or withheld plugins change; retiring a connection or an epoch mismatch
- * clears presence.
+ * Hello and `clients` replace presence there. The tab registers immediately after a same-epoch hello or a
+ * change to its worker preference, host mode or withheld plugins. Name edits wait for 250 ms of quiet.
+ * Retiring a connection or an epoch mismatch clears presence.
  *
  * One connection is current at a time (`generation`). A connection that has not opened within 10 s
  * (authentication included) or that has had no frame for 45 s while the page is visible is
@@ -117,7 +117,11 @@ const connected = writable(false);
 /** True after the current connection's same-epoch hello, until it retires or loses its registration. */
 export const feedConnected = readonly(connected);
 
+let nameTimer: ReturnType<typeof setTimeout> | undefined;
+
 function registerClient() {
+    // Every registration carries the latest name, even if a preference changed while typing.
+    clearTimeout(nameTimer);
     const ws = socket;
     if (!ws || connectedSocket !== ws || connectedGeneration !== generation || ws.readyState !== 1) return;
     const text = JSON.stringify(registration(generationClientId(), get(hostMode)));
@@ -127,7 +131,11 @@ function registerClient() {
 
 // One subscription per preference, shared by every connection; only a current hello permits a send.
 // A change of the withheld plugins changes the registration's worker flag (`registration`).
-clientName.subscribe(registerClient);
+clientName.subscribe(() => {
+    if (connectedGeneration !== generation) return;
+    clearTimeout(nameTimer);
+    nameTimer = setTimeout(registerClient, 250);
+});
 acceptHandoffs.subscribe(registerClient);
 hostMode.subscribe(registerClient);
 onWithheldChange(registerClient);
@@ -221,6 +229,7 @@ function revisionListing(epoch: string, rows: RevisionMap): ResourceRevisionList
 }
 
 function clearAdvertised() {
+    clearTimeout(nameTimer);
     advertised = null;
     heldCursor = null;
     listingOverlay = null;
@@ -284,6 +293,7 @@ function settleHelloWaiters() {
  * except that an epoch-mismatch error of its read still resets memory tasks, generation progress, and the advertised map.
  */
 function retire() {
+    clearTimeout(nameTimer);
     connected.set(false);
     rerollInPlace = false;
     helloPending = false;

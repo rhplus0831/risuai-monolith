@@ -216,7 +216,24 @@ describe("the live-update socket client", () => {
         expect(JSON.parse(ws.sent[0])).toMatchObject({ type: "register" });
     });
 
-    it("registers after every same-epoch hello and preference change and replaces the connected-client snapshot", async () => {
+    it("coalesces device name edits, including changes from another tab", async () => {
+        const { clientName } = await import("./handoff");
+        clientName.set("Kitchen");
+        const ws = await started();
+        ws.open();
+        ws.frame({ type: "hello", epoch: "E1" });
+        for (const value of ["D", "De", "Des"]) {
+            clientName.set(value);
+            await vi.advanceTimersByTimeAsync(100);
+        }
+        const key = "risu-handoff-name";
+        localStorage.setItem(key, JSON.stringify("Desk"));
+        window.dispatchEvent(new StorageEvent("storage", { key }));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(ws.sent.map((text) => JSON.parse(text).name)).toEqual(["Kitchen", "Desk"]);
+    });
+
+    it("registers immediately on same-epoch hello and worker or host changes and replaces the connected-client snapshot", async () => {
         const { acceptHandoffs, clientName, connectedClients } = await import("./handoff");
         const { generationClientId } = await import("./generationJobs");
         acceptHandoffs.set(false);
@@ -242,12 +259,12 @@ describe("the live-update socket client", () => {
         clientName.set("Office");
         acceptHandoffs.set(true);
         expect(ws.sent.slice(2).map((text) => JSON.parse(text))).toEqual([
-            { ...registration, name: "Office" },
             { ...registration, name: "Office", worker: true },
         ]);
+        await vi.advanceTimersByTimeAsync(250);
         remoteHost.hostMode.set(true);
         remoteHost.hostMode.set(false);
-        expect(ws.sent.slice(4).map((text) => JSON.parse(text))).toEqual([
+        expect(ws.sent.slice(3).map((text) => JSON.parse(text))).toEqual([
             { ...registration, name: "Office", worker: true, host: true },
             { ...registration, name: "Office", worker: true, host: false },
         ]);
@@ -255,10 +272,11 @@ describe("the live-update socket client", () => {
         expect(get(connectedClients)).toEqual([worker]);
         ws.frame({ type: "clients", clients: [] });
         expect(get(connectedClients)).toEqual([]);
+        clientName.set("Closing");
         ws.close();
         clientName.set("Reconnected");
-        expect(ws.sent).toHaveLength(6);
         await vi.advanceTimersByTimeAsync(1_000);
+        expect(ws.sent).toHaveLength(5);
         const next = FakeSocket.instances.at(-1)!;
         expect(next).not.toBe(ws);
         next.open();

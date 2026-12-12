@@ -32,7 +32,7 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
  * publishes goes to every connected client as refs and revisions (`shared/events.ts`). The handshake
  * needs a JWT (`risu-auth` query or header), never the raw password. At expiry the socket loses its
  * presence and closes so the tab reconnects with fresh authorization. Optional `proto` is a finite
- * non-negative integer recorded per socket and logged without content (absent or invalid: none);
+ * non-negative integer logged on connection without content (absent or invalid: none);
  * the number never changes admission or behavior. On connect the socket sends
  * `hello` with the epoch, current generation locks (`streaming`), and every chat's memory task
  * status (`memoryTasks`), open handoff offers (`handoffs`), running job progress (`generations`),
@@ -81,7 +81,6 @@ export function createEventSockets(options: {
     const { feed, epoch, authorize, streaming, memoryTasks, digest } = options;
     const wsServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
     const sockets = new Map<WebSocket, { expiresAt: number | null; drop: () => void }>();
-    const protocols = new WeakMap<WebSocket, number | null>();
     const registrations = new Map<WebSocket, FeedClient>();
     let clients: FeedClient[] = [];
     let closed = false;
@@ -190,7 +189,6 @@ export function createEventSockets(options: {
     }
 
     function attach(ws: WebSocket, proto: number | null, expiresAt: number | null) {
-        protocols.set(ws, proto);
         console.debug(`[Live-update socket] proto=${proto ?? "none"}`);
         let ping: ReturnType<typeof setInterval> | undefined;
         let expiry: ReturnType<typeof setTimeout> | undefined;

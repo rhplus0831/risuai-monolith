@@ -192,8 +192,7 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
   (`freshSummaryText` rebuilds it from parsed metadata). Outside the targeted metadata path, a metadata change past
   `MAX_FEED_PATCH_BYTES` parses metadata before and after for the field diff; a targeted group diffs only its named
   fields. Decision: Server Byte Budgets D4 and Per-Event Server Work D7, archive.
-- A socket's `proto` is kept per socket (`protocols` in `server/src/routes/events.ts`) and logged as one `console.debug`
-  line, printed only at `RISU_LOG_LEVEL=debug`, not recorded in Diagnostics ([diagnostics](diagnostics.md#limitations)).
-  Decision: Found Issues Clearance Q8 (owner, 2026-11-09).
+- The server logs a socket's `proto` once on connection at `RISU_LOG_LEVEL=debug`. Diagnostics omits it
+  ([diagnostics](diagnostics.md#limitations)). Decision: Found Issues Clearance Q8 (owner, 2026-11-09).
 - A streaming checkpoint's `change` frame carries the row to every subscriber, the owner tab included, whose job socket
   already streams it. Decision: owner, 2026-12-09, transport-traffic audit (owner suppression deferred).
