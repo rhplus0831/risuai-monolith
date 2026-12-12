@@ -12,11 +12,11 @@ import {
     isWriterRun,
     writerFailing,
 } from "../../../shared/structuredMemory.ts";
-import { flushPendingPatches } from "../prompt/memory/structured/writer.ts";
+import { commitWindow, flushPendingPatches, pendingBatch } from "../prompt/memory/structured/writer.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
 import { runMemoryTest } from "../prompt/memory/structured/testRun.ts";
-import { writerGreeting } from "../prompt/memory/structured/window.ts";
+import { anchoredMessages, windowOf, writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readRecordSet } from "../prompt/memory/structured/rebuild.ts";
 import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
 import { ResourceConflictError } from "../data/resourceStore.ts";
@@ -25,6 +25,7 @@ import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import {
     turns,
+    GREETING,
     m,
     ref,
     type HarnessOptions,
@@ -157,6 +158,59 @@ describe("structured memory tasks", () => {
                     throw new Error(`Flush ended before its request: ${JSON.stringify(result)}`);
                 }),
             ]);
+
+        it("reads only the window, ceiling and pending citations and still detects resets and insertions", () => {
+            const t = batched();
+            t.write("k1", [
+                {
+                    op: "append",
+                    anchor: { start: true },
+                    messages: Array.from({ length: 93 }, (_, i) => m(`older-${i}`, "Older text", "user")),
+                },
+            ]);
+            const chat = t.chat("k1")!;
+            const messages = chat.message;
+            const rows = new Set(messages.map((message) => JSON.stringify(message)));
+            const window = windowOf(anchoredMessages(messages).slice(95, 97));
+            const input = writerInput(t, "m5");
+            const run = { ...memoryRecords(["run"]).runs[0], window: window.sources };
+            writeMemory(t.store, "c", "k1", { events: [pending(t, "arrival", [93, 94], ["harbor"])] });
+            const batch = () => pendingBatch(t.store, input.chatRef, contents(t)).map(({ id }) => id);
+            const commit = (result: "pending" | "recorded") =>
+                commitWindow(t.store, {
+                    charactersKind: t.kinds.get("characters")!,
+                    input,
+                    window,
+                    ceiling: { id: input.confirmedBefore, inclusive: false },
+                    baseRevision: contents(t).revision,
+                    changes: { runs: [{ ...run, result }] },
+                    writeReceipt: vi.fn(),
+                });
+            const parse = vi.spyOn(JSON, "parse");
+            try {
+                expect(commit("pending").outcome).toBe("committed");
+                expect(batch()).toEqual(["arrival"]);
+                expect(commit("recorded").outcome).toBe("committed");
+                // Two reads of m3 through m5, plus m1 and m2 for the pending event.
+                expect(parse.mock.calls.filter(([text]) => rows.has(text))).toHaveLength(8);
+            } finally {
+                parse.mockRestore();
+            }
+
+            // A deleted row leaves a hole in SQLite positions, but no gap in the transcript.
+            t.write("k1", [{ op: "append", anchor: { after: "m1" }, messages: [m("extra", "Inserted", "char")] }]);
+            expect(batch()).toEqual([]);
+            t.write("k1", [{ op: "remove", ids: ["extra"] }]);
+            expect(batch()).toEqual(["arrival"]);
+            // An earlier reset affects the greeting alone. A later one invalidates the whole window.
+            t.write("k1", [{ op: "patchMessage", id: "older-0", set: { disabled: "allBefore" } }]);
+            window.greeting = writerGreeting({ firstMessage: GREETING }, chat)!;
+            expect(commit("pending")).toEqual({ outcome: "refused", reason: "windowChanged" });
+            delete window.greeting;
+            expect(commit("pending").outcome).toBe("committed");
+            t.write("k1", [{ op: "patchMessage", id: "m7", set: { disabled: "allBefore" } }]);
+            expect(commit("pending")).toEqual({ outcome: "refused", reason: "windowChanged" });
+        });
 
         it.each([false, true])("commits pages and flush usage together with remote counts %s", async (remote) => {
             const t = structuredHarness({ embeddingFail: true });

@@ -4223,6 +4223,17 @@ export function createResourceStore(options: {
             return chatTables.readMessagesById(characterId, chatId, messageIds);
         },
 
+        /** Stored evidence by relative transcript index, or null for a missing chat or a rejected reset. */
+        readMessageEvidence(
+            characterId: string,
+            chatId: string,
+            messageIds: readonly string[],
+            rejectResetFrom?: "first" | "start",
+        ): Map<number, Message> | null {
+            assertOpen();
+            return chatTables.readMessageEvidence(characterId, chatId, messageIds, rejectResetFrom);
+        },
+
         /** How many of a chat's messages have the user role, or null when it does not exist (no message row read). */
         countUserTurns(characterId: string, id: string): number | null {
             assertOpen();

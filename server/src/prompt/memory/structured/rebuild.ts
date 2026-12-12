@@ -925,13 +925,13 @@ export function rebuildChanges(
  * commit together. The owner reader stays live for greeting validation. It answers that the chat has no run: a run's own commits must pass `commitWindow`.
  */
 export function rebuildStore(
-    store: Pick<ResourceStore, "memory" | "chatMeta" | "readChatSource" | "messagesLocked" | "get">,
+    store: Pick<ResourceStore, "memory" | "chatMeta" | "readMessageEvidence" | "messagesLocked" | "get">,
 ) {
     const { staged } = store.memory.rebuild;
     return {
         get: store.get,
         chatMeta: store.chatMeta,
-        readChatSource: store.readChatSource,
+        readMessageEvidence: store.readMessageEvidence,
         messagesLocked: store.messagesLocked,
         memory: {
             ...staged,

@@ -54,7 +54,10 @@ import type { WriterMemory } from "./writer.ts";
  */
 
 /** `events` as the chat's stored `messages` leave them (`reconcileMemoryEvents`). */
-export function reconcileEvents(events: readonly MemoryEvent[], messages: readonly Message[]): MemoryEvent[] {
+export function reconcileEvents(
+    events: readonly MemoryEvent[],
+    messages: readonly Message[] | ReadonlyMap<number, Message>,
+): MemoryEvent[] {
     return reconcileMemoryEvents(events, messages, messageSourceHash);
 }
 

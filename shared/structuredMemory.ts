@@ -2774,14 +2774,14 @@ export function storedMemorySources(stored: unknown): MemorySource[] {
 
 /** What the anchor rules read of a chat: its messages, where each id sits, and the caller's hash. */
 type MessageAnchors<M> = {
-    messages: readonly M[];
+    messageAt: (position: number) => M;
     positions: ReadonlyMap<string, number>;
     hashOf: (message: M, like?: string) => string;
 };
 
 /** Built once for a list of events, so a long chat's lookups stay cheap. */
 function messageAnchors<M extends Pick<Message, "chatId">>(
-    messages: readonly M[],
+    messages: readonly M[] | ReadonlyMap<number, M>,
     hashOf: (message: M, like?: string) => string,
 ): MessageAnchors<M> {
     const positions = new Map<string, number>();
@@ -2790,7 +2790,9 @@ function messageAnchors<M extends Pick<Message, "chatId">>(
             positions.set(chatId, index);
         }
     });
-    return { messages, positions, hashOf };
+    const messageAt =
+        "get" in messages ? (position: number) => messages.get(position)! : (position: number) => messages[position];
+    return { messageAt, positions, hashOf };
 }
 
 const isAnchored = (source: MemorySource): source is MemoryAnchoredSource => source.hash !== null;
@@ -2812,13 +2814,13 @@ const isAnchored = (source: MemorySource): source is MemoryAnchoredSource => sou
  */
 function staleReasonOf<M>(
     sources: readonly MemorySource[],
-    { messages, positions, hashOf }: MessageAnchors<M>,
+    { messageAt, positions, hashOf }: MessageAnchors<M>,
 ): MemoryStaleReason | null {
     const anchored = sources.filter(isAnchored);
     if (anchored.length < sources.length || anchored.some(({ messageId }) => !positions.has(messageId))) {
         return "missing";
     }
-    if (anchored.some(({ messageId, hash }) => hashOf(messages[positions.get(messageId)!], hash) !== hash)) {
+    if (anchored.some(({ messageId, hash }) => hashOf(messageAt(positions.get(messageId)!), hash) !== hash)) {
         return "changed";
     }
     const seen = new Set<string>();
@@ -2851,7 +2853,7 @@ function anchorStateOf<M>(sources: readonly MemorySource[], anchors: MessageAnch
             return [messageId];
         }
         first ??= position;
-        return [messageId, anchors.hashOf(anchors.messages[position], hash ?? undefined), position - first];
+        return [messageId, anchors.hashOf(anchors.messageAt(position), hash ?? undefined), position - first];
     });
     return JSON.stringify(parts);
 }
@@ -2876,11 +2878,16 @@ export function memoryAnchorState<M extends Pick<Message, "chatId">>(
  * event with a stale reason (`staleReasonOf`) becomes a copy with `status: "stale"` and `staleReason`,
  * unless a person kept it in exactly the state it is in now (`keptState`). A retracted event, and one
  * stored `stale`, stay as they are, and so does every unaffected event: the same object.
+ * A partial read can supply just the cited messages keyed by their relative transcript indexes, preserving gaps.
  */
 export function reconcileMemoryEvents<
     E extends Pick<MemoryEvent, "status" | "sources" | "keptState">,
     M extends Pick<Message, "chatId">,
->(events: readonly E[], messages: readonly M[], hashOf: (message: M, like?: string) => string): E[] {
+>(
+    events: readonly E[],
+    messages: readonly M[] | ReadonlyMap<number, M>,
+    hashOf: (message: M, like?: string) => string,
+): E[] {
     const anchors = messageAnchors(messages, hashOf);
     return events.map((event) => {
         if (event.status !== "active") {

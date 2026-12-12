@@ -2076,7 +2076,19 @@ export function createChatTables(
     }
     /** Point lookups of the named messages of one chat, driven by the id list (`TOUCHED_ROWS_SQL`). */
     const selectNamedMessages = db.prepare(
-        "SELECT m.id, m.data FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value",
+        "SELECT m.id, m.position, m.data FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value",
+    );
+    const namedMessages = (seq: number, ids: readonly string[]) =>
+        selectNamedMessages.all(JSON.stringify([...new Set(ids)]), seq) as {
+            id: string;
+            position: number;
+            data: string;
+        }[];
+    const resetFrom = db.prepare(
+        "SELECT 1 FROM messages WHERE chatSeq = ? AND position >= ? AND json_extract(data, '$.disabled') = 'allBefore' LIMIT 1",
+    );
+    const countBetween = db.prepare(
+        "SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ? AND position > ? AND position < ?",
     );
     const selectOrderBytes = db.prepare("SELECT octet_length(ids) AS bytes FROM chatOrders WHERE characterId = ?");
     const sumCharacterMetaBytes = db.prepare(
@@ -4068,11 +4080,37 @@ export function createChatTables(
             const found = new Map<string, Message>();
             const row = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
             if (!row || messageIds.length === 0) return found;
-            const rows = selectNamedMessages.all(JSON.stringify([...new Set(messageIds)]), row.seq) as {
-                id: string;
-                data: string;
-            }[];
-            for (const { id, data } of rows) found.set(id, readMessage(data));
+            for (const { id, data } of namedMessages(row.seq, messageIds)) found.set(id, readMessage(data));
+            return found;
+        },
+
+        /**
+         * Only the named messages in chat order, keyed by transcript index relative to the first one.
+         * A deletion leaves holes in SQLite positions, so count intervening rows on the position index.
+         * A writer can also reject a history reset from the earliest required message through the end,
+         * or anywhere when checking a greeting. Pending citations use the original, unfiltered transcript.
+         */
+        readMessageEvidence(
+            characterId: string,
+            chatId: string,
+            messageIds: readonly string[],
+            rejectResetFrom?: "first" | "start",
+        ): Map<number, Message> | null {
+            const row = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
+            if (!row) return null;
+            const rows = namedMessages(row.seq, messageIds).sort((a, b) => a.position - b.position);
+            if (rejectResetFrom && resetFrom.get(row.seq, rejectResetFrom === "start" ? 0 : (rows[0]?.position ?? 0)))
+                return null;
+            const found = new Map<number, Message>();
+            let index = 0;
+            let previous: number | undefined;
+            for (const { position, data } of rows) {
+                if (previous !== undefined && position > previous + 1) {
+                    index += (countBetween.get(row.seq, previous, position) as { count: number }).count;
+                }
+                found.set(index++, readMessage(data));
+                previous = position;
+            }
             return found;
         },
 

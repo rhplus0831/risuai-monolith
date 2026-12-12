@@ -357,7 +357,11 @@ admits title and synopsis.
   the reply. A manual task does derive it, because the person's start is the confirmation; the writer's `input` keeps
   the captured value either way, and `commit` checks under the ceiling the windows used.
 - `commitWindow` checks the window against the stored chat because `chatSourceGeneration` does not track edits, message
-  removal, disabled flags or continues. See `windowStillConfirmed` for the check.
+  removal, disabled flags or continues. `readMessageEvidence` reads the sources and ceiling for `windowStillConfirmed`
+  and checks for `allBefore` through the chat's end from the earliest required message, or from the start for a
+  greeting. Pending events read only their cited messages. Their relative transcript indexes count intervening rows,
+  including disabled messages, so `reconcileMemoryEvents` still detects insertions after a deletion leaves gaps in
+  storage.
 - `onChatInvalidated` (`server/src/data/resourceStore.ts` lists its writes) feeds `MemoryTasks.invalidate`, which ends
   older writer work `cancelled` (`sourceChanged`) as the [memory guide](../memory.md#background-memory-task) describes.
 - `terminalRevision` and `lastCommittedRevision` stay chat revisions on both task kinds, because the tab's fence

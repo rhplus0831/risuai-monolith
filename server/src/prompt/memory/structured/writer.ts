@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { ChatGroup, ChatOp } from "../../../../../shared/chats.ts";
-import type { Chat, Message } from "../../../../../shared/database.ts";
+import type { Message } from "../../../../../shared/database.ts";
 import { selectedHypaV3Preset } from "../../../../../shared/hypaV3Presets.ts";
 import type { MemoryChatRef, MemoryTokenPolicy } from "../../../../../shared/jobs.ts";
 import { LLMFormat } from "../../../../../shared/llm.ts";
@@ -234,7 +234,7 @@ type FlushArg = WriterContext &
 /** What a run reads and writes of a chat's memory: its live records or a rebuild's staged set. */
 export type WriterMemory = Pick<ResourceStore["memory"], "readContents" | "readRecord" | "write">;
 
-type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "readChatSource">;
+type WriterStore = { memory: WriterMemory } & Pick<ResourceStore, "chatMeta" | "readMessageEvidence">;
 
 type PendingEvent = MemoryEvent & { pendingPatch: NonNullable<MemoryEvent["pendingPatch"]> };
 type WriterStage = "analysis" | "patch" | "compact";
@@ -450,7 +450,7 @@ function readPages(
  * With no candidates this reads no chat; callers leave historical windows and dry runs out.
  */
 export function pendingBatch(
-    store: Pick<WriterStore, "memory" | "readChatSource">,
+    store: Pick<WriterStore, "memory" | "readMessageEvidence">,
     { chaId, chatId }: MemoryChatRef,
     contents: MemoryContents,
     rerecords?: string,
@@ -476,9 +476,10 @@ export function pendingBatch(
         candidates.push(event as PendingEvent);
     }
     if (candidates.length === 0) return [];
-    const chat = store.readChatSource(chaId, chatId).data as Chat | null;
-    if (!chat) return [];
-    const reconciled = reconcileEvents(candidates, chat.message);
+    const ids = candidates.flatMap(({ sources }) => storedMemorySources(sources).map(({ messageId }) => messageId));
+    const messages = store.readMessageEvidence(chaId, chatId, ids);
+    if (!messages) return [];
+    const reconciled = reconcileEvents(candidates, messages);
     return candidates.filter((_, index) => reconciled[index].status === "active");
 }
 
@@ -698,7 +699,7 @@ function failedRun(run: MemoryRun, reason: string, error: string): MemoryRun & {
  * keeps it: the memory commit stands and the window is neither failed nor run again.
  */
 export function commitWindow(
-    store: Pick<ResourceStore, "readChatSource" | "messagesLocked" | "get"> & {
+    store: Pick<ResourceStore, "chatMeta" | "readMessageEvidence" | "messagesLocked" | "get"> & {
         memory: Pick<WriterMemory, "readContents" | "write"> & {
             rebuild: Pick<ResourceStore["memory"]["rebuild"], "status">;
         };
@@ -717,24 +718,30 @@ export function commitWindow(
 ): StructuredMemoryCommit {
     const { input, window, ceiling, changes } = arg;
     const { chaId, chatId } = input.chatRef;
-    const chat = store.readChatSource(chaId, chatId);
-    const stored = chat.data as Chat | null;
-    const owner =
-        window.greeting && stored
-            ? readEffectiveCharacter(
-                  store,
-                  { characters: arg.charactersKind, versions: arg.characterVersionsKind },
-                  chaId,
-                  stored,
-              )
-            : null;
-    const greeting = owner?.character && stored ? writerGreeting(owner.character, stored) : null;
+    const chat = store.chatMeta(chaId, chatId);
+    if (!chat) return { outcome: "refused", reason: "windowChanged" };
     const sources = window.sources.map(({ messageId }) => messageId);
+    const evidence = store.readMessageEvidence(
+        chaId,
+        chatId,
+        [...sources, ceiling.id],
+        window.greeting ? "start" : "first",
+    );
+    if (!evidence) return { outcome: "refused", reason: "windowChanged" };
+    const messages = [...evidence.values()];
+    const stored = chat.data;
+    const owner = window.greeting
+        ? readEffectiveCharacter(
+              store,
+              { characters: arg.charactersKind, versions: arg.characterVersionsKind },
+              chaId,
+              stored,
+          )
+        : null;
+    const greeting = owner?.character ? writerGreeting(owner.character, stored) : null;
     if (
-        !stored ||
-        chat.revision === null ||
         owner?.missingVersionId !== undefined ||
-        !windowStillConfirmed(window, stored.message, ceiling.id, {
+        !windowStillConfirmed(window, messages, ceiling.id, {
             inclusive: ceiling.inclusive,
             greeting: greeting?.source ?? null,
         }) ||
@@ -766,7 +773,7 @@ export function commitWindow(
     const receipt = changes.runs?.findLast((run) => run.receipt)?.receipt;
     if (receipt) {
         const inWindow = new Set(sources);
-        const ops: ChatOp[] = stored.message
+        const ops: ChatOp[] = messages
             .filter(({ role, chatId: id }) => role === "char" && id !== undefined && inWindow.has(id))
             .map((message) => ({
                 op: "patchMessage",
