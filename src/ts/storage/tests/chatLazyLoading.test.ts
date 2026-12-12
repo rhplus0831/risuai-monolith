@@ -1,3 +1,4 @@
+import { deferred } from "./fakeResourceServer";
 import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { warmMutationGraph } from "./mutationStoresHarness";
@@ -217,13 +218,19 @@ async function boot(initialMeta: Record<string, unknown> = {}, chatCount = C_CHA
             .filter((id) => chat.findChat({ chaId, chatId: id }) !== undefined);
     /** Holds the answers of the chat reads naming `chatId` until `release` is called (once per read). */
     const holdChatReads = (chatId: string, only?: "chats" | "chatWindows") => {
-        gate.hold = (path, body) =>
-            path === "/api/resources/read" &&
-            (["chats", "chatWindows"] as const).some(
-                (kind) =>
-                    (!only || kind === only) && body?.[kind]?.some((entry: { id: string }) => entry.id === chatId),
-            );
+        const started = deferred();
+        gate.hold = (path, body) => {
+            const match =
+                path === "/api/resources/read" &&
+                (["chats", "chatWindows"] as const).some(
+                    (kind) =>
+                        (!only || kind === only) && body?.[kind]?.some((entry: { id: string }) => entry.id === chatId),
+                );
+            if (match) started.resolve();
+            return match;
+        };
         return {
+            started: started.promise,
             release: () => {
                 gate.releases.shift()?.();
             },
@@ -915,16 +922,15 @@ describe("loading", () => {
         expect(chat.findChat(kRef(0))?.note).toBe("from the new owner");
     });
 
-    it("concurrent loads of one chat share one read; loadChats reads every unloaded member in one request, pinned meanwhile; withChatsCopy refuses an incomplete character", async () => {
+    it("shares a concurrent read and protects loaded members from eviction during the bulk read", async () => {
         const { chat, selection, reads, holdChatReads } = await boot();
         const held = holdChatReads("k9", "chats");
         const both = Promise.all([chat.ensureChatLoaded(kRef(9)), chat.loadChat(kRef(9))]);
-        await settleMicrotasks();
-        const requested = reads();
+        await held.started;
         held.stop();
         held.release();
         const [a, b] = await both;
-        expect(requested).toEqual([readRequest({ chats: ["c/k9"] })]);
+        expect(reads()).toEqual([readRequest({ chats: ["c/k9"] })]);
         expect(a).toBe(b);
         expect(a?.id).toBe("k9");
 
@@ -933,16 +939,28 @@ describe("loading", () => {
         chat.selectChat("c", "k2");
         await settleMicrotasks();
         expect(chat.selectedChat()?.id).toBe("k2");
-        const all = await chat.loadChats("c");
-        expect(all.map((entry) => entry.id)).toEqual(Array.from({ length: C_CHATS }, (_, i) => `k${i}`));
+        // Keep k9 oldest, with one selected chat and one more idle member than the cache retains.
+        const firstMissing = chat.MAX_LOADED_CHATS + 2;
+        for (let i = 0; i < firstMissing; i++) {
+            if (!chat.findChat(kRef(i))) await chat.ensureChatLoaded(kRef(i));
+        }
+        const before = reads().length;
+        const bulk = holdChatReads(kRef(firstMissing).chatId, "chats");
+        const loading = chat.loadChats("c");
+        await bulk.started;
+        chat.trimLoadedChats();
+        const during = { pinned: chat.hasChatPin(kRef(9)), oldest: chat.findChat(kRef(9))?.id };
+        bulk.stop();
+        bulk.release();
+        const all = await loading;
+        expect(during).toEqual({ pinned: true, oldest: "k9" });
+        expect(all.map((entry) => entry.id)).toEqual(Array.from({ length: C_CHATS }, (_, i) => kRef(i).chatId));
         expect(chat.chatsLoaded("c")).toBe(true);
         expect(chat.hasChatPin(kRef(9))).toBe(false);
-        // One request for the members that were not loaded (`k0`, `k2`, and `k9` were).
-        expect(reads().slice(3)).toEqual([
+        // A single bulk read, then the metadata omitted from the two selection windows.
+        expect(reads().slice(before)).toEqual([
             readRequest({
-                chats: Array.from({ length: C_CHATS }, (_, i) => i)
-                    .filter((i) => ![0, 2, 9].includes(i))
-                    .map((i) => `c/k${i}`),
+                chats: Array.from({ length: C_CHATS - firstMissing }, (_, i) => "c/k" + (firstMissing + i)),
             }),
             readRequest({ rows: ["c/k0:memos,oocLog"] }),
             readRequest({ rows: ["c/k2:memos,oocLog"] }),
