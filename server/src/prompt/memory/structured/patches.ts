@@ -1256,7 +1256,13 @@ export function commitPages(arg: {
     /** The id of a scene page made now, the same on every attempt of a run. */
     sceneId: string;
     stamp: PageStamp;
-}): { pages: MemoryPage[]; receipts: MemoryReceipt["pages"]; warnings: Warning[]; vectorTexts: string[] } {
+}): {
+    changes: PageChanges;
+    pages: MemoryPage[];
+    receipts: MemoryReceipt["pages"];
+    warnings: Warning[];
+    vectorTexts: string[];
+} {
     const { plan, admission, patches, compactions, stamp } = arg;
     const pages = new Map(arg.pages.map((page) => [page.id, page]));
     const changes: PageChanges = new Map();
@@ -1293,6 +1299,7 @@ export function commitPages(arg: {
             .map(({ id, title }) => [id, title]),
     );
     return {
+        changes,
         pages: [...changes.values()].map(({ page }) => page),
         receipts: receiptPages(changes),
         warnings,

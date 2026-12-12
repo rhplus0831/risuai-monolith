@@ -1105,16 +1105,14 @@ async function warmRecords(host: MemoryHost, event: MemoryEventWrite | undefined
 /** Compacts changed sections, leaving request accounting and failure handling with the caller. */
 async function compactChanges(
     arg: WriterContext,
-    written: Pick<ReturnType<typeof commitPages>, "pages" | "receipts"> | ReturnType<typeof compactionTargets>,
+    written: ReturnType<typeof compactionTargets>,
     call: (prompt: FilledPrompt) => Promise<{ text: string } | { reason: string; error: string }>,
-    options?: { minChars?: number },
 ): Promise<{ compactions: Compaction[]; warnings: Warning[] }> {
     const { host } = arg;
     const language = writerLanguage(arg);
     const compactions: Compaction[] = [];
     const compactionWarnings: Warning[] = [];
-    const { targets, warnings: skipped } =
-        "targets" in written ? written : compactionTargets(written.pages, written.receipts, options);
+    const { targets, warnings: skipped } = written;
     compactionWarnings.push(...skipped);
     const compactSingle = async (target: CompactionTarget) => {
         const slots = compactSlots({ language, ownerInstructions: writerOwnerInstructions(arg), target });
@@ -1553,9 +1551,11 @@ export function createStructuredWriter(
             const { written } = attempt(fresh, []);
             const compacted = await compactChanges(
                 arg,
-                written,
+                compactionTargets(
+                    written.changes,
+                    isRebuildRewrite ? { minChars: REBUILD_INLINE_COMPACT_CHARS } : undefined,
+                ),
                 (prompt) => call(prompt, "compact").catch(hostFailed),
-                isRebuildRewrite ? { minChars: REBUILD_INLINE_COMPACT_CHARS } : undefined,
             );
             compactions.push(...compacted.compactions);
             compactionWarnings.push(...compacted.warnings);
@@ -1870,6 +1870,7 @@ export async function flushPendingPatches(
                 .map(({ id, title }) => [id, title]),
         );
         return {
+            changes,
             pages: [...changes.values()].map(({ page }) => page),
             receipts: receiptPages(changes),
             warnings,
@@ -1882,7 +1883,7 @@ export async function flushPendingPatches(
         const fresh = store.memory.readContents(chaId, chatId);
         if (!fresh) return { outcome: "skipped", reason: "chatGone" };
         const attempted = attempt(fresh, []);
-        const selection = compactionTargets(attempted.pages, attempted.receipts);
+        const selection = compactionTargets(attempted.changes);
         if (options.compactAllStaged) {
             const updated = new Map(attempted.pages.map((page) => [page.id, page]));
             const staged = stagedCompactionTargets(

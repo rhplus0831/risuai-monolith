@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import {
@@ -728,6 +727,10 @@ describe("structured memory tasks", () => {
                 ]),
             }),
         );
+        for (const row of run.receipt!.pages.flatMap(({ sections }) => sections)) {
+            expect(row).not.toHaveProperty("beforeHash");
+            expect(row).not.toHaveProperty("afterHash");
+        }
         const savedCara = pageRecords(t).find(({ id }) => id === "cara")!;
         expect(savedCara.relationships).toEqual(
             expect.arrayContaining([
@@ -825,7 +828,6 @@ describe("structured memory tasks", () => {
             receipt: { state: "recorded", inputTokens, outputTokens },
         });
         expect(saved.sections.find(({ heading }) => heading === "Untouched")).toEqual(page.sections[1]);
-        const hash = (body: string) => createHash("sha256").update(body, "utf8").digest("hex");
         for (const target of targets) {
             expect(saved.sections.find(({ heading }) => heading === target.heading)).toMatchObject({
                 body: target.shorter,
@@ -845,8 +847,6 @@ describe("structured memory tasks", () => {
             ]);
             expect(run.receipt!.pages.find(({ pageId }) => pageId === page.id)!.sections).toContainEqual({
                 heading: target.heading,
-                beforeHash: hash(target.body),
-                afterHash: hash(target.shorter),
                 historyId: history[0].id,
             });
         }

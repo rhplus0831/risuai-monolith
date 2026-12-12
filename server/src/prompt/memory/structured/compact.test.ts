@@ -4,7 +4,6 @@ import {
     MEMORY_SECTION_BUDGETS,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
     type MemoryPage,
-    type MemoryReceipt,
 } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import {
@@ -15,7 +14,18 @@ import {
     type CompactionTarget,
 } from "./compact.ts";
 import { commitPages } from "./patches.ts";
-import { type PageStamp } from "./pages.ts";
+import { changeRelationship, changeSection, type PageChanges, type PageStamp } from "./pages.ts";
+
+function createdSections(page: MemoryPage) {
+    const changes: PageChanges = new Map();
+    let id = 0;
+    const stamp = { eventId: "event", sources: [], at: 1, newId: () => String(++id) };
+    for (const { heading, body } of page.sections) {
+        const current = changes.get(page.id)?.page ?? { ...page, sections: [] };
+        changeSection(changes, current, { heading, body, kind: "create" }, stamp);
+    }
+    return { changes, stamp };
+}
 
 it("chunks targets in order with 4,000 body characters fitting and 4,001 standing apart", () => {
     const targets: CompactionTarget[] = [
@@ -113,14 +123,7 @@ it("targets a changed section only when it exceeds its own page type's budget", 
             heading: `Section ${i}`,
             body: "x".repeat(length),
         }));
-        const receipts: MemoryReceipt["pages"] = [
-            {
-                pageId: page.id,
-                created: false,
-                sections: page.sections.map(({ heading }) => ({ heading, beforeHash: "old", afterHash: "new" })),
-            },
-        ];
-        expect(compactionTargets([page], receipts), type).toEqual({
+        expect(compactionTargets(createdSections(page).changes), type).toEqual({
             targets: [
                 {
                     page: { id: type, title: type, type },
@@ -214,36 +217,17 @@ it("targets character sections only above the character page budget and ignores 
         heading,
         body: "x".repeat(length),
     }));
-    page.relationships = [
-        {
-            id: "rel-1",
-            target: { kind: "name", name: "Mira" },
-            standing: "x".repeat(LIMITS.sectionBodyChars),
-            locked: false,
-            updatedAt: 1,
-            provenance: ["event"],
-            sources: [],
-        },
-    ];
-    const result = compactionTargets(
+    const { changes, stamp } = createdSections(page);
+    changeRelationship(
+        changes,
+        changes.get(page.id)!.page,
+        { target: { kind: "name", name: "Mira" }, standing: "x".repeat(LIMITS.sectionBodyChars), kind: "create" },
+        stamp,
         [page],
-        [
-            {
-                pageId: page.id,
-                created: false,
-                sections: [
-                    ...page.sections.map(({ heading }) => ({ heading, beforeHash: "old", afterHash: "new" })),
-                    {
-                        heading: "relationships",
-                        relationshipId: "rel-1",
-                        relationshipTarget: "Mira",
-                        beforeHash: "old",
-                        afterHash: "new",
-                    },
-                ],
-            },
-        ],
+        new Map(),
     );
+    const result = compactionTargets(changes);
+    expect(changes.get(page.id)!.changedHeadings).toEqual(new Set(["goals", "condition"]));
     expect(result.targets.map(({ heading }) => heading)).toEqual(["goals"]);
     expect(result.warnings).toEqual([]);
 });

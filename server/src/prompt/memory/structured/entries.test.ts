@@ -462,16 +462,10 @@ it("handles entry merge lock preservation, external snapshot remapping, splitPag
         stamp("e2"),
     );
     const createdPage = changes.get("ada")!.page;
-    const commitReceipt = [
-        {
-            pageId: "ada",
-            created: false,
-            sections: [
-                { heading: "goals", entryId: createdPage.entries!.at(-1)!.id, entryLabel: "Long Goal", afterHash: "x" },
-            ],
-        },
-    ];
-    expect(compactionTargets([createdPage], commitReceipt)).toEqual({ targets: [], warnings: [] });
+    expect(changes.get("ada")!.sections).toMatchObject([
+        { heading: "goals", entryId: createdPage.entries!.at(-1)!.id, entryLabel: "Long Goal" },
+    ]);
+    expect(compactionTargets(changes)).toEqual({ targets: [], warnings: [] });
     expect(
         applyCompactions({
             changes,

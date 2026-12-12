@@ -113,10 +113,12 @@ for stored `MemoryRun.patches` and old receipts. No current prompt or admission 
 
 ### Compaction
 
-A dry application of returned patches finds targets through `compactionTargets`. A changed, eligible section over its
-budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships` receipt rows (`relationshipId`)
-and entry receipt rows (`entryId`) are never automatically compacted. The module header owns eligibility and the
-single-answer rules. Compaction frames are code-owned and carry language, date rules and preset and owner instructions.
+A dry application of returned patches finds targets through `compactionTargets`. Each attempt tracks changed prose
+headings in memory. Receipts keep the history id for reverts and omit the optional legacy body hashes. A changed,
+eligible section over its budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships`
+receipt rows (`relationshipId`) and entry receipt rows (`entryId`) are never automatically compacted. The module header
+owns eligibility and the single-answer rules. Compaction frames are code-owned and carry language, date rules and preset
+and owner instructions.
 
 During rebuild and fresh, inline compaction additionally requires more than `REBUILD_INLINE_COMPACT_CHARS` (3,400)
 characters. The final flush scans the post-patch staged pages, deduplicating targets and warnings. A separate

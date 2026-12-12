@@ -1,20 +1,12 @@
 import {
     type MemoryPage,
-    type MemoryReceipt,
     type MemorySection,
     memorySectionOverBudget,
     STRUCTURED_MEMORY_LIMITS as LIMITS,
 } from "../../../../../shared/structuredMemory.ts";
 import { isPlainObject } from "../../../../../shared/valueKinds.ts";
 import { answerJson } from "./analysis.ts";
-import {
-    changeSection,
-    type PageChanges,
-    type PageStamp,
-    type ReceiptSection,
-    sectionWarning,
-    type Warning,
-} from "./pages.ts";
+import { changeSection, type PageChanges, type PageStamp, sectionWarning, type Warning } from "./pages.ts";
 
 /**
  * The compaction calls' rules, without any I/O: which sections share one, what is kept of the answers, and
@@ -54,10 +46,6 @@ export const REBUILD_INLINE_COMPACT_CHARS = Math.floor(LIMITS.sectionBodyChars *
 /** The compaction an answer gives, or the warning that lists why it gives none. */
 export type ReadCompaction = { ok: true; compaction: Compaction } | { ok: false; warning: Warning };
 
-/** Whether a receipt row's commit really changed its section: an identical upsert and a delete did not. */
-const reallyChanged = ({ beforeHash, afterHash }: ReceiptSection) =>
-    afterHash !== undefined && afterHash !== beforeHash;
-
 /**
  * Whether the model may rewrite `section`. A real change keeps `userCorrected` only on a disputed
  * join (`changeSection`), already refused by `disputed`; checking it here restates the protection.
@@ -65,28 +53,22 @@ const reallyChanged = ({ beforeHash, afterHash }: ReceiptSection) =>
 const mayCompact = ({ locked, userCorrected, disputed }: MemorySection) => !locked && !userCorrected && !disputed;
 
 /**
- * The sections that need a call, in the order of `receipts`, from the pages and receipt rows a
- * `commitPages` answered, and a warning for each one a person's mark keeps from it. A locked section is
+ * The sections that need a call, in page and patch order, and a warning for each one a person's mark
+ * keeps from it. An identical upsert and a delete add no changed heading. A locked section is
  * left out with no warning: a patch refuses it, so one here would not be this commit's doing.
  */
 export function compactionTargets(
-    pages: readonly MemoryPage[],
-    receipts: MemoryReceipt["pages"],
+    changes: PageChanges,
     options?: { minChars?: number },
 ): { targets: CompactionTarget[]; warnings: Warning[] } {
     const targets: CompactionTarget[] = [];
     const warnings: Warning[] = [];
-    for (const { pageId, sections } of receipts) {
-        const page = pages.find(({ id }) => id === pageId);
-        if (!page || page.type === "scene") {
+    for (const { page, changedHeadings } of changes.values()) {
+        if (!changedHeadings || page.type === "scene") {
             continue;
         }
         const { id, type, title } = page;
-        for (const heading of new Set(
-            sections
-                .filter((row) => row.relationshipId === undefined && row.entryId === undefined && reallyChanged(row))
-                .map((row) => row.heading),
-        )) {
+        for (const heading of changedHeadings) {
             const section = page.sections.find((entry) => entry.heading === heading);
             if (
                 !section ||
@@ -203,15 +185,7 @@ export function applyCompactions(arg: {
     for (const { pageId, heading, from, body } of arg.compactions) {
         const change = changes.get(pageId);
         const section = change?.page.sections.find((entry) => entry.heading === heading);
-        // The row says this attempt changed the section; the page being in `changes` does not.
-        const changed = change?.sections.some(
-            (row) =>
-                row.relationshipId === undefined &&
-                row.entryId === undefined &&
-                row.heading === heading &&
-                reallyChanged(row),
-        );
-        if (!change || !section || !changed || section.body !== from || !mayCompact(section)) {
+        if (!change?.changedHeadings?.has(heading) || !section || section.body !== from || !mayCompact(section)) {
             const page = change?.page ?? pages.get(pageId) ?? { id: pageId, title: pageId };
             warnings.push(sectionWarning("compactionStale", page, heading));
             continue;

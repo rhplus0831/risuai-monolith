@@ -80,8 +80,8 @@ import type { EditStamp } from "./edits.ts";
 /** A writer warning as retained by the receipt. */
 export type Warning = MemoryReceipt["warnings"][number];
 
-/** One section change's hashes and history id on the writer receipt. */
-export type ReceiptSection = MemoryReceipt["pages"][number]["sections"][number];
+/** One section, entry or relationship on the writer receipt. */
+type ReceiptSection = MemoryReceipt["pages"][number]["sections"][number];
 
 /** Names tied to one subject. */
 export type AliasSeed = {
@@ -146,6 +146,8 @@ type PageChange = {
     /** Whether this commit highlighted the page's create entry. */
     highlighted?: boolean;
     sections: ReceiptSection[];
+    /** Prose bodies changed by this attempt, in patch order. Only compaction reads this. */
+    changedHeadings?: Set<string>;
 };
 
 /** All of a commit's page changes by page id, because the store refuses an id written twice in a change set. */
@@ -712,7 +714,7 @@ export function relationshipVectorText(
     return `${title}: relationships - ${relationshipTargetLabel(relationship.target, titles)}: ${relationship.standing}`.trim();
 }
 
-/** The hash receipts and compaction previews keep of a section's body. */
+/** The hash a compaction preview checks when applied. */
 export function bodyHash(body: string): string {
     return createHash("sha256").update(body, "utf8").digest("hex");
 }
@@ -888,13 +890,15 @@ function historyEntry(
 
 /** Records `page` as what the commit leaves of it, adding the receipt's lines for it. */
 function putPage(changes: PageChanges, page: MemoryPage, sections: readonly ReceiptSection[] = []) {
-    const change = changes.get(page.id);
-    changes.set(page.id, {
+    const previous = changes.get(page.id);
+    const change: PageChange = {
+        ...previous,
         page,
-        created: change?.created ?? false,
-        ...(change?.highlighted ? { highlighted: true } : {}),
-        sections: [...(change?.sections ?? []), ...sections],
-    });
+        created: previous?.created ?? false,
+        sections: [...(previous?.sections ?? []), ...sections],
+    };
+    changes.set(page.id, change);
+    return change;
 }
 
 /** Records `page` as new, with its one `create` entry, and answers it as written. */
@@ -964,15 +968,14 @@ export function changeSection(
             : [...sections, written];
     }
     const history = prunePageHistory([...page.history, entry]);
-    putPage(changes, { ...page, sections, history }, [
+    const change = putPage(changes, { ...page, sections, history }, [
         {
             heading,
-            ...(before ? { beforeHash: bodyHash(before.body) } : {}),
-            ...(body !== null ? { afterHash: bodyHash(body) } : {}),
             historyId: entry.id,
             ...(entry.highlighted ? { highlighted: kind } : {}),
         },
     ]);
+    if (page.type !== "scene" && body !== null && !sameText) (change.changedHeadings ??= new Set()).add(heading);
 }
 
 /** Writes one relationship, retaining its history, evidence and marks independently of other targets. */
@@ -1045,8 +1048,6 @@ export function changeRelationship(
                 relationshipTargetLabel(before?.target ?? edit.target, titles),
                 LIMITS.labelChars,
             ),
-            ...(before ? { beforeHash: bodyHash(before.standing) } : {}),
-            ...(edit.standing !== null ? { afterHash: bodyHash(edit.standing) } : {}),
             historyId: entry.id,
             ...(entry.highlighted ? { highlighted: edit.kind } : {}),
         },
@@ -1127,8 +1128,6 @@ export function changeEntry(
                 heading: edit.target.slot,
                 entryId,
                 entryLabel: edit.target.label,
-                ...(before ? { beforeHash: bodyHash(before.text) } : {}),
-                ...(edit.text !== null ? { afterHash: bodyHash(edit.text) } : {}),
                 historyId: entry.id,
                 ...(entry.highlighted ? { highlighted: edit.kind } : {}),
             },
