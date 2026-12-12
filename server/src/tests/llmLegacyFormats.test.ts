@@ -263,22 +263,34 @@ describe("the legacy formats on the server", () => {
         }
     });
 
-    it("NovelList: the AIN-formatted text and a multiline answer", async () => {
+    it("NovelList: sends AIN text and attributes each reply to its speaker", async () => {
         const { registry, calls } = harness({ aiModel: "novellist" }, {}, () =>
-            json({ data: ["こんにちは」Cara「元気？"] }),
+            json({ data: ["こんにちは」Uma 「元気？」"] }),
         );
-        const result = await run(registry, body({ maxTokens: 50 }));
-        expect(result).toMatchObject({ type: "result", response: { type: "multiline" } });
-        expect(calls[0]).toMatchObject({
-            url: "https://api.tringpt.com//api",
-            method: "POST",
-            headers: { authorization: `Bearer ${SECRETS.novellist}` },
-        });
-        expect(calls[0].body).toMatchObject({ length: 50, model: "supertrin" });
-        // The AIN text as the client built it: the reformated system line, then the turns.
-        expect((calls[0].body as { text: string }).text.startsWith("system: Be brief.")).toBe(true);
-        expect((calls[0].body as { text: string }).text).toContain("Hello");
-        await registry.dispose();
+        try {
+            const result = await run(registry, body({ maxTokens: 50 }));
+            expect(result).toEqual({
+                type: "result",
+                response: {
+                    type: "multiline",
+                    result: [
+                        ["char", "「こんにちは」"],
+                        ["user", "「元気？」"],
+                    ],
+                },
+            });
+            expect(calls[0]).toMatchObject({
+                url: "https://api.tringpt.com//api",
+                method: "POST",
+                headers: { authorization: `Bearer ${SECRETS.novellist}` },
+            });
+            expect(calls[0].body).toMatchObject({ length: 50, model: "supertrin" });
+            // The AIN text as the client built it: the reformatted system line, then the turns.
+            expect((calls[0].body as { text: string }).text.startsWith("system: Be brief.")).toBe(true);
+            expect((calls[0].body as { text: string }).text).toContain("Hello");
+        } finally {
+            await registry.dispose();
+        }
     });
 
     it("Horde: the async request with the api key header, then the status polls until the generation is done", async () => {
