@@ -11,6 +11,7 @@
         clearSafeLocalPluginStorage,
         deleteOwnedPluginStorage,
         deleteOwnedPluginStorageItem,
+        deletePluginCustomValues,
         getOwnedPluginStorageValue,
         hasOwnedPluginStorageItem,
         getPluginCustomValue,
@@ -19,7 +20,6 @@
         pluginStorageInventory,
         removePluginStorageItem,
         removeSafeLocalPluginValue,
-        setPluginCustomValue,
         type PluginStorageInventoryEntry,
     } from "src/ts/storage/pluginStorageStore.svelte";
 
@@ -131,7 +131,7 @@
                         clearSafeLocalPluginStorage();
                         break;
                     case "custom":
-                        for (const entry of namespace.entries) setPluginCustomValue(entry.key, undefined);
+                        deletePluginCustomValues(namespace.entries.map((entry) => entry.key));
                         break;
                     case "device":
                         deviceStorage.clear();
@@ -149,7 +149,7 @@
                         removeSafeLocalPluginValue(key);
                         break;
                     case "custom":
-                        setPluginCustomValue(key, undefined);
+                        deletePluginCustomValues([key]);
                         break;
                     case "device":
                         deviceStorage.removeItem(key);

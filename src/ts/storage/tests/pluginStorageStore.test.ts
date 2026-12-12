@@ -142,6 +142,11 @@ describe("plugin storage inventory", () => {
             safeLocalPluginStorage: [],
         });
         expect(ps.getPluginCustomValue("_safeLocalPluginStorage")).toBe("한");
+        await sync.flushResources();
+        expect(() => ps.setPluginCustomValue("_pluginStorage", undefined)).toThrow(/observed revision/);
+        ps.deletePluginCustomValues(["_pluginStorage", "_safeLocalPluginStorage", "_ownedPluginStorage"]);
+        await sync.flushResources();
+        expect(record("pluginStorage")).toEqual({ _ownedPluginStorage: stored._ownedPluginStorage });
     });
 });
 

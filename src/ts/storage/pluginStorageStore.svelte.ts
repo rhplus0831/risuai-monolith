@@ -102,6 +102,10 @@ function readEntry(name: string, key: string): unknown {
 
 export type PluginStorageInventoryEntry = { key: string; bytes: number };
 
+function isCustomValue(key: string, value: unknown): boolean {
+    return !PLUGIN_STORAGE_DICTIONARIES.some((name) => name === key) || typeof value !== "object" || value === null;
+}
+
 /** A size snapshot of the server namespaces. Owned groups include marker-only owners, without exposing markers. */
 export function pluginStorageInventory(): {
     custom: PluginStorageInventoryEntry[];
@@ -116,12 +120,7 @@ export function pluginStorageInventory(): {
             bytes: encoder.encode(JSON.stringify(value)).byteLength,
         }));
     const custom = Object.fromEntries(
-        Object.entries(settings.pluginStorage ?? {}).filter(
-            ([key, value]) =>
-                !PLUGIN_STORAGE_DICTIONARIES.some((name) => name === key) ||
-                typeof value !== "object" ||
-                value === null,
-        ),
+        Object.entries(settings.pluginStorage ?? {}).filter(([key, value]) => isCustomValue(key, value)),
     );
     const owned = new Map<string, PluginStorageInventoryEntry[]>();
     for (const entry of entries(dictionary(OWNED_PLUGIN_STORAGE_KEY, false) ?? {})) {
@@ -136,6 +135,17 @@ export function pluginStorageInventory(): {
         ownedPluginStorage: Object.fromEntries(owned),
         safeLocalPluginStorage: entries(dictionary(SAFE_LOCAL_PLUGIN_STORAGE_KEY, false) ?? {}),
     };
+}
+
+/** Administrative deletion skips any Custom key that became a namespace after the inventory was shown. */
+export function deletePluginCustomValues(keys: readonly string[]) {
+    const current = settings.pluginStorage;
+    if (!current) return;
+    batchRecordWrites(() => {
+        for (const key of keys) {
+            if (Object.hasOwn(current, key) && isCustomValue(key, current[key])) delete current[key];
+        }
+    });
 }
 
 /** A top-level custom value (a detached copy), or `null`. */

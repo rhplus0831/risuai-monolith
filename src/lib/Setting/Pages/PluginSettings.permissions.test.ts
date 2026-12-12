@@ -46,7 +46,7 @@ vi.mock("src/ts/plugins/apiV3/permissionStore", async () =>
 
 import { language } from "src/lang";
 import { PLUGIN_COMPLETION_QUIET_SECONDS } from "../../../../shared/plugins.ts";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertError, alertSelect } from "src/ts/alert";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -92,6 +92,51 @@ afterEach(async () => {
     await unmount(instance);
     target.remove();
     vi.useRealTimers();
+});
+
+it("clicks the plugin template download once and removes the temporary link", async ({ onTestFinished }) => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    onTestFinished(() => click.mockRestore());
+    vi.mocked(alertSelect).mockResolvedValueOnce("1");
+    target.querySelector(".lucide-code-xml")!.closest("button")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(click).toHaveBeenCalledOnce();
+    const link = click.mock.contexts[0] as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("/plugin_start.7z");
+    expect(link.download).toBe("plugin_starter.7z");
+    expect(link.isConnected).toBe(false);
+});
+
+it("deletes reserved scalar keys under Custom and preserves keys that have become namespaces", async () => {
+    settings.pluginStorage = {
+        first: 1,
+        _pluginStorage: null,
+        _safeLocalPluginStorage: "old",
+        _ownedPluginStorage: 2,
+        last: 3,
+    };
+    const button = (parent: Element, text: string) =>
+        [...parent.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!;
+    button(target, language.pluginData).click();
+    flushSync();
+    const custom = [...target.querySelectorAll("section")].find(
+        (section) => section.querySelector("h4")?.textContent === language.pluginDataNamespaces.custom,
+    )!;
+    const row = [...custom.querySelectorAll("li")].find((item) => item.textContent?.includes('"_pluginStorage"'))!;
+    button(row, language.pluginDataDelete).click();
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(settings.pluginStorage).not.toHaveProperty("_pluginStorage");
+    expect(custom.querySelectorAll("li")).toHaveLength(4);
+
+    button(custom, language.pluginDataDeleteAll).click();
+    settings.pluginStorage._ownedPluginStorage = { "reset-plugin\u0000kept": true };
+    await vi.advanceTimersByTimeAsync(0);
+    flushSync();
+    expect(settings.pluginStorage).toEqual({ _ownedPluginStorage: { "reset-plugin\u0000kept": true } });
+    expect(custom.querySelectorAll("li")).toHaveLength(0);
+    expect(alertError).not.toHaveBeenCalled();
 });
 
 it("stores completion notification wait settings and shows quiet time only while opted in, without reloading plugins", async () => {
@@ -204,7 +249,6 @@ it.each([
     settings.plugins = [];
     expect(stillCurrent!()).toBe(false);
     expect(mocks.loadPlugins).toHaveBeenCalledTimes(reloads);
-    const { alertError } = await import("src/ts/alert");
     expect(vi.mocked(alertError).mock.calls).toEqual(
         outcome === "fails" ? [[language.pluginPermissionSaveError.replace("{error}", "Error: write failed")]] : [],
     );
@@ -291,7 +335,6 @@ it("renders the plugin private-network SSRF warning toggle and updates via permi
     toggle.click();
     await vi.advanceTimersByTimeAsync(0);
     flushSync();
-    const { alertError } = await import("src/ts/alert");
     expect(alertError).toHaveBeenCalledWith(
         language.pluginAllowPrivateNetworkSaveError.replace("{error}", "Error: permission write refused"),
     );

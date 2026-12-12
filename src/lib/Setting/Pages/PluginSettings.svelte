@@ -856,8 +856,8 @@
                                     className="mt-2 mb-4"
                                     bind:value={() => current ?? "", (value) => writeArgument(target, arg, value)}
                                 >
-                                    {#each plugin.arguments[arg] as a}
-                                        <OptionInput value={a}>a</OptionInput>
+                                    {#each plugin.arguments[arg] as option}
+                                        <OptionInput value={option}>{option}</OptionInput>
                                     {/each}
                                 </SelectInput>
                             {:else if plugin.arguments[arg] === "string"}
@@ -1026,6 +1026,11 @@
                         a.href = "/plugin_start.7z";
                         a.download = "plugin_starter.7z";
                         document.body.appendChild(a);
+                        try {
+                            a.click();
+                        } finally {
+                            a.remove();
+                        }
                     }
                 }
             }}

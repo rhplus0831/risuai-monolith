@@ -40,6 +40,8 @@
   updating or deleting a reserved namespace requires the current revision, even through an individual custom key
   (`replacePluginCustomStorage`, `setPluginCustomValue`). Refused storage keys appear in the optional write result's
   conflicts.
+- The Plugin data page lists a reserved name under Custom when it holds a scalar or `null`. `deletePluginCustomValues`
+  checks the classification again after confirmation, preserving any reserved name that now holds a dictionary or list.
 - `getLocalPluginStorage()` uses `SafeLocalPluginStorage`. The boot migration in `browserLocalImport.ts` brings its
   legacy browser-local values into the shared record.
 - String-key rules and the owner key cache (`pluginStorageRevision`): `pluginStorageStore.svelte.ts` module header; the

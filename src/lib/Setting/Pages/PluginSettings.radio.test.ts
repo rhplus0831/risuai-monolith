@@ -78,6 +78,23 @@ it("opens a plugin without argument declarations and leaves its record untouched
     expect(JSON.parse(JSON.stringify(settings.plugins))).toEqual([plugin]);
 });
 
+it("labels list options with their argument values and saves the selected value", () => {
+    const choices = ["Compact", "Expanded"];
+    settings.plugins[0].arguments.mode = choices;
+    settings.plugins[0].realArg.mode = choices[0];
+    flushSync();
+    const select = target.querySelector("select")!;
+    expect([...select.options].map((option) => option.textContent)).toEqual(choices);
+    // happy-dom can leave :checked on the previous option after changing select.value.
+    const query = select.querySelector.bind(select);
+    vi.spyOn(select, "querySelector").mockImplementation((selector: string) =>
+        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
+    );
+    select.value = choices[1];
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(settings.plugins[0].realArg.mode).toBe(choices[1]);
+});
+
 it("creates missing argument values on the first checkbox edit and keeps the checkbox encoding", () => {
     applyRaw("plugins", [
         {
