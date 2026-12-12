@@ -453,8 +453,12 @@ export async function job(
             ws.onopen = opened;
             ws.onerror = () => reject(new Error("Generation owner socket failed"));
             ws.onclose = () => reject(new Error("Generation owner socket closed before the terminal"));
-            // Process frames in order so a terminal cannot hide an earlier callback rejection.
+            // A later parse error or terminal must wait for earlier observers and callback answers.
             let received = Promise.resolve();
+            const enqueue = (processFrame: () => Promise<void>) => {
+                received = received.then(processFrame);
+                void received.catch(reject);
+            };
             ws.onmessage = (message) => {
                 let event: GenerationEvent;
                 try {
@@ -463,10 +467,12 @@ export async function job(
                     // Delivery can hold the tab's lane even if an earlier observer fails before this frame runs.
                     if (event.type === "callback") deliveredCallbacks.add(event.id);
                 } catch (error) {
-                    reject(error);
+                    enqueue(() => {
+                        throw error;
+                    });
                     return;
                 }
-                received = received.then(async () => {
+                enqueue(async () => {
                     events.push(event);
                     await options.onEvent?.(event);
                     if (event.type === "done" || event.type === "error") {
@@ -481,7 +487,6 @@ export async function job(
                         ws.send(JSON.stringify({ type: "answer", id: event.id, ...answer }));
                     }
                 });
-                void received.catch(reject);
             };
         });
         return { ...created, events, terminal };
