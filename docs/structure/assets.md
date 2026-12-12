@@ -129,8 +129,10 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
 - Single (`/api/write`) and batch (`/api/assets/write`) asset uploads reserve staging capacity in the shared
   `server/src/http/stagingBudget.ts` pool with incremental free-space checks, keeping failed cleanup charged until
   removed.
-- The mark also reads the [chat history](chat-history.md) through `readReferenceChunk`; see the module header for its
-  roots and for what makes a run incomplete.
+- The mark reads [chat history](chat-history.md) through `readReferenceChunk`. Each window returns matching rows and the
+  last rowid for pagination. Only selected live and history rows count toward `fullRemarkMaxRows`.
+- The scan saves the resource epoch and both stores' write counts in memory before reading its first chunk. The sweep
+  uses those starting values to detect writes during the scan and refuses a changed epoch.
 - The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`), whose nested JSON
   decoding comes from `decodeNestedAssetJson` in `server/src/data/upstream/assetReferences.ts`. Bump
   `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens, so the lifecycle clears the stored snapshot indexes at open

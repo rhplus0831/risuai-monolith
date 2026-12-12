@@ -1,8 +1,20 @@
 import { mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect } from "vitest";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { expect, vi } from "vitest";
+import type { AssetLifecycle } from "../data/assetLifecycle.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import type { ResourceTestClient } from "./testSupport.ts";
+
+/** Drive the real scheduler one scan at a time, leaving filesystem work and batch yields on real turns. */
+export function startAssetSchedule(lifecycle: AssetLifecycle) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    lifecycle.start();
+    return async () => {
+        vi.advanceTimersToNextTimer();
+        while (lifecycle.running) await nextTurn();
+    };
+}
 
 export function sweepClock() {
     let wall = Date.UTC(2030, 0, 20);

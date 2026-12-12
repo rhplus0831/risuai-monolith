@@ -27,7 +27,7 @@ import {
     type TransformersWorkerLike,
 } from "../prompt/transformers.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
-import { seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { seedSweepAsset, startAssetSchedule, sweepClock } from "./assetSweepFixtures.ts";
 import { takeCapture } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient, hex } from "./testSupport.ts";
@@ -47,6 +47,7 @@ afterEach(async () => {
         await cleanup();
     }
     vi.restoreAllMocks();
+    vi.useRealTimers();
 });
 
 async function tempDir(prefix: string): Promise<string> {
@@ -202,36 +203,33 @@ describe("automatic media asset reclamation", () => {
             ],
         });
 
-        // First tick records candidates; nothing is deleted before the 7-day grace window elapses.
-        await lifecycle.tick();
-        expect(lifecycle.lastAutoSweep).toBeNull();
+        const nextScan = startAssetSchedule(lifecycle);
+        const orphan = () => store.get(kinds.get(RESOURCE_KIND.inlays)!, "orphan-inlay");
+        // Each scan publishes one report version. A sweep would publish another.
+        await nextScan();
+        expect(lifecycle.report()).toMatchObject({ version: 1, complete: true, generatedAt: wall });
+        expect(orphan()).not.toBeNull();
         await expect(fs.stat(orphanFile)).resolves.toBeDefined();
 
-        // Advance only 6 days: still within grace.
         wall += 6 * DAY_MS;
-        await lifecycle.tick();
-        expect(lifecycle.lastAutoSweep).toBeNull();
+        await nextScan();
+        expect(lifecycle.report()).toMatchObject({ version: 2, complete: true, generatedAt: wall });
+        expect(orphan()).not.toBeNull();
         await expect(fs.stat(orphanFile)).resolves.toBeDefined();
 
-        // During maintenance, tick skips without deleting even past grace.
+        // During maintenance the scheduler skips even past grace.
         wall += 2 * DAY_MS;
-        await snapshots.withMaintenance(async () => {
-            await lifecycle.tick();
-        });
+        await snapshots.withMaintenance(nextScan);
+        expect(lifecycle.version).toBe(2);
+        expect(orphan()).not.toBeNull();
         await expect(fs.stat(orphanFile)).resolves.toBeDefined();
 
-        // Outside maintenance and past grace: orphanFile and orphan-inlay record are reclaimed;
-        // liveFile and historyFile remain untouched.
-        await lifecycle.tick();
-        expect(lifecycle.report().reasons).toEqual([]);
-        expect(lifecycle.report().complete).toBe(true);
-        expect(lifecycle.lastAutoSweep, JSON.stringify(lifecycle.report())).not.toBeNull();
-        expect(lifecycle.lastAutoSweep?.deleted).toContain("assets/orphan.png");
-        expect(lifecycle.lastAutoSweep?.removedInlays).toContain("orphan-inlay");
+        await nextScan();
+        expect(lifecycle.report()).toMatchObject({ version: 4, complete: true, generatedAt: wall, reasons: [] });
         await expect(fs.stat(orphanFile)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.stat(liveFile)).resolves.toBeDefined();
         await expect(fs.stat(historyFile)).resolves.toBeDefined();
-        expect(store.get(kinds.get(RESOURCE_KIND.inlays)!, "orphan-inlay")).toBeNull();
+        expect(orphan()).toBeNull();
         // The orphan inlay's blob is still protected until its own grace expires after the inlay record is gone.
         await expect(fs.stat(orphanInlayFile)).resolves.toBeDefined();
     });

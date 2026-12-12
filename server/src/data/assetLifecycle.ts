@@ -8,7 +8,6 @@ import { ASSET_GRACE_DEFAULT_DAYS, ASSET_LEASE_MS, ASSET_LIST_CAP } from "../../
 import type {
     AssetLifecycleReport,
     AssetOwnerKind,
-    AssetRunIdentity,
     AssetSweepRequest,
     AssetSweepResult,
 } from "../../../shared/assetLifecycle.ts";
@@ -61,8 +60,7 @@ import { collectUpstreamAssetReferences, decodeNestedAssetJson } from "./upstrea
  * clears stamps for live references and replaced inlays.
  * Snapshot indexes persist independently of completeness; failed indexes are retried, and rotated snapshots
  * lose their index.
- * The in-memory { runId, epoch, writeCount } records the process-local identity at run start, and the
- * chat history's writeCount is taken beside it.
+ * Only this process keeps the scan's starting store epoch and both write counts.
  *
  * Each small keyset chunk reads committed state on a per-run read-only connection, without a
  * transaction across an await or an exclusive lock across the mark. A reference moved from an unread
@@ -94,7 +92,7 @@ const MEMORY_TABLES = [
     "memory_staged_facts",
 ];
 const CHECKPOINT_TABLES = ["chatCheckpoints", "checkpointPages", "checkpointPageRefs"];
-/** Chat history sources for the filtered mark and re-mark, paired with their metrics names. */
+/** Chat history sources for the filtered mark and re-mark, paired with their labels for error reports. */
 const HISTORY_SOURCES: readonly (readonly [ChatHistoryReferenceSource, string])[] = [
     ["pages", "historyPages"],
     ["previews", "historyCaptures.preview"],
@@ -299,7 +297,9 @@ function historyRefusal(
 }
 
 type Owner = { kind: AssetOwnerKind; id: string; name: string; keys: Set<string> };
+type ScanBaseline = { epoch: string; writeCount: number; historyWrites: number };
 type Roots = {
+    selectedRows: number;
     tails: Set<string>;
     ids: Set<string>;
     owners: Map<string, Owner>;
@@ -307,7 +307,14 @@ type Roots = {
     inlayCharacters: Map<string, Set<string>>;
 };
 function roots(): Roots {
-    return { tails: new Set(), ids: new Set(), owners: new Map(), inlays: new Map(), inlayCharacters: new Map() };
+    return {
+        selectedRows: 0,
+        tails: new Set(),
+        ids: new Set(),
+        owners: new Map(),
+        inlays: new Map(),
+        inlayCharacters: new Map(),
+    };
 }
 function ownerFor(root: Roots, kind: AssetOwnerKind, id: string, name = ""): Owner {
     const identity = JSON.stringify([kind, id]);
@@ -372,23 +379,8 @@ function attribute(
     }
 }
 
-/** Row selection counts and elapsed timings of the latest retention scan. */
-export type AssetScanMetrics = {
-    tables: Record<string, { read: number; selected: number }>;
-    liveScanMs: number;
-    snapshotIndexMs: number;
-    longestChunkMs: number;
-    totalMs: number;
-};
 /** A sweep cannot start because its activity, scan, epoch, or uptime prerequisites do not hold. */
 export class AssetSweepConflict extends Error {}
-/** Synchronous-turn, retained-root recheck, batch, and total timings of the latest sweep. */
-export type AssetSweepMetrics = {
-    longestSynchronousTurnMs: number;
-    remarks: { kind: "full" | "narrowed"; ms: number }[];
-    batches: number;
-    totalMs: number;
-};
 /** Retention clocks, maturity, scheduling, bounded work, disk probing, and export-wait controls. */
 export type AssetLifecycleOptions = {
     /** Maximum selected live and history rows for a full re-mark. Defaults to zero. */
@@ -411,7 +403,7 @@ export type AssetLifecycleOptions = {
     betweenChunks?: (signal: AbortSignal) => void | Promise<void>;
     exportWaitMs?: number;
 };
-/** Retention reports, candidate admission, scan/sweep work, metrics, and shutdown lifecycle. */
+/** Retention reports, candidate admission, scan/sweep work, and shutdown lifecycle. */
 export type AssetLifecycle = ReturnType<typeof createAssetLifecycle>;
 
 /** Keep the live store and its snapshots usable if the derived ledger cannot be initialized. */
@@ -541,7 +533,6 @@ export function createAssetLifecycle(
         options.graceMs ?? options.autoReclaimGraceMs ?? (options.graceDays ?? ASSET_GRACE_DEFAULT_DAYS) * DAY_MS;
     const autoGrace = options.autoReclaimGraceMs ?? grace;
     if (!Number.isFinite(autoGrace) || autoGrace < 0) throw new Error("Invalid automatic reclamation grace");
-    let lastAutoSweep: AssetSweepResult | null = null;
     const chunkSize = options.chunkSize ?? 200;
     const sweepBatchSize = options.sweepBatchSize ?? 50;
     if (!Number.isSafeInteger(sweepBatchSize) || sweepBatchSize < 1 || sweepBatchSize > 50)
@@ -565,17 +556,13 @@ export function createAssetLifecycle(
         owners: [],
         snapshots: [],
     };
-    let identity: AssetRunIdentity | null = null;
-    /** The chat history's writeCount at the start of the scan `identity` names. */
-    let identityHistoryWrites = 0;
-    let runId = 0;
+    let scanBaseline: ScanBaseline | null = null;
     let active: Promise<AssetLifecycleReport> | null = null;
     let controller: AbortController | null = null;
     let closed = false;
     let closing: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let started = false;
-    let sweepMetrics: AssetSweepMetrics | null = null;
     let sweepActive: Promise<AssetSweepResult> | null = null;
     let completedMono = 0;
     let liveSelectedRows = 0;
@@ -613,7 +600,6 @@ export function createAssetLifecycle(
         snapshotId: string | null,
         signal: AbortSignal,
         reasons: string[],
-        stats: AssetScanMetrics,
     ): Promise<Roots> {
         const root = roots();
         const epoch = store.epoch();
@@ -678,7 +664,6 @@ export function createAssetLifecycle(
                 if (!tables.has(table)) {
                     return;
                 }
-                const counts = (stats.tables[`${label}.${table}`] ??= { read: 0, selected: 0 });
                 try {
                     const window = db.prepare(
                         `SELECT rowid AS scanRowid FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
@@ -689,15 +674,13 @@ export function createAssetLifecycle(
                     let after = 0;
                     for (;;) {
                         signal.throwIfAborted();
-                        const start = monoNow();
                         const ids = window.all(after, chunkSize);
                         if (!ids.length) {
                             break;
                         }
                         const end = Number(ids[ids.length - 1].scanRowid);
                         const selected = query.all(after, end);
-                        counts.read += ids.length;
-                        counts.selected += selected.length;
+                        root.selectedRows += selected.length;
                         for (const row of selected) {
                             try {
                                 visit(row);
@@ -706,7 +689,6 @@ export function createAssetLifecycle(
                             }
                         }
                         after = end;
-                        stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                         await pause(signal);
                     }
                 } catch (error) {
@@ -819,13 +801,10 @@ export function createAssetLifecycle(
                     const list = [...hashes];
                     for (let offset = 0; offset < list.length; offset += chunkSize) {
                         signal.throwIfAborted();
-                        const start = monoNow();
                         for (const hash of list.slice(offset, offset + chunkSize)) {
                             try {
                                 const row = page.get(hash);
-                                const count = (stats.tables[`${label}.checkpointPages`] ??= { read: 0, selected: 0 });
-                                count.read++;
-                                count.selected++;
+                                root.selectedRows++;
                                 if (!row) {
                                     throw new Error("Missing checkpoint memory page");
                                 }
@@ -862,7 +841,6 @@ export function createAssetLifecycle(
                                 fail("checkpointPages", hash, error);
                             }
                         }
-                        stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                         await pause(signal);
                     }
                 };
@@ -873,26 +851,22 @@ export function createAssetLifecycle(
                 const ordinaryPage = db.prepare(
                     `SELECT text, (${contentFilter("text")}) AS selected FROM checkpointPages WHERE hash = ?`,
                 );
-                const counts = (stats.tables[`${label}.checkpointPages`] ??= { read: 0, selected: 0 });
                 for (let offset = 0; offset < ordinary.length; offset += chunkSize) {
                     signal.throwIfAborted();
-                    const start = monoNow();
                     for (const hash of ordinary.slice(offset, offset + chunkSize)) {
                         try {
                             const row = ordinaryPage.get(hash);
-                            counts.read++;
                             if (!row) {
                                 throw new Error("Missing named page");
                             }
                             if (row.selected) {
-                                counts.selected++;
+                                root.selectedRows++;
                                 walkJson(parse("checkpointPages", hash, row.text), sink());
                             }
                         } catch (error) {
                             fail("checkpointPages", hash, error);
                         }
                     }
-                    stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                     await pause(signal);
                 }
             }
@@ -907,21 +881,12 @@ export function createAssetLifecycle(
      * Adds the chat history's references to the live root, one window per turn. The first refused read
      * ends the history's part of the run with its reason; a page that is not JSON is a reason too.
      */
-    async function readHistory(
-        reader: HistoryRoot,
-        root: Roots,
-        signal: AbortSignal,
-        reasons: string[],
-        stats: AssetScanMetrics,
-    ) {
+    async function readHistory(reader: HistoryRoot, root: Roots, signal: AbortSignal, reasons: string[]) {
         const sink: AssetReferenceSink = { tail: (tail) => root.tails.add(tail), inlay: (id) => root.ids.add(id) };
         for (const [kind, table] of HISTORY_SOURCES) {
-            // A `live.` name, so the full re-mark's row cutoff counts these selections too.
-            const counts = (stats.tables[`live.${table}`] ??= { read: 0, selected: 0 });
             let after = 0;
             for (;;) {
                 signal.throwIfAborted();
-                const start = monoNow();
                 const chunk = reader.readReferenceChunk({
                     source: kind,
                     after,
@@ -935,8 +900,7 @@ export function createAssetLifecycle(
                 if (chunk.last === null) {
                     break;
                 }
-                counts.read += chunk.read;
-                counts.selected += chunk.rows.length;
+                root.selectedRows += chunk.rows.length;
                 for (const row of chunk.rows) {
                     try {
                         walkStoredJson(row.text, sink);
@@ -945,7 +909,6 @@ export function createAssetLifecycle(
                     }
                 }
                 after = chunk.last;
-                stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                 await pause(signal);
             }
         }
@@ -1149,21 +1112,13 @@ export function createAssetLifecycle(
         };
     }
 
-    async function run(signal: AbortSignal, runIdentity: AssetRunIdentity): Promise<AssetLifecycleReport> {
+    async function run(signal: AbortSignal, baseline: ScanBaseline): Promise<AssetLifecycleReport> {
         if (!ledger) {
             latest = { ...latest, generatedAt: wallNow(), complete: false, reasons: ["Asset ledger unavailable"] };
             return { ...latest, version: ++reportVersion };
         }
         const { selectSnapshotIndex, indexSnapshot, transaction, selectSnapshotIndexes, deleteSnapshotIndex } = ledger;
-        const start = monoNow();
         const reasons: string[] = [];
-        const stats: AssetScanMetrics = {
-            tables: {},
-            liveScanMs: 0,
-            snapshotIndexMs: 0,
-            longestChunkMs: 0,
-            totalMs: 0,
-        };
         let root = roots();
         let inventory: Awaited<ReturnType<typeof listAssetFiles>> = { files: [], unmanaged: [] };
         let listed: BackupSnapshotInfo[] = [];
@@ -1180,7 +1135,6 @@ export function createAssetLifecycle(
             }
         };
         async function indexSnapshots(items: BackupSnapshotInfo[]) {
-            const start = monoNow();
             for (const snapshot of items) {
                 signal.throwIfAborted();
                 if (indexed(snapshot.id) || attempted.has(snapshot.id)) {
@@ -1200,16 +1154,14 @@ export function createAssetLifecycle(
                     const errors: string[] = [];
                     // Storage treats the "snapshot <id>:" prefix as evidence that the backup is unreadable.
                     operation = `snapshot ${snapshot.id}`;
-                    const snapshotRoot = await readRoots(link, snapshot.id, signal, errors, stats);
+                    const snapshotRoot = await readRoots(link, snapshot.id, signal, errors);
                     operation = `Indexing snapshot ${snapshot.id}`;
                     signal.throwIfAborted();
                     reasons.push(...errors);
                     if (!errors.length) {
-                        const start = monoNow();
                         // A staged link can outlive removal; never reinsert the removed root's index.
                         if (snapshots.resolve(snapshot.id) === null) continue;
                         indexSnapshot(snapshot.id, snapshotRoot, wallNow());
-                        stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                     }
                 } catch (error) {
                     signal.throwIfAborted();
@@ -1223,12 +1175,10 @@ export function createAssetLifecycle(
                 }
                 signal.throwIfAborted();
             }
-            stats.snapshotIndexMs += monoNow() - start;
         }
         try {
-            const liveStart = monoNow();
             try {
-                root = await readRoots(dbPath, null, signal, reasons, stats);
+                root = await readRoots(dbPath, null, signal, reasons);
             } catch (error) {
                 signal.throwIfAborted();
                 reasons.push(`Live store: ${String(error)}`);
@@ -1236,14 +1186,13 @@ export function createAssetLifecycle(
             signal.throwIfAborted();
             if (history) {
                 try {
-                    await readHistory(history, root, signal, reasons, stats);
+                    await readHistory(history, root, signal, reasons);
                 } catch (error) {
                     signal.throwIfAborted();
                     reasons.push(`chat history: ${String(error)}`);
                 }
                 signal.throwIfAborted();
             }
-            stats.liveScanMs = monoNow() - liveStart;
             listed = list();
             await indexSnapshots(listed);
             signal.throwIfAborted();
@@ -1300,11 +1249,10 @@ export function createAssetLifecycle(
                 if (unseen.length) {
                     reasons.push("Snapshots continued appearing during the scan");
                 }
-                if (store.epoch() !== runIdentity.epoch) {
+                if (store.epoch() !== baseline.epoch) {
                     reasons.push("Store epoch changed during the scan");
                 }
                 usage.snapshots = listed.reduce((sum, snapshot) => sum + snapshot.size, 0);
-                const finalStart = monoNow();
                 transaction(() => {
                     const present = new Set(listed.map((snapshot) => snapshot.id));
                     for (const row of selectSnapshotIndexes.all()) {
@@ -1317,7 +1265,6 @@ export function createAssetLifecycle(
                     latest = classify(ledger, root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
                     reportVersion++;
                 });
-                stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - finalStart);
                 break;
             }
         } catch (error) {
@@ -1325,12 +1272,9 @@ export function createAssetLifecycle(
             latest = { ...latest, generatedAt: wallNow(), complete: false, reasons, running: false, usage, disk };
             reportVersion++;
         }
-        stats.totalMs = monoNow() - start;
         if (latest.complete) {
             completedMono = monoNow();
-            liveSelectedRows = Object.entries(stats.tables)
-                .filter(([name]) => name.startsWith("live."))
-                .reduce((sum, [, counts]) => sum + counts.selected, 0);
+            liveSelectedRows = root.selectedRows;
         }
         return { ...latest, version: reportVersion };
     }
@@ -1415,7 +1359,7 @@ export function createAssetLifecycle(
         };
         if (closed) refuse("The asset lifecycle is closed");
         if (active || sweepActive) refuse("A scan or sweep is already running");
-        if (!identity) refuse("No scan from this process");
+        if (!scanBaseline) return refuse("No scan from this process");
         if (!latest.complete || !ledger) return refuse("Reference set incomplete");
         const {
             selectSnapshotIndex,
@@ -1426,8 +1370,8 @@ export function createAssetLifecycle(
             deleteUnreferenced,
             deleteOrphanInlay,
         } = ledger;
-        const runIdentity = identity!;
-        if (store.epoch() !== runIdentity.epoch) refuse("Store replaced since scan");
+        const mark = scanBaseline;
+        if (store.epoch() !== mark.epoch) refuse("Store replaced since scan");
         if (monoNow() - completedMono > ASSET_LEASE_MS) refuse("Scan is older than one hour");
         if (monoNow() < ASSET_LEASE_MS) refuse("Process has not been up for one hour");
         const internal = (controller = new AbortController()).signal;
@@ -1439,11 +1383,8 @@ export function createAssetLifecycle(
             skipped: [],
             skippedInlays: [],
         };
-        const stats: AssetSweepMetrics = { longestSynchronousTurnMs: 0, remarks: [], batches: 0, totalMs: 0 };
-        sweepMetrics = stats;
-        const start = monoNow();
-        let baseline = runIdentity.writeCount;
-        let historyBaseline = identityHistoryWrites;
+        let baseline = mark.writeCount;
+        let historyBaseline = mark.historyWrites;
         let fullRoots: ReturnType<typeof remark> | null = null;
         let snapshotIndex = {
             listedIds: new Set<string>(),
@@ -1480,10 +1421,9 @@ export function createAssetLifecycle(
         }
         async function batch(keys: string[], ids: string[]) {
             signal.throwIfAborted();
-            stats.batches++;
             await snapshots.exclusive(async () => {
                 signal.throwIfAborted();
-                if (store.epoch() !== runIdentity.epoch) stopReason = "store replaced";
+                if (store.epoch() !== mark.epoch) stopReason = "store replaced";
                 if (stopReason) return skip(keys, ids, stopReason);
                 try {
                     const listed = snapshots.list({ cached: true });
@@ -1492,14 +1432,7 @@ export function createAssetLifecycle(
                             const file = snapshots.resolve(snapshot.id);
                             if (!file) throw new Error(`snapshot ${snapshot.id} unreadable`);
                             const reasons: string[] = [];
-                            const scanStats: AssetScanMetrics = {
-                                tables: {},
-                                liveScanMs: 0,
-                                snapshotIndexMs: 0,
-                                longestChunkMs: 0,
-                                totalMs: 0,
-                            };
-                            const root = await readRoots(file, snapshot.id, signal, reasons, scanStats);
+                            const root = await readRoots(file, snapshot.id, signal, reasons);
                             if (reasons.length)
                                 throw new Error(`snapshot ${snapshot.id} unreadable: ${reasons.join("; ")}`);
                             indexSnapshot(snapshot.id, root, wallNow());
@@ -1510,23 +1443,13 @@ export function createAssetLifecycle(
                         listedIds.size !== snapshotIndex.listedIds.size ||
                         listed.some((snapshot) => !snapshotIndex.listedIds.has(snapshot.id))
                     ) {
-                        const turnStart = monoNow();
-                        try {
-                            const tails = new Set<string>();
-                            const snapshotIds = new Set<string>();
-                            for (const snapshot of listed) {
-                                for (const row of selectSnapshotReferences.all(snapshot.id))
-                                    tails.add(String(row.tail));
-                                for (const row of selectSnapshotInlays.all(snapshot.id))
-                                    snapshotIds.add(String(row.id));
-                            }
-                            snapshotIndex = { listedIds, tails: [...tails].sort(), ids: snapshotIds };
-                        } finally {
-                            stats.longestSynchronousTurnMs = Math.max(
-                                stats.longestSynchronousTurnMs,
-                                monoNow() - turnStart,
-                            );
+                        const tails = new Set<string>();
+                        const snapshotIds = new Set<string>();
+                        for (const snapshot of listed) {
+                            for (const row of selectSnapshotReferences.all(snapshot.id)) tails.add(String(row.tail));
+                            for (const row of selectSnapshotInlays.all(snapshot.id)) snapshotIds.add(String(row.id));
                         }
+                        snapshotIndex = { listedIds, tails: [...tails].sort(), ids: snapshotIds };
                     }
                 } catch (error) {
                     signal.throwIfAborted();
@@ -1545,142 +1468,126 @@ export function createAssetLifecycle(
                         return file ? [file] : [];
                     }),
                     () => {
-                        const turnStart = monoNow();
-                        try {
-                            signal.throwIfAborted();
-                            if (store.epoch() !== runIdentity.epoch) {
-                                stopReason = "store replaced";
-                                return skip(keys, ids, stopReason);
+                        signal.throwIfAborted();
+                        if (store.epoch() !== mark.epoch) {
+                            stopReason = "store replaced";
+                            return skip(keys, ids, stopReason);
+                        }
+                        if (holds.hasPending()) return skip(keys, ids, "export key set pending");
+                        // A worker can commit before its reply advances the main thread's write fence.
+                        // Keep candidates for a later batch; waiting here would block maintenance.
+                        if (history?.captureFlightActive()) return skip(keys, ids, "chat history capture pending");
+                        let live = fullRoots;
+                        if (
+                            store.writeCount() !== baseline ||
+                            (history !== undefined && history.writeCount() !== historyBaseline)
+                        ) {
+                            const full = liveSelectedRows <= (options.fullRemarkMaxRows ?? 0);
+                            try {
+                                live = remark(
+                                    keys,
+                                    ids,
+                                    full,
+                                    store.writeCount() !== baseline,
+                                    history !== undefined && history.writeCount() !== historyBaseline,
+                                );
+                                if (full) {
+                                    fullRoots = live;
+                                    baseline = store.writeCount();
+                                    historyBaseline = history?.writeCount() ?? 0;
+                                }
+                            } catch (error) {
+                                return skip(keys, ids, `re-mark failed: ${String(error)}`);
                             }
-                            if (holds.hasPending()) return skip(keys, ids, "export key set pending");
-                            // A worker can commit before its reply advances the main thread's write fence.
-                            // Keep candidates for a later batch; waiting here would block maintenance.
-                            if (history?.captureFlightActive()) return skip(keys, ids, "chat history capture pending");
-                            let live = fullRoots;
-                            if (
-                                store.writeCount() !== baseline ||
-                                (history !== undefined && history.writeCount() !== historyBaseline)
-                            ) {
-                                const full = liveSelectedRows <= (options.fullRemarkMaxRows ?? 0);
-                                const remarkStart = monoNow();
+                        }
+                        const held = new Set([...holds.heldAssetKeys()].map(normalizedKey));
+                        const referenced: string[] = [];
+                        for (const key of keys) {
+                            let reason: string | undefined;
+                            const file = resolveStorageKey(savePath, key);
+                            if (!candidates.has(key) || !file) reason = "not a candidate";
+                            else if (matches(snapshotTails, key.slice(7))) reason = "named by snapshot";
+                            else if (live && matches(live.tails, key.slice(7))) {
+                                reason = "referenced";
+                                if (!request.dryRun) referenced.push(key);
+                            } else if (held.has(key)) reason = "held by export";
+                            else if (assetLeased(file)) reason = "leased";
+                            else {
                                 try {
-                                    live = remark(
-                                        keys,
-                                        ids,
-                                        full,
-                                        store.writeCount() !== baseline,
-                                        history !== undefined && history.writeCount() !== historyBaseline,
-                                    );
-                                    if (full) {
-                                        fullRoots = live;
-                                        baseline = store.writeCount();
-                                        historyBaseline = history?.writeCount() ?? 0;
+                                    const stat = statSync(file);
+                                    if (!stat.isFile()) reason = "not a regular file";
+                                    else if (stat.mtimeMs > wallNow() - Math.max(grace, request.minimumAgeMs ?? 0))
+                                        reason = "young";
+                                    else {
+                                        if (!request.dryRun) unlinkSync(file);
+                                        deleted.push({ key, fullPath: file, bytes: stat.size });
                                     }
                                 } catch (error) {
-                                    return skip(keys, ids, `re-mark failed: ${String(error)}`);
-                                } finally {
-                                    stats.remarks.push({
-                                        kind: full ? "full" : "narrowed",
-                                        ms: monoNow() - remarkStart,
-                                    });
+                                    reason =
+                                        (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : String(error);
                                 }
                             }
-                            const held = new Set([...holds.heldAssetKeys()].map(normalizedKey));
-                            const referenced: string[] = [];
-                            for (const key of keys) {
-                                let reason: string | undefined;
-                                const file = resolveStorageKey(savePath, key);
-                                if (!candidates.has(key) || !file) reason = "not a candidate";
-                                else if (matches(snapshotTails, key.slice(7))) reason = "named by snapshot";
-                                else if (live && matches(live.tails, key.slice(7))) {
-                                    reason = "referenced";
-                                    if (!request.dryRun) referenced.push(key);
-                                } else if (held.has(key)) reason = "held by export";
-                                else if (assetLeased(file)) reason = "leased";
-                                else {
-                                    try {
-                                        const stat = statSync(file);
-                                        if (!stat.isFile()) reason = "not a regular file";
-                                        else if (stat.mtimeMs > wallNow() - Math.max(grace, request.minimumAgeMs ?? 0))
-                                            reason = "young";
-                                        else {
-                                            if (!request.dryRun) unlinkSync(file);
-                                            deleted.push({ key, fullPath: file, bytes: stat.size });
+                            if (reason) result.skipped.push({ key, reason });
+                        }
+                        // Commit all stamp removals together before changing the in-memory report.
+                        if (!request.dryRun && (referenced.length || deleted.length)) {
+                            transaction(() => {
+                                for (const key of referenced) deleteUnreferenced.run(key);
+                                for (const { key } of deleted) deleteUnreferenced.run(key);
+                            });
+                            for (const key of referenced) clearAssetCandidate(key);
+                            for (const { key } of deleted) clearAssetCandidate(key, true);
+                            const visibleCandidates: typeof latest.unreferenced.candidates = [];
+                            for (const candidate of candidates.values()) {
+                                visibleCandidates.push(candidate);
+                                if (visibleCandidates.length === ASSET_LIST_CAP) break;
+                            }
+                            latest.unreferenced.candidates = visibleCandidates;
+                        }
+                        const clearedInlays: string[] = [];
+                        const eligible: string[] = [];
+                        for (const id of ids) {
+                            let reason: string | undefined;
+                            if (!orphanCandidates.has(id)) reason = "not an orphan past the grace";
+                            else if (snapshotIds.has(id)) reason = "named by snapshot";
+                            else if (live?.ids.has(id)) {
+                                reason = "referenced";
+                                if (!request.dryRun) clearedInlays.push(id);
+                            } else if (!options.inlaysKind) reason = "inlay kind unavailable";
+                            if (reason) result.skippedInlays.push({ id, reason });
+                            else eligible.push(id);
+                        }
+                        // Defer feed publication until every inlay decision is applied. Subscriber writes
+                        // then advance writeCount normally; they must never be hidden by a new baseline.
+                        if (eligible.length) {
+                            const committed: string[] = [];
+                            const replaced: string[] = [];
+                            try {
+                                store.transaction(() => {
+                                    for (const id of eligible) {
+                                        const record = store.get(options.inlaysKind!, id);
+                                        if (!record) result.skippedInlays.push({ id, reason: "gone" });
+                                        else if (inlayClaimed(id)) result.skippedInlays.push({ id, reason: "leased" });
+                                        else if (record.revision !== orphanCandidates.get(id)!.revision) {
+                                            result.skippedInlays.push({ id, reason: "replaced" });
+                                            replaced.push(id);
+                                        } else {
+                                            if (!request.dryRun) store.delete(options.inlaysKind!, id, record.revision);
+                                            committed.push(id);
                                         }
-                                    } catch (error) {
-                                        reason =
-                                            (error as NodeJS.ErrnoException).code === "ENOENT" ? "gone" : String(error);
                                     }
-                                }
-                                if (reason) result.skipped.push({ key, reason });
-                            }
-                            // Commit all stamp removals together before changing the in-memory report.
-                            if (!request.dryRun && (referenced.length || deleted.length)) {
-                                transaction(() => {
-                                    for (const key of referenced) deleteUnreferenced.run(key);
-                                    for (const { key } of deleted) deleteUnreferenced.run(key);
                                 });
-                                for (const key of referenced) clearAssetCandidate(key);
-                                for (const { key } of deleted) clearAssetCandidate(key, true);
-                                const visibleCandidates: typeof latest.unreferenced.candidates = [];
-                                for (const candidate of candidates.values()) {
-                                    visibleCandidates.push(candidate);
-                                    if (visibleCandidates.length === ASSET_LIST_CAP) break;
-                                }
-                                latest.unreferenced.candidates = visibleCandidates;
+                                removed.push(...committed);
+                            } catch (error) {
+                                skip([], eligible, String(error));
                             }
-                            const clearedInlays: string[] = [];
-                            const eligible: string[] = [];
-                            for (const id of ids) {
-                                let reason: string | undefined;
-                                if (!orphanCandidates.has(id)) reason = "not an orphan past the grace";
-                                else if (snapshotIds.has(id)) reason = "named by snapshot";
-                                else if (live?.ids.has(id)) {
-                                    reason = "referenced";
-                                    if (!request.dryRun) clearedInlays.push(id);
-                                } else if (!options.inlaysKind) reason = "inlay kind unavailable";
-                                if (reason) result.skippedInlays.push({ id, reason });
-                                else eligible.push(id);
-                            }
-                            // Defer feed publication until every inlay decision is applied. Subscriber writes
-                            // then advance writeCount normally; they must never be hidden by a new baseline.
-                            if (eligible.length) {
-                                const committed: string[] = [];
-                                const replaced: string[] = [];
-                                try {
-                                    store.transaction(() => {
-                                        for (const id of eligible) {
-                                            const record = store.get(options.inlaysKind!, id);
-                                            if (!record) result.skippedInlays.push({ id, reason: "gone" });
-                                            else if (inlayClaimed(id))
-                                                result.skippedInlays.push({ id, reason: "leased" });
-                                            else if (record.revision !== orphanCandidates.get(id)!.revision) {
-                                                result.skippedInlays.push({ id, reason: "replaced" });
-                                                replaced.push(id);
-                                            } else {
-                                                if (!request.dryRun)
-                                                    store.delete(options.inlaysKind!, id, record.revision);
-                                                committed.push(id);
-                                            }
-                                        }
-                                    });
-                                    removed.push(...committed);
-                                } catch (error) {
-                                    skip([], eligible, String(error));
-                                }
-                                if (!request.dryRun) clearedInlays.push(...removed, ...replaced);
-                            }
-                            if (clearedInlays.length) {
-                                transaction(() => {
-                                    for (const id of clearedInlays) deleteOrphanInlay.run(id);
-                                });
-                                for (const id of clearedInlays) clearOrphanCandidate(id);
-                            }
-                        } finally {
-                            stats.longestSynchronousTurnMs = Math.max(
-                                stats.longestSynchronousTurnMs,
-                                monoNow() - turnStart,
-                            );
+                            if (!request.dryRun) clearedInlays.push(...removed, ...replaced);
+                        }
+                        if (clearedInlays.length) {
+                            transaction(() => {
+                                for (const id of clearedInlays) deleteOrphanInlay.run(id);
+                            });
+                            for (const id of clearedInlays) clearOrphanCandidate(id);
                         }
                     },
                     signal,
@@ -1705,17 +1612,16 @@ export function createAssetLifecycle(
                 // Resolved promises alone do not yield to socket I/O. Even skip-only/dry batches
                 // must let queued record writes run before the next recheck, outside every lock.
                 for (let i = 0; i < keys.length; i += sweepBatchSize) {
-                    if (stats.batches) await yieldImmediate(undefined, { signal });
+                    if (i > 0) await yieldImmediate(undefined, { signal });
                     await batch(keys.slice(i, i + sweepBatchSize), []);
                 }
                 for (let i = 0; i < ids.length; i += sweepBatchSize) {
-                    if (stats.batches) await yieldImmediate(undefined, { signal });
+                    if (keys.length || i > 0) await yieldImmediate(undefined, { signal });
                     await batch([], ids.slice(i, i + sweepBatchSize));
                 }
                 return result;
             })
             .finally(() => {
-                stats.totalMs = monoNow() - start;
                 reportVersion++;
                 sweepActive = null;
                 controller = null;
@@ -1731,11 +1637,14 @@ export function createAssetLifecycle(
             return Promise.reject(new Error("A scan or sweep is already running"));
         }
         const signal = (controller = new AbortController()).signal;
-        identity = { runId: ++runId, epoch: store.epoch(), writeCount: store.writeCount() };
-        identityHistoryWrites = history?.writeCount() ?? 0;
-        const runIdentity = identity;
+        const baseline = {
+            epoch: store.epoch(),
+            writeCount: store.writeCount(),
+            historyWrites: history?.writeCount() ?? 0,
+        };
+        scanBaseline = baseline;
         active = Promise.resolve()
-            .then(() => run(signal, runIdentity))
+            .then(() => run(signal, baseline))
             .finally(() => {
                 active = null;
                 controller = null;
@@ -1764,7 +1673,7 @@ export function createAssetLifecycle(
                 const dueKeys = [...candidates.values()].filter((item) => item.since <= cutoff).map((item) => item.key);
                 const dueInlays = [...orphanCandidates].filter(([, item]) => item.since <= cutoff).map(([id]) => id);
                 if (dueKeys.length > 0 || dueInlays.length > 0) {
-                    lastAutoSweep = await sweep({
+                    await sweep({
                         dryRun: false,
                         minimumAgeMs: autoGrace,
                         keys: dueKeys,
@@ -1796,18 +1705,6 @@ export function createAssetLifecycle(
         controller?.abort();
     }
     return {
-        get lastAutoSweep() {
-            return lastAutoSweep;
-        },
-        tick,
-        wallNow,
-        monoNow,
-        get runIdentity(): AssetRunIdentity | null {
-            return identity && { ...identity };
-        },
-        get sweepMetrics() {
-            return sweepMetrics;
-        },
         get running() {
             return active !== null || sweepActive !== null;
         },

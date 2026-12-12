@@ -313,11 +313,11 @@ export type ChatHistoryStatusResult =
 export type ChatHistoryReferenceSource = "pages" | "previews" | "fields";
 
 /**
- * `read`: the rows of the window; `rows`: those of them whose text holds a needle, in rowid order;
+ * `rows` contains the window entries whose text holds a needle, in rowid order.
  * `last`: the window's last rowid, the next call's `after`, or null when no row follows `after`.
  */
 export type ChatHistoryReferenceChunk =
-    { outcome: "ok"; read: number; rows: { rowid: number; text: string }[]; last: number | null } | Refusal;
+    { outcome: "ok"; rows: { rowid: number; text: string }[]; last: number | null } | Refusal;
 
 /**
  * A history file the import's walk accepted (`chatHistoryFile/validate.ts`): the file as it was when the
@@ -2072,7 +2072,7 @@ export function createChatHistoryStore(options: {
                 }
                 const ids = s.referenceWindow(table).all(after, limit) as { id: number }[];
                 if (ids.length === 0) {
-                    return { outcome: "ok", read: 0, rows: [], last: null };
+                    return { outcome: "ok", rows: [], last: null };
                 }
                 const last = Number(ids[ids.length - 1].id);
                 const rows = (
@@ -2086,7 +2086,7 @@ export function createChatHistoryStore(options: {
                     }
                     return { rowid: Number(row.id), text: row.text };
                 });
-                return { outcome: "ok", read: ids.length, rows, last };
+                return { outcome: "ok", rows, last };
             });
         },
 

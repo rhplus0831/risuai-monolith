@@ -4,10 +4,11 @@ import fs from "node:fs/promises";
 import syncFs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { createResourceTestClient } from "./testSupport.ts";
-import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
+import { matureSweep, seedSweepAsset, startAssetSchedule, sweepClock } from "./assetSweepFixtures.ts";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { ASSET_LEASE_MS, ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
@@ -455,8 +456,13 @@ it.each(["corrupt", "directory", "invalid schema"])(
         expect(scan.complete).toBe(false);
         expect(scan.reasons.join(" ")).toContain("Asset ledger unavailable");
         f.setNow(NOW + 8 * DAY);
-        await f.lifecycle.tick();
-        expect(f.lifecycle.lastAutoSweep).toBeNull();
+        const nextScan = startAssetSchedule(f.lifecycle);
+        await nextScan();
+        expect(f.lifecycle.report()).toMatchObject({
+            complete: false,
+            generatedAt: NOW + 8 * DAY,
+            version: scan.version + 1,
+        });
         expect(() => f.lifecycle.sweep({ dryRun: false })).toThrow("Reference set incomplete");
         expect(readFileSync(asset, "utf8")).toBe("A");
         expect(await f.snapshots.remove(snapshot.id)).toBe(true);
@@ -903,9 +909,8 @@ it("ignores a snapshot rotated away before its link is acquired", async () => {
 it("allows a store write between scan chunks and keeps the starting writeCount", async () => {
     const paused = defer();
     const resume = defer();
-    let pause = true;
+    let pause = false;
     const f = fixture({
-        chunkSize: 1,
         betweenChunks: async () => {
             if (pause) {
                 pause = false;
@@ -914,20 +919,27 @@ it("allows a store write between scan chunks and keeps the starting writeCount",
             }
         },
     });
-    f.asset("assets/new-write", 2);
+    const key = "assets/new-write";
+    const file = f.asset(key, 2);
+    f.put("pluginStorage", "main", {});
+    await mature(f);
     const start = f.store.writeCount();
+    pause = true;
     const scan = f.lifecycle.scan();
     try {
         await paused.promise;
-        f.put("pluginStorage", "main", { image: "assets/new-write" });
+        f.put("pluginStorage", "main", { image: key });
         expect(f.store.writeCount()).toBeGreaterThan(start);
-        expect(f.store.get(kinds.get("pluginStorage")!, "main")!.data).toEqual({ image: "assets/new-write" });
-        expect(f.lifecycle.runIdentity).toMatchObject({ writeCount: start, epoch: f.store.epoch() });
+        expect(f.store.get(kinds.get("pluginStorage")!, "main")!.data).toEqual({ image: key });
     } finally {
         resume.resolve();
     }
-    expect((await scan).complete).toBe(true);
-    expect(f.lifecycle.runIdentity!.writeCount).toBe(start);
+    expect(await scan).toMatchObject({ complete: true, unreferenced: { candidates: [{ key }] } });
+    expect(await f.lifecycle.sweep({ dryRun: false })).toMatchObject({
+        deleted: [],
+        skipped: [{ key, reason: "referenced" }],
+    });
+    expect(readFileSync(file, "utf8")).toBe("AA");
 });
 
 it("leaves the ledger unchanged when an export key set misses the controlled wait bound", async () => {
@@ -977,11 +989,11 @@ it("moves both lifecycle clocks and persisted grace with an allowed development 
         clockOffsetMs: offset,
     });
     try {
-        expect(lifecycle.wallNow()).toBe(NOW + 8 * DAY);
-        expect(lifecycle.monoNow()).toBe(123 + 8 * DAY);
         const report = await lifecycle.scan();
         expect(report.generatedAt).toBe(NOW + 8 * DAY);
         expect(report.unreferenced.candidates).toEqual([{ key: "assets/free", since: NOW, bytes: 2 }]);
+        // The unadjusted monotonic clock is below the one-hour uptime requirement.
+        expect((await lifecycle.sweep({ dryRun: true })).deleted).toEqual(["assets/free"]);
     } finally {
         await lifecycle.close();
     }
@@ -1290,6 +1302,7 @@ it("bounds candidate-map visits by batch while preserving the remaining report o
     for (const key of keys) f.asset(key);
     await mature(f);
 
+    const inventories = vi.spyOn(f.snapshots, "list");
     let visits = 0;
     const values = Map.prototype.values;
     const spy = vi.spyOn(Map.prototype, "values").mockImplementation(function (this: Map<unknown, unknown>) {
@@ -1318,7 +1331,7 @@ it("bounds candidate-map visits by batch while preserving the remaining report o
         Math.min(ASSET_LIST_CAP, keys.length - Math.min(selected.length, (i + 1) * sweepBatchSize)),
     ).reduce((sum, count) => sum + count, 0);
     expect(result).toMatchObject({ deleted: selected, skipped: [] });
-    expect(f.lifecycle.sweepMetrics?.batches).toBe(batches);
+    expect(inventories).toHaveBeenCalledTimes(batches);
     expect(visits).toBeGreaterThanOrEqual(remaining.length);
     expect(visits).toBeLessThanOrEqual(visitBudget);
     expect(f.lifecycle.report().unreferenced.candidates).toEqual(
@@ -1362,7 +1375,9 @@ it("reads each retained snapshot's tails and inlay ids once per sweep across mul
     for (const key of keys) f.asset(key);
     await mature(f);
 
+    const inventories = vi.spyOn(f.snapshots, "list");
     for (const dryRun of [true, false]) {
+        inventories.mockClear();
         queries.tails.length = 0;
         queries.inlays.length = 0;
         measuring = true;
@@ -1373,7 +1388,7 @@ it("reads each retained snapshot's tails and inlay ids once per sweep across mul
             measuring = false;
         }
         expect(result).toMatchObject({ deleted: keys, skipped: [] });
-        expect(f.lifecycle.sweepMetrics?.batches).toBe(Math.ceil(keys.length / sweepBatchSize));
+        expect(inventories).toHaveBeenCalledTimes(Math.ceil(keys.length / sweepBatchSize));
         expect(queries.tails.sort()).toEqual([...snapshotIds].sort());
         expect(queries.inlays.sort()).toEqual([...snapshotIds].sort());
     }
@@ -1397,14 +1412,17 @@ it.each(["narrowed", "full"] as const)(
                 },
             ],
         });
+        const inventories = vi.spyOn(f.snapshots, "list");
+        const rechecks = vi.spyOn(f.store, "readAssetReferenceText");
         const result = await f.lifecycle.sweep({ dryRun: false });
         expect(result.deleted).toEqual(keys.slice(0, 50));
         expect(result.skipped).toEqual([{ key: keys[50], reason: "referenced" }]);
         expect(readFileSync(resolveStorageKey(f.dir, keys[50])!, "utf8")).toBe("A");
-        expect(f.lifecycle.sweepMetrics).toMatchObject({
-            batches: 2,
-            remarks: mode === "full" ? [{ kind: "full" }] : [{ kind: "narrowed" }, { kind: "narrowed" }],
-        });
+        expect(inventories).toHaveBeenCalledTimes(2);
+        const filters = rechecks.mock.calls.map(([filter]) => filter.needles);
+        expect(filters).toEqual(
+            mode === "full" ? [expect.arrayContaining(["assets/"])] : [keys.slice(0, 50), keys.slice(50)],
+        );
     },
 );
 
@@ -1470,6 +1488,7 @@ it("protects asset keys and inlay ids named by a snapshot created between sweep 
     f.put("inlays", id, inlay);
     await mature(f);
 
+    const inventories = vi.spyOn(f.snapshots, "list");
     const result = await f.lifecycle.sweep({ dryRun: false, keys, inlays: [id] });
     expect(created).toBeDefined();
     await created;
@@ -1480,7 +1499,7 @@ it("protects asset keys and inlay ids named by a snapshot created between sweep 
         removedInlays: [],
         skippedInlays: [{ id, reason: "named by snapshot" }],
     });
-    expect(f.lifecycle.sweepMetrics?.batches).toBe(3);
+    expect(inventories).toHaveBeenCalledTimes(3);
     expect(syncFs.existsSync(resolveStorageKey(f.dir, keys[0])!)).toBe(false);
     expect(readFileSync(resolveStorageKey(f.dir, keys[1])!, "utf8")).toBe("A");
     expect(f.store.get(kinds.get("inlays")!, id)?.data).toEqual(inlay);
@@ -1560,10 +1579,13 @@ it("previews the same narrowed deletion and inlay decisions without changing fil
         f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png" });
     }
     await mature(f);
-    f.chat({ note: "{{inlay::revived}}" });
     const request = { keys: ["assets/free"], inlays: ["orphan", "revived"] };
     const before = f.ledger();
-    const preview = await f.lifecycle.sweep({ ...request, dryRun: true });
+    // Even a dry run must yield between the file and inlay batches so a queued reference is seen.
+    const [preview] = await Promise.all([
+        f.lifecycle.sweep({ ...request, dryRun: true }),
+        nextTurn().then(() => f.chat({ note: "{{inlay::revived}}" })),
+    ]);
     expect(preview).toEqual({
         deleted: ["assets/free"],
         freedBytes: 3,
@@ -1775,16 +1797,18 @@ it.each(["uptime", "other process", "epoch", "incomplete", "stale"])(
             await s.context.dispose();
             const fresh = await createResourceTestClient({ rootDir: s.rootDir, assetLifecycle: clock.options });
             cleanups.push(() => fresh.close());
-            expect(fresh.context.assetLifecycle.runIdentity).toBeNull();
-            expect((await fresh.json("/api/assets/sweep", { dryRun: false })).status).toBe(409);
+            const denied = await fresh.json("/api/assets/sweep", { dryRun: false });
+            expect(denied.status).toBe(409);
+            expect(await denied.json()).toEqual({ error: "No scan from this process" });
             // Fresh store connections restart their counters: equality cannot authenticate a persisted mark.
             const comparison = fixture();
+            const markCount = comparison.store.writeCount();
             await mature(comparison);
+            expect(comparison.store.writeCount()).toBe(markCount);
             const reopened = createResourceStore({
                 file: path.join(comparison.dir, "data", "resources.sqlite"),
                 kinds,
             });
-            const markCount = comparison.lifecycle.runIdentity!.writeCount;
             const kind = kinds.get("pluginStorage")!;
             for (let i = 0; i < markCount; i++)
                 reopened.put(kind, "main", { nonce: i }, reopened.get(kind, "main")?.revision ?? null);
@@ -1795,7 +1819,7 @@ it.each(["uptime", "other process", "epoch", "incomplete", "stale"])(
                 ...clock.options,
             });
             try {
-                expect(reopened.writeCount()).toBe(comparison.lifecycle.runIdentity!.writeCount);
+                expect(reopened.writeCount()).toBe(markCount);
                 expect(() => other.sweep({ dryRun: false })).toThrow("No scan from this process");
             } finally {
                 await other.close();

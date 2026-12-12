@@ -2017,11 +2017,11 @@ it("sweeps unclaimed checkpoint pages before the hourly first scan and daily sca
         expect(pages()).toHaveLength(1); // A read-only mark does not sweep or delete.
         s.context.startBackgroundTasks();
         vi.advanceTimersByTime(hour - 1);
-        expect(s.context.assetLifecycle.runIdentity!.runId).toBe(1);
+        expect(s.context.assetLifecycle.version).toBe(1);
         expect(pages()).toHaveLength(1);
         vi.advanceTimersByTime(1);
         await settled();
-        expect(s.context.assetLifecycle.runIdentity!.runId).toBe(2);
+        expect(s.context.assetLifecycle.version).toBe(2);
         expect(pages()).toEqual([]);
         expect(s.context.assetLifecycle.report()).toMatchObject({ complete: true, generatedAt: now + hour });
         page();
@@ -2031,7 +2031,7 @@ it("sweeps unclaimed checkpoint pages before the hourly first scan and daily sca
         });
         await entered.promise;
         vi.advanceTimersByTime(day);
-        expect(s.context.assetLifecycle.runIdentity!.runId).toBe(2);
+        expect(s.context.assetLifecycle.version).toBe(2);
         expect(pages()).toHaveLength(1);
         release.resolve();
         await maintenance;
@@ -2039,12 +2039,12 @@ it("sweeps unclaimed checkpoint pages before the hourly first scan and daily sca
         expect(pages()).toHaveLength(1);
         vi.advanceTimersByTime(1);
         await settled();
-        expect(s.context.assetLifecycle.runIdentity!.runId).toBe(3);
+        expect(s.context.assetLifecycle.version).toBe(3);
         expect(pages()).toEqual([]);
         expect(readFileSync(asset, "utf8")).toBe("old");
         await s.context.dispose();
         vi.advanceTimersByTime(day);
-        expect(s.context.assetLifecycle.runIdentity!.runId).toBe(3);
+        expect(s.context.assetLifecycle.version).toBe(3);
     } finally {
         release.resolve();
         await maintenance;

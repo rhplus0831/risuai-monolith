@@ -1,8 +1,8 @@
 /**
  * Asset-retention endpoint paths, timing/list constants, and report/sweep wire shapes shared by
  * server/src/routes/assetLifecycle.ts and its client. Reports separate disk usage, deduplicated
- * references, candidate/orphan lists, owners, and retained snapshots. Run identities carry a
- * process-local scan ID plus store epoch/write count; list totals are separate from returned lists.
+ * references, candidate/orphan lists, owners, and retained snapshots. List totals are separate
+ * from returned lists.
  * Lease duration is one hour; grace defaults to seven days with a three-day configured minimum.
  */
 
@@ -29,8 +29,6 @@ export const ASSET_LIST_CAP = 2_000;
 export type AssetOwnerKind = "character" | "module" | "persona" | "preset" | "folder" | "settings" | "inlays";
 /** One owner's logical asset bytes and count. */
 export type AssetOwner = { kind: AssetOwnerKind; id: string; name: string; bytes: number; count: number };
-/** Process-local scan identity and its starting resource-store version. */
-export type AssetRunIdentity = { runId: number; epoch: string; writeCount: number };
 /** Lightweight activity and report-version status. */
 export type AssetLifecycleStatus = { running: boolean; version: number };
 /** Retention scan completeness, disk usage, references, deletion candidates, owners, and snapshots. */
