@@ -242,6 +242,9 @@ describe("checkpoint request deadlines", () => {
 
             await vi.advanceTimersByTimeAsync(1);
             expect(holdRead).toHaveBeenCalledOnce();
+            // The load's own read still has a full minute after the checkpoint request times out.
+            await vi.advanceTimersByTimeAsync(59_999);
+            expect(holdRead).toHaveBeenCalledOnce();
             expect(get(tab.checkpoints.checkpointLoadBusy)).toBe(true);
             expect(settled).not.toHaveBeenCalled();
 
@@ -535,6 +538,71 @@ describe("chat checkpoints over the server store", () => {
         expect(tab.chat.heldChatRevision(ref)).toBe(loadAnswer().body.chatRevision);
         expect(checkpointRequests("load")).toHaveLength(1);
     });
+
+    it.each(["answer first", "feed read first", "feed read settled", "feed read superseded"])(
+        "shares a window read for the restored tail while its feed notice is current (%s)",
+        async (order) => {
+            tab.chat.replaceChat(ref, {
+                ...initialChat,
+                message: [
+                    ...Array.from({ length: 99 }, (_, i) => ({ role: "user" as const, chatId: `m${i}`, data: "Row" })),
+                    ...initialChat.message,
+                ],
+            });
+            const checkpoint = await checkpointThenChange();
+            tab = await bootTab({ summaries: true });
+            await tab.chat.ensureChatWindowLoaded(ref);
+            const window = tab.chat.chatWindow(ref);
+            expect(window).toMatchObject({ startIndex: 70, totalMessages: 100, hasNewer: false });
+            const answer = server.holdLoad("answer");
+            const notice = () => {
+                const { revision } = server.resources.chat(ref.chaId, ref.chatId)!;
+                tab.sync.noteRemoteChanges({
+                    resources: [],
+                    chats: [{ characterId: ref.chaId, id: ref.chatId, revision, trashedAt: null }],
+                    chatOrders: [],
+                });
+            };
+            const edited = order === "feed read superseded";
+            const release = deferred();
+            const fetch = mocks.authFetch.getMockImplementation()!;
+            mocks.authFetch.mockImplementation(async (path, init, options) => {
+                const response = await fetch(path, init, options);
+                if (path === "/api/resources/read" && JSON.parse(String(init?.body)).chatWindows) await release.promise;
+                return response;
+            });
+            server.resources.requests.length = 0;
+            const loading = tab.checkpoints.loadCheckpoint(ref, checkpoint.id);
+            try {
+                await answer.entered;
+                if (order === "feed read settled") release.resolve();
+                if (order === "answer first") {
+                    answer.release();
+                    await vi.advanceTimersByTimeAsync(0);
+                }
+                notice();
+                await vi.advanceTimersByTimeAsync(100);
+                if (edited) {
+                    remoteEdit([{ op: "setText", id: "reply", text: "Edited after restore" }]);
+                    notice();
+                }
+                answer.release();
+                await vi.advanceTimersByTimeAsync(0);
+            } finally {
+                answer.release();
+                release.resolve();
+            }
+            expect(await loading).toMatchObject({ status: "loaded", chatRevision: loadAnswer().body.chatRevision });
+            expect(texts().at(-1)).toBe(edited ? "Edited after restore" : "At the fork");
+            await vi.advanceTimersByTimeAsync(1000);
+            const reads = server.resources.requests.filter(({ path }) => path === "/api/resources/read");
+            expect(reads.map(({ body }) => body.chatWindows?.[0]?.tailFromMessageId ?? "whole")).toEqual(
+                edited ? ["m70", "m70"] : ["m70"],
+            );
+            expect(tab.chat.chatWindow(ref)).toEqual(window);
+            expect(tab.chat.isChatBehind(ref)).toBe(false);
+        },
+    );
 
     it("requires fresh consent when the card loses another entry and keeps the chat revision that was confirmed", async () => {
         const entries = ["West", "East"].map((comment) => ({ ...savedStory.localLore[0], id: comment, comment }));

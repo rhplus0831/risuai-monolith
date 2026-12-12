@@ -148,6 +148,7 @@ import {
     isChatBehind,
     type JobChatPatch,
     JOB_RETRY_MS,
+    CHAT_READ_DEADLINE_MS,
     hasChatWorkInDoubt,
     hasUnsavedChatWork,
     hasRefusedChatWork,
@@ -1864,13 +1865,14 @@ class ConflictReadTimeout extends Error {
 /**
  * Bound the whole read across `readRefs` continuation rounds, or abort on halt. A conflict may
  * require whole records and chats. After a timeout, double that read's allowance up to the write
- * retry multiplier. A successful cycle clears `lastError`; independent refreshes always get 20 s.
+ * retry multiplier. A successful cycle clears `lastError`. Background refreshes get 20 s and
+ * a checkpoint load's own read retains the chat load deadline.
  * No partial answer can reach an installer. Replacing an owner does not cancel its read; adoption
  * fences reject it. `watchForRestore` has its own bound; external callers use `readDeadline.ts`.
  */
 async function deadlineRead<T>(
     read: (signal: AbortSignal) => Promise<T>,
-    purpose: "refresh" | "conflict" = "refresh",
+    purpose: "refresh" | "conflict" | "checkpoint" = "refresh",
 ): Promise<T> {
     assertSaveAdmission();
     const controller = new AbortController();
@@ -1878,7 +1880,9 @@ async function deadlineRead<T>(
     const allowanceMs =
         purpose === "conflict" && lastError instanceof ConflictReadTimeout
             ? Math.min(lastError.allowanceMs * 2, READ_DEADLINE_MS * REQUEST_MAX_ALLOWANCE_MULTIPLIER)
-            : READ_DEADLINE_MS;
+            : purpose === "checkpoint"
+              ? CHAT_READ_DEADLINE_MS
+              : READ_DEADLINE_MS;
     const timeout = setTimeout(() => {
         controller.abort(
             purpose === "conflict" ? new ConflictReadTimeout(allowanceMs) : new Error("Resource refresh timed out"),
@@ -1978,7 +1982,7 @@ function runRefresh(): Promise<void> {
                 applyRemoteUpdates(),
                 refreshCharacterTrashReadbacks(),
                 refreshIdleSummaries(),
-                readIdleChats(
+                readSharedIdleChats(
                     idleChatRefreshes()
                         .filter(
                             (ref) =>
@@ -5245,16 +5249,59 @@ async function readChatRefreshes(
  * Refreshes only `ref` when it is a stale or noticed loaded chat that is idle, independently of
  * other queue work. Its caller can then start a job on the server's revision. Returns whether
  * the chat is no longer known to be behind the server; local work or a newer notice can prevent
- * adoption and leave it behind.
+ * adoption and leave it behind. A checkpoint can also be confirmed by its feed notice's read.
  */
-export async function refreshStaleChat(ref: ChatRef): Promise<boolean> {
+export async function refreshStaleChat(
+    ref: ChatRef,
+    checkpoint?: { checkpointRevision: string | null },
+): Promise<boolean> {
     if (halted) {
         return false;
     }
-    await readIdleChats(
-        idleChatRefreshes().filter((entry) => entry.chaId === ref.chaId && entry.chatId === ref.chatId),
-    );
+    const refs = idleChatRefreshes().filter((entry) => entry.chaId === ref.chaId && entry.chatId === ref.chatId);
+    if (checkpoint) await readSharedIdleChats(refs, checkpoint);
+    else await readIdleChats(refs);
     return !halted && !isChatBehind(ref);
+}
+
+// Only the queue and a checkpoint confirmation share reads. Job preflights still issue a fresh read
+// after their own flush. A confirmation can join a feed read only if it already knew of the restore
+// when issued. Without a revision (lost answer or conflict), always read again after the request.
+const sharedIdleReads = new Map<string, { revision: string | null; pending: Promise<void> }>();
+
+async function readSharedIdleChats(refs: readonly ChatRef[], checkpoint?: { checkpointRevision: string | null }) {
+    if (!refs.length) return;
+    let joined: Promise<void> | undefined;
+    const issued = new Map<string, string | null>();
+    const fresh = refs.filter((ref) => {
+        const key = `${ref.chaId}\u0000${ref.chatId}`;
+        const active = sharedIdleReads.get(key);
+        const revision = chatReadRevision(ref);
+        if (
+            active &&
+            (compareRevision(active.revision, revision) ?? -1) >= 0 &&
+            (!checkpoint || (compareRevision(active.revision, checkpoint.checkpointRevision) ?? -1) >= 0)
+        ) {
+            // A confirmation waits on its one chat. The background queue can continue with other chats.
+            if (checkpoint) joined = active.pending;
+            return false;
+        }
+        issued.set(key, revision);
+        return true;
+    });
+    if (!fresh.length) return joined;
+    const pending = readIdleChats(fresh, issued, checkpoint ? "checkpoint" : "refresh").finally(() => {
+        for (const key of issued.keys()) {
+            if (sharedIdleReads.get(key)?.pending === pending) sharedIdleReads.delete(key);
+        }
+    });
+    for (const [key, held] of issued) {
+        // The HTTP answer may have arrived before the feed announced the restored revision.
+        const restored = checkpoint?.checkpointRevision;
+        const revision = restored && (compareRevision(restored, held) ?? -1) > 0 ? restored : held;
+        sharedIdleReads.set(key, { revision, pending });
+    }
+    return pending;
 }
 
 /**
@@ -5263,14 +5310,17 @@ export async function refreshStaleChat(ref: ChatRef): Promise<boolean> {
  * manifests read named rows; a moved answer or apply miss refreshes the held coverage under the
  * same deadline and epoch checks.
  */
-async function readIdleChats(refs: readonly ChatRef[]) {
+async function readIdleChats(
+    refs: readonly ChatRef[],
+    issued = new Map(refs.map((ref) => [`${ref.chaId}\u0000${ref.chatId}`, chatReadRevision(ref)])),
+    purpose: "refresh" | "checkpoint" = "refresh",
+) {
     if (refs.length === 0) {
         return;
     }
     // Taken before the read: a notice that arrives while the read is in flight keeps its mark, and a
     // chat found gone is removed only if its held revision did not change meanwhile.
     const notices = new Map(refs.map((ref) => [`${ref.chaId}\u0000${ref.chatId}`, chatNoticeSeq(ref)]));
-    const issued = new Map(refs.map((ref) => [`${ref.chaId}\u0000${ref.chatId}`, chatReadRevision(ref)]));
     const readStamp = issueChatReadStamp();
     for (const ref of refs) {
         noteIdleChatRead(ref, readStamp);
@@ -5336,7 +5386,7 @@ async function readIdleChats(refs: readonly ChatRef[]) {
         if (halted) return;
         if (whole.epoch !== read.epoch) throw epochMismatch(whole.epoch);
         finishCopies(whole);
-    });
+    }, purpose);
 }
 
 /**

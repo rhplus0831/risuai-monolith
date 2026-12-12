@@ -9,7 +9,17 @@ import {
 } from "../../../shared/chatCheckpoints.ts";
 import { compareRevision } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import { heldChatRevision, isActiveChat, loadChat, type ChatRef } from "../storage/chatStore.svelte";
+import {
+    findChat,
+    heldChatRevision,
+    isActiveChat,
+    isChatBehind,
+    loadChat,
+    markChatStale,
+    pinChat,
+    type ChatRef,
+} from "../storage/chatStore.svelte";
+import { refreshStaleChat } from "../storage/resourceSync.svelte";
 import { prepare, request, type Answer } from "./chatRequest";
 
 /**
@@ -30,7 +40,8 @@ import { prepare, request, type Answer } from "./chatRequest";
  *   `checkpointLoadBusy`, holds that guard through preparation and refresh, and sends one `POST .../load`.
  *   `chatBaseRevision` is `heldChatRevision(ref)` after preparation (`null`: `unsaved`) or the confirmed
  *   attempt's original base.
- *   On 200 it re-reads through `loadChat(ref)`: `loaded` needs the refresh not to throw, a well-formed
+ *   On 200 it confirms through the held chat's refresh or a load of an unloaded chat. A feed refresh
+ *   covering the restore also confirms it. `loaded` needs the refresh not to throw, a well-formed
  *   `chatRevision`, and a held revision equal or newer. Every other 200, including a body timeout,
  *   is `refresh-pending`. A 409 `generating` or `chatLoreOverrideOrphaned` returns without a refresh.
  *   Only the latter offers a retry with the same chat base and the token for the named entries.
@@ -215,13 +226,21 @@ export async function deleteCheckpoint(
         : failure(answer);
 }
 
-async function refresh(ref: ChatRef): Promise<boolean> {
+async function refresh(ref: ChatRef, checkpointRevision: string | null = null): Promise<boolean> {
+    const release = pinChat(ref);
     try {
-        await loadChat(ref);
+        if (!findChat(ref)) {
+            await loadChat(ref);
+        } else if (isChatBehind(ref) || (compareRevision(heldChatRevision(ref), checkpointRevision) ?? -1) < 0) {
+            markChatStale(ref);
+            await refreshStaleChat(ref, { checkpointRevision });
+        }
         return true;
     } catch {
         // A refresh failure must not hide a committed load, a conflict, or an unknown outcome.
         return false;
+    } finally {
+        release();
     }
 }
 
@@ -251,7 +270,7 @@ export async function loadCheckpoint(
             if (answer.status === 200) {
                 const chatRevision = typeof answer.body?.chatRevision === "string" ? answer.body.chatRevision : null;
                 const safety = summary(answer.body?.safety) ? answer.body.safety : null;
-                const refreshed = await refresh(ref);
+                const refreshed = await refresh(ref, chatRevision);
                 const order = compareRevision(heldChatRevision(ref), chatRevision);
                 return refreshed && chatRevision !== null && order !== null && order >= 0
                     ? { status: "loaded", chatRevision, safety }

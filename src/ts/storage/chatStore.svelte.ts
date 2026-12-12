@@ -818,7 +818,7 @@ const LOAD_CHUNK = 500;
  * A read request (`deadlineChatRead`) aborts after this and rejects with `chatLoadTimedOut`;
  * a shared load drops, so the next request reads again.
  */
-const CHAT_READ_DEADLINE_MS = 60_000;
+export const CHAT_READ_DEADLINE_MS = 60_000;
 
 /**
  * Per character, the lifetime of its held chats: advanced whenever they are installed, forgotten, or

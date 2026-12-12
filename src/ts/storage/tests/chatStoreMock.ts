@@ -23,6 +23,7 @@ type ChatStoreModule = typeof import("../chatStore.svelte");
 export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModule> = {}): ChatStoreModule {
     const defaults = {
         JOB_RETRY_MS: 5000,
+        CHAT_READ_DEADLINE_MS: 60_000,
         MAX_LOADED_CHATS: 8,
         chatJournal: {
             setConflictListener: vi.fn(),

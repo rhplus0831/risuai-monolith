@@ -40,6 +40,10 @@
 - Checkpoint save and load share trash's bounded flush wait in `chatRequest.ts`'s `prepare`. If that wait times out,
   preparation reports `not-sent` while the shared save can still settle.
 - A checkpoint load keeps the current chat's `memos`. A source created after the checkpoint reads as gone after load.
+- The confirmation uses the [idle refresh](chat-store.md#summaries-and-refresh) for a loaded chat, preserving its
+  window. The feed and confirmation share a pending read that covers the restored revision and the latest known
+  revision. A read started by the load keeps its 60 s bound. A shared feed read keeps its 20 s bound. An already current
+  chat needs no further read. A conflict or lost answer still requests fresh data.
 - A restored checkpoint whose `createdAt` exceeds the JavaScript `Date` range stays selectable without a timestamp.
 - The checkpoint module header gives the post-sign-in deadline and the outcome of each answer and timeout. Chat trash
   sends without that deadline.
