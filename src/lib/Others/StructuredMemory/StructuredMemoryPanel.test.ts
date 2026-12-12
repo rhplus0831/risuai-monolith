@@ -190,9 +190,12 @@ it("switches Coverage and Log with SegmentedControl and refreshes after each cha
 
 it("aborts pending contents when switching tabs, switching chats, and unmounting", async () => {
     const requests: { url: string; signal: AbortSignal; answer: ReturnType<typeof deferred<Response>> }[] = [];
+    const current = "/api/memory/structured/c/k";
+    const other = "/api/memory/structured/c/other";
+    const pending = () => requests.filter(({ signal }) => !signal.aborted).map(({ url }) => url);
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation((url, init, options) => {
-        if (url !== "/api/memory/structured/c/k" && url !== "/api/memory/structured/c/other") {
+        if (url !== current && url !== other) {
             return fetch(url, init, options);
         }
         const answer = deferred<Response>();
@@ -202,22 +205,24 @@ it("aborts pending contents when switching tabs, switching chats, and unmounting
     try {
         await open();
         expect(requests).toHaveLength(1);
-        expect(requests[0].signal.aborted).toBe(false);
-        await chooseTab("threads");
+        expect(pending()).toEqual([current]);
+        // Settings leaves the panel as the only reader. A previously loaded Threads tab can share a pending read.
+        await chooseTab("settings");
         expect(requests).toHaveLength(2);
         expect(requests[0].signal.aborted).toBe(true);
-        expect(requests[1].signal.aborted).toBe(false);
+        expect(pending()).toEqual([current]);
 
+        await chooseTab("threads");
+        expect(pending()).toEqual([current]);
+        const beforeSwitch = requests.length;
         selectChat("c", "other");
         await settle();
-        expect(requests).toHaveLength(3);
-        expect(requests[1].signal.aborted).toBe(true);
-        expect(requests[2].url).toBe("/api/memory/structured/c/other");
-        expect(requests[2].signal.aborted).toBe(false);
+        expect(requests).toHaveLength(beforeSwitch + 1);
+        expect(pending()).toEqual([other]);
 
         await unmount(instance!);
         mountedPanel.instance = undefined;
-        expect(requests[2].signal.aborted).toBe(true);
+        expect(pending()).toEqual([]);
     } finally {
         for (const { answer } of requests) answer.resolve(Response.json({ revision: "late" }));
     }
