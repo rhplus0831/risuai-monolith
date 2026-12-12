@@ -591,10 +591,11 @@ describe("createUpstreamExportStaging", () => {
 
         const left = await entry("left");
         staging.add(left);
+        const late = await entry("late");
         const closing = staging.close();
         expect(staging.closed).toBe(true);
-        expect(staging.full).toBe(true);
-        expect(staging.add(await entry("late"))).toBeNull();
+        expect(staging.signal.aborted).toBe(true);
+        expect(staging.add(late)).toBeNull();
         await closing;
         expect(staging.size).toBe(0);
         expect(existsSync(expiring.staging)).toBe(false);

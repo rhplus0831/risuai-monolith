@@ -173,11 +173,7 @@ export function createUpstreamExportStaging(options: { ttlMs?: number } = {}) {
         get closed() {
             return closing !== null;
         },
-        /** Whether a prepare would be refused: `MAX_UPSTREAM_EXPORTS_STAGED` exports wait, or the store is closed. */
-        get full() {
-            return closing !== null || waiting.size >= MAX_UPSTREAM_EXPORTS_STAGED;
-        },
-        /** The prepared exports waiting (tests). */
+        /** Prepared exports waiting for download or cancellation. The route counts running prepares separately. */
         get size() {
             return waiting.size;
         },
