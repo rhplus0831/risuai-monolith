@@ -316,11 +316,10 @@ export class ResourceValidationError extends Error {
 export type StoredResource<T> = { id: string; revision: string; data: T };
 
 /**
- * The revision counter after `increment` more writes. Every counter increment (resources, chats,
- * chat orders) goes through here: a counter at `Number.MAX_SAFE_INTEGER` (reachable only through a
- * crafted snapshot, whose counters a restore keeps) would otherwise commit a value SQLite stores but
- * `node:sqlite` cannot read back, making every later read fail. The write is refused instead, with a
- * `ResourceValidationError` that rolls the transaction back.
+ * Guards resource, chat and chat-order revision increments. SQLite can store a counter past
+ * `Number.MAX_SAFE_INTEGER` that `node:sqlite` cannot read back. A `ResourceValidationError` rolls
+ * the write back if the next value is unsafe. Reroll recovery in `openChatSchema` increments the
+ * chat revision directly in SQL without this check.
  */
 export function nextRevision(current: number, increment: number): number {
     const next = current + increment;
@@ -746,9 +745,12 @@ function checkSnapshotExpressions(source: DatabaseSync): void {
 }
 
 /**
- * Reads and checks a snapshot file (read-only; nothing in it is executed beyond reading), row by row,
- * handing each checked row to `sink`, so what the checks hold is ids, never a table:
- * the schema version, the layout (`resources` and `meta` are real tables with this store's columns,
+ * Opens a snapshot read-only and hands checked rows to `sink`. Before the resource walk, the TTS
+ * migration (`characterTtsRewrites`) loads and parses all character rows containing `"apiKey"` or
+ * `\u` as one batch, including matches without legacy speech keys. The walk retains only this
+ * pass's converted records.
+ *
+ * Checks the schema version, the layout (`resources` and `meta` are real tables with this store's columns,
  * and `meta` holds an epoch), the schema expressions, `integrity_check`, and every row (a registered kind at
  * its current schema version (rows of a `RETIRED_KINDS` kind are skipped), a valid id, singleton rules, unique kind and id, positive
  * safe-integer `seq` and revision, and data the kind's normalizer and `serialize` accept), and
@@ -759,7 +761,6 @@ function checkSnapshotExpressions(source: DatabaseSync): void {
  * whose rows are checked with each record's text unchanged and its columns taken from it
  * (`walkMemorySnapshot`).
  * Throws `ResourceValidationError` for anything else; a failure of the sink's own stays what it is.
- * Legacy character keys are converted before the walk; other rows are checked as they are read.
  */
 export function walkSnapshotFile(
     file: string,
@@ -956,9 +957,11 @@ export function readSnapshotFile(
 
 /**
  * The raw validated-row writer: checks the snapshot `source` (`walkSnapshotFile`) and writes its
- * checked rows into a new store at `output`, created exclusively, with the live schema. Numeric
- * revisions stay as stored, chats and checkpoints keep their source `seq`, the other rows take the
- * staged tables' seqs in source order, and no singleton is materialized: `replaceAll` does that once.
+ * checked rows into a new store at `output`, created exclusively, with the live schema. Chats and
+ * checkpoints keep their source `seq`. Other rows take staged seqs in source order. Revisions carry
+ * over. Legacy character TTS conversion and interrupted reroll recovery advance the affected
+ * resource and chat revisions by one. Conversion can also add missing `credentials` and
+ * `llmSecrets` singletons at revision 1. `replaceAll` materializes the remaining defaults.
  * Memory rows keep the source's `chatSeq`, a record its `data` text, and a source without the memory
  * or checkpoint tables leaves them empty. `chatGroups`, `chatRestoreFloors`, and `chatMemoryWrites`
  * stay empty (receipts belong to an incarnation, floors to an epoch, and only jobs write memory-write
@@ -969,8 +972,9 @@ export function readSnapshotFile(
  * columns; its staging sink derives summaries from normalized metadata, ignoring source projections.
  * Checkpoint page text, manifests and memory record text keep their checked bytes; refs are rebuilt
  * from manifests (`data/checkpointStore.ts` createCheckpointStagingSink). Retired resource kinds are
- * skipped. The walk retains row/page text only while checking it, plus cross-row ids, hashes and
- * reference claims; every page is staged as read and unreferenced pages are swept at the end.
+ * skipped. Alongside the TTS rewrites described in `walkSnapshotFile`, validation tracks cross-row
+ * ids, hashes and reference claims. Each checkpoint page is staged as read and unreferenced pages
+ * are swept at the end.
  */
 export function writeValidatedStore(
     source: string,
@@ -1077,16 +1081,15 @@ export function normalizationStamp(
  * Typed resource documents in one `node:sqlite` database. Every record carries an opaque revision
  * token `<epoch>:<seq>:<revision>`: the epoch is random per database (a restore replaces it), `seq`
  * is the record's incarnation (a deleted and recreated record gets a new one), and `revision` counts
- * writes. A write must name the current token and fails with `ResourceConflictError` otherwise.
+ * writes. A `put` updating an existing record must name its current token or fails with `ResourceConflictError`.
  *
- * Opening the store runs the normalization pass (`normalizeStoredRecords`), so every stored record is
- * its kind's normalized form and every `materialize` singleton exists before the first read. An open
- * that finds its own `normalizationStamp` skips the record scan, because the same code and kinds last
- * normalized every record: it only deletes the retired kinds and materializes missing singletons.
+ * Every open runs `migrateCharacterTts` before normalization, deletes retired kinds and creates
+ * missing `materialize` singletons. A matching `normalizationStamp` skips the full record scan in
+ * `normalizeStoredRecords`. Chats and messages have separate tables behind this interface.
  *
- * All methods except `backupTo` are synchronous; one server process owns the file. Every method takes
- * a kind object from `kinds` and rejects any other, so a write always runs that kind's normalizer.
- * Kinds that need rows of their own (chat messages) get their own tables behind this interface later.
+ * One server process owns the file. Transactions are synchronous. `backupTo` and `searchMessages`
+ * are asynchronous. Resource puts and patches use the registered kind's normalizer. Internal
+ * maintenance can write directly, as `pruneOwnedStorage` does when removing plugin storage.
  */
 export function createResourceStore(options: {
     file: string;

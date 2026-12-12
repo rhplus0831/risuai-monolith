@@ -105,9 +105,8 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
 - Resource mutations answer 503 with `Retry-After` while [maintenance](server-backups.md#maintenance) closes writes. The
   shutdown admission in `app.ts` also covers reads. A typed store-closed error maps to the same retryable response in
   `storeErrorResponse`.
-- `registerResourceRoutes` sets `Cache-Control: no-store` on responses that reach its middleware. An earlier body
-  refusal can bypass it. The credential routes set it on success. Resource data returned by reads and PUT uses the
-  kind's `project`, including masked `llmSecrets` and `secrets`.
+- `registerResourceRoutes` sets `Cache-Control: no-store` after early body checks. `app.ts` sets it on all credential
+  responses, including refusals. Reads and PUT use the kind's `project`, masking `llmSecrets` and `secrets`.
 - Every whole chat or chat window a read returns (`/api/resources/read` `chats`, `chatWindows` and `chatCollections`,
   `/api/resources?chats=1`) carries `streaming`, the chat's generation locks taken from
   `generationJobs.streamingSnapshot()` in the same synchronous step as the store read (`ChatReadRecord`), so the list
