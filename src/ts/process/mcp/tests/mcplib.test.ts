@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchNative, openURL } from "src/ts/globalApi.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
 import type { MCPTool } from "../mcplib";
+import { type Call, type Reply, deferred, enc, INFO, reply, rpcJson, streamOf, TOOLS, until } from "./mcpTransport";
 
 // The tab's remote MCP client (`src/ts/process/mcp/mcplib.ts` `MCPClient`) over a fake
 // `fetchNative` (no network). Its event stream framed by `shared/mcp/sse.ts` (CRLF, CR, and
@@ -17,51 +18,10 @@ import type { MCPTool } from "../mcplib";
 // client usable. Not asserted here: a stream that ends without its answer (JSON-RPC error -32000,
 // `mcp.md`; `mcplibStreams.test.ts` covers it). The framer alone: `server/src/tests/mcpSse.test.ts`.
 
-type Call = { url: string; method: string; headers: Record<string, string>; body: any; signal?: AbortSignal };
-type Reply = {
-    status: number;
-    statusText: string;
-    headers: Headers;
-    body: ReadableStream<Uint8Array> | null;
-    json(): Promise<any>;
-};
-
-const { calls, server } = vi.hoisted(() => ({
-    calls: [] as { url: string; method: string; headers: Record<string, string>; body: any; signal?: AbortSignal }[],
-    server: { handle: null as null | ((call: Call) => Promise<unknown> | unknown) },
-}));
-
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        fetchNative: vi.fn(
-            async (
-                url: string,
-                init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
-            ) => {
-                let body: any = init?.body ?? null;
-                if (typeof body === "string") {
-                    try {
-                        body = JSON.parse(body);
-                    } catch {
-                        body = Object.fromEntries(new URLSearchParams(body));
-                    }
-                }
-                const call = {
-                    url,
-                    method: init?.method ?? "GET",
-                    headers: { ...(init?.headers ?? {}) },
-                    body,
-                    signal: init?.signal,
-                };
-                calls.push(call);
-                if (!server.handle) {
-                    throw new Error(`unexpected fetchNative(${url})`);
-                }
-                return await server.handle(call);
-            },
-        ),
-    }),
+const { calls, server, globalApi } = await vi.hoisted(async () =>
+    (await import("./mcpTransport")).createMcpTransport(),
 );
+vi.mock("src/ts/globalApi.svelte", globalApi);
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
@@ -72,53 +32,6 @@ vi.mock("uuid", async (importOriginal) => {
     return { ...actual, v4: () => `00000000-0000-4000-8000-${(++id).toString(16).padStart(12, "0")}` };
 });
 
-const enc = new TextEncoder();
-
-/** A stream of `chunks` that then closes, or stays open (`open`); `cancelled` counts its cancellations. */
-function streamOf(chunks: (string | Uint8Array)[], options: { open?: boolean } = {}) {
-    const state = { cancelled: 0, controller: null as null | ReadableStreamDefaultController<Uint8Array> };
-    const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-            state.controller = controller;
-            for (const chunk of chunks) {
-                controller.enqueue(typeof chunk === "string" ? enc.encode(chunk) : chunk);
-            }
-            if (!options.open) {
-                controller.close();
-            }
-        },
-        cancel() {
-            state.cancelled++;
-        },
-    });
-    return { stream, state };
-}
-
-function reply(
-    options: {
-        status?: number;
-        headers?: Record<string, string>;
-        json?: unknown | (() => Promise<unknown>);
-        stream?: ReadableStream<Uint8Array>;
-    } = {},
-): Reply {
-    const headers = new Headers({
-        ...(options.json !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...(options.stream ? { "Content-Type": "text/event-stream" } : {}),
-        ...options.headers,
-    });
-    const body = options.stream ?? streamOf([]).stream;
-    return {
-        status: options.status ?? 200,
-        statusText: "",
-        headers,
-        body,
-        json: async () =>
-            typeof options.json === "function" ? await (options.json as () => Promise<unknown>)() : options.json,
-    };
-}
-const rpcJson = (call: Call, result: unknown, headers: Record<string, string> = {}) =>
-    reply({ json: { jsonrpc: "2.0", id: call.body.id, result }, headers });
 const sseAnswer = (call: Call, result: unknown, headers: Record<string, string> = {}) =>
     reply({
         stream: streamOf([
@@ -126,23 +39,6 @@ const sseAnswer = (call: Call, result: unknown, headers: Record<string, string> 
         ]).stream,
         headers,
     });
-const INFO = { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "mock", version: "1" } };
-const TOOLS = { tools: [{ name: "echo", inputSchema: {} }] };
-
-/** A deferred value: `promise` settles when `resolve` is called. */
-function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((r) => {
-        resolve = r;
-    });
-    return { promise, resolve };
-}
-const until = async (condition: () => boolean) => {
-    for (let i = 0; i < 200 && !condition(); i++) {
-        await new Promise((r) => setTimeout(r, 5));
-    }
-    expect(condition()).toBe(true);
-};
 const methodsOf = () => calls.map((call) => call.body?.method ?? `${call.method} ${call.url}`);
 
 async function newClient() {
@@ -465,7 +361,7 @@ describe("MCPClient tool listing", () => {
             expect((await client.getToolList())[0].name).toBe("tool1");
             await invalidate();
             const pending = client.getToolList();
-            await checkpoint(() => reads === 2);
+            await until(() => reads === 2);
             await invalidate();
             expect((await client.getToolList())[0].name).toBe("tool3");
             late.resolve();
@@ -785,9 +681,16 @@ describe("MCPClient retirement (destroy) against the session reset", () => {
         };
         const late = await live();
         const body = deferred<unknown>();
-        server.handle = () => reply({ json: () => body.promise });
+        let reading = false;
+        server.handle = () =>
+            reply({
+                json: () => {
+                    reading = true;
+                    return body.promise;
+                },
+            });
         const list = late.getToolList();
-        await until(() => calls.length === 1);
+        await until(() => reading, "tool listing is waiting for the JSON body");
         late.destroy();
         body.resolve({ jsonrpc: "2.0", id: calls[0].body.id, result: TOOLS });
         await expect(list).rejects.toThrow("The MCP client was closed");
@@ -825,12 +728,6 @@ describe("MCPClient retirement (destroy) against the session reset", () => {
     });
 });
 
-// Promise checkpoints keep cancellation assertions independent of the host clock.
-async function checkpoint(predicate: () => boolean) {
-    for (let i = 0; i < 200 && !predicate(); i++) await Promise.resolve();
-    expect(predicate()).toBe(true);
-}
-
 describe("caller cancellation and deadlines", () => {
     function waitForAbort({ signal }: Call): Promise<never> {
         if (!signal) throw new Error("Expected an abortable request");
@@ -850,9 +747,9 @@ describe("caller cancellation and deadlines", () => {
             failure = error;
         });
         try {
-            await checkpoint(() => calls.length === 1);
+            await until(() => calls.length === 1);
             controller.abort(reason);
-            await checkpoint(() => failure !== undefined);
+            await until(() => failure !== undefined);
             expect(failure).toBe(reason);
             expect(calls[0].signal?.aborted).toBe(true);
             expect(client.initialized).toBe(false);
@@ -875,9 +772,9 @@ describe("caller cancellation and deadlines", () => {
             failure = error;
         });
         try {
-            await checkpoint(() => calls.some((call) => call.body.method === "tools/call"));
+            await until(() => calls.some((call) => call.body.method === "tools/call"));
             controller.abort(reason);
-            await checkpoint(() => failure !== undefined);
+            await until(() => failure !== undefined);
             expect(failure).toBe(reason);
             expect(calls[calls.length - 1].signal?.aborted).toBe(true);
             expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
@@ -909,7 +806,7 @@ describe("caller cancellation and deadlines", () => {
         };
         try {
             const listing = client.getToolList(undefined, controller.signal);
-            await checkpoint(() => waiting);
+            await until(() => waiting);
             const reason = new Error("listing cancelled");
             controller.abort(reason);
             late.resolve({
@@ -937,7 +834,7 @@ describe("caller cancellation and deadlines", () => {
         try {
             const request = client.request("tools/list", {}, { signal: controller.signal });
             const rejected = expect(request).rejects.toThrow("The MCP request timed out");
-            await checkpoint(() => calls.length === 1);
+            await until(() => calls.length === 1);
             expect(calls[0].method).toBe("POST");
             await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
             expect(calls[0].signal?.aborted).toBe(false);
@@ -965,9 +862,9 @@ describe("caller cancellation and deadlines", () => {
             failure = error;
         });
         try {
-            await checkpoint(() => prompt.mock.calls.length === 1);
+            await until(() => prompt.mock.calls.length === 1);
             controller.abort(reason);
-            await checkpoint(() => failure !== undefined);
+            await until(() => failure !== undefined);
             expect(failure).toBe(reason);
             expect(client.initialized).toBe(false);
         } finally {
@@ -1179,7 +1076,7 @@ describe("remote MCP OAuth", () => {
         // A direct handshake can be superseded. Two ordinary listings would share the attempt.
         const first = client.handshake().catch((error: unknown) => error);
         try {
-            await checkpoint(() => abandoned !== undefined);
+            await until(() => abandoned !== undefined);
             expect(await client.getToolList()).toEqual(TOOLS.tools);
             late.resolve(credentials("abandoned"));
             const result = await first;

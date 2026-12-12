@@ -1,114 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-// Goal E: public MCP requests over controllable streams, with no network or timer polling.
-
-type Call = { url: string; method: string; headers: Record<string, string>; body: any; signal?: AbortSignal };
-type Reply = {
-    status: number;
-    statusText: string;
-    headers: Headers;
-    body: ReadableStream<Uint8Array> | null;
-    json(): Promise<any>;
-};
-
-const { calls, server } = vi.hoisted(() => ({
-    calls: [] as { url: string; method: string; headers: Record<string, string>; body: any; signal?: AbortSignal }[],
-    server: { handle: null as null | ((call: Call) => Promise<unknown> | unknown) },
-}));
-
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        fetchNative: vi.fn(
-            async (
-                url: string,
-                init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
-            ) => {
-                let body: any = init?.body ?? null;
-                if (typeof body === "string") {
-                    try {
-                        body = JSON.parse(body);
-                    } catch {
-                        body = Object.fromEntries(new URLSearchParams(body));
-                    }
-                }
-                const call = {
-                    url,
-                    method: init?.method ?? "GET",
-                    headers: { ...(init?.headers ?? {}) },
-                    body,
-                    signal: init?.signal,
-                };
-                calls.push(call);
-                if (!server.handle) {
-                    throw new Error(`unexpected fetchNative(${url})`);
-                }
-                return await server.handle(call);
-            },
-        ),
-    }),
-);
-vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-
-const enc = new TextEncoder();
-
-/** A stream of `chunks` that then closes, or stays open (`open`); `cancelled` counts its cancellations. */
-function streamOf(chunks: (string | Uint8Array)[], options: { open?: boolean } = {}) {
-    const state = { cancelled: 0, controller: null as null | ReadableStreamDefaultController<Uint8Array> };
-    const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-            state.controller = controller;
-            for (const chunk of chunks) {
-                controller.enqueue(typeof chunk === "string" ? enc.encode(chunk) : chunk);
-            }
-            if (!options.open) {
-                controller.close();
-            }
-        },
-        cancel() {
-            state.cancelled++;
-        },
-    });
-    return { stream, state };
-}
-
-function reply(
-    options: {
-        status?: number;
-        headers?: Record<string, string>;
-        json?: unknown | (() => Promise<unknown>);
-        stream?: ReadableStream<Uint8Array>;
-    } = {},
-): Reply {
-    const headers = new Headers({
-        ...(options.json !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...(options.stream ? { "Content-Type": "text/event-stream" } : {}),
-        ...options.headers,
-    });
-    const body = options.stream ?? streamOf([]).stream;
-    return {
-        status: options.status ?? 200,
-        statusText: "",
-        headers,
-        body,
-        json: async () =>
-            typeof options.json === "function" ? await (options.json as () => Promise<unknown>)() : options.json,
-    };
-}
-const rpcJson = (call: Call, result: unknown, headers: Record<string, string> = {}) =>
-    reply({ json: { jsonrpc: "2.0", id: call.body.id, result }, headers });
-const INFO = { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "mock", version: "1" } };
-const TOOLS = { tools: [{ name: "echo", inputSchema: {} }] };
-
-/** A deferred value: `promise` settles when `resolve` is called. */
-function deferred<T>() {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((r) => {
-        resolve = r;
-    });
-    return { promise, resolve };
-}
 import { MCPClient, type RPCRequestResult } from "../mcplib";
 import { setDebugLogEnabled } from "../../../diagnostics/debugLog";
+import { type Call, type Reply, deferred, enc, INFO, reply, rpcJson, streamOf, TOOLS, until } from "./mcpTransport";
+
+// Public MCP requests over controllable browser response streams.
+
+const { calls, server, globalApi } = await vi.hoisted(async () =>
+    (await import("./mcpTransport")).createMcpTransport(),
+);
+vi.mock("src/ts/globalApi.svelte", globalApi);
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+
 const clients: MCPClient[] = [];
 function newClient(token?: string) {
     const client = new MCPClient("http://mcp.test/mcp");
@@ -120,12 +22,6 @@ const event = (id: string | number, result: unknown) => `data:${JSON.stringify({
 const send = (session: ReturnType<typeof streamOf>, call: Call, result: unknown) =>
     session.state.controller!.enqueue(enc.encode(event(call.body.id, result)));
 
-// All scheduling here consists only of local promises. A bounded microtask checkpoint makes a
-// stranded request fail immediately and deterministically, rather than relying on a wall clock.
-async function until(predicate: () => boolean, label: string) {
-    for (let i = 0; i < 200 && !predicate(); i++) await Promise.resolve();
-    expect(predicate(), label).toBe(true);
-}
 function observe<T>(promise: Promise<T> | T) {
     const state = {
         status: "pending" as "pending" | "fulfilled" | "rejected",
