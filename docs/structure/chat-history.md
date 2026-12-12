@@ -201,6 +201,9 @@
   notices for the last pass's `shortage` and the status's `overCap`. Active or trashed chats of archived groups get
   distinct row labels. Filtering ("Deleted chats only", `notConnected=1`) and bulk deletion use the server's lineage
   state.
+- Explicit deletes keep one transaction so a failure rolls back the whole selection. For selected captures and lineages
+  a temporary table holds candidate page hashes until the store removes only the unreferenced pages. Deleting everything
+  clears references and captures before lineages.
 - The chat trash's two delete-forever questions always end with the sentence that earlier copies may remain in the
   history, removed in Settings › Storage; it reads no setting, as copies made before it was turned off stay.
 
@@ -392,6 +395,7 @@
   only with the chat's next change, and an asset already swept stays gone.
 - An unavailable history file turns captures off and leaves every asset scan incomplete, so no asset sweep runs until a
   person removes or replaces the file; a captured chat keeps its assets for as long as one of its captures names them.
+- A bulk delete still holds the serving thread through one atomic transaction. Its cost grows with the selection.
 - Importing a history file replaces the history; nothing is merged. Its install takes one synchronous turn that grows
   with both histories' sizes.
 - The history has no copy of its own: losing `save/data/chat-history.sqlite` loses it, unless it was exported.

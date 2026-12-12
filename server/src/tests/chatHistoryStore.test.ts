@@ -699,6 +699,69 @@ describe("chat history store", () => {
         expect(history.read(saved.capture.id)).toEqual({ outcome: "corrupt" });
     });
 
+    it.each(["lineage", "notConnected"] as const)(
+        "deletes %s captures without loading their ids or page hashes into JavaScript",
+        (scope) => {
+            const { store, history, file } = fixture();
+            seed(store);
+            store.applyChanges({ chats: [group(null, [{ op: "create", chat: chat({ id: "spare" }) }], "spare")] });
+            expect(history.examine("c", "spare", "timed").outcome).toBe("captured");
+            const shared = pages(file);
+            capture(history);
+            edit(store, [{ op: "meta", set: { note: "Only in k" } }]);
+            capture(history);
+            if (scope === "notConnected") deleteChatThroughTrash(store, "c", "k");
+            const rows = vi.spyOn(StatementSync.prototype, "all");
+            const writes = history.writeCount();
+            const result = history.delete(scope === "lineage" ? { scope, characterId: "c", chatId: "k" } : { scope });
+            expect(result).toEqual({
+                outcome: "ok",
+                captures: 2,
+                lineages: 1,
+                pagesRemoved: 2,
+                bytesFreed: bytes(JSON.stringify("k")) + bytes(JSON.stringify("Only in k")),
+            });
+            expect(history.writeCount()).toBe(writes + 1);
+            // The state lookup for notConnected still lists lineages.
+            const loaded = rows.mock.results.flatMap(({ value }) => value ?? []).filter((row) => !("chatId" in row));
+            rows.mockRestore();
+            expect(loaded).toHaveLength(0);
+            expect(pages(file)).toEqual(shared);
+            expect(history.status()).toMatchObject({ captures: 1, lineages: 1, countedBytes: pageBytes(shared) });
+        },
+    );
+
+    it.each(["all", "lineage"] as const)(
+        "rolls back a failed %s delete including captures, pages and keys",
+        (scope) => {
+            const { store, history, file } = fixture();
+            seed(store);
+            const saved = capture(history);
+            const before = history.replacementState();
+            const writes = history.writeCount();
+            const run = StatementSync.prototype.run;
+            const fail = vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (
+                this: StatementSync,
+                ...args
+            ) {
+                const result = run.apply(this, args);
+                if (this.sourceSQL.startsWith("DELETE FROM historyPages")) throw new Error("Page deletion failed");
+                return result;
+            });
+            const remove = () =>
+                history.delete(scope === "lineage" ? { scope, characterId: "c", chatId: "k" } : { scope });
+            expect(remove()).toMatchObject({ outcome: "failed" });
+            fail.mockRestore();
+            expect(history.writeCount()).toBe(writes);
+            expect(history.replacementState()).toEqual(before);
+            expect(read(history, saved.capture.id).envelope).toEqual(envelope(chat()));
+            expect(history.chatKeys()).toMatchObject({ chats: [{ lineage: "same" }] });
+            expect(validateCopy(file)).toMatchObject({ captures: 1 });
+            expect(remove()).toMatchObject({ outcome: "ok", captures: 1, lineages: 1 });
+            expect(history.status()).toMatchObject({ captures: 0, countedBytes: 0 });
+        },
+    );
+
     it("deletes only unshared pages and keeps counted bytes equal to a recount after reopening", () => {
         const { store, history, file, databaseFile } = fixture();
         expect(withDatabase(file, true, (db) => db.prepare("PRAGMA auto_vacuum").get())).toEqual({ auto_vacuum: 2 });

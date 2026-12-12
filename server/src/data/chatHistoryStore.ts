@@ -741,9 +741,16 @@ function prepareHistory(db: DatabaseSync) {
         "l.seq, l.characterId, l.chatId, l.chatName, l.characterName, l.orphanedAt, " +
         "(SELECT COUNT(*) FROM historyCaptures c WHERE c.lineageSeq = l.seq) AS captureCount, " +
         "(SELECT c.createdAt FROM historyCaptures c WHERE c.lineageSeq = l.seq ORDER BY c.seq DESC LIMIT 1) AS newestAt";
-    // One bound JSON array, so the number of seqs or hashes never meets the bound-parameter limit.
+    // The candidate hashes live on this connection for one removal, including on rollback. Keep large
+    // lineages inside SQLite instead of copying all their capture ids and hashes through JS and JSON.
+    db.exec("CREATE TEMP TABLE historyRemovalHashes (hash TEXT PRIMARY KEY) WITHOUT ROWID");
+    const selected = "SELECT value FROM json_each(?)";
+    const inLineages = `lineageSeq IN (${selected})`;
+    const stageHashes = (seqs: string) =>
+        db.prepare(`INSERT OR IGNORE INTO temp.historyRemovalHashes
+            SELECT hash FROM historyPageRefs WHERE captureSeq IN (${seqs})`);
     const freedPages =
-        "hash IN (SELECT value FROM json_each(?)) AND " +
+        "hash IN (SELECT hash FROM temp.historyRemovalHashes) AND " +
         "NOT EXISTS (SELECT 1 FROM historyPageRefs r WHERE r.hash = historyPages.hash)";
     const referenceWindows = new Map<string, StatementSync>();
     const referenceReads = new Map<string, StatementSync>();
@@ -830,12 +837,9 @@ function prepareHistory(db: DatabaseSync) {
         captureSeqsByIds: db.prepare(
             "SELECT seq, lineageSeq FROM historyCaptures WHERE id IN (SELECT value FROM json_each(?))",
         ),
-        captureSeqsOfLineages: db.prepare(
-            "SELECT seq FROM historyCaptures WHERE lineageSeq IN (SELECT value FROM json_each(?))",
-        ),
-        refHashes: db.prepare(
-            "SELECT DISTINCT hash FROM historyPageRefs WHERE captureSeq IN (SELECT value FROM json_each(?))",
-        ),
+        stageCaptureHashes: stageHashes(selected),
+        stageLineageHashes: stageHashes(`SELECT seq FROM historyCaptures WHERE ${inLineages}`),
+        clearHashes: db.prepare("DELETE FROM temp.historyRemovalHashes"),
         batchFreedBytes:
             db.prepare(`WITH selected AS (SELECT CAST(key AS INTEGER) AS ordinal, value AS seq FROM json_each(?)),
             candidates AS (SELECT DISTINCT r.hash FROM selected c JOIN historyPageRefs r ON r.captureSeq = c.seq)
@@ -843,11 +847,10 @@ function prepareHistory(db: DatabaseSync) {
             JOIN historyPages p ON p.hash = h.hash JOIN historyPageRefs r ON r.hash = h.hash
             LEFT JOIN selected c ON c.seq = r.captureSeq GROUP BY h.hash
             HAVING COUNT(*) = COUNT(c.seq)`),
-        deleteCaptures: db.prepare("DELETE FROM historyCaptures WHERE seq IN (SELECT value FROM json_each(?))"),
-        deleteLineages: db.prepare("DELETE FROM historyChats WHERE seq IN (SELECT value FROM json_each(?))"),
-        freedPages: db.prepare(
-            `SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM historyPages WHERE ${freedPages}`,
-        ),
+        deleteCaptures: db.prepare(`DELETE FROM historyCaptures WHERE seq IN (${selected})`),
+        deleteLineageCaptures: db.prepare(`DELETE FROM historyCaptures WHERE ${inLineages}`),
+        deleteLineages: db.prepare(`DELETE FROM historyChats WHERE seq IN (${selected})`),
+        freedPages: db.prepare(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM historyPages WHERE ${freedPages}`),
         deleteFreedPages: db.prepare(`DELETE FROM historyPages WHERE ${freedPages}`),
         counts: db.prepare(
             "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, (SELECT COUNT(*) FROM historyChats) AS lineages",
@@ -856,6 +859,8 @@ function prepareHistory(db: DatabaseSync) {
             "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, " +
                 "(SELECT value FROM historyMeta WHERE key = ?) AS generation",
         ),
+        deleteAllRefs: db.prepare("DELETE FROM historyPageRefs"),
+        deleteAllCaptures: db.prepare("DELETE FROM historyCaptures"),
         deleteAllLineages: db.prepare("DELETE FROM historyChats"),
         deleteAllPages: db.prepare("DELETE FROM historyPages"),
         recount: db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM historyPages"),
@@ -1162,7 +1167,7 @@ export function createChatHistoryStore(options: {
     }
 
     /**
-     * Removes captures by seq, then lineages by seq (their captures go by cascade), and the pages only
+     * Removes captures by seq, then lineages by seq with their captures, and the pages only
      * those captures named, inside the caller's write transaction. Lineages that keep captures have their
      * key cleared: their newest capture may be gone.
      */
@@ -1172,18 +1177,22 @@ export function createChatHistoryStore(options: {
         lineageSeqs: readonly number[],
         touchedLineages: readonly number[],
     ) {
-        const seqs = new Set(captureSeqs);
-        if (lineageSeqs.length > 0) {
-            for (const { seq } of s.captureSeqsOfLineages.all(JSON.stringify(lineageSeqs)) as { seq: number }[]) {
-                seqs.add(seq);
-            }
+        let captures = 0;
+        let lineages = 0;
+        if (captureSeqs.length) {
+            const seqs = JSON.stringify(captureSeqs);
+            s.stageCaptureHashes.run(seqs);
+            captures = Number(s.deleteCaptures.run(seqs).changes);
         }
-        const seqList = JSON.stringify([...seqs]);
-        const hashes = JSON.stringify((s.refHashes.all(seqList) as { hash: string }[]).map((row) => row.hash));
-        const captures = Number(s.deleteCaptures.run(seqList).changes);
-        const lineages = lineageSeqs.length > 0 ? Number(s.deleteLineages.run(JSON.stringify(lineageSeqs)).changes) : 0;
-        const freed = s.freedPages.get(hashes) as { count: number; bytes: number };
-        const pagesRemoved = Number(s.deleteFreedPages.run(hashes).changes);
+        if (lineageSeqs.length) {
+            const seqs = JSON.stringify(lineageSeqs);
+            s.stageLineageHashes.run(seqs);
+            captures += Number(s.deleteLineageCaptures.run(seqs).changes);
+            lineages = Number(s.deleteLineages.run(seqs).changes);
+        }
+        const freed = s.freedPages.get() as { bytes: number };
+        const pagesRemoved = Number(s.deleteFreedPages.run().changes);
+        s.clearHashes.run();
         if (freed.bytes > 0) {
             s.addBytes.run(-freed.bytes);
         }
@@ -1884,8 +1893,10 @@ export function createChatHistoryStore(options: {
                             removed = remove(s, [], notConnected, []);
                             break;
                         case "all": {
-                            const { captures } = s.counts.get() as { captures: number };
                             const bytesFreed = countedBytes(s);
+                            // Clear children first to avoid cascading through every ref and capture.
+                            s.deleteAllRefs.run();
+                            const captures = Number(s.deleteAllCaptures.run().changes);
                             const lineages = Number(s.deleteAllLineages.run().changes);
                             const pagesRemoved = Number(s.deleteAllPages.run().changes);
                             s.setMeta.run(COUNTED_BYTES_KEY, "0");
