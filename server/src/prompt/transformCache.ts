@@ -93,7 +93,9 @@ type ReadDigests = {
     globals: VariableDigests;
 };
 
-/** All targets of a probe or load share immutable inputs, so probes and finishes share their digests. */
+/** A transcript's immutable inputs can outlive one probe. Bound the keys retained for repeated reads. */
+const MAX_DIGEST_KEYS = 256;
+const MAX_DIGEST_KEY_LENGTH = 256;
 const inputDigests = new WeakMap<DisplayReadInputs, ReadDigests>();
 function readDigests(inputs: DisplayReadInputs): ReadDigests {
     let memo = inputDigests.get(inputs);
@@ -120,7 +122,7 @@ const keyDigest = (memo: VariableDigests, key: string): string => {
     let hash = memo.keys.get(key);
     if (hash === undefined) {
         hash = digest(memo.maps.map((map) => slot(map, key)));
-        memo.keys.set(key, hash);
+        if (key.length <= MAX_DIGEST_KEY_LENGTH && memo.keys.size < MAX_DIGEST_KEYS) memo.keys.set(key, hash);
     }
     return hash;
 };

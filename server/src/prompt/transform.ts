@@ -18,11 +18,11 @@ import {
 } from "../../../shared/transform.ts";
 import { isValidResourceId } from "../data/resourceStore.ts";
 import { GenerationRunnerError, type RunningJob } from "../jobs/generationJobs.ts";
-import { type JobScope, jobScopeKinds, scopeChat } from "../jobs/jobScope.ts";
+import { type JobScope, scopeChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup, type GenerationRunnerDeps, type RunSetup } from "../jobs/runSetup.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import type { LuaBudget } from "../scripts/workerPool.ts";
-import { DISPLAY_COLLECTIONS, isDisplayKeyKind } from "./displayKinds.ts";
+import { isDisplayKeyKind } from "./displayKinds.ts";
 import {
     createDisplayScopeLoader,
     MAX_RETAINED_BYTES,
@@ -119,7 +119,6 @@ type Snapshot = {
     clientId: string;
     mode: TransformRequest["mode"];
     life: Lifecycle;
-    shared: Shared;
     runs: Map<string, TargetRun>;
     claimed: boolean;
     release: () => void;
@@ -244,7 +243,7 @@ function boundResponse(response: TransformResponse): TransformResponse {
 /**
  * The script transform: `processScriptFull`'s `editdisplay` and `editprocess` stages for targets
  * the tab sends, read-only. A fresh display projection per request the result cache does not answer
- * whole, using raw configuration and transcript entries cached by epoch and revisions (the ids
+ * whole, using raw configuration, transcript and card entries cached by epoch and revisions (the ids
  * the tab captured; a missing record fails the request, 404), then per target an isolated run on
  * that projection: its own chat object (`scriptstate` copied: a Lua or CBS variable write
  * changes it for the target's later stages and is never stored), its own owner object and character
@@ -281,7 +280,7 @@ function boundResponse(response: TransformResponse): TransformResponse {
  * record's revision (`ownerIdentity` in `displayScope.ts`), so the head and each snapshot render
  * under their own keys. The canonical metadata digest keeps `note`,
  * `localLore`, `loreOverrides`, `name`, `modules`, `bindedPersona`, `promptPresetId`, `modelPresetId`
- * and `fmIndex`, with the defaults in `baseKey`; the lore fields keep stored property order because
+ * and `fmIndex`, with the defaults in `metadataDigest`; the lore fields keep stored property order because
  * CBS serializes them. Each target adds its kind, message id for a message (null otherwise), absolute
  * transcript index, source id and display identity, `cbsConditions` (empty
  * when absent), and source text digest. Other targets' sources, correlation ids, `knownKey` and
@@ -308,8 +307,8 @@ function boundResponse(response: TransformResponse): TransformResponse {
  * a confirmation key's emotions once.
  *
  * `cachedResults` can answer before building a display projection: it reads display-scope revisions,
- * `chatMeta`'s revision, `scriptstate` and `GLGlobalVariables`, and the global-variable value memo
- * keyed by its record revision (reading that record only on a memo miss). The `chatCharacters`
+ * the chat's revision and the global-variable value memo keyed by its record revision. It uses
+ * the immutable transcript's metadata when retained and reads `chatMeta` otherwise. The `chatCharacters`
  * memo uses owner id, chat id and chat revision, remembers member and speaker ids including missing
  * ones, and checks the owner's display identity (a pinned chat's covers its snapshot: the probe
  * reads the snapshot record's revision, not its data). A missing memo or changed owner requires a load;
@@ -575,6 +574,28 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         return characters;
     };
 
+    // The chat metadata read by the render and its binding (the load's check).
+    const metadataDigests = new WeakMap<Chat, string>();
+    const metadataDigest = (chat: Chat) => {
+        const previous = metadataDigests.get(chat);
+        if (previous !== undefined) return previous;
+        const digest = sha256(
+            canonical({
+                note: chat.note ?? "",
+                localLore: JSON.stringify(chat.localLore ?? []),
+                loreOverrides: JSON.stringify(chat.loreOverrides ?? []),
+                name: chat.name ?? "",
+                modules: chat.modules ?? [],
+                bindedPersona: chat.bindedPersona ?? null,
+                promptPresetId: chat.promptPresetId ?? null,
+                modelPresetId: chat.modelPresetId ?? null,
+                fmIndex: chat.fmIndex ?? -1,
+            }),
+        );
+        metadataDigests.set(chat, digest);
+        return digest;
+    };
+
     /**
      * The key parts every target of a request shares: what decides the render besides the target,
      * and what decides the load's checks (the chat's binding, the records it names), so an entry
@@ -616,20 +637,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             request.handlers ?? null,
             included,
             keyInputs,
-            // The chat metadata read by the render and its binding (the load's check).
-            sha256(
-                canonical({
-                    note: chat.note ?? "",
-                    localLore: JSON.stringify(chat.localLore ?? []),
-                    loreOverrides: JSON.stringify(chat.loreOverrides ?? []),
-                    name: chat.name ?? "",
-                    modules: chat.modules ?? [],
-                    bindedPersona: chat.bindedPersona ?? null,
-                    promptPresetId: chat.promptPresetId ?? null,
-                    modelPresetId: chat.modelPresetId ?? null,
-                    fmIndex: chat.fmIndex ?? -1,
-                }),
-            ),
+            metadataDigest(chat),
         ];
     };
 
@@ -664,64 +672,35 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             return null;
         }
         const { characterId, chatId } = request.context;
-        const read = store.readKindRevisions(jobScopeKinds(kinds, DISPLAY_COLLECTIONS));
-        const chatRecord = store.chatMeta(characterId, chatId);
-        if (read.epoch !== epoch || !chatRecord) {
-            return null;
-        }
+        const revision = store.chatRevision(characterId, chatId);
+        if (revision === null) return null;
+        const memo = chatCharacters.get(charactersKey(characterId, chatId, revision));
+        if (!memo) return null;
+        const read = displayScopes.configurationRevisions();
+        const chat =
+            displayScopes.cachedChat(epoch, characterId, chatId, revision) ?? store.chatMeta(characterId, chatId)?.data;
+        if (read.epoch !== epoch || !chat) return null;
         const revisions = new Map<string, string>();
         for (const [kindName, records] of Object.entries(read.kinds)) {
             for (const record of records) {
                 revisions.set(`${kindName}/${record.id}`, record.revision);
             }
         }
-        const memo = chatCharacters.get(charactersKey(characterId, chatId, chatRecord.revision));
-        if (!memo) {
-            return null;
-        }
         // The owner as this chat uses it: a pinned chat's identity covers its snapshot, as a load's does.
-        const ownerIdentity = displayScopes.ownerIdentity(
-            displayScopes.resolveIdentities([characterId], revisions).get(characterId)!,
-            chatRecord.data,
-        );
+        const ownerIdentity = displayScopes.ownerIdentity(displayScopes.resolveIdentity(epoch, characterId), chat);
         if (ownerIdentity !== memo.ownerIdentity) {
             return null;
         }
-        const keyInputs = displayScopes.cachedKeyInputs(
-            request.context,
-            epoch,
-            revisions,
-            chatRecord.data,
-            ownerIdentity,
-        );
+        const keyInputs = displayScopes.cachedKeyInputs(request.context, epoch, revisions, chat, ownerIdentity);
         if (!keyInputs) {
             return null;
         }
-        const identities = new Map(
-            displayScopes.resolveIdentities(
-                [...memo.characterIds, ...request.targets.map((target) => target.sourceId)],
-                revisions,
-            ),
-        );
-        identities.set(characterId, ownerIdentity);
-        const base = baseKey(
-            request,
-            revisions,
-            keyInputs,
-            identities,
-            characterId,
-            memo.characterIds,
-            epoch,
-            chatRecord.data,
-        );
-        const inputs: DisplayReadInputs = {
-            chatRevision: chatRecord.revision,
-            scriptstate: chatRecord.data.scriptstate,
-            chatGlobals: chatRecord.data.GLGlobalVariables,
-            globals: displayScopes.globalVariables(epoch, revisions),
-            viewport: request.client?.viewport,
-            browserLanguage: request.client?.browserLanguage,
-        };
+        const identities = new Map([[characterId, ownerIdentity]]);
+        for (const id of [...memo.characterIds, ...request.targets.map((target) => target.sourceId)]) {
+            if (!identities.has(id)) identities.set(id, displayScopes.resolveIdentity(epoch, id));
+        }
+        const base = baseKey(request, revisions, keyInputs, identities, characterId, memo.characterIds, epoch, chat);
+        const inputs = displayScopes.readInputs(epoch, revisions, chat, revision, request.client);
         const results: TransformResult[] = [];
         const needSource: NonNullable<TransformResponse["needSource"]> = [];
         for (const target of request.targets) {
@@ -955,14 +934,13 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 chat,
             );
             // The loader owns immutable raw maps. Target writes replace only their own overlay.
-            const inputs: DisplayReadInputs = {
-                chatRevision: scope.chatRevision,
-                scriptstate: chat.scriptstate,
-                chatGlobals: chat.GLGlobalVariables,
-                globals: scope.db.globalChatVariables,
-                viewport: context.client ? { ...context.client.viewport } : undefined,
-                browserLanguage: context.client?.browserLanguage,
-            };
+            const inputs = displayScopes.readInputs(
+                life.epoch,
+                scope.revisions!,
+                chat,
+                scope.chatRevision,
+                context.client,
+            );
             const results: TransformResult[] = [];
             const needSource: NonNullable<TransformResponse["needSource"]> = [];
             const pending: TargetRun[] = [];
@@ -1038,7 +1016,6 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
                 clientId: request.clientId,
                 mode: request.mode,
                 life,
-                shared,
                 runs: new Map(pending.map((run) => [run.target.id, run])),
                 claimed: false,
                 release: reservation.release,

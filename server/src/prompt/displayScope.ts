@@ -40,6 +40,7 @@ import {
 } from "../jobs/jobScope.ts";
 import { buildRequestDb } from "../llm/settings.ts";
 import { DISPLAY_COLLECTIONS, DISPLAY_SCOPED_KINDS } from "./displayKinds.ts";
+import type { DisplayReadInputs } from "./transformCache.ts";
 
 /** Shared entries and request-owned data pinned by pending renders, including running continuations. */
 export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
@@ -47,6 +48,8 @@ const MAX_CONFIGURATION_ENTRIES = 2;
 const MAX_CONFIGURATION_BYTES = 32 * 1024 * 1024;
 const MAX_TRANSCRIPT_ENTRIES = 8;
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const MAX_CARD_ENTRIES = 128;
+const MAX_CARD_BYTES = 8 * 1024 * 1024;
 /** Digests of stored characters, by id and revision, shared by loads and result-cache probes. */
 const MAX_CHARACTER_IDENTITIES = 1_024;
 const MAX_SCOPED_KEY_INPUTS = 256;
@@ -198,9 +201,9 @@ function createEntryCache<T>(bounds: CacheBounds) {
 }
 
 /**
- * Captures a display projection in synchronous reads: raw settings and transcripts are reused by
- * revision, while characters and every context-dependent wrapper belong to this request. Display
- * callers must only mutate their target overlays, never these raw entries or their containers.
+ * Captures a display projection in synchronous reads. Raw settings, transcripts and cards are
+ * reused by epoch and revision. Character shells and every context-dependent wrapper belong to
+ * this request. Display callers must only mutate their target overlays, never the raw entries.
  * Completed scoped key inputs are memoized by all selection dependencies. Unrelated collection
  * edits require a load but can retain the result key; unchanged state keeps the zero-load path.
  *
@@ -213,8 +216,15 @@ function createEntryCache<T>(bounds: CacheBounds) {
 export function createDisplayScopeLoader(
     store: ResourceStore,
     kinds: ResourceKindRegistry,
-    options: { configuration?: Partial<CacheBounds>; transcripts?: Partial<CacheBounds> } = {},
+    options: {
+        configuration?: Partial<CacheBounds>;
+        transcripts?: Partial<CacheBounds>;
+        cards?: Partial<CacheBounds>;
+    } = {},
 ) {
+    const configurationKinds = () =>
+        jobScopeKinds(kinds, DISPLAY_COLLECTIONS).filter((kind) => kind.name !== RESOURCE_KIND.characters);
+    const configurationRevisions = () => store.readKindRevisions(configurationKinds());
     const configurationCache = createEntryCache<ReturnType<ResourceStore["readKinds"]>["kinds"]>({
         maxEntries: MAX_CONFIGURATION_ENTRIES,
         maxBytes: MAX_CONFIGURATION_BYTES,
@@ -225,12 +235,27 @@ export function createDisplayScopeLoader(
         maxBytes: MAX_TRANSCRIPT_BYTES,
         ...options.transcripts,
     });
-    // Only the current revision is retained; older snapshots pin their own loaded configuration.
-    let globalVariableMemo: { key: string; value: Database["globalChatVariables"] } | undefined;
-    const globalVariables = (
+    const transcriptKey = (epoch: string, characterId: string, chatId: string, revision: string | null) =>
+        JSON.stringify([epoch, characterId, chatId, revision, store.chatSourceGeneration(characterId, chatId)]);
+    const cachedChat = (epoch: string, characterId: string, chatId: string, revision: string) =>
+        transcriptCache.get(transcriptKey(epoch, characterId, chatId, revision))?.value.data as Chat | null | undefined;
+
+    // The current global record owns one environment per retained chat. Replacing it drops
+    // earlier inputs and their digest memos, except those pinned by running targets.
+    let globalVariableMemo:
+        | {
+              key: string;
+              value: Database["globalChatVariables"];
+              inputs: WeakMap<Chat, DisplayReadInputs>;
+          }
+        | undefined;
+    const readInputs = (
         epoch: string,
         revisions: ReadonlyMap<string, string>,
-    ): Database["globalChatVariables"] => {
+        chat: Chat,
+        chatRevision: string,
+        client: GenerationContext["client"],
+    ): DisplayReadInputs => {
         const kind = kinds.get(RESOURCE_KIND.globalChatVariables)!;
         const revision = revisions.get(`${RESOURCE_KIND.globalChatVariables}/${SINGLETON_RESOURCE_ID}`);
         const key = JSON.stringify([epoch, revision]);
@@ -238,11 +263,37 @@ export function createDisplayScopeLoader(
             const value = (
                 revision === undefined ? undefined : store.get(kind, SINGLETON_RESOURCE_ID)?.data
             ) as Database["globalChatVariables"];
-            globalVariableMemo = { key, value };
+            globalVariableMemo = { key, value, inputs: new WeakMap() };
         }
-        return globalVariableMemo.value;
+        const previous = globalVariableMemo.inputs.get(chat);
+        if (
+            previous &&
+            previous.chatRevision === chatRevision &&
+            previous.viewport?.width === client?.viewport.width &&
+            previous.viewport?.height === client?.viewport.height &&
+            previous.browserLanguage === client?.browserLanguage
+        ) {
+            return previous;
+        }
+        const inputs = {
+            chatRevision,
+            scriptstate: chat.scriptstate,
+            chatGlobals: chat.GLGlobalVariables,
+            globals: globalVariableMemo.value,
+            viewport: client ? { ...client.viewport } : undefined,
+            browserLanguage: client?.browserLanguage,
+        };
+        globalVariableMemo.inputs.set(chat, inputs);
+        return inputs;
     };
-    const characterIdentities = new Map<string, string>();
+    // Unlike configuration and transcripts, cards still count in full toward each snapshot's
+    // projection budget. Eviction never changes the lifetime or charge of a running render.
+    const cards = createEntryCache<CharacterRead>({
+        maxEntries: MAX_CARD_ENTRIES,
+        maxBytes: MAX_CARD_BYTES,
+        ...options.cards,
+    });
+    const characterIdentities = createDigestMemo<string>(MAX_CHARACTER_IDENTITIES);
     const scopedKeyInputs = createDigestMemo<DisplayScopedKeyInputs>(MAX_SCOPED_KEY_INPUTS);
     const memberDigests = createDigestMemo<string>(MAX_MEMBER_DIGESTS);
     const scopedMemoKey = (
@@ -333,37 +384,32 @@ export function createDisplayScopeLoader(
             ],
         };
     };
-    const identityKey = (id: string, revision: string) => JSON.stringify([id, revision]);
-    const memoizedIdentity = (key: string): string | undefined => {
-        const identity = characterIdentities.get(key);
-        if (identity !== undefined) {
-            characterIdentities.delete(key);
-            characterIdentities.set(key, identity);
-        }
-        return identity;
+    const cardKey = (epoch: string, kind: string, id: string, revision: string) =>
+        JSON.stringify([epoch, kind, id, revision]);
+    const readCard = (
+        epoch: string,
+        kind: ResourceKind,
+        id: string,
+        revision = store.revisionOf(kind, id),
+    ): CharacterRead => {
+        if (revision === null) return { kind: kind.name, id, revision, data: null };
+        const hit = cards.get(cardKey(epoch, kind.name, id, revision));
+        if (hit) return hit.value;
+        const record = store.readRefs([{ kind, id }]).items[0];
+        // Cache under the revision that came with the data, never a token looked up before the read.
+        if (record.revision !== null) cards.insert(cardKey(epoch, kind.name, id, record.revision), record);
+        return record;
     };
 
-    /**
-     * Keep the frozen legacy `lastInteraction` excluded so existing display identities stay stable.
-     * Preserve JSON property order: CBS
-     * `lorebook` serializes entries with JSON.stringify. Memoize under the revision returned with
-     * these data, never a token looked up before the read. Absence has the fixed identity `missing`.
-     */
-    const identityOf = (record: CharacterRead): string => {
-        if (record.data === null || record.revision === null) {
-            return "missing";
-        }
-        const key = identityKey(record.id, record.revision);
-        const memo = memoizedIdentity(key);
-        if (memo !== undefined) {
-            return memo;
-        }
+    /** Preserve stored property order for CBS lorebook and exclude the frozen legacy lastInteraction. */
+    const identityOf = (epoch: string, record: CharacterRead): string => {
+        if (record.data === null || record.revision === null) return "missing";
+        const key = cardKey(epoch, record.kind, record.id, record.revision);
+        const memo = characterIdentities.get(key);
+        if (memo !== undefined) return memo;
         const { lastInteraction, ...rest } = record.data as Record<string, unknown>;
-        const identity = createHash("sha256").update(JSON.stringify(rest)).digest("hex");
+        const identity = digest(rest);
         characterIdentities.set(key, identity);
-        if (characterIdentities.size > MAX_CHARACTER_IDENTITIES) {
-            characterIdentities.delete(characterIdentities.keys().next().value!);
-        }
         return identity;
     };
 
@@ -373,49 +419,33 @@ export function createDisplayScopeLoader(
      * and the snapshot record's current revision, read without its data. A load and a result-cache
      * probe both call this, so they agree on the identity of one stored state.
      */
-    const ownerIdentity = (head: string, chat: Pick<Chat, "characterVersionId"> | null | undefined): string => {
+    const ownerIdentity = (
+        head: string,
+        chat: Pick<Chat, "characterVersionId"> | null | undefined,
+        loadedRevision?: string,
+    ): string => {
         const versionId = pinnedVersionId(chat);
         if (versionId === undefined) {
             return head;
         }
         const versionsKind = characterVersionsKind(kinds);
-        return pinnedOwnerIdentity(head, versionId, versionsKind ? store.revisionOf(versionsKind, versionId) : null);
+        return pinnedOwnerIdentity(
+            head,
+            versionId,
+            loadedRevision ?? (versionsKind ? store.revisionOf(versionsKind, versionId) : null),
+        );
     };
 
-    /**
-     * Current identities for a result-cache probe. An absent revision means `missing`; an evicted
-     * digest means unknown and must read the record. A stamp costs one read and digest, then hits
-     * the memo even when the display identity is unchanged.
-     */
-    const resolveIdentities = (
-        ids: Iterable<string>,
-        revisions: ReadonlyMap<string, string>,
-    ): ReadonlyMap<string, string> => {
-        const charactersKind = kinds.get(RESOURCE_KIND.characters);
-        if (!charactersKind) {
-            throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
-        }
-        const identities = new Map<string, string>();
-        const unread: { kind: ResourceKind; id: string }[] = [];
-        for (const id of new Set(ids)) {
-            const revision = revisions.get(`${RESOURCE_KIND.characters}/${id}`);
-            if (revision === undefined || !isValidResourceId(id)) {
-                identities.set(id, "missing");
-                continue;
-            }
-            const memo = memoizedIdentity(identityKey(id, revision));
-            if (memo === undefined) {
-                unread.push({ kind: charactersKind, id });
-            } else {
-                identities.set(id, memo);
-            }
-        }
-        if (unread.length > 0) {
-            for (const record of store.readRefs(unread).items) {
-                identities.set(record.id, identityOf(record));
-            }
-        }
-        return identities;
+    /** A probe needs only the revisions of the owner, speakers and requested sources. */
+    const resolveIdentity = (epoch: string, id: string): string => {
+        if (!isValidResourceId(id)) return "missing";
+        const charactersKind = kinds.get(RESOURCE_KIND.characters)!;
+        const revision = store.revisionOf(charactersKind, id);
+        if (revision === null) return "missing";
+        return (
+            characterIdentities.get(cardKey(epoch, charactersKind.name, id, revision)) ??
+            identityOf(epoch, readCard(epoch, charactersKind, id, revision))
+        );
     };
 
     const load = (
@@ -428,38 +458,34 @@ export function createDisplayScopeLoader(
         keyInputs: DisplayScopedKeyInputs;
     } => {
         const charactersKind = kinds.get(RESOURCE_KIND.characters);
-        if (!charactersKind) {
-            throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
-        }
-        const configurationKinds = jobScopeKinds(kinds, DISPLAY_COLLECTIONS).filter((kind) => kind !== charactersKind);
-        const read = store.readKindRevisions(configurationKinds);
+        if (!charactersKind) throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
+        const config = configurationKinds();
+        const read = store.readKindRevisions(config);
         // Every id and revision, in creation order: additions and deletions change the key too.
         const configurationKey = JSON.stringify([read.epoch, read.kinds]);
         const configuration =
             configurationCache.get(configurationKey) ??
-            configurationCache.insert(configurationKey, store.readKinds(configurationKinds).kinds);
-        const transcriptKey = JSON.stringify([
+            configurationCache.insert(configurationKey, store.readKinds(config).kinds);
+        const key = transcriptKey(
             read.epoch,
             context.characterId,
             context.chatId,
             store.chatRevision(context.characterId, context.chatId),
-            store.chatSourceGeneration(context.characterId, context.chatId),
-        ]);
+        );
         const transcript =
-            transcriptCache.get(transcriptKey) ??
-            transcriptCache.insert(transcriptKey, store.readChatSource(context.characterId, context.chatId));
+            transcriptCache.get(key) ??
+            transcriptCache.insert(key, store.readChatSource(context.characterId, context.chatId));
         const chatRecord = transcript.value;
         const characterRevisions = new Map<string, string | null>();
         const identities = new Map<string, string>();
         const characterRecords = readCharacters(
-            store,
-            charactersKind,
+            (ids) => ids.map((id) => readCard(read.epoch, charactersKind, id)),
             context,
             chatRecord.data,
             options.characters,
             (record) => {
                 characterRevisions.set(record.id, record.revision);
-                identities.set(record.id, identityOf(record));
+                identities.set(record.id, identityOf(read.epoch, record));
             },
         );
         const single = (name: string): any =>
@@ -520,7 +546,12 @@ export function createDisplayScopeLoader(
         }
         // The snapshot's record alone, by id, in the same synchronous step as the reads above.
         const effective = overlayPinnedVersion(
-            store,
+            {
+                get<T>(kind: ResourceKind<T>, id: string) {
+                    const record = readCard(read.epoch, kind, id);
+                    return record.revision === null ? null : { revision: record.revision, data: record.data as T };
+                },
+            },
             characterVersionsKind(kinds),
             characters[ownerIndex],
             chatRecord.data as Chat,
@@ -533,7 +564,7 @@ export function createDisplayScopeLoader(
         // A group owner takes no snapshot, so its identity follows the chat's pin as a probe computes it.
         identities.set(
             context.characterId,
-            ownerIdentity(identities.get(context.characterId)!, chatRecord.data as Chat),
+            ownerIdentity(identities.get(context.characterId)!, chatRecord.data as Chat, effective.versionRevision),
         );
         (owner as unknown as { chats: Chat[] }).chats = [chatRecord.data as Chat];
 
@@ -571,13 +602,14 @@ export function createDisplayScopeLoader(
             }
         }
 
-        globalVariableMemo = {
-            key: JSON.stringify([
-                read.epoch,
-                revisions.get(`${RESOURCE_KIND.globalChatVariables}/${SINGLETON_RESOURCE_ID}`),
-            ]),
-            value: db.globalChatVariables as Database["globalChatVariables"],
-        };
+        const globalKey = JSON.stringify([
+            read.epoch,
+            revisions.get(`${RESOURCE_KIND.globalChatVariables}/${SINGLETON_RESOURCE_ID}`),
+        ]);
+        const globals = db.globalChatVariables as Database["globalChatVariables"];
+        if (globalVariableMemo?.key !== globalKey || globalVariableMemo.value !== globals) {
+            globalVariableMemo = { key: globalKey, value: globals, inputs: new WeakMap() };
+        }
 
         const scope: JobScope = {
             db: db as unknown as Database,
@@ -615,18 +647,25 @@ export function createDisplayScopeLoader(
 
     return {
         load,
-        resolveIdentities,
+        configurationRevisions,
+        resolveIdentity,
         ownerIdentity,
         cachedKeyInputs,
-        globalVariables,
+        cachedChat,
+        readInputs,
         clear() {
             configurationCache.clear();
             transcriptCache.clear();
+            cards.clear();
             characterIdentities.clear();
             scopedKeyInputs.clear();
             memberDigests.clear();
             globalVariableMemo = undefined;
         },
-        stats: () => ({ configuration: configurationCache.stats(), transcripts: transcriptCache.stats() }),
+        stats: () => ({
+            configuration: configurationCache.stats(),
+            transcripts: transcriptCache.stats(),
+            cards: cards.stats(),
+        }),
     };
 }

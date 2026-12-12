@@ -147,6 +147,11 @@ or a load's targets share (`readDigests`).
   - The result probe and scope loader use `DISPLAY_COLLECTIONS` to skip the `statics` usage counters. A send updates
     those counters without invalidating the cached configuration. Every loaded setting still contributes its revision to
     the raw configuration cache key.
+  - A probe checks character revisions by id for the owner, stored speakers and requested sources. While the transcript
+    is cached, it reuses the metadata digest and, for unchanged global variables and client environment, the read guard
+    inputs. After transcript eviction it reads `chatMeta` without loading messages.
+  - The loader caches raw characters and pinned versions by epoch, kind, id and revision (128 entries, 8 MiB). Each
+    projection still gets fresh character shells and counts its card data toward the snapshot budget.
   - `createDisplayScopeLoader` (`cachedKeyInputs`) digests the `ui` settings and only the modules, preset, model preset,
     model profiles and persona the chat uses, plus whether each bound and sent id exists, so editing a record the chat
     does not use keeps the key.
@@ -162,10 +167,10 @@ or a load's targets share (`readDigests`).
   - The tab's `handlers` value is a fingerprint of its owned display or process hooks
     ([plugin hook entry points](../plugin-sandbox.md#hook-entry-points)), so it repeats across reloads.
 - The transform service: its result LRU (up to four guarded variants per stable key, each charged its estimated retained
-  bytes), pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration and transcript caches,
-  shared read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests, and the
-  current global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders and
-  clears the loader ([chat pipeline](../chat-pipeline.md)).
+  bytes), pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration, transcript and card
+  caches, shared read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests,
+  and the current global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders
+  and clears the loader ([chat pipeline](../chat-pipeline.md)).
 - Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
   `knownKey`, `same`, the emotions, and the generation fences.
   - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`

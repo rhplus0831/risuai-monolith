@@ -241,15 +241,14 @@ export type CharacterRead = ReturnType<ResourceStore["readRefs"]>["items"][numbe
  * (the load then fails on the owner). `remember` sees every read as stored, before any projection.
  */
 export function readCharacters(
-    store: ResourceStore,
-    charactersKind: ResourceKind,
+    read: (ids: string[]) => CharacterRead[],
     context: GenerationContext,
     chat: unknown,
     extra: ((chat: Chat, owner: character | groupChat) => Iterable<string>) | undefined,
     remember: (record: CharacterRead) => void,
     cachedOwner?: CharacterRead,
 ): StoredResource<unknown>[] {
-    const ownerRead = cachedOwner ?? store.readRefs([{ kind: charactersKind, id: context.characterId }]).items[0];
+    const ownerRead = cachedOwner ?? read([context.characterId])[0];
     remember(ownerRead);
     if (!chat || ownerRead.data === null || ownerRead.revision === null) {
         return [];
@@ -265,8 +264,7 @@ export function readCharacters(
             ids.add(id);
         }
     }
-    const others = store.readRefs([...ids].map((id) => ({ kind: charactersKind, id }))).items;
-    for (const item of others) {
+    for (const item of read([...ids])) {
         remember(item);
         if (item.data !== null && item.revision !== null) {
             records.push({ id: item.id, revision: item.revision, data: item.data });
@@ -337,8 +335,7 @@ export function loadJobScope(
           : store.readChatSource(context.characterId, context.chatId);
     const characterRevisions = new Map<string, string | null>();
     read.kinds[RESOURCE_KIND.characters] = readCharacters(
-        store,
-        charactersKind,
+        (ids) => store.readRefs(ids.map((id) => ({ kind: charactersKind, id }))).items,
         context,
         chatRecord.data,
         options.characters,

@@ -38,8 +38,8 @@ import { harness, type Harness } from "./transformServiceHarness.ts";
 // answered without loading the scope, only while the load's checks would still pass); the snapshot's
 // memory budget (the request's own projection once, each target's setup, unchanged variable copies,
 // distinct source and default-variable maps; an oversized projection runs no Lua and still answers
-// cached targets); and the shared display scopes (configuration and transcript read once per burst,
-// both caches' bounds, each pinned entry charged once against the global budget, pins released on
+// cached targets); and the shared display scopes (configuration, transcript and cards read once per burst,
+// the caches' bounds, each pinned entry charged once against the global budget, pins released on
 // every end path, display writes kept out of the shared entries, with real workers).
 // The route and the remaining real-worker paths are `transform.test.ts`.
 
@@ -369,11 +369,11 @@ describe("the transform service's deadline and snapshots", () => {
         h.setHold(false);
         let clock = Date.now();
         vi.spyOn(Date, "now").mockImplementation(() => clock);
-        // The character read every load makes takes 31 s by the clock while no timer can run.
+        // The configuration revision read takes 31 s by the clock while no timer can run.
         const slowStore = {
             ...h.store,
-            readRefs(...args: Parameters<typeof h.store.readRefs>) {
-                const result = h.store.readRefs(...args);
+            readKindRevisions(...args: Parameters<typeof h.store.readKindRevisions>) {
+                const result = h.store.readKindRevisions(...args);
                 clock += 31_001;
                 return result;
             },
@@ -892,7 +892,6 @@ describe("the transform cache probe", () => {
         triggerscript: [],
         ...fields,
     });
-    /** Loads so far: every load reads its chat owner's record. */
     const ownerReads = (spy: { mock: { calls: Parameters<Harness["store"]["readRefs"]>[] } }, owner: string) =>
         spy.mock.calls.filter(([refs]) => refs.some((ref) => ref.kind.name === "characters" && ref.id === owner))
             .length;
@@ -1004,7 +1003,7 @@ describe("the transform cache probe", () => {
                         reads.mockClear();
                         patchCharacter(h, id, { lastInteraction: 123 });
                         expect((await service.transform(request, signal())).results).toMatchObject(rows(true));
-                        // A changed identity needs one record read; a scope reload would read the owner again.
+                        // Only a changed revision needs a record read.
                         expect(ownerReads(reads, "a")).toBe(id === "a" ? 1 : 0);
                     }
                     expect(transcript).not.toHaveBeenCalled();
@@ -1357,7 +1356,7 @@ describe("the transform cache probe", () => {
         const service = createTransformService(h.deps);
         const first = await service.transform(h.request("c"), signal());
         expect(first.results[0]).toMatchObject({ ok: true, text: "Xc!", cached: false });
-        const loads = vi.spyOn(h.store, "readRefs");
+        const loads = vi.spyOn(h.deps.scriptWorkers, "createBudget");
 
         const again = await service.transform(h.request("c"), signal());
         expect(again.results[0]).toMatchObject({ ok: true, text: "Xc!", cached: true, key: keyOf(first) });
@@ -1373,7 +1372,7 @@ describe("the transform cache probe", () => {
             { id: "c", ok: true, cached: true },
             { id: "d", ok: true, text: "Xd!", cached: false },
         ]);
-        expect(ownerReads(loads, "a")).toBe(1);
+        expect(loads).toHaveBeenCalledTimes(1);
 
         // `noCache` always loads and renders again.
         const fresh = await service.transform(
@@ -1381,7 +1380,7 @@ describe("the transform cache probe", () => {
             signal(),
         );
         expect(fresh.results[0]).toMatchObject({ ok: true, cached: false });
-        expect(ownerReads(loads, "a")).toBe(2);
+        expect(loads).toHaveBeenCalledTimes(2);
         expect(h.counts.regex).toBe(3);
         await service.close();
     });
@@ -1556,6 +1555,32 @@ describe("the transform load", () => {
             ),
         );
         expect(read).toEqual(new Set(["g", "a", "source", "former"]));
+
+        const allRevisions = vi.spyOn(h.store, "readKindRevisions");
+        const revisions = vi.spyOn(h.store, "revisionOf");
+        expect((await service.transform(request, signal())).results).toMatchObject([
+            { cached: true },
+            { cached: true },
+        ]);
+        expect(allRevisions.mock.calls.flatMap(([kinds]) => kinds)).not.toContain(characters);
+        const individual = revisions.mock.calls.filter(([kind]) => kind === characters).map(([, id]) => id);
+        expect(individual.sort()).toEqual(["a", "former", "g", "source"]);
+
+        h.store.applyChanges({
+            chats: [
+                {
+                    characterId: "g",
+                    chatId: "gk",
+                    baseRevision: h.store.chatRevision("g", "gk"),
+                    ops: [{ op: "meta", set: { note: "new" } }],
+                },
+            ],
+        });
+        expect((await service.transform(request, signal())).results).toMatchObject([
+            { cached: false },
+            { cached: false },
+        ]);
+        expect(readRefs.mock.calls.flatMap(([refs]) => refs)).toHaveLength(4);
         await service.close();
     });
 });
@@ -1645,7 +1670,7 @@ describe("shared display scopes", () => {
                 characters.mock.calls
                     .flatMap(([refs]) => refs)
                     .filter((ref) => ref.kind.name === "characters" && ref.id === "a"),
-            ).toHaveLength(8);
+            ).toHaveLength(1);
             expectReleased(service);
         } finally {
             await service.close();
@@ -1684,6 +1709,28 @@ describe("shared display scopes", () => {
         }
     });
 
+    it("probes with metadata alone after the transcript is evicted", async () => {
+        const h = open();
+        h.setHold(false);
+        const service = createTransformService(h.deps);
+        try {
+            const request = h.request("first");
+            await service.transform(request, signal());
+            for (let i = 0; i < 8; i++) {
+                const id = `other${i}`;
+                createChat(h, id);
+                await service.transform(requestFor(h, id, id), signal());
+            }
+            const meta = vi.spyOn(h.store, "chatMeta");
+            const transcript = vi.spyOn(h.store, "readChatSource");
+            expect((await service.transform(request, signal())).results).toMatchObject([{ ok: true, cached: true }]);
+            expect(meta).toHaveBeenCalledTimes(1);
+            expect(transcript).not.toHaveBeenCalled();
+        } finally {
+            await service.close();
+        }
+    });
+
     it.each(["entry count", "bytes"] as const)("configuration eviction respects its %s bound", (bound) => {
         const h = open();
         editPreset(h, "version0");
@@ -1708,6 +1755,7 @@ describe("shared display scopes", () => {
         expect(loader.stats()).toEqual({
             configuration: { entries: 0, bytes: 0 },
             transcripts: { entries: 0, bytes: 0 },
+            cards: { entries: 0, bytes: 0 },
         });
         loader.load(context);
         expect(reads).toHaveBeenCalledTimes(4);
@@ -1862,6 +1910,7 @@ describe("shared display scopes", () => {
                     expect(service.stats().displayScope).toEqual({
                         configuration: { entries: 0, bytes: 0 },
                         transcripts: { entries: 0, bytes: 0 },
+                        cards: { entries: 0, bytes: 0 },
                     });
                     reopen();
                 } else {
@@ -1869,6 +1918,7 @@ describe("shared display scopes", () => {
                     expect(service.stats().displayScope).toEqual({
                         configuration: { entries: 0, bytes: 0 },
                         transcripts: { entries: 0, bytes: 0 },
+                        cards: { entries: 0, bytes: 0 },
                     });
                 }
                 expectReleased(service);
@@ -2076,6 +2126,12 @@ describe("shared display scopes", () => {
         // Capture the actual objects returned to the loader, before any projection or target can write.
         const raw: { value: unknown; before: unknown }[] = [];
         const readKinds = h.store.readKinds.bind(h.store);
+        const readCards = h.store.readRefs.bind(h.store);
+        const cards = vi.spyOn(h.store, "readRefs").mockImplementation((...args) => {
+            const result = readCards(...args);
+            raw.push({ value: result, before: structuredClone(result) });
+            return result;
+        });
         const readChatSource = h.store.readChatSource.bind(h.store);
         const configuration = vi.spyOn(h.store, "readKinds").mockImplementation((...args) => {
             const result = readKinds(...args);
@@ -2157,6 +2213,7 @@ describe("shared display scopes", () => {
             ]);
             expect(configuration).toHaveBeenCalledTimes(1);
             expect(transcript).toHaveBeenCalledTimes(1);
+            expect(cards).toHaveBeenCalledTimes(1);
             for (const entry of raw) expect(entry.value).toEqual(entry.before);
             expectReleased(service);
         } finally {
