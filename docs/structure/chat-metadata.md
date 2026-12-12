@@ -35,10 +35,11 @@ Each module's rules are in its doc comments; an entry names the path and what to
 
 - `ChatMeta` in `shared/chats.ts` derives from `Chat` in `shared/database.ts`. Read `normalizeChatMeta` in
   `server/src/data/chats.ts` for write defaults. See [translation state](translation.md#state) for translation fields.
-- Tables classify every metadata field: `CHECKPOINT_CHAT_FIELDS` (capture, keep the current value on a checkpoint load,
-  or split), `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` (the chat row's settings-only copy),
-  and `METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts` (stripped on upstream export). Summaries
-  carry only what `summaryFields` in `server/src/data/chatStore.ts` projects.
+- Tables classify every `ChatMeta` field: `CHECKPOINT_CHAT_FIELDS` (capture, keep the current value on a checkpoint
+  load, or split), `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` (the chat row's settings-only
+  copy), and `METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts` (stripped on upstream export).
+  Summaries carry only what `summaryFields` in `server/src/data/chatStore.ts` projects.
+- Checkpoint loads keep the current values of custom metadata keys outside `CHECKPOINT_CHAT_FIELDS`.
 - Memory preferences and `memoryTrimAck` appear in [chat summaries](chat-store.md#summaries-and-refresh).
   [Memory state](memory.md#state) covers inheritance and upstream export.
 - Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` validates with `assertLoreOverrides` and

@@ -261,6 +261,24 @@ function fullChat(): Required<Chat> {
 }
 
 describe("chat checkpoints", () => {
+    it("keeps current custom metadata through a checkpoint load and its safety restore", () => {
+        const { store, db } = fileStore();
+        seed(store);
+        edit(store, [{ op: "meta", set: { pluginState: { counter: 1 }, removed: "old" } }]);
+        const saved = save(store);
+        const custom = { pluginState: { counter: 2 }, extra: ["new"] };
+        edit(store, [{ op: "meta", set: { ...custom, note: "changed" }, unset: ["removed"] }]);
+        const loaded = loadCheckpoint(store, saved.id);
+        if (loaded.status !== 200) throw new Error("load refused");
+        const chat = () => store.chatMeta("c", "k")!.data;
+        expect(chat()).toMatchObject({ ...custom, note: "note" });
+        expect(chat()).not.toHaveProperty("removed");
+        expect(checkpoint(db, loaded.body.safety.id).fields).not.toHaveProperty("pluginState");
+        edit(store, [{ op: "meta", set: { pluginState: { counter: 3 } } }]);
+        expect(loadCheckpoint(store, loaded.body.safety.id).status).toBe(200);
+        expect(chat()).toMatchObject({ ...custom, pluginState: { counter: 3 }, note: "changed" });
+    });
+
     it("keeps the current OOC log, segment, and toggles when loading a checkpoint", () => {
         const { store } = fileStore();
         seed(store, {

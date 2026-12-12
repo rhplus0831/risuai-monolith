@@ -13,7 +13,7 @@ import type { StructuredMemoryRecordKind } from "./structuredMemory.ts";
  * before loading one; this module performs no storage or scheduling itself.
  */
 
-/** Every persisted chat field's behavior when saving and composing a checkpoint. */
+/** Each ChatMeta field's checkpoint behavior. Custom metadata outside this table stays with the current chat. */
 export const CHECKPOINT_CHAT_FIELDS: Record<keyof ChatMeta, "capture" | "keep" | "split"> = {
     note: "capture",
     localLore: "capture",

@@ -538,7 +538,8 @@ export function createCheckpointTables(
             }
             const meta = JSON.parse(chat.meta) as Record<string, unknown>;
             const fields = JSON.parse(checkpoint.fields) as Record<string, string>;
-            const entries: [string, unknown][] = [];
+            // Checkpoints never capture custom metadata, so keep its current values on every load.
+            const entries = Object.entries(meta).filter(([key]) => !Object.hasOwn(CHECKPOINT_CHAT_FIELDS, key));
             for (const [key, behavior] of Object.entries(CHECKPOINT_CHAT_FIELDS)) {
                 if (behavior === "keep" && Object.hasOwn(meta, key)) {
                     entries.push([key, meta[key]]);
