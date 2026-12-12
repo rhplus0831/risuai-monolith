@@ -4,14 +4,17 @@ import { vi } from "vitest";
  * Fires the fake clock's timers one at a time until `done` holds, for a test that acts between a
  * flush's retries (`flushResources` waits out a backoff after a retryable failure). Each step first
  * drains a real task turn, so the work a timer started settles before `done` is checked, and a
- * condition that already holds fires no timer. Fake timers must be installed; gives up after
- * `maxTimers` timers, leaving the caller's assertion to fail.
+ * condition that already holds fires no timer. Fake timers must be installed. Reject when the last
+ * allowed advance leaves work pending, so settleFlush cannot wait forever on a stopped clock.
  */
 export async function advanceUntil(done: () => boolean, maxTimers = 500): Promise<void> {
-    for (let fired = 0; fired < maxTimers; fired += 1) {
+    for (let fired = 0; ; fired += 1) {
         await vi.advanceTimersByTimeAsync(0);
         if (done()) {
             return;
+        }
+        if (fired >= maxTimers) {
+            throw new Error(`advanceUntil: condition still false after ${fired} fake timer advances`);
         }
         await vi.advanceTimersToNextTimerAsync();
     }
