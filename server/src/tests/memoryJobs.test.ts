@@ -575,6 +575,11 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
             const chaId = await seedCharacter();
             state.summaries = [{ content: "Summary 1: events happened.", reasoning_content: "Private deliberation." }];
             state.mainStatus = 500;
+            const storedMemory = async () => {
+                const { supaMemoryData, lastMemory } = (await readChat(chaId)).data;
+                return { supaMemoryData, lastMemory };
+            };
+            state.onMain = storedMemory;
             const { terminal } = await job("send", chaId, { input: "Hello Supa", userMessageId: "u1" });
             expect(terminal).toMatchObject({ type: "error", status: 500 });
             // The main request's failure names the request stage and the request.
@@ -585,13 +590,14 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
             expect(summaries().length).toBeGreaterThan(0);
             // The failing main request is retried by the request layer; every attempt is after the write.
             expect(mains().length).toBeGreaterThanOrEqual(1);
-            const chat = await readChat(chaId);
-            expect(typeof chat.data.supaMemoryData).toBe("string");
-            expect(chat.data.supaMemoryData).toContain("Summary 1: events happened.");
-            expect(chat.data.supaMemoryData).not.toContain("Private deliberation.");
-            expect(chat.data.supaMemoryData.split("\n")[0]).toBe(chat.data.lastMemory);
-            expect(chat.data.lastMemory).toMatch(/^m\d+$/);
-            // The card leads the prompt the provider got.
+            const saved = await storedMemory();
+            expect(typeof saved.supaMemoryData).toBe("string");
+            expect(saved.supaMemoryData).toContain("Summary 1: events happened.");
+            expect(saved.supaMemoryData).not.toContain("Private deliberation.");
+            expect(saved.supaMemoryData.split("\n")[0]).toBe(saved.lastMemory);
+            expect(saved.lastMemory).toMatch(/^m\d+$/);
+            for (const attempt of mains()) expect(attempt.chatAtRequest).toEqual(saved);
+            // The provider receives the visible summary without the model's reasoning.
             expect(
                 mains()[0].body.messages.some((m: any) => String(m.content).includes("Summary 1: events happened.")),
             ).toBe(true);
