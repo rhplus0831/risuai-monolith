@@ -211,11 +211,10 @@ target is empty. Chapter rows and `memory_state` are outside that check. Its ste
 
 ### The Markdown package
 
-`buildStructuredMemoryPackage` collects contents, thread rounds, and fact rounds at one revision, then renders and zips
-for `downloadFile`. The builder's comment defines retries and the file set (`timeline.md`, `threads.md`, `facts.md` at
-`MEMORY_PACKAGE_VERSION` 3, plus live pages). `renderMemoryPage`, `renderMemoryTimeline`, `renderMemoryThreads`,
-`renderMemoryFacts`, and `memoryPagePath` define the format and ordering. See `StructuredMemoryResult` and `refusalOf`
-for failures and epoch handling.
+`buildStructuredMemoryPackage` collects pages, events, threads and facts at one revision, then renders and zips
+`timeline.md`, `threads.md`, `facts.md` at `MEMORY_PACKAGE_VERSION` 3 plus live pages. The panel offers import only. The
+builder's private renderers and `memoryPagePath` define the format and ordering. Its comment defines retries. See
+`StructuredMemoryResult` and `refusalOf` for failures and epoch handling.
 
 [Package import](pages.md#the-import-route) reads those files back on the server. Metadata is authoritative, and line
 counts bound text that holds headings, fences or `---`.

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MemoryPage } from "../../../shared/structuredMemory.ts";
+import { packedMemory } from "./tests/structuredMemoryPackage";
 import { setEpochMismatchListener, setResourceEpoch } from "../storage/resourceClient";
 import {
     readStructuredMemoryContents,
@@ -10,7 +11,6 @@ import {
     memoryReceiptView,
     memoryRunView,
     readStructuredMemoryRelationshipStandings,
-    renderMemoryPage,
 } from "./structuredMemory.svelte";
 
 const { authFetch } = vi.hoisted(() => ({ authFetch: vi.fn<typeof import("../storage/serverAuth").authFetch>() }));
@@ -278,8 +278,8 @@ it("computes per-relationship history diffs independently without colliding acro
     expect(rows[1].relationshipTarget).toEqual({ kind: "page", pageId: "bob", fallbackName: "Bob" });
 });
 
-it("serializes structured relationships in renderMemoryPage frontmatter without duplicating sections", () => {
-    const markdown = renderMemoryPage({
+it("serializes structured relationships in page frontmatter without duplicating sections", async () => {
+    const page: MemoryPage = {
         id: "alice",
         type: "character",
         title: "Alice",
@@ -299,7 +299,8 @@ it("serializes structured relationships in renderMemoryPage frontmatter without 
         ],
         links: ["bob"],
         history: [],
-    });
+    };
+    const markdown = (await packedMemory({ pages: [page] }))["pages/character/Alice [alice].md"];
     expect(markdown).toContain('relationships: [{"id":"rel-1"');
     expect(markdown).not.toContain("## relationships");
 });

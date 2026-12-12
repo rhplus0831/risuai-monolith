@@ -26,7 +26,7 @@
   `pruneTrash`, `exportToLore` and `importPackage`. Its section compaction controls are in
   [page updates](page-updates.md#files).
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
-  `pruneStructuredMemoryTrash`, `packageFiles`, `importStructuredMemoryPackage`, and `renderMemoryTimeline`.
+  `pruneStructuredMemoryTrash`, `packageFiles`, `importStructuredMemoryPackage`, and `buildStructuredMemoryPackage`.
 
 ## Flows
 
@@ -183,9 +183,9 @@ the memory fence.
 - `server/src/tests/structuredMemoryRoutes*.test.ts` drives both routes, including the synchronous write fence, on a
   real app.
 - `structured/importPackage.test.ts` reads `server/src/tests/fixtures/memoryPackage.json`, literal rendered files with
-  bodies that hold the grammar's own delimiters. A server test cannot import the tab's renderers, so
-  `src/ts/process/structuredMemory.test.ts` keeps the fixture true to them and reads their output back through
-  `parseMemoryPackage`. `structured/pages.test.ts` unit-tests the page tools.
+  bodies that hold the grammar's own delimiters. It loads `src/ts/process/tests/structuredMemoryPackage.ts` by computed
+  path to round-trip files from the client ZIP builder. `src/ts/process/structuredMemory.test.ts` checks that the ZIP
+  matches the fixture and reads files back through `parseMemoryPackage`. `structured/pages.test.ts` covers page tools.
 - `structured/rebuild.test.ts` and `structured/inherit.test.ts` drive a `reshaped` page through a seed and a branch.
 - `memoryStore.history.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
 - `memoryStore.test.ts` drives `pruneTrash` and its refusals; `structuredMemoryRoutes.pages.test.ts` drives `trashBytes`

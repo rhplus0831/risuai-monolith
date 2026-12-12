@@ -4,7 +4,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { Message } from "../../../shared/database.ts";
 import { LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "../../../shared/llm.ts";
-import { strFromU8, strToU8, zipSync, unzipSync } from "fflate";
+import { strFromU8, strToU8, zipSync } from "fflate";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { memoryEntityResolver, memoryTimestampText, storyTimeText } from "src/lib/Others/StructuredMemory/memoryText";
 import { changeLanguage, language } from "src/lang";
@@ -22,6 +22,7 @@ import {
     type StructuredMemoryImportFile,
     type StructuredMemoryImportRefusal,
 } from "../../../shared/structuredMemory.ts";
+import { packageFiles, packedMemory } from "./tests/structuredMemoryPackage";
 import { setEpochMismatchListener, setResourceEpoch } from "../storage/resourceClient";
 import {
     CHAT_MEMORY_WRITE_DEADLINE_MS,
@@ -55,7 +56,6 @@ import {
     parseMemoryPagesFolded,
     memoryPageHistoryView,
     memoryBlockEntries,
-    memoryPagePath,
     memoryReceiptView,
     memoryTestResultView,
     memoryWriterNotice,
@@ -66,9 +66,6 @@ import {
     readStructuredMemoryHealth,
     readStructuredMemoryRecord,
     readStructuredMemorySceneBudget,
-    renderMemoryPage,
-    renderMemoryTimeline,
-    renderMemoryThreads,
     structuredMemoryPageTool,
     importStructuredMemoryPackage,
     restoreStructuredMemory,
@@ -878,13 +875,8 @@ const { parseMemoryPackage } = (await import(/* @vite-ignore */ importPackagePat
     };
 };
 
-async function packageFiles() {
-    const result = await buildStructuredMemoryPackage(ref);
-    expect(result.outcome).toBe("ok");
-    if (result.outcome !== "ok") throw new Error(JSON.stringify(result));
-    return Object.fromEntries(
-        Object.entries(unzipSync(result.value.bytes)).map(([name, value]) => [name, strFromU8(value)]),
-    );
+function importFiles(files: Record<string, string>): StructuredMemoryImportFile[] {
+    return Object.entries(files).map(([path, text]) => ({ path, text }));
 }
 
 it("reads with encoded ids and the epoch header and zips every round into Markdown", async () => {
@@ -917,9 +909,9 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
         outcome: "ok",
         value: { revision, data: pages[0] },
     });
-    const files = await packageFiles();
+    const files = await packageFiles(ref);
     expect(Object.keys(files)).toHaveLength(5);
-    const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
+    const parsed = parseMemoryPackage(importFiles(files));
     const { createdRevision, ...exportedEvent } = e;
     expect(parsed).toEqual({
         pages: pages.map((page) => ({ ...page, history: [] })),
@@ -1012,7 +1004,7 @@ it("exports a timeline event whose stored row has no sources or summary", async 
         .mockResolvedValueOnce(noThreads(revision))
         .mockResolvedValueOnce(noFacts(revision));
 
-    const files = await packageFiles();
+    const files = await packageFiles(ref);
 
     expect(files["timeline.md"]).toContain("## Event arrival");
     expect(files["timeline.md"]).toContain('id: "arrival"');
@@ -1032,8 +1024,8 @@ it("round trips stored thread reminder answers through a downloaded Markdown pac
             .mockResolvedValueOnce(Response.json({ revision, threads, next: null }))
             .mockResolvedValueOnce(noFacts(revision));
 
-        const files = await packageFiles();
-        const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
+        const files = await packageFiles(ref);
+        const parsed = parseMemoryPackage(importFiles(files));
         expect(parsed).toStrictEqual({ pages: [], events: [], facts: [], threads, refusals: [] });
     } finally {
         vi.useRealTimers();
@@ -1050,9 +1042,9 @@ it("discards partial pages and events on revision changes and can complete the t
         .mockResolvedValueOnce(round("epoch:1:3", [], [event("current")], null))
         .mockResolvedValueOnce(noThreads("epoch:1:3"))
         .mockResolvedValueOnce(noFacts("epoch:1:3"));
-    const files = await packageFiles();
+    const files = await packageFiles(ref);
     expect(Object.keys(files)).toHaveLength(4);
-    const parsed = parseMemoryPackage(Object.entries(files).map(([path, text]) => ({ path, text })));
+    const parsed = parseMemoryPackage(importFiles(files));
     const { createdRevision, ...exportedEvent } = event("current");
     expect(parsed).toEqual({
         pages: [{ ...page("current"), history: [] }],
@@ -1099,7 +1091,7 @@ it("stops a partial package immediately on 412 and notifies the epoch mismatch l
     expect(replaced.mock.calls).toEqual([["replacement"]]);
 });
 
-it("round trips personal page naming, section bodies and summaries containing delimiters without page history", () => {
+it("round trips personal page naming, section bodies and summaries containing delimiters without page history", async () => {
     const bodies = ["first\n## x\n```md\n---\n```\nlast\n\n", "", "tail\n"];
     const p = page("p");
     p.title = "Harbor";
@@ -1112,12 +1104,9 @@ it("round trips personal page naming, section bodies and summaries containing de
     }));
     const events = bodies.map((body, i) => event(String(i), [], body));
     events[0].pendingPatch = { targets: [{ pageId: "p", reason: "Arrival" }, { pageId: "scene" }] };
-    const text = renderMemoryPage(p);
-    const parsed = parseMemoryPackage([
-        { path: memoryPagePath(p), text },
-        { path: "timeline.md", text: renderMemoryTimeline(events, "epoch:1:1") },
-        { path: "threads.md", text: renderMemoryThreads([], "epoch:1:1") },
-    ]);
+    const files = await packedMemory({ pages: [p], events }, "epoch:1:1");
+    const parsed = parseMemoryPackage(importFiles(files));
+    const text = files["pages/location/Harbor [p].md"];
     expect(parsed).toEqual({
         pages: [{ ...p, history: [] }],
         events: events.map(({ createdRevision, ...event }) => event),
@@ -1128,7 +1117,7 @@ it("round trips personal page naming, section bodies and summaries containing de
     expect(text).not.toContain("HISTORY MUST STAY OUT");
 });
 
-it("round trips event key lines and quotes resembling metadata and fences without losing the next records", () => {
+it("round trips event key lines and quotes resembling metadata and fences without losing the next records", async () => {
     const quoted = event("quoted", [anchored(0)]);
     quoted.title = "  Event\t with\n quotes  ";
     quoted.storyTime = { text: "April 2", date: { month: 4, day: 2 }, ordinal: 10 };
@@ -1139,10 +1128,8 @@ it("round trips event key lines and quotes resembling metadata and fences withou
     ];
     const next = event("next", [anchored(1)]);
     const threads = [{ id: "thread", title: "  Next\t step\n ", state: "open" as const, who: [], openedBy: "quoted" }];
-    const parsed = parseMemoryPackage([
-        { path: "timeline.md", text: renderMemoryTimeline([quoted, next], "r") },
-        { path: "threads.md", text: renderMemoryThreads(threads, "r") },
-    ]);
+    const files = await packedMemory({ events: [quoted, next], threads });
+    const parsed = parseMemoryPackage(importFiles(files));
     expect(parsed).toEqual({
         pages: [],
         events: [quoted, next].map(({ createdRevision, ...event }) => event),
@@ -1156,7 +1143,7 @@ it.each([
     ["missing fields", {}],
     ["fields of the wrong type", { storyTime: "April", keyLines: null, participants: "captain" }],
     ["invalid field contents", { storyTime: { text: "April", date: "04-02" }, keyLines: [null], participants: [7] }],
-])("exports events with %s using empty time, key lines and participants", (_case, fields) => {
+])("exports events with %s using empty time, key lines and participants", async (_case, fields) => {
     const { storyTime, keyLines, participants, createdRevision, ...record } = event(
         "arrival",
         [],
@@ -1165,11 +1152,9 @@ it.each([
     const stored = { ...record, createdRevision, ...fields };
     const original = structuredClone(stored);
 
-    const timeline = renderMemoryTimeline([stored as MemoryEvent], "r");
-    const parsed = parseMemoryPackage([
-        { path: "timeline.md", text: timeline },
-        { path: "threads.md", text: renderMemoryThreads([], "r") },
-    ]);
+    const files = await packedMemory({ events: [stored] });
+    const timeline = files["timeline.md"];
+    const parsed = parseMemoryPackage(importFiles(files));
 
     expect(timeline).toContain(record.summary);
     expect(timeline).not.toMatch(/^> /m);
@@ -1178,19 +1163,19 @@ it.each([
     expect(stored).toEqual(original);
 });
 
-it("orders timeline events by valid sources and exports the original source list", () => {
+it("orders timeline events by valid sources and exports the original source list", async () => {
     const sources = [null, anchored(1)];
-    const first = event("first", sources as unknown as MemorySource[]);
+    const first = { ...event("first"), sources };
     const last = event("last", [anchored(3)]);
 
-    const timeline = renderMemoryTimeline([last, first], "r");
+    const timeline = (await packedMemory({ events: [last, first] }))["timeline.md"];
 
     expect(timeline.match(/^## .+$/gm)).toEqual(["## Event first", "## Event last"]);
     expect(timeline).toContain(`sources: ${JSON.stringify([null, anchored(1)])}`);
     expect(first.sources).toEqual([null, anchored(1)]);
 });
 
-it("orders events by their smallest anchored source index, preserving arrival ties and placing unanchored events last", () => {
+it("orders events by their smallest anchored source index, preserving arrival ties and placing unanchored events last", async () => {
     const events = [
         event("no-sources"),
         event("later", [anchored(4)]),
@@ -1201,10 +1186,7 @@ it("orders events by their smallest anchored source index, preserving arrival ti
     ];
     events[2].status = "retracted";
     events[4].status = "stale";
-    const parsed = parseMemoryPackage([
-        { path: "timeline.md", text: renderMemoryTimeline(events, "revision") },
-        { path: "threads.md", text: renderMemoryThreads([], "revision") },
-    ]);
+    const parsed = parseMemoryPackage(importFiles(await packedMemory({ events }, "revision")));
     expect(parsed.refusals).toEqual([]);
     expect(parsed.events.map(({ id }) => id)).toEqual([
         "earliest",
@@ -1216,7 +1198,7 @@ it("orders events by their smallest anchored source index, preserving arrival ti
     ]);
 });
 
-it("keeps page files inside their type folder and gives distinct ids distinct paths", () => {
+it("keeps page files inside their type folder and gives distinct ids distinct paths", async () => {
     const ids = [
         "/../../outside",
         "%2F..%2F..%2Foutside",
@@ -1228,7 +1210,8 @@ it("keeps page files inside their type folder and gives distinct ids distinct pa
         "문/😀",
         "x".repeat(512),
     ];
-    const paths = ids.map((id) => memoryPagePath({ ...page(id), title: '../Places\\folder/unsafe:*?"<>|[]' }));
+    const pages = ids.map((id) => ({ ...page(id), title: '../Places\\folder/unsafe:*?"<>|[]' }));
+    const paths = Object.keys(await packedMemory({ pages })).filter((name) => name.startsWith("pages/"));
     for (const filename of paths) {
         expect(filename.split("/")).toHaveLength(3);
         expect(filename.startsWith("pages/location/")).toBe(true);
@@ -2187,7 +2170,7 @@ it("reads test results of unknown shape and preserves custom prompt receipt and 
     expect(memoryRunView({ customPrompt: "true" }).customPrompt).toBe(false);
 });
 
-it("renders the literal import fixtures with exact bodies, whitespace headings and key lines", () => {
+it("renders the literal import fixtures with exact bodies, whitespace headings and key lines", async () => {
     const body = '## x\n---\n```yaml\nid: "not metadata"\n```\n> quote\n';
     const p = page("place", body);
     p.sections[0].heading = "  Facts\t  and\n details  ";
@@ -2210,11 +2193,11 @@ it("renders the literal import fixtures with exact bodies, whitespace headings a
             closedBy: "event",
         },
     ];
-    const files = [
-        { path: memoryPagePath(p), text: renderMemoryPage(p) },
-        { path: "timeline.md", text: renderMemoryTimeline([e], "r") },
-        { path: "threads.md", text: renderMemoryThreads(threads, "r") },
-    ];
+    const archive = await packedMemory({ pages: [p], events: [e], threads });
+    const files = ["pages/location/Place [place].md", "timeline.md", "threads.md"].map((path) => ({
+        path,
+        text: archive[path],
+    }));
     expect(files[1].text).toContain("packageVersion: 3\n");
     expect(files[2].text).toContain("packageVersion: 3\n");
     const fixture = new URL("../../../server/src/tests/fixtures/memoryPackage.json", import.meta.url);

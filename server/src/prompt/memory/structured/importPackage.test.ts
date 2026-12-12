@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { MAX_READ_RESPONSE_BYTES } from "../../../../../shared/resources.ts";
+import type { StructuredMemoryFileRecords } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseMemoryPackage } from "./importPackage.ts";
 
@@ -99,31 +100,36 @@ it("refuses bad files individually without losing valid pages or polluting proto
 // What the tab's renderers write, which the client's test keeps true.
 const renderedPackage = new URL("../../../tests/fixtures/memoryPackage.json", import.meta.url);
 
+// A computed path keeps the client module graph out of the server's TypeScript project.
+const clientFixture = "../../../../../src/ts/process/tests/structuredMemoryPackage.ts";
+const {
+    packedMemory,
+}: {
+    packedMemory: (records: Partial<StructuredMemoryFileRecords>, revision?: string) => Promise<Record<string, string>>;
+} = await import(clientFixture);
+
 it("round trips a story date and pending page patches through the Markdown timeline renderer and package import", async () => {
-    // A computed path keeps the client module graph out of the server's TypeScript project.
-    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
-    const { renderMemoryTimeline, renderMemoryThreads } = await import(clientModule);
     const event = {
         ...memoryRecords(["dated"]).events[0],
         pendingPatch: { targets: [{ pageId: "harbor", reason: "Arrival" }, { pageId: "scene" }] },
         storyTime: { text: "At dawn", date: { year: 2025, month: 4, day: 3 } },
     };
+    const files = await packedMemory({ events: [{ ...event, createdRevision: 1 }] }, "epoch:1:1");
     const parsed = parseMemoryPackage([
-        { path: "timeline.md", text: renderMemoryTimeline([{ ...event, createdRevision: 1 }], "epoch:1:1") },
-        { path: "threads.md", text: renderMemoryThreads([], "epoch:1:1") },
+        { path: "timeline.md", text: files["timeline.md"] },
+        { path: "threads.md", text: files["threads.md"] },
     ]);
     expect(parsed).toStrictEqual({ pages: [], events: [event], facts: [], threads: [], refusals: [] });
 });
 
 it("round trips thread reminder answers through Markdown package import", async () => {
-    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
-    const { renderMemoryThreads } = await import(clientModule);
     const [muted, rescheduled] = memoryRecords(["muted", "rescheduled"]).threads;
     const threads = [
-        { ...muted, reminder: "never" },
+        { ...muted, reminder: "never" as const },
         { ...rescheduled, reminder: { from: "turn/문" } },
     ];
-    const parsed = parseMemoryPackage([{ path: "threads.md", text: renderMemoryThreads(threads, "epoch:1:1") }]);
+    const files = await packedMemory({ threads }, "epoch:1:1");
+    const parsed = parseMemoryPackage([{ path: "threads.md", text: files["threads.md"] }]);
     expect(parsed).toStrictEqual({ pages: [], events: [], facts: [], threads, refusals: [] });
 });
 
@@ -180,9 +186,7 @@ it("round trips rendered pages, timeline and threads verbatim and drops legacy t
     });
 });
 
-it("round trips structured character relationships through renderMemoryPage and rejects dual-source pages", async () => {
-    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
-    const { renderMemoryPage } = await import(clientModule);
+it("round trips structured character relationships through page files and rejects dual-source pages", async () => {
     const charPage = {
         id: "ada",
         type: "character" as const,
@@ -205,8 +209,9 @@ it("round trips structured character relationships through renderMemoryPage and 
         ],
         history: [],
     };
-    const rendered = renderMemoryPage(charPage);
-    expect(parseMemoryPackage([{ path: "pages/character/ada.md", text: rendered }])).toStrictEqual({
+    const path = "pages/character/Ada [ada].md";
+    const rendered = await packedMemory({ pages: [charPage] });
+    expect(parseMemoryPackage([{ path, text: rendered[path] }])).toStrictEqual({
         pages: [charPage],
         events: [],
         facts: [],
@@ -214,7 +219,7 @@ it("round trips structured character relationships through renderMemoryPage and 
         refusals: [],
     });
 
-    const dualSource = renderMemoryPage({
+    const dualSource = {
         ...charPage,
         sections: [
             ...charPage.sections,
@@ -227,15 +232,14 @@ it("round trips structured character relationships through renderMemoryPage and 
                 updatedAt: 2,
             },
         ],
-    });
-    const refused = parseMemoryPackage([{ path: "pages/character/ada.md", text: dualSource }]);
+    };
+    const duplicate = await packedMemory({ pages: [dualSource] });
+    const refused = parseMemoryPackage([{ path, text: duplicate[path] }]);
     expect(refused.pages).toEqual([]);
-    expect(refused.refusals).toEqual([expect.objectContaining({ file: "pages/character/ada.md", reason: "shape" })]);
+    expect(refused.refusals).toEqual([expect.objectContaining({ file: path, reason: "shape" })]);
 });
 
-it("round trips v3 facts.md through renderMemoryFacts and accepts v2 packages without facts.md", async () => {
-    const clientModule = "../../../../../src/ts/process/structuredMemory.svelte.ts";
-    const { renderMemoryFacts, renderMemoryTimeline, renderMemoryThreads } = await import(clientModule);
+it("round trips v3 facts.md and accepts v2 packages without facts.md", async () => {
     const fact = {
         id: "fact-1",
         fact: "The lighthouse hides a cellar",
@@ -248,11 +252,12 @@ it("round trips v3 facts.md through renderMemoryFacts and accepts v2 packages wi
         locked: false,
         updatedAt: 7,
     };
-    const parsedV3 = parseMemoryPackage([{ path: "facts.md", text: renderMemoryFacts([fact], "epoch:1:1") }]);
+    const files = await packedMemory({ facts: [fact] }, "epoch:1:1");
+    const parsedV3 = parseMemoryPackage([{ path: "facts.md", text: files["facts.md"] }]);
     expect(parsedV3).toStrictEqual({ pages: [], events: [], facts: [fact], threads: [], refusals: [] });
 
-    const v2Timeline = renderMemoryTimeline([], "r").replace("packageVersion: 3", "packageVersion: 2");
-    const v2Threads = renderMemoryThreads([], "r").replace("packageVersion: 3", "packageVersion: 2");
+    const v2Timeline = files["timeline.md"].replace("packageVersion: 3", "packageVersion: 2");
+    const v2Threads = files["threads.md"].replace("packageVersion: 3", "packageVersion: 2");
     expect(
         parseMemoryPackage([
             { path: "timeline.md", text: v2Timeline },

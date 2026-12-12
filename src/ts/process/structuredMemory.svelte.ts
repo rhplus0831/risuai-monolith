@@ -155,7 +155,7 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * (`declineStructuredMemory`), the reset of the summaries (`resetStructuredMemorySummaries`), what a
  * rebuild or a press would cost (`readStructuredMemoryCost`), the abandon of a rebuild
  * (`abandonStructuredMemoryRebuild`), the writer's default prompts (`readStructuredMemoryDefaultPrompts`),
- * and the downloadable Markdown zip with one file per live page and separate files for the event
+ * and the Markdown package builder with one file per live page and separate files for the event
  * timeline, threads and facts. The same zip imports into an empty chat
  * (`importStructuredMemoryPackage`): the tab unzips it and sends the Markdown, which the server reads
  * back.
@@ -2600,7 +2600,7 @@ function fileText(lines: readonly string[]): string {
  * Where a page's file sits in the package. Only the id part makes the path unique, and the id is encoded
  * because a resource id may hold `/`.
  */
-export function memoryPagePath(page: MemoryPage): string {
+function memoryPagePath(page: MemoryPage): string {
     const safeTitle = collapsed(page.title.replace(/[\\/:*?"<>|[\]\u0000-\u001f\u007f]/g, "_"));
     const title = [...safeTitle].slice(0, FILE_TITLE_CODE_POINTS).join("").trim() || "untitled";
     const id = encodeURIComponent(page.id).replace(/\*/g, "%2A");
@@ -2613,7 +2613,7 @@ export function memoryPagePath(page: MemoryPage): string {
  * the display line collapses whitespace. Line counts let
  * `server/src/prompt/memory/structured/importPackage.ts` split bodies containing headings or fences.
  */
-export function renderMemoryPage(page: MemoryPage): string {
+function renderMemoryPage(page: MemoryPage): string {
     const sections = page.sections.map(({ body, ...section }) => ({ ...section, bodyLines: lineCount(body) }));
     const lines = [
         "---",
@@ -2628,7 +2628,7 @@ export function renderMemoryPage(page: MemoryPage): string {
     return fileText(lines);
 }
 
-/** The header of the timeline and the threads file: the package's version and the revision it was read at. */
+/** The header of the timeline, threads and facts files: the package's version and the revision it was read at. */
 function packageHeader(revision: string): string[] {
     return ["---", `packageVersion: ${MEMORY_PACKAGE_VERSION}`, `revision: ${metadataValue(revision)}`, "---", ""];
 }
@@ -2653,7 +2653,7 @@ function firstSourceIndex(event: MemoryEvent): number {
  * event with a valid greeting citation goes first, even with no other source, an event without an
  * anchored source or greeting goes last, and ties retain the given order (contents order in a package).
  */
-export function renderMemoryTimeline(events: readonly MemoryEvent[], revision: string): string {
+function renderMemoryTimeline(events: readonly MemoryEvent[], revision: string): string {
     const ordered = events
         .map((event) => ({ event, first: firstSourceIndex(event) }))
         .sort((a, b) => (a.first === b.first ? 0 : a.first - b.first));
@@ -2705,7 +2705,7 @@ export function renderMemoryTimeline(events: readonly MemoryEvent[], revision: s
 }
 
 /** The threads file: each thread in the given order, with its fields in a YAML fence under its title. */
-export function renderMemoryThreads(threads: readonly MemoryThread[], revision: string): string {
+function renderMemoryThreads(threads: readonly MemoryThread[], revision: string): string {
     const lines = [...packageHeader(revision)];
     for (const thread of threads) {
         lines.push(`## ${collapsed(thread.title)}`, "", "```yaml", ...metadataLines(thread, []), "```", "");
@@ -2713,7 +2713,7 @@ export function renderMemoryThreads(threads: readonly MemoryThread[], revision: 
     return fileText(lines);
 }
 
-export function renderMemoryFacts(facts: readonly MemoryFact[], revision: string): string {
+function renderMemoryFacts(facts: readonly MemoryFact[], revision: string): string {
     const lines = [...packageHeader(revision)];
     for (const fact of facts) {
         lines.push(`## ${collapsed(fact.fact)}`, "", "```yaml", ...metadataLines(fact, []), "```", "");
