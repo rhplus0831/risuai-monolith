@@ -470,13 +470,14 @@ describe("checkCharOrder", () => {
         expect(plain(settings.characterOrder)).toEqual(["c"]);
     });
 
-    it("is the same function the app and the plugin API import from globalApi", async () => {
-        const { characterOrder } = await boot();
-        vi.doUnmock("../../globalApi.svelte");
-        vi.resetModules();
-        const globalApi = await import("../../globalApi.svelte");
-        expect(typeof globalApi.checkCharOrder).toBe("function");
-        expect(globalApi.checkCharOrder.toString()).toBe(characterOrder.checkCharOrder.toString());
+    it("repairs the installed order through the global API used by the sidebar and plugins", async () => {
+        const { settings, sync, record } = await boot();
+        const globalApi = await vi.importActual<typeof import("../../globalApi.svelte")>("../../globalApi.svelte");
+        settings.characterOrder = ["unread"];
+        globalApi.checkCharOrder();
+        expect(plain(settings.characterOrder)).toEqual(["unread", "c"]);
+        await sync.flushResources();
+        expect(record("characterOrder")).toEqual(["unread", "c"]);
     });
 });
 
