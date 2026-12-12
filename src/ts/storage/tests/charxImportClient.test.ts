@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { importCharxOverServer } from "../charxImportClient";
 import { authFetch } from "../serverAuth";
 import { ServerImportAnswerError } from "../serverImportClient";
+import { importProgressStream, line } from "./importProgressStream";
 
-vi.mock("../serverAuth", () => ({ authFetch: vi.fn() }));
+vi.mock("../serverAuth", async () => (await import("./serverAuthMock")).createServerAuthMock());
 
-const line = (value: unknown) => JSON.stringify(value) + "\n";
 const result = {
     card: '{"name":"캐릭터 🎵"}',
     moduleData: "AP+A",
@@ -21,30 +21,16 @@ describe("importCharxOverServer", () => {
     it.each([0, 2])(
         "uploads the original Blob once and streams %i progress lines before the UTF-8 result",
         async (count) => {
-            let controller!: ReadableStreamDefaultController<Uint8Array>;
-            vi.mocked(authFetch).mockResolvedValue(
-                new Response(new ReadableStream({ start: (c) => (controller = c) })),
-            );
+            const { response, onProgress, finish } = importProgressStream(count);
+            vi.mocked(authFetch).mockResolvedValue(response);
             const file = new Blob(["opaque CharX bytes"]);
-            const onProgress = vi.fn();
-            let settled = false;
-            const importing = importCharxOverServer(file, { onProgress }).finally(() => (settled = true));
             const encoder = new TextEncoder();
-            for (let done = 1; done <= count; done++) {
-                const bytes = encoder.encode(line({ done, total: count }));
-                controller.enqueue(bytes.slice(0, 5));
-                controller.enqueue(bytes.slice(5));
-                await vi.waitFor(() => expect(onProgress).toHaveBeenCalledTimes(done));
-                expect(onProgress).toHaveBeenNthCalledWith(done, done, count);
-                expect(settled).toBe(false);
-            }
             const answer = count ? result : { card: null, moduleData: null, assets: {}, excluded: [] };
             const bytes = encoder.encode(line(answer));
             const split = count ? bytes.indexOf(encoder.encode("캐")[0]) + 1 : 5;
-            controller.enqueue(bytes.slice(0, split));
-            controller.enqueue(bytes.slice(split));
-            controller.close();
-            expect(await importing).toEqual(answer);
+
+            const importing = importCharxOverServer(file, { onProgress });
+            expect(await finish(importing, bytes, split)).toEqual(answer);
             expect(onProgress).toHaveBeenCalledTimes(count);
             expect(authFetch).toHaveBeenCalledExactlyOnceWith("/api/import/charx", {
                 method: "POST",

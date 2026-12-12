@@ -8,11 +8,11 @@ import {
 import { authFetch } from "../serverAuth";
 import { ServerImportCancelledError } from "../serverImportClient";
 import { deferred } from "./fakeResourceServer";
+import { importProgressStream, line } from "./importProgressStream";
 
 vi.mock("../serverAuth", async () => (await import("./serverAuthMock")).createServerAuthMock());
 
 const encoder = new TextEncoder();
-const line = (value: unknown) => JSON.stringify(value) + "\n";
 const result = {
     module: { id: "file-id", name: "모듈", assets: [] },
     assetsWritten: 0,
@@ -99,46 +99,15 @@ describe("importModuleOverServer", () => {
     });
 
     it.each([0, 2])("streams %i progress lines and a UTF-8 result using the original Blob once", async (count) => {
-        let controller!: ReadableStreamDefaultController<Uint8Array>;
-        let nextRead = deferred();
-        // Disable prefetch so the next pull signals that the reader needs another line, even if it skipped progress.
-        const body = new ReadableStream<Uint8Array>(
-            { start: (value) => (controller = value), pull: () => nextRead.resolve() },
-            { highWaterMark: 0 },
-        );
-        vi.mocked(authFetch).mockResolvedValue(new Response(body));
+        const { response, onProgress, finish } = importProgressStream(count);
+        vi.mocked(authFetch).mockResolvedValue(response);
         const file = new Blob(["opaque file bytes"]);
-        const onProgress = vi.fn();
+        const answer = { ...result, assetsWritten: count };
+        const bytes = encoder.encode(line(answer));
+        const split = bytes.indexOf(encoder.encode("모")[0]) + 1;
+
         const importing = importModuleOverServer(file, { onProgress });
-        const outcome = importing.then(
-            (answer) => ({ answer }),
-            (error: unknown) => ({ error }),
-        );
-
-        try {
-            for (let done = 1; done <= count; done++) {
-                const bytes = encoder.encode(line({ done, total: count }));
-                controller.enqueue(bytes.slice(0, 5));
-                controller.enqueue(bytes.slice(5));
-                const early = await Promise.race([nextRead.promise, outcome]);
-                if (early && "error" in early) throw early.error;
-                expect(early, "Import finished before its result line").toBeUndefined();
-                expect(onProgress).toHaveBeenCalledTimes(done);
-                expect(onProgress).toHaveBeenNthCalledWith(done, done, count);
-                nextRead = deferred();
-            }
-
-            const answer = { ...result, assetsWritten: count };
-            const bytes = encoder.encode(line(answer));
-            const split = bytes.indexOf(encoder.encode("모")[0]) + 1;
-            controller.enqueue(bytes.slice(0, split));
-            controller.enqueue(bytes.slice(split));
-            controller.close();
-            expect(await importing).toEqual(answer);
-        } finally {
-            controller.error(new Error("Import fixture closed"));
-            await outcome;
-        }
+        expect(await finish(importing, bytes, split)).toEqual(answer);
         expect(onProgress).toHaveBeenCalledTimes(count);
         expect(authFetch).toHaveBeenCalledTimes(1);
         const [url, init] = vi.mocked(authFetch).mock.calls[0];
