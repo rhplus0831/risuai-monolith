@@ -47,7 +47,7 @@ import { selectSingleFileHandle } from "../util";
  * file transfers also have no deadline because their bodies span the whole file.
  * `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
  * file (`streamToFile`), and `importChatHistoryFile` uploads a picked `File` unread as the raw body, with
- * the generation from `replaceRequired` when the person confirms replacement. The routes carry no
+ * the generation from status or `replaceRequired` when the person confirms replacement. The routes carry no
  * resource epoch header. Restore checks maintenance and the admission epoch on the server. Every answer
  * is checked before use: a refusal keeps the server's `ChatHistoryErrorCode` (`refused`), told apart
  * from no answer at all and from an answer that is neither the route's nor a coded refusal (`failed`).
@@ -286,6 +286,7 @@ function isStatusAnswer(value: unknown): value is ChatHistoryStatusAnswer {
     }
     return (
         value.available === true &&
+        (value.generation === undefined || isChatHistoryGeneration(value.generation)) &&
         [value.captures, value.lineages, value.countedBytes, value.fileBytes].every(isCount) &&
         (value.lastPass === null || isPassResult(value.lastPass)) &&
         typeof value.overCap === "boolean"

@@ -136,6 +136,8 @@ export type ChatHistoryStatusAnswer =
           available: true;
           enabled: boolean;
           captures: number;
+          /** Replacement token from the same snapshot as the count. Earlier servers omit it. */
+          generation?: string;
           lineages: number;
           /** The sum of the stored pages' UTF-8 lengths. */
           countedBytes: number;

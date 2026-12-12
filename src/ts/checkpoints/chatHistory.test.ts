@@ -337,22 +337,25 @@ describe("chat history", () => {
         expect(mocks.fetch).toHaveBeenCalledTimes(3);
     });
 
-    it("rejects a status answer with the wrong shape", async () => {
-        mocks.fetch.mockReset().mockResolvedValueOnce(
-            Response.json({
-                available: true,
-                enabled: true,
-                captures: "12",
-                lineages: 3,
-                countedBytes: 2048,
-                fileBytes: 8192,
-                lastPass: null,
-                overCap: false,
-            }),
-        );
-        expect(await client.readChatHistoryStatus()).toMatchObject({ outcome: "failed", reason: "answer" });
-        expect(mocks.fetch.mock.calls[0][0]).toBe("/api/chat-history/status");
-    });
+    it.each([{ captures: "12" }, { captures: 12, generation: "bad token" }])(
+        "rejects a malformed status answer %o",
+        async (fields) => {
+            mocks.fetch.mockReset().mockResolvedValueOnce(
+                Response.json({
+                    available: true,
+                    enabled: true,
+                    ...fields,
+                    lineages: 3,
+                    countedBytes: 2048,
+                    fileBytes: 8192,
+                    lastPass: null,
+                    overCap: false,
+                }),
+            );
+            expect(await client.readChatHistoryStatus()).toMatchObject({ outcome: "failed", reason: "answer" });
+            expect(mocks.fetch.mock.calls[0][0]).toBe("/api/chat-history/status");
+        },
+    );
 
     it("keeps the corrupt read error for both actions and neither creates a chat nor downloads a file", async () => {
         const before = b.serverText();

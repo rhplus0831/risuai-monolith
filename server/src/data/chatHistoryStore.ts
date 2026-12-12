@@ -309,6 +309,7 @@ export type ChatHistoryStatusResult =
     | {
           outcome: "ok";
           captures: number;
+          generation: string;
           lineages: number;
           countedBytes: number;
           fileBytes: number;
@@ -853,7 +854,8 @@ function prepareHistory(db: DatabaseSync) {
         freedPages: db.prepare(`SELECT COALESCE(SUM(bytes), 0) AS bytes FROM historyPages WHERE ${freedPages}`),
         deleteFreedPages: db.prepare(`DELETE FROM historyPages WHERE ${freedPages}`),
         counts: db.prepare(
-            "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, (SELECT COUNT(*) FROM historyChats) AS lineages",
+            "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, (SELECT COUNT(*) FROM historyChats) AS lineages, " +
+                "(SELECT value FROM historyMeta WHERE key = ?) AS generation",
         ),
         replacementState: db.prepare(
             "SELECT (SELECT COUNT(*) FROM historyCaptures) AS captures, " +
@@ -1922,10 +1924,15 @@ export function createChatHistoryStore(options: {
             }
             const s = statements;
             try {
-                const counts = s.counts.get() as { captures: number; lineages: number };
+                const counts = s.counts.get(GENERATION_KEY) as {
+                    captures: number;
+                    generation: string;
+                    lineages: number;
+                };
                 return {
                     outcome: "ok",
                     captures: counts.captures,
+                    generation: counts.generation,
                     lineages: counts.lineages,
                     countedBytes: countedBytes(s),
                     fileBytes: fileBytes(),

@@ -655,6 +655,7 @@ it("requires replacement with the current capture count before reading an upload
     expectHistoryHeaders(response, "import");
     const challenge = await answer<ReplacementChallenge>(response, 409);
     expect(challenge).toEqual({ error: "replaceRequired", captures: 2, generation: expect.any(String) });
+    expect(await status(client)).toMatchObject({ captures: 2, generation: challenge.generation });
     expect(await answer(await probe("import?replace=1"), 409)).toEqual(challenge);
     expect(pull).not.toHaveBeenCalled();
     expect(await captures(client)).toEqual(before);

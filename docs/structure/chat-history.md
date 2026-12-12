@@ -227,9 +227,10 @@
   shutdown and the client with no await after it, `install`, whose contract on `ChatHistoryStore` states the one write
   transaction. The install rotates the generation.
 - So the next pass examines every chat, and the next cleanup removes captures older than the retention; `lastPass` and
-  `overCap` stay this server's. The panel sends the picked `File` once without `replace`, asks on `replaceRequired`
-  naming the count and the cleanup, then sends it again once with `replace` and the answered generation. Neither
-  transfer has a deadline.
+  `overCap` stay this server's. The panel asks before uploading if status includes a generation and a nonzero capture
+  count. Otherwise it sends the file without `replace` and asks on `replaceRequired`. Either way it names the count and
+  cleanup, then sends the file once with `replace` and that count's generation on confirmation. A later challenge
+  reports the change without retrying. Transfers have no deadline.
 
 ## State
 
@@ -247,8 +248,8 @@
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
   cleanup; neither a delete nor an import resets it.
 - The random `generation` in `historyMeta` rotates on capture, page or pin changes, lineage deletion and file install.
-  Orphan marks and key-only moves leave it unchanged. `replacementState()` reads it with the capture count. An import's
-  `replace` must name that generation to keep the confirmation current.
+  Orphan marks and key-only moves leave it unchanged. `status()` and `replacementState()` each read it with the capture
+  count. An import's `replace` must name that generation to keep the confirmation current.
 - Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
   export): `chatHistoryEnabled` (default on), `chatHistoryMinutes`, `chatHistoryDays`, and `chatHistoryMaxMb` (0 for no
   cap), with ranges and defaults in `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS` and `CHAT_HISTORY_MAX_MB`.

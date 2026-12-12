@@ -43,9 +43,9 @@
      * is refused with the busy notice); a chat's delete; "Delete all not connected"; "Delete all history";
      * "Export history"; and "Import history". Each delete asks once and sends one request, and a cancel sends
      * nothing. "Export history" downloads the history file, its progress and end in the shared alerts.
-     * "Import history" holds the panel through the file picker, its upload, a confirmation, and the read
-     * after: it first sends the picked file without replacement. A replacement challenge names the
-     * current count and explains retention. After confirmation it retries once with that generation. Refresh,
+     * "Import history" asks before uploading when status supplies a nonzero count and generation. Otherwise
+     * the first upload can prompt a replacement challenge. Each confirmation names the count and explains
+     * retention, then sends the file once with the generation that went with that count. Refresh,
      * the filter, and "Load more" stay usable during an action. A row opens its lineage's capture dialog
      * through `chatHistoryDialog`, the one dialog `App.svelte` mounts, while no action runs.
      */
@@ -260,7 +260,7 @@
         });
     }
 
-    /** Retries the import with the challenged generation after one confirmation. */
+    /** Keep the confirmed count and generation together even if Refresh answers during the prompt. */
     function importFile() {
         void act(async () => {
             const file = await pickChatHistoryFile();
@@ -273,10 +273,18 @@
                     if (active) importing = false;
                 }
             };
-            let result = await send(false);
+            const known =
+                available?.captures && available.generation
+                    ? {
+                          outcome: "replaceRequired" as const,
+                          captures: available.captures,
+                          generation: available.generation,
+                      }
+                    : null;
+            let result = known ?? (await send(false));
             if (!active) return false;
             if (result.outcome === "replaceRequired") {
-                if (!(await alertConfirm(strings.confirmImportReplacement(result.captures))) || !active) return true;
+                if (!(await alertConfirm(strings.confirmImportReplacement(result.captures))) || !active) return !known;
                 result = await send(true, result.generation);
                 if (!active) return false;
             }

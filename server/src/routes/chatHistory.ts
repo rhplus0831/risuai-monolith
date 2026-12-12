@@ -354,6 +354,7 @@ export function registerChatHistoryRoutes(
                     available: true,
                     enabled: on,
                     captures: status.captures,
+                    generation: status.generation,
                     lineages: status.lineages,
                     countedBytes: status.countedBytes,
                     fileBytes: status.fileBytes,

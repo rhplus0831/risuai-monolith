@@ -367,7 +367,34 @@ describe("Storage chat history", () => {
         expect(button(labels.importFile).disabled).toBe(false);
     });
 
+    it.each([false, true])("confirms a known replacement before uploading when confirmed=%s", async (confirmed) => {
+        const file = new File(["history"], "chat-history.sqlite");
+        const generation = "shown-generation";
+        mocks.status.mockResolvedValueOnce({ outcome: "ok", value: { ...healthy, generation } });
+        mocks.pickFile.mockResolvedValueOnce(file);
+        const answer = deferred<boolean>();
+        mocks.confirm.mockReturnValueOnce(answer.promise);
+        mocks.importFile.mockResolvedValue({ outcome: "replaceRequired", captures: 13, generation: "changed" });
+        await open();
+        button(labels.importFile).click();
+        await settle();
+        expect(mocks.importFile).not.toHaveBeenCalled();
+        mocks.status.mockResolvedValueOnce({
+            outcome: "ok",
+            value: { ...healthy, captures: 13, generation: "changed" },
+        });
+        button(labels.refresh).click();
+        await settle();
+        answer.resolve(confirmed);
+        await settle();
+        expect(mocks.importFile.mock.calls).toEqual(confirmed ? [[file, true, generation]] : []);
+        expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(labels.confirmImportReplacement(12));
+        if (confirmed) expect(mocks.error).toHaveBeenCalledExactlyOnceWith(labels.importChanged);
+        else expect(mocks.error).not.toHaveBeenCalled();
+    });
+
     it.each(["ok", "refused"] as const)("sends the picked file once without confirmation on %s", async (outcome) => {
+        mocks.status.mockResolvedValueOnce({ outcome: "ok", value: { ...healthy, captures: 0, generation: "empty" } });
         const picked = deferred<File | null>();
         const upload = deferred<Awaited<ReturnType<History["importChatHistoryFile"]>>>();
         const file = new File(["history"], "chat-history.sqlite");
