@@ -531,6 +531,8 @@ describe("HypaV3", () => {
 });
 
 describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
+    const v2Budget = { hypaAllocatedTokens: 200, hypaChunkSize: 300 };
+
     it(
         "HypaV2 stores its chunks; three failed summaries end the job without any memory written",
         async () => {
@@ -538,8 +540,7 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
             await patchSettings({
                 hypav2: true,
                 supaModelType: "subModel",
-                hypaAllocatedTokens: 200,
-                hypaChunkSize: 300,
+                ...v2Budget,
             });
             const chaId = await seedCharacter();
             const { terminal } = await job("send", chaId, { input: "Hello V2", userMessageId: "u1" });
@@ -611,12 +612,19 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
         "Hanurai embeds the chat and writes no memory field; its exhaustion is the job's error, also with inlayErrorResponse",
         async () => {
             await patchSettings({ hanuraiEnable: true, hanuraiTokens: 200 });
-            const chaId = await seedCharacter();
+            // The vector cache is shared across chats. Give this send its own document texts.
+            const messages = Array.from({ length: 24 }, (_, i) => ({
+                role: i % 2 === 0 ? "user" : "char",
+                data: `Hanurai ${longText(i)}`,
+                chatId: `m${i}`,
+            }));
+            const chaId = await seedCharacter({ messages });
             const { terminal } = await job("send", chaId, { input: "Hello Hanurai", userMessageId: "u1" });
             expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
             expect(summaries()).toHaveLength(0);
             expect(embedCalls.length).toBeGreaterThan(0);
             expect(embedCalls[0].input.every((text) => text.startsWith("search_document: "))).toBe(true);
+            expect(embedCalls.flatMap((call) => call.input)).toContain(`search_document: ${messages[0].data.trim()}`);
             expect(embedCalls.some((call) => call.input[0].startsWith("search_query: "))).toBe(true);
             const chat = await readChat(chaId);
             for (const field of ["hypaV3Data", "hypaV2Data", "supaMemoryData", "lastMemory"]) {
@@ -652,6 +660,7 @@ describe("HypaV2, SupaMemory, Hanurai, and the priority", () => {
                 hypaV3: true,
                 supaModelType: "subModel",
                 hanuraiTokens: 200,
+                ...v2Budget,
             });
             const hanurai = await seedCharacter();
             expect((await job("send", hanurai, { input: "Hi", userMessageId: "u1" })).terminal?.type).toBe("done");
