@@ -11,7 +11,7 @@ import {
     type UpstreamExportRequest,
 } from "../../../shared/upstreamExportReport.ts";
 import { runUpstreamExportWorker } from "../data/upstream/exportRunner.ts";
-import { decodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave } from "../data/upstream/risuSave.ts";
 import { createResourceTestClient, hex, parseArchive, type ResourceTestClient } from "./testSupport.ts";
 
 /** The route still starts the real worker; only its optional test latch is supplied here. */
@@ -156,10 +156,7 @@ describe("the upstream export worker", () => {
                 const records = parseArchive(new Uint8Array(await res.arrayBuffer()));
                 expect(records.map(({ name }) => name)).toEqual(["alice.png", "database.risudat"]);
                 expect(records[0].data.toString()).toBe("PNG Alice");
-                const db = decodeUpstreamDatabase(records[1].data, { maxDecodedBytes: 64 * 1024 * 1024 }) as Record<
-                    string,
-                    any
-                >;
+                const db = decodeUpstreamSave(records[1].data, { maxDecodedBytes: 64 * 1024 * 1024 }).database;
                 expect(db.formatversion).toBe(5);
                 expect(db.characters).toHaveLength(1);
                 expect(db.characters[0]).toMatchObject({
@@ -240,13 +237,10 @@ describe("the upstream export worker", () => {
         expect(res.status).toBe(200);
         const records = parseArchive(new Uint8Array(await res.arrayBuffer()));
         expect(records.map(({ name }) => name)).toEqual(["database.risudat"]);
-        const db = decodeUpstreamDatabase(records[0].data, { maxDecodedBytes: 64 * 1024 * 1024 }) as Record<
-            string,
-            any
-        >;
+        const db = decodeUpstreamSave(records[0].data, { maxDecodedBytes: 64 * 1024 * 1024 }).database;
         expect(db.characters).toHaveLength(1);
-        expect(db.characters[0].chaId).toBe("c");
-        expect(db.characters[0].chats).toEqual([liveChat]);
+        expect(db.characters[0]).toHaveProperty("chaId", "c");
+        expect(db.characters[0]).toHaveProperty("chats", [liveChat]);
     });
 
     it("serves a resource read while the worker is held and finishes prepare after release", SLOW, async () => {

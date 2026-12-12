@@ -131,6 +131,8 @@ and keeps what spans files.
 
 - The import worker passes the decoded database, cold records, and archive asset keys to `convertUpstreamDatabase`. Its
   module header and `convertPresets` describe the projection and normalized store hand-off.
+- `planUpstreamArchive` passes unusable asset names to the worker for the `asset-name-invalid` report. A reference to
+  cold storage with no usable payload is reported as `cold-missing`, including oversized and malformed records.
 - `decodeUpstreamSave` rebuilds split-chat block saves before conversion. A type-7 character block whose `chats` is a
   `__risuSplitChats` marker gets its chats from the type-3 chat blocks, in the marker's `ids` order. A legacy
   character's chat blocks that its embedded list lacks are appended to it. The converter therefore sees only plain
@@ -156,8 +158,9 @@ and keeps what spans files.
 
 - The [export worker](server-backups.md#upstream-backups) runs `stageUpstreamExport`, which passes the validated store
   copy to `buildUpstreamDatabase` and writes `database.risudat` with `writeUpstreamDatabase`. That writer streams
-  MessagePack through gzip and removes the partial file once the output passes `MAX_ARCHIVE_RECORD_BYTES`. The download
-  route streams assets by basename before the database.
+  MessagePack through gzip and removes the partial file once the output passes `MAX_ARCHIVE_RECORD_BYTES`.
+- The worker returns every asset reference. The prepare route checks the inventory and files to fill `missing` and
+  `counts.assets`. The download route streams assets by basename before the database.
 - Before encoding, `stageUpstreamExport` fills empty legacy image-generation fields from the corresponding uploaded
   assets within the single-upload limit. Only the detached export gets inline bytes.
 - `buildUpstreamDatabase` shares the section, collection, selection, and character helpers in

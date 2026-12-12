@@ -13,7 +13,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ValidatedSnapshot } from "../data/resourceStore.ts";
 import { buildUpstreamDatabase, type UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
 import { convertUpstreamDatabase, type UpstreamConversion } from "../data/upstream/importDatabase.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { readSnapshot } from "./stagedRestore.ts";
 
 export type Root = Record<string, unknown>;
@@ -437,7 +437,7 @@ export function record<T>(out: UpstreamConversion, kind: ResourceKindName): T {
 /** Reimports the encoded export using its asset keys and the fixed export time. */
 export function libraryRoundTrip(snapshot: ValidatedSnapshot, options: Partial<UpstreamExportOptions> = {}) {
     const exported = exportOf(snapshot, options);
-    const decoded = decodeUpstreamDatabase(encodeUpstreamDatabase(exported.db), LIMIT) as Root;
+    const decoded = decodeUpstreamSave(encodeUpstreamDatabase(exported.db), LIMIT).database;
     const imported = convertUpstreamDatabase(decoded, {
         cold: new Map(),
         assetKeys: new Set(exported.assetKeys.map((asset) => asset.key)),

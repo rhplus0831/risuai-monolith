@@ -4,7 +4,7 @@ import { gzipSync } from "node:zlib";
 import { Packr } from "msgpackr";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UpstreamFormatError } from "../data/upstream/importContract.ts";
-import { decodeUpstreamDatabase, decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import {
     blockSave,
     chatBlock,
@@ -47,7 +47,7 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-describe("encodeUpstreamDatabase and decodeUpstreamDatabase", () => {
+describe("encodeUpstreamDatabase and decodeUpstreamSave", () => {
     it("preserves Date values when decoding legacy MessagePack saves", async () => {
         const db = {
             characters: [],
@@ -84,13 +84,13 @@ describe("encodeUpstreamDatabase and decodeUpstreamDatabase", () => {
         const encoded = encodeUpstreamDatabase(db);
 
         expect([...encoded.subarray(0, 14)]).toEqual([0, 82, 73, 83, 85, 83, 65, 86, 69, 0, 8, 0x1f, 0x8b, 8]);
-        const decoded = decodeUpstreamDatabase(encoded, LIMIT);
+        const decoded = decodeUpstreamSave(encoded, LIMIT).database;
         expect(decoded).toStrictEqual(db);
         expect(Object.getPrototypeOf(decoded.bytes)).toBe(Uint8Array.prototype);
     });
 
     it("decodes the frozen upstream \\x08 fixture, and encodes it to the same bytes", () => {
-        expect(decodeUpstreamDatabase(FIXTURE, LIMIT)).toStrictEqual(UPSTREAM_FIXTURE_DATABASE);
+        expect(decodeUpstreamSave(FIXTURE, LIMIT).database).toStrictEqual(UPSTREAM_FIXTURE_DATABASE);
 
         vi.useFakeTimers({ now: FIXTURE_MTIME_MS, toFake: ["Date"] });
         expect(encodeUpstreamDatabase(UPSTREAM_FIXTURE_DATABASE)).toEqual(FIXTURE);
@@ -99,7 +99,7 @@ describe("encodeUpstreamDatabase and decodeUpstreamDatabase", () => {
     it("decodes \\x07 (raw MessagePack), reading 64-bit integers as numbers", () => {
         const db = { characters: [{ name: "raw" }], account: undefined, big: 2n ** 40n, small: -(2n ** 40n) };
         // msgpackr writes a BigInt as int64 (0xd3), which its default decode would return as a BigInt.
-        expect(decodeUpstreamDatabase(save(7, packr.pack(db)), LIMIT)).toStrictEqual({
+        expect(decodeUpstreamSave(save(7, packr.pack(db)), LIMIT).database).toStrictEqual({
             characters: [{ name: "raw" }],
             account: undefined,
             big: 2 ** 40,
@@ -110,15 +110,15 @@ describe("encodeUpstreamDatabase and decodeUpstreamDatabase", () => {
     it("decodes \\x09 (gzip from a CompressionStream)", async () => {
         const db = { characters: [{ name: "stream", chats: [{ message: [{ role: "user", data: "안녕" }] }] }] };
 
-        expect(decodeUpstreamDatabase(save(9, await streamGzip(packr.pack(db))), LIMIT)).toStrictEqual(db);
+        expect(decodeUpstreamSave(save(9, await streamGzip(packr.pack(db))), LIMIT).database).toStrictEqual(db);
     });
 });
 
-describe("decodeUpstreamDatabase refusals", () => {
+describe("decodeUpstreamSave refusals", () => {
     it("accepts repeated values but refuses shared object references in legacy saves", () => {
         const settings = { color: "blue" };
         const db = { characters: [], pluginCustomStorage: { left: settings, right: settings } };
-        const normal = decodeUpstreamDatabase(save(7, packr.pack(db)), LIMIT);
+        const normal = decodeUpstreamSave(save(7, packr.pack(db)), LIMIT).database;
         expect(normal).toStrictEqual(db);
         const packed = new Packr({ useRecords: false, structuredClone: true }).pack(db);
         for (const [version, format] of [
@@ -136,9 +136,9 @@ describe("decodeUpstreamDatabase refusals", () => {
 
     it("refuses headerless data and an unknown version, naming the format", () => {
         const packed = packr.pack({ characters: [] });
-        expect(formatError(() => decodeUpstreamDatabase(packed, LIMIT)).format).toBe("headerless");
-        expect(formatError(() => decodeUpstreamDatabase(new Uint8Array(0), LIMIT)).format).toBe("headerless");
-        expect(formatError(() => decodeUpstreamDatabase(save(10, packed), LIMIT)).format).toBe("unknownVersion");
+        expect(formatError(() => decodeUpstreamSave(packed, LIMIT)).format).toBe("headerless");
+        expect(formatError(() => decodeUpstreamSave(new Uint8Array(0), LIMIT)).format).toBe("headerless");
+        expect(formatError(() => decodeUpstreamSave(save(10, packed), LIMIT)).format).toBe("unknownVersion");
     });
 
     it("refuses a truncated or corrupted gzip payload", () => {
@@ -146,11 +146,11 @@ describe("decodeUpstreamDatabase refusals", () => {
         const badCrc = FIXTURE.slice();
         badCrc[badCrc.length - 8] ^= 1;
 
-        expect(formatError(() => decodeUpstreamDatabase(truncated, LIMIT)).format).toBe("gzip");
-        expect(formatError(() => decodeUpstreamDatabase(badCrc, LIMIT)).message).toContain("damaged");
-        expect(
-            formatError(() => decodeUpstreamDatabase(save(8, packr.pack({ characters: [] })), LIMIT)).message,
-        ).toContain("not gzip");
+        expect(formatError(() => decodeUpstreamSave(truncated, LIMIT)).format).toBe("gzip");
+        expect(formatError(() => decodeUpstreamSave(badCrc, LIMIT)).message).toContain("damaged");
+        expect(formatError(() => decodeUpstreamSave(save(8, packr.pack({ characters: [] })), LIMIT)).message).toContain(
+            "not gzip",
+        );
     });
 
     it("refuses a gzip payload whose ISIZE understates a stream that decodes to a database prefix", () => {
@@ -158,33 +158,31 @@ describe("decodeUpstreamDatabase refusals", () => {
         const gzip = gzipSync(new Uint8Array([...packed, ...new Uint8Array(1024 * 1024)]));
         gzip.writeUInt32LE(packed.length, gzip.length - 4);
 
-        expect(
-            formatError(() => decodeUpstreamDatabase(save(8, gzip), { maxDecodedBytes: packed.length })).format,
-        ).toBe("gzip");
+        expect(formatError(() => decodeUpstreamSave(save(8, gzip), { maxDecodedBytes: packed.length })).format).toBe(
+            "gzip",
+        );
     });
 
     it("refuses a database over the decoded-size cap, and accepts one at it", () => {
         const decodedBytes = packr.pack(UPSTREAM_FIXTURE_DATABASE).length;
         const raw = save(7, packr.pack(UPSTREAM_FIXTURE_DATABASE));
 
-        expect(decodeUpstreamDatabase(FIXTURE, { maxDecodedBytes: decodedBytes }).characters).toHaveLength(2);
-        expect(
-            formatError(() => decodeUpstreamDatabase(FIXTURE, { maxDecodedBytes: decodedBytes - 1 })).message,
-        ).toContain("over the limit");
-        expect(decodeUpstreamDatabase(raw, { maxDecodedBytes: decodedBytes }).characters).toHaveLength(2);
-        expect(formatError(() => decodeUpstreamDatabase(raw, { maxDecodedBytes: decodedBytes - 1 })).format).toBe(
-            "raw",
+        expect(decodeUpstreamSave(FIXTURE, { maxDecodedBytes: decodedBytes }).database.characters).toHaveLength(2);
+        expect(formatError(() => decodeUpstreamSave(FIXTURE, { maxDecodedBytes: decodedBytes - 1 })).message).toContain(
+            "over the limit",
         );
+        expect(decodeUpstreamSave(raw, { maxDecodedBytes: decodedBytes }).database.characters).toHaveLength(2);
+        expect(formatError(() => decodeUpstreamSave(raw, { maxDecodedBytes: decodedBytes - 1 })).format).toBe("raw");
     });
 
     it("refuses damaged MessagePack and a root that is not an object with a characters list", () => {
         const packed = packr.pack({ characters: [] });
 
         expect(
-            formatError(() => decodeUpstreamDatabase(save(7, packed.subarray(0, packed.length - 1)), LIMIT)).message,
+            formatError(() => decodeUpstreamSave(save(7, packed.subarray(0, packed.length - 1)), LIMIT)).message,
         ).toContain("MessagePack");
         for (const root of [[{ characters: [] }], { characters: {} }, { name: "no list" }, "text"]) {
-            expect(formatError(() => decodeUpstreamDatabase(save(7, packr.pack(root)), LIMIT)).message).toContain(
+            expect(formatError(() => decodeUpstreamSave(save(7, packr.pack(root)), LIMIT)).message).toContain(
                 "not a RisuAI database",
             );
         }
@@ -285,19 +283,25 @@ describe("self-contained block saves", () => {
             pluginCustomStorage: { plugin: { enabled: true, values: [1, null, "text"] } },
             username: "User",
         };
-        const legacy = decodeUpstreamDatabase(encodeUpstreamDatabase(db), LIMIT);
+        const legacy = decodeUpstreamSave(encodeUpstreamDatabase(db), LIMIT).database;
         expect(legacy).toStrictEqual(db);
-        const decoded = decodeUpstreamDatabase(encodeBlockSave(db, { compression: (name) => name !== "root" }), LIMIT);
+        const decoded = decodeUpstreamSave(
+            encodeBlockSave(db, { compression: (name) => name !== "root" }),
+            LIMIT,
+        ).database;
         expect(decoded).toStrictEqual(legacy);
         expect(decoded).not.toHaveProperty("loadouts");
     });
 
-    it("returns SaveKV namespaces separately, leaves legacy kv empty, and exposes only the database through decodeUpstreamDatabase", async () => {
+    it("keeps SaveKV namespaces separate from the database and leaves legacy kv empty", async () => {
         const db = { characters: [], botPresets: [{ name: "Preset" }], botPresetsId: 0 };
         const kv = { "plugin:notes": { greeting: "안녕" }, 설정: { enabled: true, values: [1, 2] } };
         const bytes = encodeBlockSave(db, { kv });
         expect(decodeUpstreamSave(bytes, LIMIT)).toStrictEqual({ database: db, kv });
-        expect(decodeUpstreamDatabase(bytes, LIMIT)).toStrictEqual(db);
+        expect(decodeUpstreamSave(bytes, { ...LIMIT, omitKvValues: true })).toStrictEqual({
+            database: db,
+            kv: { "plugin:notes": undefined, 설정: undefined },
+        });
         const packed = packr.pack(db);
         for (const legacy of [save(7, packed), encodeUpstreamDatabase(db), save(9, await streamGzip(packed))]) {
             expect(decodeUpstreamSave(legacy, LIMIT)).toStrictEqual({ database: db, kv: {} });
@@ -352,7 +356,7 @@ describe("self-contained block saves", () => {
         // Keeping an empty block before config makes its stored bytes count toward later blocks too.
         const charge = 7 + Buffer.byteLength("root") + rootData.length + empty.length + config.length;
         const bytes = blockSave(root, empty, config);
-        expect(decodeUpstreamDatabase(bytes, { maxDecodedBytes: charge })).toStrictEqual(db);
+        expect(decodeUpstreamSave(bytes, { maxDecodedBytes: charge }).database).toStrictEqual(db);
         expect(formatError(() => decodeUpstreamSave(bytes, { maxDecodedBytes: charge - 1 }))).toMatchObject({
             format: "block",
             message: expect.stringMatching(/over the limit/i),

@@ -167,11 +167,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return prototype === Object.prototype || prototype === null;
 }
 
-/** Decodes only the database from `database.risudat`, without its separate SaveKV namespaces. */
-export function decodeUpstreamDatabase(bytes: Uint8Array, options: { maxDecodedBytes: number }): UpstreamDatabase {
-    return decodeUpstreamSave(bytes, { ...options, omitKvValues: true }).database;
-}
-
 /**
  * Decodes `database.risudat` and its SaveKV namespaces (empty for legacy saves). With `omitKvValues`,
  * each namespace is still validated but only its name is kept, with value `undefined`. Throws
@@ -597,7 +592,7 @@ function* databaseChunks(value: unknown): Generator<Uint8Array> {
 }
 
 /** Version 8 header followed by one gzip member, with backpressure and a compressed-byte cap. */
-export async function writeUpstreamDatabase(db: unknown, file: string, maxBytes: number): Promise<number> {
+export async function writeUpstreamDatabase(db: unknown, file: string, maxBytes: number): Promise<void> {
     let size = HEADER_BYTES;
     const reject = () => new ArchiveRejectedError("The database is too large for a RisuAI backup");
     if (size > maxBytes) throw reject();
@@ -633,7 +628,6 @@ export async function writeUpstreamDatabase(db: unknown, file: string, maxBytes:
             }),
             createWriteStream(file, { flags: "a" }),
         );
-        return size;
     } catch (error) {
         await fs.rm(file, { force: true }).catch(() => {});
         throw error;

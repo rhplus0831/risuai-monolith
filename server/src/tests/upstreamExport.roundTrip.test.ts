@@ -6,7 +6,7 @@ import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
 import type { ValidatedSnapshot } from "../data/resourceStore.ts";
 import type { UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
 import { convertUpstreamDatabase } from "../data/upstream/importDatabase.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import {
     characterNamed,
     chatsOf,
@@ -30,7 +30,7 @@ const byKey = (a: { key: string }, b: { key: string }) => a.key.localeCompare(b.
 /** Export → encode → decode → convert. */
 function roundTrip(snapshot: ValidatedSnapshot, options: Partial<UpstreamExportOptions> = {}) {
     const exported = exportOf(snapshot, options);
-    const decoded = decodeUpstreamDatabase(encodeUpstreamDatabase(exported.db), LIMIT);
+    const decoded = decodeUpstreamSave(encodeUpstreamDatabase(exported.db), LIMIT).database;
     return { exported, decoded: decoded as Root, imported: convertUpstreamDatabase(decoded) };
 }
 

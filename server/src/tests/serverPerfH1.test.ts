@@ -38,7 +38,7 @@ import {
 import { createSnapshotManager } from "../data/snapshots.ts";
 import { runUpstreamExportWorker } from "../data/upstream/exportRunner.ts";
 import { stageUpstreamExport } from "../data/upstream/exportStage.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase, writeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase, writeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { assetVerification } from "../http/assetVerification.ts";
 import { createGenerationJobs } from "../jobs/generationJobs.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
@@ -810,16 +810,18 @@ it("streams upstream MessagePack compatibly and removes a partially written over
         array: [undefined, null, false, -17, 65536, 1.25, long],
         maps: { outer: { inner: { text: "한글", absent: undefined } } },
     };
-    const bytes = await writeUpstreamDatabase(payload, file, 128 * 1024);
-    expect(bytes).toBe(statSync(file).size);
-    const decoded = decodeUpstreamDatabase(readFileSync(file), { maxDecodedBytes: 1024 * 1024 });
-    const legacy = decodeUpstreamDatabase(encodeUpstreamDatabase({ ...payload, dict: { ...dict } }), {
-        maxDecodedBytes: 1024 * 1024,
-    });
+    await writeUpstreamDatabase(payload, file, 128 * 1024);
+    const bytes = statSync(file).size;
+    const limit = { maxDecodedBytes: 1024 * 1024 };
+    const decoded = decodeUpstreamSave(readFileSync(file), limit).database;
+    const legacy = decodeUpstreamSave(encodeUpstreamDatabase({ ...payload, dict: { ...dict } }), limit).database;
     expect(decoded).toEqual(legacy);
     expect(decoded).toEqual(payload);
+    const exact = path.join(path.dirname(file), "exact.risudat");
+    await writeUpstreamDatabase(payload, exact, bytes);
+    expect(statSync(exact).size).toBe(bytes);
     const rejected = path.join(path.dirname(file), "rejected.risudat");
-    await expect(writeUpstreamDatabase(payload, rejected, 12)).rejects.toBeInstanceOf(ArchiveRejectedError);
+    await expect(writeUpstreamDatabase(payload, rejected, bytes - 1)).rejects.toBeInstanceOf(ArchiveRejectedError);
     expect(existsSync(rejected)).toBe(false);
 });
 

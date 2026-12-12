@@ -114,8 +114,6 @@ export type UpstreamExportOptions = {
     includeSecrets: boolean;
     /** The chat the tab has open: its character's `chatPage` points at it (0 for every other one). */
     selectedChat?: { characterId: string; chatId: string };
-    /** Whether an asset exists; a referenced asset that does not is reported in `missing`. */
-    hasAsset?: (key: string) => boolean;
     /** The current time (default `Date.now()`), for the trash times. */
     now?: number;
 };
@@ -123,7 +121,7 @@ export type UpstreamExportOptions = {
 export type UpstreamExport = {
     /** The upstream flat `Database`, plain data for `writeUpstreamDatabase`. */
     db: Record<string, unknown>;
-    /** The referenced assets to write as records (the existing ones when `hasAsset` is given). */
+    /** All referenced assets, in first-reference order. */
     assetKeys: UpstreamAssetReference[];
     report: UpstreamExportReport;
 };
@@ -313,7 +311,7 @@ const SLOT_NESTED_FIELDS: Partial<Record<CredentialSlotName, [string, string]>> 
  * Synchronously projects validated snapshot rows and chat tables into a detached upstream database,
  * referenced assets, and `shared/upstreamExportReport.ts`'s report. Rows are parsed here
  * so repairs cannot affect the store copy. Missing requested selections fall back to the first record
- * and are reported; `hasAsset` moves absent references into `report.missing`.
+ * and are reported. The route checks the files and fills `report.missing` and `report.counts.assets`.
  * `server/src/data/databaseProjection.ts` supplies the same settings/persona/character projection
  * used by jobs; `server/src/data/upstream/risuSave.ts` encodes the result as `database.risudat`.
  * Cleanup precedes the final `formatversion: 5` assignment. Secret filtering clears known credential
@@ -509,16 +507,6 @@ export function buildUpstreamDatabase(
     }
     db.formatversion = 5;
 
-    const assets = collectUpstreamAssetReferences(db);
-    const assetKeys: UpstreamAssetReference[] = [];
-    for (const asset of assets) {
-        if (options.hasAsset && !options.hasAsset(asset.key)) {
-            report.missing.push(asset);
-        } else {
-            assetKeys.push(asset);
-        }
-    }
-
     const characters = db.characters as Root[];
     report.counts.characters = characters.length;
     report.counts.groups = characters.filter((entry) => entry.type === "group").length;
@@ -531,8 +519,7 @@ export function buildUpstreamDatabase(
     report.counts.personas = personas.length;
     report.counts.modules = modules.length;
     report.counts.plugins = plugins.length;
-    report.counts.assets = assetKeys.length;
-    return { db, assetKeys, report };
+    return { db, assetKeys: collectUpstreamAssetReferences(db), report };
 }
 
 // ---------------------------------------------------------------------------------------------

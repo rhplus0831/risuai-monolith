@@ -496,7 +496,7 @@ describe("convertUpstreamDatabase: cold storage", () => {
 
     it("keeps the stub (name, image, one empty chat) when the payload is absent, unreadable, mismatched, or refused", () => {
         const payloads = cold();
-        payloads.set(K.absent, { ok: false, reason: "invalidJson" });
+        payloads.set(K.absent, { ok: false });
         const db = fixture();
         (db.characters as unknown[]).push(
             { chaId: "x", name: "Mismatch", image: "assets/x.png", coldstorage: K.chatArray, chats: [] },
@@ -649,8 +649,8 @@ describe("convertUpstreamDatabase: cold storage", () => {
                             trash: [],
                         }),
                     ],
-                    ["big", { ok: false, reason: "tooLarge" }],
-                    ["broken", { ok: false, reason: "invalidJson" }],
+                    ["big", { ok: false }],
+                    ["broken", { ok: false }],
                     ["legacy", ok("must not recover badJson")],
                 ]),
             },

@@ -18,7 +18,7 @@ import { UPSTREAM_IMPORT_PREPARE_PATH } from "../../../shared/upstreamBackup.ts"
 import { upstreamAssetRecordName } from "../data/upstream/archive.ts";
 import type { UpstreamImportRunner } from "../data/upstream/importRunner.ts";
 import { stageUpstreamImport } from "../data/upstream/importStage.ts";
-import { decodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave } from "../data/upstream/risuSave.ts";
 import * as projection from "../data/upstream/exportDatabase.ts";
 import { runUpstreamExportWorker } from "../data/upstream/exportRunner.ts";
 import { stageUpstreamExport } from "../data/upstream/exportStage.ts";
@@ -155,7 +155,7 @@ async function download(s: ResourceTestClient, token: string): Promise<Uint8Arra
     return new Uint8Array(await res.arrayBuffer());
 }
 const decode = (record: { data: Buffer }) =>
-    decodeUpstreamDatabase(record.data, { maxDecodedBytes: 64 * 1024 * 1024 }) as Record<string, any>;
+    decodeUpstreamSave(record.data, { maxDecodedBytes: 64 * 1024 * 1024 }).database;
 
 describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
     it.each(["abc", "0"])("refuses server creation with RISU_UPSTREAM_EXPORT_HEAP_MB=%s", async (heapMb) => {
@@ -296,10 +296,12 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
         const db = decode(records[1]);
         expect(db.formatversion).toBe(5);
         const [alice] = db.characters;
-        expect(alice.chaId).toBe("alice");
-        expect(alice.image).toBe("assets/alice.png");
-        expect(alice.chats.map((chat: any) => chat.name)).toEqual(["First", "Second"]);
-        expect(alice.chatPage).toBe(1);
+        expect(alice).toMatchObject({
+            chaId: "alice",
+            image: "assets/alice.png",
+            chats: [{ name: "First" }, { name: "Second" }],
+            chatPage: 1,
+        });
         expect(staged(s)).toEqual([]);
 
         // The token is used up by the download.
@@ -360,7 +362,7 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
             base64image: input,
             character_base64image: Buffer.from("style").toString("base64"),
         });
-        expect(db.wavespeedImage.reference_base64image).toBe(input);
+        expect(db.wavespeedImage).toHaveProperty("reference_base64image", input);
         expect(records.map((r) => r.name)).toEqual(["input.png", "style.png", "database.risudat"]);
         const saved = await (await s.get("memoryTranslateMedia", "main")).json();
         expect(saved).toHaveProperty("data.NAIImgConfig.base64image", "");
@@ -442,7 +444,7 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
             const records = parseArchive(await download(s, token));
             expect(records.map((record) => record.name)).toEqual(["plugin-only.png", "database.risudat"]);
             expect(records[0].data.toString()).toBe("original assets/plugin-only.png");
-            expect(decode(records[1]).pluginCustomStorage.galleryPlugin).toBe(value);
+            expect(decode(records[1]).pluginCustomStorage).toHaveProperty("galleryPlugin", value);
         },
     );
 
@@ -457,11 +459,13 @@ describe("POST /api/backups/export-upstream/prepare and GET /download", () => {
             type: "character",
             image: "assets/kept.png",
             additionalAssets: [
+                ["bg", "assets/bg.png", "png"],
                 ["db", "assets/database.risudat", "risudat"],
                 ["bom", "assets/﻿portrait.png", "png"],
             ],
         });
         const { token, report } = await prepare(s);
+        expect(report.missing).toEqual([{ key: "assets/bg.png", owner: "Bob", role: "additional" }]);
         expect(report.excluded).toContainEqual({
             code: "asset-names",
             count: 2,

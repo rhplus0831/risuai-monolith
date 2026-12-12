@@ -100,8 +100,8 @@ export async function stageUpstreamImport(
 
         onProgress("convert", 0, 1);
         const report = createUpstreamImportReport();
-        for (const ignored of plan.ignored) {
-            addUpstreamReportEntry(report.excluded, "asset-name-invalid", ignored.name);
+        for (const name of plan.ignoredAssetNames) {
+            addUpstreamReportEntry(report.excluded, "asset-name-invalid", name);
         }
         for (const namespace of Object.keys(decoded.kv)) {
             addUpstreamReportEntry(report.excluded, "savekv-namespace", namespace);

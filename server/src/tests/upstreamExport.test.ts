@@ -12,7 +12,7 @@ import { collectAssetReferences, collectUpstreamAssetReferences } from "../data/
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { buildUpstreamDatabase, type UpstreamExportOptions } from "../data/upstream/exportDatabase.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { memoryRecords, projectionHistory, writeMemory } from "./memoryFixtures.ts";
 import {
     characterNamed,
@@ -840,14 +840,13 @@ describe("buildUpstreamDatabase: characters and chats", () => {
 });
 
 describe("buildUpstreamDatabase: assets", () => {
-    it("collects every referenced asset once by role and moves the absent ones to missing", async () => {
-        const { assetKeys, report } = exportOf(await snapshotOf(), {
-            hasAsset: (key) => key !== "assets/bg.png",
-        });
+    it("collects each referenced asset once and leaves the inventory check to the route", async () => {
+        const { assetKeys, report } = exportOf(await snapshotOf());
         const byKey = Object.fromEntries(assetKeys.map((asset) => [asset.key, asset]));
         expect(byKey).toMatchObject({
             "assets/alice.png": { owner: "Alice", role: "profile" },
             "assets/happy.png": { owner: "Alice", role: "emotion" },
+            "assets/bg.png": { owner: "Alice", role: "additional" },
             "assets/voice.wav": { owner: "Alice", role: "vits" },
             "assets/cc.png": { owner: "Alice", role: "ccAsset" },
             "assets/ref.wav": { owner: "Alice", role: "sovitsReference" },
@@ -864,9 +863,10 @@ describe("buildUpstreamDatabase: assets", () => {
             "assets/module.png": { owner: "Mod", role: "module" },
             "assets/module-icon.png": { owner: "Mod", role: "moduleIcon" },
         });
-        expect(Object.keys(byKey)).toHaveLength(16);
-        expect(report.missing).toEqual([{ key: "assets/bg.png", owner: "Alice", role: "additional" }]);
-        expect(report.counts.assets).toBe(16);
+        expect(Object.keys(byKey)).toHaveLength(17);
+        expect(assetKeys).toHaveLength(17);
+        expect(report.missing).toEqual([]);
+        expect(report.counts.assets).toBe(0);
     });
 
     it("walks only assets/ keys and dedups a key referenced twice, keeping the first owner", () => {
@@ -913,7 +913,6 @@ describe("buildUpstreamDatabase: purity", () => {
             ...SELECT_A,
             includeSecrets: true,
             selectedChat: { characterId: "c1", chatId: "k1" },
-            hasAsset: () => true,
         };
         const optionsBefore = JSON.stringify(options);
         const first = buildUpstreamDatabase(snapshot.rows, snapshot, options);
@@ -927,9 +926,9 @@ describe("buildUpstreamDatabase: purity", () => {
         expect((second.db.characters as Root[])[0].name).toBe("Alice");
     });
 
-    it("encodes to bytes `decodeUpstreamDatabase` decodes back to the same database", async () => {
+    it("encodes to bytes `decodeUpstreamSave` decodes back to the same database", async () => {
         const { db } = exportOf(await snapshotOf(), { includeSecrets: true });
-        const decoded = decodeUpstreamDatabase(encodeUpstreamDatabase(db), LIMIT);
+        const decoded = decodeUpstreamSave(encodeUpstreamDatabase(db), LIMIT).database;
         expect(decoded).toEqual(JSON.parse(JSON.stringify(db)));
     });
 });

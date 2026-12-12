@@ -52,12 +52,6 @@ export function upstreamAssetRecordName(key: string): string | null {
     return name;
 }
 
-export type UpstreamIgnoredRecord = {
-    name: string;
-    /** The name has no storage location (`resolveStorageKey`), for example too long. */
-    reason: "invalidAssetKey";
-};
-
 /**
  * One cold-storage key and its records in archive order: both name forms of one key can occur. Read
  * it with `readColdEntry`.
@@ -76,7 +70,8 @@ export type UpstreamArchivePlan = {
     }[];
     /** Cold-storage payloads by their key (the UUID as written, which the database's pointers name). */
     cold: UpstreamColdEntry[];
-    ignored: UpstreamIgnoredRecord[];
+    /** Asset names with no storage location (`resolveStorageKey`), for example too long. */
+    ignoredAssetNames: string[];
 };
 
 /**
@@ -120,7 +115,7 @@ export async function planUpstreamArchive(
     let database: ArchiveRecord | null = null;
     const assets: UpstreamArchivePlan["assets"] = [];
     const coldByKey = new Map<string, ArchiveRecord[]>();
-    const ignored: UpstreamIgnoredRecord[] = [];
+    const ignoredAssetNames: string[] = [];
     for (const record of records) {
         if (record.name === UPSTREAM_DATABASE_RECORD) {
             database = record;
@@ -139,7 +134,7 @@ export async function planUpstreamArchive(
         const key = "assets/" + record.name;
         const target = resolveStorageKey(savePath, key);
         if (target === null) {
-            ignored.push({ name: record.name, reason: "invalidAssetKey" });
+            ignoredAssetNames.push(record.name);
             continue;
         }
         assets.push({ record, key, target });
@@ -148,7 +143,7 @@ export async function planUpstreamArchive(
         throw new ArchiveRejectedError("The backup holds no database (database.risudat)");
     }
     const cold = [...coldByKey].map(([key, list]) => ({ key, records: list }));
-    return { database, assets, cold, ignored };
+    return { database, assets, cold, ignoredAssetNames };
 }
 
 /**
@@ -157,15 +152,13 @@ export async function planUpstreamArchive(
  * `pluginValue` prefers the last plugin record; for a single record both hold the same value.
  */
 export type ColdRecordResult =
-    | { ok: true; kind: "data" | "plugin"; value: unknown; pluginValue: unknown }
-    /** `tooLarge`: over the cap, never read. `invalidJson`: not JSON. */
-    | { ok: false; reason: "tooLarge" | "invalidJson" };
+    { ok: true; kind: "data" | "plugin"; value: unknown; pluginValue: unknown } | { ok: false };
 
 /**
  * Reads and parses one cold-storage payload, as upstream's restore does (`TextDecoder`, so a BOM is
  * dropped and invalid UTF-8 replaced, then `JSON.parse`). Any JSON value is accepted and classified
- * as data or plugin storage. A record over `cap` bytes or unparsable is reported in the result, not
- * thrown; a read error of the file still throws.
+ * as data or plugin storage. Oversized records are skipped without reading. Both oversized and
+ * unparsable records return `{ ok: false }`. File read errors still throw.
  */
 export async function readColdRecord(
     handle: FileHandle,
@@ -173,14 +166,14 @@ export async function readColdRecord(
     cap: number = MAX_COLD_RECORD_BYTES,
 ): Promise<ColdRecordResult> {
     if (record.length > cap) {
-        return { ok: false, reason: "tooLarge" };
+        return { ok: false };
     }
     const text = new TextDecoder().decode(await readRecord(handle, record));
     let value: unknown;
     try {
         value = JSON.parse(text);
     } catch {
-        return { ok: false, reason: "invalidJson" };
+        return { ok: false };
     }
     const data =
         Array.isArray(value) ||
@@ -192,14 +185,13 @@ export async function readColdRecord(
  * The payloads of one cold-storage key. Upstream writes data records in archive order, then restores
  * queued plugin records for referenced plugin keys. `value` keeps the last accepted data record,
  * falling back to the last plugin record; `pluginValue` prefers the last plugin record, falling back
- * to data. `kind` describes `value`. When none is accepted, returns the last record's failure.
+ * to data. `kind` describes `value`. When none is accepted, references count as `cold-missing`.
  */
 export async function readColdEntry(
     handle: FileHandle,
     entry: UpstreamColdEntry,
     cap: number = MAX_COLD_RECORD_BYTES,
 ): Promise<ColdRecordResult> {
-    let last: ColdRecordResult | null = null;
     let data: Extract<ColdRecordResult, { ok: true }> | undefined;
     let plugin: Extract<ColdRecordResult, { ok: true }> | undefined;
     for (let i = entry.records.length - 1; i >= 0; i--) {
@@ -213,13 +205,11 @@ export async function readColdEntry(
             if (data && plugin) {
                 break;
             }
-        } else {
-            last ??= result;
         }
     }
     const selected = data ?? plugin;
     if (selected) {
         return { ...selected, pluginValue: plugin ? plugin.value : selected.value };
     }
-    return last ?? { ok: false, reason: "invalidJson" };
+    return { ok: false };
 }

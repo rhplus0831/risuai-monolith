@@ -2,7 +2,7 @@
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { COLLECTION_KIND, SECTION_KIND } from "../../../shared/sections.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import {
     characterNamed,
     converted,
@@ -90,7 +90,7 @@ describe("buildUpstreamDatabase: credentials", () => {
         const snapshot = await snapshotOf();
         const { db, report } = exportOf(snapshot);
         const bytes = encodeUpstreamDatabase(db);
-        const decodedText = JSON.stringify(decodeUpstreamDatabase(bytes, LIMIT));
+        const decodedText = JSON.stringify(decodeUpstreamSave(bytes, LIMIT).database);
         const raw = Buffer.from(bytes).toString("latin1");
         const payload = payloadText(bytes);
         for (const key of Object.values(KEYS)) {
@@ -144,7 +144,7 @@ describe("buildUpstreamDatabase: credentials", () => {
         const snapshot = await snapshotOf();
         const { db, report } = exportOf(snapshot, { includeSecrets: true });
         const bytes = encodeUpstreamDatabase(db);
-        const decodedText = JSON.stringify(decodeUpstreamDatabase(bytes, LIMIT));
+        const decodedText = JSON.stringify(decodeUpstreamSave(bytes, LIMIT).database);
         const payload = payloadText(bytes);
         for (const key of PLACED_WITH_SECRETS) {
             expect(decodedText, key).toContain(key);

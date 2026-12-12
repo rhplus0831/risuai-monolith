@@ -44,7 +44,7 @@ import os from "node:os";
 import path from "node:path";
 import { indexArchive, readRecord } from "../../server/src/data/archive.ts";
 import { stageUpstreamImport } from "../../server/src/data/upstream/importStage.ts";
-import { decodeUpstreamDatabase, encodeUpstreamDatabase } from "../../server/src/data/upstream/risuSave.ts";
+import { decodeUpstreamSave, encodeUpstreamDatabase } from "../../server/src/data/upstream/risuSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "../../server/src/tests/fixtures/upstream/database.ts";
 import { buildArchive, createResourceTestClient } from "../../server/src/tests/testSupport.ts";
 import { PROMPT_PRESET_FIELDS } from "../../shared/presets.ts";
@@ -192,7 +192,10 @@ async function readBin(upstream, file, { keepAssets = false, detailed = false } 
         if (databases.length !== 1) return { problems, records: records.length, cold: cold.length, assets };
         if (databases[0].length > MAX_DECODED_BYTES) throw new Error("database record exceeds the decode limit");
         const bytes = await readRecord(handle, databases[0]);
-        const ours = decodeUpstreamDatabase(bytes, { maxDecodedBytes: MAX_DECODED_BYTES });
+        const { database: ours } = decodeUpstreamSave(bytes, {
+            maxDecodedBytes: MAX_DECODED_BYTES,
+            omitKvValues: true,
+        });
         const decoded = await runPhase(upstream.harness, "decode", () =>
             upstream.decodeRisuSave(new Uint8Array(bytes)),
         );
@@ -726,7 +729,9 @@ function compareWithLibrary(library, exported, { includeSecrets, rawBytes }) {
     }
     const second = out.get(SECOND);
     expect(second?.chatPage === 1, "chatPage does not name the selected chat");
-    expect(same(orderOf(exported.characterOrder), orderOf(library.characterOrder)), "characterOrder differs");
+    // Import archives the group with its chats and removes its id from the active order.
+    const expectedOrder = orderOf(library.characterOrder).filter((entry) => entry !== FIXTURE_GROUP);
+    expect(same(orderOf(exported.characterOrder), expectedOrder), "characterOrder differs");
 
     expect(
         JSON.stringify(exported.botPresets?.map((p) => p.name)) ===

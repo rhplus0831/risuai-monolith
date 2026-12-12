@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ArchiveRejectedError } from "../data/archive.ts";
 import {
     planUpstreamArchive,
@@ -79,7 +79,7 @@ describe("planUpstreamArchive", () => {
             ["assets/b.png", path.join(savePath, "assets", "b.png")],
             ["assets/coldstorage_notauuid.json", path.join(savePath, "assets", "coldstorage_notauuid.json")],
         ]);
-        expect(result.ignored).toEqual([]);
+        expect(result.ignoredAssetNames).toEqual([]);
     });
 
     it("keeps every record of a cold-storage key written under both names, in archive order", async () => {
@@ -93,7 +93,7 @@ describe("planUpstreamArchive", () => {
             `coldstorage_${COLD_A}.json`,
             `${COLD_A}.json`,
         ]);
-        expect(result.ignored).toEqual([]);
+        expect(result.ignoredAssetNames).toEqual([]);
     });
 
     it("ignores and lists an asset name that has no storage location", async () => {
@@ -104,7 +104,7 @@ describe("planUpstreamArchive", () => {
             ["database.risudat", "DB"],
         ]);
         expect(result.assets.map((asset) => asset.key)).toEqual(["assets/ok.png"]);
-        expect(result.ignored).toEqual([{ name: long, reason: "invalidAssetKey" }]);
+        expect(result.ignoredAssetNames).toEqual([long]);
     });
 
     it("refuses a Risu Account backup before any other problem", async () => {
@@ -229,7 +229,7 @@ const data = (value: unknown) => ({ ok: true, kind: "data", value, pluginValue: 
 const plugin = (value: unknown) => ({ ok: true, kind: "plugin", value, pluginValue: value });
 
 describe("readColdRecord", () => {
-    async function readCold(data: Uint8Array | string, cap?: number) {
+    async function readCold(data: Uint8Array | string) {
         const name = `coldstorage_${COLD_A}.json`;
         return withArchive(
             [
@@ -238,7 +238,7 @@ describe("readColdRecord", () => {
             ],
             async (handle) => {
                 const { cold } = await planUpstreamArchive(handle, savePath);
-                return readColdRecord(handle, cold[0].records[0], cap);
+                return readColdRecord(handle, cold[0].records[0]);
             },
         );
     }
@@ -253,12 +253,31 @@ describe("readColdRecord", () => {
         expect(await readCold("﻿[]")).toEqual(data([]));
     });
 
-    it("reports an oversized or unparsable payload instead of throwing and reads any other JSON as plugin storage", async () => {
+    it("skips oversized records without reading them and accepts the exact byte limit", async () => {
         const payload = JSON.stringify({ message: [] });
-        expect(await readCold(payload, payload.length - 1)).toEqual({ ok: false, reason: "tooLarge" });
-        expect(await readCold(payload, payload.length)).toEqual(data({ message: [] }));
-        expect(await readCold("{not json")).toEqual({ ok: false, reason: "invalidJson" });
-        expect(await readCold("")).toEqual({ ok: false, reason: "invalidJson" });
+        await withArchive(
+            [
+                [`${COLD_A}.json`, payload],
+                ["database.risudat", "DB"],
+            ],
+            async (handle) => {
+                const { cold } = await planUpstreamArchive(handle, savePath);
+                const record = cold[0].records[0];
+                const read = vi.spyOn(handle, "read");
+                try {
+                    expect(await readColdRecord(handle, record, payload.length - 1)).toEqual({ ok: false });
+                    expect(read).not.toHaveBeenCalled();
+                    expect(await readColdRecord(handle, record, payload.length)).toEqual(data({ message: [] }));
+                } finally {
+                    read.mockRestore();
+                }
+            },
+        );
+    });
+
+    it("rejects unparsable payloads and reads any other JSON as plugin storage", async () => {
+        expect(await readCold("{not json")).toEqual({ ok: false });
+        expect(await readCold("")).toEqual({ ok: false });
         expect(await readCold('{"other":1}')).toEqual(plugin({ other: 1 }));
         expect(await readCold("null")).toEqual(plugin(null));
     });
@@ -289,9 +308,9 @@ describe("readColdEntry", () => {
         );
     });
 
-    it("reports the last record's failure when none is valid", async () => {
-        expect(await readEntry(["{", "[1,2,3]"], 3)).toEqual({ ok: false, reason: "tooLarge" });
-        expect(await readEntry(["[1,2,3]", "{"], 3)).toEqual({ ok: false, reason: "invalidJson" });
+    it("reports failure in either order when no record is valid", async () => {
+        expect(await readEntry(["{", "[1,2,3]"], 3)).toEqual({ ok: false });
+        expect(await readEntry(["[1,2,3]", "{"], 3)).toEqual({ ok: false });
     });
 
     it("keeps an earlier plugin value beside later data and uses the last plugin value when there is no data", async () => {
