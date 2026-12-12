@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 // The plugin `setDatabase` host setter over the settings records. A forwarded key of
@@ -12,14 +13,16 @@ import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
 const captured = vi.hoisted(() => ({
     api: null as null | Record<string, any>,
-    confirm: [] as ((v: boolean) => void)[],
+    confirm: vi.fn<() => Promise<boolean>>(async () => {
+        throw new Error("Unexpected plugin confirmation");
+    }),
 }));
 
 vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertConfirm: vi.fn(() => new Promise<boolean>((resolve) => captured.confirm.push(resolve))),
+        alertConfirm: captured.confirm,
     }),
 );
 vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
@@ -47,6 +50,26 @@ import { seedPluginPermissions } from "./permissionStore";
 
 unloadGuestsAfterEach(loadV3Plugins);
 
+function holdConfirmation() {
+    const shown = deferred();
+    const answer = deferred<boolean>();
+    captured.confirm.mockImplementationOnce(() => {
+        shown.resolve();
+        return answer.promise;
+    });
+    return {
+        async waitFor(write: Promise<unknown>) {
+            onTestFinished(async () => {
+                answer.resolve(false);
+                await Promise.allSettled([write]);
+            });
+            await Promise.race([shown.promise, write]);
+            expect(captured.confirm).toHaveBeenCalledTimes(1);
+        },
+        accept: () => answer.resolve(true),
+    };
+}
+
 const seedGrants = () =>
     seedPluginPermissions({
         id: "main",
@@ -73,7 +96,7 @@ beforeEach(async () => {
     // The write-only `llmSecrets` state: an empty masked record and no queued credential write.
     llmSecretState.queue.splice(0);
     setMaskedSecrets(maskSecrets({}, "llmSecrets"));
-    captured.confirm.length = 0;
+    captured.confirm.mockReset();
     seedGrants();
     // The records installed as the app installs them (there is no whole-database aggregate).
     installFlatDatabase({
@@ -131,8 +154,7 @@ describe("the plugin setDatabase host setter", () => {
                     ? { realArg: { text: "default", count: 0, choice: "c", changed: 3, removedChoice: "c" } }
                     : {}),
             };
-            const { alertConfirm } = await import("src/ts/alert");
-            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            captured.confirm.mockResolvedValueOnce(true);
             await captured.api!.setDatabase({ plugins: [incoming] });
             expect(settings.plugins.find((plugin) => plugin.name === "configured")!.realArg).toEqual({
                 text: "saved",
@@ -221,20 +243,21 @@ describe("the plugin setDatabase host setter", () => {
     });
 
     it("awaits the plugin install prompt before assigning anything, and every field lands in the presets selected at the call", async () => {
+        const prompt = holdConfirmation();
         const pending = captured.api!.setDatabase({
             temperature: 91,
             plugins: [{ name: "installed-via-plugin", script: "", version: "3.0" }],
             maxContext: 9100,
         });
         // The prompt is open: nothing has been assigned, whatever the key order.
-        await vi.waitFor(() => expect(captured.confirm).toHaveLength(1));
+        await prompt.waitFor(pending);
         expect(preset("a")).toMatchObject({ temperature: 80 });
         expect(mainProfile("a")).toMatchObject({ maxContext: 4000 });
 
         // The user switches both presets while the prompt is open, then accepts.
         changeToPreset("b");
         selectModelPreset("b");
-        captured.confirm[0](true);
+        prompt.accept();
         await pending;
 
         expect(preset("a")).toMatchObject({ temperature: 91 });
@@ -249,19 +272,19 @@ describe("the plugin setDatabase host setter", () => {
         const presets = JSON.parse(JSON.stringify(settings.presets));
         const survivingModels = JSON.parse(JSON.stringify(settings.modelPresets.filter((entry) => entry.id === "b")));
         const profiles = JSON.parse(JSON.stringify(settings.modelProfiles));
+        const prompt = holdConfirmation();
         const pending = captured.api!.setDatabase({
             theme: "from-plugin",
             plugins: [{ name: "installed-via-plugin", script: "", version: "3.0" }],
             temperature: 91,
             maxContext: 9100,
         });
-        const rejected = expect(pending).rejects.toBeInstanceOf(MutationTargetGoneError);
-        await vi.waitFor(() => expect(captured.confirm).toHaveLength(1));
+        await prompt.waitFor(pending);
 
         expect(removeModelPreset("a")).toBe(true);
         expect(selection.modelPresetId).toBe("b");
-        captured.confirm[0](true);
-        await rejected;
+        prompt.accept();
+        await expect(pending).rejects.toBeInstanceOf(MutationTargetGoneError);
 
         expect(settings.presets).toEqual(presets);
         expect(settings.modelPresets).toEqual(survivingModels);
@@ -272,12 +295,13 @@ describe("the plugin setDatabase host setter", () => {
 
     it("accepts a call without preset fields when the selected model preset is deleted during plugin consent", async () => {
         const plugin = { name: "installed-via-plugin", script: "", version: "3.0" };
+        const prompt = holdConfirmation();
         const pending = captured.api!.setDatabase({ theme: "from-plugin", plugins: [plugin] });
-        await vi.waitFor(() => expect(captured.confirm).toHaveLength(1));
+        await prompt.waitFor(pending);
 
         expect(removeModelPreset("a")).toBe(true);
         expect(selection.modelPresetId).toBe("b");
-        captured.confirm[0](true);
+        prompt.accept();
         await expect(pending).resolves.toBeUndefined();
 
         expect(settings.ui.theme).toBe("from-plugin");
@@ -298,18 +322,7 @@ describe("the plugin setDatabase host setter", () => {
                 completionQuietSeconds: 7,
             },
         ];
-        let prompted!: () => void;
-        const prompt = new Promise<void>((resolve) => {
-            prompted = resolve;
-        });
-        const { alertConfirm } = await import("src/ts/alert");
-        vi.mocked(alertConfirm).mockImplementationOnce(
-            () =>
-                new Promise<boolean>((resolve) => {
-                    captured.confirm.push(resolve);
-                    prompted();
-                }),
-        );
+        const prompt = holdConfirmation();
         const pending = captured.api!.setDatabase({
             plugins: [
                 {
@@ -321,10 +334,10 @@ describe("the plugin setDatabase host setter", () => {
                 },
             ],
         });
-        await prompt;
+        await prompt.waitFor(pending);
         settings.plugins[0].completionWait = true;
         settings.plugins[0].completionQuietSeconds = 13;
-        captured.confirm[0](true);
+        prompt.accept();
         await pending;
 
         expect(settings.plugins).toEqual([
@@ -344,8 +357,7 @@ describe("the plugin setDatabase host setter", () => {
             plugin("host-setter-test"),
             { ...plugin("host-approved"), allowLegacyUnsafeWrites: true },
         ] as any;
-        const { alertConfirm } = await import("src/ts/alert");
-        vi.mocked(alertConfirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        captured.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
         await captured.api!.setDatabase({
             plugins: [
                 { ...plugin("host-setter-test"), script: "new", allowLegacyUnsafeWrites: true },
@@ -375,7 +387,7 @@ describe("the plugin setDatabase host setter", () => {
 
         expect(settings.ui.theme).toBe("from-lite");
         expect(settings.plugins).toEqual([]);
-        expect(captured.confirm).toEqual([]);
+        expect(captured.confirm).not.toHaveBeenCalled();
     });
 
     it("setDatabaseLite writes to the presets selected at call start after chat loading and a selection change", async () => {
@@ -467,17 +479,7 @@ describe("the plugin setDatabase host setter", () => {
                 lineHeight: 100,
             });
             selectPersona("p1");
-            let prompted!: () => void;
-            const prompt = new Promise<void>((resolve) => (prompted = resolve));
-            const { alertConfirm } = await import("src/ts/alert");
-            vi.mocked(alertConfirm).mockImplementationOnce(
-                () =>
-                    new Promise<boolean>((resolve) => {
-                        captured.confirm.push(resolve);
-                        prompted();
-                    }),
-            );
-
+            const prompt = holdConfirmation();
             const pending = consentApi.setDatabaseLite(
                 {
                     modules: [{ id: "m1", name: "Plugin stale module" }],
@@ -486,7 +488,7 @@ describe("the plugin setDatabase host setter", () => {
                 },
                 {},
             );
-            await prompt;
+            await prompt.waitFor(pending);
 
             // Concurrent edits land in the mirror before the user clicks Allow.
             const { setModules, setPersonas } = await import("src/ts/storage/collectionStore.svelte");
@@ -497,7 +499,7 @@ describe("the plugin setDatabase host setter", () => {
                 { id: "p3", name: "Three", icon: "", note: "", personaPrompt: "" },
             ]);
 
-            captured.confirm[0](true);
+            prompt.accept();
             const result = await pending;
 
             expect(result).toEqual({ applied: true, conflicts: ["modules", "selectedPersona"] });
@@ -523,22 +525,12 @@ describe("the plugin setDatabase host setter", () => {
                 argMeta: {},
             });
             settings.plugins = [plugin("old")] as any;
-            let prompted!: () => void;
-            const prompt = new Promise<void>((resolve) => (prompted = resolve));
-            const { alertConfirm } = await import("src/ts/alert");
-            vi.mocked(alertConfirm).mockImplementationOnce(
-                () =>
-                    new Promise<boolean>((resolve) => {
-                        captured.confirm.push(resolve);
-                        prompted();
-                    }),
-            );
-
+            const prompt = holdConfirmation();
             const pending = captured.api!.setDatabase({ plugins: [plugin("from-caller")], lineHeight: 130 }, {});
-            await prompt;
+            await prompt.waitFor(pending);
             // Concurrent replacement lands before the confirmation resolves.
             settings.plugins = [plugin("concurrent-newer")] as any;
-            captured.confirm[0](true);
+            prompt.accept();
             const result = await pending;
 
             expect(settings.plugins).toEqual([plugin("concurrent-newer")]);
@@ -575,7 +567,7 @@ describe("the plugin setDatabase host setter", () => {
                     chats: [{ characterId: "c-load", id: "chat", revision, trashedAt: null, data: chat }],
                 };
             });
-            vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+            captured.confirm.mockResolvedValueOnce(true);
             try {
                 const readChar = (await captured.api!.getDatabase(["characters"], { chats: "summaries" }))
                     .characters[0];

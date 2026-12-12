@@ -1370,11 +1370,10 @@ describe("setter targets across dbWrite consent", () => {
         try {
             chatStore.installChatTrashState(refK, REVISION.replace(/:1$/, ":2"), 80);
             expect(chatStore.activeChatList("c").map(({ id }) => id)).toEqual(["j"]);
-            expect(chatStore.findChat(refK)?.note).toBe("");
         } finally {
             consent.grant();
+            await pending;
         }
-        await pending;
         expect(chatStore.findChat(refK)?.note).toBe("");
         expect(chatStore.findChat(refJ)?.note).toBe("");
         expect(warnings()).toEqual([]);
