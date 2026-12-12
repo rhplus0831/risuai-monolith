@@ -148,6 +148,8 @@ test("a pinned lore copy survives reload and deleting its original refuses send 
         await expect(page.locator(".default-chat-screen")).toBeVisible();
         await expect(page).toHaveURL(new RegExp(`/chat/${chaId}/${ref.chatId}`));
         const tabs = editorTabs(page, labels);
+        // `src/lib/SideBars/LoreBook/LoreOverrideRow.svelte` changes one entry, and
+        // `src/lib/SideBars/LoreBook/LoreOverrideList.svelte` writes the chat override.
         const section = await openOverrides(page, labels);
         const overridden = segment(section, labels.sourceState, labels.overridden);
         await expect(overridden).toHaveAttribute("aria-pressed", "false");
@@ -178,6 +180,7 @@ test("a pinned lore copy survives reload and deleting its original refuses send 
         await section.getByRole("button", { name: source.comment, exact: true }).click();
         await expect(prompt).toHaveValue(editedPrompt);
 
+        // Delete the source through `src/lib/SideBars/LoreBook/LoreBookData.svelte`.
         await tabs.getByRole("button", { name: labels.character, exact: true }).click();
         const originalRow = page
             .locator("[data-risu-idx]")
@@ -200,6 +203,8 @@ test("a pinned lore copy survives reload and deleting its original refuses send 
         const composer = page.locator("textarea.input-text").first();
         const unsent = "Tell me what the dragon is guarding.";
         await composer.fill(unsent);
+        // `src/lib/ChatScreens/DefaultChatScreen.svelte` must respect the refusal from
+        // `src/ts/process/loreOverrides.ts` before it consumes the draft.
         await page.locator("button.button-icon-send").click();
         await expect(page.locator("[data-alert-dialog]")).toContainText(labels.refused);
         await expect(composer).toHaveValue(unsent);

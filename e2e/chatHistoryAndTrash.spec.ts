@@ -124,6 +124,8 @@ test("chat trash restores a transcript and chat history recovers it after perman
         const openTrash = () => page.getByRole("button", { name: "Trash", exact: true }).click();
         const trashedRow = page.getByRole("listitem").filter({ has: page.getByText(TRASH_CHAT.name, { exact: true }) });
 
+        // The actual trash actions in `src/lib/SideBars/SideChatList.svelte` go through
+        // `src/ts/checkpoints/chatTrash.ts` with the selected row's revision.
         await test.step("Move the chat to Trash and restore its original transcript", async () => {
             await expect(activeRow).toHaveText(TRASH_CHAT.name);
             await expect(keepRow).toHaveText(KEEP_CHAT.name);
@@ -153,6 +155,8 @@ test("chat trash restores a transcript and chat history recovers it after perman
             await expect(keepRow).toBeVisible();
         });
 
+        // The lineage picked in `src/lib/Setting/Pages/Storage/StorageChatHistory.svelte` opens
+        // `src/lib/Others/ChatHistoryDialog.svelte` even after the original chat has gone.
         await test.step("Preview the deleted chat's backup and recover it as a new chat", async () => {
             await openApp(page, new URL("/settings/storage", baseURL!).href);
             const lineages = page.getByRole("region", { name: "Backed-up chats", exact: true });
@@ -186,6 +190,7 @@ test("chat trash restores a transcript and chat history recovers it after perman
                 "Character",
                 TRASH_CHAT.reply,
             ]);
+            // `src/ts/checkpoints/chatHistory.svelte.ts` must restore under a fresh chat ID.
             const restored = page.waitForResponse(
                 (response) =>
                     new URL(response.url()).pathname === CHAT_HISTORY_RESTORE_PATH &&

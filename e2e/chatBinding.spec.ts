@@ -403,8 +403,8 @@ test("an unbound chat refuses to send and opens the binding dialog; its rows bin
     await expect(chatRow(page, "Unbound").locator("[data-chat-binding-incomplete]")).toHaveCount(1);
     await expect(chatRow(page, "Bound A").locator("[data-chat-binding-incomplete]")).toHaveCount(0);
 
-    // The send button reads "Set up this chat", the composer is locked with the placeholder saying so;
-    // Enter opens the dialog and consumes nothing.
+    // Enter in `src/lib/ChatScreens/DefaultChatScreen.svelte` opens
+    // `src/lib/Others/ChatBindingDialog.svelte` without consuming the unfinished message.
     await openChatRow(page, "Unbound");
     const ref = { chaId, chatId: chats.unbound };
     await expect(sendButton(page)).toHaveText("Set up this chat");
@@ -431,7 +431,9 @@ test("an unbound chat refuses to send and opens the binding dialog; its rows bin
     expect(s.jobs()).toBe(0);
     expect(providerBodies.length).toBe(bodiesBefore);
 
-    // Each row opens its picker for this chat; a pick binds that field and closes the list.
+    // The rows in `src/lib/SideBars/ChatBindingPanel.svelte` target this chat. The presets in
+    // `src/lib/Setting/botpreset.svelte` commit through `src/ts/storage/chatBindingPick.ts`,
+    // and `src/lib/Setting/listedPersona.svelte` supplies the persona.
     await row(dialog(page), "modelPresetId").click();
     await expect(picker(page, "Model Presets")).toContainText("For this chat: Unbound");
     await pick(page, "Model Presets", NAMES.modelA);
@@ -478,6 +480,8 @@ test("an unbound chat refuses to send and opens the binding dialog; its rows bin
     expect(s.errors).toEqual([]);
 });
 
+// New Chat in `src/lib/SideBars/SideChatList.svelte` uses the creation policy in
+// `src/ts/storage/chatBinding.svelte.ts` before the first send.
 test("a new chat inherits the previous chat's binding and sends at once; with newChatBinding empty it starts unbound", async ({
     context,
     baseURL,

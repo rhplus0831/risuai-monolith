@@ -484,6 +484,7 @@ test("Continue after branching extends the visible reply in both tabs and preser
     await expectState(a, [a, b], seed!.chaId, expected);
 
     await a.page.locator("textarea.text-input-area ~ button:has(svg.lucide-menu)").click();
+    // `shared/eligibleHistory.ts` must still find the reply behind the disabled branch marker.
     await a.page.getByRole("button", { name: "Continue Response" }).click();
     await expect
         .poll(async () => (await mirrorMessages(b))?.find((row) => row.text.endsWith(FIRST_CHUNK))?.id, {

@@ -82,7 +82,8 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
     await settle(page);
     const content = page.locator(".rs-setting-cont-4");
 
-    // Add a key on the API Keys tab, then paste its value into the new row.
+    // `src/lib/Setting/Pages/ApiKeysSettings.svelte` creates the named row. Its
+    // `src/lib/UI/GUI/SecretInput.svelte` accepts the value without showing it on reload.
     await openSettings(page, API_KEYS_MENU);
     await expect(content.getByText("No shared keys yet.", { exact: false })).toBeVisible();
     await content.locator("#new-credential-name").fill("Work key");
@@ -100,7 +101,7 @@ test("a named key is added, bound to a model profile, survives a reload, and a d
     const profileId = current.mainProfileId;
     expect(current.aiModel).toBe("gpt-5.5");
 
-    // Bind it to the main slot's profile (the only one, selected) on the Connections tab.
+    // On Connections, `src/lib/UI/GUI/CredentialSelect.svelte` binds the main profile to that row.
     await openSettings(page, MODEL_PROFILES_MENU);
     const select = content
         .locator("select")

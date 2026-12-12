@@ -271,7 +271,7 @@ async function checkLazyChats(a: TrackedSession, b: TrackedSession, chaId: strin
     expect(readChatRefs(a.reads)).toEqual([]);
     const batchesAtBoot = a.batches.length;
 
-    // Selecting the character loads its selected chat only, and its button on the closed chat opens it.
+    // Selection loads only the selected chat. Open it through `src/lib/ChatScreens/ClosedChatScreen.svelte`.
     await a.page.locator(`[data-char-id="${chaId}"]`).first().click();
     await a.page.getByRole("button", { name: /Open most recent chat/ }).click();
     await a.page.locator(".default-chat-screen").waitFor({ timeout: 20_000 });

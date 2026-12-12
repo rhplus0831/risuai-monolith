@@ -69,7 +69,7 @@ describe("selectSpecs", () => {
         const log = "e2e/structuredMemoryLog.spec.ts";
 
         it.each<[string, string[]]>([
-            ["src/lib/ChatScreens/DefaultChatScreen.svelte", [sends]],
+            ["src/lib/ChatScreens/DefaultChatScreen.svelte", [sends, "e2e/chatBinding.spec.ts"]],
             ["src/lib/ChatScreens/Suggestion.svelte", [sends]],
             ["src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte", [ui, log]],
             ["src/lib/Others/StructuredMemory/MemoryTwoPane.svelte", [ui, log]],
@@ -89,12 +89,34 @@ describe("selectSpecs", () => {
             ["src/ts/process/structuredMemory.svelte.ts", [ui, log]],
             ["server/src/routes/structuredMemory.ts", [ui, log]],
             ["server/src/data/memoryStore.ts", [ui, log]],
+            ["src/lib/Setting/Pages/ApiKeysSettings.svelte", ["e2e/apiKeys.spec.ts", "e2e/auxiliarySecrets.spec.ts"]],
+            ["src/lib/UI/GUI/SecretInput.svelte", ["e2e/apiKeys.spec.ts", "e2e/auxiliarySecrets.spec.ts"]],
+            ["src/lib/UI/GUI/CredentialSelect.svelte", ["e2e/apiKeys.spec.ts"]],
+            ["src/lib/Setting/CredentialStatusLink.svelte", ["e2e/auxiliarySecrets.spec.ts"]],
+            ["src/ts/setting/credentialLinks.ts", ["e2e/auxiliarySecrets.spec.ts"]],
+            ["src/lib/Others/ChatBindingDialog.svelte", ["e2e/chatBinding.spec.ts"]],
+            ["src/lib/SideBars/ChatBindingPanel.svelte", ["e2e/chatBinding.spec.ts"]],
+            ["src/ts/storage/chatBinding.svelte.ts", ["e2e/chatBinding.spec.ts"]],
+            ["src/lib/SideBars/SideChatList.svelte", ["e2e/chatHistoryAndTrash.spec.ts"]],
+            ["src/ts/checkpoints/chatTrash.ts", ["e2e/chatHistoryAndTrash.spec.ts"]],
+            ["src/lib/Setting/Pages/Storage/StorageChatHistory.svelte", ["e2e/chatHistoryAndTrash.spec.ts"]],
+            ["src/lib/Others/ChatHistoryDialog.svelte", ["e2e/chatHistoryAndTrash.spec.ts"]],
+            ["src/ts/checkpoints/chatHistory.svelte.ts", ["e2e/chatHistoryAndTrash.spec.ts"]],
+            ["src/lib/SideBars/LoreBook/LoreOverrideRow.svelte", ["e2e/chatLoreOverrides.spec.ts"]],
+            ["src/lib/SideBars/LoreBook/LoreOverrideList.svelte", ["e2e/chatLoreOverrides.spec.ts"]],
+            ["src/ts/process/loreOverrides.ts", ["e2e/chatLoreOverrides.spec.ts"]],
+            [
+                "src/lib/ChatScreens/ClosedChatScreen.svelte",
+                ["e2e/jobReattachAndScriptState.spec.ts", "e2e/lazyChats.spec.ts"],
+            ],
+            ["shared/eligibleHistory.ts", ["e2e/multiClientGeneration.spec.ts"]],
         ])("a change to %s selects %j", (changed, files) => {
             expect(existsSync(path.join(root, changed))).toBe(true);
             const result = selectSpecs({
                 specs: browserSpecs,
                 changed: [changed],
-                tracked: [changed, "shared/structuredMemory.ts"],
+                // Keep the mapping even when a different module has the same file name.
+                tracked: [changed, `other/${path.basename(changed)}`],
                 // UI actions can exercise a changed export even when the spec never reads it directly.
                 versions: () => ({ before: "", after: "export const helper = 1;" }),
             });

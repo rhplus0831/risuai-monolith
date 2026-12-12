@@ -76,6 +76,8 @@ function editorActions(s: Session, touched: Map<SecretRoute, string>) {
         if (!revision) throw new Error(`Missing revision for ${route}`);
         touched.set(route, revision);
 
+        // Drive `src/lib/UI/GUI/SecretInput.svelte` through both writes. A masked label alone
+        // would miss a failed save in `src/ts/storage/llmSecrets.svelte.ts`.
         const write = async (action: "Replace" | "Clear", value: string) => {
             if (action === "Replace") await input.fill(value);
             const written = page.waitForResponse(
@@ -106,6 +108,8 @@ function editorActions(s: Session, touched: Map<SecretRoute, string>) {
         touched.delete(route);
     }
 
+    // `src/lib/Setting/CredentialStatusLink.svelte` follows the owner registered in
+    // `src/ts/setting/credentialLinks.ts` and focuses that editor.
     async function sharedKey(
         source: string,
         field: string,
@@ -174,6 +178,7 @@ const test = base.extend<{ editors: ReturnType<typeof editorActions> }>({
     },
 });
 
+// `src/lib/Setting/Pages/VoiceSettings.svelte` mixes local fields with links to shared ones.
 test("voice editors and the shared OpenAI link mask, replace and clear keys across reloads", async ({ editors }) => {
     const { page, exercise, sharedKey } = editors;
     await page.goto("/settings/voice");
@@ -189,6 +194,7 @@ test("voice editors and the shared OpenAI link mask, replace and clear keys acro
         sharedKey("/settings/voice", "openAIKey", "/api/llm-secrets/openAIKey", /API Keys/i));
 });
 
+// `src/lib/Setting/Pages/ImageGenerationSettings.svelte` hides fields for inactive providers.
 test("image editors and shared NovelAI and Imagen links mask, replace and clear keys across reloads", async ({
     editors,
 }) => {
@@ -223,6 +229,8 @@ test("image editors and shared NovelAI and Imagen links mask, replace and clear 
         ));
 });
 
+// `src/lib/Setting/Pages/MemorySettings.svelte` and `src/lib/Playground/PlaygroundEmbedding.svelte`
+// both edit the custom embedding field.
 test("memory editors and the embedding playground mask, replace and clear keys across reloads", async ({ editors }) => {
     const { page, exercise, sharedKey } = editors;
     await page.goto("/settings/memory");
@@ -253,6 +261,7 @@ test("memory editors and the embedding playground mask, replace and clear keys a
     });
 });
 
+// The provider-specific fields come from `src/ts/setting/translationSettingsData.ts`.
 test("translation editors mask, replace and clear keys across reloads", async ({ editors }) => {
     const { page, exercise } = editors;
     await page.goto("/settings/translation");
@@ -269,6 +278,8 @@ test("translation editors mask, replace and clear keys across reloads", async ({
     }
 });
 
+// The TTS picker in `src/lib/SideBars/CharConfig.svelte` must reflect a deletion made
+// in `src/lib/Setting/Pages/ApiKeysSettings.svelte`.
 test("character OpenAI TTS offers the global key and reports its named key as missing after deletion", async ({
     context,
     baseURL,

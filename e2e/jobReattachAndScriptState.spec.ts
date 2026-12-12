@@ -350,6 +350,7 @@ test("opening a lazy chat hydrates its script variables without clearing persist
             );
         expect((client.reads as ResourceReadRequest[]).some(readChat)).toBe(false);
 
+        // Opening through `src/lib/ChatScreens/ClosedChatScreen.svelte` must hydrate the stored variables.
         await openCharacterChat(page, chaId);
         await expect(page.locator(`.risu-chat[data-chat-id="${message.chatId}"] .chattext`)).toHaveText(
             "At the harbor, the count is 42.",
