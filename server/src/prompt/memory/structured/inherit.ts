@@ -379,9 +379,10 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     );
     const eventPosition = (event: MemoryEventWrite) =>
         event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
-    const acquisitions = standingEvents.toSorted((a, b) => eventPosition(a) - eventPosition(b));
+    let acquisitions: MemoryEventWrite[] | undefined;
     const crossingHolders = (fact: MemoryFact): Map<string, MemoryFactHolder> => {
         const holders = new Map<string, MemoryFactHolder>();
+        acquisitions ??= standingEvents.toSorted((a, b) => eventPosition(a) - eventPosition(b));
         for (const event of acquisitions) {
             for (const item of event.knowledge) {
                 if (
@@ -502,11 +503,12 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
             .map((fact) => {
                 const inherited = withEvidence(fact);
                 if (inherited.subjectPageId && dropped.has(inherited.subjectPageId)) delete inherited.subjectPageId;
-                const granted = crossingHolders(fact);
+                let granted: Map<string, MemoryFactHolder> | undefined;
                 inherited.holders = fact.holders
                     .filter(({ pageId }) => !dropped.has(pageId))
                     .flatMap(({ sinceEventId, ...holder }) => {
                         if (sinceEventId && behind.has(sinceEventId) && !fact.locked && !fact.userCorrected) {
+                            granted ??= crossingHolders(fact);
                             return granted.get(holder.pageId) ?? [];
                         }
                         return [

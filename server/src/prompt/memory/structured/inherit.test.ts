@@ -599,10 +599,20 @@ it("rewinds structured relationships per relationshipId, maps dropped target pag
 
 it("drops post-branch holder acquisitions unless protected or re-granted by crossing events and flags orphaned facts", () => {
     const sourceMessages = [message("m0", "Crossing"), message("m1", "Later branch")];
+    let scans = 0;
     const crossing = {
         ...event("e0", [anchor(sourceMessages[0], 0)]),
         knowledge: [
-            { pageId: "ada", fact: "Shared secret", stance: "believes" as const, knowers: [], quote: "Crossing" },
+            {
+                pageId: "ada",
+                get fact() {
+                    scans++;
+                    return "Shared secret";
+                },
+                stance: "believes" as const,
+                knowers: [],
+                quote: "Crossing",
+            },
         ],
     };
     const behind = {
@@ -634,15 +644,21 @@ it("drops post-branch holder acquisitions unless protected or re-granted by cros
         provenance: ["e1"],
     };
 
-    const result = inheritedRecords({
-        pages: [ada, ben],
-        events: [crossing, behind],
-        threads: [],
-        facts: [unprotected, protectedFact],
-        sourceMessages,
-        messages: sourceMessages.slice(0, 1),
-        hashOf,
-    });
+    const inherit = (messages: Message[]) =>
+        inheritedRecords({
+            pages: [ada, ben],
+            events: [crossing, behind],
+            threads: [],
+            facts: [unprotected, protectedFact],
+            sourceMessages,
+            messages,
+            hashOf,
+        });
+    expect(inherit(sourceMessages).facts).toEqual([unprotected, protectedFact]);
+    expect.soft(scans).toBe(0);
+    scans = 0;
+    const result = inherit(sourceMessages.slice(0, 1));
+    expect.soft(scans).toBe(1);
     expect(result.facts).toEqual([
         {
             ...unprotected,

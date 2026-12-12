@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { Chat, Message } from "../../../shared/database.ts";
 import {
@@ -486,6 +486,34 @@ it("lists events whose stored text SQLite cannot parse without a pending patch m
         expect(rows.map(({ id }) => id)).toEqual(["deep"]);
         expect(rows[0]).not.toHaveProperty("pendingPatch");
     }
+});
+
+it.each([false, true])("reads only chapter members for a rebuild remap (has chapter %s)", (claimed) => {
+    const { store } = fileStore();
+    seed(store);
+    const epoch = store.epoch();
+    const events = ["one", "two", "three"].map((id) => eventCiting(id, [id]));
+    const baseRevision = write(store, contents(store).revision, { events });
+    if (claimed) store.memory.chapters.add("c", "k", epoch, chapter("saved", events[1]));
+    store.memory.rebuild.begin("c", "k", { epoch, mode: "rebuild", plan: [["m"]] }, {});
+    const get = vi.spyOn(StatementSync.prototype, "get");
+    store.memory.rebuild.swap(
+        "c",
+        "k",
+        { epoch, baseRevision },
+        {
+            events: events.map(({ id }) => eventCiting(`new-${id}`, [id])),
+            remove: { events: events.map(({ id }) => id) },
+        },
+    );
+    expect(
+        get.mock.contexts.filter(
+            (stmt) => stmt instanceof StatementSync && /SELECT data FROM memory_events/.test(stmt.sourceSQL),
+        ),
+    ).toHaveLength(claimed ? 1 : 0);
+    expect(store.memory.chapters.list("c", "k")).toMatchObject({
+        chapters: claimed ? [{ events: [{ id: "new-two" }] }] : [],
+    });
 });
 
 it("moves rebuilt event citations into live memory and clears staged citations on swap", () => {

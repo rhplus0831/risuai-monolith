@@ -1270,21 +1270,26 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
             return removed + reconcileChapters(db, chat.seq);
         },
         /** Prepare changed memberships while old events exist; apply only after the live write succeeds. */
-        planRemap(seq: number, changes: MemoryChanges): () => void {
-            const replacing = new Set(changes.remove?.events);
-            const replacements = changes.events ?? [];
+        planRemap(seq: number, changes: MemoryChanges): (() => void) | undefined {
+            const replacing = changes.remove?.events;
+            const replacements = changes.events;
+            if (!replacing?.length || !replacements?.length) return;
+            const claimed = new Set(ownedEventIds(seq, null));
+            if (!claimed.size || !replacing.some((id) => claimed.has(id))) return;
             const bySource = new Map<string, string[]>();
             const greetings: string[] = [];
             for (const event of replacements) {
                 if (event.status === "retracted") continue;
                 for (const { messageId } of storedMemorySources(event.sources)) {
-                    bySource.set(messageId, [...(bySource.get(messageId) ?? []), event.id]);
+                    const ids = bySource.get(messageId);
+                    if (ids) ids.push(event.id);
+                    else bySource.set(messageId, [event.id]);
                 }
                 if (storedMemoryGreeting(event.greeting)) greetings.push(event.id);
             }
             const remapped = new Map<string, string[]>();
             for (const id of replacing) {
-                if (replacements.some((event) => event.id === id)) continue;
+                if (!claimed.has(id)) continue;
                 const row = memberEvent.get(seq, id) as { data: string } | undefined;
                 const event = row && parsed(row.data);
                 if (!isPlainObject(event)) continue;
@@ -1292,10 +1297,13 @@ function createChapterTables(db: DatabaseSync, selectChat: StatementSync, revisi
                     ...storedMemorySources(event.sources).flatMap(({ messageId }) => bySource.get(messageId) ?? []),
                     ...(storedMemoryGreeting(event.greeting) ? greetings : []),
                 ]);
-                if (ids.size) remapped.set(id, [...ids]);
+                if (ids.size) {
+                    remapped.set(id, [...ids]);
+                    claimed.delete(id);
+                }
             }
             // Carried members retain their ownership; a regroup spanning chapters is claimed by the first.
-            const claimed = new Set([...ownedEventIds(seq, null)].filter((id) => !remapped.has(id)));
+            if (!remapped.size) return;
             const updates: { id: string; text: string }[] = [];
             for (const row of chapterRows.all(seq)) {
                 const chapter = parsed(row.data as string);
