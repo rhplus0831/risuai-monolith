@@ -4,7 +4,7 @@ import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
-// The save loop's module field-text cache (`moduleProjection` and `moduleTexts` in
+// The save loop's module field-text cache (`cachedItemProjection` and `itemTexts` in
 // `resourceSync.svelte.ts`, `moduleItemFieldStamp` in `records.svelte.ts`; `docs/structure/resource-sync.md`
 // "Serialization") under the real boot, the real save loop, the real mutation module, and the real server
 // store with its change feed (`storeBackedServer.ts`). The oracle is twofold: the server's record must
@@ -55,7 +55,7 @@ vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalA
 
 const KINDS = Object.values(RESOURCE_KIND);
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-const DEV_REPORT = /modules: the field-text cache differs/;
+const DEV_REPORT = /field-text cache differs/;
 /** A module's asset list: `count` entries of about 50 UTF-16 units each. */
 const assets = (count: number): [string, string, string][] =>
     Array.from({ length: count }, (_, i) => [`asset-${i}`, `assets/${i}-${"x".repeat(24)}.png`, "png"]);
@@ -69,11 +69,11 @@ const module = (id: string, extra: Record<string, unknown> = {}): any => ({ id, 
  * asset list and a lorebook), `m2`, and `m3`, the adapter started with its boot pass done (it marks
  * every collection, so that pass projects the list and primes the cache), then the spies installed.
  */
-async function boot() {
+async function boot(presets: unknown[] = [{ id: "pa", name: "p1" }]) {
     vi.resetModules();
     const fake = await StoreBackedServer.create({ feed: true });
     server.current = fake;
-    fake.set("presets", "main", [{ id: "pa", name: "p1" }]);
+    fake.set("presets", "main", presets);
     fake.set("modules", "main", [
         module("m1", { assets: assets(3000), lorebook: lore("one", "two") }),
         module("m2", { lorebook: lore("m2") }),
@@ -191,6 +191,54 @@ afterEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     server.current?.close();
+});
+
+describe("prompt preset field reuse", () => {
+    const presets = () =>
+        ["pa", "pb", "pc"].map((id) => ({
+            id,
+            name: id,
+            mainPrompt: "hello",
+            promptTemplate: [{ type: "plain", role: "system", text: id.repeat(512) }],
+        }));
+
+    it("reuses untouched templates through typing and a reorder while saving nested edits through retained wrappers", async () => {
+        const { fake, records, settings, serialized, settle, reports, ops } = await boot(presets());
+        const live = records.recordData<ReturnType<typeof presets>>("presets")!;
+        const templates = live.map((item) => item.promptTemplate);
+        const edited = settings.presets[0];
+        edited.mainPrompt = "typed";
+        await settle();
+        expect(ops()[0].patch.changes).toEqual([{ id: "pa", set: { mainPrompt: "typed" }, remove: [] }]);
+        expect(templates.map(serialized)).toEqual([0, 0, 0]);
+        records.moveRecordListItem(settings.presets, 0, 2);
+        (edited.promptTemplate![0] as { text: string }).text = "nested";
+        await settle();
+        expect(templates.map(serialized)).toEqual([1, 0, 0]);
+        expect(plain(settings.presets)).toEqual(fake.record("presets", "main")!.data);
+        expect(reports()).toBe(0);
+    });
+
+    it("detaches plain inputs and falls back for state shared across presets until a fresh install", async () => {
+        const { fake, records, settings, settle, reports } = await boot(presets());
+        const live = () => records.recordData<ReturnType<typeof presets>>("presets")!;
+        const input = [{ type: "plain", role: "system", type2: "normal", text: "local" }] satisfies NonNullable<
+            (typeof settings.presets)[number]["promptTemplate"]
+        >;
+        settings.presets[0].promptTemplate = input;
+        input[0].text = "external";
+        expect(live()[0].promptTemplate[0].text).toBe("local");
+        settings.presets[1].promptTemplate = settings.presets[0].promptTemplate;
+        await settle();
+        expect(records.itemFieldStamp("presets", live()[0], "id")).toBeNull();
+        (settings.presets[1].promptTemplate![0] as { text: string }).text = "shared";
+        await settle();
+        expect(live()[0].promptTemplate[0].text).toBe("shared");
+        expect(plain(settings.presets)).toEqual(fake.record("presets", "main")!.data);
+        expect(reports()).toBe(0);
+        records.applyRaw("presets", plain(live()));
+        expect(records.itemFieldStamp("presets", live()[0], "id")).not.toBeNull();
+    });
 });
 
 describe("cache reuse", () => {

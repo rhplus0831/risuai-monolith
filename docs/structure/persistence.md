@@ -105,8 +105,8 @@ contract; use these identifiers to trace installation, writes, and save-loop cou
   `setRecordWriteListener`, `setCharacterWriteListener`.
 - Wrapper identity and list operations: `trackedRecord`, `BY_ID_FIELDS`, `moveRecordListItem`, `replaceRecordList`,
   `DetachedWrapperError`, `DuplicateIdError`, `recordValueIdentity`.
-- Save projections and adoption: `characterFieldStamp`, `moduleItemFieldStamp`, `adoptCharacterValue`,
-  `adoptModuleValue`, `adoptPluginStorageValue`, `applyRawCharacter`, `patchRawCharacter`.
+- Save projections and adoption: `characterFieldStamp`, `itemFieldStamp`, `adoptCharacterValue`, `adoptItemValue`,
+  `adoptPluginStorageValue`, `applyRawCharacter`, `patchRawCharacter`.
 - Credential routing: `CredentialRefusedError`.
 
 ## Flows

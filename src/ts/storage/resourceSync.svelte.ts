@@ -97,7 +97,7 @@ import {
     applyRaw,
     characterData,
     characterFieldStamp,
-    moduleItemFieldStamp,
+    itemFieldStamp,
     patchRawCharacter,
     patchRawPluginStorage,
     pluginStorageRevision,
@@ -324,11 +324,12 @@ type FieldTextCache = {
 /** The field-text caches of the characters projected last, oldest first (`characterProjection`). */
 const characterTexts = new Map<string, FieldTextCache>();
 /**
- * Only the last live modules projection: one source text, with per-element field spans. Rebuilt
+ * Only the latest projection per kind: one source text with per-element field spans. Rebuilt
  * each cycle so retained/removed elements cannot keep older source texts alive through this cache.
  * Identity, not id: duplicate ids disable patches, but do not disable field-text reuse.
  */
-let moduleTexts: { source: string; items: WeakMap<object, FieldTextCache["fields"]> } | null = null;
+type CachedItemKind = "modules" | "presets";
+const itemTexts = new Map<CachedItemKind, { source: string; items: WeakMap<object, FieldTextCache["fields"]> }>();
 /** At most this many characters, and this many UTF-16 units of their texts, are cached. */
 const CHARACTER_TEXTS_MAX = 8;
 const CHARACTER_TEXTS_MAX_UNITS = 64 * 1024 * 1024;
@@ -1380,7 +1381,7 @@ export function seedResources(result: ResourceReadKindsResult, recordTexts?: Wea
     parkedListRefresh.clear();
     characterTrashReadbacks.clear();
     characterTexts.clear();
-    moduleTexts = null;
+    itemTexts.clear();
     for (const [kind, records] of Object.entries(result.kinds)) {
         for (const record of records) {
             const key = recordKey(kind, record.id);
@@ -2061,12 +2062,11 @@ function projectCollection(collection: Collection): string | undefined {
         }
         return JSON.stringify(ordered);
     }
-    if (collection === RESOURCE_KIND.modules) {
-        return moduleProjection(record).text;
+    if (collection === RESOURCE_KIND.modules || collection === RESOURCE_KIND.presets) {
+        return cachedItemProjection(collection, record).text;
     }
-    // User-chosen keys (plugin storage, a preset's `seperateParameters.overrides`, the credential
-    // maps): serialized straight from the live record; `$state.snapshot` would drop an own
-    // `__proto__` key.
+    // Serialize user-chosen keys straight from the live record. `$state.snapshot` would drop
+    // an own `__proto__` key in plugin storage or the credential maps.
     return JSON.stringify(record);
 }
 
@@ -2204,7 +2204,7 @@ function itemProjection(list: unknown, kind?: string): Projection {
     return { text, parts: { type: "items", itemKey, source: text, items: parts } };
 }
 
-/** A dirty collection's text and parts; only modules reuse the field-text cache. */
+/** A dirty collection's text and parts; modules and presets reuse the field-text cache. */
 function collectionProjection(collection: Collection): Projection | undefined {
     const record = recordData(collection as RecordKind);
     if (record === undefined) {
@@ -2214,8 +2214,8 @@ function collectionProjection(collection: Collection): Projection | undefined {
         // The server refuses patches of a projecting/prepareWrite kind, even its readable siblings.
         return { text: projectCollection(collection)!, parts: null };
     }
-    if (collection === RESOURCE_KIND.modules) {
-        return moduleProjection(record);
+    if (collection === RESOURCE_KIND.modules || collection === RESOURCE_KIND.presets) {
+        return cachedItemProjection(collection, record);
     }
     if (isSection(collection)) {
         const ordered = Object.fromEntries(
@@ -2229,17 +2229,19 @@ function collectionProjection(collection: Collection): Projection | undefined {
 }
 
 /**
- * The live modules list, reusing each element field while its value and stamp match. Every live
+ * A live module or preset list, reusing each element field while its value and stamp match. Every live
  * projection goes here; `baseParts` uses the uncached `itemProjection` on parsed persisted data.
  * Root list moves preserve identity, so only fields written since the last projection stringify.
- * Uncacheable records and shapes with JSON hooks use whole serialization, with no cache or parts.
+ * Uncacheable records fall back to their uncached projections. JSON hooks can disable parts.
  */
-function moduleProjection(list: unknown): Projection {
-    const savedKey = collectionKey(RESOURCE_KIND.modules);
-    const cached = moduleTexts;
-    moduleTexts = null;
-    if (!Array.isArray(list) || hasJsonHook(list) || moduleItemFieldStamp(list, "") === null) {
-        return savedProjection(savedKey, { text: JSON.stringify(list), parts: null });
+function cachedItemProjection(kind: CachedItemKind, list: unknown): Projection {
+    const savedKey = collectionKey(kind);
+    const cached = itemTexts.get(kind);
+    itemTexts.delete(kind);
+    if (!Array.isArray(list) || hasJsonHook(list) || itemFieldStamp(kind, list, "") === null) {
+        const projection =
+            kind === RESOURCE_KIND.presets ? itemProjection(list, kind) : { text: JSON.stringify(list), parts: null };
+        return savedProjection(savedKey, projection);
     }
     const writer: JsonWriter = { pieces: [], length: 0 };
     const items = new WeakMap<object, FieldTextCache["fields"]>();
@@ -2255,7 +2257,7 @@ function moduleProjection(list: unknown): Projection {
         const previous = cached?.items.get(item);
         for (const key of Object.keys(item)) {
             const value = item[key];
-            const stamp = moduleItemFieldStamp(item, key);
+            const stamp = itemFieldStamp(kind, item, key);
             if (stamp === null || hasJsonHook(value)) {
                 return savedProjection(savedKey, { text: JSON.stringify(list), parts: null });
             }
@@ -2281,7 +2283,7 @@ function moduleProjection(list: unknown): Projection {
     const text = writer.pieces.join("");
     if (import.meta.env.DEV && text !== JSON.stringify(list)) {
         // A missed stamp would lose an edit. Reported, not repaired, as for characters.
-        console.error("[Save] modules: the field-text cache differs from a whole serialization");
+        console.error(`[Save] ${kind}: the field-text cache differs from a whole serialization`);
     }
     const ids = itemIds(list);
     const projection = savedProjection(savedKey, {
@@ -2290,7 +2292,7 @@ function moduleProjection(list: unknown): Projection {
             ? { type: "items", itemKey: "id", source: text, items: spans.map((span, i) => ({ id: ids[i], ...span })) }
             : null,
     });
-    moduleTexts = { source: projection.text, items };
+    itemTexts.set(kind, { source: projection.text, items });
     return projection;
 }
 
@@ -2425,13 +2427,12 @@ function shareSavedText(kind: string, id: string, projected: string, saved: stri
         }
     }
     // A whole serialization can answer undefined (a `toJSON` hook) and fills no cache.
-    if (kind === RESOURCE_KIND.modules) {
-        if (moduleTexts !== null && moduleTexts.source === projected) {
-            moduleTexts.source = saved;
-        }
-        return;
-    }
-    const cache = kind === RESOURCE_KIND.characters ? characterTexts.get(id) : undefined;
+    const cache =
+        kind === RESOURCE_KIND.modules || kind === RESOURCE_KIND.presets
+            ? itemTexts.get(kind)
+            : kind === RESOURCE_KIND.characters
+              ? characterTexts.get(id)
+              : undefined;
     if (cache !== undefined && cache.source === projected) {
         cache.source = saved;
     }

@@ -58,12 +58,12 @@ import { PLUGIN_STORAGE_DICTIONARIES } from "../../../shared/pluginStorage.ts";
  *   object's state. Array mutators run in a mutator scope (the elements they displace are written
  *   back as they were read), and an element a write displaced in the current task may be assigned
  *   back (an indexed swap).
- *   Plain JSON written under a character, `modules`, or `pluginStorage` is copied. In `pluginStorage`,
+ *   Plain JSON written under a character, `modules`, `presets`, or `pluginStorage` is copied. In `pluginStorage`,
  *   a directly assigned wrapper or state is detached even on self-assignment, except for element
  *   writeback by a running list mutator; nested own state in a copied plain container is reused so
  *   rebuilt dictionaries keep their existing entries.
- *   Character and module field-text caches are disabled by non-JSON data or state shared across
- *   cached fields; modules may move whole elements between root list slots without disabling the
+ *   Character, module and preset field-text caches are disabled by non-JSON data or state shared across
+ *   cached fields; modules and presets may move whole elements between root list slots without disabling the
  *   cache, which follows element identity, not id.
  * - A module's `assets` list is immutable: every install (`applyRaw`) and adoption
  *   freezes a list of plain JSON tuples, and a read returns the frozen list and tuples themselves,
@@ -288,16 +288,16 @@ interface RecordMeta {
     /** For a character owner: the epoch of a raw change of one top-level field (`patchRawCharacter`). */
     fieldEpochs: Map<string, number>;
     /**
-     * For a character owner or modules, the save loop's field-text stamps: `lifetime` is
+     * For a character owner, modules or presets, the save loop's field-text stamps: `lifetime` is
      * taken when the owner's data is fresh (created, installed, replaced from the server), and
-     * `fieldStamps` per character field / `itemFieldStamps` per module element field at every change
+     * `fieldStamps` per character field / `itemFieldStamps` per item field at every change
      * under it (a wrapper write, a raw character patch). `uncacheable`: data whose JSON could change
      * without either (state shared between fields, a value that is not plain JSON data); sticky until
      * the data is fresh again.
      */
     lifetime: number;
     fieldStamps: Map<string, number>;
-    /** For `modules`: stamps by element identity, then its top-level field (ids may repeat). */
+    /** For modules and presets: stamps by element identity, then its top-level field (ids may repeat). */
     itemFieldStamps: WeakMap<object, Map<string, number>>;
     uncacheable: boolean;
     children: WeakMap<object, TrackedNode>;
@@ -374,7 +374,7 @@ const characterPlainFields = new WeakMap<object, Map<string, { stamp: number; va
 export function moduleFieldPlain<T extends object, K extends keyof T & string>(wrapper: T, field: K): T[K] {
     return untrack(() => {
         const node = nodeOf.get(wrapper);
-        if (!node || node.kind !== "modules" || modulePlace(node)?.type !== "item") {
+        if (!node || node.kind !== "modules" || itemPlace(node)?.type !== "item") {
             const value = wrapper[field];
             return (isObject(value) ? detachedCopy(value) : value) as T[K];
         }
@@ -465,7 +465,7 @@ function stampField(meta: RecordMeta, field: string) {
     meta.fieldStamps.set(field, stampCounter);
 }
 
-/** A character's or modules' data is fresh (detached JSON): all stamps change, nothing is shared. */
+/** The owner's data is fresh (detached JSON): all stamps change, nothing is shared. */
 function renewStamps(meta: RecordMeta) {
     stampCounter += 1;
     meta.lifetime = stampCounter;
@@ -532,15 +532,23 @@ export function characterFieldPlain<T = unknown>(chaId: string, field: string): 
 }
 
 /**
- * A live modules element's top-level field stamp. Equal stamp and value identity mean equal JSON.
+ * A live module or preset element's top-level field stamp. Equal stamp and value identity mean equal JSON.
  * Writes anywhere under the field stamp it; root list moves keep the element's stamps. Null for
- * the whole record after an adoption that may allow unstamped edits (`adoptModuleValue`), until
+ * the whole record after an adoption that may allow unstamped edits (`adoptItemValue`), until
  * `applyRaw`/`initializeRecords` installs detached JSON again. The argument is the `$state` element
- * from `recordData("modules")`, not its wrapper or id.
+ * from `recordData(kind)`, not its wrapper or id.
  */
-export function moduleItemFieldStamp(element: object, field: string): number | null {
-    const meta = metaOf("modules");
+export function itemFieldStamp(kind: "modules" | "presets", element: object, field: string): number | null {
+    const meta = metaOf(kind);
     return meta.uncacheable ? null : (meta.itemFieldStamps.get(element)?.get(field) ?? meta.lifetime);
+}
+
+export function moduleItemFieldStamp(element: object, field: string): number | null {
+    return itemFieldStamp("modules", element, field);
+}
+
+function hasItemStamps(kind: TrackedKind): kind is "modules" | "presets" {
+    return kind === "modules" || kind === "presets";
 }
 
 /**
@@ -628,7 +636,7 @@ function queueMembership() {
 /**
  * Queues the write a change under `node` made: its settings kind, or the character it is in. Under a
  * character it stamps the top-level field changed (`characterFieldStamp`): the one `node` descends
- * from, or `prop` written on the character element itself. Under modules it stamps the resolved
+ * from, or `prop` written on the character element itself. Under modules and presets it stamps the resolved
  * element's top-level field; root list writes change membership/order, not existing field texts.
  * Under plugin storage every write advances the key index revision before save dispatch.
  */
@@ -637,15 +645,17 @@ function queueNodeWrite(node: TrackedNode, prop?: string | symbol) {
         if (node.kind === "pluginStorage") {
             bumpPluginStorage();
         }
-        if (node.kind === "modules") {
+        if (hasItemStamps(node.kind)) {
             // The bulk list helpers dispatch here after their write scope has ended.
             untrack(() => {
-                const place = modulePlace(node, prop);
-                if (place?.type !== "field" || ["id", "namespace", "mcp"].includes(place.field)) {
-                    bumpModuleMembership();
-                }
-                if (place?.type !== "field" || place.field === "assets" || node.meta.uncacheable) {
-                    bumpModuleAssets();
+                const place = itemPlace(node, prop);
+                if (node.kind === "modules") {
+                    if (place?.type !== "field" || ["id", "namespace", "mcp"].includes(place.field)) {
+                        bumpModuleMembership();
+                    }
+                    if (place?.type !== "field" || place.field === "assets" || node.meta.uncacheable) {
+                        bumpModuleAssets();
+                    }
                 }
                 if (place?.type === "field") {
                     let fields = node.meta.itemFieldStamps.get(place.element);
@@ -707,8 +717,10 @@ export function recordData<T = unknown>(kind: RecordKind): T | undefined {
  */
 export function applyRaw(kind: RecordKind, data: unknown) {
     bumpEpoch(metaOf(kind));
-    if (kind === "modules") {
+    if (hasItemStamps(kind)) {
         renewStamps(metaOf(kind));
+    }
+    if (kind === "modules") {
         // The data is detached JSON this layer now owns: its asset lists are frozen in place.
         if (Array.isArray(data) && !(STATE in data) && !nodeOf.has(data)) {
             for (const element of data) {
@@ -859,10 +871,9 @@ export function replaceRecord(kind: RecordKind, value: unknown) {
             assertNoCredential(value, kind);
         }
         const prepared = prepareEntryCredentials(kind, value, true);
-        const plain =
-            kind === "modules"
-                ? adoptModuleValue(prepared.value, metaOf(kind), { type: "list" })
-                : unwrapInto(prepared.value, metaOf(kind), null);
+        const plain = hasItemStamps(kind)
+            ? adoptItemValue(prepared.value, metaOf(kind), { type: "list" })
+            : unwrapInto(prepared.value, metaOf(kind), null);
         records[kind] = plain;
         refreshRoot(kind);
         if (kind === "pluginStorage") {
@@ -900,10 +911,9 @@ export function writeRecordField(kind: RecordKind, field: string, value: unknown
             stored = write.value;
             route = write.route;
         }
-        const plain =
-            kind === "modules"
-                ? adoptModuleValue(stored, metaOf(kind), isIndex(field) ? { type: "item" } : null)
-                : unwrapInto(stored, metaOf(kind), null);
+        const plain = hasItemStamps(kind)
+            ? adoptItemValue(stored, metaOf(kind), isIndex(field) ? { type: "item" } : null)
+            : unwrapInto(stored, metaOf(kind), null);
         const created: Record<string, unknown> = {};
         Object.defineProperty(created, field, { value: plain, enumerable: true, writable: true, configurable: true });
         records[kind] = created;
@@ -1538,7 +1548,7 @@ function containsRecordState(value: unknown, seen = new Set<object>()): value is
  * - a wrapper of another record stores a detached copy;
  * - a Svelte proxy the record owns is stored as is; any other Svelte proxy a detached copy;
  * - a plain object or array is kept, with the wrappers in it replaced in place by these rules.
- * Character, module, and pluginStorage writes first use their adoption rules, which copy plain
+ * Character, module, preset and pluginStorage writes first use their adoption rules, which copy plain
  * JSON inputs. PluginStorage also detaches directly assigned state, including its own, except for
  * element writeback by a running list mutator; nested own state inside a copied plain container
  * follows these reuse rules for dictionary rebuilds.
@@ -1898,11 +1908,11 @@ function refuseFrozen(node: TrackedNode, resolved: object) {
 }
 
 /**
- * Freezes the asset lists in a module value `adoptModuleValue` copied for `place`: each element of a
+ * Freezes the asset lists in a module value `adoptItemValue` copied for `place`: each element of a
  * root list, one element, or an element's whole `assets` field. Own `$state` kept as itself is not
  * touched.
  */
-function freezeAdopted(copy: unknown, place: ModulePlace) {
+function freezeAdopted(copy: unknown, place: ItemPlace) {
     if (isObject(copy) && STATE in copy) {
         return;
     }
@@ -1921,15 +1931,15 @@ function freezeAdopted(copy: unknown, place: ModulePlace) {
  * `whole`: the place is the element's top-level field itself (a write of `module.assets`), not a
  * value under it.
  */
-type ModulePlace =
+type ItemPlace =
     { type: "list" } | { type: "item" } | { type: "field"; element: object; field: string; whole: boolean } | null;
 
 /**
- * Where an already resolved node (or a property written on it) stands in modules. Use its current
+ * Where an already resolved node (or a property written on it) stands in a list of modules or presets. Use its current
  * ancestor targets, never a stored element on a positional node: a raw replacement retargets it.
  * For assignment sources this runs after `assignedTarget`, preserving mutator/displacement rules.
  */
-function modulePlace(node: TrackedNode, prop?: string | symbol): ModulePlace {
+function itemPlace(node: TrackedNode, prop?: string | symbol): ItemPlace {
     if (node.parent === null) {
         return prop === undefined
             ? { type: "list" }
@@ -1948,7 +1958,7 @@ function modulePlace(node: TrackedNode, prop?: string | symbol): ModulePlace {
         element = element.parent!;
         whole = false;
     }
-    if (element.step.type !== "key" || !isIndex(element.step.key)) {
+    if (element.step.type !== "id" && (element.step.type !== "key" || !isIndex(element.step.key))) {
         return null;
     }
     return field === undefined
@@ -1965,11 +1975,11 @@ function unwrapNodeValue(
     prop?: string | symbol,
     taint: Pick<RecordMeta, "uncacheable"> = node.meta,
 ): unknown {
-    if (node.kind === "modules") {
+    if (hasItemStamps(node.kind)) {
         if (typeof prop === "symbol" || prop === "toJSON") {
             taint.uncacheable = true;
         }
-        return adoptModuleValue(value, node.meta, modulePlace(node, prop), taint);
+        return adoptItemValue(value, node.meta, itemPlace(node, prop), taint);
     }
     const shape = isCharacterElement(node) && typeof prop === "string" ? CHARACTER_ASSET_FIELDS.get(prop) : undefined;
     if (shape !== undefined) {
@@ -1979,36 +1989,42 @@ function unwrapNodeValue(
 }
 
 /**
- * Module adoption: copy plain inputs; keep own state only with a sound cache provenance. A whole
+ * Module and preset adoption: copy plain inputs; keep own state only with a sound cache provenance. A whole
  * element may move between root slots, and a value may stay under the same element field. All other
  * own-state reuse taints the record. Foreign state is detached. Non-JSON inputs keep `unwrap`'s
  * behavior but taint: their text might change without a wrapper write.
  */
-function adoptModuleValue(
+function adoptItemValue(
     value: unknown,
     meta: RecordMeta,
-    place: ModulePlace,
+    place: ItemPlace,
     taint: Pick<RecordMeta, "uncacheable"> = meta,
 ): unknown {
-    if (isObject(value) && place?.type === "field" && place.whole && place.field === "assets") {
+    if (
+        meta.key === "modules" &&
+        isObject(value) &&
+        place?.type === "field" &&
+        place.whole &&
+        place.field === "assets"
+    ) {
         // A verified frozen list is immutable: stored as itself, nothing to copy or taint.
         const frozen = frozenAssetOf(value);
         if (frozen !== null && frozenLists.has(frozen)) {
             return frozen;
         }
     }
-    const adopted = adoptModuleCopy(value, meta, place, taint);
-    if (!Object.is(adopted, value)) {
+    const adopted = adoptItemCopy(value, meta, place, taint);
+    if (meta.key === "modules" && !Object.is(adopted, value)) {
         freezeAdopted(adopted, place);
     }
     return adopted;
 }
 
-/** `adoptModuleValue` before its asset lists are frozen. */
-function adoptModuleCopy(
+/** `adoptItemValue` before its asset lists are frozen. */
+function adoptItemCopy(
     value: unknown,
     meta: RecordMeta,
-    place: ModulePlace,
+    place: ItemPlace,
     taint: Pick<RecordMeta, "uncacheable">,
 ): unknown {
     if (typeof value === "function") {
@@ -2021,7 +2037,7 @@ function adoptModuleCopy(
     const node = nodeOf.get(value);
     if (node ? node.meta === meta : STATE in value && meta.owned.has(value)) {
         const target = node ? assignedTarget(node) : value;
-        const source = node ? modulePlace(node) : null;
+        const source = node ? itemPlace(node) : null;
         const same =
             source &&
             place &&
@@ -2035,12 +2051,12 @@ function adoptModuleCopy(
     }
     if (node || STATE in value) {
         const copy = detachedCopy(value);
-        if (moduleInertCopy(copy as object, meta, place, new Set(), taint) === NOT_INERT) {
+        if (itemInertCopy(copy as object, meta, place, new Set(), taint) === NOT_INERT) {
             taint.uncacheable = true;
         }
         return copy;
     }
-    const copy = moduleInertCopy(value, meta, place, new Set(), taint);
+    const copy = itemInertCopy(value, meta, place, new Set(), taint);
     if (copy === NOT_INERT) {
         taint.uncacheable = true;
         return unwrap(value, meta);
@@ -2048,11 +2064,11 @@ function adoptModuleCopy(
     return copy;
 }
 
-/** `inertCopy` for modules: only direct children of a root list may reuse whole elements. */
-function moduleInertCopy(
+/** `inertCopy` for modules and presets: only direct children of a root list may reuse whole elements. */
+function itemInertCopy(
     value: object,
     meta: RecordMeta,
-    place: ModulePlace,
+    place: ItemPlace,
     path: Set<object>,
     taint: Pick<RecordMeta, "uncacheable">,
 ): unknown {
@@ -2077,25 +2093,26 @@ function moduleInertCopy(
         // A verified frozen tuple in an asset list, or a verified list as an element's `assets`, is
         // immutable: reused as itself (an edit built from the old list copies only what it changed).
         const reusable =
+            meta.key === "modules" &&
             isObject(entry) &&
             ((place?.type === "field" && place.field === "assets" && frozenTuples.has(entry)) ||
                 (place?.type === "item" && key === "assets" && frozenLists.has(entry)));
         if (isObject(entry) && !reusable) {
-            const destination: ModulePlace =
+            const destination: ItemPlace =
                 place?.type === "field"
                     ? place.whole
                         ? { ...place, whole: false }
                         : place
                     : place?.type === "list" && isIndex(key)
                       ? { type: "item" }
-                      : place?.type === "item" && key === "assets"
+                      : meta.key === "modules" && place?.type === "item" && key === "assets"
                         ? // Under the new element's `assets`: its tuples may be reused; own state still taints.
                           { type: "field", element: out, field: "assets", whole: false }
                         : null;
             entry =
                 nodeOf.has(entry) || STATE in entry
-                    ? adoptModuleValue(entry, meta, destination, taint)
-                    : moduleInertCopy(entry, meta, destination, path, taint);
+                    ? adoptItemValue(entry, meta, destination, taint)
+                    : itemInertCopy(entry, meta, destination, path, taint);
             if (entry === NOT_INERT) {
                 return NOT_INERT;
             }
@@ -2506,12 +2523,12 @@ function assignsInheritedName(target: object, prop: string): boolean {
 
 /** Puts a rebuilt container where `node`'s object was. */
 function install(node: TrackedNode, next: object) {
-    if (node.kind === "modules" && modulePlace(node)?.type === "item") {
+    if (node.kind === "modules" && itemPlace(node)?.type === "item") {
         // A rebuilt element changes identity even if queueNodeWrite receives an unrelated field.
         bumpModuleMembership();
         bumpModuleAssets();
     }
-    if (node.kind === "modules" && modulePlace(node)?.type === "item" && Object.values(node.target!).some(isObject)) {
+    if (hasItemStamps(node.kind) && itemPlace(node)?.type === "item" && Object.values(node.target!).some(isObject)) {
         // Rebuilding an element for an own inherited-name key keeps its child objects. The old
         // element may still occupy another slot, or be reinserted from `displaced`: two element
         // identities would then share fields, whose writes can stamp only one of them.
@@ -2720,7 +2737,7 @@ function planMutator(
         const plain = unwrapNodeValue(
             value,
             node,
-            node.kind === "modules" && node.parent === null ? "0" : undefined,
+            hasItemStamps(node.kind) && node.parent === null ? "0" : undefined,
             taint,
         );
         values.add(plain);
@@ -2860,7 +2877,7 @@ function createNode(
                 return untrack(() => {
                     const resolved = resolve(node);
                     refuseFrozen(node, resolved);
-                    if (node.kind === "modules") {
+                    if (hasItemStamps(node.kind)) {
                         const done = Reflect.set(resolved, prop, unwrapNodeValue(value, node, prop));
                         queueNodeWrite(node, prop);
                         return done;

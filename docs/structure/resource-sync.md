@@ -27,8 +27,8 @@
 - `src/ts/storage/readDeadline.ts`: caller-selected read bounds; `readWithDeadline`.
 - `src/ts/storage/resourceFlushWait.ts`: caller-side save wait bound; `waitForResourceFlush`.
 - `src/ts/bootstrap.ts`: boot ordering and handoff; `loadData`. The rest belongs to [app-shell](app-shell.md).
-- `src/ts/storage/records.svelte.ts`: live record wrappers and cache stamps; `characterFieldStamp`,
-  `moduleItemFieldStamp`, `adoptCharacterValue`, `adoptModuleValue`. Owned by [persistence](persistence.md).
+- `src/ts/storage/records.svelte.ts`: live record wrappers and cache stamps; `characterFieldStamp`, `itemFieldStamp`,
+  `adoptCharacterValue`, `adoptItemValue`. Owned by [persistence](persistence.md).
 - `src/ts/storage/chatStore.svelte.ts`: chat/order work and acknowledgement policy; `takeChatWork`, `ackChatWork`,
   `requeueChatWork`, `recoverChatConflicts`, `dropLockedEdits`, `applyRemoteCollection`, `unloadPendingChatWork`,
   `settleUnloadWork`, `assembleChats`, `orderChats`. Owned by [chat-store](chat-store.md).
@@ -102,7 +102,7 @@ a circular import.
 
 ### Serialization
 
-- `characterProjection`, `moduleProjection`, and `projectCollection` use the
+- `characterProjection`, `cachedItemProjection`, and `projectCollection` use the
   [record wrapper stamps](persistence.md#record-wrappers). Serialization must succeed before the wrapper commits cache
   taint. The wrapper detaches record state assigned to its local `reloadKeys` field. `canonicalCharacter` repairs a
   character projection before saving.
