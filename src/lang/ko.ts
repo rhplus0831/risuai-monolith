@@ -5194,6 +5194,7 @@ export const languageKorean = {
     noMatchingLorebooks: "검색 조건과 일치하는 로어북 항목이 없습니다.",
     comfyWorkflow: "워크플로 (API)",
     comfyWorkflowUpload: "워크플로 파일 가져오기",
+    invalidNovelAIVibe: "올바르지 않은 Vibe 파일입니다. 모델 인코딩이 포함된 버전 1 파일을 선택해 주세요.",
     comfyWorkflowInvalidJson: "올바르지 않은 워크플로 파일입니다. 유효한 JSON이어야 합니다.",
     personaSearch: {
         placeholder: "이름 또는 메모로 페르소나 검색",

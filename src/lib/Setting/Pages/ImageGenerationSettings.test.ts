@@ -281,6 +281,77 @@ describe("ComfyUI workflow upload", () => {
     });
 });
 
+describe("NovelAI Vibe files", () => {
+    const header = {
+        version: 1,
+        identifier: "novelai-vibe-transfer",
+        thumbnail: "data:image/png;base64,AA==",
+    };
+    const entry = { params: { information_extracted: 0.25 }, encoding: "encoded" };
+    const valid = { ...header, encodings: { v4full: { first: entry } } };
+    const malformed = [
+        ["missing encodings", header],
+        ["missing parameters", { ...header, encodings: { v4full: { first: {} } } }],
+        ["an invalid alternate model", { ...valid, encodings: { ...valid.encodings, v4curated: { first: null } } }],
+    ] as const;
+
+    function openVibe(vibe: unknown, strength?: number[]) {
+        installFlatDatabase({
+            characters: [],
+            sdProvider: "novelai",
+            NAIImgModel: "nai-diffusion-4-full",
+            NAIImgConfig: {
+                reference_mode: "vibe",
+                vibe_data: structuredClone(vibe),
+                vibe_model_selection: "v4full",
+                reference_image_multiple: ["saved"],
+                reference_strength_multiple: strength,
+                InfoExtracted: 0.25,
+            },
+        });
+        return mountPage();
+    }
+
+    it.each(malformed)("keeps Delete available after reopening saved data with %s", async (_, vibe) => {
+        const target = openVibe(vibe);
+        await tick();
+        const config = settings.memoryTranslateMedia.NAIImgConfig;
+        expect(config.vibe_data).toEqual(vibe);
+        expect(target.textContent).not.toContain("Vibe Model");
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Delete")!.click();
+        flushSync();
+        expect(config.vibe_data).toBeUndefined();
+        expect(config.vibe_model_selection).toBeUndefined();
+    });
+
+    it("opens a saved Vibe missing the optional strength without changing the record", () => {
+        const target = openVibe(valid);
+        expect(target.textContent).toContain("Vibe Model");
+        const config = settings.memoryTranslateMedia.NAIImgConfig;
+        expect(config.reference_strength_multiple).toBeUndefined();
+        const slider = target.querySelector<HTMLElement>('[role="slider"]')!;
+        expect(slider.getAttribute("aria-valuenow")).toBe("0.5");
+        slider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        flushSync();
+        expect(config.reference_strength_multiple).toEqual([0.6]);
+    });
+
+    it.each(malformed)("refuses %s before replacing any saved Vibe fields", async (_, vibe) => {
+        const target = openVibe(valid, [0.4]);
+        const saved = JSON.stringify(settings.memoryTranslateMedia.NAIImgConfig);
+        vi.mocked(alertError).mockClear();
+        vi.spyOn(util, "selectSingleFile").mockResolvedValueOnce({
+            name: "reference.naiv4vibe",
+            data: new TextEncoder().encode(JSON.stringify(vibe)),
+        });
+        target.querySelector<HTMLImageElement>('img[alt="Vibe Preview"]')!.closest("button")!.click();
+        await tick();
+        flushSync();
+        expect(alertError).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(settings.memoryTranslateMedia.NAIImgConfig)).toBe(saved);
+    });
+});
+
 it.each(["upload", "model change"] as const)(
     "stores finite NovelAI vibe information and preserves the previous value for malformed information on %s",
     async (action) => {

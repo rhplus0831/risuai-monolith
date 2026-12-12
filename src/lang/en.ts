@@ -5343,6 +5343,7 @@ export const languageEnglish = {
     noMatchingLorebooks: "No lorebook entries match the search.",
     comfyWorkflow: "Workflow (API)",
     comfyWorkflowUpload: "Import workflow file",
+    invalidNovelAIVibe: "This Vibe file is invalid. Choose a version 1 file with model encodings.",
     comfyWorkflowInvalidJson: "Invalid workflow file. It must be a valid JSON.",
     personaSearch: {
         placeholder: "Search personas by name or note",

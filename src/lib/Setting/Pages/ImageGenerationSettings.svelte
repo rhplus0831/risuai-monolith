@@ -21,6 +21,7 @@
     import { onDestroy, onMount, untrack } from "svelte";
     import { batchRecordWrites } from "src/ts/storage/records.svelte";
     import { heldRecordRevision, saving } from "src/ts/storage/resourceSync.svelte";
+    import { isPlainObject } from "../../../../shared/valueKinds.ts";
     import { SECTION_KIND } from "../../../../shared/sections.ts";
     import { SINGLETON_RESOURCE_ID } from "../../../../shared/resources.ts";
     import CredentialStatusLink from "../CredentialStatusLink.svelte";
@@ -76,6 +77,35 @@
             return;
         }
         settings.memoryTranslateMedia.comfyConfig.workflow = text;
+    }
+
+    // Validate the entire set, including models the user might select later.
+    function hasVibeEncodings(data: unknown): boolean {
+        if (
+            !isPlainObject(data) ||
+            data.version !== 1 ||
+            data.identifier !== "novelai-vibe-transfer" ||
+            (data.thumbnail != null && typeof data.thumbnail !== "string") ||
+            !isPlainObject(data.encodings)
+        )
+            return false;
+        let found = false;
+        for (const model of Object.values(data.encodings)) {
+            if (!isPlainObject(model)) return false;
+            for (const entry of Object.values(model)) {
+                if (!isPlainObject(entry) || !isPlainObject(entry.params)) return false;
+                const info = entry.params.information_extracted;
+                if (typeof info !== "number" && typeof info !== "string") return false;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    function setVibeStrength(value: number) {
+        const config = settings.memoryTranslateMedia.NAIImgConfig;
+        if (Array.isArray(config.reference_strength_multiple)) config.reference_strength_multiple[0] = value;
+        else config.reference_strength_multiple = [value];
     }
 
     function setVibeInfoExtracted(value: unknown) {
@@ -484,6 +514,8 @@
     </SelectInput>
 
     {#if settings.memoryTranslateMedia.NAIImgConfig.reference_mode === "vibe"}
+        {@const savedVibe = settings.memoryTranslateMedia.NAIImgConfig.vibe_data}
+        {@const vibe = hasVibeEncodings(savedVibe) ? savedVibe : undefined}
         <div class="relative">
             <button
                 class="mb-4"
@@ -494,8 +526,8 @@
                     }
                     try {
                         const vibeData = JSON.parse(new TextDecoder().decode(file.data));
-                        if (vibeData.version !== 1 || vibeData.identifier !== "novelai-vibe-transfer") {
-                            alertError("Invalid vibe file. Version must be 1.");
+                        if (!hasVibeEncodings(vibeData)) {
+                            alertError(language.invalidNovelAIVibe);
                             return;
                         }
 
@@ -538,12 +570,12 @@
                         ) {
                             settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple = [0.7];
                         }
-                    } catch (error) {
-                        alertError("Error parsing vibe file: " + error);
+                    } catch {
+                        alertError(language.invalidNovelAIVibe);
                     }
                 }}
             >
-                {#if !settings.memoryTranslateMedia.NAIImgConfig.vibe_data || !settings.memoryTranslateMedia.NAIImgConfig.vibe_data.thumbnail}
+                {#if !vibe?.thumbnail}
                     <div
                         class="rounded-md h-20 w-20 shadow-lg bg-textcolor2 cursor-pointer hover:text-green-500 flex items-center justify-center"
                     >
@@ -551,14 +583,14 @@
                     </div>
                 {:else}
                     <img
-                        src={settings.memoryTranslateMedia.NAIImgConfig.vibe_data.thumbnail}
+                        src={vibe.thumbnail}
                         alt="Vibe Preview"
                         class="rounded-md h-40 shadow-lg bg-textcolor2 cursor-pointer hover:text-green-500"
                     />
                 {/if}
             </button>
 
-            {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data}
+            {#if savedVibe != null}
                 <button
                     onclick={() => {
                         settings.memoryTranslateMedia.NAIImgConfig.vibe_data = undefined;
@@ -571,41 +603,27 @@
             {/if}
         </div>
 
-        {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data}
+        {#if vibe}
             <span class="text-textcolor">Vibe Model</span>
             <SelectInput
                 className="mb-2"
                 bind:value={settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection}
                 onchange={(e) => {
-                    // When vibe model changes, set InfoExtracted to the first value
-                    if (
-                        settings.memoryTranslateMedia.NAIImgConfig.vibe_data?.encodings &&
-                        settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection &&
-                        settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings[
-                            settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection
-                        ]
-                    ) {
-                        const encodings =
-                            settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings[
-                                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection
-                            ];
-                        const firstKey = Object.keys(encodings)[0];
-                        if (firstKey) {
-                            setVibeInfoExtracted(encodings[firstKey].params.information_extracted);
-                        }
-                    }
+                    const model = settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection;
+                    const first = model && Object.values(vibe.encodings[model] ?? {})[0];
+                    if (first) setVibeInfoExtracted(first.params.information_extracted);
                 }}
             >
-                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings?.v4full}
+                {#if vibe.encodings.v4full}
                     <OptionInput value="v4full">nai-diffusion-4-full</OptionInput>
                 {/if}
-                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings?.v4curated}
+                {#if vibe.encodings.v4curated}
                     <OptionInput value="v4curated">nai-diffusion-4-curated</OptionInput>
                 {/if}
-                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings?.["v4-5full"]}
+                {#if vibe.encodings["v4-5full"]}
                     <OptionInput value="v4-5full">nai-diffusion-4-5-full</OptionInput>
                 {/if}
-                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings?.["v4-5curated"]}
+                {#if vibe.encodings["v4-5curated"]}
                     <OptionInput value="v4-5curated">nai-diffusion-4-5-curated</OptionInput>
                 {/if}
             </SelectInput>
@@ -618,8 +636,8 @@
                     (value) => setVibeInfoExtracted(value)
                 }
             >
-                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection && settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]}
-                    {#each Object.entries(settings.memoryTranslateMedia.NAIImgConfig.vibe_data.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]) as [key, value]}
+                {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection && vibe.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]}
+                    {#each Object.entries(vibe.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]) as [key, value]}
                         {#if Number.isFinite(value.params.information_extracted)}
                             <OptionInput value={value.params.information_extracted}
                                 >{value.params.information_extracted}</OptionInput
@@ -636,8 +654,13 @@
                 max={1}
                 step={0.1}
                 fixed={2}
-                bind:value={settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple[0]}
+                bind:value={
+                    () => settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple?.[0] ?? 0.5,
+                    setVibeStrength
+                }
             />
+        {:else if savedVibe != null}
+            <span class="text-textcolor">{language.invalidNovelAIVibe}</span>
         {/if}
     {/if}
 
