@@ -1457,11 +1457,15 @@ describe("OpenRouter Free Auto", () => {
         }
     });
 
-    it("shares a pending GET and aborts it only when its last caller leaves", async () => {
+    it("shares discovery until the last caller leaves and ignores its late response after a replacement", async () => {
+        let release!: (value: Response) => void;
+        const late = new Promise<Response>((resolve) => {
+            release = resolve;
+        });
         const discovery = vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(catalogue("test/shared"))
-            .mockResolvedValueOnce(catalogue("test/cancelled"))
+            .mockImplementationOnce(() => late)
             .mockResolvedValueOnce(catalogue("test/fresh"));
         vi.stubGlobal("fetch", discovery);
         const openRouterModels = createOpenRouterModelCache(() => 0);
@@ -1482,6 +1486,11 @@ describe("OpenRouter Free Auto", () => {
         last.abort();
         expect(discovery.mock.calls[1][1]?.signal?.aborted).toBe(true);
         expect(await cancelled).toMatchObject({ ok: false });
+        expect(await get("two")).toEqual({ ok: true, model: "test/fresh" });
+
+        release(catalogue("test/cancelled"));
+        // Let the in-memory response and its promise handlers finish before the next lookup.
+        await new Promise<void>((resolve) => setImmediate(resolve));
         expect(await get("two")).toEqual({ ok: true, model: "test/fresh" });
         expect(await get("one")).toEqual({ ok: true, model: "test/shared" });
         expect(discovery).toHaveBeenCalledTimes(3);
