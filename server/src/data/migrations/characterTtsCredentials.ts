@@ -14,6 +14,7 @@ export function migrateCharacterTtsCredentials(
     llmSecrets: unknown,
 ): { characters: Map<string, unknown>; credentials?: unknown; llmSecrets?: unknown } {
     const changed = new Map<string, unknown>();
+    const byId = new Map<string, Credential>();
     let entries: Credential[] | undefined;
     let secrets: Record<string, unknown> | undefined;
     let keys: Record<string, unknown> | undefined;
@@ -23,6 +24,8 @@ export function migrateCharacterTtsCredentials(
         if (!isPlainObject(data) || !isPlainObject(data.oaiTTSConfig) || !Object.hasOwn(data.oaiTTSConfig, "apiKey")) {
             continue;
         }
+        // Staging runs before row uniqueness validation. Each base may search its suffixes only once.
+        if (changed.has(id)) throw new Error("duplicate kind and id");
         const config = { ...data.oaiTTSConfig };
         const key = config.apiKey;
         delete config.apiKey;
@@ -33,6 +36,11 @@ export function migrateCharacterTtsCredentials(
                 if (llmSecrets !== undefined && !isPlainObject(llmSecrets))
                     throw new Error("Invalid llmSecrets record");
                 entries = [...((credentials ?? []) as Credential[])];
+                // Keep the array intact for validation and preserve the first match for each id.
+                for (const entry of entries) {
+                    const id = entry.id;
+                    if (!byId.has(id)) byId.set(id, entry);
+                }
                 secrets = { ...(llmSecrets as Record<string, unknown> | undefined) };
                 if (secrets.credentials !== undefined && !isPlainObject(secrets.credentials))
                     throw new Error("Invalid named credential keys");
@@ -41,7 +49,7 @@ export function migrateCharacterTtsCredentials(
             const base = `character-tts-${id}`;
             let credentialId = base;
             for (let suffix = 2; ; suffix++) {
-                const entry = entries.find((entry) => entry.id === credentialId);
+                const entry = byId.get(credentialId);
                 const stored = keys![credentialId];
                 const storedKey = isPlainObject(stored) ? stored.key : undefined;
                 const absent =
@@ -50,7 +58,7 @@ export function migrateCharacterTtsCredentials(
                     (typeof storedKey === "string" && storedKey.trim() === "");
                 if ((!entry || CHARACTER_TTS_CREDENTIAL_TYPES.includes(entry.type)) && (absent || storedKey === key)) {
                     if (!entry) {
-                        entries.push({
+                        const created: Credential = {
                             id: credentialId,
                             name: `${typeof data.name === "string" && data.name.trim() ? data.name : id} TTS key`,
                             type:
@@ -59,7 +67,9 @@ export function migrateCharacterTtsCredentials(
                                 ) === "https://api.openai.com/v1"
                                     ? "openai"
                                     : "custom",
-                        });
+                        };
+                        entries.push(created);
+                        byId.set(credentialId, created);
                         entriesChanged = true;
                     }
                     if (storedKey !== key) {

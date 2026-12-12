@@ -13,6 +13,7 @@ import {
     type ResourceKind,
     type ResourceKindRegistry,
 } from "../data/kinds.ts";
+import { migrateCharacterTtsCredentials } from "../data/migrations/characterTtsCredentials.ts";
 import {
     createResourceStore,
     NORMALIZATION_VERSION,
@@ -1013,6 +1014,39 @@ describe("legacy character speech credentials at store open and restore", () => 
         expect(id).toEqual(expect.any(String));
         return id!;
     }
+
+    it("indexes existing speech credentials once and reuses compatible entries added during the same conversion", () => {
+        const base = "character-tts-speaker";
+        let reads = 0;
+        const existing = Array.from({ length: 8 }, (_, i) => ({
+            get id() {
+                reads++;
+                return i === 0 ? base : `${base}-${i + 1}`;
+            },
+            name: "Occupied",
+            type: "anthropic",
+        }));
+        const ids = ["speaker", "speaker-9", "other"];
+        const result = migrateCharacterTtsCredentials(
+            ids.map((id) => ({ id, data: legacy(id, "same") })),
+            existing,
+            undefined,
+        );
+        expect(reads).toBeLessThanOrEqual(existing.length * 2);
+        expect(result.credentials).toEqual([
+            ...existing,
+            expect.objectContaining({ id: `${base}-9` }),
+            expect.objectContaining({ id: "character-tts-other" }),
+        ]);
+        for (const id of ids.slice(0, 2)) {
+            expect(result.characters.get(id)).toMatchObject({ oaiTTSConfig: { credentialId: `${base}-9` } });
+        }
+    });
+
+    it("refuses duplicate character rows before repeating a speech credential suffix search", () => {
+        const rows = ["first", "second"].map((key) => ({ id: "speaker", data: legacy("speaker", key) }));
+        expect(() => migrateCharacterTtsCredentials(rows, undefined, undefined)).toThrow("duplicate kind and id");
+    });
 
     it.each([CLEAN_A, CLEAN_B])(
         "preserves legacy speech keys before normalization, including with stamp %j",
