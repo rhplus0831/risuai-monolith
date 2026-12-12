@@ -103,7 +103,6 @@ export interface BulkEditState {
 export interface FilterState {
     showImportantOnly: boolean;
     selectedCategoryFilter: string;
-    isManualImportantToggle: boolean;
 }
 
 // UI States

@@ -1,7 +1,7 @@
 <script lang="ts">
     import * as chatStore from "src/ts/storage/chatStore.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { tick, untrack } from "svelte";
+    import { onDestroy, tick, untrack } from "svelte";
+    import { unloadEngine } from "src/ts/process/webllm";
     import { ChevronUpIcon, ChevronDownIcon } from "@lucide/svelte";
     import { type SerializableSummary, summarize } from "src/ts/process/memory/hypav3";
     import { alertError, alertNormal, alertNormalWait } from "src/ts/alert";
@@ -43,6 +43,7 @@
         cancelMemoryTask,
         memoryTaskAwaitingSync,
         memoryTaskFenced,
+        memoryTaskNeedsRevisionPoll,
         memoryTaskPendingManual,
         memoryTaskRequestPending,
         memoryTaskStatus,
@@ -56,8 +57,8 @@
     import { isSealedHypaV3Data } from "../../../shared/structuredMemory.ts";
 
     /**
-     * The HypaV3 memory editor of the selected chat. It and its children (`HypaV3Modal/`, which get the
-     * copy as their `hypaV3Data` prop) edit a synced copy of the chat's `hypaV3Data`, and every change
+     * The HypaV3 memory editor of the selected chat. It and its children (`HypaV3Modal/`)
+     * edit a synced copy of the chat's `hypaV3Data`, and every change
      * is saved with `setChatMeta`: search, filters, categories, tags, bulk edit, resummarize and
      * reroll, reset, and the V2→V3 conversion. A send's memory data is written by the job and by the
      * background memory task, never here; while either can write, edits are refused (`memoryWriteFence`).
@@ -79,7 +80,11 @@
      *   writes are not fenced by tasks (`src/ts/process/memoryTasks.svelte.ts`).
      */
 
-    const currentCharacter = $derived(selectedCharacter());
+    // The modal is the only local summary caller. Unload after queued generations finish.
+    onDestroy(() => {
+        void unloadEngine().catch(() => console.warn("[WebLLM] Could not unload the summary model."));
+    });
+
     const currentChat = $derived(selectedChat());
     const taskRef = $derived(currentChatRef());
     /**
@@ -123,7 +128,6 @@
         return {
             summaries: [],
             categories: [{ id: "", name: language.hypaV3Modal.unclassified }],
-            lastSelectedSummaries: [],
         };
     }
 
@@ -233,7 +237,7 @@
     let syncCheck = $state(0);
     $effect(() => {
         syncCheck;
-        if (!taskRef || !memoryTaskAwaitingSync(taskRef)) {
+        if (!taskRef || !memoryTaskNeedsRevisionPoll(taskRef)) {
             return;
         }
         const timer = setTimeout(() => (syncCheck += 1), 1000);
@@ -367,7 +371,6 @@
     let filterState = $state<FilterState>({
         showImportantOnly: false,
         selectedCategoryFilter: "all",
-        isManualImportantToggle: false,
     });
 
     let uiState = $state<UIState>({
@@ -404,8 +407,6 @@
                 filterState.selectedCategoryFilter = "";
                 filterState.showImportantOnly = false;
             }
-
-            filterState.isManualImportantToggle = false;
         }
     });
 
@@ -968,7 +969,6 @@
     }
 
     function isHypaV2ConversionPossible(): boolean {
-        const char = currentCharacter;
         const chat = selectedChat();
 
         return (chat?.hypaV3Data?.summaries?.length ?? 0) === 0 && chat?.hypaV2Data != null;
@@ -976,7 +976,6 @@
 
     function convertHypaV2ToV3(): { success: boolean; error?: string } {
         try {
-            const char = currentCharacter;
             const chat = selectedChat();
             const hypaV2Data = chat.hypaV2Data;
 
@@ -1042,11 +1041,6 @@
             };
         }
     }
-
-    type DualActionParams = {
-        onMainAction?: () => void;
-        onAlternativeAction?: () => void;
-    };
 </script>
 
 <!-- Modal Backdrop -->
@@ -1075,8 +1069,6 @@
                 {bulkEditState}
                 {categoryManagerState}
                 {filterState}
-                {uiState}
-                {hypaV3Data}
                 onResetData={handleResetData}
                 onToggleBulkEditMode={handleToggleBulkEditMode}
                 onOpenCategoryManager={handleOpenCategoryManager}
@@ -1277,11 +1269,8 @@
             <!-- Bulk Edit Actions -->
             <BulkEditActions
                 {readOnly}
-                {hypaV3Data}
                 {bulkEditState}
                 {categories}
-                showImportantOnly={filterState.showImportantOnly}
-                selectedCategoryFilter={filterState.selectedCategoryFilter}
                 onResummarize={resummarizeBulkSelected}
                 onClearSelection={handleBulkEditClearSelection}
                 onUpdateSelectedCategory={handleBulkEditUpdateSelectedCategory}

@@ -1,5 +1,4 @@
 <script lang="ts">
-    import type { SerializableHypaV3Data } from "src/ts/process/memory/hypav3";
     import { StarIcon } from "@lucide/svelte";
     import type { BulkEditState, Category } from "./types";
     import { language } from "src/lang";
@@ -12,12 +11,8 @@
 
     interface Props {
         readOnly: boolean;
-        /** The modal's editing copy of the memory data (its changes are saved by the modal). */
-        hypaV3Data: SerializableHypaV3Data;
         bulkEditState: BulkEditState;
         categories: Category[];
-        showImportantOnly: boolean;
-        selectedCategoryFilter: string;
         onResummarize: () => void;
         onClearSelection: () => void;
         onUpdateSelectedCategory: (categoryId: string) => void;
@@ -29,11 +24,8 @@
 
     let {
         readOnly,
-        hypaV3Data,
         bulkEditState,
         categories,
-        showImportantOnly,
-        selectedCategoryFilter,
         onResummarize,
         onClearSelection,
         onUpdateSelectedCategory,

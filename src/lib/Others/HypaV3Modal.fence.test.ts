@@ -70,8 +70,9 @@ import { language } from "src/lang";
 import { summarize, type SerializableHypaV3Data } from "src/ts/process/memory/hypav3";
 import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
-import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
+import { noteMemoryTaskFrame, noteMemoryTaskHello, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { followedJobs } from "src/ts/process/serverCommands";
+import * as webllm from "src/ts/process/webllm";
 import {
     ackChatWork,
     acceptRemoteChat,
@@ -204,6 +205,19 @@ beforeEach(() => {
     install();
     setChatWorkListener(chatWork);
     follow(null);
+});
+
+it("queues a local engine unload only when the modal closes", async () => {
+    const unload = vi.spyOn(webllm, "unloadEngine");
+    releases.push(() => unload.mockRestore());
+    const modal = open(withData);
+    vi.mocked(summarize).mockResolvedValueOnce("rerolled");
+    buttonWithIcon(summaryRow(modal.textarea()), "refresh-cw").click();
+    for (let i = 0; i < 6; i++) await tick();
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(unload).not.toHaveBeenCalled();
+    await unmount(mounted.pop()!);
+    expect(unload).toHaveBeenCalledTimes(1);
 });
 
 it("waits for the full transcript before enabling summary reroll or showing the next summarization target", async () => {
@@ -938,10 +952,13 @@ describe("HypaV3Modal's write fence", () => {
         expect(findChat(withData)?.hypaV3Data?.categories).toEqual([{ id: "dock", name: "Harbor" }, categories[1]]);
     });
 
-    it("writes an edit through the chat module when nothing runs in the chat", () => {
+    it("writes an edit through the chat module and preserves existing legacy selections", () => {
+        setChatMeta(withData, { hypaV3Data: { summaries: summaries(), lastSelectedSummaries: [1] } });
+        chatWork.mockClear();
         const modal = open(withData);
         modal.type("one, edited");
         expect(storedSummaries(withData)).toEqual(["one, edited", "two"]);
+        expect(findChat(withData)?.hypaV3Data?.lastSelectedSummaries).toEqual([1]);
         expect(chatWork).toHaveBeenCalled();
         expect(mocks.alertError).not.toHaveBeenCalled();
     });
@@ -1037,6 +1054,7 @@ describe("HypaV3Modal's write fence", () => {
     it("initializes a chat without memory data at once when nothing runs in it", () => {
         open(withoutData);
         expect((findChat(withoutData)?.hypaV3Data as any)?.summaries).toEqual([]);
+        expect(findChat(withoutData)?.hypaV3Data).not.toHaveProperty("lastSelectedSummaries");
         expect(mocks.alertError).not.toHaveBeenCalled();
     });
 });
@@ -1301,6 +1319,39 @@ describe("HypaV3Modal's memory task fence", () => {
     });
 
     afterEach(() => resetMemoryTasks());
+
+    it("polls for a held revision only, keeping the sync notice through uncertain and listing fences", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        releases.push(() => vi.useRealTimers());
+        const modal = open(withData);
+        const idle = vi.getTimerCount();
+        mocks.authFetch.mockRejectedValueOnce(new Error("start answer lost"));
+        startButton(modal.target).click();
+        await settleMicrotasks();
+        flushSync();
+        expect(syncLine(modal.target)).not.toBeNull();
+        expect.soft(vi.getTimerCount() - idle, "uncertain").toBe(0);
+        noteMemoryTaskHello([]);
+        flushSync();
+        expect(syncLine(modal.target)).not.toBeNull();
+        expect.soft(vi.getTimerCount() - idle, "listing").toBe(0);
+        frame({
+            taskId: "A",
+            state: "done",
+            done: 1,
+            total: 1,
+            terminalRevision: rev(3),
+            lastCommittedRevision: rev(3),
+        });
+        flushSync();
+        expect(vi.getTimerCount() - idle).toBe(1);
+        expect(hydrateChat({ characterId: "c", id: "k", revision: rev(3), data: serverCopy(["one", "two"]) })).toBe(
+            true,
+        );
+        flushSync();
+        expect(syncLine(modal.target)).toBeNull();
+        expect(vi.getTimerCount() - idle).toBe(0);
+    });
 
     it("refuses an edit while the task runs and until the terminal's revision is in the mirror, and accepts after", () => {
         const modal = open(withData);

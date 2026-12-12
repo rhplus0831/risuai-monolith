@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { tick, untrack } from "svelte";
     import {
         LanguagesIcon,
@@ -50,7 +49,6 @@
      * reroll of an orphaned summary (a covered message gone) does not start.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
     interface Props {
         readOnly: boolean;
         transcriptComplete: boolean;
@@ -170,7 +168,6 @@
 
     function isOrphan(): boolean {
         if (!transcriptComplete) return false;
-        const char = currentCharacter;
         const ref = currentChatRef();
         if (!ref || !findChat(ref)) {
             // The selected chat is loading (the modal closes over it).
@@ -223,7 +220,6 @@
 
     async function getMessageFromChatMemo(chatMemo: string | null): Promise<DeepReadonly<Message> | null> {
         if (!transcriptComplete) return null;
-        const char = currentCharacter;
         const ref = currentChatRef();
         const chat = ref && findChat(ref);
         if (!chat) {

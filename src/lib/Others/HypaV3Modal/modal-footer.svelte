@@ -1,6 +1,5 @@
 <script lang="ts">
     import { currentChatRef, findChat, messagePositionOf } from "src/ts/storage/chatStore.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { type SerializableHypaV3Data, getCurrentHypaV3Preset } from "src/ts/process/memory/hypav3";
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
     import { language } from "src/lang";
@@ -12,7 +11,6 @@
      * `processRegexScript` is on. Read-only.
      */
 
-    const currentCharacter = $derived(selectedCharacter());
     interface Props {
         hypaV3Data: SerializableHypaV3Data;
         transcriptComplete: boolean;
@@ -22,7 +20,6 @@
 
     async function getNextSummarizationTarget(): Promise<DeepReadonly<Message> | null> {
         if (!transcriptComplete) return null;
-        const char = currentCharacter;
         const ref = currentChatRef();
         const chat = ref && findChat(ref);
         if (!chat) {

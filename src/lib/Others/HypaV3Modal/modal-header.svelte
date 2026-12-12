@@ -13,7 +13,7 @@
     } from "@lucide/svelte";
     import { language } from "src/lang";
     import { hypaV3ModalOpen, settingsOpen, SettingsMenuIndex, MEMORY_SETTINGS_MENU } from "src/ts/stores.svelte";
-    import type { SearchState, BulkEditState, CategoryManagerState, FilterState, UIState } from "./types";
+    import type { SearchState, BulkEditState, CategoryManagerState, FilterState } from "./types";
 
     /**
      * The modal's header: search, the importance and last-selection filters, bulk-edit mode, the
@@ -31,8 +31,6 @@
         bulkEditState?: BulkEditState;
         categoryManagerState?: CategoryManagerState;
         filterState?: FilterState;
-        uiState?: UIState;
-        hypaV3Data: any;
         onResetData?: () => Promise<void>;
         onToggleBulkEditMode?: () => void;
         onOpenCategoryManager?: () => void;
@@ -47,8 +45,6 @@
         bulkEditState,
         categoryManagerState,
         filterState,
-        uiState,
-        hypaV3Data,
         onResetData,
         onToggleBulkEditMode,
         onOpenCategoryManager,

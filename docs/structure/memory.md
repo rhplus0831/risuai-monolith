@@ -32,8 +32,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
   [HypaV3 parts](#hypav3-parts).
 - The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly. Local requests and
-  unloads run one at a time. A model switch clears the cached engine before unloading it, so a failed switch leaves the
-  next request free to load either model.
+  unloads run one at a time. The modal queues `unloadEngine` on teardown. A model switch clears the cached engine before
+  unloading it, so a failed switch leaves the next request free to load either model.
 - `shared/hypaV3Presets.ts`: `createHypaV3Preset` (re-exported by the tab's `hypav3.ts`), `selectedHypaV3Preset`,
   `resolveHypaV3Budget` ([State](#state)).
 - `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
