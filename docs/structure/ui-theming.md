@@ -260,6 +260,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   `ReloadChatPointer`. Rows read their counter through `chatRowReload`, so a bump wakes only that row. See
   `reloadChatKey` for the message-id and index fallback and see
   [Transcript rows](chat-transcript.md#transcript-rows-and-the-mount-hold) for remounting.
+- `BackgroundDom` keeps the last sanitized HTML mounted while the transcript changes and replaces it only when the
+  rendered output differs. A chat, card, template or CSS policy change or a `ReloadGUIPointer` bump clears it first.
 - `src/ts/gui/itemFolderFold.svelte.ts` keeps per-device fold state (`isFolderFolded`, `setFolderFolded`), one list per
   folder kind. The module catalog and the chat's module menu share the module list. `botpreset.svelte` and
   `PluginSettings.svelte` fold preset, model preset and plugin folders. Folder membership is server-backed. The persona
