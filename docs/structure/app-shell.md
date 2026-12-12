@@ -18,10 +18,11 @@
 
 ### Entry and screens
 
-- `src/main.ts`: the entry and the server gate (`isNodeServer`): the dynamic `./boot` import, or only
-  `NodeServerRequired`. Its header says why the app graph stays behind that import.
-- `src/boot.ts` `boot` starts the diagnostics collector, opt-in browser log, and opt-in traffic meter before importing
-  `src/startApp.ts`. See [browser diagnostics](diagnostics.md#browser).
+- `src/main.ts` uses `isNodeServer` to choose startup or only `NodeServerRequired`. It starts the diagnostics collector,
+  opt-in browser log and traffic meter before requesting `src/boot.ts` and `src/startApp.ts` together. See
+  [browser diagnostics](diagnostics.md#browser).
+- `src/boot.ts` reads the [boot snapshot](resource-sync.md#boot-cache) while `src/startApp.ts` loads the app. Only the
+  password prompt waits for mount. `startApp` passes the pending read to `loadData` after mounting.
 - `src/lib/Others/NodeServerRequired.svelte`: the notice without the self-host server, English only.
 - `src/App.svelte`: the component contract covers root screen precedence, overlay mounts, file drops, and the keep-alive
   gesture. See [Screen selection](#screen-selection) for the chat branches and Remote Host Mode. Settings, the grid, the
@@ -92,8 +93,8 @@
 
 ### Boot
 
-1. `index.html` enters through `main.ts`'s server gate. The `boot` and `startApp` contracts cover diagnostics, mounting
-   before the data load, and starting hotkeys without waiting for that load.
+1. `index.html` enters through `main.ts`'s server gate. The [entry](#entry-and-screens) starts both imports after
+   diagnostics. Hotkeys start without waiting for the snapshot.
 2. `loadData` reads `?safe` before navigation, then follows [Boot load](resource-sync.md#boot-load) through record
    installation, [draft recovery](draft-recovery.md#boot-recovery), worker setup, and maintenance. A failed server
    snapshot read stops boot with an alert. See [Boot cache](resource-sync.md#boot-cache) for the server read fallback.
@@ -229,7 +230,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
   `finishPopupEditorSession`. See `src/lib/UI/GUI/TextAreaInput.svelte` for an opener and
   [dialogs](ui-theming.md#dialogs-popovers-and-portals) for the close reasons.
 - Call `startResourceSync()` only once, from `loadData`; it ignores a second call.
-- Keep the app graph behind the dynamic import in `main.ts`. See the `platform.ts` contracts on `isNodeServer` and
+- Keep both dynamic imports behind the server gate in `main.ts`. See the `platform.ts` contracts on `isNodeServer` and
   `aiDisclosureEnabled` for the shared Hono and Vite page flags. See `main.ts`'s header for the polyfill import order.
 - Screen actions change the stores. See the `router.svelte.ts` header for the history write boundary and
   `characterURLImport` in `src/ts/characterCards.ts` for startup link parameters.
@@ -255,7 +256,7 @@ back to the stores. Follow [Add a screen or modal](#add-a-screen-or-modal) to ad
 ### Change startup
 
 - Server gate: `main.ts`.
-- Ordering: `boot.ts`.
+- Snapshot reads: `boot.ts`.
 - Data and platform sequencing: `bootstrap.ts:loadData`.
 - Keep the `loadedStore` transition intact.
 

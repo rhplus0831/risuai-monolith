@@ -9,16 +9,17 @@ import "core-js/modules/web.url-search-params.size";
 import { mount } from "svelte";
 import { isNodeServer } from "./ts/platform";
 import NodeServerRequired from "./lib/Others/NodeServerRequired.svelte";
+import { startBrowserLog } from "./ts/diagnostics/browserLog";
+import { startDiagnosticsCollector } from "./ts/diagnostics/collector";
+import { startTrafficMeter } from "./ts/diagnostics/trafficMeter";
 
 /**
  * The client entry (`index.html`). Keep `./ts/polyfill` first and the required core-js modules next so
  * `safeStructuredClone`, `Buffer` and the browser polyfills are in place before the app graph loads.
  * A failed chunk load (`vite:preloadError`) alerts the user to refresh.
  *
- * `isNodeServer` (`src/ts/platform.ts`) picks the path. Served by the self-host server, the app starts through the
- * dynamic `./boot` import. Otherwise only `NodeServerRequired` mounts and `#preloading` is removed: the app graph
- * (`App.svelte`, `src/ts/bootstrap.ts`, the stores, the database) is never imported, so the notice path initializes
- * none of it. Keep every app module behind that dynamic import.
+ * On the self-host server start diagnostics before loading either the app or its boot data. Keep both dynamic
+ * imports behind `isNodeServer`. Static hosting only mounts `NodeServerRequired` and removes `#preloading`.
  */
 
 window.addEventListener("vite:preloadError", (event) => {
@@ -27,7 +28,15 @@ window.addEventListener("vite:preloadError", (event) => {
 });
 
 if (isNodeServer) {
-    import("./boot").then(({ boot }) => boot());
+    startDiagnosticsCollector();
+    startBrowserLog();
+    startTrafficMeter();
+
+    // Only a password prompt waits for mount. startApp starts installation without awaiting the
+    // snapshot. Observe early failures here until loadData can show its safe-boot error.
+    const snapshot = import("./boot").then(({ boot }) => boot(() => mounted));
+    const mounted: Promise<void> = import("./startApp").then(({ startApp }) => startApp(snapshot));
+    void snapshot.catch(() => {});
 } else {
     mount(NodeServerRequired, {
         target: document.getElementById("app"),

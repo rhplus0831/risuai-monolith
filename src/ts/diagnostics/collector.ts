@@ -20,7 +20,7 @@ import { meterFetch } from "./trafficMeter";
  *   event identical to one of the last 16 (but for its time and duration), whose last occurrence is
  *   at most 10 minutes old, is folded into it (`repeat`, `lastAt`), so a retry loop (a 409 and its
  *   `sync conflict` every few seconds) does not flush the ring. A page's `boot` is never folded.
- * - `startDiagnosticsCollector` (first in `src/boot.ts`, before the app's modules load) restores the
+ * - `startDiagnosticsCollector` (first in `src/main.ts`, before the app's modules load) restores the
  *   stored ring, re-projecting every entry and refusing text over `MAX_STORED_CHARS` (512K characters),
  *   then watches this window only (a plugin's iframe is another realm): same-origin API/worker/proxy
  *   fetches that fail (`window.fetch`, wrapped), uncaught errors and rejections, visibility, online

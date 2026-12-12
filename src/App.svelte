@@ -82,7 +82,7 @@
     import { RISU_APP_INTERNAL_DRAG_TYPE, RISU_SIDEBAR_DRAG_TYPE } from "./ts/dragTypes";
 
     /**
-     * The root component (`src/startApp.ts` mounts it before any data loads). The screen is the first match, in this
+     * The root component (`src/startApp.ts` mounts it before records are installed). The screen is the first match, in this
      * order: the April Fools page (April 1 by the local date at mount, until its link dismisses it), the loading
      * branch (`LoadingStatusState.text`) until `loadedStore`, `settingsOpen` → `Settings`, `gridOpenStore` →
      * `GridCatalog`, else `Sidebar` and `ChatScreen`. Settings, the grid catalog, and many overlays load through

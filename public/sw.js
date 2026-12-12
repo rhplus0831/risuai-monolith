@@ -183,7 +183,7 @@ self.addEventListener('fetch', (event) => {
 })
 
 /**
- * The page's key pair, or null; it never rejects. The location is the one `src/ts/util.ts`
+ * The page's key pair, or null; it never rejects. The location is the one `src/ts/util/keypair.ts`
  * `saveKeypairStore("node", …)` writes and `getKeypairStore("node")` reads: IndexedDB `DPoPDB` version 1,
  * store `node`, key `dpop`, holding `{ privateKey, publicKey }`. It only reads, so it leaves no new
  * database behind before the page creates its store: it aborts any upgrade (an absent database stays

@@ -19,17 +19,9 @@ import { updateGuisize } from "./gui/guisize";
 import { moduleUpdate } from "./process/modules";
 import { invalidateWorkerFileSources, setDirectAssets, setUsingSw } from "./globalApi.svelte";
 import { invalidateFileSrcCache } from "./parser/parser.svelte";
-import {
-    BOOT_RESOURCE_KINDS,
-    RESOURCE_KIND,
-    type ResourceReadKindsResult,
-    SINGLETON_RESOURCE_ID,
-} from "../../shared/resources.ts";
-import { readWithDeadline } from "./storage/readDeadline";
-import { ensureAuth } from "./storage/serverAuth";
-import { readBoot, readKinds } from "./storage/resourceClient";
-import { indexedDbBootCacheStore, loadBootSnapshot, scheduleBootCacheCommit } from "./storage/bootCache";
-import { appVer } from "./storage/database.svelte";
+import { RESOURCE_KIND, type ResourceReadKindsResult, SINGLETON_RESOURCE_ID } from "../../shared/resources.ts";
+import { boot } from "../boot";
+import { type BootSnapshot, scheduleBootCacheCommit } from "./storage/bootCache";
 import { recoverJournal } from "./storage/journalRecovery";
 import {
     heldRecordRevision,
@@ -74,7 +66,7 @@ import {
  * before browser-local imports, remote-owner/feed registration and plugin startup. Only captured
  * server boot texts reach the idle cache commit; recovered/local changes never seed it.
  */
-export async function loadData() {
+export async function loadData(pending?: Promise<BootSnapshot>) {
     const loaded = get(loadedStore);
     if (!loaded) {
         try {
@@ -82,24 +74,7 @@ export async function loadData() {
             // query), and the categories turned off here stay off for this page load.
             beginSafeBoot();
             LoadingStatusState.text = "Loading Save Data...";
-            // Chat summaries, not chats: no message row is read here; a chat is loaded when it is selected
-            // or a consumer needs it. Version snapshots are not read either (`BOOT_RESOURCE_KINDS`), so
-            // both reads name the same kinds. The read skips what the boot cache holds (`bootCache.ts`),
-            // falling back to the plain read; the cache is written after the boot.
-            // Each boot read is bounded (`BOOT_READ_DEADLINE_MS`): a stalled one fails the boot with its
-            // error instead of a loading screen that never ends. The bound is generous, since the plain
-            // read carries every record of those kinds and every summary, and a slow link needs the time.
-            const {
-                snapshot,
-                recordTexts,
-                commit: commitBootCache,
-            } = await loadBootSnapshot({
-                store: indexedDbBootCacheStore(appVer),
-                appVer,
-                readBoot: (request) => bootRead((signal) => readBoot(request, { signal })),
-                readKinds: () => bootRead((signal) => readKinds(BOOT_RESOURCE_KINDS, { chatSummaries: true, signal })),
-                report: recordClientEvent,
-            });
+            const { snapshot, recordTexts, commit: commitBootCache } = await (pending ?? boot());
             // What the server holds, recorded before normalization changes anything, so the first save
             // writes exactly what the client normalized.
             seedResources(snapshot, recordTexts);
@@ -357,14 +332,6 @@ export function watchRemoteRecords() {
 }
 
 const SW_INIT_RELOAD_KEY = "risu.serviceWorker.initReload";
-/** The bound of each boot read (the boot route, then the plain fallback read): `readWithDeadline`. */
-const BOOT_READ_DEADLINE_MS = 120_000;
-
-async function bootRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    // Sign-in has its own network deadlines. The user can leave the password prompt open indefinitely.
-    await ensureAuth();
-    return readWithDeadline(BOOT_READ_DEADLINE_MS, "The boot read timed out", read);
-}
 
 let swCapabilityProbe = 0;
 let swControllerListenerInstalled = false;

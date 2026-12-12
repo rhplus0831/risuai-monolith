@@ -337,6 +337,20 @@ describe("loadData with safe boot", () => {
         expect(record()).toMatchObject({ count: 1 });
     });
 
+    it("reports a failed early snapshot once without retrying during installation", async () => {
+        const current = await app();
+        const cache = await import("./storage/bootCache");
+        const read = vi.spyOn(cache, "loadBootSnapshot");
+        const snapshot = Promise.reject(new Error("early read failed"));
+        void snapshot.catch(() => {}); // The entry observes it until the app mounts.
+        await current.loadData(snapshot);
+        expect(read).not.toHaveBeenCalled();
+        expect(get(current.stores.loadedStore)).toBe(false);
+        expect(record()).toBeNull();
+        expect(mocks.alertError).toHaveBeenCalledOnce();
+        expect((mocks.alertError.mock.calls[0][0] as Error).message).toContain("early read failed");
+    });
+
     it("does not count a boot that fails before user content, and the catch shows the safe-boot notice", async () => {
         mocks.seedInlays.mockImplementationOnce(() => {
             throw new Error("inlays broke");

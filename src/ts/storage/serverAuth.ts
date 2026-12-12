@@ -1,6 +1,5 @@
 import { language } from "src/lang";
-import { alertError, alertInput, waitAlert } from "../alert";
-import { base64url, getKeypairStore, saveKeypairStore } from "../util";
+import { base64url, getKeypairStore, saveKeypairStore } from "../util/keypair";
 import { readWithDeadline } from "./readDeadline";
 
 /**
@@ -130,6 +129,7 @@ async function login(passwordDigest: string, publicKey: JsonWebKey) {
     });
     if (!response.ok) {
         const message = failedResponseMessage(text, () => language.serverAuth.loginFailed(response.status));
+        const { alertError, waitAlert } = await import("../alert");
         alertError(message);
         await waitAlert();
         throw message;
@@ -139,11 +139,11 @@ async function login(passwordDigest: string, publicKey: JsonWebKey) {
 let checking: Promise<void> | null = null;
 
 /** One auth check (and password prompt) at a time; parallel requests wait for it. */
-async function checkAuth() {
+async function checkAuth(beforePrompt?: () => Promise<void>) {
     if (checkedKey) {
         return;
     }
-    checking ??= runAuthCheck().finally(() => {
+    checking ??= runAuthCheck(beforePrompt).finally(() => {
         checking = null;
     });
     await checking;
@@ -169,11 +169,14 @@ async function testAuth() {
     return { status, key, skewed };
 }
 
-async function runAuthCheck() {
+async function runAuthCheck(beforePrompt?: () => Promise<void>) {
     // A clock error can look like an unknown key. Retry only the probe, once, before asking for a password.
     const first = await testAuth();
     const { status, key } = first.status === "incorrect" && first.skewed ? await testAuth() : first;
     if (status === "unset" || status === "incorrect") {
+        // The early boot read can finish its network check before the app has mounted.
+        if (beforePrompt) await beforePrompt();
+        const { alertInput } = await import("../alert");
         const prompt = status === "unset" ? language.setNodePassword : language.inputNodePassword;
         const rawPassword = await alertInput(prompt, undefined, undefined, { secret: true });
         if (status === "unset" && rawPassword === "") {
@@ -189,8 +192,8 @@ async function runAuthCheck() {
 }
 
 /** Makes sure this browser's key is registered (prompting for the password once if needed). */
-export async function ensureAuth() {
-    await checkAuth();
+export async function ensureAuth(beforePrompt?: () => Promise<void>) {
+    await checkAuth(beforePrompt);
 }
 
 /** A fresh `risu-auth` token, after the auth check: for a request `authFetch` does not send (a socket URL, the proxy). */
@@ -261,6 +264,7 @@ async function setPassword(password: string) {
     });
     if (!response.ok) {
         const message = failedResponseMessage(text, () => language.serverAuth.passwordSetupFailed(response.status));
+        const { alertError, waitAlert } = await import("../alert");
         alertError(message);
         await waitAlert();
         throw message;

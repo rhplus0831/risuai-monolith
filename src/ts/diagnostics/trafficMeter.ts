@@ -30,7 +30,7 @@ import { utf8ByteLength } from "../storage/utf8ByteLength";
  * time), and `/api/resources/batch` by the split its sender notes (`noteBatchSplit`). A `change` frame
  * of the feed with both is divided by the UTF-8 byte lengths of its parts' JSON.
  *
- * - `startTrafficMeter` (in `src/boot.ts`, after the collector) reads the switch from `localStorage`;
+ * - `startTrafficMeter` (in `src/main.ts`, after the collector) reads the switch from `localStorage`;
  *   on, it also counts what the page loaded before it ran (the buffered entries). The switch set in
  *   another tab reaches this one through the `storage` event.
  * - Counts wait in memory and are added to the day's rows (the device's local date) in one transaction

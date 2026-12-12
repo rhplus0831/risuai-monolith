@@ -304,8 +304,8 @@ the import before starting the router, which rewrites the URL. For module shares
   `characterCards.characterURLImport`. See [Direct assets](#direct-assets) and [Share target](#share-target) before
   changing the worker routes or `risuCache`.
 - The unbundled worker's `signAssetAuth` must match `src/ts/storage/serverAuth.ts` `createAuth`, and `readAssetKeyPair`
-  must read the same key location as `src/ts/util.ts` `getKeypairStore("node")`. See the worker's comments for the
-  duplicated formats and [Tests](#tests) for the server parity check.
+  must read the same key location as `src/ts/util/keypair.ts` `getKeypairStore("node")`. See the worker's comments for
+  the duplicated formats and [Tests](#tests) for the server parity check.
 
 ## Invariants
 
@@ -327,7 +327,7 @@ the import before starting the router, which rewrites the URL. For module shares
 - Change the service worker: edit the hand-written `public/sw.js` and check its contracts with
   `bootstrap.ts:registerSw`, `globalApi.getFileSrc`, `characterURLImport`, and `manifest.json`. For direct assets,
   preserve the `/sw/init` capability response, interception allowlist, and signer/key-location parity with
-  `serverAuth.ts` and `util.ts`; verify worker tokens with the server's `createAuthStore().checkAuth`.
+  `serverAuth.ts` and `src/ts/util/keypair.ts`; verify worker tokens with the server's `createAuthStore().checkAuth`.
 - Check asset sources after changing the worker, asset route, or `getFileSrc`: run headless Chromium on the isolated
   stack under `util/playwright/offline.sh`; avoid `isolateContext` here because Playwright request routing disables the
   HTTP cache.

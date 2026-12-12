@@ -26,7 +26,7 @@ vi.mock("../../alert", async () =>
         waitAlert: alerts.waitAlert,
     }),
 );
-vi.mock("../../util", () => ({
+vi.mock("../../util/keypair", () => ({
     base64url: vi.fn((bytes: Uint8Array) => Buffer.from(bytes).toString("base64url")),
     getKeypairStore: vi.fn(async (name: string) => keypairs.get(name) ?? null),
     saveKeypairStore: async (name: string, pair: CryptoKeyPair) => {
@@ -162,6 +162,22 @@ describe("first run", () => {
         await auth$.authFetch("/api/ping");
         expect(prompts.asked).toEqual([lang$.language.setNodePassword]);
         expect(jwtTimes(auth.calls.at(-1)!.auth!)).toEqual([serverNow / 1000, serverNow / 1000 + 300]);
+    });
+
+    it("checks the server during app import and waits for mount before showing a prompt", async () => {
+        const mounted = deferred<void>();
+        const waiting = deferred<void>();
+        prompts.answers = ["pw"];
+        const check = auth$.ensureAuth(() => {
+            waiting.resolve();
+            return mounted.promise;
+        });
+        await Promise.race([waiting.promise, check]);
+        expect(paths()).toEqual(["/api/test_auth"]);
+        expect(prompts.asked).toEqual([]);
+        mounted.resolve();
+        await check;
+        expect(prompts.asked).toEqual([lang$.language.setNodePassword]);
     });
 
     it("requests a secret input for the server password setup prompt", async () => {
@@ -492,7 +508,7 @@ describe("authFetch", () => {
     it("shares the checked signing key across requests and proxy calls but signs each token afresh", async ({
         onTestFinished,
     }) => {
-        const { getKeypairStore, base64url } = await import("../../util");
+        const { getKeypairStore, base64url } = await import("../../util/keypair");
         const exported = vi.spyOn(crypto.subtle, "exportKey");
         const signed = vi.spyOn(crypto.subtle, "sign");
         onTestFinished(() => {

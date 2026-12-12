@@ -10,7 +10,7 @@ export { MAX_TEXT_CHARS, formatArgs, maskSecrets } from "./consoleOutput";
  * - Unlike the diagnostics collector (`collector.ts`), whose ring and reports stay content-free, entries
  *   hold the logged text, so they never enter a diagnostic report. Obvious credentials are masked
  *   (`maskSecrets`), on a best-effort basis.
- * - `startBrowserLog` (in `src/boot.ts`, right after the collector, before the app's modules load) reads
+ * - `startBrowserLog` (in `src/main.ts`, right after the collector, before the app's modules load) reads
  *   the switch from `localStorage` and, when it is on, wraps `console.log/info/warn/error/debug`. Each
  *   wrapper calls the original first. `alertToast` and the error alerts in `src/ts/alert.ts` call
  *   `recordBrowserLog` themselves; it does nothing while the log is off.

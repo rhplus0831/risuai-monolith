@@ -1,19 +1,19 @@
 import "./ts/storage/database.svelte";
 import App from "./App.svelte";
 import { loadData } from "./ts/bootstrap";
+import type { BootSnapshot } from "./ts/storage/bootCache";
 import { initHotkey } from "./ts/hotkey";
 import { mount } from "svelte";
 
 /**
- * Starts the app (from `src/boot.ts`, after the diagnostics collector); `./ts/storage/database.svelte` is imported for
- * its side effects. The root mounts before the boot starts, and `loadData()` (`src/ts/bootstrap.ts`) is not awaited,
- * so `initHotkey()` and the `#preloading` removal do not wait for the boot.
+ * Starts the app from `src/main.ts` after diagnostics. Mount the root before installing records.
+ * Hotkeys and the `#preloading` removal do not wait for the snapshot or its installation.
  */
-export function startApp() {
+export function startApp(snapshot: Promise<BootSnapshot>) {
     mount(App, {
         target: document.getElementById("app"),
     });
-    loadData();
+    void loadData(snapshot);
     initHotkey();
     document.getElementById("preloading").remove();
 }

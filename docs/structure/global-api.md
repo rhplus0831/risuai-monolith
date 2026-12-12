@@ -29,8 +29,9 @@
 ### `util.ts`
 
 - `src/ts/util.ts`: DOM file pickers (`selectSingleFile`, `selectMultipleFile`, `selectFileByDom`,
-  `selectSingleFileHandle`, `selectMultipleFileHandles`) and DPoP key storage (`openKeypairStoreDB`, `saveKeypairStore`,
-  `getKeypairStore`).
+  `selectSingleFileHandle`, `selectMultipleFileHandles`).
+- `src/ts/util/keypair.ts` keeps DPoP key storage (`openKeypairStoreDB`, `saveKeypairStore`, `getKeypairStore`)
+  independent of UI modules during boot.
 - Pass lowercase extensions without a leading dot to the pickers. `selectFileByDom` adds the dots for `accept` and
   lowercases extensions when filtering. Callers still receive the original filenames. The allow-all setting, iOS and a
   leading `"*"` bypass the filter.
@@ -157,7 +158,7 @@
 - The chat options dialog uses its captured chat ref to disable full copy while the chat generates. Settings-only copy
   remains available. The sidebar rechecks the full-copy guard when it handles the answer.
 - Preserve the non-extractable signing key created by `src/ts/storage/serverAuth.ts` and the IndexedDB location used by
-  `src/ts/util.ts` and `public/sw.js`. See `saveKeypairStore` and `readAssetKeyPair`.
+  `src/ts/util/keypair.ts` and `public/sw.js`. See `saveKeypairStore` and `readAssetKeyPair`.
 
 ## Recipes
 

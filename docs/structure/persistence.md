@@ -285,7 +285,7 @@ changes live in the [draft journal](draft-recovery.md). Server snapshots and fil
   owns it ([caches](cbs-rendering/transforms.md#caches)). Rows belong to one epoch, at most four epochs are kept, and it
   never holds emotions.
 - `DPoPDB` (IndexedDB): this browser's non-extractable auth key pair, written and read by `src/ts/storage/serverAuth.ts`
-  through the `src/ts/util.ts` keypair store ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
+  through `src/ts/util/keypair.ts` ([global-api](global-api.md#utilts)) and read by `public/sw.js`.
 
 ## Coupling
 

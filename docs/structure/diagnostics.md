@@ -64,7 +64,7 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `src/ts/diagnostics/collector.ts` `startDiagnosticsCollector`, `recordClientEvent`, `flushClientDiagnostics`,
   `clientDiagnosticEvents`: this tab's ring, session mirror, fetch wrapper, and window listeners.
 - `src/ts/diagnostics/browserLog.ts` `startBrowserLog`, `recordBrowserLog`, `setBrowserLogEnabled`: the opt-in browser
-  log of console output, toasts, and error alerts, with their text, in IndexedDB. `src/boot.ts` starts it after the
+  log of console output, toasts, and error alerts, with their text, in IndexedDB. `src/main.ts` starts it after the
   collector; `alertToast` and `errorAlert` in `src/ts/alert.ts` record into it. The module header owns the switch,
   console wrapping, flush, masking, and limits. `BrowserLogPanel.svelte` is its switch, Download, and Clear.
 - `src/ts/diagnostics/debugLog.ts` `debugLog`, `setDebugLogEnabled`: the opt-in debug console output. The module header

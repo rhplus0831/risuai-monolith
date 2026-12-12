@@ -29,17 +29,18 @@ it("closes each key store connection after reads and writes, including failed tr
     onTestFinished,
 }) => {
     vi.stubGlobal("indexedDB", new IDBFactory());
+    const { getKeypairStore, saveKeypairStore } = await import("./util/keypair");
     const closed = vi.spyOn(IDBDatabase.prototype, "close");
     onTestFinished(() => {
         closed.mockRestore();
         vi.unstubAllGlobals();
     });
 
-    expect(await util.getKeypairStore("node")).toBeNull();
+    expect(await getKeypairStore("node")).toBeNull();
     const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
-    await util.saveKeypairStore("node", pair);
-    expect((await util.getKeypairStore("node"))?.privateKey.extractable).toBe(false);
-    await expect(util.getKeypairStore("missing")).rejects.toThrow();
+    await saveKeypairStore("node", pair);
+    expect((await getKeypairStore("node"))?.privateKey.extractable).toBe(false);
+    await expect(getKeypairStore("missing")).rejects.toThrow();
     expect(closed).toHaveBeenCalledTimes(4);
 });
 
