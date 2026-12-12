@@ -1,7 +1,7 @@
 // Browser checks of generation receipts, foreign Stop, owner absence,
 // and crash checkpoints, with a real installed v3 plugin provider in system Chrome.
-// Report unexpected document reloads as harness noise; retry a failed case once after a Vite
-// dependency-optimization reload, retaining the discarded error and client errors as diagnostics.
+// Report unexpected document reloads. Retry once when a Vite dependency reload replaces an
+// active client's document and interrupts a browser operation. Assertions and page errors fail.
 // Usage: node util/playwright/checkJobProtocol.mjs
 // Prefer: util/playwright/offline.sh node util/playwright/checkJobProtocol.mjs
 // Optional: SERVER_PORT=6281 VITE_PORT=5381 DEBUG=1 (ports must be free).
@@ -153,7 +153,10 @@ globalThis.fetch = async (input, init) => {
             await stackOpenApp(page, baseURL);
             // Boot may itself ride out a Vite reload. Only navigations after the most recent
             // completed driver open count, including for an open in the middle of a case.
-            if (caseAttempt) caseAttempt.navigations = caseAttempt.navigations.filter((nav) => nav.client !== c);
+            if (caseAttempt) {
+                caseAttempt.opened.set(c, serverLog.length);
+                caseAttempt.navigations = caseAttempt.navigations.filter((nav) => nav.client !== c);
+            }
         } finally {
             c.openingApp = false;
         }
@@ -185,12 +188,15 @@ globalThis.fetch = async (input, init) => {
         // CDP reports document commits here; pushState/anchor changes instead emit
         // Page.navigatedWithinDocument, so SPA routing cannot be mistaken for a reload.
         navigation.on("Page.frameNavigated", ({ frame }) => {
-            if (frame.parentId || !caseAttempt || c.openingApp) return;
+            const logStart = caseAttempt?.opened.get(c);
+            if (frame.parentId || c.openingApp || logStart === undefined) return;
             caseAttempt.navigations.push({
                 client: c,
                 page: c === owner ? `owner (${c.label})` : c.label,
                 elapsed: Date.now() - caseAttempt.began,
                 url: frame.url,
+                // Join split chunks, counting only output between this client's open and the commit.
+                viteReload: serverLog.slice(logStart).join("").includes("optimized dependencies changed. reloading"),
             });
         });
         await navigation.send("Page.enable");
@@ -452,8 +458,7 @@ globalThis.fetch = async (input, init) => {
         for (let attempt = 0; attempt < 2; attempt++) {
             const began = Date.now();
             caseStarted = began;
-            caseAttempt = { began, logStart: serverLog.length, navigations: [] };
-            const errorStarts = new Map(clients.map((c) => [c, c.errors.length]));
+            caseAttempt = { began, opened: new Map(), navigations: [] };
             try {
                 // The owner-close case may throw before its final owner reassignment.
                 if (attempt > 0 && owner.page.isClosed()) owner = await client();
@@ -467,28 +472,28 @@ globalThis.fetch = async (input, init) => {
                 console.log(`PASS ${name} (${elapsed}s)`);
                 return;
             } catch (error) {
-                // The stack callback receives chunks from both server and Vite; join them so a
-                // reload line split between chunks is still recognized for this attempt only.
-                const viteReload = serverLog
-                    .slice(caseAttempt.logStart)
-                    .join("")
-                    .includes("optimized dependencies changed. reloading");
                 for (const nav of caseAttempt.navigations) {
                     console.error(
-                        `HARNESS ${name}: unexpected main-frame reload caused this attempt to fail: ${nav.page} at +${(nav.elapsed / 1000).toFixed(2)}s (${nav.url}); Vite reload line seen: ${viteReload ? "yes" : "no"}`,
+                        `HARNESS ${name}: unexpected main-frame reload of ${nav.page} at +${(nav.elapsed / 1000).toFixed(2)}s (${nav.url}), Vite reload line seen: ${nav.viteReload ? "yes" : "no"}`,
                     );
                 }
-                if (attempt > 0 || !viteReload) throw error;
+                const clientErrors = clients
+                    .filter((c) => c.errors.length)
+                    .map((c) => ({ page: c.label, errors: c.errors }));
+                if (clientErrors.length) console.error(`FAIL ${name} client errors: ${JSON.stringify(clientErrors)}`);
+                if (
+                    attempt > 0 ||
+                    clientErrors.length ||
+                    error.code === "ERR_ASSERTION" ||
+                    !/Execution context was destroyed|Frame was detached/.test(error.message) ||
+                    !caseAttempt.navigations.some((nav) => nav.viteReload)
+                )
+                    throw error;
                 console.error(
                     `DISCARDED ${name} attempt 1 (${((Date.now() - began) / 1000).toFixed(2)}s): ${error.stack ?? error}`,
                 );
-                const discardedErrors = clients.flatMap((c) => {
-                    const errors = c.errors.splice(errorStarts.get(c) ?? 0);
-                    return errors.length ? [{ page: c.label, errors }] : [];
-                });
-                console.error(`DISCARDED ${name} client errors: ${JSON.stringify(discardedErrors)}`);
                 console.log(
-                    `RERUN ${name}: Vite logged "optimized dependencies changed. reloading" during the failed attempt; retrying once with a fresh fixture.`,
+                    `RERUN ${name}: a Vite reload interrupted a browser operation, retrying once with a fresh fixture.`,
                 );
             } finally {
                 caseAttempt = null;
