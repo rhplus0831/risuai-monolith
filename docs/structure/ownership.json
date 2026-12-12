@@ -436,7 +436,7 @@
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,chatWindowFixture,networkDeltaClient.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {

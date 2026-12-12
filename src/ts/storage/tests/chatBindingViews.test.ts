@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
@@ -249,7 +250,7 @@ describe("the views follow the selected chat's binding", () => {
             promptPresetId: "p2",
             bindedPersona: "u2",
         });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("a partial binding falls through per field to the tab's, whatever the review says; the send guard stays strict", async () => {
@@ -296,7 +297,7 @@ describe("the views follow the selected chat's binding", () => {
         // The selection keeps the tab's ids and the chat keeps its raw ids: nothing was redirected.
         expect(selected()).toEqual(TAB);
         expect(chat.chatEntry(ref("bound"))).toMatchObject({ modelPresetId: "m2", bindedPersona: "u2" });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The records come back: the binding applies again.
         records

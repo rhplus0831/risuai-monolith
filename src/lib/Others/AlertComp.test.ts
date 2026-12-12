@@ -322,7 +322,7 @@ describe("dialogs keep their requested character and chat", () => {
         flushSync();
         expect(chatStore.activeChatList("a").map(({ id }) => id)).toEqual(ids);
         expect(findChat({ chaId: "a", chatId: "new-chat" })).toBeUndefined();
-        expect(load).toHaveBeenCalledExactlyOnceWith("a", true);
+        expect(load).toHaveBeenCalledExactlyOnceWith("a");
     });
 
     it("copies only the edited HypaV2 path before the chat store snapshots the write", async () => {

@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
@@ -388,7 +389,7 @@ describe("setChatTranslationSettings on an unloaded chat", () => {
             fmIndex: -1,
             ...set,
         });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // `null` unsets (back to the default; the preset back to the global one); an omitted or
         // `undefined` member changes nothing; unsetting a field that is not there queues nothing.
@@ -417,7 +418,7 @@ describe("setChatTranslationSettings on an unloaded chat", () => {
         translation.setChatTranslationSettings(target, { autoTranslate: null });
         translation.setChatTranslationSettings(target, {});
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // A wrong type or a non-member is refused as a whole.
         expect(() => translation.setChatTranslationSettings(target, { autoTranslate: "yes" as never })).toThrow(
@@ -466,7 +467,7 @@ describe("setChatTranslationSettings on an unloaded chat", () => {
         // The queued meta op keeps its base: the read's newer revision is not held.
         expect(remote.revision).not.toBe(original);
         expect(chat.heldChatRevision(target)).toBe(original);
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.hasUnsavedChatWork()).toBe(true);
 
         // Saved on that older base as a stale-base list-field write.
         const { result } = commit();
@@ -482,7 +483,7 @@ describe("setChatTranslationSettings on an unloaded chat", () => {
             translateBotOnly: true,
         });
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -576,7 +577,7 @@ describe("initialChatTranslation", () => {
         expect(ops[0]).toMatchObject({ op: "create", chat: { id: created.chatId, name: "New", ...DANGLING } });
         expect(server.chat("c", created.chatId)!.data).toMatchObject(DANGLING);
         expect(summaryOf("c", created.chatId)).toMatchObject(DANGLING);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The next new chat inherits from the one just created (now the selected chat), with its edits.
         translation.setChatTranslationSettings(created, { translatorPresetId: "tp2", bilingualDisplay: true });

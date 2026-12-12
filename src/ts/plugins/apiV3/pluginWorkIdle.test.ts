@@ -574,6 +574,6 @@ describe("plugin read baseline lifetime", () => {
             note: "prime",
             message: [{ data: "after late getter" }],
         });
-        expect(chatStore.isChatPinned("a")).toBe(false);
+        expect(chatStore.hasChatPin(chatA)).toBe(false);
     });
 });

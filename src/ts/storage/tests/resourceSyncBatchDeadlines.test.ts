@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.ts";
 import { parseRevisionToken } from "../../../../shared/resources.ts";
@@ -109,7 +110,7 @@ it("extends slow conflict readbacks so the merged record and the rest of its bat
     chat.setChatMeta(refJ, { note: "edited on a deleted chat" });
     await expect(settleFlush(sync.flushResources())).resolves.toMatchObject({ discarded: ["chats/c/j"] });
     expect(reads.map((signal) => signal.aborted)).toEqual([true, false]);
-    expect(chat.hasChatWork()).toBe(false);
+    expectNoChatWork(chat);
 });
 
 it("caps the allowance when a conflict read repeatedly stalls", async () => {

@@ -1,6 +1,7 @@
 import { onDestroy } from "svelte";
 import { writable } from "svelte/store";
 import { vi } from "vitest";
+import type { ChatRef, StreamingEntry } from "src/ts/storage/chatStore.svelte";
 import { createChatStoreMock } from "src/ts/storage/tests/chatStoreMock";
 import { createGlobalApiMock } from "src/ts/tests/globalApiMock";
 import { createStoresMock } from "src/ts/tests/storesMock";
@@ -95,10 +96,15 @@ export function createRowStoresMock() {
     });
 }
 
+const streaming: Record<string, StreamingEntry> = $state({});
+
+export function setStreamingState(ref: ChatRef, entry: StreamingEntry | null) {
+    if (entry === null) delete streaming[`${ref.chaId}/${ref.chatId}`];
+    else streaming[`${ref.chaId}/${ref.chatId}`] = entry;
+}
+
 export function createRowChatStoreMock() {
     const selection = $state({ chaId: "c", chatId: "chat" });
-    // Chat key → the entry that chat shows as streaming.
-    const streaming: Record<string, { messageId: string; mode: string }> = $state({});
     // Chat key → its messages locked by a generation, and those of them that streamed.
     const locks: Record<string, string[]> = $state({});
     const streamed: Record<string, string[]> = $state({});
@@ -108,13 +114,6 @@ export function createRowChatStoreMock() {
             selectedChatId: () => selection.chatId,
             streamingEntry: (ref: { chaId: string; chatId: string } | null) =>
                 (ref === null ? undefined : streaming[`${ref.chaId}/${ref.chatId}`]) ?? null,
-            setStreamingState: (
-                ref: { chaId: string; chatId: string },
-                entry: { messageId: string; mode: string } | null,
-            ) => {
-                if (entry === null) delete streaming[`${ref.chaId}/${ref.chatId}`];
-                else streaming[`${ref.chaId}/${ref.chatId}`] = entry;
-            },
             isMessageLocked: (ref: { chaId: string; chatId: string } | null, messageId: string | undefined) =>
                 ref !== null && messageId !== undefined && !!locks[`${ref.chaId}/${ref.chatId}`]?.includes(messageId),
             isMessageStreamed: (ref: { chaId: string; chatId: string } | null, messageId: string | undefined) =>

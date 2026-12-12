@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../../shared/characters.ts";
@@ -708,7 +709,7 @@ describe("chat defaults on the client", () => {
         expect(fake.chat("c", created.id)).not.toBeNull();
         expect(serverMeta("c", created.id)).toEqual(mirrorMeta("c", created.id));
         expect(fake.texts("c", created.id)).toEqual(["N"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         noNotice();
     });
 });

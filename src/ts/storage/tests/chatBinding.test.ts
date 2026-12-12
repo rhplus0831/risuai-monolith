@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
@@ -200,7 +201,7 @@ describe("a chat that is not a member", () => {
         }
         expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["unbound", "reviewed", "padded", "bound"]);
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -241,7 +242,7 @@ describe("the binding of an unloaded chat", () => {
             bindedPersona: "u1",
         });
         expect(summaryOf("unbound")).toMatchObject({ modelPresetId: "m1", promptPresetId: "p1", bindedPersona: "u1" });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The chat loaded afterwards shows the same binding; the resolver reads the loaded chat then.
         const loaded = await chat.ensureChatLoaded(target);
@@ -306,7 +307,7 @@ describe("the binding of an unloaded chat", () => {
         binding.chatBindingPatch(target, { personaId: null, review: false, promptPresetId: "p2" });
         binding.chatBindingPatch(target, { modelPresetId: undefined, promptPresetId: undefined, personaId: undefined });
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.findChat(target)).toBeUndefined();
 
         // All three at once, in one op, with the review: a later confirmation clears it alone.

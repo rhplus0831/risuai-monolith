@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
@@ -189,7 +190,7 @@ describe("pickBinding's target", () => {
         expect(pick.pickBinding("personaId", "u-nope", null)).toBe(false);
         expect(selected()).toEqual({ presetId: "p2", modelPresetId: "m2", personaId: "u2" });
         // No chat was written.
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("with an open chat a null target selects for the tab, per field, and the open chat's binding stays; its ref binds it (unloaded, from its summary)", async () => {
@@ -206,7 +207,7 @@ describe("pickBinding's target", () => {
             promptPresetId: undefined,
             bindedPersona: undefined,
         });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The open chat's own ref binds it, one field at a time, and leaves the tab's selection.
         const openRef = chat.currentChatRef()!;
@@ -229,7 +230,7 @@ describe("pickBinding's target", () => {
         });
         expect(entryIds(ref("partial"))).toMatchObject({ promptPresetId: "p-gone", bindingReview: true });
         expect(chat.findChat(ref("unbound"))).toBeUndefined();
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.takeChatWork(new Set()).groups).toContainEqual(expect.objectContaining({ chatId: openRef.chatId }));
     });
 
     it("a chat's pick leaves a pending review and the other fields; a gone record changes nothing", async () => {
@@ -291,7 +292,7 @@ describe("pickBinding's target", () => {
             promptPresetId: "p2",
             bindedPersona: "u2",
         });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("a gone chat (deleted for good, or never a member) changes nothing and returns false", async () => {
@@ -321,7 +322,7 @@ describe("pickBinding's target", () => {
         expect(chat.isActiveChat(target)).toBe(false);
         expect(pick.pickBinding("promptPresetId", "p1", target)).toBe(false);
         expect(entryIds(target)!.promptPresetId).toBeUndefined();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("a target captured before an await keeps its chat, or home, after the selection moved on", async () => {

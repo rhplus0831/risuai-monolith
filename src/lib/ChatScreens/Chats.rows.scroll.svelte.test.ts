@@ -16,7 +16,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("./tests/chatsRowsFixtures.svelte")).createRowGlobalApiMock(),
 );
 
-import { currentChatRef, setStreamingState } from "src/ts/storage/chatStore.svelte";
+import { currentChatRef } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import {
     latest,
@@ -24,6 +24,7 @@ import {
     rect,
     render,
     setLockedMessages,
+    setStreamingState,
     setupChatsRows,
     state,
     type Message,

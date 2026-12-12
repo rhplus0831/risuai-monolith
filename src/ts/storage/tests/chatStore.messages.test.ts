@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageTranslation } from "../../../../shared/database.ts";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -64,7 +65,6 @@ describe("streaming message identity", () => {
         expect(ids(branch)).toEqual(ids(source));
         const refBranch = { chaId: "c", chatId: branch.id! };
         chat.applyServerGeneration(ref, { jobId: "J", messageId: "a", generationId: "g", text: "A", seq: 0 });
-        chat.setStreamingState(ref, { messageId: "a", mode: "off" });
         expect(chat.isStreamingMessage(ref, "a")).toBe(true);
         expect(chat.isStreamingMessage(refBranch, "a")).toBe(false);
         expect(chat.isStreamingMessage({ chaId: "other", chatId: "k" }, "a")).toBe(false);
@@ -74,7 +74,7 @@ describe("streaming message identity", () => {
         // The copy's message is editable while the source's is locked.
         chat.setMessageText(refBranch, "a", "edited in the branch");
         expect(() => chat.setMessageText(ref, "a", "edited in the source")).toThrow(/being generated/);
-        chat.setStreamingState(ref, null);
+        chat.endServerJob("J");
         expect(chat.isStreamingMessage(ref, "a")).toBe(false);
     });
 
@@ -114,22 +114,31 @@ describe("streaming message identity", () => {
 
     it("renames the streaming message when the server renames it in a whole-chat write of its chat, and leaves another character's chat with the same ids alone", async () => {
         const { chat, ref, take, apply, ack } = await boot();
-        /** Sends a replace of `k` and acknowledges it with the server renaming its messages to `renamed`. */
-        const replaceRenaming = (renamed: string[]) => {
-            chat.replaceChat(ref, clone(chat.findChat(ref)) as any);
+        const { settings } = await import("../settingsViews.svelte");
+        const other = { chaId: "other", chatId: "k" };
+        chat.installCharacterChats(other.chaId, [chat.captureChatBaseline(ref).chat], {});
+        // A replacement can be sent before a stream starts and acknowledged during it.
+        const replaceRenaming = (renamed: string[], target: typeof ref, messageId: string) => {
+            chat.replaceChat(ref, chat.findChat(ref)!);
             const work = take();
             const result = apply(work);
             result.chats[0] = { ...result.chats[0], messageIds: renamed };
+            chat.applyServerGeneration(target, {
+                jobId: target.chaId,
+                messageId,
+                generationId: target.chaId,
+                text: "B",
+                seq: 1,
+            });
             ack(work, result);
         };
-        const other = { chaId: "other", chatId: "k" };
-        chat.setStreamingState(other, { messageId: "b", mode: "balanced" });
-        replaceRenaming(["a", "b2", "c"]);
+        settings.ui.streamingDisplayOptimizationMode = "balanced";
+        replaceRenaming(["a", "b2", "c"], other, "b");
         expect(ids(chat.findChat(ref))).toEqual(["a", "b2", "c"]);
         expect(chat.streamingEntry(other)).toEqual({ messageId: "b", mode: "balanced" });
 
-        chat.setStreamingState(ref, { messageId: "b2", mode: "strong" });
-        replaceRenaming(["a", "b3", "c"]);
+        settings.ui.streamingDisplayOptimizationMode = "strong";
+        replaceRenaming(["a", "b3", "c"], ref, "b2");
         expect(ids(chat.findChat(ref))).toEqual(["a", "b3", "c"]);
         expect(chat.streamingEntry(ref)).toEqual({ messageId: "b3", mode: "strong" });
         expect(chat.streamingEntry(other)).toEqual({ messageId: "b", mode: "balanced" });
@@ -146,7 +155,7 @@ describe("map merges", () => {
         const { server, chat, ref, commit } = await boot();
         // Nothing to merge: no work; a field that is not a map is refused.
         chat.mergeChatMeta(ref, "toolCalls", {});
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(() => chat.mergeChatMeta(ref, "note", { x: 1 })).toThrow(/cannot merge note/);
         chat.mergeChatMeta(ref, "toolCalls", { a: record("a") });
         chat.mergeChatMeta(ref, "toolCalls", { b: record("b") });
@@ -373,7 +382,7 @@ describe("field patches and entry removals", () => {
         chat.trackUnloadWork(request.work);
         chat.settleUnloadWork(request.work, server.store.applyChanges(JSON.parse(request.body)).chats);
         expect(stored(server, "k", "a")).toEqual({ ...m("a", "A", "char"), disabled: true });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The create is in flight when the patch is queued; the server renames the message.
         const refN = { chaId: "c", chatId: "n" };
@@ -520,7 +529,7 @@ describe("message translations", () => {
         expect(chat.idleChatRefreshes()).toEqual([ref]);
         const afterJob = server.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0];
         expect(chat.finishIdleChatRefresh(afterJob as any)).toBe(true);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(message(chat, ref, "a")).not.toHaveProperty("translation");
         expect(message(chat, ref, "b")).not.toHaveProperty("translation");
 
@@ -560,7 +569,7 @@ describe("message translations", () => {
         expect(answer.chats[0].translations).toEqual(["applied"]);
         chat.settleUnloadWork(request.work, answer.chats);
         expect(stored(server, "k", "a")).toEqual({ ...m("a", "A2", "char"), translation: T2 });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("replaceMessage keeps the held translation as the server keeps its stored one, and a translation the server ignores leaves the result stale so the idle refresh converges the mirror", async () => {
@@ -606,7 +615,7 @@ describe("message translations", () => {
         expect(chat.finishIdleChatRefresh(refreshed as any)).toBe(true);
         expect(message(chat, ref, "a")).toEqual({ ...m("a", "remote", "char"), translation: T });
         expect(storedTranslation(message(chat, ref, "a") as never)).toBeNull();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.chatDiscardsSince(0)).toEqual([]);
     });
 
@@ -647,7 +656,7 @@ describe("message translations", () => {
         expect(work.groups[0].ops.map((op) => op.op)).toEqual(["setText"]);
         expect(server.texts("c", "n")).toEqual(["newer edit", "Y", "C", "W"]);
         expect(chat.chatDiscardsSince(0)).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // An appended message is taken in the same way.
         chat.appendMessage(ref, { ...m("v", "V"), translation: { text: "no hash" } } as any);
@@ -1253,7 +1262,7 @@ describe("manual edit conflict retention", () => {
         expect(result.conflicts).toHaveLength(1);
         expect(chat.findChat(ref)!.message[0].data).toBe("Continued elsewhere");
         expect(JSON.stringify(capture.mock.calls)).toContain("My refused edit");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(server.chat("c", "k")!.data.message[0].data).toBe("Continued elsewhere");
     });
 
@@ -1305,6 +1314,6 @@ describe("manual edit conflict retention", () => {
             ),
         ).toBe(true);
         expect(chat.findChat(ref)!.message[0].translation).toEqual(winner);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });

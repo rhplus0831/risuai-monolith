@@ -139,8 +139,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   omits and keeps the held metadata; one omitting it at another revision is refused (the tail reads again).
 - `chatWindow` describes the held slice: `message` then holds only the rows from `startIndex`. `chatCoordinates` gives
   the optimistic transcript's coordinates (its comment). `ensureFullChatLoaded` (also the legacy `ensureChatLoaded`) and
-  `loadChats` give plugins, exports and whole-chat writers the complete history. A whole-chat write or
-  `captureChatBaseline` without a copy throws on a windowed chat (`assertCompleteChat`, `sendChat`). Decoded read
+  `loadChats` give plugins, exports and whole-chat writers the complete history. `loadChats` loads only active chats. A
+  whole-chat write or `captureChatBaseline` throws on a windowed chat (`assertCompleteChat`, `sendChat`). Decoded read
   payloads transfer ownership to the store; unchanged rows retain their identity.
 - Ordinary consumers keep the window: `withRequestChat`, every `requestServer` target (a `cbs` parse hydrates at
   `parseInLoadedChat`), and the send preflight and job follow (`loadJobTarget` in `serverCommands.ts`). The last two
@@ -208,10 +208,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 ### Whole-chat writers
 
 - Plugin setters, `chatEdits.ts`, and the reroll paths capture a baseline and call `applyChatResult`
-  (`captureChatBaseline` can copy an already assembled read copy; `aliasedChatBaseline` takes one without copying, for a
-  caller that serializes it at once); `reconcileCharacterChats` takes a plugin's whole list and an optional supplier of
-  read-time baselines ([plugin read tokens](plugin-data-access.md#writes); its comment gives the rules). A structured
-  chat's `hypaV3Data` is a projection the mirror holds and no send carries:
+  (`captureChatBaseline` copies the held chat. `aliasedChatBaseline` takes an assembled read copy for a caller that
+  serializes it at once); `reconcileCharacterChats` takes a plugin's whole list and an optional supplier of read-time
+  baselines ([plugin read tokens](plugin-data-access.md#writes); its comment gives the rules). A structured chat's
+  `hypaV3Data` is a projection the mirror holds and no send carries:
   [the rules](structured-memory/projection.md#the-hypav3-projection).
 - Under a strict `PluginChatConflictPolicy` ([when](plugin-data-access.md#writes)), `applyChatResult` refuses an id
   change, and `reconcileCharacterChats` skips a chat without a read baseline, a reorder after membership changed, and a

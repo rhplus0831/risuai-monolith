@@ -271,7 +271,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
     /** The late answer changed nothing: no revision of `k`, no work, nothing more sent, no warning. */
     async function expectNothingLeft(h: Booted, batches: number) {
         expect(h.chat.heldChatRevision(refK)).toBeNull();
-        expect(h.chat.hasChatWork()).toBe(false);
+        expect(h.chat.hasIdleRefresh()).toBe(false);
+        expect(h.chat.deferredReloads()).toEqual([]);
         expect(h.chat.hasUnsavedChatWork()).toBe(false);
         expect(warns()).toBe(false);
         expect(await h.sync.flushResources()).toEqual({ discarded: [], refused: [] });
@@ -360,7 +361,8 @@ describe("a late unload answer after the chat's character or work is gone", () =
 
         await releaseUnloadAnswer(h);
         expect(h.chat.heldChatRevision(refK)).toBe(created);
-        expect(h.chat.hasChatWork()).toBe(false);
+        expect(h.chat.hasIdleRefresh()).toBe(false);
+        expect(h.chat.deferredReloads()).toEqual([]);
         expect(h.chat.hasUnsavedChatWork()).toBe(false);
         expect(warns()).toBe(false);
         expect(await h.sync.flushResources()).toEqual({ discarded: [], refused: [] });

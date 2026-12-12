@@ -17,7 +17,8 @@ import {
     setMessageText,
     setChatMeta,
     patchMessage,
-    hasChatWork,
+    chatHasUnackedWork,
+    hasUnsavedChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { selection, setChatOpen } from "src/ts/storage/selection.svelte";
@@ -1333,7 +1334,8 @@ it("writes and clears the chat language through chat edits and locks both Settin
     setLanguage("  Korean  ");
     expect(findChat(ref)!.structuredMemoryLanguage).toBe("Korean");
     expect(findChat({ ...ref, chatId: "other" })!.structuredMemoryLanguage).toBeUndefined();
-    expect(hasChatWork()).toBe(true);
+    expect(chatHasUnackedWork(ref)).toBe(true);
+    expect(hasUnsavedChatWork()).toBe(true);
     setLanguage("   ");
     expect(findChat(ref)!.structuredMemoryLanguage).toBeUndefined();
     const release = beginLocalSend(ref)!;

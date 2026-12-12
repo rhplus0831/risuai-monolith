@@ -17,7 +17,7 @@ vi.mock("src/ts/globalApi.svelte", async () =>
 );
 
 import { chatFoldedStateMessageIndex as folded } from "src/ts/globalApi.svelte";
-import { currentChatRef, setStreamingState } from "src/ts/storage/chatStore.svelte";
+import { currentChatRef } from "src/ts/storage/chatStore.svelte";
 import { ReloadChatPointer } from "src/ts/stores.svelte";
 import {
     Observer,
@@ -27,6 +27,7 @@ import {
     messages,
     rect,
     render,
+    setStreamingState,
     setupChatsRows,
     state,
 } from "./tests/chatsRowsHarness";

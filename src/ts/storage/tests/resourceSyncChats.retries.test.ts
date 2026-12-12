@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { advanceUntil, settleFlush } from "./flushRetry";
@@ -190,7 +191,7 @@ describe("group idempotency ids", () => {
         expect(alerts.normal).not.toHaveBeenCalled();
         expect(alerts.error).not.toHaveBeenCalled();
         expect(chat.chatDiscardsSince(0)).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("does not revert another tab's later edit with a replayed setText", async () => {
@@ -210,7 +211,7 @@ describe("group idempotency ids", () => {
             ["mine", true],
         ]);
         expect(alerts.normal).not.toHaveBeenCalled();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("keeps the same id, base, and ops over repeated losses", async () => {
@@ -235,7 +236,7 @@ describe("group idempotency ids", () => {
         expect(fake.chat("c", "k")!.revision).toBe(
             sent[0].baseRevision.replace(/:\d+$/, (end: string) => `:${Number(end.slice(1)) + 1}`),
         );
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("keeps a lost group's doubt through a failed recovery read and through another chat's conflict that rolls the batch back", async () => {
@@ -266,7 +267,7 @@ describe("group idempotency ids", () => {
         ).toBe(1);
         expect(fake.texts("c", "k")[0]).toBe("mine");
         expect(alerts.normal).toHaveBeenCalledWith("reloaded");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("resends a pagehide request the page saw fail after the server applied it, answered as a duplicate, and newer work follows on its revision", async () => {
@@ -277,7 +278,7 @@ describe("group idempotency ids", () => {
         window.dispatchEvent(new Event("pagehide"));
         await vi.waitFor(() => expect(fake.texts("c", "k")[0]).toBe("unload write"));
         // The failure puts the group back as the chat's resend.
-        await vi.waitFor(() => expect(chat.hasChatWork()).toBe(true));
+        await vi.waitFor(() => expect(chat.hasChatWorkInDoubt()).toBe(true));
         chat.setChatMeta(refK, { note: "after the page came back" });
         const result = await sync.flushResources();
         expect(result.discarded).toEqual([]);
@@ -322,7 +323,7 @@ describe("group idempotency ids", () => {
         expect(fake.chat("c", "n")!.revision).toBe(landed);
         expect(fake.texts("c", "n")).toEqual(["X"]);
         expect(chat.chatSaveVersion(refN)).toBe(1);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(alerts.normal).not.toHaveBeenCalled();
         expect(alerts.error).not.toHaveBeenCalled();
     });
@@ -355,7 +356,7 @@ describe("group idempotency ids", () => {
         expect(fake.texts("c", "k")).toEqual(["a100", "D", "C"]);
         expect(texts(chat)).toEqual(["a100", "D", "C"]);
         expect((chat.findChat(refK) as any).note).toBe("theirs");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 

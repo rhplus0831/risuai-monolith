@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
@@ -330,7 +331,7 @@ describe("user-pinned chats", () => {
         expect(server.chat("c", "k2")!.data).not.toHaveProperty("pinned");
         expect(chat.findChat(kRef(2))).toBeUndefined();
         expect(reads()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         await chat.ensureChatLoaded(kRef(2));
         expect(chat.findChat(kRef(2))).not.toHaveProperty("pinned");
     });
@@ -429,7 +430,7 @@ describe("user-pinned chats", () => {
         }
         await settleMicrotasks();
         expect(reads()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -462,7 +463,7 @@ describe("the boot from summaries", () => {
         expect(chat.heldChatRevision(kRef(9))).toBe(server.chat("c", "k9")!.revision);
         expect(chat.heldOrderRevision("c")).toBe(server.order("c")!.revision);
         expect(reads()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // The facade view: no loaded chat, the selected chat's index among them -1.
         expect(character("c").chats).toEqual([]);
         expect(character("c").chatPage).toBe(-1);
@@ -484,7 +485,7 @@ describe("the boot from summaries", () => {
         expect(character("c").chatPage).toBe(0);
         expect(reads()).toHaveLength(1);
         expect(server.batchCount()).toBe(0);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // Home: nothing loads, nothing is read.
         selection.selectCharacter(null);
         expect(chat.selectedChat()).toBeNull();
@@ -591,7 +592,7 @@ describe("selection", () => {
         expect(chat.chatList("e").map((entry) => entry.id)).toEqual(["only"]);
         expect(reads().slice(-2)).toEqual([readRequest({ windows: ["e/only"] }), readRequest({ summaries: ["e"] })]);
         expect(server.batchCount()).toBe(0);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // Another tab deleted `c`'s selected chat `k0` and created `k_new` in front: the null read
         // removes `k0`, the selection falls back to the next chat and loads it, and the summary list
@@ -665,7 +666,7 @@ describe("selection", () => {
             readRequest({ summaries: ["c"] }),
         ]);
         expect(server.batchCount()).toBe(0);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -687,7 +688,7 @@ describe("list-field writes on unloaded chats", () => {
         expect(chat.chatEntry(target)).toEqual({ id: "k5", ...listFields });
         expect(chat.findChat(target)).toBeUndefined();
         expect(reads()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.hasUnsavedChatWork()).toBe(true);
         const { work } = commit();
         expect(work.groups).toHaveLength(1);
         expect(work.groups[0].ops).toEqual([{ op: "meta", set: listFields, unset: [] }]);
@@ -704,7 +705,7 @@ describe("list-field writes on unloaded chats", () => {
         });
         expect(server.texts("c", "k5")).toEqual(["K5 text"]);
         expect(chat.heldChatRevision(target)).toBe(after.revision);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // Unsets: the server-defaulted fields go to their defaults, the others are removed.
         chat.setChatMeta(target, {}, [
@@ -733,7 +734,7 @@ describe("list-field writes on unloaded chats", () => {
         chat.setChatMeta(target, { name: "", fmIndex: -1 });
         chat.setChatMeta(target, {}, ["folderId"]);
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // Nothing was read for these writes; the load afterwards shows the fields and the messages.
         expect(reads()).toEqual([]);
         const loaded = await chat.ensureChatLoaded(target);
@@ -759,7 +760,7 @@ describe("list-field writes on unloaded chats", () => {
         expect(() => chat.reconcileCharacterChats("c", [])).toThrow(/not loaded/);
         expect(chat.chatEntry(target)).toEqual({ id: "k6", name: "K6", fmIndex: -1 });
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -826,14 +827,14 @@ describe("loading", () => {
         expect(remote.revision).not.toBe(original);
         expect(chat.heldChatRevision(target)).toBe(original);
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.hasUnsavedChatWork()).toBe(true);
         // The rename saves on its own base (a stale-base list-field write): the stale answer leaves
         // the older base held, and the stale mark stays.
         const { result } = commit();
         expect(result.chats[0].stale).toBe(true);
         expect(chat.heldChatRevision(target)).toBe(original);
         expect(chat.idleChatRefreshes()).toEqual([target]);
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.hasIdleRefresh()).toBe(true);
         // The idle refresh accepts the equal revision and repairs the masked field.
         expect(refreshIdle(target)).toBe(true);
         expect(chat.findChat(target)).toMatchObject({
@@ -845,7 +846,7 @@ describe("loading", () => {
             bindingReview: true,
         });
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(server.chat("c", "k3")!.data).toMatchObject({ name: "Renamed", folderId: "f2" });
     });
 
@@ -875,7 +876,7 @@ describe("loading", () => {
         expect(refreshIdle(target)).toBe(true);
         expect(chat.findChat(target)).toMatchObject({ name: "Renamed", folderId: "f2" });
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("a load is fenced on the owner's lifetime: a character whose chats are installed again under the same ids gets nothing from an older read, the load resolves undefined, and a baseline of the old owner is dropped", async () => {
@@ -935,7 +936,7 @@ describe("loading", () => {
         const all = await chat.loadChats("c");
         expect(all.map((entry) => entry.id)).toEqual(Array.from({ length: C_CHATS }, (_, i) => `k${i}`));
         expect(chat.chatsLoaded("c")).toBe(true);
-        expect(chat.isChatPinned("c")).toBe(false);
+        expect(chat.hasChatPin(kRef(9))).toBe(false);
         // One request for the members that were not loaded (`k0`, `k2`, and `k9` were).
         expect(reads().slice(3)).toEqual([
             readRequest({
@@ -1010,7 +1011,7 @@ describe("eviction", () => {
         expect(chat.chatSaveVersion(kRef(1))).toBe(version);
         expect(chat.chatList("c")).toHaveLength(C_CHATS);
         expect(server.batchCount()).toBe(0);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.MAX_LOADED_CHATS).toBe(8);
 
         // Recency: a cached `ensureChatLoaded` marks a chat as used, so the next eviction takes another.
@@ -1172,7 +1173,7 @@ describe("server copies never load a chat", () => {
         expect(refreshIdle(kRef(9))).toBe(true);
         expect(chat.findChat(kRef(9))?.name).toBe("K9 remote");
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(reads()).toEqual([readRequest({ windows: ["c/k0"] }), readRequest({ chats: ["c/k9"] })]);
         expect(server.batchCount()).toBe(0);
 
@@ -1190,7 +1191,7 @@ describe("server copies never load a chat", () => {
         expect(chat.applyRemoteCollection(busyList, busyIssued)).toBe(true);
         chat.settleSummaryRefresh(busyList, busyNotices);
         expect(chat.chatEntry(kRef(2))).toEqual({ id: "k2", name: "K2", fmIndex: -1, folderId: "mine" });
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.hasUnsavedChatWork()).toBe(true);
         // The refile saves (stale: another writer's change is not held), then the list refresh converges.
         const work = chat.takeChatWork(new Set());
         const result = server.store.applyChanges({
@@ -1213,7 +1214,7 @@ describe("server copies never load a chat", () => {
         expect(chat.heldChatRevision(kRef(2))).toBe(server.chat("c", "k2")!.revision);
         expect(chat.idleSummaryRefreshes()).toEqual([]);
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(server.chat("c", "k2")!.data).toMatchObject({ name: "K2 remote", folderId: "mine" });
     });
 

@@ -3,13 +3,13 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { chatFoldedStateMessageIndex as folded } from "src/ts/globalApi.svelte";
 import { getCharImage } from "src/ts/characters";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
-import { currentChatRef, setStreamingState } from "src/ts/storage/chatStore.svelte";
+import { currentChatRef } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { ReloadChatPointer } from "src/ts/stores.svelte";
 import Chats from "../Chats.svelte";
-import { createRowsProps, state, type Message } from "./chatsRowsFixtures.svelte";
+import { createRowsProps, setStreamingState, state, type Message } from "./chatsRowsFixtures.svelte";
 
-export { state, type Message } from "./chatsRowsFixtures.svelte";
+export { setStreamingState, state, type Message } from "./chatsRowsFixtures.svelte";
 
 export class Observer {
     static live: Observer[] = [];

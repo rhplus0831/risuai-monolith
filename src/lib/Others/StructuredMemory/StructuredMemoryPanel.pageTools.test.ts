@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import { flushSync } from "svelte";
 import { zipSync, strToU8 } from "fflate";
 import { activateLore } from "../../../../shared/lore/activation.ts";
@@ -14,10 +15,10 @@ import {
     selectChat,
     setMessageText,
     setChatMeta,
-    hasChatWork,
     takeChatWork,
     ackChatWork,
 } from "src/ts/storage/chatStore.svelte";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { readStructuredMemoryContents } from "src/ts/process/structuredMemory.svelte";
 import {
@@ -815,7 +816,7 @@ it("keeps a package import on its saved chat and revision when remote deletion s
         pending.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
         [],
     );
-    expect(hasChatWork()).toBe(false);
+    expectNoChatWork(chatStore);
     expect(
         applyRemoteCollection({
             characterId: "c",

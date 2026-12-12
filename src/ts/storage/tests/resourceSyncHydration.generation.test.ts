@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
@@ -646,14 +647,14 @@ describe("a refusal for a generating message", () => {
         expect(fake.batchCount()).toBe(4);
         expect({
             chatWork: chat.hasUnsavedChatWork(),
-            runnable: chat.hasChatWork(),
+            refresh: chat.hasIdleRefresh(),
             idle: chat.idleChatRefreshes(),
             deferred: chat.deferredReloads(),
             mirror: characters().map((entry: any) => [entry.chaId, entry.chats.map((c: any) => c.id)]),
             held: chat.heldChatRevision(refK),
         }).toEqual({
             chatWork: false,
-            runnable: false,
+            refresh: false,
             idle: [],
             deferred: [],
             mirror: [["c", ["k", "j"]]],
@@ -720,7 +721,7 @@ describe("a sibling chat deleted during this tab's generation", () => {
         expect(after.discarded).toEqual(["chats/c/j"]);
         expect(alerts.normal.mock.calls.map(([value]) => value)).toEqual(["reloaded", "reloaded"]);
         expect(mirrorIds(chat)).toEqual(["k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("discards nothing more at the list read after the job when nothing was edited meanwhile", async () => {
@@ -739,7 +740,7 @@ describe("a sibling chat deleted during this tab's generation", () => {
         expect(after.discarded).toEqual([]);
         expect(alerts.normal).toHaveBeenCalledTimes(1);
         expect(mirrorIds(chat)).toEqual(["k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 

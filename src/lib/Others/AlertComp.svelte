@@ -262,7 +262,7 @@
     $effect(() => {
         const chaId = branchCharacter;
         if (chaId !== null && !branchesReady) {
-            untrack(() => void loadChats(chaId, true).catch(console.error));
+            untrack(() => void loadChats(chaId).catch(console.error));
         }
     });
 

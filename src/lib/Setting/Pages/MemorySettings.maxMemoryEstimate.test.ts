@@ -18,12 +18,7 @@ vi.mock("src/ts/tokenizer", async (importOriginal) => ({
 
 import { language } from "src/lang";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import {
-    applyServerGeneration,
-    endServerJob,
-    initializeChats,
-    setStreamingState,
-} from "src/ts/storage/chatStore.svelte";
+import { applyServerGeneration, endServerJob, initializeChats } from "src/ts/storage/chatStore.svelte";
 import { activeMainProfile, activePreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { getCharToken, tokenCountInput, tokenizeAccurate } from "src/ts/tokenizer";
@@ -130,11 +125,11 @@ describe("the HypaV3 max memory estimate", () => {
             counted.push(input.expanded);
             return input.expanded.length * 10;
         });
-        const stream = (seq: number) =>
+        const stream = (seq: number, generationId = "generation") =>
             applyServerGeneration(ref, {
                 jobId: "job",
                 messageId: "reply",
-                generationId: "generation",
+                generationId,
                 text: "x".repeat(seq),
                 seq,
             });
@@ -159,7 +154,7 @@ describe("the HypaV3 max memory estimate", () => {
             expect(await estimate(target)).toBe("0.8");
 
             // A template edit must still invalidate the estimate during another stream.
-            setStreamingState(ref, { messageId: "reply", mode: "off" });
+            expect(stream(5, "second-generation")).toBe(true);
             flushSync();
             await estimate(target);
             const item = activePreset.promptTemplate[0];
@@ -167,7 +162,6 @@ describe("the HypaV3 max memory estimate", () => {
             flushSync();
             expect(await estimate(target)).toBe("0.81");
         } finally {
-            setStreamingState(ref, null);
             endServerJob("job");
             vi.mocked(tokenizeAccurate).mockReset();
         }
@@ -181,7 +175,15 @@ describe("the HypaV3 max memory estimate", () => {
                 name: "C",
                 chatPage: 0,
                 loreSettings: { tokenBudget: 500 },
-                chats: [{ id: "k", name: "K", note: "", localLore: [], message: [] }],
+                chats: [
+                    {
+                        id: "k",
+                        name: "K",
+                        note: "",
+                        localLore: [],
+                        message: [{ role: "char", chatId: "reply", data: "" }],
+                    },
+                ],
             },
         ]);
         initializeChats();
@@ -191,10 +193,18 @@ describe("the HypaV3 max memory estimate", () => {
         // (1000 − (100 + 40 persistent + min(10 dynamic, 500 lore) + 300)) / 1000.
         expect(await estimate(target)).toBe("0.55");
         const ref = { chaId: "c", chatId: "k" };
-        setStreamingState(ref, { messageId: "reply", mode: "off" });
+        expect(
+            applyServerGeneration(ref, {
+                jobId: "lore",
+                messageId: "reply",
+                generationId: "lore",
+                text: "",
+                seq: 1,
+            }),
+        ).toBe(true);
         flushSync();
         await estimate(target);
-        setStreamingState(ref, null);
+        endServerJob("lore");
         flushSync();
         await estimate(target);
         expect(getCharToken).toHaveBeenCalledTimes(1);

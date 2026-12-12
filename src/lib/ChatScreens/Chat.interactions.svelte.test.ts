@@ -42,7 +42,6 @@ import {
     setChatMeta,
     setMessageText,
     setMessageTranslation,
-    setStreamingState,
 } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -230,7 +229,6 @@ beforeEach(() => {
 
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
-    setStreamingState(ref, null);
     document.body.replaceChildren();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -1159,7 +1157,13 @@ describe("bookmark list interactions", () => {
             });
         };
         chunk("First chunk");
-        setStreamingState(ref, { messageId: "message", mode: "off" });
+        // Isolate the display signal so the fixture can update each chunk's stored translation.
+        let streaming = $state(true);
+        const chat = await import("src/ts/storage/chatStore.svelte");
+        vi.spyOn(chat, "isStreamingMessage").mockImplementation(
+            (target, id) =>
+                streaming && target?.chaId === ref.chaId && target.chatId === ref.chatId && id === "message",
+        );
         const element = renderBookmarks();
         click(element, `button[title="${language.expandAll}"]`);
         await settle(1000);
@@ -1172,7 +1176,7 @@ describe("bookmark list interactions", () => {
         expect(element.querySelector(".chattext")?.textContent).toContain("Final chunk");
         expect(translateHTML).not.toHaveBeenCalled();
 
-        setStreamingState(ref, null);
+        streaming = false;
         flushSync();
         await settle(1000);
         expect(translateHTML).toHaveBeenCalledOnce();

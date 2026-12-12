@@ -26,13 +26,7 @@ import { alertError, alertNormal } from "src/ts/alert";
 import * as parser from "src/ts/parser/parser.svelte";
 import * as globalApi from "src/ts/globalApi.svelte";
 import { addCharacter, characterList, updateCharacter } from "src/ts/storage/characterStore.svelte";
-import {
-    acceptRemoteChat,
-    findChat,
-    selectChat,
-    setChatMeta,
-    setStreamingState,
-} from "src/ts/storage/chatStore.svelte";
+import { acceptRemoteChat, findChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore, createSimpleCharacter, ReloadGUIPointer, ReloadChatPointer } from "src/ts/stores.svelte";
@@ -114,7 +108,7 @@ beforeEach(() => {
 afterEach(async () => {
     if (rowMounted) await unmount(instance);
     rowMounted = false;
-    setStreamingState(ref, null);
+    chatStore.endServerJob("row");
     chatStore.endServerJob("history-reader");
     target.remove();
     alertStore.clearStatus();
@@ -122,6 +116,15 @@ afterEach(async () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
 });
+
+let streamId = 0;
+function streamRow(mode: StreamingDisplayOptimizationMode, text = message) {
+    settings.ui.streamingDisplayOptimizationMode = mode;
+    const generationId = `row-${++streamId}`;
+    expect(
+        chatStore.applyServerGeneration(ref, { jobId: "row", generationId, messageId: "message", text, seq: 1 }),
+    ).toBe(true);
+}
 
 async function render(
     mode: StreamingDisplayOptimizationMode = "off",
@@ -217,13 +220,13 @@ it.each(["off", "balanced", "strong"] as const)(
         expect(translate()).not.toBeNull();
         expect(retranslate()).toBeDefined();
 
-        setStreamingState(ref, { messageId: "message", mode });
+        streamRow(mode);
         instance.updateRow({ isOptimizedStreamingMessage: mode !== "off" });
         flushSync();
         expect(translate()).toBeNull();
         expect(retranslate()).toBeUndefined();
 
-        setStreamingState(ref, null);
+        chatStore.endServerJob("row");
         instance.updateRow({ isOptimizedStreamingMessage: false });
         flushSync();
         await instance.whenRendered();
@@ -953,20 +956,20 @@ it("renders parsed HTML before, during, and after streaming and reparses the pre
     expect(body()).toEqual(["<strong>Before</strong>", "<em>A reply</em>"]);
 
     speaker = "Streaming";
-    setStreamingState(ref, { messageId: "message", mode: "balanced" });
+    streamRow("balanced", source);
     instance.updateRow({ message: source, rawStreamingText: source, isOptimizedStreamingMessage: true });
     await finishDisplay();
     expect(body()).toEqual(["<strong>Streaming</strong>", "<em>A reply</em>"]);
 
     speaker = "Finished";
-    setStreamingState(ref, null);
+    chatStore.endServerJob("row");
     instance.updateRow({ isOptimizedStreamingMessage: false });
     await finishDisplay();
     expect(body()).toEqual(["<strong>Finished</strong>", "<em>A reply</em>"]);
 
     speaker = "Continuing";
     const continuation = `${source} continues.`;
-    setStreamingState(ref, { messageId: "message", mode: "balanced" });
+    streamRow("balanced", continuation);
     instance.updateRow({ message: continuation, rawStreamingText: continuation, isOptimizedStreamingMessage: true });
     await finishDisplay();
     expect(body()).toEqual(["<strong>Continuing</strong>", "<em>A reply</em> continues."]);

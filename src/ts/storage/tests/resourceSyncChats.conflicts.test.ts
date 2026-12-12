@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { tick } from "svelte";
 import { describe, expect, it, vi } from "vitest";
 import { advanceUntil, settleFlush } from "./flushRetry";
@@ -146,7 +147,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "section edit" });
         // The refused value did not land: the chat keeps the server's default (-1).
         expect((fake.chat("c", "k")!.data as any).fmIndex).toBe(-1);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         chat.setChatMeta(refJ, { note: "still saving" });
         await sync.flushResources();
         expect((fake.chat("c", "j")!.data as any).note).toBe("still saving");
@@ -343,7 +344,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect((chat.findChat(refK) as any).note).toBe("remote");
         expect(alerts.normal).toHaveBeenCalledWith("reloaded");
         expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("re-bases a chat acknowledged on an older revision once it is idle, so a later revision-bound op does not conflict", async () => {
@@ -429,7 +430,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(result.discarded.sort()).toEqual(["characters/c", "chats/c/k"]);
         expect(characters()).toEqual([]);
         expect(selection.selectedIndex()).toBe(-1);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         const before = fake.batchCount();
         await sync.flushResources();
         expect(fake.batchCount()).toBe(before);
@@ -459,7 +460,7 @@ describe("one chat's trouble does not block the rest", () => {
         // first, the other tab's chat after), nothing is discarded, no notice.
         expect(fake.order("c")!.ids).toEqual(["local", "k", "j", "r"]);
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("discards and reports a reorder the acknowledgement's refresh cannot rebase (a kept chat with work is gone on the server), then that chat's work", async () => {
@@ -488,7 +489,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(fake.batchBodies().flatMap((batch) => batch.chatOrders ?? [])).toEqual([]);
         expect(fake.order("c")!.ids).toEqual(["k", "local", "r"]);
         expect(mirrorIds()).toEqual(["k", "local", "r"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     async function loseReorderAnswer(
@@ -695,7 +696,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(result.discarded.sort()).toEqual(["chats/c", "chats/c/k"]);
         expect(alerts.normal.mock.calls.map(([value]) => value)).toEqual(["reloaded"]);
         expect(characters()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("settles a queued chat delete (journaled by an earlier build) that another tab's deletion of the character fulfils, without a report or notice", async () => {
@@ -713,7 +714,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(result.discarded).toEqual([]);
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
         expect(characters()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("shows one reload notice when the recovery's chat-list read fails after its discards, and none more on the loss-free retry", async () => {
@@ -738,7 +739,7 @@ describe("one chat's trouble does not block the rest", () => {
         expect(result.discarded.sort()).toEqual(["chats/c/j", "ui/main"]);
         expect(alerts.normal).toHaveBeenCalledTimes(1);
         expect(mirrorIds()).toEqual(["k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -847,7 +848,7 @@ describe("kept absent chats leave the order", () => {
         expect(fake.order("c")!.ids).toEqual(["j", "k", "n", "r"]);
         expect(alerts.error).toHaveBeenCalledTimes(1);
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("sends a reorder queued before the deletion is known with the quarantined chat, which conflicts on the order revision and is reported discarded; the recovery's list marks it, and the next reorder lands without it", async () => {
@@ -882,7 +883,7 @@ describe("kept absent chats leave the order", () => {
         expect(mirrorIds()).toEqual(["r", "k", "j"]);
         // No order quarantine (`chatOrderRefused`): the one alert is the chat's.
         expect(alerts.error).toHaveBeenCalledTimes(1);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("releases a quarantined chat another tab deleted when its draft is discarded here: the chat leaves, and the reorder lands without it", async () => {
@@ -965,7 +966,7 @@ describe("kept absent chats leave the order", () => {
         expect(mirrorIds()).toEqual(["r", "k"]);
         expect(alerts.error).not.toHaveBeenCalled();
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 

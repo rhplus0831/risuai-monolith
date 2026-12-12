@@ -345,22 +345,22 @@ describe("loading", () => {
         const { chat, characterStore } = await boot();
         const first = chat.pinChats("c");
         const second = chat.pinChats("c");
-        expect(chat.isChatPinned("c")).toBe(true);
+        expect(chat.hasChatPin(refK)).toBe(true);
         first();
         first();
-        expect(chat.isChatPinned("c")).toBe(true);
+        expect(chat.hasChatPin(refK)).toBe(true);
         second();
-        expect(chat.isChatPinned("c")).toBe(false);
+        expect(chat.hasChatPin(refK)).toBe(false);
 
         const stale = chat.pinChats("c");
         characterStore.removeCharacter("c");
-        expect(chat.isChatPinned("c")).toBe(false);
+        expect(chat.hasChatPin(refK)).toBe(false);
         characterStore.addCharacter({ chaId: "c", name: "C again", chats: [newChat("k", "K")] });
         const fresh = chat.pinChats("c");
         stale();
-        expect(chat.isChatPinned("c")).toBe(true);
+        expect(chat.hasChatPin(refK)).toBe(true);
         fresh();
-        expect(chat.isChatPinned("c")).toBe(false);
+        expect(chat.hasChatPin(refK)).toBe(false);
     });
 });
 

@@ -1770,7 +1770,7 @@ async function withChatsLoaded<T>(
                 for (const chaId of missing) {
                     if (pluginCharacter(chaId)) {
                         try {
-                            await loadChats(chaId, true);
+                            await loadChats(chaId);
                         } finally {
                             checkOwners();
                         }

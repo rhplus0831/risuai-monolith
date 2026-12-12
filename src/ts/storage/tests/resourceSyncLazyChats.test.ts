@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
@@ -385,7 +386,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(b.chat.isChatBehind(refK)).toBe(false);
         expect(b.reads()).toEqual([]);
         expect(b.fake.batchCount()).toBe(0);
-        expect(b.chat.hasChatWork()).toBe(false);
+        expectNoChatWork(b.chat);
         noNotice();
     });
 
@@ -450,7 +451,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(b.chat.findChat(refK)).toBeUndefined();
         expect(b.reads()).toEqual([]);
         expect(b.fake.batchCount()).toBe(0);
-        expect(b.chat.hasChatWork()).toBe(false);
+        expectNoChatWork(b.chat);
         noNotice();
     });
 
@@ -489,7 +490,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.chat.heldChatRevision(refK)).toBe(b.fake.chat("c", "k")!.revision);
             expect(b.chat.findChat(refK)).toBeUndefined();
             expect(b.fake.batchCount()).toBe(0);
-            expect(b.chat.hasChatWork()).toBe(false);
+            expectNoChatWork(b.chat);
             noNotice();
             b.fake.close();
         }
@@ -524,7 +525,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(b.chat.chatList("c").map(({ id }) => id)).toEqual([...C_IDS.filter((id) => id !== "k"), "new"]);
         expect(b.chat.heldChatRevision(refK)).toBeNull();
         expect(b.fake.batchCount()).toBe(0);
-        expect(b.chat.hasChatWork()).toBe(false);
+        expectNoChatWork(b.chat);
         noNotice();
     });
 
@@ -546,7 +547,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.chat.heldChatRevision(refK)).toBe(b.fake.chat("c", "k")!.revision);
             expect(b.chat.findChat(refK)).toBeUndefined();
             expect(b.fake.batchCount()).toBe(state === "local work" ? 1 : 0);
-            expect(b.chat.hasChatWork()).toBe(false);
+            expectNoChatWork(b.chat);
             noNotice();
             b.fake.close();
         }
@@ -586,7 +587,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(reads().every((read) => read.chats.length === 0)).toBe(true);
         expect(fake.batchCount()).toBe(0);
         // The idle loop afterwards: nothing.
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         noNotice();
     });
 
@@ -610,7 +611,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(chat.findChat(target)).toBeUndefined();
         expect(fake.chat("c", "n1")!.data).toMatchObject({ name: "N1 remote", folderId: "mine" });
         expect(chat.heldChatRevision(target)).toBe(fake.chat("c", "n1")!.revision);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // One batch (the refile, acknowledged stale), summary lists only, never the chat whole.
         expect(fake.batchCount()).toBe(1);
         expect(reads().every((read) => read.chats.length === 0 && read.collections.length === 0)).toBe(true);
@@ -633,7 +634,7 @@ describe("live updates of chats that are not loaded", () => {
         expect(fake.batchCount()).toBe(1);
         expect(reads().every((read) => read.chats.length === 0)).toBe(true);
         expect(reads().length).toBeLessThanOrEqual(1);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         noNotice();
     });
 });

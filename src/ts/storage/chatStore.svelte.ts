@@ -681,12 +681,11 @@ export type StreamingEntry = { messageId: string; mode: Chat["activeStreamingDis
 
 /**
  * Per chat (`keyOf`): the message a server job of this tab streams into, for the chat screen's
- * display optimization (client-only; replaces the persisted flags), and the generation that set it
- * (null: set by `setStreamingState`). Set on the generation's first stream update with the
- * configured mode, cleared when that generation's lock is released; a job in another chat has its
- * own entry; a later generation in the chat takes the entry over.
+ * display optimization (client-only), and the generation that set it. The first stream update
+ * captures the configured mode. Releasing the generation's lock clears its entry unless a later
+ * generation in the chat took over.
  */
-const streamingChats: Record<string, StreamingEntry & { generationId: string | null }> = $state({});
+const streamingChats: Record<string, StreamingEntry & { generationId: string }> = $state({});
 
 /** An unloaded chat's summary: list metadata and the derived time of its last message. */
 type ChatEntryMeta = {
@@ -4354,16 +4353,6 @@ export function unloadPendingChatWork(limitBytes: number): { body: string; work:
     return requests;
 }
 
-/** Sets or clears the message `ref`'s chat shows as streaming (owned by no generation). */
-export function setStreamingState(ref: ChatRef, entry: StreamingEntry | null) {
-    const key = keyOf(ref.chaId, ref.chatId);
-    if (entry === null) {
-        delete streamingChats[key];
-    } else {
-        streamingChats[key] = { ...entry, generationId: null };
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Chat membership and selection
 
@@ -5663,10 +5652,10 @@ export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
  */
 export type ChatBaseline = { ref: ChatRef; chat: Chat; version: number; owner?: string };
 
-/** Captures a chat before editing; an already assembled read copy avoids projecting the held chat again. */
-export function captureChatBaseline(ref: ChatRef, copy?: DeepReadonly<Chat>): ChatBaseline {
-    if (copy === undefined) assertCompleteChat(ref);
-    return aliasedChatBaseline(ref, copy === undefined ? projectChat(requireChat(ref)) : clone<Chat>(copy));
+/** Captures a detached copy of the complete held chat before editing. */
+export function captureChatBaseline(ref: ChatRef): ChatBaseline {
+    assertCompleteChat(ref);
+    return aliasedChatBaseline(ref, projectChat(requireChat(ref)));
 }
 
 /**
@@ -6280,62 +6269,6 @@ function waitsForLostOrderRead(entry: Pending): boolean {
     if (!recoveringOrders.has(entry.characterId) || !lostOrderAttempts.has(entry.characterId)) return false;
     const ops = entry.resend?.ops ?? entry.ops;
     return (!entry.resend && entry.create) || ops.some((op) => op.op === "create" || op.op === "delete");
-}
-
-/** Whether any chat work waits to be sent or a deferred reload can run. */
-export function hasChatWork(canSaveCharacter: (id: string) => boolean = () => true): boolean {
-    // Empty entries still need takeChatWork to settle them once earlier in-flight work resolves.
-    for (const [key, entry] of pending) {
-        if (
-            !quarantined.has(key) &&
-            !deferred.has(key) &&
-            !inflight.has(key) &&
-            !isJobBlocked(key) &&
-            !waitsForLostOrderRead(entry) &&
-            canSaveCharacter(entry.characterId)
-        ) {
-            return true;
-        }
-    }
-    return (
-        [...pendingOrders.keys()].some(
-            (id) =>
-                canSaveCharacter(id) &&
-                !recoveringOrders.has(id) &&
-                !isOrderQuarantined(id) &&
-                orderMembershipReady(id),
-        ) ||
-        deferredReloads().length > 0 ||
-        hasIdleRefresh()
-    );
-}
-
-/**
- * Whether a reorder of `chaId` could go out now: every chat the server holds is in the mirror, or
- * its delete can be sent (not blocked, deferred, quarantined, or in flight). `takeChatWork` holds a
- * reorder back otherwise, so it is unsaved but not runnable (a delete refused for a generating
- * message makes the reorder wait for the same retry).
- */
-function orderMembershipReady(chaId: string): boolean {
-    if (!findCharacter(chaId)) {
-        return false;
-    }
-    const visible = new Set(memberIds(chaId));
-    const prefix = `${chaId}\u0000`;
-    return [...chatRevisions.keys()].every((key) => {
-        if (!key.startsWith(prefix) || visible.has(key.slice(prefix.length)) || !serverHolds(key)) {
-            // A chat the server no longer has needs no delete before the reorder.
-            return true;
-        }
-        const entry = pending.get(key);
-        return (
-            queuesDelete(entry) &&
-            !quarantined.has(key) &&
-            !deferred.has(key) &&
-            !inflight.has(key) &&
-            !isJobBlocked(key)
-        );
-    });
 }
 
 /** Whether any chat group or reorder outside quarantine still has an unanswered earlier attempt. */
@@ -9006,11 +8939,6 @@ export function heldChatRefs(): { ref: ChatRef; revision: string }[] {
     });
 }
 
-/** Every character this client holds a chat-order revision for. */
-export function heldOrderCharacters(): string[] {
-    return [...orderRevisions.keys()];
-}
-
 /** Whether a character's chat list can take a live update now: no order work pending or in flight. */
 export function canApplyRemoteCollection(chaId: string): boolean {
     return !pendingOrders.has(chaId) && !inflightOrders.has(chaId) && !recoveringOrders.has(chaId);
@@ -10361,13 +10289,13 @@ export async function ensureChatTailLoaded(ref: ChatRef): Promise<DeepReadonly<C
 }
 
 /**
- * A character's chats in order, every one loaded: the unloaded members are read (pinned while this
+ * A character's active chats in order, every one loaded: unloaded members are read (pinned while this
  * works, `LOAD_CHUNK` per request), again while the list changes meanwhile (at most
  * `MAX_LOAD_READS` rounds). Rejects when they could not all be loaded; resolves to an empty list when
  * the character's chats were reset meanwhile. Pin the character (`pinChats`) first to keep them
  * loaded after it resolves.
  */
-export async function loadChats(chaId: string, activeOnly = false): Promise<readonly DeepReadonly<Chat>[]> {
+export async function loadChats(chaId: string): Promise<readonly DeepReadonly<Chat>[]> {
     const lifetime = lifetimeOf(chaId);
     const release = pinChats(chaId);
     try {
@@ -10375,15 +10303,13 @@ export async function loadChats(chaId: string, activeOnly = false): Promise<read
             if (lifetimeOf(chaId) !== lifetime) {
                 return [];
             }
-            const missing = (activeOnly ? activeIds(chaId) : memberIds(chaId)).filter(
-                (id) => !isLoaded({ chaId, chatId: id }),
-            );
+            const missing = activeIds(chaId).filter((id) => !isLoaded({ chaId, chatId: id }));
             if (missing.length === 0) {
-                for (const id of activeOnly ? activeIds(chaId) : memberIds(chaId)) {
+                for (const id of activeIds(chaId)) {
                     await loadFullChat({ chaId, chatId: id });
                     if (lifetimeOf(chaId) !== lifetime) return [];
                 }
-                if (chatsLoaded(chaId, activeOnly)) return chatsOf(chaId, activeOnly);
+                if (chatsLoaded(chaId, true)) return chatsOf(chaId, true);
                 continue;
             }
             await readUnloaded(chaId, missing, lifetime);
@@ -10391,10 +10317,10 @@ export async function loadChats(chaId: string, activeOnly = false): Promise<read
         if (lifetimeOf(chaId) !== lifetime) {
             return [];
         }
-        if (!chatsLoaded(chaId, activeOnly)) {
+        if (!chatsLoaded(chaId, true)) {
             throw new Error("The chats of this character could not be loaded");
         }
-        return chatsOf(chaId, activeOnly);
+        return chatsOf(chaId, true);
     } finally {
         release();
     }
@@ -10439,11 +10365,6 @@ export function pinChat(ref: ChatRef): () => void {
 /** Whether a consumer pinned this chat (`pinChat`) or all chats of its character (`pinChats`). */
 export function hasChatPin(ref: ChatRef): boolean {
     return (pins.get(keyOf(ref.chaId, ref.chatId))?.count ?? 0) > 0 || (pins.get(ref.chaId)?.count ?? 0) > 0;
-}
-
-/** Whether a consumer pinned a character's chats (`pinChats`). */
-export function isChatPinned(chaId: string): boolean {
-    return (pins.get(chaId)?.count ?? 0) > 0;
 }
 
 /** Whether a loaded chat may be evicted (`trimLoadedChats`). */

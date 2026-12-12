@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
 import { warmMutationGraph } from "../storage/tests/mutationStoresHarness";
@@ -149,7 +150,7 @@ describe("setChatToggle", () => {
         commit();
         expect(server.chat("c", "k")!.data.GLGlobalVariables).toEqual({ toggle_keep: "original", toggle_flag: "0" });
         expect(setChatToggle(ref, "toggle_flag", "0")).toBe(false);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(take()).toMatchObject({ groups: [], orders: [] });
         expect(recordsWritten).not.toHaveBeenCalled();
     });
@@ -190,7 +191,7 @@ describe("initialChatToggles", () => {
         }
         chat.selectChat("c", "no-map");
         expect(initialChatToggles("c")).toEqual({ togglePresetId: "mapless-preset" });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(recordsWritten).not.toHaveBeenCalled();
     });
 
@@ -206,7 +207,7 @@ describe("initialChatToggles", () => {
         unload();
         expect(initialChatToggles("c")).toEqual({});
         expect(authFetch).not.toHaveBeenCalled();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("inherits a plain detached map from the character's selected loaded chat without writing", () => {
@@ -289,7 +290,7 @@ describe("importedChatTogglePreset", () => {
             expect(Object.hasOwn(imported, "togglePresetId")).toBe(id === "local");
         }
         expect(recordsWritten).not.toHaveBeenCalled();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 

@@ -466,7 +466,7 @@ it.each(["outside a hook", "inside a hook"])(
         let got!: { characters: SummaryCharacter[] };
         const read = async () => {
             got = await b.api.getDatabase(keys, { chats: "summaries" });
-            for (const chaId of ["c", "d"]) expect(b.chat.isChatPinned(chaId)).toBe(false);
+            for (const target of [held, other, ref("d", "untimed")]) expect(b.chat.hasChatPin(target)).toBe(false);
         };
         if (where === "inside a hook") await b.runHook(read);
         else await read();
@@ -820,7 +820,9 @@ it("batches unloaded chats across characters in at most 500 refs without pinning
         }
         if (path === readPath) {
             observed.push({
-                pinned: Object.keys(layout).filter((chaId) => b.chat.isChatPinned(chaId)),
+                pinned: Object.entries(layout).flatMap(([chaId, chats]) =>
+                    chats.filter(({ id }) => b.chat.hasChatPin(ref(chaId, id!))).map(({ id }) => `${chaId}/${id}`),
+                ),
                 loaded: Object.entries(layout).flatMap(([chaId, chats]) =>
                     chats.filter(({ id }) => b.chat.findChat(ref(chaId, id!))).map(({ id }) => `${chaId}/${id}`),
                 ),
@@ -852,8 +854,10 @@ it("batches unloaded chats across characters in at most 500 refs without pinning
     for (const [chaId, chats] of Object.entries(layout)) {
         expect(returnedCharacter(got, chaId).chats.map(({ id }) => id)).toEqual(chats.map(({ id }) => id));
         expect(b.chat.chatsLoaded(chaId)).toBe(false);
-        expect(b.chat.isChatPinned(chaId)).toBe(false);
-        for (const { id } of chats) expect(b.chat.findChat(ref(chaId, id!))).toBeUndefined();
+        for (const { id } of chats) {
+            expect(b.chat.hasChatPin(ref(chaId, id!))).toBe(false);
+            expect(b.chat.findChat(ref(chaId, id!))).toBeUndefined();
+        }
     }
 });
 
@@ -999,7 +1003,10 @@ it("uses the loaded path inside a hook without flushing queued work", async () =
     b.chat.setMessageText(held, "message", "Hook's unsaved edit");
     b.fake.requests.length = 0;
     boundary.fetch = async (path, init) => {
-        if (path === readPath) expect(b.chat.isChatPinned("c")).toBe(true);
+        if (path === readPath) {
+            expect(b.chat.hasChatPin(held)).toBe(true);
+            expect(b.chat.hasChatPin(other)).toBe(true);
+        }
         return b.fake.fetch(path, init);
     };
     let got!: { characters: ReturnedCharacter[] };
@@ -1272,7 +1279,7 @@ it.each(["setChar", "setCharacter", "setCharacterToIndex"])(
         await write(summary.characters[0], "Omitted");
         b.chat.trimLoadedChats();
         await write(structuredClone(await b.api.getCharacter()), "Unchanged");
-        await b.chat.loadChats("c", true);
+        await b.chat.loadChats("c");
         const heldCopy = await b.api.getCharacter();
         b.chat.trimLoadedChats();
         expect(b.chat.chatsLoaded("c", true)).toBe(false);

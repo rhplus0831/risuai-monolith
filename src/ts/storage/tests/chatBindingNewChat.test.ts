@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
@@ -303,7 +304,7 @@ describe("initialChatBinding", () => {
         expect(server.chat("c", created.chatId)!.data).not.toHaveProperty("bindingReview");
         expect(summaryOf("c", created.chatId)).toMatchObject(FULL);
         expect(summaryOf("c", created.chatId)).not.toHaveProperty("bindingReview");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // The next new chat inherits from the one just created (now the selected chat).
         const next = newChat("c");

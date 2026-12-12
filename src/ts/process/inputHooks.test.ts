@@ -98,7 +98,7 @@ function input() {
     return { ref, content: "Original text", draft: "Current draft", signal: new AbortController().signal };
 }
 
-/** Observe the real per-chat pin and wrap its public release; isChatPinned reads character pins only. */
+/** Observe the real per-chat pin and wrap its public release. */
 function observePin() {
     const release = vi.fn<() => void>();
     const pinChat = m.chat.pinChat;

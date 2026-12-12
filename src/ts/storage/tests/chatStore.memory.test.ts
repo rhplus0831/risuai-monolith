@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { describe, expect, it, vi } from "vitest";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
 import { setupChatStoreTests, boot, clone, ids } from "./chatStoreHarness";
@@ -268,7 +269,7 @@ describe("Structured Memory projections in the chat mirror", () => {
         const invalid = { ...baseline.chat, name: 42, hypaV3Data: plainMemory("Refused with the rest of the chat") };
         expect(() => chat.applyChatResult(baseline, invalid as never)).toThrow(/chat.name/);
         chat.applyChatResult(baseline, clone(baseline.chat));
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(console.warn).not.toHaveBeenCalled();
         expect(toast).not.toHaveBeenCalled();
         const fresh = sealHypaV3Data(plainMemory("Newly recorded event"));
@@ -515,7 +516,7 @@ describe("projection refresh installation", () => {
         expect(chat.installChatProjection(ref, chat.chatProjectionState(ref)!, projection)).toBe(true);
         expect(chat.findChat(ref)!.hypaV3Data).toEqual(projection);
         expect(versions()).toEqual(before);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         chat.replaceChat(ref, { ...clone(chat.findChat(ref)!), note: "Write after refresh" });
         expect(JSON.stringify(chat.chatJournal.project({ scope: "chat", target: "c\u0000k" }))).not.toContain(
             "hypaV3Data",

@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -424,7 +425,7 @@ describe("messages and variables", () => {
     it("/getvar of a missing variable answers null without writing; /setvar and /addvar merge the one variable into the chat's scriptstate", async () => {
         const ref = freshChat();
         expect(await processMultiCommand("/getvar key=missing")).toBe("null");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect((chat.findChat(ref) as any).scriptstate).toBeUndefined();
         // Another tab sets `$other` meanwhile: a whole-map write from this tab's copy would drop it.
         server.chatBatch([

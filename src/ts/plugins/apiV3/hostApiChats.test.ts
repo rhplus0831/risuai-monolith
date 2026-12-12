@@ -118,6 +118,7 @@ import { applyBatchText } from "src/ts/storage/resourceClient";
 import * as sync from "src/ts/storage/resourceSync.svelte";
 
 const refK = { chaId: "c", chatId: "k" };
+const refKD = { chaId: "d", chatId: "kd" };
 /** The fixture's chat revision: a parsable token (a load compares the read's token with the held one). */
 const REVISION = "00000000-0000-4000-8000-000000000000:1:1";
 const message = (id: string, data: string, role: "user" | "char" = "char") => ({ role, data, chatId: id }) as any;
@@ -382,7 +383,7 @@ describe("the getters", () => {
         expect(chatStore.findChat(refK)!.message).toHaveLength(2);
         expect(chatIds("c")).toEqual(["k", "j"]);
         expect(await api.getCharacterFromIndex(5)).toBeNull();
-        expect(chatStore.isChatPinned("c")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
     });
 
     it("shows stored memos in plugin chat and database reads", async () => {
@@ -404,8 +405,8 @@ describe("the getters", () => {
         expect(db.characters.map((entry: any) => entry.chatPage)).toEqual([0, 0]);
         db.characters[0].chats[0].message.push(message("z", "Z"));
         expect(chatStore.findChat(refK)!.message).toHaveLength(2);
-        expect(chatStore.isChatPinned("c")).toBe(false);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 
     it("getChatFromIndex finds its chat again after the load: the chat as it is then, null once it was trashed or deleted", async () => {
@@ -934,7 +935,7 @@ describe("the setters", () => {
         const work = chatStore.takeChatWork(new Set());
         expect(work.groups.flatMap((group) => group.ops.map((op) => op.op))).not.toContain("delete");
         for (const order of work.orders) expect(order.ids).toEqual(["k", "j"]);
-        expect(chatStore.isChatPinned("c")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
 
         // An empty list keeps every chat too (without a warning).
         await api.setChar({ ...(await api.getChar()), chats: [] });
@@ -962,11 +963,11 @@ describe("the setters", () => {
         await api.setCharacterToIndex(0, { chaId: "c", name: 7 });
         expect(warnings()).toEqual([expect.stringMatching(/unused read token/)]);
         expect(ids()).toEqual(["c", "d"]);
-        expect(chatStore.isChatPinned("c")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
         await api.setDatabaseLite({ characters: [{ ...liveCharacters()[0], chaId: 5 }] });
         expect(ids()).toEqual(["c", "d"]);
-        expect(chatStore.isChatPinned("c")).toBe(false);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 
     it("setDatabaseLite applies without a load when no chats load, after the load when a characters list names existing characters", async () => {
@@ -990,7 +991,7 @@ describe("the setters", () => {
         expect(characterList()[0].name).toBe("Later");
         expect(chatIds("c")).toEqual(["k", "j"]);
         expect(chatIds("d")).toEqual(["kd"]);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 
     it("a character deleted while the list's chats load is skipped with a warning, never recreated; the rest of the list lands", async () => {
@@ -1017,8 +1018,8 @@ describe("the setters", () => {
         ]);
         expect(ids()).not.toContain("d");
         expect(warnings()).toEqual([expect.stringMatching(/deleted while their chats loaded/)]);
-        expect(chatStore.isChatPinned("c")).toBe(false);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 });
 
@@ -1065,7 +1066,7 @@ describe("lazy loading", () => {
         got.chats[0].note = "plugin note";
         await api.setCharacterToIndex(1, got);
         expect(chatStore.findChat(ref)).toMatchObject({ name: "User name", note: "plugin note" });
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 
     it("a cold character read answers every chat in full with one request and releases the pins", async () => {
@@ -1076,15 +1077,15 @@ describe("lazy loading", () => {
         expect(got.chats.map((entry: any) => entry.id)).toEqual(["kd"]);
         expect(got.chats[0].name).toBe("KD");
         expect(got.chatPage).toBe(0);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
         // The full database read also needs just one request for the cold character.
         unloadD();
         const db = await pastSaveWait(() => api.getDatabase(["characters"]));
         expect(db.characters.map((entry: any) => entry.chats.map((c: any) => c.id))).toEqual([["k", "j"], ["kd"]]);
         // (`unloadD` reset the count.)
         expect(reads.count).toBe(1);
-        expect(chatStore.isChatPinned("c")).toBe(false);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 
     it("setChar after an eviction: the plugin's change to the evicted chat is applied as a change, not a create; a chat left out of the list stays in its slot", async () => {
@@ -1136,7 +1137,7 @@ describe("lazy loading", () => {
         expect(ops.filter(([id]) => id === changed || id === omitted)).toEqual([[changed, ["meta"]]]);
         expect(ops.flatMap(([, names]) => names)).not.toContain("delete");
         expect(warnings()).toEqual([]);
-        expect(chatStore.isChatPinned("c")).toBe(false);
+        expect(chatStore.hasChatPin(refK)).toBe(false);
     });
 
     it("a setter or getter whose character's chats were replaced under the same ids while they loaded is refused: nothing is applied, the pins are released", async () => {
@@ -1152,7 +1153,7 @@ describe("lazy loading", () => {
         await expect(setting).rejects.toThrow(/character/);
         expect(characterList()[1].name).toBe("D");
         expect(chatStore.findChat({ chaId: "d", chatId: "kd" })?.name).toBe("KD again");
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
 
         // The same for a getter: the copy is never of the replacement.
         unloadD();
@@ -1162,7 +1163,7 @@ describe("lazy loading", () => {
         chatStore.installCharacterChats("d", [chat("kd", "KD replaced")] as any, { firstMsgIndex: -1 });
         holding.release();
         await expect(getting).rejects.toThrow(/character/);
-        expect(chatStore.isChatPinned("d")).toBe(false);
+        expect(chatStore.hasChatPin(refKD)).toBe(false);
     });
 });
 

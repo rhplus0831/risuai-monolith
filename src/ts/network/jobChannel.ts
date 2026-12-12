@@ -1447,7 +1447,7 @@ async function runChatOutputListeners(
                     // and resolve the card again in case the pin moved during that load.
                     await pending;
                     stillWanted();
-                    await loadChats(speakerId, true);
+                    await loadChats(speakerId);
                     return run();
                 }
                 const card = pending instanceof Promise ? await pending : pending;
@@ -1479,7 +1479,7 @@ async function runChatOutputListeners(
             } else if (runtime && findChat(context.chatRef)) {
                 await runtime.withChatOutputChats(speakerId, run);
             } else {
-                await loadChats(speakerId, true);
+                await loadChats(speakerId);
                 await run();
             }
         }

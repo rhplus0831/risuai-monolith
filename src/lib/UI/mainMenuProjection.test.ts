@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ChatRecord, ChatSummary } from "../../../shared/chats";
 import { initializeRecords } from "src/ts/storage/records.svelte";
 import * as chats from "src/ts/storage/chatStore.svelte";
-import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+import { characterList, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { collectHomeRecentCharacters, HOME_RECENT_CHARACTER_LIMIT, makeCharacterAgoText } from "./mainMenuProjection";
 
 const agoFormatter = { format: (value: number, unit: Intl.RelativeTimeFormatUnit) => `${value} ${unit}` };
@@ -61,7 +61,7 @@ describe("collectHomeRecentCharacters", () => {
 
 describe("recent characters from chat activity", () => {
     afterEach(() => {
-        for (const id of chats.heldOrderCharacters()) chats.forgetCharacter(id);
+        for (const { chaId } of characterList()) chats.forgetCharacter(chaId);
         chats.assembleChats([], [], []);
         initializeRecords({ characters: [] });
     });

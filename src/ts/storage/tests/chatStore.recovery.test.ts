@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
@@ -176,7 +177,7 @@ describe("conflict recovery", () => {
         expect(alert.alertError).toHaveBeenCalledTimes(1);
         expect(texts(chat.findChat(ref))).toEqual(["typed before the refusal"]);
         // Nothing more is sent for it, and a later collection refresh keeps it in the mirror.
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.takeChatWork(new Set(["z"])).groups).toEqual([]);
         chat.acceptRemoteCollection({
             characterId: "z",
@@ -234,7 +235,7 @@ describe("conflict recovery", () => {
         expect(server.texts("c", "n")).toEqual(["newer edit"]);
         expect((server.chat("c", "n")!.data as any).note).toBe("newer note");
         expect(chat.chatDiscardsSince(0)).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("reloads a chat whose destructive op met an unseen change and reports the discard", async () => {
@@ -254,7 +255,7 @@ describe("conflict recovery", () => {
         expect(texts(chat.findChat(ref))).toEqual(["remote", "B", "C"]);
         expect((chat.findChat(ref) as any).note).toBe("");
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(server.texts("c", "k")).toEqual(["remote", "B", "C"]);
     });
 
@@ -285,7 +286,7 @@ describe("conflict recovery", () => {
         expect(character().chats.map((entry: any) => entry.id)).toEqual(["k", "j"]);
         expect(texts(chat.findChat(ref))).toEqual(["A", "remote edit", "C"]);
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("keeps the older order revision when a create's acknowledgement shows chats it does not know, so the next reorder conflicts instead of being refused", async () => {
@@ -311,26 +312,24 @@ describe("conflict recovery", () => {
         expect(chat.chatList("c").map((entry) => entry.id)).toEqual(server.order("c")!.ids);
         expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k", "local", "r"]);
         expect(character().chats.map((entry: any) => entry.id)).toEqual(["k", "local"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
 describe("applyChatResult", () => {
-    it("clones a supplied read as the baseline, preserving independent changes through a saved round trip", async () => {
+    it("captures a detached baseline and preserves independent changes through a saved round trip", async () => {
         const { chat, ref, server, commit } = await boot();
         chat.setChatMeta(ref, { scriptstate: { $kept: "read", $plugin: "read" } });
         commit();
-        const copy = clone(chat.captureChatBaseline(ref).chat);
-        const result = clone(copy);
+        const baseline = chat.captureChatBaseline(ref);
+        const result = clone(baseline.chat);
         chat.setMessageText(ref, "b", "B meanwhile");
         chat.setChatMeta(ref, { name: "Name meanwhile" });
         chat.mergeChatMeta(ref, "scriptstate", { $kept: "user", $added: "user" });
-        const baseline = chat.captureChatBaseline(ref, copy);
-        // Neither the caller's read nor the live mirror may alias the retained baseline.
-        copy.message[0].data = "mutated read";
-        copy.scriptstate!.$kept = "mutated read";
         result.message[0].data = "A plugin";
         result.scriptstate!.$plugin = "plugin";
+        expect(texts(baseline.chat)).toEqual(["A", "B", "C"]);
+        expect(baseline.chat.scriptstate).toEqual({ $kept: "read", $plugin: "read" });
         chat.applyChatResult(baseline, result);
         commit();
         expect(server.chat("c", "k")!.data).toMatchObject({
@@ -519,7 +518,7 @@ describe("applyChatResult", () => {
         expect(server.texts("c", chats[0].id)).toEqual(["P1"]);
         expect((server.chat("c", "k")!.data as any).note).toBe("plugin note");
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("refuses a result that touches a locked message before changing anything", async () => {
@@ -595,7 +594,7 @@ describe("applyChatResult", () => {
         result.message[1].data = 7;
         expect(() => chat.applyChatResult(baseline, result)).toThrow(/data must be a string/);
         expect(chat.findChat(ref)!.message[0]).toEqual(m("a", "A", "char"));
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(take().groups).toEqual([]);
 
         // The hook also mangled `c`, removed meanwhile: that change has nothing to land on, so it
@@ -717,12 +716,13 @@ describe("unload work (pagehide)", () => {
 
         // Queued work of that chat waits for the answer; other chats are not held.
         chat.setChatMeta(ref, { note: "edited while the answer is out" });
-        expect(chat.hasChatWork()).toBe(false);
-        expect(take().groups).toEqual([]);
+        expect(chat.deferredReloads()).toEqual([]);
+        expect(chat.hasIdleRefresh()).toBe(false);
+        expect(take()).toEqual({ groups: [], orders: [] });
         const answer = server.store.applyChanges(JSON.parse(request.body));
         expect(server.texts("c", "k")[0]).toBe("unload write");
         chat.settleUnloadWork(request.work, answer.chats);
-        expect(chat.hasChatWork()).toBe(true);
+        expect(chat.unloadPendingChatWork(LIMIT)).toHaveLength(1);
 
         // The note goes out on the revision the unload write produced: not stale.
         const note = commit();
@@ -737,7 +737,7 @@ describe("unload work (pagehide)", () => {
         expect(bulk.groups[0].baseRevision).toBe(server.chat("c", "k")!.revision);
         ack(bulk, apply(bulk));
         expect(server.texts("c", "k")).toEqual(["unload write"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("keeps the base when the answer is lost or stale", async () => {
@@ -770,7 +770,7 @@ describe("unload work (pagehide)", () => {
         expect(note.result.chats[0].stale).toBeUndefined();
         expect(chat.chatDiscardsSince(0)).toEqual([]);
         expect((chat.findChat(ref) as any).note).toBe("after the lost answer");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // Stale answer (another tab wrote meanwhile): the base stays older, as for any acknowledgement.
         chat.setMessageText(ref, "a", "third");
@@ -918,7 +918,7 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         expect(server.order("c")!.ids).toEqual(["k", "j"]);
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("recognizes the delete as landed when the server no longer has the chat, and the recreation still follows", async () => {
@@ -932,7 +932,7 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         const create = commit();
         expect(create.work.groups.map((group) => group.ops[0].op)).toEqual(["create"]);
         expect(server.texts("c", "k")).toEqual(["N"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("gives the recreation no trash token while the unresolved delete waits; the server refuses the resend and the old chat comes back with its own token", async () => {
@@ -956,7 +956,7 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         expect(chat.chatTrashRevision(ref)).toBe(server.chat("c", "k")!.revision);
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(open()).toEqual([]);
     });
 
@@ -1006,7 +1006,7 @@ describe("a lost delete with the chat created again under its id, and a lost cre
         ]);
         expect(note.result.chats[0].stale).toBeUndefined();
         expect((server.chat("c", "j")!.data as any).note).toBe("behind the resend");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 

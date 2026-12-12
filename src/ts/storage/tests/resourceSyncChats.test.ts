@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { tick } from "svelte";
@@ -607,7 +608,7 @@ describe("request caps", () => {
         expect(nested.length).toBeGreaterThanOrEqual(2);
         expect(Math.max(...nested)).toBeLessThanOrEqual(5000);
         expect(nested.reduce((sum, count) => sum + count, 0)).toBe(5002);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("bases a reorder sent in a later request on the order revision its own earlier request produced", async () => {
@@ -690,7 +691,7 @@ describe("pagehide", () => {
         // The page survived (back-forward cache): the answers settle k and j, and k's later work
         // goes out on the revision the unload write produced.
         chat.setChatMeta(refK, { note: "after the page came back" });
-        await vi.waitFor(() => expect(chat.hasChatWork()).toBe(true));
+        await vi.waitFor(() => expect(chat.unloadPendingChatWork(Infinity)).toHaveLength(1));
         await sync.flushResources();
         expect((fake.chat("c", "j")!.data as any).note).toBe("j is not held");
         expect((fake.chat("c", "k")!.data as any).note).toBe("after the page came back");
@@ -728,7 +729,7 @@ describe("pagehide", () => {
         expect(calls).toBe(1);
         // A chat whose unload request is out sends nothing until the answer or the failure.
         chat.setChatMeta(refK, { note: "queued behind the unload request" });
-        await vi.waitFor(() => expect(chat.hasChatWork()).toBe(true));
+        await vi.waitFor(() => expect(chat.hasChatWorkInDoubt()).toBe(true));
         await sync.flushResources();
         expect((fake.chat("c", "k")!.data as any).note).toBe("queued behind the unload request");
         expect(fake.texts("c", "k")[0]).toBe("unload write");
@@ -843,7 +844,7 @@ describe("missing targets and gone anchors", () => {
         // Acknowledged with `b` missing: the chat is stale, and the idle read drops `b`.
         await vi.waitFor(() => expect(texts(chat)).toEqual(["A", "C", "D"]), { timeout: 5000 });
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.chatDiscardsSince(0)).toEqual([]);
     });
 
@@ -920,7 +921,7 @@ describe("missing targets and gone anchors", () => {
         // The idle read puts the mirror in the server's order.
         await vi.waitFor(() => expect(texts(chat)).toEqual(["A", "C", "D", "E"]), { timeout: 5000 });
         expect(chat.idleChatRefreshes()).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("re-anchors the appends queued during the conflict's read-back as well, in order, and sends them after the repaired group in their own group", async () => {
@@ -971,7 +972,7 @@ describe("missing targets and gone anchors", () => {
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
         expect(chat.chatDiscardsSince(0)).toEqual([]);
         await vi.waitFor(() => expect(texts(chat)).toEqual(["A", "C", "D", "E", "F"]), { timeout: 5000 });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("repairs the refused append even when the work queued meanwhile needs the current revision (a bulk removal): that work conflicts on its own later, and only it is discarded with the notice", async () => {
@@ -1012,7 +1013,7 @@ describe("missing targets and gone anchors", () => {
         expect(sentOps(fake)[2]).toEqual([{ op: "remove", ids: ["a", "c"] }]);
         expect(fake.texts("c", "k")).toEqual(["A", "C", "D"]);
         expect(texts(chat)).toEqual(["A", "C", "D"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("repairs a gone anchor once: a retry that conflicts for another reason (an existing id with other content) takes the ordinary recovery", async () => {
@@ -1038,7 +1039,7 @@ describe("missing targets and gone anchors", () => {
         ]);
         expect(fake.texts("c", "k")).toEqual(["A", "C", "theirs"]);
         expect(texts(chat)).toEqual(["A", "C", "theirs"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("takes the ordinary recovery when the chat was replaced by another of the same id meanwhile", async () => {
@@ -1060,7 +1061,7 @@ describe("missing targets and gone anchors", () => {
         expect(sentOps(fake)).toHaveLength(1);
         expect(fake.texts("c", "k")).toEqual(["A", "C"]);
         expect(texts(chat)).toEqual(["A", "C"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("re-anchors the append of a chat a server job streams into instead of deferring it, keeping the streamed text", async () => {
@@ -1085,7 +1086,7 @@ describe("missing targets and gone anchors", () => {
         await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
         expect(texts(chat)).toEqual(["A", "C", "D"]);
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("settles a missing target of the unload request as a no-op, and the page that survives removes the message with the idle read", async () => {
@@ -1110,6 +1111,6 @@ describe("missing targets and gone anchors", () => {
         expect((chat.findChat(refK) as any).note).toBe("with it");
         expect(alerts.normal).not.toHaveBeenCalledWith("reloaded");
         expect(chat.chatDiscardsSince(0)).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });

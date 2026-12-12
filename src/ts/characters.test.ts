@@ -534,9 +534,24 @@ describe("character catalog actions", () => {
         expect(await chat.loadChatWindow(story, { startIndex: 110, limit: 10 })).toBe(true);
         expect(chat.chatWindow(story)?.hasOlder).toBe(true);
         expect(chat.findChat({ chaId: "a", chatId: "second" })).toBeUndefined();
-        chat.setStreamingState(story, { messageId: "source-119", mode: undefined });
+        // A stream blocks completion of a window, so start it after the read and before the snapshot.
+        const load = chat.ensureFullChatLoaded;
+        vi.spyOn(chat, "ensureFullChatLoaded").mockImplementation(async (ref) => {
+            const loaded = await load(ref);
+            if (ref.chatId === story.chatId) {
+                chat.applyServerGeneration(story, {
+                    jobId: "job",
+                    messageId: "source-119",
+                    generationId: "generation",
+                    text: messages[119].data,
+                    seq: 1,
+                });
+            }
+            return loaded;
+        });
 
         const id = await characters.duplicateCharacter("a");
+        expect(chat.streamingEntry(story)?.messageId).toBe("source-119");
         expect(id).toEqual(expect.any(String));
         expect(["a", "b"]).not.toContain(id);
         await sync.flushResources();

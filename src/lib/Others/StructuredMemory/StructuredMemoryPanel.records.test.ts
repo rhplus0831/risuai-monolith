@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import { flushSync, unmount } from "svelte";
 import { expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
@@ -10,10 +11,10 @@ import {
     selectChat,
     setChatMeta,
     patchMessage,
-    hasChatWork,
     takeChatWork,
     ackChatWork,
 } from "src/ts/storage/chatStore.svelte";
+import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -562,7 +563,7 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
             pending.groups.map(({ characterId, chatId }) => ({ characterId, id: chatId, revision: revision(1) })),
             [],
         );
-        expect(hasChatWork()).toBe(false);
+        expectNoChatWork(chatStore);
         const original = JSON.parse(JSON.stringify(findChat(ref))) as Chat;
         const contents = serveAdoptionContents();
         contents.adoption = { adoptable: 0, declined: false, resettable: false };
@@ -607,7 +608,7 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
         expect(alertConfirm).toHaveBeenLastCalledWith(language.structuredMemory.adopt.resetConfirm);
         expect(reads("reset-summaries")).toHaveLength(requests);
         expect(findChat(ref)?.hypaV3Data).toEqual(heldSummaries());
-        expect(hasChatWork()).toBe(false);
+        expectNoChatWork(chatStore);
         const chatReads = reads("resources/read").length;
         vi.mocked(alertConfirm).mockResolvedValueOnce(true);
         press("[data-memory-reset-action]");
@@ -617,7 +618,7 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
         expect(reads("reset-summaries").at(-1)![1]?.body).toBeUndefined();
         expect(reads("resources/read")).toHaveLength(chatReads + 1);
         expect(findChat(ref)?.hypaV3Data).toEqual(replacement);
-        expect(hasChatWork()).toBe(false);
+        expectNoChatWork(chatStore);
         expect(io.authFetch.mock.calls.filter(([url]) => url === "/api/resources/batch")).toEqual([]);
         expect(query("[data-memory-reset]")).toBeNull();
         await unmount(instance!);

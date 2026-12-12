@@ -1,15 +1,16 @@
+import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
 import fc from "fast-check";
 import { beforeEach, expect, test, vi } from "vitest";
 import { characterList } from "../../storage/characterStore.svelte";
 import {
     ackChatWork,
     findChat,
-    hasChatWork,
     seedChats,
     selectChat,
     setChatMeta,
     takeChatWork,
 } from "../../storage/chatStore.svelte";
+import * as chatStore from "../../storage/chatStore.svelte";
 import { selectCharacter } from "../../storage/selection.svelte";
 import { activePreset, settings } from "../../storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
@@ -189,7 +190,7 @@ test("setChatVar and setChatVarOf queue the one entry as a `meta` merge of `scri
         expect(opsOfQ()).toEqual([{ op: "meta", merge: { scriptstate: { $hp: "5" } } }]);
         // The same value again writes nothing.
         expect(setChatVar("hp", "5")).toBe(false);
-        expect(hasChatWork()).toBe(false);
+        expectNoChatWork(chatStore);
     } finally {
         selectChat("c", "k");
     }
@@ -200,7 +201,7 @@ test("setChatVar and setChatVarOf queue the one entry as a `meta` merge of `scri
     expect(setChatVarOf(refQ, "mp", "7")).toBe(false);
     expect(setChatVarOf(null, "mp", "8")).toBe(false);
     expect(setChatVarOf({ chaId: "c", chatId: "gone" }, "mp", "8")).toBe(false);
-    expect(hasChatWork()).toBe(false);
+    expectNoChatWork(chatStore);
     expect(findChat(refQ)!.scriptstate).toEqual({ $kept: "k", $hp: "5", $mp: "7" });
     expect(findChat({ chaId: "c", chatId: "k" })!.scriptstate).toEqual({});
 });

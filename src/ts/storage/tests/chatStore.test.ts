@@ -1,3 +1,4 @@
+import { expectNoChatWork } from "./expectNoChatWork";
 import { expectedTextEdit } from "./expectedTextEdit";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_OOC_EXCHANGE_BYTES } from "../../../../shared/ooc.ts";
@@ -163,7 +164,7 @@ describe("loading chat summaries", () => {
         onTestFinished(() => server.close());
         expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
         const { read, release } = holdChatRead(server);
-        const loading = chat.loadChats("c", true);
+        const loading = chat.loadChats("c");
         expect(read).toHaveBeenCalledOnce();
         const added = { id: "j", name: "Other", message: [m("n", "New")], note: "", localLore: [] };
         if (change === "reset") {
@@ -218,6 +219,11 @@ describe("loading chat summaries", () => {
         expect(removed).not.toHaveBeenCalled();
         expect(chat.chatList("c").map(({ id }) => id)).toEqual(["k", "j"]);
         expect(chat.isActiveChat(ref)).toBe(false);
+
+        // A direct read may load a trashed chat. The bulk loader skips it even from a cold start.
+        assembleSummaries(chat, server);
+        expect((await chat.loadChats("c")).map(({ id }) => id)).toEqual(["j"]);
+        expect(chat.findChat(ref)).toBeUndefined();
     });
 
     it("loads a body only once it covers the receipt for a summary edit saved on a stale base", async () => {
@@ -957,23 +963,25 @@ describe("mirror and queue", () => {
     it("skips an equal metadata patch and refuses the forbidden fields", async () => {
         const { chat, ref, take } = await boot();
         chat.setChatMeta(ref, { name: "K", note: "", localLore: [] });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(() => chat.setChatMeta(ref, { id: "other" })).toThrow(/cannot change id/);
         expect(() => chat.setChatMeta(ref, {}, ["message"])).toThrow(/cannot change message/);
         expect(take().groups).toEqual([]);
     });
 
     it("keeps the first lore override per id, as the server stores them, in the mirror and the queue", async () => {
-        const { chat, ref, take } = await boot();
+        const { chat, ref, commit } = await boot();
         const entry = (content: string, id = "owner") => ({ id, key: "gate", content }) as any;
         const first = { entry: entry("first"), off: false };
         const other = { entry: entry("other", "other"), off: true };
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("later"), off: true }] });
         expect(chat.findChat(ref)?.loreOverrides).toEqual([first, other]);
-        expect(take().groups[0].ops).toEqual([{ op: "meta", set: { loreOverrides: [first, other] }, unset: [] }]);
+        expect(commit().work.groups[0].ops).toEqual([
+            { op: "meta", set: { loreOverrides: [first, other] }, unset: [] },
+        ]);
         // Repeating an id over the same list is no change.
         chat.setChatMeta(ref, { loreOverrides: [first, other, { entry: entry("again"), off: false }] });
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // A whole-chat write too, whichever way it reaches the store.
         const repeated = [first, { entry: entry("later"), off: true }];
         chat.replaceChat(ref, { ...chat.findChat(ref)!, loreOverrides: repeated });
@@ -997,7 +1005,7 @@ describe("mirror and queue", () => {
         expect(stored()).toEqual({ $a: "1" });
         expect(Object.hasOwn(stored(), "__proto__")).toBe(false);
         expect(Object.hasOwn((chat.findChat(ref) as any).scriptstate, "__proto__")).toBe(false);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("removes several messages as one op that needs the current revision", async () => {
@@ -1169,7 +1177,7 @@ describe("membership and selection", () => {
         const before = clone(input);
         expect(chat.validateChatInput(input)).toBeUndefined();
         expect(input).toEqual(before);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("refuses non-string message data during validation", async () => {
@@ -1178,7 +1186,7 @@ describe("membership and selection", () => {
         const before = clone(input);
         expect(() => chat.validateChatInput(input)).toThrow("message.data must be a string");
         expect(input).toEqual(before);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("checks a whole plugin result before changing messages or queuing metadata", async () => {
@@ -1233,7 +1241,7 @@ describe("membership and selection", () => {
         edited.message[1].selected = 2;
         expect(() => chat.applyChatResult(baseline, edited)).toThrow(/message.selected/);
         expect(chat.findChat(ref)).toEqual(baseline.chat);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("rekeys invalid resource ids before optimistic writes and keeps those ids on the server", async () => {
@@ -1255,7 +1263,7 @@ describe("membership and selection", () => {
         expect(() =>
             chat.validateChatInput({ message: [], memos: { note: { text: 1, createdAt: 0, updatedAt: 1 } } } as never),
         ).toThrow(/memos/);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("refuses the OOC fields the server would refuse and accepts valid ones during validation", async () => {
@@ -1281,7 +1289,7 @@ describe("membership and selection", () => {
         for (const [fields, error] of refused) {
             expect(() => chat.validateChatInput({ ...valid, ...fields } as any), error).toThrow(error);
         }
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("refuses numeric message data with a plain Error before creating a chat", async () => {
@@ -1304,7 +1312,7 @@ describe("membership and selection", () => {
         expect(failure).toMatchObject({ constructor: Error, message: "message.data must be a string" });
         expect(clone(character().chats)).toEqual(before);
         expect(chat.findChat({ chaId: "c", chatId: "invalid-data" })).toBeUndefined();
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("gives a chat no trash token until its create is acknowledged (never sent, or resent after a failure), and queues nothing for it", async () => {
@@ -1338,7 +1346,7 @@ describe("membership and selection", () => {
         expect(server.order("c")!.ids).toEqual(["k", "n", "p"]);
         expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k", "n", "p"]);
         expect(take().groups).toEqual([]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 
     it("keeps the selection on the chat id through creates, reorders, and permanent deletions, and remembers it for the next boot", async () => {
@@ -1381,7 +1389,7 @@ describe("membership and selection", () => {
         expect(character().chats.map((entry: any) => entry.id)).toEqual(["k"]);
         expect(character().chatPage).toBe(0);
         expect(chat.chatDiscardsSince(0)).toEqual(["c/j"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
 
         // A character's last chat outside the trash cannot be deleted for good: another writer
         // deletes the character (its chats go with it) and creates it again under its id, chatless.
@@ -1528,7 +1536,7 @@ describe("generation lock", () => {
         expect(texts(chat.findChat(ref))).toEqual(["A", "B", "C"]);
         expect((chat.findChat(ref) as any).note).toBe("remote");
         expect(chat.chatDiscardsSince(0)).toEqual(["c/k"]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
     });
 });
 
@@ -1582,7 +1590,7 @@ describe("new characters", () => {
         selection.selectCharacter("e");
         expect(chat.currentChatRef()).toEqual({ chaId: "e", chatId: e.chats[0].id });
         // Nothing is queued: the creates travel with the character's own create in the save loop.
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         expect(chat.takeChatWork(new Set(["n", "e"])).groups).toEqual([]);
 
         chat.adoptCharacter("n");
@@ -1614,7 +1622,7 @@ describe("new characters", () => {
         expect(server.order("n")!.ids).toEqual(n.chats.map((entry: any) => entry.id));
         expect(server.texts("n", n.chats[0].id)).toEqual(["hello", "one", "two"]);
         expect(server.order("e")!.ids).toEqual([e.chats[0].id]);
-        expect(chat.hasChatWork()).toBe(false);
+        expectNoChatWork(chat);
         // A second adoption of a character the server knows queues nothing.
         chat.adoptCharacter("n");
         expect(chat.takeChatWork(new Set()).groups).toEqual([]);
