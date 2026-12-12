@@ -487,7 +487,7 @@ type PatchedParts = { base: PatchBase; entryFields: Set<string> };
 
 /** A batch op after the checks that need no stored row; a `patch` op is applied inside the transaction. */
 type PreparedOperation =
-    | { operation: ResourceBatchOperation; mode: "write"; text: string }
+    | { operation: ResourceBatchOperation; mode: "write"; text: string; trashTime?: unknown }
     | { operation: ResourceBatchOperation; mode: "delete" }
     | { operation: ResourceBatchOperation; mode: "patch"; patch: PreparedPatch; index: number };
 
@@ -639,6 +639,13 @@ export function snapshotTableGroup(
 
 type CharacterTtsRewrite = { kind: ResourceKind; id: string; data: unknown };
 
+// Each letter in either legacy key can be literal or a JSON Unicode escape.
+// This is only a prefilter. Conversion still checks the exact keys on the parsed object.
+const ttsFields = ["apiKey", "oaiTTSConfig"].map((key) => {
+    const letters = [...key].map((letter) => String.raw`(?:${letter}|\\u00${letter.charCodeAt(0).toString(16)})`);
+    return new RegExp(String.raw`"${letters.join("")}"\s*:`, "i");
+});
+
 /** Prefilter legacy rows in SQLite, including JSON-escaped field names. */
 function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry): CharacterTtsRewrite[] {
     if (
@@ -647,11 +654,12 @@ function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry)
         )
     )
         return [];
-    const rows = source
+    const candidates = source
         .prepare(
-            String.raw`SELECT id, data FROM resources WHERE kind = ? AND (instr(data, '"apiKey"') > 0 OR instr(data, '\u') > 0) ORDER BY seq`,
+            String.raw`SELECT id, data FROM resources WHERE kind = ? AND (instr(data, '"apiKey"') > 0 OR instr(data, '\u00') > 0) ORDER BY seq`,
         )
         .all(RESOURCE_KIND.characters) as { id: string; data: string }[];
+    const rows = candidates.filter(({ data }) => ttsFields.every((field) => field.test(data)));
     if (rows.length === 0) return [];
     try {
         const singleton = (name: string): unknown => {
@@ -745,8 +753,8 @@ function checkSnapshotExpressions(source: DatabaseSync): void {
 
 /**
  * Opens a snapshot read-only and hands checked rows to `sink`. Before the resource walk, the TTS
- * migration (`characterTtsRewrites`) loads and parses all character rows containing `"apiKey"` or
- * `\u` as one batch, including matches without legacy speech keys. The walk retains only this
+ * migration (`characterTtsRewrites`) parses rows with possible legacy field names as one
+ * batch, including matches without legacy speech keys. The walk retains only this
  * pass's converted records.
  *
  * Checks the schema version, the layout (`resources` and `meta` are real tables with this store's columns,
@@ -1155,10 +1163,18 @@ export function createResourceStore(options: {
     const selectRevision = db.prepare("SELECT seq, revision FROM resources WHERE kind = ? AND id = ?");
     // A literal key or any escaped character of that ASCII key. Leave the type and path
     // checks to SQLite for candidates, including older rows with escaped field names.
+    const possibleTrashTime = String.raw`(instr(data, '"trashTime"') OR instr(data, '\u00'))`;
     const selectCharacterTrash = db.prepare(
         "SELECT id, seq, revision, json_extract(data, '$.trashTime') AS trashTime FROM resources WHERE kind = ? " +
-            String.raw`AND (instr(data, '"trashTime"') OR instr(data, '\u00')) ` +
+            `AND ${possibleTrashTime} ` +
             "AND json_type(data, '$.trashTime') IN ('integer', 'real')",
+    );
+    // Preserve the distinction between no row and an active row. JSON booleans
+    // extract as 0/1 too, so check the type before returning a numeric mark.
+    const selectCharacterMark = db.prepare(
+        `SELECT CASE WHEN ${possibleTrashTime} AND json_type(data, '$.trashTime') IN ('integer', 'real')
+            THEN CAST(json_extract(data, '$.trashTime') AS REAL) END AS mark
+            FROM resources WHERE kind = ? AND id = ?`,
     );
     // A character's name and eligibility fields for message search, without parsing the record in JavaScript.
     const selectSearchCharacter = db.prepare(
@@ -1199,7 +1215,10 @@ export function createResourceStore(options: {
     // A character's version snapshots by the owner each record stores, whether or not the character
     // lists them, without parsing the cards in JavaScript.
     const selectCharacterVersionIds = db.prepare(
-        "SELECT id FROM resources WHERE kind = ? AND json_extract(data, '$.characterId') = ? ORDER BY seq",
+        // A valid id has no controls. Besides JSON.stringify's spelling, allow Unicode
+        // escapes and escaped slashes, then verify the actual owner at its path.
+        String.raw`SELECT id FROM resources WHERE kind = ? AND (instr(data, ?) OR instr(data, '\u') OR instr(data, '\/'))
+            AND json_extract(data, '$.characterId') = ? ORDER BY seq`,
     );
     const selectCharacterVersionOwner = db.prepare(
         "SELECT json_extract(data, '$.characterId') AS characterId FROM resources WHERE kind = ? AND id = ?",
@@ -1728,7 +1747,11 @@ export function createResourceStore(options: {
         if (!kinds.has(RESOURCE_KIND.characterVersions)) {
             return;
         }
-        const rows = selectCharacterVersionIds.all(RESOURCE_KIND.characterVersions, characterId) as { id: string }[];
+        const rows = selectCharacterVersionIds.all(
+            RESOURCE_KIND.characterVersions,
+            JSON.stringify(characterId),
+            characterId,
+        ) as { id: string }[];
         for (const { id } of rows) {
             removeCharacterVersion.run(RESOURCE_KIND.characterVersions, id);
             recordResource(RESOURCE_KIND.characterVersions, id, null);
@@ -1831,15 +1854,17 @@ export function createResourceStore(options: {
     const isCharacterKind = (kind: ResourceKind) => kind.name === RESOURCE_KIND.characters;
 
     /** Called inside the write transaction: ordinary edits never change the stored trash mark. */
-    function ownCharacterTrashTime(kind: ResourceKind, id: string, input: unknown): unknown {
-        if (!isCharacterKind(kind) || !isPlainObject(input)) return input;
-        const row = selectOne.get(kind.name, id) as { data: string } | undefined;
-        const mark: unknown = row ? JSON.parse(row.data).trashTime : input.trashTime;
+    function ownCharacterTrashTime(id: string, incoming: unknown): number | undefined {
+        const row = selectCharacterMark.get(RESOURCE_KIND.characters, id);
+        const mark = row ? row.mark : incoming;
+        if (isValidCharacterTrashTime(mark)) return row ? mark : now();
+        return mark === 0 ? 0 : undefined; // Legacy active sentinel, never a retention mark.
+    }
+
+    function withCharacterMark(input: Record<string, unknown>, mark: number | undefined) {
         const data = { ...input };
-        if (isValidCharacterTrashTime(mark)) data.trashTime = row ? mark : now();
-        else if (mark === 0)
-            data.trashTime = 0; // Legacy active sentinel, never a retention mark.
-        else delete data.trashTime;
+        if (mark === undefined) delete data.trashTime;
+        else data.trashTime = mark;
         return data;
     }
 
@@ -1859,8 +1884,7 @@ export function createResourceStore(options: {
     }
 
     function characterTrashed(id: string): boolean {
-        const row = selectOne.get(RESOURCE_KIND.characters, id) as { data: string } | undefined;
-        return !!row && isValidCharacterTrashTime(JSON.parse(row.data).trashTime);
+        return isValidCharacterTrashTime(selectCharacterMark.get(RESOURCE_KIND.characters, id)?.mark);
     }
 
     function assertCharacterVersionOwner(characterId: unknown, prefix = "") {
@@ -2229,11 +2253,11 @@ export function createResourceStore(options: {
                     }
                     return { operation, mode: "delete" };
                 }
-                return {
-                    operation,
-                    mode: "write",
-                    text: serialize(normalizeWriteInput(kind, operation.data, id)).text,
-                };
+                const { text, stored } = serialize(normalizeWriteInput(kind, operation.data, id));
+                // Keep just the mark alongside the validated text, even when absent.
+                return isCharacterKind(kind) && isPlainObject(stored)
+                    ? { operation, mode: "write", text, trashTime: stored.trashTime }
+                    : { operation, mode: "write", text };
             } catch (error) {
                 if (error instanceof ResourceValidationError) {
                     throw new ResourceValidationError(`ops[${index}]: ${error.message}`);
@@ -2410,9 +2434,12 @@ export function createResourceStore(options: {
                               }
                               return { kind: kind.name, id, revision: token(base!.seq, revision) };
                           }
-                          const text = isCharacterKind(kind)
-                              ? serialize(ownCharacterTrashTime(kind, id, JSON.parse(entry.text))).text
-                              : entry.text;
+                          let text = entry.text;
+                          if ("trashTime" in entry) {
+                              const mark = ownCharacterTrashTime(id, entry.trashTime);
+                              if (mark !== entry.trashTime)
+                                  text = serialize(withCharacterMark(JSON.parse(text), mark)).text;
+                          }
                           if (base === null) {
                               const result = insert.run(kind.name, id, kind.schemaVersion, text);
                               if (isCharacterKind(kind)) {
@@ -2769,17 +2796,6 @@ export function createResourceStore(options: {
                 countWrite();
             });
         },
-        cancelPluginStorageDeletion(name: string): void {
-            pluginName(name);
-            assertWritable();
-            store.transaction(() => {
-                if (db.prepare("DELETE FROM pendingPluginStorageDeletion WHERE name = ?").run(name).changes)
-                    countWrite();
-                hasPendingPluginDeletions = Boolean(
-                    db.prepare("SELECT 1 FROM pendingPluginStorageDeletion LIMIT 1").get(),
-                );
-            });
-        },
         reconcilePendingPluginStorageDeletions(): number {
             assertWritable();
             return store.transaction(() => reconcilePluginStorageInTransaction());
@@ -2947,14 +2963,19 @@ export function createResourceStore(options: {
                 columns.push([table, "data", true]);
                 if (!table.endsWith("runs") && !table.endsWith("facts")) columns.push([table, "title", false]);
             }
+            const lower = [...new Set(filter.lowerNeedles)];
             for (const [table, column, json] of columns) {
                 const needles = [...new Set([...filter.needles, ...(json ? ["\\u", "\\/"] : [])])];
-                const lower = [...new Set(filter.lowerNeedles)];
-                const predicate =
-                    [
-                        ...needles.map(() => `instr(${column}, ?) > 0`),
-                        ...lower.map(() => `instr(lower(${column}), ?) > 0`),
-                    ].join(" OR ") || "0";
+                const predicates = needles.map(() => `instr(${column}, ?) > 0`);
+                if (lower.length) {
+                    // LIMIT keeps SQLite from flattening this one-row subquery and evaluating
+                    // lower() separately for every URL. No other row's text is retained.
+                    const matches = lower.map(() => "instr(folded, ?) > 0").join(" OR ");
+                    predicates.push(
+                        `EXISTS (SELECT 1 FROM (SELECT lower(${column}) AS folded LIMIT 1) WHERE ${matches})`,
+                    );
+                }
+                const predicate = predicates.join(" OR ") || "0";
                 const query = db.prepare(`SELECT ${column} AS text FROM ${table} WHERE ${predicate}`);
                 for (const row of query.iterate(...needles, ...lower)) {
                     if (typeof row.text !== "string") throw new Error(`Invalid reference text in ${table}.${column}`);
@@ -3729,7 +3750,13 @@ export function createResourceStore(options: {
             const prepared = isCharacterKind(kind) ? null : serialize(normalized);
             return publishing(() =>
                 atomically(() => {
-                    const { text, stored } = prepared ?? serialize(ownCharacterTrashTime(kind, id, normalized));
+                    const { text, stored } =
+                        prepared ??
+                        serialize(
+                            isPlainObject(normalized)
+                                ? withCharacterMark(normalized, ownCharacterTrashTime(id, normalized.trashTime))
+                                : normalized,
+                        );
                     if (kind.name === RESOURCE_KIND.characterVersions) {
                         assertCharacterVersionOwner(isPlainObject(stored) ? stored.characterId : undefined);
                     }
@@ -3799,6 +3826,12 @@ export function createResourceStore(options: {
                     recordResource(kind.name, id, null);
                 }),
             );
+        },
+
+        /** Chat collection claims need no resource revision scan. */
+        listChatRevisions() {
+            assertOpen();
+            return chatTables.listRevisions();
         },
 
         /**

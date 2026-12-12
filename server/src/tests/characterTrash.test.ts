@@ -284,6 +284,9 @@ it.each(["delete", "applyChanges", "changeCharacterTrash"] as const)(
             ]) {
                 store.put(snapshots, id, { id, characterId, label: id, createdAt: 1, card: { name: id } }, null);
             }
+            // A legacy spelling of the owner is still the same character.
+            db.exec(String.raw`UPDATE resources SET data = replace(data, '"c"', '"\u0063"')
+                WHERE kind = 'characterVersions' AND id = 'unlisted'`);
             if (path === "changeCharacterTrash") {
                 store.changeCharacterTrash(
                     "trash",

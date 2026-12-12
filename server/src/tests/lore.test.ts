@@ -193,6 +193,18 @@ describe("chat lore overrides", () => {
         }
     });
 
+    it("skips the owner lore index when a chat has no overrides", () => {
+        const read = vi.fn(() => "owner");
+        const owner = {
+            ...lore("owner", "key", "text"),
+            get id() {
+                return read();
+            },
+        };
+        for (let i = 0; i < 3; i++) expect(findOrphanedOverrides([owner], [])).toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it("replaces or removes only the first owner match, keeps the first override, and reports orphans without mutating inputs", () => {
         const owners = [
             lore("no id", "x", "unlinked"),

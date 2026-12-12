@@ -193,7 +193,7 @@ export function readBoot(
     const read = stale.length > 0 ? store.readRefs(stale).items : [];
     const cachedChatCollections = new Set<string>();
     if (request.chatSummaries && request.chatCollections.size > 0) {
-        const revisions = store.listRevisions();
+        const revisions = store.listChatRevisions();
         const chats = new Map<string, { id: string; revision: string }[]>();
         for (const row of revisions.chats) {
             if (!request.chatCollections.has(row.characterId)) continue;

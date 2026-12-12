@@ -436,10 +436,12 @@ describe("POST /api/resources/boot with chat collections", () => {
         const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
         const statements = Object.getPrototypeOf(db.prepare("SELECT 1")) as StatementSync;
         const all = statements.all;
+        let resourceRevisions = 0;
         const metadataReads: string[] = [];
         const reads = vi.spyOn(statements, "all").mockImplementation(function (this: StatementSync, ...args) {
             const rows = all.apply(this, args);
             for (const row of rows) {
+                if (Object.hasOwn(row, "kind") && Object.hasOwn(row, "revision")) resourceRevisions++;
                 if (Object.hasOwn(row, "meta") && typeof row.characterId === "string")
                     metadataReads.push(row.characterId);
             }
@@ -447,6 +449,7 @@ describe("POST /api/resources/boot with chat collections", () => {
         });
         try {
             const warm = await bootResult(s, request(CHAT_SUMMARY_FORMAT));
+            expect(resourceRevisions).toBe(0);
             expect(metadataReads).toEqual([]);
             expect(warm.chatSummaryFormat).toBe(CHAT_SUMMARY_FORMAT);
             expect(warm.cachedChatCollections).toEqual(["c"]);

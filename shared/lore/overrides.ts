@@ -168,6 +168,7 @@ export function findOrphanedOverrides(
     ownerLore: DeepReadonly<loreBook[]>,
     overrides: DeepReadonly<ChatLoreOverride[]>,
 ): DeepReadonly<ChatLoreOverride>[] {
+    if (overrides.length === 0) return [];
     return matchOverrides(ownerLore, overrides).orphans;
 }
 
