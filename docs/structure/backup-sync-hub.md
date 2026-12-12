@@ -188,6 +188,8 @@ and keeps what spans files.
   `ensureRealmTerms` compares it with `REALM_TERMS_VERSION` and shares one pending dialog per tab.
 - `OpenRealmStore` in `stores.svelte.ts` holds the home screen's Realm view. `showRealmInfoStore` holds the URL detail
   popup. See [screen selection](app-shell.md#screen-selection).
+- `getRisuHub` publishes the last non-empty listing notice to the `hubAdditionalHTML` store. `RealmMain` sanitizes each
+  update with `trimMarkdown` before rendering it.
 
 ## Coupling
 

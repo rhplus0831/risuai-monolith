@@ -2408,7 +2408,7 @@ export type hubType = {
  * Last non-empty HTML from an object-shaped listing; array/empty answers retain it.
  * `src/lib/UI/Realm/RealmMain.svelte` sanitizes it with `trimMarkdown` before rendering with `{@html}`.
  */
-export let hubAdditionalHTML = "";
+export const hubAdditionalHTML = writable("");
 
 /**
  * Requests follow the `src/ts/realmTerms.ts` gate; the supplied search gains ` __shared`. Listing
@@ -2439,8 +2439,8 @@ export async function getRisuHub(arg: {
         }
         const jso = await da.json();
         const cards: hubType[] = Array.isArray(jso) ? jso : jso.cards;
-        if (!Array.isArray(jso)) {
-            hubAdditionalHTML = jso.additionalHTML || hubAdditionalHTML;
+        if (!Array.isArray(jso) && typeof jso.additionalHTML === "string" && jso.additionalHTML) {
+            hubAdditionalHTML.set(jso.additionalHTML);
         }
         return filterBlockedRealmCards(cards, settings.ui.blockedRealmCreators ?? []);
     } catch (error) {

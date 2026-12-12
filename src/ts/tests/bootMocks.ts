@@ -125,7 +125,7 @@ export function createBootMock<K extends keyof BootModules>(
             getRealmInfo: vi.fn<BootModules["characterCards"]["getRealmInfo"]>(),
             showRealmInfoStore: writable(null),
             JSON_EXPORT_ASSET_LIMIT: 64 * 1024 * 1024,
-            hubAdditionalHTML: "",
+            hubAdditionalHTML: writable(""),
         },
         plugins: {
             createBlankPlugin: vi.fn<BootModules["plugins"]["createBlankPlugin"]>(),

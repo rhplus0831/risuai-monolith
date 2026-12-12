@@ -144,7 +144,7 @@
         {language.random}
     </button>
 </div>
-{@html trimMarkdown(hubAdditionalHTML)}
+{@html trimMarkdown($hubAdditionalHTML)}
 <div class="w-full flex gap-4 p-2 flex-wrap justify-center">
     {#key visibleCharas}
         {#each visibleCharas as chara}
