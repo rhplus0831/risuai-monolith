@@ -87,6 +87,8 @@ describe("shared display scopes", () => {
         const h = open();
         h.setHold(false);
         const statics = h.kinds.get("statics")!;
+        const configuration = vi.spyOn(h.store, "readKinds");
+        const transcript = vi.spyOn(h.store, "readChatSource");
         const service = createTransformService(h.deps);
         try {
             for (let messages = 1; messages <= 8; messages++) {
@@ -95,6 +97,8 @@ describe("shared display scopes", () => {
                 expect(response.results).toMatchObject([{ ok: true, text: `Xbatch${messages}!`, cached: false }]);
             }
             expect(h.counts.regex).toBe(8);
+            expect(configuration).toHaveBeenCalledTimes(1);
+            expect(transcript).toHaveBeenCalledTimes(1);
             expectReleased(service);
         } finally {
             await service.close();
