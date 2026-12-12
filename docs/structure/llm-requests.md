@@ -321,8 +321,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   never regroups the prefix before it.
 - A permanent provider failure fails with `noRetry`, and both outer loops stop on it. The OpenAI Chat and Responses
   adapters classify by HTTP status and structured error codes (`server/src/llm/shared.ts` `providerFailureOptions`).
-- A transient connection failure thrown before a job attempts a tool can use the outer `requestRetrys` budget. Once a
-  tool has been attempted, only the adapter can retry its follow-up without replaying the tool.
+- A transient connection failure thrown before a job or direct OOC answer attempts a tool can use the outer
+  `requestRetrys` budget. Once a tool has been attempted, only the adapter can retry its follow-up without replaying the
+  tool.
 
 ### Compatibility Model-Root Writes
 

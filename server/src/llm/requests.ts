@@ -227,6 +227,11 @@ function endStatus(reason: unknown): RequestEndStatus {
     return reason instanceof FatalRequestError ? "error" : "aborted";
 }
 
+/** Only retry transient connection failures before any tool could have produced side effects. */
+function retryableProviderError(error: unknown, signal: AbortSignal, attemptedTool: boolean): boolean {
+    return !signal.aborted && !attemptedTool && error instanceof ProviderResponseError && !error.noRetry;
+}
+
 /** Cache only a phrase's banned token ids per tokenizer identity; merge into each request's bias map. */
 function createStrongBan(cache: Map<string, readonly number[]>) {
     return async (
@@ -1090,13 +1095,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             if (spec.signal.aborted) {
                 throw spec.signal.reason ?? new Error("The job ended");
             }
-            // Only a transient provider failure may restart an attempt. Replaying a tool round
-            // could repeat side effects, so its follow-up retries belong to the adapter.
-            const retryable =
-                !controller.signal.aborted &&
-                !attemptedTool &&
-                reason instanceof ProviderResponseError &&
-                !reason.noRetry;
+            const retryable = retryableProviderError(reason, controller.signal, attemptedTool);
             return { type: "fail", result: redactor.text(errorText(reason)), ...(retryable ? {} : { noRetry: true }) };
         };
         /** `failed`, then the cleanup; the provider code is read once the captures are flushed. */
@@ -1648,7 +1647,15 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 ? await requestChatDataOuter(arg, body.mode, {
                       db: loaded.db,
                       signal: controller.signal,
-                      attempt: (attempt) => requestChatDataMain(attempt, body.mode, ctx),
+                      attempt: async (attempt) => {
+                          try {
+                              return await requestChatDataMain(attempt, body.mode, ctx);
+                          } catch (error) {
+                              if (!retryableProviderError(error, controller.signal, requestedToolCalls > 0))
+                                  throw error;
+                              return { type: "fail", result: redactor.text(errorText(error)) };
+                          }
+                      },
                   })
                 : await requestChatDataMain(arg, body.mode, ctx);
             await deliver(response);

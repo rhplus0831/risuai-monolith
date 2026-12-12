@@ -360,6 +360,35 @@ describe("request interceptions at the provider", () => {
 });
 
 describe("a streaming request", () => {
+    it("frames adjacent Ollama Cloud objects and NDJSON once, including separators split across reads", async () => {
+        const records = makeRecords({
+            preset: { aiModel: "ollama-cloud", ollamaCloudModel: "llama", ollamaRequestFormat: LLMFormat.Ollama },
+            secrets: { ollamaApiKey: "ollama-key" },
+        });
+        records.providers = normalizeProviders({ useStreaming: true });
+        const part = (content: string, done = false) => JSON.stringify({ message: { content }, done });
+        const chunks = [part('}"'), "\r", "\n" + part("a") + part("b") + "\n", part("c", true) + "\n"];
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+                controller.close();
+            },
+        });
+        const { registry } = harness(records, () => new Response(stream));
+        try {
+            const { events } = await run(registry, body({ useStreaming: true }));
+            expect(terminal(events)).toEqual([{ type: "end" }]);
+            expect(events.filter((event) => event.type === "chunk")).toEqual([
+                { type: "chunk", set: { 0: '}"' } },
+                ...["a", "b", "c"].map((letter) => ({ type: "chunk", append: { 0: letter } })),
+            ]);
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("announces `streaming`, sends each cumulative change as a suffix append, and ends with exactly one `end`", async () => {
         const records = makeRecords();
         (records.providers as Record<string, unknown>).useStreaming = true;
@@ -922,6 +951,34 @@ describe("OobaLegacy over a real Node WebSocket", () => {
         } finally {
             malformed.close();
             closing.close();
+        }
+    });
+});
+
+describe("OOC answer attempts", () => {
+    it.each([
+        { error: new TypeError("fetch failed"), attempts: 2 },
+        { error: Object.assign(new Error("refused"), { status: 403 }), attempts: 1 },
+        { error: new DOMException("cancelled", "AbortError"), attempts: 1 },
+    ])("only retries a transient connection failure ($error.message)", async ({ error, attempts }) => {
+        const records = makeRecords({ preset: { customAPIFormat: LLMFormat.GoogleCloud } });
+        records.providers = normalizeProviders({ requestRetrys: 1 });
+        const { registry, calls } = harness(records, (_call, index) => {
+            if (index === 0) throw error;
+            return json({ candidates: [{ content: { parts: [{ text: "done" }] } }] });
+        });
+        try {
+            const started = registry.start(body(), new AbortController().signal, { outerLoop: true });
+            if (!started.ok) throw new Error(started.error);
+            const result = terminal(await readAll(started.stream));
+            expect(calls).toHaveLength(attempts);
+            if (attempts === 2) {
+                expect(result).toMatchObject([{ type: "result", response: { type: "success", result: "done" } }]);
+            } else {
+                expect(result).toMatchObject([{ type: "error" }]);
+            }
+        } finally {
+            await registry.dispose();
         }
     });
 });

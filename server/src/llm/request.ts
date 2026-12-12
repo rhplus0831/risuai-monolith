@@ -168,7 +168,7 @@ export function enforceOutputTokenCap(
     params[field] = isOutputTokenCap(override) ? Math.min(override, cap) : cap;
 }
 
-/** The local stop strings, each parsed in the client's tab in order, as `risuChatParser` maps them. */
+/** Parse stop strings in order with the job's CBS evaluator or the requesting tab's callback. */
 async function parseStopStrings(arg: RequestDataArgumentExtended, stopStrings: string[]): Promise<string[]> {
     const parsed: string[] = [];
     for (const v of stopStrings) {
@@ -250,6 +250,8 @@ function normalizeOllamaStreamResponse(response: Response): Response {
                 const text = decoder.decode(chunk, { stream: true });
 
                 for (const char of text) {
+                    // Each complete object already gets one separator, even when sent back-to-back.
+                    if (depth === 0 && !inString && (char === "\n" || char === "\r")) continue;
                     out += char;
 
                     if (escaped) {
