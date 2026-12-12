@@ -76,6 +76,43 @@ describe("requestChatDataOuter", () => {
         return { result, attempts };
     }
 
+    it("isolates hook edits across retries without serializing the original prompt", async () => {
+        const message = {
+            role: "user" as const,
+            content: "\uE9B8prompt\uE9B9",
+            attr: ["start"],
+            thoughts: ["thought"],
+            multimodals: [{ type: "image" as const, base64: "image" }],
+        };
+        const formated = [message];
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            const { attempts } = await run([latin, clean], {
+                input: { formated },
+                beforeRequest: async (messages) => {
+                    const edited = messages[0];
+                    edited.content += "!";
+                    edited.attr!.push("hook");
+                    edited.thoughts![0] = "edited";
+                    edited.multimodals![0].base64 = "changed";
+                    return messages;
+                },
+                onAttempt: (index, arg) => {
+                    expect(arg.formated[0].content).toBe(index === 0 ? "{prompt}!" : "{prompt}!!");
+                    expect(arg.formated[0].attr).toHaveLength(index + 2);
+                },
+            });
+            expect(attempts).toBe(2);
+            expect(message.content).toBe("\uE9B8prompt\uE9B9");
+            expect(message.attr).toEqual(["start"]);
+            expect(message.thoughts).toEqual(["thought"]);
+            expect(message.multimodals[0].base64).toBe("image");
+            expect(clone.mock.calls.filter(([input]) => input === formated)).toHaveLength(0);
+        } finally {
+            clone.mockRestore();
+        }
+    });
+
     it("ignores invalid script settings and still retries a valid banned buffered answer", async () => {
         expect(await run([clean], { banCharacterset: ["NotAScript"] })).toEqual({ result: clean, attempts: 1 });
         expect(await run([latin, clean], { banCharacterset: ["NotAScript", "Latn"], requestRetrys: 1 })).toEqual({

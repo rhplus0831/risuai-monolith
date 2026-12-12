@@ -144,8 +144,7 @@ export async function requestChatDataOuter(
     deps: OuterRequestDeps,
 ): Promise<requestDataResponse> {
     const { db } = deps;
-    const { escape, ...rest } = input;
-    const arg: RequestArgs = { ...rest };
+    const { escape, ...arg } = input;
     let da: requestDataResponse;
     let trys = 0;
     // A re-sent call's first attempt is already a retry of the caller's request.
@@ -156,9 +155,14 @@ export async function requestChatDataOuter(
         arg.forceStreaming = false;
     }
 
-    arg.formated = structuredClone(arg.formated).map((message) => {
-        message.content = risuUnescape(message.content);
-        return message;
+    // Detach mutable prompt fields for the hooks without serializing the text and base64 strings.
+    // requestChatDataMain clones the resulting prompt for each provider attempt.
+    arg.formated = arg.formated.map((message) => {
+        const copy = { ...message, content: risuUnescape(message.content) };
+        if (message.attr) copy.attr = message.attr.slice();
+        if (message.thoughts) copy.thoughts = message.thoughts.slice();
+        if (message.multimodals) copy.multimodals = message.multimodals.map((media) => ({ ...media }));
+        return copy;
     });
 
     while (true) {
