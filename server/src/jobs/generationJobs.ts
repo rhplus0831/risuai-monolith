@@ -3022,12 +3022,7 @@ export function createGenerationJobs(options: {
         if (effective?.missingVersionId !== undefined) {
             return { ok: false, status: 409, body: characterVersionGoneBody(effective.missingVersionId) };
         }
-        const entries = readOrphanedOverrideEntries(
-            store,
-            { characterId, chatId },
-            effective?.character ?? null,
-            meta ?? null,
-        );
+        const entries = readOrphanedOverrideEntries(effective?.character ?? null, meta ?? null);
         if (entries.length > 0) {
             return { ok: false, status: 409, body: { error: "chatLoreOverrideOrphaned", entries } };
         }

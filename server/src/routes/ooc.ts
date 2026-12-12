@@ -153,12 +153,7 @@ export function registerOocRoutes(
         const meta = store.chatMeta(characterId, chatId)?.data;
         const effective = owner ? overlayPinnedVersion(store, versionsKind, owner, meta) : null;
         if (effective?.missingVersionId !== undefined) return c.json(versionGone(effective.missingVersionId), 409);
-        const entries = readOrphanedOverrideEntries(
-            store,
-            { characterId, chatId },
-            effective?.character ?? null,
-            meta ?? null,
-        );
+        const entries = readOrphanedOverrideEntries(effective?.character ?? null, meta ?? null);
         if (entries.length)
             return c.json({ error: "chatLoreOverrideOrphaned", code: "chatLoreOverrideOrphaned", entries }, 409);
 
