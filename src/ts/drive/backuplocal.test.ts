@@ -838,7 +838,12 @@ describe("SavePartialLocalBackup", () => {
     it("asks twice, lets the server select the images from its snapshot, and labels what it could not find", async () => {
         settings.memoryTranslateMedia.NAIImgConfig = {
             image: "assets/input.png",
+            character_image: "assets/character.png",
         } as typeof settings.memoryTranslateMedia.NAIImgConfig;
+        settings.secrets.wavespeedImage = {
+            reference_image: "assets/wave.png",
+        } as typeof settings.secrets.wavespeedImage;
+        const references = ["assets/input.png", "assets/character.png", "assets/wave.png"];
         const stream = streamed(
             archive({
                 partial: true,
@@ -848,7 +853,7 @@ describe("SavePartialLocalBackup", () => {
                     "assets/group.png",
                     "assets/folder.png",
                     "assets/preset.png",
-                    "assets/input.png",
+                    ...references,
                     "assets/x.png",
                 ],
             }),
@@ -865,7 +870,9 @@ describe("SavePartialLocalBackup", () => {
         expect(report).toContain("**Profile Image** (from *Group*)");
         expect(report).toContain("**F Folder Image** (from *Folder*)");
         expect(report).toContain("**P Preset Image** (from *Preset*)");
-        expect(report).toContain("**Reference Image** (from *Image Generation*)");
+        for (const key of references) {
+            expect(report).toContain(`**Reference Image** (from *Image Generation*)  \n  *File: ${key}*`);
+        }
         // A key the client never saw (another writer's image) is still reported, by its file.
         expect(report).toContain("**Unknown Asset**  \n  *File: assets/x.png*");
     });
