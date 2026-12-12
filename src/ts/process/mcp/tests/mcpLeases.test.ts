@@ -12,6 +12,7 @@ const { fakes, urls } = vi.hoisted(() => {
         /** Per URL: a promise `getToolList` awaits before answering (a slow listing). */
         static listGates = new Map<string, Promise<void>>();
         static handshakeGates = new Map<string, Promise<void>>();
+        static handshakeStarted?: () => void;
         signals: (AbortSignal | undefined)[] = [];
         async waitForGate(gate: Promise<void> | undefined, signal?: AbortSignal) {
             signal?.throwIfAborted();
@@ -41,6 +42,7 @@ const { fakes, urls } = vi.hoisted(() => {
             signal?.throwIfAborted();
             if (this.initialized) return;
             this.handshakes += 1;
+            FakeClient.handshakeStarted?.();
             await this.waitForGate(FakeClient.handshakeGates.get(this.url), signal);
             this.initialized = true;
         }
@@ -61,7 +63,7 @@ const { fakes, urls } = vi.hoisted(() => {
     return {
         fakes: {
             directoryImport: undefined as Promise<void> | undefined,
-            directoryImportStarted: false,
+            directoryImportStarted: undefined as (() => void) | undefined,
             FakeClient,
             byUrl: (url: string) => FakeClient.all.filter((client) => client.url === url),
         },
@@ -77,7 +79,7 @@ vi.mock("src/ts/process/mcp/risuaccess", () => ({ RisuAccessClient: fakes.FakeCl
 vi.mock("src/ts/process/mcp/risuaccess/index", () => ({ RisuAccessClient: fakes.FakeClient }));
 vi.mock("src/ts/process/mcp/risuaccess/client", () => ({ RisuAccessClient: fakes.FakeClient }));
 vi.mock("src/ts/process/mcp/filesystemclient", async () => {
-    fakes.directoryImportStarted = true;
+    fakes.directoryImportStarted?.();
     await fakes.directoryImport;
     return {
         FileSystemClient: class extends fakes.FakeClient {
@@ -135,6 +137,7 @@ beforeEach(async () => {
     fakes.FakeClient.all.length = 0;
     fakes.FakeClient.listGates.clear();
     fakes.FakeClient.handshakeGates.clear();
+    fakes.FakeClient.handshakeStarted = undefined;
     urls.clear();
     urls.set("a/1", [X]);
     urls.set("b/1", [Y]);
@@ -370,23 +373,54 @@ it("does not start a directory picker if cancelled while the tab client is dynam
     fakes.directoryImport = new Promise<void>((resolve) => {
         release = resolve;
     });
-    fakes.directoryImportStarted = false;
+    const importing = new Promise<void>((resolve) => (fakes.directoryImportStarted = resolve));
     const controller = new AbortController();
     const reason = new Error("picker callback cancelled");
     const ready = mcp.readyTabClient("internal:fs", controller.signal);
-    const rejected = expect(ready).rejects.toBe(reason);
     try {
-        // Import evaluation yields through Vite's loader, then waits at the explicit gate.
-        await vi.waitFor(() => expect(fakes.directoryImportStarted).toBe(true), { timeout: 100 });
+        await importing;
         controller.abort(reason);
+        await expect(Promise.race([ready, settleMicrotasks()])).rejects.toBe(reason);
         release();
-        await rejected;
+        await vi.dynamicImportSettled();
         expect(fakes.byUrl("internal:fs").map((client) => client.handshakes)).toEqual([0]);
     } finally {
         release();
         fakes.directoryImport = undefined;
+        fakes.directoryImportStarted = undefined;
     }
 });
+
+it.each(["internal:fs", "internal:googlesearch"])(
+    "releases a pruned remote on abort while a second caller still awaits the %s prompt",
+    async (identifier) => {
+        await mcp.getTools(refA);
+        const [remote] = live(X);
+        urls.set("b/1", [identifier, X]);
+        let release!: () => void;
+        fakes.FakeClient.handshakeGates.set(identifier, new Promise<void>((resolve) => (release = resolve)));
+        const controller = new AbortController();
+        const prompting = new Promise<void>((resolve) => (fakes.FakeClient.handshakeStarted = resolve));
+        const listing = mcp.getTools(refB, undefined, controller.signal);
+        const other = mcp.readyTabClient(identifier);
+        try {
+            await prompting;
+            await mcp.initializeMCPs();
+            expect(mcp.MCPs[X]).toBeUndefined();
+            expect(remote.destroyed).toBe(false);
+            controller.abort();
+            await expect(Promise.race([listing, settleMicrotasks()])).rejects.toBe(controller.signal.reason);
+            expect(remote.destroyed).toBe(true);
+            release();
+            expect(await other).toBe(live(identifier)[0]);
+            expect(fakes.byUrl(identifier)).toMatchObject([{ handshakes: 1 }]);
+            expect(mcp.MCPs[identifier]).toBeUndefined();
+        } finally {
+            release();
+            await Promise.allSettled([listing, other]);
+        }
+    },
+);
 
 it.each(["internal:fs", "internal:googlesearch"])("retries %s after the first handshake fails", async (url) => {
     urls.set("ambient", [url]);

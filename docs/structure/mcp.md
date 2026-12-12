@@ -195,8 +195,10 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   warnings stay on `console.warn`. The handshake trace masks URL credentials with `redactUrlCredentials`, and legacy SSE
   logs the `endpoint` event name alone.
 - Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
-  Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
-  to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
+  Aborting `readyTabClient` ends that caller's wait for the shared import or first-use prompt and lets discovery release
+  its leases. Other callers can finish the same handshake. Remote MCP and Google Search forward signals to network work
+  and throw on abort. `request.ts` converts aborted discovery to an `Aborted` failure. `transport.ts` and
+  `jobChannel.ts` report callback errors to the server.
 - `fs_read_file` returns PDF pages and images as raw base64 with the output MIME type. JPEG, PNG, GIF and WebP pass
   through by signature. PDF conversion releases its loading task on success or failure. SVG uses the text reader. Other
   raster formats use [browser conversion](media-aux.md#media). A failed conversion or a raster file over 5 MiB before or

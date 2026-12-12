@@ -6,6 +6,7 @@ import { alertError, alertInput, alertNormal } from "src/ts/alert";
 import { v4 } from "uuid";
 import type { MCPClientLike } from "./internalmcp";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
+import { waitWithSignal } from "./waitWithSignal";
 import { type ChatRef, findChat, mergeChatMeta } from "src/ts/storage/chatStore.svelte";
 import { TAB_MCP_IDENTIFIERS } from "../../../../shared/jobs.ts";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
@@ -51,17 +52,17 @@ function tabClient(identifier: string): Promise<MCPClientLike> {
     return created;
 }
 
-/** The tab client of `identifier`, handshaken (concurrent first uses share one handshake). */
+/** Cancelling a caller leaves the shared import and first-use prompt available to other callers. */
 export async function readyTabClient(identifier: string, signal?: AbortSignal): Promise<MCPClientLike> {
     signal?.throwIfAborted();
-    const client = await tabClient(identifier);
+    const client = await waitWithSignal(tabClient(identifier), signal);
     signal?.throwIfAborted();
     let handshake = tabHandshakes.get(identifier);
     if (!handshake) {
         handshake = client.checkHandshake().finally(() => tabHandshakes.delete(identifier));
         tabHandshakes.set(identifier, handshake);
     }
-    await handshake;
+    await waitWithSignal(handshake, signal);
     signal?.throwIfAborted();
     return client;
 }

@@ -7,6 +7,7 @@ import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from "../../../
 import { parseSseEvent, resolveSseEndpoint, SseFramer } from "../../../../shared/mcp/sse.ts";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
 import { ensureAuth } from "../../storage/serverAuth";
+import { waitWithSignal } from "./waitWithSignal";
 
 /**
  * Remote MCP JSON-RPC over streamable HTTP or legacy SSE, with OAuth, sessions, and paginated
@@ -26,31 +27,6 @@ const MAX_PENDING_PING_REPLIES = 4;
 const MAX_LIST_PAGES = 32;
 const MAX_LIST_ENTRIES = 512;
 const MAX_LIST_BYTES = 1024 * 1024;
-
-/** A caller may leave while the client's handshake or OAuth prompt is still open. */
-function waitWithSignal<T>(work: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
-    if (!signal) return work;
-    return new Promise<T>((resolve, reject) => {
-        const cleanup = () => signal.removeEventListener("abort", aborted);
-        const aborted = () => {
-            cleanup();
-            onAbort?.();
-            reject(signal.reason);
-        };
-        signal.addEventListener("abort", aborted, { once: true });
-        if (signal.aborted) aborted();
-        work.then(
-            (value) => {
-                cleanup();
-                resolve(value);
-            },
-            (error) => {
-                cleanup();
-                reject(error);
-            },
-        );
-    });
-}
 
 export { type MCPTool, MCPToolHandler, type RPCToolCallContent };
 
