@@ -230,6 +230,7 @@ describe("importModule with a lorebook it cannot convert", () => {
     it.each([
         { reason: "a null value", entry: null },
         { reason: "an array key", entry: { ...lore("Bad", "entry"), key: ["sword"] } },
+        { reason: "an array secondary key", entry: { ...lore("Bad", "entry"), selective: true, secondkey: ["sword"] } },
         { reason: "missing content", entry: { key: "dragon" } },
     ])("refuses a module before saving when a lore entry has $reason", async ({ entry }) => {
         const { modules, list, sync, record } = await boot();
