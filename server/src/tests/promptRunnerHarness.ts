@@ -678,11 +678,18 @@ beforeAll(async () => {
 }, SLOW);
 
 afterAll(async () => {
+    // Dispose the app first, then release every acquired resource even if setup or disposal failed.
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => {
+        vi.restoreAllMocks();
+    });
+    if (rootDir) cleanup.defer(() => rmSync(rootDir, { recursive: true, force: true }));
+    for (const listener of [provider, node]) {
+        if (!listener?.listening) continue;
+        cleanup.defer(() => {
+            listener.closeAllConnections();
+            return listener[Symbol.asyncDispose]();
+        });
+    }
     await server?.close();
-    node?.closeAllConnections();
-    await new Promise((resolve) => node?.close(resolve));
-    provider.closeAllConnections();
-    provider.close();
-    rmSync(rootDir, { recursive: true, force: true });
-    vi.restoreAllMocks();
 });
