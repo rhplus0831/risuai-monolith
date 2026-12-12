@@ -284,17 +284,22 @@ export function createEventSockets(options: {
         if (url.pathname !== EVENT_FEED_PATH) {
             return false;
         }
+        // The HTTP server has handed off this socket, but ws cannot handle errors until upgrade.
+        const closeOnError = () => socket.destroy();
+        socket.on("error", closeOnError);
         void (async () => {
             try {
                 const headerAuth = req.headers["risu-auth"];
                 const token =
                     url.searchParams.get("risu-auth") || (Array.isArray(headerAuth) ? headerAuth[0] : headerAuth);
-                if (!(await authorize(token))) {
+                const authorized = await authorize(token);
+                if (socket.destroyed) return;
+                if (!authorized) {
                     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
                     socket.destroy();
                     return;
                 }
-                if (closed || socket.destroyed) {
+                if (closed) {
                     socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
                     socket.destroy();
                     return;
@@ -303,6 +308,7 @@ export function createEventSockets(options: {
                 const protocolNumber = protocolQuery?.trim() ? Number(protocolQuery) : NaN;
                 const proto = Number.isInteger(protocolNumber) && protocolNumber >= 0 ? protocolNumber : null;
                 wsServer.handleUpgrade(req, socket, head, (ws) => {
+                    socket.off("error", closeOnError);
                     if (closed) {
                         ws.close(1001);
                         return;
@@ -310,6 +316,7 @@ export function createEventSockets(options: {
                     attach(ws, proto);
                 });
             } catch {
+                if (socket.destroyed) return;
                 socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
                 socket.destroy();
             }

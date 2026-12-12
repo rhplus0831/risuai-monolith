@@ -1408,6 +1408,30 @@ describe("createEventSockets", () => {
         expect(sockets.size()).toBe(0);
     });
 
+    it("drops a feed transport that fails while authorization is pending", async () => {
+        const sockets = createEventSockets({
+            feed: createChangeFeed(),
+            epoch: () => "E",
+            authorize: async () => true,
+            streaming: () => [],
+            memoryTasks: () => [],
+        });
+        const transport = new Duplex();
+        const write = vi.spyOn(transport, "write");
+        try {
+            const req = { url: "/api/events/ws", headers: {} } as http.IncomingMessage;
+            expect(sockets.handleUpgrade(req, transport, Buffer.alloc(0))).toBe(true);
+            expect(transport.listenerCount("error")).toBeGreaterThan(0);
+            transport.emit("error", new Error("connection lost"));
+            expect(transport.destroyed).toBe(true);
+            await Promise.resolve();
+            expect(write).not.toHaveBeenCalled();
+        } finally {
+            transport.destroy();
+            sockets.close();
+        }
+    });
+
     it("leaves another path untouched", async () => {
         const { sockets } = await host(async () => true);
         const req = { url: "/api/generations/x/ws", headers: {} } as http.IncomingMessage;

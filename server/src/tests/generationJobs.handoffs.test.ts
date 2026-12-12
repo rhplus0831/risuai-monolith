@@ -836,6 +836,24 @@ describe("generation ownership handoffs", () => {
         expect(h.jobs.status(h.job.id, "tab")).toMatchObject({ state: "running", handedOff: true });
     });
 
+    it("drops a job transport that fails while authorization is pending", async () => {
+        const { jobs } = setup();
+        const transport = new Duplex();
+        const write = vi.spyOn(transport, "write");
+        cleanups.push(() => {
+            transport.destroy();
+        });
+        const req = { url: "/api/generations/job/ws?clientId=tab", headers: {} } as Parameters<
+            typeof jobs.handleUpgrade
+        >[0];
+        expect(jobs.handleUpgrade(req, transport, Buffer.alloc(0))).toBe(true);
+        expect(transport.listenerCount("error")).toBeGreaterThan(0);
+        transport.emit("error", new Error("connection lost"));
+        expect(transport.destroyed).toBe(true);
+        await Promise.resolve();
+        expect(write).not.toHaveBeenCalled();
+    });
+
     it("sends an oversized whole-chat recovery on an empty queue but terminates with a backlog", async () => {
         clock();
         const h = setup();
