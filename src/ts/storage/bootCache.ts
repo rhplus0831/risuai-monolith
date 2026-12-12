@@ -150,8 +150,16 @@ function readCachedCollection(record: CachedRecord): CachedChatCollection | null
     }
 }
 
+// Keep the checked value beside its immutable record, never in the stored shape. Expansion takes it
+// once: a second expansion must not see edits made through the first snapshot.
+const parsedCollections = new WeakMap<CachedRecord, CachedChatCollection>();
+
 /** A stored record entry checked at runtime, or null (dropped from the contents). */
 export function checkCachedRecord(value: unknown): CachedRecord | null {
+    return checkRecord(value, false);
+}
+
+function checkRecord(value: unknown, retainCollection: boolean): CachedRecord | null {
     if (!isPlainObject(value)) {
         return null;
     }
@@ -168,7 +176,12 @@ export function checkCachedRecord(value: unknown): CachedRecord | null {
     }
     if (typeof text === "string" && hashes === undefined) {
         const record = { kind, id, revision, text };
-        return kind !== CHAT_COLLECTION_KIND || readCachedCollection(record) ? record : null;
+        if (kind === CHAT_COLLECTION_KIND) {
+            const collection = readCachedCollection(record);
+            if (!collection) return null;
+            if (retainCollection) parsedCollections.set(Object.freeze(record), collection);
+        }
+        return record;
     }
     if (
         text === undefined &&
@@ -220,7 +233,9 @@ export function prepareBootRequest(contents: BootCacheContents): BootRequestCont
     const hashCandidates = new Map<string, Set<string>>();
     const collectionCandidates = new Map<string, CachedRecord>();
     for (const value of contents.records) {
-        const record = checkCachedRecord(value);
+        const record = parsedCollections.has(value)
+            ? value
+            : checkRecord(value, collectionCandidates.size < MAX_BOOT_CLAIMS);
         if (!record) continue;
         if (record.kind === CHAT_COLLECTION_KIND) {
             collectionCandidates.set(record.id, record);
@@ -466,11 +481,11 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
     }
     let summaries: ChatSummary[] = chatSummaries;
     let orders: ChatOrderRecord[] = chatOrders;
+    const seen = new Set<string>();
     if (cachedIds.length > 0) {
         if (answer.chatSummaryFormat !== CHAT_SUMMARY_FORMAT) {
             throw new BootCacheMiss("format", "The boot answer has another chat summary format");
         }
-        const seen = new Set<string>();
         const cachedSummaries: ChatSummary[] = [];
         const cachedOrders: ChatOrderRecord[] = [];
         const advertised = new Map(
@@ -482,10 +497,11 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
             }
             seen.add(id);
             const record = context.chatCollections.get(id);
-            const collection = record && readCachedCollection(record);
+            const collection = record && (parsedCollections.get(record) ?? readCachedCollection(record));
             if (!record || advertised.get(id) !== record.revision || !collection) {
                 throw miss(`The boot answer left out the chat collection ${id}, which this boot did not claim`);
             }
+            parsedCollections.delete(record);
             for (const summary of collection.summaries) cachedSummaries.push(summary);
             if (collection.order) cachedOrders.push(collection.order);
         }
@@ -510,6 +526,11 @@ export function expandBootAnswer(answer: unknown, context: BootRequestContext): 
             collection.order = order;
         }
         for (const [id, collection] of collections) {
+            // mergeBySeq rejects fresh rows for cached characters, so their entire text is unchanged.
+            if (seen.has(id)) {
+                manifest.push(context.chatCollections.get(id)!);
+                continue;
+            }
             const record = checkCachedRecord({
                 kind: CHAT_COLLECTION_KIND,
                 id,
@@ -712,7 +733,14 @@ export function indexedDbBootCacheStore(appVer: string, timeoutMs = BOOT_CACHE_T
                         return { meta, records: [], items: new Map<string, string>() };
                     }
                     const raw = await requestValue(tx.objectStore(RECORDS).getAll());
-                    const records = raw.map(checkCachedRecord).filter((record) => record !== null);
+                    const records: CachedRecord[] = [];
+                    let retained = 0;
+                    for (const value of raw) {
+                        const record = checkRecord(value, retained < MAX_BOOT_CLAIMS);
+                        if (!record) continue;
+                        records.push(record);
+                        if (record.kind === CHAT_COLLECTION_KIND) retained++;
+                    }
                     const itemStore = tx.objectStore(ITEMS);
                     const keys = new Set<string>();
                     for (const record of records) {

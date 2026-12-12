@@ -4,6 +4,7 @@ import { CHAT_SUMMARY_FORMAT } from "../../../../shared/chats.ts";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
+import * as resources from "../../../../shared/resources.ts";
 import {
     BOOT_RESOURCE_FORMAT,
     BOOT_RESOURCE_KINDS,
@@ -932,6 +933,48 @@ describe("the boot over the IndexedDB cache", () => {
         );
         expect(after.items).toEqual(before.items);
         expect(after.meta?.generation).not.toBe(before.meta?.generation);
+    });
+
+    it("parses and hashes a warm collection once and keeps its stored text detached from each expansion", async () => {
+        const epoch = "00000000-0000-0000-0000-000000000001";
+        const revision = `${epoch}:1:1`;
+        const order = { characterId: "c1", revision, ids: ["k"] };
+        const summaries = [{ characterId: "c1", id: "k", revision, name: "K", fmIndex: -1 }];
+        const server = fakeServer({ epoch, chatSummaries: summaries, chatOrders: [order] });
+        const store = cacheStore();
+        const text = JSON.stringify({ format: CHAT_SUMMARY_FORMAT, summaries, order });
+        const key = recordKey("@chatCollection", "c1");
+        const claim = chatCollectionClaim(CHAT_SUMMARY_FORMAT, "c1", revision, summaries);
+        await seedRaw({
+            records: [[key, { kind: "@chatCollection", id: "c1", revision: claim, text }]],
+            meta: { format: BOOT_CACHE_FORMAT, appVer: APP, generation: "g1" },
+        });
+        const answer = {
+            ...server.full(),
+            format: BOOT_RESOURCE_FORMAT,
+            chatSummaryFormat: CHAT_SUMMARY_FORMAT,
+            chatSummaries: [],
+            chatOrders: [],
+            cachedChatCollections: ["c1"],
+        };
+        const parse = vi.spyOn(JSON, "parse");
+        const hash = vi.spyOn(resources, "chatCollectionClaim");
+        const deps = depsFor(server, store);
+        deps.readBoot = async () => answer;
+        const boot = await loadBootSnapshot(deps);
+        expect(deps.fullReads).toBe(0);
+        expect({
+            parses: parse.mock.calls.filter(([input]) => input === text).length,
+            hashes: hash.mock.calls.length,
+        }).toEqual({ parses: 1, hashes: 1 });
+        expect(boot.snapshot).toEqual(server.full());
+        boot.snapshot.chatSummaries![0].name = "edited";
+        await boot.commit();
+        const context = prepareBootRequest(await store.load());
+        const first = expandBootAnswer(answer, context);
+        expect(first.snapshot).toEqual(server.full());
+        first.snapshot.chatOrders![0].ids.length = 0;
+        expect(expandBootAnswer(answer, context).snapshot).toEqual(server.full());
     });
 
     it("a changed module, a changed character, a deleted character, a reordered list: the answer is partial, equals the full read, and GC drops what is no longer named", async () => {
