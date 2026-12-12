@@ -734,7 +734,7 @@ export class MCPClient {
                 throw new Error(connectionResult.rpc.error?.message ?? "Failed to get endpoint from MCP server");
             }
             if (this.legacy !== session) throw new Error("The MCP session ended");
-            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint);
+            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint, connection.url);
             return session;
         } catch (error) {
             connected.fail("The MCP session ended");

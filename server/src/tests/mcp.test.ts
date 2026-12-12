@@ -853,17 +853,21 @@ describe("McpClient over the legacy SSE transport", () => {
         }
     });
 
-    it.each(["messages", "http://mcp.test/base/messages"])(
-        "resolves the legacy endpoint %s after a 405",
-        async (target) => {
-            const remote = legacy(target);
+    it.each([
+        ["messages", "", "/base/messages"],
+        ["http://mcp.test/base/messages", "", "/base/messages"],
+        ["messages", "http://mcp.test/base/mcp/", "/base/mcp/messages"],
+    ])(
+        "resolves the legacy endpoint %s after a 405 with GET response URL '%s'",
+        async (target, responseUrl, expected) => {
+            const remote = legacy(target, responseUrl);
             const server = recorder((call, index) =>
                 call.method === "POST" && call.url.endsWith("/mcp") ? json({}, 405) : remote.handler(call, index),
             );
             const mcp = client(server.fetchImpl, { url: "http://mcp.test/base/mcp" });
             try {
                 expect((await mcp.getToolList(ioOf())).map((tool) => tool.name)).toEqual(["legacy_tool"]);
-                expect(server.calls.at(-1)?.url).toBe("http://mcp.test/base/messages");
+                expect(server.calls.at(-1)?.url).toBe("http://mcp.test" + expected);
                 expect(remote.sessions).toHaveLength(1);
                 expect(remote.posts[0].params.protocolVersion).toBe("2024-11-05");
             } finally {

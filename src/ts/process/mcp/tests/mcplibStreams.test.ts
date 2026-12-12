@@ -464,9 +464,9 @@ describe("MCP streamable response lifetime", () => {
 
 // A legacy server announces a POST endpoint on one long-lived GET stream; POST replies are 202,
 // and JSON-RPC answers are delivered on that GET stream, including initialize.
-function legacyServer(session: ReturnType<typeof streamOf>, status = 404) {
+function legacyServer(session: ReturnType<typeof streamOf>, status = 404, url?: string) {
     server.handle = (call) => {
-        if (call.method === "GET") return reply({ stream: session.stream });
+        if (call.method === "GET") return { ...reply({ stream: session.stream }), url };
         if (call.url.endsWith("/mcp")) return reply({ status });
         if (call.body.method === "initialize") send(session, call, INFO);
         if (call.body.method === "tools/list") send(session, call, TOOLS);
@@ -476,17 +476,21 @@ function legacyServer(session: ReturnType<typeof streamOf>, status = 404) {
 const endpoint = "event:endpoint\ndata:/messages\n\n";
 
 describe("MCP legacy session lifetime", () => {
-    it.each(["messages", "http://mcp.test/base/messages"])(
-        "resolves the legacy endpoint %s after a 405",
-        async (target) => {
+    it.each([
+        ["messages", "", "/base/messages"],
+        ["http://mcp.test/base/messages", "", "/base/messages"],
+        ["messages", "http://mcp.test/base/mcp/", "/base/mcp/messages"],
+    ])(
+        "resolves the legacy endpoint %s after a 405 with GET response URL '%s'",
+        async (target, responseUrl, expected) => {
             const client = newClient();
             client.url = "http://mcp.test/base/mcp";
             const session = streamOf([`event:endpoint\ndata:${target}\n\n`], { open: true });
-            legacyServer(session, 405);
+            legacyServer(session, 405, responseUrl || undefined);
             expect(await result(observe(client.getToolList()))).toEqual(TOOLS.tools);
             expect(calls[1].method).toBe("GET");
             expect(calls[2].body.params.protocolVersion).toBe("2024-11-05");
-            expect(calls.at(-1)?.url).toBe("http://mcp.test/base/messages");
+            expect(calls.at(-1)?.url).toBe("http://mcp.test" + expected);
             client.destroy();
             await clean(client, [session]);
             noListeners();

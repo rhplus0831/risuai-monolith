@@ -154,7 +154,7 @@ export const legacyAnswer = (rpc: any): Record<string, unknown> | null => {
 };
 
 /** The legacy transport: 404 for the streamable POST, a session stream from the GET, answers pushed on it. */
-export function legacy(endpoint = "/messages") {
+export function legacy(endpoint = "/messages", responseUrl?: string) {
     const sessions: ReturnType<typeof sseStream>[] = [];
     const posts: any[] = [];
     const server = {
@@ -171,6 +171,7 @@ export function legacy(endpoint = "/messages") {
             if (call.method === "GET") {
                 const session = sseStream(call.signal);
                 sessions.push(session);
+                if (responseUrl) Object.defineProperty(session.response, "url", { value: responseUrl });
                 session.push(`event: endpoint\ndata: ${endpoint}\n\n`);
                 return session.response;
             }

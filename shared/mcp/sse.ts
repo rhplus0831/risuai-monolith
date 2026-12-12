@@ -11,11 +11,14 @@ const LF = 10;
 const CR = 13;
 
 /** Resolve the legacy POST address against the GET URL. Leading slashes always name a path on its origin. */
-export function resolveSseEndpoint(url: string, endpoint: string): string {
+export function resolveSseEndpoint(url: string, endpoint: string, responseUrl?: string): string {
     const base = new URL(url);
     if (endpoint.startsWith("/")) return base.origin + endpoint;
-    const target = new URL(endpoint, base);
-    if (target.protocol !== base.protocol || target.origin !== base.origin) {
+    const sameOrigin = (other: URL) => other.protocol === base.protocol && other.origin === base.origin;
+    // Fetch follows redirects. A synthetic Response may have no URL.
+    const final = responseUrl ? new URL(responseUrl) : base;
+    const target = new URL(endpoint, sameOrigin(final) ? final : base);
+    if (!sameOrigin(target)) {
         throw new Error("The MCP endpoint must use the server's origin");
     }
     return target.href;

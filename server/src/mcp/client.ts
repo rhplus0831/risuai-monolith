@@ -556,7 +556,7 @@ export class McpClient {
             if (this.legacy !== session) {
                 throw new Error("The MCP session ended");
             }
-            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint);
+            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint, connection.url);
         } catch (error) {
             session.abort(new Error("The MCP handshake failed"));
             if (this.legacy === session) {

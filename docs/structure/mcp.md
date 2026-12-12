@@ -30,7 +30,8 @@
   Look up `oauthLogin` (refresh), `destroy` and `closed` (retirement), `reset`, `waitFor`, `connectSSE`,
   `connectLegacy`, `request`.
 - `shared/mcp/sse.ts`: `SseFramer` and `parseSseEvent` frame events. Both clients use `resolveSseEndpoint` for absolute
-  or relative legacy POST addresses on the GET origin. Leading slashes always start a path.
+  or relative legacy POST addresses on the configured origin. Relative addresses use the final GET URL after a
+  same-origin redirect, otherwise the configured URL. Leading slashes always start a path.
 - `server/src/mcp/client.ts` `McpClient`: the server's port; its header lists what differs from the tab's.
 
 ### Local MCP clients
