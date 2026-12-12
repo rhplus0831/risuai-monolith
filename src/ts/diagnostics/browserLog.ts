@@ -19,10 +19,10 @@ export { MAX_TEXT_CHARS, formatArgs, maskSecrets } from "./consoleOutput";
  *   their batches independently, so that is close to, not exactly, the newest by capture time); a read
  *   returns them by capture time. Each page load gets its own `session` id so a log spans reloads and
  *   app restarts.
- * - Formatting limits what it writes: typed arrays, buffers, and blobs are written as their size without
- *   reading their contents (a raw TTS answer or an embedding is logged whole); other values to a fixed
- *   depth, item count, and output budget. A plain object's keys are still listed once and a long string
- *   is still masked whole before the entry is cut.
+ * - `describeBinary` in `consoleOutput.ts` records the size of buffers, views and blobs. For typed
+ *   arrays it also samples the first eight items. Other values have depth, item count and output
+ *   limits. A plain object's keys are still listed once and a long string is still masked whole
+ *   before the entry is cut.
  * - Only this window is captured: a plugin's iframe or a worker has its own console.
  * - Nothing here throws into the app, and logging from inside the recorder is not recorded (no loop).
  *   Without IndexedDB the entries are dropped.

@@ -315,7 +315,7 @@ describe("formatArgs", () => {
         );
     });
 
-    it("writes binary values as their size without walking their contents", () => {
+    it("records binary sizes and samples up to eight items from typed arrays", () => {
         const bytes = new Uint8Array(4 * 1024 * 1024);
         bytes.set([82, 73, 70, 70]);
         expect(log.formatArgs([{ ok: true, data: bytes }])).toBe(
@@ -343,6 +343,16 @@ describe("formatArgs", () => {
 });
 
 describe("masking and length", () => {
+    it("removes URL userinfo and masks query values before storage and download", async () => {
+        log.startBrowserLog({ factory, storage });
+        log.setBrowserLogEnabled(true);
+        log.recordBrowserLog("error", "error", ["Failed https://demo:example@service.invalid/path?sig=example&mode=1"]);
+        const rows = await log.readBrowserLog();
+        const expected = "Failed https://service.invalid/path?sig=[redacted]&mode=1";
+        expect((await storedRows())[0].text).toBe(expected);
+        expect(log.formatBrowserLog(rows)).toContain(expected);
+    });
+
     it("masks bearer tokens, API key shapes, key parameters, and named JSON secrets", () => {
         expect(log.maskSecrets("Authorization: Bearer abc.def-ghi_123")).toBe("Authorization: Bearer [redacted]");
         expect(log.maskSecrets("key sk-ant-api03-abcdefghijklmnop end")).toBe("key [redacted] end");
