@@ -85,7 +85,7 @@ describe("a job's in-process request (runInJob)", () => {
                 expect(reportRetry).toHaveBeenCalledTimes(1);
                 expect(response.type).toBe(streaming ? "streaming" : "success");
                 if (response.type === "streaming") await response.result.cancel();
-                expect(registry.liveIds()).toEqual([]);
+                expect(registry.liveCount()).toBe(0);
             } finally {
                 await registry.dispose();
             }
@@ -142,7 +142,7 @@ describe("a job's in-process request (runInJob)", () => {
             success: false,
             response: expect.stringContaining("[redacted]"),
         });
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -151,7 +151,7 @@ describe("a job's in-process request (runInJob)", () => {
         const refused = harness(plugin, () => chat("never"));
         expect((await refused.registry.runInJob(jobSpec(plugin).spec)).type).toBe("fail");
         expect(refused.calls).toHaveLength(0);
-        expect(refused.registry.liveIds()).toEqual([]);
+        expect(refused.registry.liveCount()).toBe(0);
         await refused.registry.dispose();
 
         const dynamic = makeRecords({
@@ -163,7 +163,7 @@ describe("a job's in-process request (runInJob)", () => {
         expect(ran.calls.map((call) => call.url)).toEqual([
             "https://generativelanguage.googleapis.com/v1beta/models/future-model:generateContent?key=google-key",
         ]);
-        expect(ran.registry.liveIds()).toEqual([]);
+        expect(ran.registry.liveCount()).toBe(0);
         await ran.registry.dispose();
     });
 
@@ -189,7 +189,7 @@ describe("a job's in-process request (runInJob)", () => {
                 expect((response as { result: string }).result).toMatch(/bodyIntercepter/);
             }
             expect(ended, JSON.stringify(intercept)).toHaveLength(ends);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
             await registry.dispose();
         }
     });
@@ -211,7 +211,7 @@ describe("a job's in-process request (runInJob)", () => {
             expect(callbackSignal?.reason).toBe(reason);
             expect(ended).toEqual([]);
             expect(calls).toEqual([]);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
         } finally {
             await registry.dispose();
         }
@@ -256,7 +256,7 @@ describe("a job's in-process request (runInJob)", () => {
             chunks.push(value);
         }
         expect(chunks.at(-1)?.["0"]).toBe("hi there");
-        expect(normal.registry.liveIds()).toEqual([]);
+        expect(normal.registry.liveCount()).toBe(0);
 
         const controller = new AbortController();
         const slow = harness(records, (call) => sse([frame("a"), frame("b")], 5000, call.signal));
@@ -264,9 +264,9 @@ describe("a job's in-process request (runInJob)", () => {
             jobSpec(records, { streaming: true, signal: controller.signal }).spec,
         );
         expect(streaming.type).toBe("streaming");
-        expect(slow.registry.liveIds()).toHaveLength(1);
+        expect(slow.registry.liveCount()).toBe(1);
         controller.abort(new Error("stop"));
-        await waitFor(() => slow.registry.liveIds().length === 0);
+        await waitFor(() => slow.registry.liveCount() === 0);
         await expect(
             (streaming as { result: ReadableStream<StreamResponseChunk> }).result.getReader().read(),
         ).rejects.toThrow("stop");
@@ -391,7 +391,7 @@ describe("a job's MCP tools (runInJob)", () => {
             { role: "tool", content: "No tool found with name: nope", tool_call_id: "call-2" },
         ]);
         expect(job.ended).toEqual([]);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -430,7 +430,7 @@ describe("a job's MCP tools (runInJob)", () => {
         expect(job.endedWith).toEqual([[limit, { requestId: expect.stringMatching(UUID) }]]);
         expect(plain.calls).toHaveLength(1);
         expect(spent.calls).toEqual([]);
-        expect(plain.registry.liveIds()).toEqual([]);
+        expect(plain.registry.liveCount()).toBe(0);
         await plain.registry.dispose();
 
         const streamed = makeRecords();
@@ -457,7 +457,7 @@ describe("a job's MCP tools (runInJob)", () => {
         expect(streamingJob.ended).toEqual([limit]);
         expect(live.calls).toHaveLength(1);
         expect(spentLive.calls).toEqual([]);
-        await waitFor(() => live.registry.liveIds().length === 0);
+        await waitFor(() => live.registry.liveCount() === 0);
         await live.registry.dispose();
     });
 
@@ -477,7 +477,7 @@ describe("a job's MCP tools (runInJob)", () => {
             await expect(registry.runInJob(job.spec)).rejects.toBe(reason);
             expect(job.ended).toEqual([]);
             expect(calls).toHaveLength(1);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
         } finally {
             await registry.dispose();
         }
@@ -503,7 +503,7 @@ describe("a job's MCP tools (runInJob)", () => {
         expect(failed.endedWith).toEqual([[fatal, { requestId: expect.stringMatching(UUID) }]]);
         expect(failing.calls).toHaveLength(1);
         expect(thrown.calls).toHaveLength(1);
-        expect(thrown.registry.liveIds()).toEqual([]);
+        expect(thrown.registry.liveCount()).toBe(0);
         await thrown.registry.dispose();
 
         const text = harness(records, (call) =>
@@ -719,7 +719,7 @@ describe("a job's request names its failure", () => {
         expect((await readToEnd(fine)).length).toBeGreaterThan(0);
         await waitFor(() => seen.finished.length === 2);
         expect(seen.finished[1][2]).toBeUndefined();
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         await registry.dispose();
     });
 
@@ -762,7 +762,7 @@ describe("a job's request names its failure", () => {
                 { error: expect.stringContaining("barrier") },
             ],
         ]);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -889,7 +889,7 @@ describe("the child interceptor of a job callback", () => {
             controller.abort();
             expect(childPending).toBe(false);
             expect(types(terminal(await received))).toEqual(["error"]);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
             expect(calls).toEqual([]);
         } finally {
             controller.abort();
@@ -985,7 +985,7 @@ describe("the child interceptor of a job callback", () => {
         expect(terminal(events)).toEqual([
             { type: "error", message: "The job callback this request ran inside ended" },
         ]);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -1176,7 +1176,7 @@ describe("a job's plugin provider model (runInJob)", () => {
             model: "pluginmodel:::prov",
         });
         expect(calls).toHaveLength(1);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -1226,7 +1226,7 @@ describe("a job's plugin provider model (runInJob)", () => {
             call.settle(result);
             expect(await pending, label).toMatchObject(expected);
             expect(ended, label).toHaveLength(ends);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
             await registry.dispose();
         }
         // The cap itself passes.
@@ -1305,7 +1305,7 @@ describe("a job's plugin provider model (runInJob)", () => {
         expect(await reader.read()).toEqual({ done: false, value: { "0": "abcde" } });
         expect(await reader.read()).toEqual({ done: true, value: undefined });
         onChunk("late");
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -1315,7 +1315,7 @@ describe("a job's plugin provider model (runInJob)", () => {
         empty.call.settle({ outcome: "answered", value: { success: true, streamed: true } });
         const emptyStream = (await empty.pending) as Streamed;
         expect(await emptyStream.result.getReader().read()).toEqual({ done: true, value: undefined });
-        expect(empty.registry.liveIds()).toEqual([]);
+        expect(empty.registry.liveCount()).toBe(0);
         await empty.registry.dispose();
 
         const failing = await startProvider(pluginRecords());
@@ -1331,7 +1331,7 @@ describe("a job's plugin provider model (runInJob)", () => {
         expect(error).toMatch(/broke with/);
         expect(error).not.toContain(SECRET);
         expect(failing.ended).toEqual([]);
-        expect(failing.registry.liveIds()).toEqual([]);
+        expect(failing.registry.liveCount()).toBe(0);
         await failing.registry.dispose();
 
         const over = await startProvider(pluginRecords());
@@ -1352,7 +1352,7 @@ describe("a job's plugin provider model (runInJob)", () => {
         expect(cancelled.call.options.signal?.aborted).toBe(true);
         cancelled.call.options.onChunk!("after the cancel");
         expect(cancelled.ended).toEqual([]);
-        expect(cancelled.registry.liveIds()).toEqual([]);
+        expect(cancelled.registry.liveCount()).toBe(0);
         await cancelled.registry.dispose();
     });
 
@@ -1366,7 +1366,7 @@ describe("a job's plugin provider model (runInJob)", () => {
             (thrown: unknown) => ({ thrown: String(thrown) }),
         );
         expect(JSON.stringify(outcome)).toMatch(/stop/);
-        expect(aborted.registry.liveIds()).toEqual([]);
+        expect(aborted.registry.liveCount()).toBe(0);
         await aborted.registry.dispose();
 
         const records = pluginRecords();
@@ -1404,7 +1404,7 @@ describe("a job's plugin provider model (runInJob)", () => {
             { id: "call_1", type: "function", function: { name: "rollDice", arguments: '{"sides":6}' } },
         ]);
         expect(JSON.stringify(sent)).not.toContain("missing");
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 });
@@ -1546,7 +1546,7 @@ describe("the request observer", () => {
         const a = harness(makeRecords(), () => chat("fine"), { observer: throwing });
         const ra = await run(a.registry, body());
         expect(terminal(ra.events)).toEqual([{ type: "result", response: { type: "success", result: "fine" } }]);
-        expect(a.registry.liveIds()).toEqual([]);
+        expect(a.registry.liveCount()).toBe(0);
         const thrown = logged.mock.calls.filter((call) => call[0] === "[LLM] request observer:").map((call) => call[1]);
         expect(thrown).toEqual(["begin threw", "firstByte threw", "finish threw"]);
 
@@ -1614,7 +1614,7 @@ describe("the request observer", () => {
         expect(open.type).toBe("streaming");
         await waitFor(() => left.kinds().includes("firstByte"));
         controller.abort(new Error("stop"));
-        await waitFor(() => slow.registry.liveIds().length === 0);
+        await waitFor(() => slow.registry.liveCount() === 0);
         expect(left.kinds()).toEqual(["begin", "firstByte", "finish"]);
         expect(status(left.seen)).toBe("aborted");
         await Promise.all([normal.registry.dispose(), slow.registry.dispose()]);

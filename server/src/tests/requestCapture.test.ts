@@ -1429,7 +1429,7 @@ describe("a request's row (over the request layer)", () => {
         );
         const spec = jobSpec(records);
         const result = await registry.runInJob(spec);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         expect(getEventListeners(spec.signal, "abort")).toHaveLength(0);
         const row = newest(history);
         expect(result).toMatchObject({
@@ -1502,7 +1502,7 @@ describe("a request's row (over the request layer)", () => {
         await waitFor(() => calls.length === 1);
         controller.abort();
         expect(terminal(await events)).toEqual([{ type: "error", message: "The client went away" }]);
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         // The fetch's rejection is processed after the end: it must not add a second exchange.
         await sleep(10);
         const row = history.get(started.id)!;
@@ -1550,7 +1550,7 @@ describe("a request's row (over the request layer)", () => {
         await sleep(5);
         controller.abort();
         expect(terminal(await events)).toEqual([{ type: "error", message: "The client went away" }]);
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         await sleep(10);
         const row = history.get(started.id)!;
         expect(row).toMatchObject({
@@ -1578,7 +1578,7 @@ describe("a request's row (over the request layer)", () => {
         expect((await reader.read()).value).toEqual({ "0": "a" });
         controller.abort(new Error("stop"));
         await expect(reader.read()).rejects.toThrow("stop");
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         await sleep(10);
         const row = newest(history);
         expect(row).toMatchObject({ status: "aborted", error: "stop", httpStatus: 200 });
@@ -1596,7 +1596,7 @@ describe("a request's row (over the request layer)", () => {
         const second = stream.getReader();
         expect((await second.read()).value).toEqual({ "0": "a" });
         await second.cancel(new Error("enough"));
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         expect(newest(history)).toMatchObject({ status: "aborted", error: "enough", httpStatus: 200 });
         await registry.dispose();
     });

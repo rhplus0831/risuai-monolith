@@ -529,9 +529,9 @@ describe("POST /api/llm/request", () => {
                 }
                 seen += new TextDecoder().decode(value);
             }
-            expect(client.context.llmRequests.liveIds()).toHaveLength(1);
+            expect(client.context.llmRequests.liveCount()).toBe(1);
             controller.abort();
-            await waitFor(() => client.context.llmRequests.liveIds().length === 0);
+            await waitFor(() => client.context.llmRequests.liveCount() === 0);
             await waitFor(() => upstreamRequests[0]?.closed === true);
 
             client.context.beginShutdown();

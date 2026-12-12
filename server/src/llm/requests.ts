@@ -1847,8 +1847,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             openRouterModels.clear();
             options.vertexTokens.clear();
         },
-        /** For tests: the live request ids. */
-        liveIds: () => [...requests.keys()],
+        /** Tests check removal from the registry itself. The observer finishes before deletion. */
+        liveCount: () => requests.size,
     };
 }
 

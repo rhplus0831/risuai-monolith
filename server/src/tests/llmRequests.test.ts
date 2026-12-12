@@ -173,7 +173,7 @@ describe("a buffered request", () => {
         expect(JSON.parse(log.entry.header)).toMatchObject({ Authorization: "[redacted]" });
         expect(log.entry.url).toBe(PROVIDER);
         expect(raw).not.toContain(SECRET);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -466,7 +466,7 @@ describe("a streaming request", () => {
             { type: "chunk", append: { "0": "ld" } },
         ]);
         expect(terminal(events)).toHaveLength(1);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -507,7 +507,7 @@ describe("a streaming request", () => {
         const { events, raw } = await run(registry, body({ useStreaming: true }));
         expect(types(events).filter((type) => type !== "log")).toEqual(["accepted", "streaming", "chunk", "error"]);
         expect(raw).not.toContain(SECRET);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 });
@@ -549,7 +549,7 @@ describe("the callback leg", () => {
         expect((terminal(events)[0] as { response: { result: string } }).response.result).toContain(
             "<tool_call>call_1rollDice</tool_call>",
         );
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -622,7 +622,7 @@ describe("the callback leg", () => {
         expect(terminal(malformed.events)).toEqual([
             { type: "error", message: "The cbs callback answered a value that is not a string" },
         ]);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -669,16 +669,16 @@ describe("the callback leg", () => {
         expect(started.ok).toBe(true);
         const events = readAll((started as { stream: ReadableStream<Uint8Array> }).stream);
         await vi.advanceTimersByTimeAsync(10);
-        expect(registry.liveIds()).toHaveLength(1);
+        expect(registry.liveCount()).toBe(1);
         // The timer wakes early: the clock decides. At the deadline the request ends.
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(registry.liveIds()).toHaveLength(1);
+        expect(registry.liveCount()).toBe(1);
         now += 60_001;
         await vi.advanceTimersByTimeAsync(60_000);
         expect(terminal(await events)).toEqual([
             { type: "error", message: "The client did not answer the mcpTool callback in time" },
         ]);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         vi.useRealTimers();
         await registry.dispose();
     });
@@ -752,7 +752,7 @@ describe("the lifecycle", () => {
             error: "The client went away",
         });
         await sleep(5);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         expect(calls).toHaveLength(0);
         await registry.dispose();
     });
@@ -783,7 +783,7 @@ describe("the lifecycle", () => {
         expect(types(events).filter((type) => type !== "log")).toEqual(["accepted", "streaming", "chunk", "error"]);
         expect(terminal(events)).toEqual([{ type: "error", message: "The client went away" }]);
         expect(upstreamSignal?.aborted).toBe(true);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -802,7 +802,7 @@ describe("the lifecycle", () => {
         const reader = started.stream.getReader();
         await reader.read();
         await reader.cancel();
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         expect(upstreamSignal?.aborted).toBe(true);
         await registry.dispose();
     });
@@ -823,11 +823,11 @@ describe("the lifecycle", () => {
         expect(registry.start({ ...body(), clientId: "client-b" }, new AbortController().signal)).toMatchObject({
             ok: true,
         });
-        expect(registry.liveIds()).toHaveLength(MAX_REQUESTS_PER_CLIENT + 1);
+        expect(registry.liveCount()).toBe(MAX_REQUESTS_PER_CLIENT + 1);
 
         registry.pause("The server data is being replaced");
         expect(registry.start(body(), new AbortController().signal)).toMatchObject({ ok: false, status: 503 });
-        await waitFor(() => registry.liveIds().length === 0);
+        await waitFor(() => registry.liveCount() === 0);
         for (const stream of started) {
             expect(terminal(await readAll(stream))).toEqual([
                 { type: "error", message: "The server data is being replaced" },
@@ -838,7 +838,7 @@ describe("the lifecycle", () => {
         registry.beginShutdown();
         expect(registry.start(body(), new AbortController().signal)).toMatchObject({ ok: false, status: 503 });
         await registry.dispose();
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
     });
 
     it("does not register the Claude warmer for a request that maintenance ended while its adapter was still preparing", async () => {
@@ -912,14 +912,14 @@ describe("the lifecycle", () => {
             const events = await readAll(started.stream);
             expect(terminal(events)).toEqual([{ type: "error", message: "The client went away" }]);
             expect(init.signal?.aborted).toBe(true);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
         } finally {
             controller.abort();
             release(json({ message: { content: "late answer" }, done: true }));
             await registry.dispose();
             globalThis.fetch = realFetch;
         }
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
     });
 });
 
@@ -971,7 +971,7 @@ describe("OobaLegacy over a real Node WebSocket", () => {
                 } else {
                     expect(await collectStreamingText(response.result)).toBe("Hello");
                 }
-                expect(registry.liveIds()).toEqual([]);
+                expect(registry.liveCount()).toBe(0);
             } finally {
                 await registry.dispose();
                 server.close();
@@ -994,7 +994,7 @@ describe("OobaLegacy over a real Node WebSocket", () => {
                 { type: "chunkText", value: "Hel" },
                 { type: "chunkText", value: "Hello" },
             ]);
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
             await registry.dispose();
         } finally {
             server.close();
@@ -1015,8 +1015,8 @@ describe("OobaLegacy over a real Node WebSocket", () => {
             expect((terminal(closed.events)[0] as { message: string }).message).toMatch(
                 /closed before the stream ended/,
             );
-            expect(registry.liveIds()).toEqual([]);
-            expect(registry2.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
+            expect(registry2.liveCount()).toBe(0);
             await registry.dispose();
             await registry2.dispose();
         } finally {
@@ -1279,7 +1279,7 @@ describe("a chat's request and its binding", () => {
             problems: [{ field: "personaId", reason: "gone" }, { field: "review" }],
         });
         expect(calls).toHaveLength(1);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
 
         // No chat: the ids are the caller's (the tab's selection), as before.
         const free = await run(registry, body({}, context({ personaId: "b" })));
@@ -1342,7 +1342,7 @@ describe("a chat's request and its binding", () => {
         });
         expect(unwatched).toBe(4);
         expect(calls).toHaveLength(1);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 
@@ -1385,7 +1385,7 @@ describe("a chat's request and its binding", () => {
         });
         expect(unwatched).toBe(1);
         expect(calls).toHaveLength(0);
-        expect(registry.liveIds()).toEqual([]);
+        expect(registry.liveCount()).toBe(0);
         await registry.dispose();
     });
 });

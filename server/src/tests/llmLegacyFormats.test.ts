@@ -1041,7 +1041,7 @@ describe("Horde's first byte", () => {
             controller.abort();
             expect(seen.map((entry) => entry[0])).toEqual(["begin", "finish"]);
             expect((seen[1][2] as { status: string }).status).toBe("aborted");
-            expect(registry.liveIds()).toEqual([]);
+            expect(registry.liveCount()).toBe(0);
             // The body ends after the request did: its interpretation reports nothing.
             release();
             await vi.advanceTimersByTimeAsync(6000);
