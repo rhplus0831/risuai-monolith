@@ -132,7 +132,7 @@ type TokenFunctions = {
     parse(value: string): { seq: number; revision: number } | null;
 };
 
-type ChatRow = { seq: number; revision: number; meta: string };
+type ChatRow = { seq: number; revision: number };
 type SummaryRow = Omit<CheckpointSummary, "revision" | "preview"> & {
     seq: number;
     revision: number;
@@ -205,7 +205,15 @@ export function createCheckpointTables(
     memoryRows: (chatSeq: number, kind: MemoryRecordKind) => Iterable<{ id: string; data: string }>,
 ) {
     db.exec(CHECKPOINT_SCHEMA_SQL);
-    const selectChat = db.prepare("SELECT seq, revision, meta FROM chats WHERE characterId = ? AND id = ?");
+    const selectChat = db.prepare("SELECT seq, revision FROM chats WHERE characterId = ? AND id = ?");
+    const selectChatMeta = db.prepare("SELECT meta FROM chats WHERE seq = ?");
+
+    // Only staging a capture and composing a restore need the full chat metadata.
+    function readChatMeta(seq: number) {
+        const { meta } = selectChatMeta.get(seq) as { meta: string };
+        return JSON.parse(meta) as Record<string, unknown>;
+    }
+
     const selectMessages = db.prepare("SELECT id, data FROM messages WHERE chatSeq = ? ORDER BY position");
     const selectLastMessages = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC LIMIT 2");
     const countMessages = db.prepare("SELECT COUNT(*) AS count FROM messages WHERE chatSeq = ?");
@@ -339,7 +347,7 @@ export function createCheckpointTables(
         };
         const putRowPages = (rows: Iterable<{ id: string; data: string }>, rowText: (data: string) => string) =>
             cutRowPages(rows, rowText, putPage);
-        const meta = JSON.parse(chat.meta) as Record<string, unknown>;
+        const meta = readChatMeta(chat.seq);
         const lastRows = selectLastMessages.all(chat.seq) as { data: string }[];
         const preview: CheckpointPreview = {
             messages: lastRows.reverse().map((row) => {
@@ -536,7 +544,7 @@ export function createCheckpointTables(
             if (!checkpoint) {
                 return null;
             }
-            const meta = JSON.parse(chat.meta) as Record<string, unknown>;
+            const meta = readChatMeta(chat.seq);
             const fields = JSON.parse(checkpoint.fields) as Record<string, string>;
             // Checkpoints never capture custom metadata, so keep its current values on every load.
             const entries = Object.entries(meta).filter(([key]) => !Object.hasOwn(CHECKPOINT_CHAT_FIELDS, key));

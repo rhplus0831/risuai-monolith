@@ -9,9 +9,9 @@ import { createHash } from "node:crypto";
  */
 
 /** A page holds at most this many rows. */
-export const MAX_PAGE_ROWS = 64;
+const MAX_PAGE_ROWS = 64;
 /** A page ends at the row that brings its counted bytes to this many or more. */
-export const MAX_PAGE_BYTES = 1024 * 1024;
+const MAX_PAGE_BYTES = 1024 * 1024;
 
 /** A page's address: the SHA-256 of its text as UTF-8, in hex. */
 export function contentPageHash(text: string): string {
