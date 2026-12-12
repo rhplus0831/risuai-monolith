@@ -79,9 +79,10 @@
 - The save cycle flushes pending deltas before its first dispatch, including conservative `sent` marks for every batch
   in that cycle. Creates alone wait for IndexedDB, bounded to 200 ms by `waitForCreateJournal`; chat prefixes also
   require [split confirmation](#split-confirmation).
-- Later outcomes and changes outside a cycle use the 500 ms journal timer unless a pre-dispatch flush comes first.
-  `visibilitychange` to hidden and `pagehide` flush even during a running save, including deferred large values. See
-  `flushJournal` for throttling and size handling.
+- Later outcomes and changes outside a cycle use the 500 ms journal timer. After a failed transaction automatic retries
+  start at 1 s and double up to 30 s until a write commits. Pre-dispatch and split confirmation flushes can still run
+  immediately. `visibilitychange` to hidden and `pagehide` flush even during a running save, including deferred large
+  values. See `flushJournal` for throttling and size handling.
 - On [restore halt](live-updates.md#restore-halt), `captureRestoreJournal` synchronously captures the record, chat and
   order views plus pending conflict drafts before any write settles. `writeRestoreJournal` persists the snapshot under
   its old epochs outside the normal queue. Late answers and lifecycle handlers cannot replace it. The next boot drafts

@@ -68,13 +68,17 @@ const sent = (text: string | null, baseRevision: string | null, inDoubt = false)
     inDoubt,
 });
 
-async function boot(startJournal = true) {
-    vi.resetModules();
+function captureListeners() {
     const capture = (name: string, listener: EventListenerOrEventListenerObject | null) => {
         if (listener) listeners.set(name, [...(listeners.get(name) ?? []), listener]);
     };
     vi.spyOn(window, "addEventListener").mockImplementation(capture);
     vi.spyOn(document, "addEventListener").mockImplementation(capture);
+}
+
+async function boot(startJournal = true) {
+    vi.resetModules();
+    captureListeners();
     const h = await bootMutations((fake) => {
         server.current = fake;
     });
@@ -264,6 +268,62 @@ afterEach(async () => {
 });
 
 describe("resource save journal", () => {
+    it("marks the boot records together and looks up each character once for the first journal flush", async () => {
+        vi.resetModules();
+        captureListeners();
+        const records = await import("../records.svelte");
+        const sync = await import("../resourceSync.svelte");
+        journal = (await import("../draftJournal")).pageDraftJournal();
+        expect(await journal.start()).toBe(true);
+        const characters = Array.from({ length: 24 }, (_, i) => ({ chaId: `c${i}`, name: "name" }));
+        sync.seedResources({
+            epoch: "e",
+            kinds: { characters: characters.map((data, i) => ({ id: data.chaId, revision: `e:${i + 1}:1`, data })) },
+        });
+        records.initializeRecords({ characters });
+        const clock = vi.spyOn(Date, "now");
+        sync.startResourceSync();
+        const clockReads = clock.mock.calls.length;
+        clock.mockRestore();
+        let lookups = 0;
+        vi.spyOn(records, "characterData").mockReturnValue(
+            new Proxy(records.characterData(), {
+                get(target, key) {
+                    if (typeof key === "string" && /^\d+$/.test(key)) lookups++;
+                    return Reflect.get(target, key);
+                },
+            }),
+        );
+        expect(await flushJournal()).toEqual([]);
+        sync.stopResourceSync();
+        expect(lookups).toBe(characters.length);
+        // A blocker check reads the clock per wait mark. One sweep keeps startup linear.
+        expect(clockReads).toBeLessThan(5 * (characters.length + records.RECORD_KINDS.length));
+    });
+
+    it("backs off uncommitted automatic writes while preserving immediate hide flushes and restarting on success", async () => {
+        const { fake, settings } = await boot();
+        fake.holdNextBatch = true;
+        const attempts = vi
+            .spyOn(journal, "write")
+            .mockResolvedValue({ committed: false, writes: ["failed"], drafts: [] });
+        settings.ui.theme = "first";
+        await vi.advanceTimersByTimeAsync(500);
+        expect(attempts).toHaveBeenCalledTimes(1);
+        expect(fake.releaseBatch).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(attempts).toHaveBeenCalledTimes(3);
+        settings.ui.theme = "next";
+        await vi.advanceTimersByTimeAsync(500);
+        expect(attempts).toHaveBeenCalledTimes(3);
+        attempts.mockRestore();
+        await flushJournal();
+        expect(JSON.parse((await layers(UI)).latest.text).theme).toBe("next");
+        settings.ui.theme = "later";
+        await vi.advanceTimersByTimeAsync(500);
+        expect(JSON.parse((await layers(UI)).latest.text).theme).toBe("later");
+    });
+
     it.each([false, true])("keeps A and newer B through acknowledgement (lost answer: %s)", async (lost) => {
         const { fake, settings } = await boot();
         const base = fake.record("ui", "main")!;

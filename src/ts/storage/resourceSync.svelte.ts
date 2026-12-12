@@ -700,7 +700,8 @@ function captureRecordConflict(key: string, op?: PendingOp, gone = false): Draft
     if (!view) return;
     const [kind, id] = key.split("\u0000");
     const base = persisted.get(key);
-    const text = journalProjection(key, kind, id)?.text ?? null;
+    const character = kind === RESOURCE_KIND.characters ? findMirrorCharacter(id) : undefined;
+    const text = journalProjection(key, kind, id, character)?.text ?? null;
     const doubt = inDoubt.get(key);
     const refusal = quarantinedRecords.get(key);
     const sent = doubt
@@ -763,6 +764,8 @@ let journalQueue: Promise<void> = Promise.resolve();
 let journalOff = false;
 let journalTimer: ReturnType<typeof setTimeout> | null = null;
 let journalDeadline = 0;
+let journalBackoff = 0;
+let journalRetryAt = 0;
 const LARGE_JOURNAL_BYTES = 256 * 1024;
 const LARGE_JOURNAL_INTERVAL_MS = 5000;
 const JOURNAL_CREATE_WAIT_MS = 200;
@@ -790,8 +793,9 @@ function scheduleJournal(delay = DEBOUNCE_MS) {
     if (halted || journalOff || !hasJournalPending()) {
         return;
     }
-    const deadline = Date.now() + delay;
-    if (journalTimer && journalDeadline <= deadline) {
+    const now = Date.now();
+    const deadline = Math.max(now + delay, journalRetryAt);
+    if (journalTimer && journalDeadline >= journalRetryAt && journalDeadline <= deadline) {
         return;
     }
     if (journalTimer) {
@@ -805,7 +809,7 @@ function scheduleJournal(delay = DEBOUNCE_MS) {
             return;
         }
         void flushJournal();
-    }, delay);
+    }, deadline - now);
 }
 
 function queueJournalRecord(key: string, invalidateProjection = false) {
@@ -843,7 +847,7 @@ function journalProjection(
     key: string,
     kind: string,
     id: string,
-    character = kind === RESOURCE_KIND.characters ? findMirrorCharacter(id) : undefined,
+    character: character | groupChat | undefined,
 ): Projection | undefined {
     const cached = journalView(key)?.projection;
     if (cached && cached.generation === (dirty.get(key) ?? acked.get(key) ?? 0) && cached.character === character) {
@@ -864,6 +868,21 @@ const journalOperation = (text: string | null, baseRevision: string | null): Rec
     text,
 });
 
+/** One synchronous pass. Only build an index when the pass can need multiple lookups. */
+function journalCharacterLookup(size: number): typeof findMirrorCharacter {
+    if (size < 2) return findMirrorCharacter;
+    let index: Map<string, character | groupChat> | undefined;
+    return (id) => {
+        if (!index) {
+            index = new Map();
+            for (const character of characterData() as unknown as (character | groupChat)[]) {
+                index.set(character.chaId, character);
+            }
+        }
+        return index.get(id);
+    };
+}
+
 /**
  * Record intent, separately from sendable operations: a blocked delete, a removed in-doubt create,
  * and a revert behind a sent write still belong here. This never takes or settles chat work.
@@ -872,10 +891,10 @@ const journalOperation = (text: string | null, baseRevision: string | null): Rec
  * move newer intent to the base we will send; refusal replaces sent until an edit or Retry releases
  * it, and acceptance of a remote copy removes discarded intent.
  */
-function refreshJournalRecord(key: string, view: JournalRecordView) {
+function refreshJournalRecord(key: string, view: JournalRecordView, lookup: typeof findMirrorCharacter) {
     const [kind, id] = key.split("\u0000");
     const current = persisted.get(key);
-    let projection = journalProjection(key, kind, id);
+    let projection = journalProjection(key, kind, id, kind === RESOURCE_KIND.characters ? lookup(id) : undefined);
     if (
         kind === RESOURCE_KIND.characters &&
         projection &&
@@ -1028,12 +1047,13 @@ function flushJournal(onHide = false): Promise<void> {
             const drafts = [...conflictDrafts.values()];
             let nextDelay = Infinity;
             const now = Date.now();
+            const lookup = journalCharacterLookup(journalPending.size);
             for (const key of journalPending) {
                 const view = journalRecords.get(key)!;
                 const written = { ...view.written };
                 let largeWriteAt = view.largeWriteAt;
                 recordChanges.push({ key, view, written });
-                refreshJournalRecord(key, view);
+                refreshJournalRecord(key, view, lookup);
                 const desired = view.desired;
                 const values = Object.values(desired).filter((value) => value !== undefined);
                 const tooLarge =
@@ -1149,6 +1169,8 @@ function flushJournal(onHide = false): Promise<void> {
                 if (halted) return;
                 const outcomes = result.writes;
                 if (result.committed) {
+                    journalBackoff = 0;
+                    journalRetryAt = 0;
                     for (const item of recordChanges) {
                         item.view.written = item.written;
                         item.view.largeWriteAt = item.largeWriteAt;
@@ -1162,6 +1184,9 @@ function flushJournal(onHide = false): Promise<void> {
                             .catch((error) => console.warn("[Save journal]", error));
                     }
                 } else {
+                    // Delay automatic retries only. A dispatch, split barrier or hide still flushes immediately.
+                    journalBackoff = Math.min(MAX_BACKOFF_MS, (journalBackoff || DEBOUNCE_MS) * 2);
+                    journalRetryAt = Date.now() + journalBackoff;
                     for (const { key } of recordChanges) journalPending.add(key);
                 }
                 for (const item of chatWrites) {
@@ -1229,8 +1254,9 @@ type RestoreJournalItem = {
  */
 function captureRestoreJournal(): RestoreJournalItem[] {
     const snapshot: RestoreJournalItem[] = [];
+    const lookup = journalCharacterLookup(journalRecords.size);
     for (const [key, view] of journalRecords) {
-        refreshJournalRecord(key, view);
+        refreshJournalRecord(key, view, lookup);
         if (
             !journalWritingRecords.has(key) &&
             !RECORD_JOURNAL_LAYERS.some((name) => view.desired[name] || view.written[name])
@@ -1558,7 +1584,7 @@ export function onPluginStorageDiscarded(listener: PluginStorageDiscardListener)
     };
 }
 
-function markKey(key: string) {
+function markKey(key: string, initial = false) {
     generation += 1;
     dirty.set(key, generation);
     noteWait(`record:${key}`, generation);
@@ -1567,7 +1593,9 @@ function markKey(key: string) {
         notifyRefusals();
     }
     permanentError = null;
-    schedule();
+    // During boot arm the timers on the first mark. The final membership mark checks
+    // blockers for the whole set, preserving the order of journal entries.
+    if (!initial || !timer) schedule();
     queueJournalRecord(key);
 }
 
@@ -3088,7 +3116,7 @@ function collectOperations(): {
         if (!captured.has(key) || recordQuarantine(key)) {
             continue;
         }
-        const projection = journalProjection(key, collection, SINGLETON_RESOURCE_ID);
+        const projection = journalProjection(key, collection, SINGLETON_RESOURCE_ID, undefined);
         queueJournalRecord(key);
         if (resendInDoubt(key, collection, SINGLETON_RESOURCE_ID, projection?.text)) {
             continue;
@@ -7437,10 +7465,10 @@ export function startResourceSync() {
         membership: markMembership,
     });
     for (const collection of COLLECTIONS) {
-        markKey(collectionKey(collection));
+        markKey(collectionKey(collection), true);
     }
     for (const character of characterData()) {
-        markKey(characterKey(character.chaId as string));
+        markKey(characterKey(character.chaId as string), true);
     }
     markMembership();
 }
