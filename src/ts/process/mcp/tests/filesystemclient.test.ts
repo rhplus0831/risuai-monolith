@@ -282,6 +282,23 @@ describe("filesystem tool advertisement", () => {
     });
 });
 
+describe("filesystem text reads", () => {
+    it("returns complete multibyte text without a truncation notice", async () => {
+        const text = "서울 🌙";
+        const { client } = await openClient({ "notes.txt": text });
+        expect(await client.callTool("fs_read_file", { path: "notes.txt" })).toEqual([{ type: "text", text }]);
+    });
+
+    it("reports the byte length of a truncated multibyte text file", async () => {
+        const prefix = "é".repeat(50_000);
+        const { client } = await openClient({ "notes.txt": prefix + "é" });
+        const [reply] = await client.callTool("fs_read_file", { path: "notes.txt" });
+        if (reply.type !== "text") throw new Error("Expected a text reply");
+        expect(reply.text.split("\n")[0]).toBe("Content truncated (showing 100000 of 100002 remaining bytes)");
+        expect(reply.text.endsWith(prefix)).toBe(true);
+    });
+});
+
 describe("filesystem image reads", () => {
     it.each([
         ["book.pdf", ""],

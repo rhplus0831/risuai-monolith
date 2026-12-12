@@ -383,20 +383,9 @@ export class FileSystemClient extends MCPClientLike {
     }
 
     private async readFileAsText(file: File, offset: number, limit: number): Promise<RPCToolCallContent[]> {
-        let content: string;
-
-        if (offset === 0 && file.size <= limit) {
-            // Read entire file
-            content = await file.text();
-        } else {
-            // Read partial file
-            const endOffset = Math.min(offset + limit, file.size);
-            const slice = file.slice(offset, endOffset);
-            content = await slice.text();
-        }
-
-        // Check if content was truncated
-        const wasTruncated = offset + content.length < file.size;
+        const chunk = offset === 0 && file.size <= limit ? file : file.slice(offset, offset + limit);
+        const content = await chunk.text();
+        const wasTruncated = offset + chunk.size < file.size;
         const info: string[] = [];
 
         if (offset > 0) {
@@ -404,7 +393,7 @@ export class FileSystemClient extends MCPClientLike {
         }
 
         if (wasTruncated) {
-            info.push(`Content truncated (showing ${content.length} of ${file.size - offset} remaining bytes)`);
+            info.push(`Content truncated (showing ${chunk.size} of ${file.size - offset} remaining bytes)`);
         }
 
         const result = info.length > 0 ? `${info.join(", ")}\n\n${content}` : content;
