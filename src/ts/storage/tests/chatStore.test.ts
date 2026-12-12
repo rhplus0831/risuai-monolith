@@ -1086,25 +1086,44 @@ describe("taking chat work", () => {
         { tags: ["slow"], timeout: 120_000 },
         async () => {
             const { chat, characterStore } = await boot();
+            // Count CPU time so a descheduled worker doesn't make one queue look more expensive.
+            const cpuUsage =
+                process.platform !== "sunos" && typeof process.threadCpuUsage === "function"
+                    ? process.threadCpuUsage
+                    : process.cpuUsage;
+            let sample = 0;
 
             function timeCreates(count: number) {
-                const chaId = `bulk-${count}`;
+                const chaId = `bulk-${sample++}`;
                 const chats = Array.from({ length: count }, (_, index) => emptyChat(`chat-${index}`));
                 characterStore.addCharacter({ chaId, type: "character", name: chaId, chats });
-                const creating = new Set([chaId]);
-                const start = performance.now();
-                const work = chat.takeChatWork(creating);
-                const elapsed = performance.now() - start;
-                expect(work.groups.map(({ chatId }) => chatId)).toEqual(chats.map(({ id }) => id));
-                chat.forgetCharacterChats(chaId);
-                return elapsed;
+                try {
+                    const creating = new Set([chaId]);
+                    const start = cpuUsage();
+                    const work = chat.takeChatWork(creating);
+                    const { user, system } = cpuUsage(start);
+                    expect(work.groups.map(({ chatId }) => chatId)).toEqual(chats.map(({ id }) => id));
+                    return user + system;
+                } finally {
+                    // Retire the in-flight groups as well as the character and its held chats.
+                    characterStore.applySyncedCharacter(chaId, null);
+                    characterStore.repairCharacterOrder();
+                }
             }
 
-            timeCreates(30);
-            timeCreates(300);
-            const small = timeCreates(1_000);
-            const large = timeCreates(3_000);
-            expect(large / small).toBeLessThan(5);
+            // Warm both sizes in both orders. Alternate the measured pairs to spread compilation and GC.
+            const small = { count: 1_000, micros: [] as number[] };
+            const large = { count: 3_000, micros: [] as number[] };
+            const warmupPairs = 2;
+            for (let pair = 0; pair < warmupPairs + 5; pair++) {
+                for (const queue of pair % 2 ? [large, small] : [small, large]) {
+                    const elapsed = timeCreates(queue.count);
+                    if (pair >= warmupPairs) queue.micros.push(elapsed);
+                }
+            }
+            const median = (times: number[]) => times.toSorted((a, b) => a - b)[Math.floor(times.length / 2)];
+            const ratio = median(large.micros) / median(small.micros);
+            expect(ratio, JSON.stringify({ small, large })).toBeLessThan(5);
         },
     );
 });
