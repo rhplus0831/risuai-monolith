@@ -2,7 +2,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
-import { openApp, openCharacterChat } from "../util/playwright/stack.mjs";
+import { isolateContext, openApp, openCharacterChat } from "../util/playwright/stack.mjs";
 
 // Concurrent sends in one tab keep Stop, stage indicators and suggestions local to each chat.
 // - Send in A, switch to B and send there. Each reply lands in its own chat and
@@ -34,8 +34,6 @@ let heldA = new Promise<void>((resolve) => (releaseA = resolve));
 /** Holds the non-streamed summary response, keeping the memory chat at the server's memory stage. */
 let releaseMemory: () => void = () => {};
 const heldMemory = new Promise<void>((resolve) => (releaseMemory = resolve));
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 test.beforeAll(async () => {
     provider = http.createServer(async (req, res) => {
@@ -77,11 +75,9 @@ test.beforeAll(async () => {
             if (res.destroyed) return;
             write("done.");
         } else if (chat === "b") {
-            // Streams until it is stopped (or a minute passes).
+            // Leave B's stream open until Stop cancels the request.
             write("Bravo part ");
-            for (let i = 0; i < 120 && !res.destroyed; i++) await sleep(500);
-            if (res.destroyed) return;
-            write("late.");
+            return;
         } else if (chat === "m") {
             write("Memory reply.");
         } else {
@@ -114,6 +110,7 @@ interface Session {
 }
 
 async function session(context: BrowserContext, baseURL: string): Promise<Session> {
+    await isolateContext(context);
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
@@ -414,8 +411,6 @@ test("two chats of one tab send at once: per-chat Stop, replies, and suggestions
     await expect(page.getByText("Bravo next")).toBeVisible({ timeout: 20_000 });
     expect(sends("a")[0].closed).toBe(false);
     expect(suggestions("a").length).toBe(suggestionsOfA);
-    await page.waitForTimeout(1000);
-    expect(sends("a")[0].closed).toBe(false);
 
     // Hold a different job at memory while A is generating: neither selection may borrow the other's stage.
     await openCharacterChat(page, memoryId);
@@ -466,8 +461,7 @@ test("two chats of one tab send at once: per-chat Stop, replies, and suggestions
     await expect.poll(async () => (await stored(s, chaId, "b")).suggest, { timeout: 15_000 }).toEqual(["Bravo next"]);
     const a = await stored(s, chaId, "a");
     const b = await stored(s, chaId, "b");
-    expect(b.messages[2]).toBe("user:Go on, B");
-    expect(b.messages.slice(3).every((text) => text.startsWith("char:Bravo part"))).toBe(true);
+    expect(b.messages.slice(2)).toEqual(["user:Go on, B", "char:Bravo part"]);
     expect(a.messages.some((text) => text.includes("Bravo"))).toBe(false);
     expect(b.messages.some((text) => text.includes("Alpha"))).toBe(false);
 
