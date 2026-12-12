@@ -1,8 +1,8 @@
 import { get } from "svelte/store";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, expect, vi } from "vitest";
+import type { DraftJournal } from "src/ts/storage/draftJournal";
+import { expect, vi } from "vitest";
 import { loreBudgetTerminal } from "src/ts/process/tests/loreBudgetStopFixture";
-import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
+import { afterDraftBrowser, driveDraftIO, installDraftBrowser, setDraftClock } from "./draftBrowser";
 import { FakeResourceServer } from "src/ts/storage/tests/fakeResourceServer";
 import type { ChatGroup } from "../../../../shared/chats";
 import type { Chat } from "../../../../shared/database";
@@ -50,23 +50,16 @@ export let mount: typeof import("svelte").mount;
 export let tick: typeof import("svelte").tick;
 export let unmount: typeof import("svelte").unmount;
 export let selectChat: typeof import("src/ts/storage/chatStore.svelte").selectChat;
-let pageDraftJournal: typeof import("src/ts/storage/draftJournal").pageDraftJournal;
+let currentJournal: DraftJournal | undefined;
 let createHttpJob: typeof import("src/ts/network/generationJobs").createGenerationJob;
 let screen: ReturnType<typeof mount> | undefined;
-const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-const originalComposerGlobals = new Map(
-    ["indexedDB", "IDBKeyRange", "WebSocket"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
-);
 
 export async function drive<T>(promise: Promise<T>): Promise<T> {
-    let done = false;
-    const result = promise.finally(() => {
-        done = true;
-    });
-    for (let step = 0; !done && step < 2000; step++) await vi.advanceTimersByTimeAsync(1);
-    expect(done, "I/O completed under the controlled clock").toBe(true);
-    flushSync();
-    return result;
+    try {
+        return await driveDraftIO(promise);
+    } finally {
+        flushSync();
+    }
 }
 
 export async function until(check: () => boolean) {
@@ -90,23 +83,22 @@ export function setupComposerTests(handles: ComposerMocks["io"], transcriptContr
     ])
         vi.doMock(child, () => ({ default: () => {} }));
 
-    afterEach(async () => {
+    afterDraftBrowser(async () => {
         const { loreBudgetStopDialog } = await import("src/ts/stores.svelte");
         while (get(loreBudgetStopDialog)) get(loreBudgetStopDialog)!.resolve("close");
-        if (screen) await unmount(screen);
-        screen = undefined;
-        await drive(pageDraftJournal().close());
-        document.body.innerHTML = "";
-        vi.clearAllTimers();
-        vi.useRealTimers();
-        vi.restoreAllMocks();
-        for (const [name, descriptor] of originalComposerGlobals) {
-            if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-            else Reflect.deleteProperty(globalThis, name);
-        }
-        if (originalLocks) Object.defineProperty(navigator, "locks", originalLocks);
-        else Reflect.deleteProperty(navigator, "locks");
+        await closeComposer();
     });
+}
+
+async function closeComposer() {
+    try {
+        if (screen) await unmount(screen);
+    } finally {
+        screen = undefined;
+        if (currentJournal) await drive(currentJournal.close());
+        currentJournal = undefined;
+        document.body.innerHTML = "";
+    }
 }
 
 export async function mountComposer({
@@ -129,10 +121,7 @@ export async function mountComposer({
     // Clearing the old page's timers also resets the fake clock; retain its time across reload.
     const pageTime = reload ? Date.now() : 1_700_000_000_000;
     if (reload) {
-        await unmount(screen!);
-        screen = undefined;
-        await drive(pageDraftJournal().close());
-        document.body.innerHTML = "";
+        await closeComposer();
         vi.clearAllTimers();
     }
     // On reload, keep IndexedDB and the server but discard every client module, including the composer.
@@ -156,19 +145,17 @@ export async function mountComposer({
     transcript.setHolding = null;
     transcript.setRevealing = null;
     transcript.rows = renderTranscript ? { clicked: () => {} } : undefined;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.setSystemTime(pageTime);
-    if (!reload) {
-        vi.stubGlobal("indexedDB", new IDBFactory());
-        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-        Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
+    if (reload) setDraftClock(pageTime);
+    else {
+        installDraftBrowser(pageTime);
         sessionStorage.clear();
         io.server = new FakeResourceServer();
         io.server.epoch = "11111111-2222-4333-8444-555555555555";
     }
     // The fixture, UI and Svelte runtime must all belong to the newly imported module graph.
     ({ flushSync, mount, tick, unmount } = await import("svelte"));
-    ({ pageDraftJournal } = await import("src/ts/storage/draftJournal"));
+    const journal = (await import("src/ts/storage/draftJournal")).pageDraftJournal();
+    currentJournal = journal;
     const { installFlatDatabaseWithChats } = await import("src/ts/storage/tests/installFlatDatabase");
     const chatStore = await import("src/ts/storage/chatStore.svelte");
     const { seedChats } = chatStore;
@@ -228,7 +215,6 @@ export async function mountComposer({
     selectCharacter(characterId);
     selectChat(characterId, "a");
     selection.chatOpen = true;
-    const journal = pageDraftJournal();
     await drive(journal.putComposer(b, { input: "B from a previous page", translate: "", files: [] }));
     const { default: DefaultChatScreen } = await import("../DefaultChatScreen.svelte");
     const target = document.createElement("div");

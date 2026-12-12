@@ -1,9 +1,8 @@
 import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "src/ts/storage/tests/fakeResourceServer";
-import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
+import { afterDraftBrowser, driveDraftIO, installScreenJournal } from "./tests/draftBrowser";
 import type { ChatsControl } from "./tests/ChatsStub.svelte";
 
 const io = vi.hoisted(() => ({
@@ -89,23 +88,15 @@ for (const child of [
 
 import { language } from "src/lang";
 import { appendMessage, forgetCharacter, selectChat } from "src/ts/storage/chatStore.svelte";
-import { pageDraftJournal } from "src/ts/storage/draftJournal";
+import * as drafts from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { memoPanelOpen } from "src/ts/stores.svelte";
 
-const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+let journal: drafts.DraftJournal | undefined;
 let target: HTMLElement;
-let component: ReturnType<typeof mount>;
-
-async function settle<T>(promise: Promise<T>): Promise<T> {
-    let done = false;
-    const result = promise.finally(() => (done = true));
-    for (let step = 0; !done && step < 2000; step++) await vi.advanceTimersByTimeAsync(1);
-    expect(done, "IndexedDB work completed under the controlled clock").toBe(true);
-    return result;
-}
+let component: ReturnType<typeof mount> | undefined;
 
 async function until(check: () => boolean) {
     // The first capture loads the image module through Vitest's runner, outside the fake clock.
@@ -141,11 +132,7 @@ const chat = (id: string, count: number) => ({
 
 beforeEach(async () => {
     memoPanelOpen.set(false);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.setSystemTime(2000);
-    vi.stubGlobal("indexedDB", new IDBFactory());
-    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-    Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
+    journal = installScreenJournal(drafts);
     io.rowClicks.length = 0;
     io.rowSubmits.length = 0;
     io.rendered = null;
@@ -180,7 +167,8 @@ beforeEach(async () => {
     selectCharacter("c");
     selectChat("c", "k");
     selection.chatOpen = true;
-    await settle(pageDraftJournal().start());
+    await driveDraftIO(journal.start());
+    expect(journal.enabled, "The page has an open draft journal").toBe(true);
     const { default: DefaultChatScreen } = await import("./DefaultChatScreen.svelte");
     target = document.createElement("div");
     document.body.append(target);
@@ -190,23 +178,21 @@ beforeEach(async () => {
     flushSync();
 });
 
-afterEach(async () => {
+afterDraftBrowser(async () => {
     memoPanelOpen.set(false);
-    if (component) await unmount(component);
-    // The journal owns an IndexedDB connection beyond the component's lifetime.
-    await settle(pageDraftJournal().close());
+    try {
+        if (component) await unmount(component);
+    } finally {
+        component = undefined;
+        if (journal) await driveDraftIO(journal.close());
+        journal = undefined;
+    }
     // Queued appends would block the next fixture's window reads under the same chat IDs.
     forgetCharacter("c");
     target?.remove();
     document.head.querySelectorAll("style").forEach((style) => {
         if (style.textContent?.includes(".screenshot-selecting")) style.remove();
     });
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (locks) Object.defineProperty(navigator, "locks", locks);
-    else Reflect.deleteProperty(navigator, "locks");
 });
 
 const click = (element: Element | null | undefined, init: MouseEventInit = {}) => {
@@ -364,7 +350,7 @@ it("restores a detached window by its last message after capturing the fully loa
             },
         ],
     });
-    expect(await settle(store.loadChatWindow(ref, { startIndex: 1, limit: 2 }))).toBe(true);
+    expect(await driveDraftIO(store.loadChatWindow(ref, { startIndex: 1, limit: 2 }))).toBe(true);
     flushSync();
     expect(io.readProps!().messages.at(-1)?.chatId).toBe("k-2");
     read.mockResolvedValueOnce({ epoch, items: [], chats: [{ ...body, data: full }] });
@@ -558,8 +544,8 @@ it("captures nothing when the screen is destroyed while its rows render", async 
     openSelection();
     click(barButton(language.screenshotCaptureAll));
     await paint.started;
-    await unmount(component);
-    component = undefined!;
+    await unmount(component!);
+    component = undefined;
     paint.release();
     await until(() => io.alertClear.mock.calls.length === 1);
     expect(io.plan).not.toHaveBeenCalled();

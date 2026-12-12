@@ -1,8 +1,7 @@
 import { flushSync, mount, unmount } from "svelte";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { GenerationProgressEntry } from "../../../shared/events.ts";
-import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
+import { afterDraftBrowser, driveDraftIO, installScreenJournal } from "./tests/draftBrowser";
 import type { ChatsControl } from "./tests/ChatsStub.svelte";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -46,7 +45,7 @@ import { resetJobStages } from "src/ts/process/tests/resetJobStages";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { isLocalSend } from "src/ts/process/localSends";
 import { selectChat } from "src/ts/storage/chatStore.svelte";
-import { pageDraftJournal } from "src/ts/storage/draftJournal";
+import * as drafts from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -63,24 +62,12 @@ const entry: GenerationProgressEntry = {
     at: 2000,
     stage: "preparing",
 };
-const locks = Object.getOwnPropertyDescriptor(navigator, "locks");
+let journal: drafts.DraftJournal | undefined;
 let target: HTMLElement;
-let component: ReturnType<typeof mount>;
-
-async function settle<T>(promise: Promise<T>): Promise<T> {
-    let done = false;
-    const result = promise.finally(() => (done = true));
-    for (let step = 0; !done && step < 2000; step++) await vi.advanceTimersByTimeAsync(1);
-    expect(done, "IndexedDB work completed under the controlled clock").toBe(true);
-    return result;
-}
+let component: ReturnType<typeof mount> | undefined;
 
 beforeEach(async () => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.setSystemTime(2000);
-    vi.stubGlobal("indexedDB", new IDBFactory());
-    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-    Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
+    journal = installScreenJournal(drafts);
     resetGenerationProgress();
     resetJobStages();
     resetChatStatusForTests();
@@ -131,7 +118,8 @@ beforeEach(async () => {
     selectCharacter("c");
     selectChat("c", "k");
     selection.chatOpen = true;
-    await settle(pageDraftJournal().start());
+    await driveDraftIO(journal.start());
+    expect(journal.enabled, "The page has an open draft journal").toBe(true);
     const { default: DefaultChatScreen } = await import("./DefaultChatScreen.svelte");
     target = document.createElement("div");
     document.body.append(target);
@@ -179,21 +167,19 @@ it("keeps the new chat's composer translation pending when an earlier /speak fin
     expect(target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!.value).toBe("Translated draft");
 });
 
-afterEach(async () => {
-    if (component) await unmount(component);
-    // The journal owns an IndexedDB connection beyond the component's lifetime.
-    await settle(pageDraftJournal().close());
+afterDraftBrowser(async () => {
+    try {
+        if (component) await unmount(component);
+    } finally {
+        component = undefined;
+        if (journal) await driveDraftIO(journal.close());
+        journal = undefined;
+    }
     target?.remove();
     resetGenerationProgress();
     resetJobStages();
     resetChatStatusForTests();
     followedJobs.set(new Map());
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (locks) Object.defineProperty(navigator, "locks", locks);
-    else Reflect.deleteProperty(navigator, "locks");
 });
 
 it("shows Stop-other with the foreign job's stage and hides it for this tab, another chat, removal, or an own Stop", () => {
