@@ -441,7 +441,7 @@ describe("the step editor", () => {
         expect(stepsOf("b")).toHaveLength(1);
     });
 
-    it("moves a step by its id, with the ends' buttons disabled, and removes one after the dialog on the list as it is then; never the last step", async () => {
+    it("moves and removes steps by id across a reload and keeps the last step", async () => {
         const page = render();
         threeSteps();
         expect(boxes(page)).toEqual(["s1", "s2", "s3"]);
@@ -456,7 +456,7 @@ describe("the step editor", () => {
         expect(boxes(page)).toEqual(["s2", "s3", "s1"]);
         expect(stepsOf().map((step) => step.name)).toEqual(["Polish", "Final", "Draft"]);
 
-        // Remove s2 while a reload replaces every object (and drops s1): the live s2 goes.
+        // While the dialog is open a reload drops s1 and moves s2 behind s3.
         const dialog = deferred<boolean>();
         alerts.confirm.mockReturnValueOnce(dialog.promise);
         button(box(page, "s2"), STEPS.remove)!.click();
@@ -466,8 +466,8 @@ describe("the step editor", () => {
                 createTranslatorPreset("A", {
                     id: "a",
                     steps: [
-                        { id: "s2", name: "Polish", prompt: "p2", maxResponse: 20 },
                         { id: "s3", name: "Final", prompt: "p3", maxResponse: 30 },
+                        { id: "s2", name: "Polish", prompt: "p2", maxResponse: 20 },
                     ],
                 }),
             ],

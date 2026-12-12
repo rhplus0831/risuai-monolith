@@ -54,6 +54,13 @@ const SOURCE = "Hello world";
 
 type SaveEvent = { newData: string; target: "original" | "translation"; translationKey?: string };
 
+function hoverBlock() {
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: 5, clientY: 5, bubbles: true }));
+    vi.advanceTimersToNextFrame();
+    flushSync();
+    expect(document.querySelector<HTMLElement>(".partial-edit-btn-wrapper")?.style.display).toBe("flex");
+}
+
 function render(props: {
     translatedView?: boolean;
     context?: () => Promise<{ key: string; data: string } | null>;
@@ -74,7 +81,7 @@ function render(props: {
     target.appendChild(bodyRoot);
     const block = props.hovered?.(bodyRoot) ?? bodyRoot.querySelector("p")!;
     // The hover detection asks the document what is under the pointer.
-    document.elementFromPoint = () => block;
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(block);
     const saved: SaveEvent[] = [];
     const instance = mount(PartialEditController, {
         target,
@@ -106,11 +113,10 @@ function render(props: {
         query(".partial-match-selection-modal");
     /** Waits for the editor or a modal, then (unless `settle` is false) for the editor's focus and scroll timers. */
     const opened = async ({ settle = true } = {}) => {
-        // Drain async matching and Svelte bindings before waitFor's first fake-time advancement.
+        // Drain async matching and Svelte bindings before advancing the focus and scroll timers.
         await vi.advanceTimersByTimeAsync(0);
-        await vi.waitFor(() => expect(anyModal()).not.toBeNull());
+        expect(anyModal()).not.toBeNull();
         // `proceedWithEdit` focuses the textarea 10 ms after opening and scrolls its buttons 200 ms later.
-        // waitFor may already have advanced through focus; advancing both delays still reaches scroll.
         if (settle) {
             await vi.advanceTimersByTimeAsync(10);
             await vi.advanceTimersByTimeAsync(200);
@@ -125,12 +131,7 @@ function render(props: {
     };
     /** Hovers the block and clicks its edit (or delete) button, then `opened`. */
     const start = async (action: "edit" | "delete", { settle = true } = {}) => {
-        document.dispatchEvent(new MouseEvent("mousemove", { clientX: 5, clientY: 5, bubbles: true }));
-        await vi.waitFor(() => {
-            const wrapper = query<HTMLElement>(".partial-edit-btn-wrapper");
-            expect(wrapper).not.toBeNull();
-            expect(wrapper!.style.display).not.toBe("none");
-        });
+        hoverBlock();
         query<HTMLButtonElement>(`.partial-edit-btn-${action}`)!.click();
         await opened({ settle });
     };
@@ -155,11 +156,8 @@ function render(props: {
         }
         expect(window.getSelection()!.toString()).toBe(text);
         document.dispatchEvent(new Event("selectionchange"));
-        await vi.waitFor(() => {
-            const wrapper = query<HTMLElement>(".partial-edit-drag-btn-wrapper");
-            expect(wrapper).not.toBeNull();
-            expect(wrapper!.style.display).not.toBe("none");
-        });
+        await vi.advanceTimersToNextTimerAsync();
+        expect(query<HTMLElement>(".partial-edit-drag-btn-wrapper")?.style.display).toBe("flex");
         query<HTMLButtonElement>(`.partial-edit-drag-btn-wrapper .partial-edit-btn-${action}`)!.click();
         await opened();
     };
@@ -171,7 +169,7 @@ function render(props: {
     const choose = async (index: number) => {
         document.querySelectorAll<HTMLElement>(".partial-match-selection-modal .match-item")[index]!.click();
         flushSync();
-        await vi.waitFor(() => expect(query(".partial-match-selection-modal")).toBeNull());
+        expect(query(".partial-match-selection-modal")).toBeNull();
         await opened();
     };
     const confirmDelete = () => {
@@ -216,8 +214,7 @@ function render(props: {
 }
 
 beforeEach(() => {
-    // Keep hover's requestAnimationFrame real; waitFor advances the drag debounce and editor timers.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
     vi.spyOn(Element.prototype, "scrollIntoView");
     alerts.error.mockReset();
     vi.stubGlobal("IntersectionObserver", InViewObserver);
@@ -375,20 +372,24 @@ describe("PartialEditController translation writes", () => {
         expect(ui.saved).toEqual([]);
     });
 
-    it("a delete through the callback ends the confirmation whether the write is taken or refused", async () => {
-        const saveTranslation = vi.fn(async () => false);
-        const ui = render({
-            translatedView: true,
-            context: async () => ({ key: "stored:2", data: SOURCE }),
-            saveTranslation,
-        });
-        await ui.start("delete");
-        expect(ui.query(".partial-delete-modal")).not.toBeNull();
-        ui.query<HTMLButtonElement>(".partial-delete-confirm-btn")!.click();
-        await vi.waitFor(() => expect(saveTranslation).toHaveBeenCalledWith("", "stored:2"));
-        await vi.waitFor(() => expect(ui.query(".partial-delete-modal")).toBeNull());
-        expect(ui.saved).toEqual([]);
-    });
+    it.each([true, false])(
+        "closes the translated delete dialog without a fallback save when the callback returns %s",
+        async (taken) => {
+            const saveTranslation = vi.fn(async () => taken);
+            const ui = render({
+                translatedView: true,
+                context: async () => ({ key: "stored:2", data: SOURCE }),
+                saveTranslation,
+            });
+            await ui.start("delete");
+            expect(ui.query(".partial-delete-modal")).not.toBeNull();
+            ui.confirmDelete();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(saveTranslation).toHaveBeenCalledExactlyOnceWith("", "stored:2");
+            expect(ui.query(".partial-delete-modal")).toBeNull();
+            expect(ui.saved).toEqual([]);
+        },
+    );
 
     it("without a callback a translation edit is dispatched as `save` with its key and closes, as before", async () => {
         const ui = render({
@@ -645,7 +646,7 @@ describe("retained paragraph edits", () => {
     });
 });
 
-describe("the hover buttons over a dialog (crosscheck row 12)", () => {
+describe("the hover buttons over a dialog", () => {
     // The buttons live on `document.body`, above the chat screen's stacking context (`isolate`) that
     // holds the dialogs: a dialog opens with them hidden, or they would stay clickable over it.
     const wrapper = () => document.querySelector<HTMLElement>(".partial-edit-btn-wrapper");
@@ -653,10 +654,6 @@ describe("the hover buttons over a dialog (crosscheck row 12)", () => {
     beforeEach(() => {
         window.getSelection()?.removeAllRanges();
     });
-    const hover = async () => {
-        document.dispatchEvent(new MouseEvent("mousemove", { clientX: 5, clientY: 5, bubbles: true }));
-        await vi.waitFor(() => expect(wrapper()?.style.display).toBe("flex"));
-    };
 
     it("hides them when the match failure opens", async () => {
         const ui = render({
@@ -676,11 +673,12 @@ describe("the hover buttons over a dialog (crosscheck row 12)", () => {
             context: () => context.promise,
             saveTranslation: vi.fn(async () => true),
         });
-        await hover();
+        hoverBlock();
         ui.query<HTMLButtonElement>(".partial-edit-btn-edit")!.click();
-        await hover();
+        hoverBlock();
         context.resolve(null);
-        await vi.waitFor(() => expect(ui.query(".partial-match-failed-modal")).not.toBeNull());
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ui.query(".partial-match-failed-modal")).not.toBeNull();
         expect(wrapper()!.style.display).toBe("none");
     });
 });
