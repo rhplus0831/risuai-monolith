@@ -1220,9 +1220,9 @@ describe("the shared pool", () => {
 });
 
 describe("the watchdog on a controlled busy time", () => {
+    // A watchdog timeout leaves the pool empty, so each case warms it before controlling the clock.
     const graced = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 50, syncHostTimeoutMs: LONG_MS });
     const givingUp = makePool({ size: 1, maxSize: 1, watchdogGraceMs: 100, syncHostTimeoutMs: 30_000 });
-    beforeAll(() => Promise.all([warmScriptWorkers(graced), warmScriptWorkers(givingUp)]), BOOT_TIMEOUT_MS);
     afterAll(() => Promise.all([graced.dispose(), givingUp.dispose()]));
     afterEach(() => {
         vi.useRealTimers();
@@ -1249,6 +1249,7 @@ describe("the watchdog on a controlled busy time", () => {
     }
 
     it("terminates the worker once the run's charged time passes its budget plus the watchdog grace", async () => {
+        await warmScriptWorkers(graced);
         const before = graced.stats().terminated;
         const { host, entered } = heldHost();
         const { run, setActive } = runOnControlledClock(
@@ -1317,6 +1318,7 @@ describe("the watchdog on a controlled busy time", () => {
     });
 
     it("leaves out an unanswered synchronous call only up to the worker's own give-up", async () => {
+        await warmScriptWorkers(givingUp);
         const before = givingUp.stats().terminated;
         const entered = deferred<void>();
         const host: LuaHost = { sync: { never: () => (entered.resolve(), new Promise(() => {})) } };
