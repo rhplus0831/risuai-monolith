@@ -67,7 +67,7 @@ strictly checks the server and `shared/`.
   `createStaticCache`, `serveCachedIndex`, `STATIC_COMPRESSIBLE_EXTENSIONS`.
 - `server/src/http/diskSpace.ts` `freeBytes`.
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
-  `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `storageMetrics`.
+  `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `vacuumMetrics`, `storageMetrics`.
 - [Diagnostics](diagnostics.md#files) owns request history, the journal, reports, and support shares.
 - Packaging: `server/ssl/` generates local certificates; `Dockerfile`, `.dockerignore`, `deploy/`, `server.sh`, and
   `server.bat` define deployment and launch behavior.

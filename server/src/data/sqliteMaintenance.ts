@@ -3,13 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 
 export type VacuumOptions = { stepPages?: number; maxSteps?: number; shouldStop?: () => boolean };
-export type StorageMetrics = {
-    pageCount: number;
-    freelistCount: number;
-    pageSize: number;
-    walBytes: number;
-    autoVacuum: number;
-};
+export type StorageMetrics = ReturnType<typeof vacuumMetrics> & { walBytes: number };
 
 function pragma(db: DatabaseSync, name: string): number {
     return Number(Object.values(db.prepare(`PRAGMA ${name}`).get()!)[0]);
@@ -20,6 +14,15 @@ export function initializeAutoVacuum(db: DatabaseSync): void {
     if (pragma(db, "page_count") === 0) db.exec("PRAGMA auto_vacuum = INCREMENTAL");
 }
 
+/** Snapshot compaction reads only page counts and the vacuum mode of the private copy. */
+export function vacuumMetrics(db: DatabaseSync) {
+    return {
+        pageCount: pragma(db, "page_count"),
+        freelistCount: pragma(db, "freelist_count"),
+        autoVacuum: pragma(db, "auto_vacuum"),
+    };
+}
+
 export function storageMetrics(db: DatabaseSync, file: string): StorageMetrics {
     let walBytes = 0;
     try {
@@ -27,13 +30,7 @@ export function storageMetrics(db: DatabaseSync, file: string): StorageMetrics {
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    return {
-        pageCount: pragma(db, "page_count"),
-        freelistCount: pragma(db, "freelist_count"),
-        pageSize: pragma(db, "page_size"),
-        walBytes,
-        autoVacuum: pragma(db, "auto_vacuum"),
-    };
+    return { ...vacuumMetrics(db), walBytes };
 }
 
 /** No busy wait: readers can defer truncation until the next maintenance pass. */
