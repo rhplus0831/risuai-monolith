@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Locator, type Page } from "./fixtures";
 import { newPersonaId, normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../shared/presets.ts";
@@ -21,27 +21,26 @@ import { clearSafeBootAttempts, openApp } from "../util/playwright/stack.mjs";
 // characters (and their ids from the character order, which a character delete does not touch) and
 // puts the settings lists and the ui record back as they were: the specs after this one share the store.
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl = "";
 const providerBodies: { model: string; max_tokens: number; messages: { role: string; content: string }[] }[] = [];
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const chunk of req) parts.push(chunk as Buffer);
         providerBodies.push(JSON.parse(Buffer.concat(parts).toString() || "{}"));
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Mock reply." } }] }));
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
     try {
         await restore();
     } finally {
-        await new Promise((resolve) => provider.close(resolve));
+        await provider?.close();
     }
 });
 

@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import type { ResourceReadRequest } from "../shared/resources";
 import { expect, settle, test, type Page } from "./fixtures";
@@ -16,11 +16,11 @@ import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelPro
 // - a send runs while another chat of the same character is not loaded, and leaves it unloaded.
 // The provider is a local mock; no public service is contacted. The character is deleted at the end.
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl = "";
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         for await (const _ of req);
         res.writeHead(200, { "content-type": "text/event-stream" });
         for (const chunk of ["Hello ", "lazy ", "reply."]) {
@@ -31,12 +31,11 @@ test.beforeAll(async () => {
         res.write("data: [DONE]\n\n");
         res.end();
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
-    await new Promise((resolve) => provider.close(resolve));
+    await provider?.close();
 });
 
 /** The boot cache request or its fallback, and the full chats and windows read after boot. */
@@ -242,7 +241,7 @@ test("boot holds summaries, chats load when selected, the trim keeps eight idle 
             await context.close();
         } finally {
             try {
-                provider.closeAllConnections();
+                provider?.closeAllConnections();
                 // A failed assertion during the send can leave a job finishing its abort.
                 await expect(() => cleanupCharacter(a, chaId)).toPass({ timeout: 20_000 });
             } finally {

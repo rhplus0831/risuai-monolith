@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import http from "node:http";
+import { startProvider } from "./tests/provider";
 import type { CustomModel, Message } from "../shared/database.ts";
 import { createHypaV3Preset } from "../shared/hypaV3Presets.ts";
 import type { GenerationCommand } from "../shared/jobs.ts";
@@ -265,7 +265,11 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         rawAnswer,
     ];
     const requests: string[] = [];
-    const provider = http.createServer(async (request, response) => {
+    const originals = new Map<string, unknown>();
+    const s = await session(context, baseURL!);
+    const { page } = s;
+    page.setDefaultTimeout(20_000);
+    const provider = await startProvider(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk as Buffer);
         const { model } = JSON.parse(Buffer.concat(chunks).toString()) as { model: string };
@@ -274,17 +278,12 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
         response.writeHead(answer === undefined ? 500 : 200, { "content-type": "application/json" });
         response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: answer } }] }));
     });
-    const originals = new Map<string, unknown>();
-    const s = await session(context, baseURL!);
-    const { page } = s;
-    page.setDefaultTimeout(20_000);
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
     try {
         await s.open();
         await settle(page);
         // Unload the app before seeding and keep the session's init scripts on localhost.
         await page.goto("/manifest.json");
-        const url = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+        const url = `${provider.origin}/v1/chat/completions`;
         const modelId = await seed(s, url, originals);
         await s.open();
         await openCharacterChat(page, ref.chaId);
@@ -724,7 +723,7 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
                 });
             }
         } finally {
-            await new Promise<void>((resolve) => provider.close(() => resolve()));
+            await provider.close();
         }
     }
 });

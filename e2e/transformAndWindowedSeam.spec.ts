@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import http from "node:http";
+import { startProvider } from "./tests/provider";
 import type { WebSocketRoute } from "@playwright/test";
 import type { GenerationEvent } from "../shared/jobs.ts";
 import type { Chat, Message } from "../shared/database.ts";
@@ -909,7 +909,7 @@ test("a detached Send, job socket resync and warm chat return transfer only boun
         releaseProvider = resolve;
     });
     const providerErrors: string[] = [];
-    const provider = http.createServer(async (request, response) => {
+    const provider = await startProvider(async (request, response) => {
         try {
             const parts: Buffer[] = [];
             for await (const chunk of request) parts.push(chunk as Buffer);
@@ -936,8 +936,7 @@ test("a detached Send, job socket resync and warm chat return transfer only boun
             response.destroy();
         }
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    const url = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    const url = `${provider.origin}/v1/chat/completions`;
     try {
         await withChat(
             context,
@@ -1116,7 +1115,6 @@ test("a detached Send, job socket resync and warm chat return transfer only boun
         );
     } finally {
         releaseProvider();
-        provider.closeAllConnections();
-        await new Promise<void>((resolve) => provider.close(() => resolve()));
+        await provider.close("force");
     }
 });

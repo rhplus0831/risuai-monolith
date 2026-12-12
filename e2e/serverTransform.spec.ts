@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps, promptFixture } from "../util/playwright/modelProfiles.mjs";
@@ -21,12 +21,12 @@ import type { TransformResponse } from "../shared/transform.ts";
 //   their own chat's variables, even for a shared message id and source.
 // The provider is a local mock; no public service is contacted.
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl = "";
 let stream = { chunks: ["Hello ", "slow ", "stream ", "reply."], delayMs: 400 };
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const chunk of req) parts.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -44,12 +44,11 @@ test.beforeAll(async () => {
         res.write("data: [DONE]\n\n");
         res.end();
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
-    await new Promise((resolve) => provider.close(resolve));
+    await provider?.close();
 });
 
 const LUA = `listenEdit("editDisplay", function(id, value, meta) setChatVar(id, "lv", "lua") return value .. " [lua" .. meta.index .. "]" end)`;

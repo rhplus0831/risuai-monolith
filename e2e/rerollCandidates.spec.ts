@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import type { Chat } from "../shared/database.ts";
 import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
@@ -23,14 +23,14 @@ function reply(marker: string, text: string, held = false) {
     return { marker, text, held, received: latch(), finish: latch(), closed: latch() };
 }
 type Reply = ReturnType<typeof reply>;
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl: string;
 let queued: Reply[] = [];
 let responses: Reply[] = [];
 let providerErrors: string[] = [];
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const part of req) parts.push(part as Buffer);
         const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -51,13 +51,11 @@ test.beforeAll(async () => {
         if (res.destroyed) return;
         res.end("data: [DONE]\n\n");
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
-    provider.closeAllConnections();
-    await new Promise<void>((resolve) => provider.close(() => resolve()));
+    await provider?.close("force");
 });
 
 interface Session {
@@ -148,7 +146,7 @@ test.beforeEach(() => {
 });
 
 test.afterEach(async () => {
-    provider.closeAllConnections();
+    provider?.closeAllConnections();
     // Stop the save loops before restoring shared settings, including on a failed assertion.
     for (const s of sessions) {
         if (!s.page.isClosed()) await s.page.goto("about:blank");

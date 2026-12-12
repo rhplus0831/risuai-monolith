@@ -9,7 +9,7 @@
  * src/lib/ChatScreens/Chat.svelte, server/src/data/chatStore.ts,
  * server/src/jobs/generationLock.ts, server/src/jobs/generationJobs.ts and server/src/prompt/runner.ts.
  */
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import type { WebSocketRoute } from "@playwright/test";
 import type { ChatOp } from "../shared/chats";
 import { EVENT_FEED_PATH, type EventFeedFrame } from "../shared/events";
@@ -45,7 +45,7 @@ const restore = new Map<string, unknown>();
 let a: Session;
 let b: Session;
 let seed: Seed | undefined;
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl: string;
 let held: Promise<void>;
 let releaseProvider: () => void = () => {};
@@ -62,7 +62,7 @@ declare global {
 }
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (request, response) => {
+    provider = await startProvider(async (request, response) => {
         try {
             const parts: Buffer[] = [];
             for await (const chunk of request) parts.push(chunk as Buffer);
@@ -90,8 +90,7 @@ test.beforeAll(async () => {
             response.destroy();
         }
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.beforeEach(async ({ browser, baseURL }) => {
@@ -210,8 +209,7 @@ test.afterAll(async () => {
         if (a) await restoreRecords(a, restore);
     } finally {
         releaseProvider();
-        provider.closeAllConnections();
-        await new Promise<void>((resolve) => provider.close(() => resolve()));
+        await provider?.close("force");
     }
 });
 

@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
@@ -24,7 +24,7 @@ const MARKERS = {
 type ChatName = keyof typeof MARKERS;
 const MEMORY_SUMMARY_MARKER = "Summarize for the held memory circle check.";
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl = "";
 /** Every provider request: its chat, whether it streamed, whether it is a memory summary, and its end. */
 const requests: { chat: ChatName | null; stream: boolean; summary: boolean; closed: boolean }[] = [];
@@ -36,7 +36,7 @@ let releaseMemory: () => void = () => {};
 const heldMemory = new Promise<void>((resolve) => (releaseMemory = resolve));
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const chunk of req) parts.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -86,15 +86,13 @@ test.beforeAll(async () => {
         res.write("data: [DONE]\n\n");
         res.end();
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
     releaseA();
     releaseMemory();
-    provider.closeAllConnections();
-    await new Promise((resolve) => provider.close(resolve));
+    await provider?.close("force");
 });
 
 const sends = (chat: ChatName) => requests.filter((entry) => entry.chat === chat && entry.stream);
@@ -184,7 +182,7 @@ let undoSeed: (() => Promise<void>) | null = null;
 test.afterEach(async () => {
     // A failed test can leave jobs running, and the store refuses to delete a generating character:
     // ending their provider requests ends them, soon after.
-    provider.closeAllConnections();
+    provider?.closeAllConnections();
     await expect(async () => undoSeed?.()).toPass({ timeout: 20_000 });
     undoSeed = null;
 });

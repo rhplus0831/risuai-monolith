@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type Locator, type Page } from "./fixtures";
 import type { loreBook } from "../shared/database.ts";
@@ -236,7 +236,7 @@ test("an off folder drops its members from the prompt, entries added later inclu
     test.setTimeout(240_000);
     // A local mock provider that records every request it gets.
     const requests: string[] = [];
-    const provider = http.createServer(async (req, res) => {
+    const provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const chunk of req) parts.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -251,13 +251,11 @@ test("an off folder drops its members from the prompt, entries added later inclu
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Mock reply." } }] }));
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
     try {
-        const providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+        const providerUrl = `${provider.origin}/v1/chat/completions`;
         await checkFolderOverrides(page, baseURL!, providerUrl, requests);
     } finally {
-        provider.closeAllConnections();
-        await new Promise((resolve) => provider.close(resolve));
+        await provider.close("force");
     }
 });
 

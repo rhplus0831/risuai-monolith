@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import http from "node:http";
+import { startProvider } from "./tests/provider";
 import type { CustomModel, Message } from "../shared/database.ts";
 import { createHypaV3Preset } from "../shared/hypaV3Presets.ts";
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../shared/llm.ts";
@@ -825,7 +825,7 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
     let cold = true;
     let sends = 0;
     const embeddingCalls: string[][] = [];
-    const provider = http.createServer(async (request, response) => {
+    const provider = await startProvider(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk as Buffer);
         response.setHeader("content-type", "application/json");
@@ -855,7 +855,6 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
             JSON.stringify({ choices: [{ message: { role: "assistant", content: `Archive reply ${sends}` } }] }),
         );
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
     try {
         const other = memoryPage("Dorian", { type: "character" });
         const cast = memoryPage("Aster", {
@@ -894,13 +893,12 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
             { chatId: "a1", role: "char", data: "I am watching the tide." },
         ] satisfies Message[];
         const event = memoryEvent("Tide charts collected", defaultMessages);
-        const origin = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
         await withChat(
             s,
             {
                 records: { pages: [cast, other], events: [event] },
                 messages,
-                provider: origin,
+                provider: provider.origin,
                 memorySettings: {
                     embeddingRequestsPerMinute: 600,
                     structured: {
@@ -974,6 +972,6 @@ test("Preview, the context meter and Pages show selected and omitted sections fr
             },
         );
     } finally {
-        await new Promise<void>((resolve) => provider.close(() => resolve()));
+        await provider.close();
     }
 });

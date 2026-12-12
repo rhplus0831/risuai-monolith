@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import type { Database } from "../shared/database.ts";
 import { RESOURCE_BOOT_PATH, type ResourceReadRefsResult } from "../shared/resources.ts";
@@ -11,13 +11,13 @@ const reply = "The lantern ran out of oil.";
 const stoppedQuestion = "Who left the gate open?";
 const partialReply = "The watchkeeper might have";
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl: string;
 let heldReplyClosed = false;
 let undoSeed: (() => Promise<void>) | undefined;
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -38,12 +38,11 @@ test.beforeAll(async () => {
             res.end("data: [DONE]\n\n");
         }
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", resolve));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterEach(async ({ page }) => {
-    provider.closeAllConnections();
+    provider?.closeAllConnections();
     if (!undoSeed) return;
     // Leave the app before restoring shared records so its save loop cannot race the cleanup.
     if (!page.isClosed()) await page.goto("about:blank");
@@ -52,7 +51,7 @@ test.afterEach(async ({ page }) => {
 });
 
 test.afterAll(async () => {
-    await new Promise<void>((resolve) => provider.close(() => resolve()));
+    await provider?.close();
 });
 
 async function seed(page: Page, baseURL: string) {

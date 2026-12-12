@@ -1,4 +1,4 @@
-import http from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, settle, test, type BrowserContext, type Locator, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
@@ -14,12 +14,12 @@ import { isolateContext, openApp } from "../util/playwright/stack.mjs";
 // The provider is a local mock; no public service is contacted. The spec name sorts after every other
 // spec: it changes the selected preset, the persona, and the ui settings of the shared stack.
 
-let provider: http.Server;
+let provider: LoopbackProvider | undefined;
 let providerUrl = "";
 const providerBodies: any[] = [];
 
 test.beforeAll(async () => {
-    provider = http.createServer(async (req, res) => {
+    provider = await startProvider(async (req, res) => {
         const parts: Buffer[] = [];
         for await (const chunk of req) parts.push(chunk as Buffer);
         const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -27,12 +27,11 @@ test.beforeAll(async () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Mock reply." } }] }));
     });
-    await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    providerUrl = `${provider.origin}/v1/chat/completions`;
 });
 
 test.afterAll(async () => {
-    await new Promise((resolve) => provider.close(resolve));
+    await provider?.close();
 });
 
 interface Session {

@@ -1,8 +1,7 @@
 /** Covers src/ts/bootstrap.ts, src/ts/process/serverCommands.ts, and src/ts/storage/chatStore.svelte.ts. */
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { RequestListener, ServerResponse } from "node:http";
+import { startProvider, type LoopbackProvider } from "./tests/provider";
 import type { Chat } from "../shared/database";
 import type { GenerationCurrent, GenerationEvent } from "../shared/jobs";
 import type { ResourceBatchOp, ResourceReadRequest } from "../shared/resources";
@@ -137,9 +136,9 @@ test("reloading during a streamed reply reattaches to the same generation and sa
     const held = new Promise<void>((resolve) => {
         releaseProvider = resolve;
     });
-    const streams: http.ServerResponse[] = [];
+    const streams: ServerResponse[] = [];
     const providerErrors: string[] = [];
-    const provider = http.createServer(async (request, response) => {
+    const handleRequest: RequestListener = async (request, response) => {
         try {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(chunk);
@@ -159,7 +158,7 @@ test("reloading during a streamed reply reattaches to the same generation and sa
             providerErrors.push(String(error));
             response.destroy();
         }
-    });
+    };
     const follows: { jobId: string; frames: GenerationEvent[] }[] = [];
     page.on("websocket", (socket) => {
         const match = new URL(socket.url()).pathname.match(/^\/api\/generations\/([^/]+)\/ws$/);
@@ -188,9 +187,10 @@ test("reloading during a streamed reply reattaches to the same generation and sa
         return answer.body;
     };
 
+    let provider: LoopbackProvider | undefined;
     try {
-        await once(provider.listen(0, "127.0.0.1"), "listening");
-        const providerUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1/chat/completions`;
+        provider = await startProvider(handleRequest);
+        const providerUrl = `${provider.origin}/v1/chat/completions`;
         await seedChat(
             client,
             restore,
@@ -281,12 +281,7 @@ test("reloading during a streamed reply reattaches to the same generation and sa
             try {
                 await cleanFixture(client, chaId, restore);
             } finally {
-                if (provider.listening) {
-                    const closed = once(provider, "close");
-                    provider.close();
-                    provider.closeAllConnections();
-                    await closed;
-                }
+                await provider?.close("force");
             }
         }
     }

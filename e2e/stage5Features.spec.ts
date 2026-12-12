@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import { startProvider } from "./tests/provider";
 import { DATA_HEALTH_SCAN_PATH, type DataHealthReport } from "../shared/dataHealth";
 import type { Chat, loreBook, ModelPreset, RisuPersona } from "../shared/database";
 import type { ItemFolder } from "../shared/itemFolders";
@@ -262,7 +260,7 @@ async function openLoreEditor(page: Page) {
 
 async function mockProvider() {
     const prompts: unknown[] = [];
-    const server = http.createServer(async (request, response) => {
+    const provider = await startProvider(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(chunk);
         const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -277,15 +275,10 @@ async function mockProvider() {
             response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: mockReply } }] }));
         }
     });
-    await once(server.listen(0, "127.0.0.1"), "listening");
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/chat/completions`;
     return {
-        url,
+        url: `${provider.origin}/v1/chat/completions`,
         prompts,
-        async close() {
-            server.closeAllConnections();
-            await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-        },
+        close: () => provider.close("force"),
     };
 }
 
