@@ -50,7 +50,7 @@ export async function processMultiCommand(command: string, ref: ChatRef | null =
 }
 
 async function processPinnedCommands(command: string, ref: ChatRef | null) {
-    let pipe = "";
+    let pipe: string | undefined = "";
     const splited: string[] = [];
     let lastIndex = 0;
     let quoteDepth = false;
@@ -73,7 +73,8 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
             // The chat went away while an earlier command waited: the line is consumed, not sent.
             return "";
         }
-        const result = await processCommand(splited[i].trim(), pipe, ref);
+        // A terminal /trigger returns undefined. A following command always receives text.
+        const result = await processCommand(splited[i].trim(), pipe ?? "", ref);
         if (result === false) {
             return false;
         } else {
@@ -83,11 +84,8 @@ async function processPinnedCommands(command: string, ref: ChatRef | null) {
     return pipe;
 }
 
-/**
- * One command of a line. A new command is a case of this switch, with its entry in the hand-written `/?`
- * help text (the `"?"` case), which is all `/?` shows.
- */
-async function processCommand(command: string, pipe: string, ref: ChatRef | null): Promise<false | string> {
+/** Add commands to this switch, commandNames and the shared `/?` help. */
+async function processCommand(command: string, pipe: string, ref: ChatRef | null): Promise<false | string | undefined> {
     const retired = isRetiredMultisend(command);
     let { commandName, arg, namedArg } = commandParser(command, pipe);
     if (!retired && !commandNames.has(commandName)) return false;
@@ -244,67 +242,7 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
             return;
         }
         case "?": {
-            alertMd(`
-            # /input [text]
-            - Show input dialog
-            - Return input text
-            - Example: /input Hello World
-            # /echo [text]
-            - Show alert dialog
-            - Return input text
-            - Example: /echo Hello World
-            # /popup [text]
-            - Show alert dialog
-            - Return input text
-            - Example: /popup Hello World
-            # /pass [text]
-            - Return input text
-            - Example: /pass Hello World
-            # /buttons [labels]
-            - Show select dialog
-            - Return selected label
-            - Example: /buttons Yes§No
-            # /speak [text]
-            - Speak text
-            - Example: /speak Hello World
-            # /send [text]
-            - Send text to chat
-            - Rest of the line is text; | does not pipe commands
-            - Example: /send Hello World
-            # /sendas [text]
-            - Send text to chat as character
-            - Rest of the line is text; | does not pipe commands
-            - Example: /sendas Hello World
-            # /comment [text]
-            - Add comment to chat
-            - Rest of the line is text; | does not pipe commands
-            - Example: /comment Hello World
-            # /cut [index]
-            - Cut chat message
-            - Example: /cut 1
-            # /del [size]
-            - Delete chat message
-            - Example: /del 1
-            # /len [array]
-            - Return length of array
-            - Example: /len Hello§World
-            # /setvar key=[key] [value]
-            - Set variable
-            - Example: /setvar key=hello world
-            # /addvar key=[key] [value]
-            - Add value to variable
-            - Example: /addvar key=damage 10
-            # /getvar key=[key]
-            - Get variable
-            - Example: /getvar key=damage
-            # /test_lorebook
-            - Show the active lorebook entries' prompts
-            - Return the lore prompt result as JSON
-            # /trigger [name]
-            - Run trigger
-            # /?
-            - Show help
-            `);
+            alertMd(language.slashCommandHelp);
             return "help";
         }
     }

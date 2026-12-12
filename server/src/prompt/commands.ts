@@ -1,4 +1,4 @@
-import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
+import { englishSlashCommandHelp, isRetiredMultisend } from "../../../shared/slashCommands.ts";
 import type { character, Chat, groupChat, Message } from "../../../shared/database.ts";
 import type { LuaBindingServices } from "../lua/bindings.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
@@ -16,62 +16,7 @@ export type CommandHost = {
     runManualTrigger(name: string, parentDepth: number): Promise<void>;
 };
 
-/** The client's `/?` text. */
-const HELP_TEXT = `
-            # /input [text]
-            - Show input dialog
-            - Return input text
-            - Example: /input Hello World
-            # /echo [text]
-            - Show alert dialog
-            - Return input text
-            - Example: /echo Hello World
-            # /popup [text]
-            - Show alert dialog
-            - Return input text
-            - Example: /popup Hello World
-            # /pass [text]
-            - Return input text
-            - Example: /pass Hello World
-            # /buttons [labels]
-            - Show select dialog
-            - Return selected label
-            - Example: /buttons Yes§No
-            # /speak [text]
-            - Speak text
-            - Example: /speak Hello World
-            # /send [text]
-            - Send text to chat
-            - Example: /send Hello World
-            # /sendas [text]
-            - Send text to chat as character
-            - Example: /sendas Hello World
-            # /comment [text]
-            - Add comment to chat
-            - Example: /comment Hello World
-            # /cut [index]
-            - Cut chat message
-            - Example: /cut 1
-            # /del [size]
-            - Delete chat message
-            - Example: /del 1
-            # /len [array]
-            - Return length of array
-            - Example: /len Hello§World
-            # /setvar key=[key] [value]
-            - Set variable
-            - Example: /setvar key=hello world
-            # /addvar key=[key] [value]
-            - Add value to variable
-            - Example: /addvar key=damage 10
-            # /getvar key=[key]
-            - Get variable
-            - Example: /getvar key=damage
-            # /trigger [name]
-            - Run trigger
-            # /?
-            - Show help
-            `;
+const HELP_TEXT = englishSlashCommandHelp("trigger");
 
 /**
  * Runs a trigger's command line against the job's chat. Every unquoted pipe separates commands
@@ -111,7 +56,8 @@ export function createCommandExecutor(host: CommandHost) {
                 // The chat went away while an earlier command waited: the line is consumed, not sent.
                 return "";
             }
-            const result = await processCommand(splited[i].trim(), pipe as string, lowLevelAccess, triggerDepth);
+            // A terminal /trigger returns undefined. A following command always receives text.
+            const result = await processCommand(splited[i].trim(), pipe ?? "", lowLevelAccess, triggerDepth);
             if (result === false) {
                 return false;
             } else {
@@ -249,8 +195,8 @@ export function createCommandExecutor(host: CommandHost) {
                         const target = view.at(parseInt(cutArg));
                         removed = target?.chatId ? [target.chatId] : [];
                     } else {
-                        //For risu, doesn'ts work for STScript
-                        removed = [cutArg];
+                        // An explicit id addresses the stored chat. As in the composer, skip absent ids.
+                        removed = chat.message.some((message) => message.chatId === cutArg) ? [cutArg] : [];
                     }
                     return removed.length > 0 ? [{ op: "remove", ids: removed }] : null;
                 }, ctx);
@@ -308,7 +254,7 @@ export function createCommandExecutor(host: CommandHost) {
             case "test_lorebook": {
                 const p = await services.activateLore(lowLevelAccess ? ctx : { ...ctx, access: "safe" });
                 services.fence(ctx);
-                console.log(p);
+                console.debug(p);
                 services.notice({
                     kind: "alertNormal",
                     payload: { message: p.actives.map((e) => e.prompt).join("§") },

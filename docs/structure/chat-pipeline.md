@@ -96,8 +96,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 - `src/ts/process/command.ts` handles typed slash commands (`processCommand`). `processMultiCommand` documents segment
   recognition, the chat load and the text fallthrough; the retired multisend notice needs no chat load.
-  `shared/slashCommands.ts` defines `isRetiredMultisend` for both dispatchers. `server/src/prompt/commands.ts` handles
-  the [stored trigger path](scripts-triggers.md#flows).
+  `server/src/prompt/commands.ts` handles the [stored trigger path](scripts-triggers.md#flows). Both dispatchers use
+  `isRetiredMultisend` and the English `/?` help in `shared/slashCommands.ts`. In both, `/trigger` returns `undefined`
+  at the end of a line and pipes an empty string to a following command.
 - `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
   [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
@@ -375,8 +376,9 @@ lore.
   `files/inlays.ts` or the parser.
 - Change lore activation: `shared/lore/activation.ts` (search, decorators, budget) and the position mapping in
   `assemblePrompt`.
-- Add a slash command in `command.ts` (`commandNames`, `processCommand`, and its `?` help). If trigger commands should
-  support it, update the server dispatcher too. Cover the input and stored-command grammars separately.
+- Add a slash command in `command.ts` (`commandNames` and `processCommand`) and update `englishSlashCommandHelp` in
+  `shared/slashCommands.ts`. If trigger commands should support it, update the server dispatcher too. Cover the input
+  and stored-command grammars separately.
 - Change backend prompt serialization: `shared/prompt/chatTemplate.ts` or the server's request layer
   (`llm-requests.md`).
 

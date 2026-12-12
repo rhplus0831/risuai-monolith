@@ -35,7 +35,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-function setup(options: { type?: "character" | "group" } = {}) {
+function setup(options: { type?: "character" | "group"; globalLore?: character["globalLore"] } = {}) {
     const store: ResourceStore = createResourceStore({ file: ":memory:", kinds });
     cleanups.push(() => store.close());
     const singleton = (name: string, data: unknown) => {
@@ -56,7 +56,7 @@ function setup(options: { type?: "character" | "group" } = {}) {
                     type: options.type ?? "character",
                     name: "Cora",
                     firstMessage: "hello",
-                    globalLore: [],
+                    globalLore: options.globalLore ?? [],
                     ...(options.type === "group" ? { characters: [] } : {}),
                 },
             },
@@ -203,13 +203,17 @@ describe("the command executor", () => {
         ]);
         expect(await s.run("/?")).toBe("help");
         expect(s.notices.at(-1)?.kind).toBe("alertMd");
-        expect(String(s.notices.at(-1)?.payload.message)).toContain("# /trigger [name]");
+        const help = String(s.notices.at(-1)?.payload.message);
+        expect(help).toContain("# /trigger [name]");
+        expect(help).toContain('/buttons labels=["Yes","No"]');
+        expect(help).toContain("without confirmation");
+        expect(help).not.toContain("rest of the line is text");
     });
 
     it("asks `/input` and `/buttons` as questions and pipes the answer; invalid labels ask nothing", async () => {
         const s = setup();
-        s.state.answer = async (question) => (question.kind === "alertInput" ? "Ada" : "b");
-        expect(await s.run('/input Your name? | /buttons labels=["a","b"] | /pass {{pipe}}')).toBe("b");
+        s.state.answer = async (question) => (question.kind === "alertInput" ? "Ada" : "1");
+        expect(await s.run('/input Your name? | /buttons labels=["a","b"] | /pass {{pipe}}')).toBe("1");
         expect(s.questions).toEqual([
             { kind: "alertInput", payload: { message: "Your name?" } },
             { kind: "alertSelect", payload: { options: ["a", "b"] } },
@@ -243,6 +247,13 @@ describe("the command executor", () => {
         const s = setup();
         await s.run("/comment noted");
         expect(s.texts()?.at(-1)).toBe("char:third<Comment>\nnoted\n</Comment>");
+    });
+
+    it("leaves the chat untouched and continues after /cut without a matching message id", async () => {
+        const s = setup();
+        const before = s.read();
+        expect(await s.run("/cut | /cut . | /cut missing | /getvar key=old")).toBe("old");
+        expect(s.read()).toEqual(before);
     });
 
     it.each([
@@ -314,6 +325,37 @@ describe("the command executor", () => {
         const group = setup({ type: "group" });
         expect(await group.run("/trigger x")).toBe("");
         expect(group.manualRuns).toEqual([]);
+    });
+
+    it("uses an empty string after /trigger for placeholders and omitted arguments", async () => {
+        const s = setup();
+        await s.run("/trigger greet | /send a{{pipe}}b{{slot}}c");
+        expect.soft(s.texts()?.at(-1)).toBe("user:abc");
+        expect(await s.run("/trigger greet | /getvar key=old")).toBe("old");
+    });
+
+    it("keeps /test_lorebook output on the debug channel while returning and displaying the activation", async () => {
+        const s = setup({
+            globalLore: [
+                {
+                    key: "",
+                    secondkey: "",
+                    insertorder: 100,
+                    comment: "Greeting",
+                    content: "Morning",
+                    mode: "normal",
+                    alwaysActive: true,
+                    selective: false,
+                },
+            ],
+        });
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+        const result = JSON.parse(String(await s.run("/test_lorebook")));
+        expect(result.actives).toMatchObject([{ prompt: "Morning" }]);
+        expect(s.notices).toEqual([{ kind: "alertNormal", payload: { message: "Morning" } }]);
+        expect(log).not.toHaveBeenCalled();
+        expect(debug).toHaveBeenCalledWith(result);
     });
 
     it("consumes a retired `/multisend` and the rest of its line without effect, and refuses `setinput`/unknown commands with false", async () => {

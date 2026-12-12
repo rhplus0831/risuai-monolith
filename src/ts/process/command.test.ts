@@ -18,7 +18,7 @@ const hooks = vi.hoisted(() => ({
 vi.mock("../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertInput: vi.fn((prompt: string) => hooks.input?.(prompt) ?? Promise.resolve("typed")),
-        alertSelect: vi.fn(async (labels: string[]) => labels[0]),
+        alertSelect: vi.fn(async () => "1"),
     }),
 );
 vi.mock("./tts", () => ({ sayTTS: vi.fn() }));
@@ -60,7 +60,7 @@ vi.mock("./serverCommands", async () =>
 );
 
 import { processMultiCommand } from "./command";
-import { alertConfirm, alertMd } from "../alert";
+import { alertConfirm, alertMd, alertSelect } from "../alert";
 import * as chat from "../storage/chatStore.svelte";
 import { characterList } from "../storage/characterStore.svelte";
 import { initializeRecords, patchRawCharacter, takeRecordFields } from "../storage/records.svelte";
@@ -179,8 +179,37 @@ describe("/?", () => {
         const markdown = vi.mocked(alertMd).mock.calls[0][0];
         const headings = Array.from(markdown.matchAll(/^\s*# \/(\S+)/gm), ([, name]) => name);
         expect(headings).toEqual(expect.arrayContaining(commands));
+        expect(markdown).toContain("rest of the line is text");
         expect(headings).not.toContain("multisend");
         expect(markdown).not.toMatch(/multisend/i);
+    });
+
+    it("warns about /del and shows usable JSON examples with the selected button's index", async () => {
+        const ref = freshChat();
+        await processMultiCommand("/?", ref);
+        const { ParseMarkdown } =
+            await vi.importActual<typeof import("../parser/parser.svelte")>("../parser/parser.svelte");
+        const dialog = document.createElement("div");
+        dialog.innerHTML = await ParseMarkdown(vi.mocked(alertMd).mock.lastCall![0]);
+        expect.soft(dialog.textContent).toMatch(/keep only the last.*delete.*without confirmation/i);
+        expect.soft(dialog.textContent).toContain("zero-based index");
+        const examples = Array.from(dialog.querySelectorAll("code"), (element) => element.textContent!);
+        const buttons = examples.find((example) => example.startsWith("/buttons "));
+        const len = examples.find((example) => example.startsWith("/len "));
+        expect(await processMultiCommand(buttons ?? "", ref)).toBe("1");
+        expect(alertSelect).toHaveBeenCalledWith(["Yes", "No"]);
+        expect(await processMultiCommand(len ?? "", ref)).toBe("2");
+    });
+
+    it("explains that /echo and /popup preserve the incoming pipe", async () => {
+        const ref = freshChat();
+        await processMultiCommand("/?", ref);
+        const help = vi.mocked(alertMd).mock.lastCall![0];
+        for (const name of ["echo", "popup"]) {
+            expect(await processMultiCommand(`/pass kept | /${name} shown`, ref)).toBe("kept");
+            const section = help.split(`# /${name} `)[1].split("# /")[0];
+            expect(section).toMatch(/pipe.*unchanged/i);
+        }
     });
 });
 
@@ -512,6 +541,13 @@ describe("the chat a line started in", () => {
 });
 
 describe("/trigger on the server", () => {
+    it("feeds an empty string to the following command's placeholders or omitted argument", async () => {
+        const ref = freshChat();
+        await processMultiCommand("/trigger greet | /send a{{pipe}}b{{slot}}c", ref);
+        expect.soft(texts(ref).at(-1)).toBe("abc");
+        expect(await processMultiCommand("/trigger greet | /getvar key=missing", ref)).toBe("null");
+    });
+
     it("runs on the server with the CBS'd name, and answers undefined", async () => {
         const ref = freshChat();
         expect(await processMultiCommand("/trigger {{chat}} greet")).toBeUndefined();

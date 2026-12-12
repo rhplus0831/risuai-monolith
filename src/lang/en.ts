@@ -1,3 +1,5 @@
+import { englishSlashCommandHelp } from "../../shared/slashCommands.ts";
+
 /** "1 turn", "3 messages": the context meter's counts. */
 const countOf = (count: number, noun: "turn" | "message") => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -2176,6 +2178,7 @@ export const languageEnglish = {
         closed: "This chat was moved to the trash and has been closed.",
         checkpointsClosed: "Checkpoints closed because this chat was moved to the trash.",
     },
+    slashCommandHelp: englishSlashCommandHelp("composer"),
     multisendRemoved: "The /multisend command was removed.",
     chatGenerating: "This chat is generating a reply. Wait until it finishes.",
     rerollRepliesNotRestored:
