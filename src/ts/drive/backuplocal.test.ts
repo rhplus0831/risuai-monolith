@@ -226,6 +226,14 @@ import {
     setMutationAdmission,
     setResourceEpoch,
 } from "../storage/resourceClient";
+import { selectChat } from "../storage/chatStore.svelte";
+import {
+    selectCharacter,
+    selectModelPreset,
+    selectPersona,
+    selectPreset,
+    setChatOpen,
+} from "../storage/selection.svelte";
 import { settings } from "../storage/settingsViews.svelte";
 import { deferred } from "../storage/tests/fakeResourceServer";
 import { installFlatDatabase, installFlatDatabaseWithChats } from "../storage/tests/installFlatDatabase";
@@ -361,6 +369,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    selectCharacter(null);
     vi.useRealTimers();
     vi.clearAllMocks();
     vi.restoreAllMocks();
@@ -671,17 +680,47 @@ describe("SaveUpstreamLocalBackup (a RisuAI-compatible backup)", () => {
         expect(upstreamExport.cancel).not.toHaveBeenCalled();
     });
 
-    it("sends a yes to the keys question as includeSecrets, and names the flush's discarded changes in the report", async () => {
-        flush.mockResolvedValueOnce({ discarded: ["presets/main"], refused: [] });
-        let prepareBody: Record<string, unknown> | null = null;
-        upstreamExport.prepare = (body) => {
-            prepareBody = body;
-            return Response.json({ token: TOKEN, report: { ...exportReport, missing: [] } });
+    it("includes keys and the open chat with the tab's own preset and persona choices, and reports discarded edits", async () => {
+        const bindings = {
+            promptPresetId: "bound-prompt",
+            modelPresetId: "bound-model",
+            bindedPersona: "bound-persona",
         };
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "reader",
+                    type: "character",
+                    name: "Reader",
+                    chats: [
+                        { id: "first", name: "First", message: [] },
+                        { id: "second", name: "Second", message: [], ...bindings },
+                    ],
+                },
+            ],
+            botPresets: [{ id: "bound-prompt" }, { id: "tab-prompt" }],
+            modelPresets: [{ id: "bound-model" }, { id: "tab-model" }],
+            personas: [{ id: "bound-persona" }, { id: "tab-persona" }],
+        });
+        selectPreset("tab-prompt");
+        selectModelPreset("tab-model");
+        selectPersona("tab-persona");
+        selectCharacter("reader");
+        selectChat("reader", "second");
+        setChatOpen(true);
+
+        flush.mockResolvedValueOnce({ discarded: ["presets/main"], refused: [] });
+        upstreamExport.prepare = () => Response.json({ token: TOKEN, report: { ...exportReport, missing: [] } });
         upstreamExport.download = () => download().response();
         answer(true, true);
         await SaveUpstreamLocalBackup();
-        expect(prepareBody).toMatchObject({ includeSecrets: true });
+        expect(JSON.parse(requests[0].init.body as string)).toEqual({
+            promptPresetId: "tab-prompt",
+            modelPresetId: "tab-model",
+            personaId: "tab-persona",
+            selectedChat: { characterId: "reader", chatId: "second" },
+            includeSecrets: true,
+        });
         expect(alerts.alertConfirm.mock.calls[1][0]).toContain("changes replaced\n\nDownload it now?");
         expect(alerts.alertNormal).toHaveBeenCalledWith("Saved.");
     });
