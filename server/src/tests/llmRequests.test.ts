@@ -1075,6 +1075,32 @@ describe("strong-ban cache isolation", () => {
         });
     }
 
+    it("encodes punctuation once and each case variant once per side for two strong bans", async () => {
+        const records = makeRecords({ preset: { aiModel: "gpt4o" } });
+        const tokens = banTokens();
+        const encode = vi.spyOn(tokens, "encode");
+        const { registry, calls } = harness(records, () => chat("ok"), { tokens });
+        try {
+            for (const phrase of ["cat", "dog", "cat"]) {
+                const { spec } = jobSpec(records);
+                spec.tokenScope.useTokenizerCaching = false;
+                spec.arg.biasString = [[phrase, -101]];
+                expect(await registry.runInJob(spec)).toMatchObject({ type: "success" });
+            }
+            expect(calls.map((call) => JSON.parse(call.body).logit_bias)).toEqual([
+                { 101: -100 },
+                { 111: -100 },
+                { 101: -100 },
+            ]);
+            const inputs = encode.mock.calls.map(([text]) => text);
+            expect([inputs.filter((text) => text.length === 1).length, inputs.length, new Set(inputs).size]).toEqual([
+                45, 585, 585,
+            ]);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("skips an empty strong ban without losing a bias or a valid ban", async () => {
         const records = makeRecords({ preset: { aiModel: "gpt4o" } });
         const { registry, calls } = harness(records, () => chat("ok"), { tokens: banTokens() });

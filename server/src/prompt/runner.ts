@@ -907,8 +907,9 @@ export function jobChatTokenCounter(
 ): ChatTokenCounter {
     const { db } = scope;
     const requestDb = scope.request.db;
+    const tokenScope = tokenScopeFor(requestDb);
     return new ChatTokenCounter(chatAdditionalTokens, db.aiModel.startsWith("gpt") ? "noName" : "name", {
-        count: (text) => deps.tokens.count(text, tokenScopeFor(requestDb), signal),
+        count: (text) => deps.tokens.count(text, tokenScope, signal),
         supportsInlayImage: () => mainModelTakesImages(requestDb),
         mainModel: () => mainModelOf(requestDb),
         requestModel: () => {

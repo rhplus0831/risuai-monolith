@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_GENERATION_HOOKS, type GenerationContext, type MemoryTaskInput } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
-import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createVectorCache } from "../data/vectorCache.ts";
@@ -22,9 +21,9 @@ import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
 import { createJobRunState, createRunSetup, type GenerationRunnerDeps } from "../jobs/runSetup.ts";
 import { messages } from "../llm/messages.ts";
-import { createJobMemoryHost } from "../prompt/runner.ts";
+import { createJobMemoryHost, jobChatTokenCounter } from "../prompt/runner.ts";
 import { createLlmRequests, type JobRequestSpec } from "../llm/requests.ts";
-import { mainModelOf, mainModelTakesImages, tokenScopeFor } from "../llm/settings.ts";
+import { tokenScopeFor } from "../llm/settings.ts";
 import { createEmbeddings, HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTaskHost, MemoryHostFailure, type MemoryTaskHostDeps } from "../prompt/memory/memoryTaskHost.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
@@ -308,21 +307,8 @@ function inputOf(scope: JobScope, over: Partial<MemoryTaskInput> = {}): MemoryTa
     };
 }
 
-/** The job's `ChatTokenCounter` as the prompt runner builds it over the job's scope (its construction, kept verbatim). */
-function runnerCounter(scope: JobScope, tokens: TokenCounter): ChatTokenCounter {
-    const db = scope.db;
-    const requestDb = scope.request.db;
-    return new ChatTokenCounter(CHAT_ADDITIONAL, db.aiModel.startsWith("gpt") ? "noName" : "name", {
-        count: (text) => tokens.count(text, tokenScopeFor(requestDb)),
-        supportsInlayImage: () => mainModelTakesImages(requestDb),
-        mainModel: () => mainModelOf(requestDb),
-        requestModel: () => {
-            if (requestDb.aiModel === "openrouter") return requestDb.openrouterRequestModel;
-            if (requestDb.aiModel === "nanogpt") return requestDb.nanogptRequestModel;
-            return undefined;
-        },
-        gptVisionQuality: () => db.gptVisionQuality,
-    });
+function runnerCounter(scope: JobScope, tokens: TokenCounter) {
+    return jobChatTokenCounter({ tokens }, scope, CHAT_ADDITIONAL);
 }
 
 type Upstream = { url: string; headers: Record<string, string>; body: any; signal: AbortSignal };
@@ -686,6 +672,20 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
 });
 
 describe("the token counter", () => {
+    it("reuses one tokenizer scope for a prompt's messages, names and thoughts", async () => {
+        const h = openStore();
+        cleanups.push(() => h.dispose());
+        const { tokens } = stubTokens();
+        const count = vi.spyOn(tokens, "count");
+        const counter = runnerCounter(h.jobScope(), tokens);
+        const message = { ...SAMPLE[1], thoughts: ["why"] };
+        for (let i = 0; i < 3; i++) {
+            expect(await counter.tokenizeChat(message, { countThoughts: true })).toBe(5 + 3 + 4 + 1 + 3 + 1);
+        }
+        expect(count).toHaveBeenCalledTimes(9);
+        expect(new Set(count.mock.calls.map(([, scope]) => scope)).size).toBe(1);
+    });
+
     it("counts as the job's counter with the profile's tokenizer, where the same text under another tokenizer counts differently", async () => {
         const h = openStore();
         cleanups.push(() => h.dispose());

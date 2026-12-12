@@ -236,8 +236,12 @@ function retryableProviderError(error: unknown, signal: AbortSignal, attemptedTo
     return !signal.aborted && !attemptedTool && error instanceof ProviderResponseError && !error.noRetry;
 }
 
-/** Cache only a phrase's banned token ids per tokenizer identity; merge into each request's bias map. */
-function createStrongBan(cache: Map<string, readonly number[]>) {
+/** Cache token ids by tokenizer identity and merge them into each request's own bias map. */
+function createStrongBan() {
+    const cache = new Map<string, readonly number[]>();
+    const punctuation = " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~“”‘’«»「」…–―※";
+    // Keep only the last tokenizer's punctuation ids. Publish the set once all encodes succeeded.
+    let last: { tokenizerKey: string; ids: Set<number> } | undefined;
     return async (
         data: string,
         bias: { [key: number]: number },
@@ -254,43 +258,29 @@ function createStrongBan(cache: Map<string, readonly number[]>) {
             return bias;
         }
         const bannedIds = new Set<number>();
-        let charAlt = [
+        const variants = new Set([
             data,
             data.trim(),
             data.toLocaleUpperCase(),
             data.toLocaleLowerCase(),
             data[0].toLocaleUpperCase() + data.slice(1),
             data[0].toLocaleLowerCase() + data.slice(1),
-        ];
+        ]);
+        variants.delete("");
 
-        let banChars = " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~“”‘’«»「」…–―※";
-        let unbanChars: number[] = [];
-
-        for (const char of banChars) {
-            unbanChars.push((await tokenizeNum(char))[0]);
-        }
-
-        for (const char of banChars) {
-            const encoded = await tokenizeNum(char);
-            if (encoded.length > 0) {
-                if (!unbanChars.includes(encoded[0])) {
-                    bannedIds.add(encoded[0]);
-                }
+        let excluded = last?.tokenizerKey === tokenizerKey ? last.ids : undefined;
+        if (!excluded) {
+            excluded = new Set<number>();
+            for (const char of punctuation) {
+                excluded.add((await tokenizeNum(char))[0]);
             }
-            for (const alt of charAlt) {
-                let fchar = char;
-
-                const encoded = await tokenizeNum(alt + fchar);
-                if (encoded.length > 0) {
-                    if (!unbanChars.includes(encoded[0])) {
-                        bannedIds.add(encoded[0]);
-                    }
-                }
-                const encoded2 = await tokenizeNum(fchar + alt);
-                if (encoded2.length > 0) {
-                    if (!unbanChars.includes(encoded2[0])) {
-                        bannedIds.add(encoded2[0]);
-                    }
+            last = { tokenizerKey, ids: excluded };
+        }
+        for (const char of punctuation) {
+            for (const variant of variants) {
+                for (const text of [variant + char, char + variant]) {
+                    const encoded = await tokenizeNum(text);
+                    if (encoded.length && !excluded.has(encoded[0])) bannedIds.add(encoded[0]);
                 }
             }
         }
@@ -473,8 +463,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     const now = options.now ?? Date.now;
     const requests = new Map<string, LiveRequest>();
     const draining = new Set<Promise<void>>();
-    const strongBanCache = new Map<string, readonly number[]>();
-    const strongBan = createStrongBan(strongBanCache);
+    const strongBan = createStrongBan();
     const openRouterModels = createOpenRouterModelCache(now);
     let accepting = true;
     let paused = false;
