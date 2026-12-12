@@ -2,16 +2,14 @@
 
 ## Scope
 
-This guide owns the tab’s send and retry lifecycle, composer hooks and drafts, slash commands, message search and
-inlays. It also owns the shared lore engine, context report, and helpers for editing or previewing prompts.
+This guide covers tab sends and retries, composer hooks, drafts, slash commands, search, inlays, shared lore, context
+reports and prompt editing.
 
-Follow [server generation](server-generation.md#prompt-job-execution) for assembly, trimming, scripts and the reply,
-[LLM requests](llm-requests.md) for provider requests, [tokenizers](tokenizers.md) for token counts, and
-[memory](memory.md) for memory algorithms. Rendering belongs to [CBS](cbs-rendering/README.md), regex and Lua to
-[scripts and triggers](scripts-triggers.md), TTS and image generation to [media](media-aux.md). For message search use
-[UI](ui-theming.md) for the panel and [server resources](server-resources.md#message-search-route) for the endpoint. For
-PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer route belong to
-[OOC session](ooc-session.md).
+- [Server generation](server-generation.md#prompt-job-execution) covers assembly, trimming, scripts and replies. See
+  also [requests](llm-requests.md), [tokenizers](tokenizers.md) and [memory](memory.md).
+- See [CBS rendering](cbs-rendering/README.md), [regex and Lua](scripts-triggers.md), [TTS and images](media-aux.md),
+  [MCP PDFs](mcp.md) and [OOC](ooc-session.md).
+- Message search spans the [panel](ui-theming.md) and [endpoint](server-resources.md#message-search-route).
 
 ## Files
 
@@ -97,11 +95,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Slash commands and search
 
-- `src/ts/process/command.ts` handles typed slash commands (`processCommand`). `processMultiCommand` documents segment
-  recognition, the chat load and the text fallthrough; the retired multisend notice needs no chat load.
-  `server/src/prompt/commands.ts` handles the [stored trigger path](scripts-triggers.md#flows). Both dispatchers use
-  `isRetiredMultisend` and the English `/?` help in `shared/slashCommands.ts`. In both, `/trigger` returns `undefined`
-  at the end of a line and pipes an empty string to a following command.
+- `src/ts/process/command.ts` dispatches typed commands (`processCommand`). See `processMultiCommand` for segments, chat
+  loading and text fallback. `server/src/prompt/commands.ts` handles [stored triggers](scripts-triggers.md#flows). Both
+  use `isRetiredMultisend` and English `/?` help from `shared/slashCommands.ts`. The retirement notice needs no chat
+  load. `/trigger` returns `undefined` at line end and pipes an empty string otherwise.
 - `src/ts/process/files/multisend.ts`: attachment conversion (`postChatFile`) and PO translation (`sendPofile`). See
   [Attachment and autopilot sends](#attachment-and-autopilot-sends).
 - `src/ts/process/infunctions.ts` binds the shared CBS calculator (`calcString`) to tab variables.
@@ -127,10 +124,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Inlays
 
-- For prompt assembly, `server/src/prompt/inlayImages.ts` reuses image data URLs and successful local captions in
-  separate server LRUs. Each read checks the current metadata, MIME and opened file's identity. A text-only model caches
-  just the caption. Maintenance and shutdown clear both caches. See `server/src/tests/promptRunner.inlays.test.ts` for
-  replacement, deletion and caption retries.
+- `server/src/prompt/inlayImages.ts` checks metadata, MIME and opened-file identity before reusing data URLs or local
+  captions from separate LRUs. Text-only models cache just successful captions. Maintenance and shutdown clear both.
+  `server/src/tests/promptRunner.inlays.test.ts` covers replacement, deletion and retries.
 - `src/ts/process/inlayScreen.ts` (`updateInlayScreen`) derives character generation data from the view settings. For
   the reply-side inlay operation see `server/src/prompt/postProcess.ts` (`runInlayScreen`).
 - `src/ts/process/files/inlays.ts`: server-backed inlays (`writeInlayImage`, `setInlayAsset`, `getInlayAsset`,
@@ -263,19 +259,17 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Attachment and autopilot sends
 
-- `postChatFile` and `postInlayAsset` match extensions case-insensitively and preserve the selected or pasted filename.
-  Use the [file picker](global-api.md#utilts) extension format for the offered types.
-- TXT retrieval reads at most 128 KiB and embeds at most 200 nonempty lines per selection. Check each size before
-  reading and the line count before any vector lookup. Skip the whole file on either limit and alert once. Other files
-  can still attach.
-- TXT, PDF and XML attach up to seven passages each. Rank by composer text or, if blank, take the first seven without
-  embeddings. Pass PDF bytes directly to the parser. Alert and skip only the file whose conversion failed.
-- `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
-  send. It loads a tail window, including when the held window is detached from the tail, without loading older history.
-  A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries, preserves
-  newlines, and passes the trimmed value of `#. Note =` into the prompt.
-- PO translation and DevTool autopilot call `checkServerJobBinding` before each raw append. They append to the captured
-  chat before calling `sendChat`. See [Limitations](#limitations) for a later admission refusal.
+- `postChatFile` and `postInlayAsset` preserve picked or pasted names. Match extensions case-insensitively and use the
+  [picker format](global-api.md#utilts).
+- TXT limits per selection are 128 KiB before reading and 200 nonempty lines before vector lookup. Skip whole files
+  exceeding either limit, alert once and continue.
+- TXT, PDF and XML attach up to seven passages each, ranked by composer text. Blank input takes the first seven without
+  embeddings. Parse PDF bytes directly. Report conversion failures and continue with other files.
+- `postChatFile` pins the chat through selection and PO processing. `sendPofile` loads only the tail even from a
+  detached window and checks ownership after each send. Download once all entries succeed. Blank lines and EOF end
+  entries. Preserve newlines and pass the trimmed `#. Note =` value into the prompt.
+- PO translation and DevTool autopilot call `checkServerJobBinding`, append to the captured chat, then call `sendChat`
+  ([later refusals](#limitations)).
 
 ### Not in `sendChat`
 
