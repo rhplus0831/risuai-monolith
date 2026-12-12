@@ -41,7 +41,8 @@ and keeps what spans files.
   statistics. Its localized labels are `showStatistics` and `exportSettingsForBugReport`.
 - The `.bin` converters under `server/src/data/upstream/` (their workers and staging are
   [server-backups](server-backups.md)'s):
-  - import: `server/src/data/upstream/importDatabase.ts` (`convertUpstreamDatabase`),
+  - import: `server/src/data/upstream/importContract.ts` (staged paths and `UpstreamFormatError` shared by the route and
+    worker), `server/src/data/upstream/importDatabase.ts` (`convertUpstreamDatabase`),
     `server/src/data/upstream/importCharacters.ts` (`convertCharacters`),
     `server/src/data/upstream/importCollections.ts` (`convertPluginStorage`),
     `server/src/data/upstream/importRecords.ts`;
@@ -212,7 +213,8 @@ and keeps what spans files.
   continue. The tab displays the route's error.
 - Upstream import is a one-way migration under the [compatibility rule](persistence.md#invariants), with a staged full
   replacement after review. See `planUpstreamArchive` for refusals such as Risu Account backups. SaveKV namespaces are
-  skipped and listed without their `kv:` prefix, using the exception documented on `UpstreamReportEntry`.
+  skipped and listed without their `kv:` prefix, using the exception documented on `UpstreamReportEntry`. The import
+  worker sets `omitKvValues` so the codec checks the JSON and retains only namespace names.
 - Preserve the plugin-storage precedence documented on `convertPluginStorage` and the cold-record classification and
   selection documented on `readColdRecord` and `readColdEntry`.
 - Restores replace resources and publish a new epoch, invalidating the tab's previous revisions. See the

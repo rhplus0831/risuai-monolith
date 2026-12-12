@@ -1,8 +1,8 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { ArchiveRejectedError } from "../archive.ts";
 import { ResourceValidationError } from "../resourceStore.ts";
+import { UpstreamFormatError } from "./importContract.ts";
 import { stageUpstreamImport, type UpstreamStageInput, type UpstreamStageResult } from "./importStage.ts";
-import { UpstreamFormatError } from "./risuSave.ts";
 import type { UpstreamImportPhase } from "../../../../shared/upstreamBackup.ts";
 
 /**

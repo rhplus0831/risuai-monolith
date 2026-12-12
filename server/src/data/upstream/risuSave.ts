@@ -6,6 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 import { ArchiveRejectedError } from "../archive.ts";
+import { UpstreamFormatError, type UpstreamSaveFormat } from "./importContract.ts";
 import { compressSync } from "fflate";
 import { Packr, Unpackr } from "msgpackr";
 
@@ -56,8 +57,6 @@ const OPTIONAL_BLOCK_FIELDS: Partial<Record<number, string>> = {
 /** gzip member header (10 bytes) and trailer (CRC-32 and ISIZE, 8 bytes). */
 const GZIP_MIN_BYTES = 18;
 
-export type UpstreamSaveFormat = "raw" | "gzip" | "streamGzip" | "block" | "unknownVersion" | "headerless";
-
 const FORMAT_NAMES: Record<UpstreamSaveFormat, string> = {
     raw: "RisuAI save (uncompressed, version 7)",
     gzip: "RisuAI save (gzip, version 8)",
@@ -66,17 +65,6 @@ const FORMAT_NAMES: Record<UpstreamSaveFormat, string> = {
     unknownVersion: "RisuAI save of an unknown version",
     headerless: "data without a RisuAI save header",
 };
-
-/** A refused database decode, carrying the detected format and a user-facing reason; no partial database is returned. */
-export class UpstreamFormatError extends Error {
-    readonly format: UpstreamSaveFormat;
-
-    constructor(format: UpstreamSaveFormat, message: string) {
-        super(message);
-        this.name = "UpstreamFormatError";
-        this.format = format;
-    }
-}
 
 /** A decoded upstream `Database`: only its `characters` list is checked here. */
 export type UpstreamDatabase = { characters: unknown[]; [key: string]: unknown };
@@ -181,20 +169,24 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** Decodes only the database from `database.risudat`, without its separate SaveKV namespaces. */
 export function decodeUpstreamDatabase(bytes: Uint8Array, options: { maxDecodedBytes: number }): UpstreamDatabase {
-    return decodeUpstreamSave(bytes, options).database;
+    return decodeUpstreamSave(bytes, { ...options, omitKvValues: true }).database;
 }
 
 /**
- * Decodes `database.risudat` and its SaveKV namespaces (empty for legacy saves). Throws
+ * Decodes `database.risudat` and its SaveKV namespaces (empty for legacy saves). With `omitKvValues`,
+ * each namespace is still validated but only its name is kept, with value `undefined`. Throws
  * `UpstreamFormatError` for an unsupported format, damaged or external data, a database over the
  * byte cap, or a root that is not an object with a `characters` list. The cap charges MessagePack
  * bytes for legacy saves, and framing plus the larger of stored and decoded data for each block.
  */
-export function decodeUpstreamSave(bytes: Uint8Array, options: { maxDecodedBytes: number }): UpstreamSave {
+export function decodeUpstreamSave(
+    bytes: Uint8Array,
+    options: { maxDecodedBytes: number; omitKvValues?: boolean },
+): UpstreamSave {
     const format = detectFormat(bytes);
     const decoded =
         format === "block"
-            ? decodeBlocks(bytes, options.maxDecodedBytes)
+            ? decodeBlocks(bytes, options.maxDecodedBytes, options.omitKvValues)
             : { database: decodeLegacyDatabase(bytes, format, options), kv: {} };
     if (!isPlainObject(decoded.database) || !Array.isArray(decoded.database.characters)) {
         throw new UpstreamFormatError(format, `${FORMAT_NAMES[format]}: not a RisuAI database (no characters list)`);
@@ -322,19 +314,23 @@ function addChatBlock(records: ChatsByCharacter, block: SaveBlock): void {
     if (!previous) chats.set(chatId, chat);
 }
 
-function reconstructSplitChats(split: SplitCharacter, records: ReadonlyMap<string, Record<string, unknown>>): void {
+function reconstructSplitChats(
+    split: SplitCharacter,
+    records: ReadonlyMap<string, Record<string, unknown>>,
+    copy: boolean,
+): void {
     const ordered = new Set(split.ids);
     const chats = split.ids.map((id) => {
         const chat = records.get(id);
         if (!chat) {
             throw blockError(`character "${split.chaId}" is missing listed chat "${id}"`);
         }
-        return structuredClone(chat);
+        return chat;
     });
     for (const [id, chat] of records) {
-        if (!ordered.has(id)) chats.push(structuredClone(chat));
+        if (!ordered.has(id)) chats.push(chat);
     }
-    split.character.chats = chats;
+    split.character.chats = copy ? structuredClone(chats) : chats;
     const page = split.character.chatPage;
     if (typeof page !== "number" || !Number.isInteger(page) || page < 0 || page >= chats.length) {
         split.character.chatPage = 0;
@@ -345,6 +341,7 @@ function reconstructSplitChats(split: SplitCharacter, records: ReadonlyMap<strin
 function recoverLegacyChats(
     character: Record<string, unknown>,
     records: ReadonlyMap<string, Record<string, unknown>>,
+    copy: boolean,
 ): void {
     if (!Array.isArray(character.chats)) {
         throw blockError(`chat blocks for legacy character "${String(character.chaId)}" have no valid chats list`);
@@ -362,7 +359,7 @@ function recoverLegacyChats(
         if (matches?.some((existing) => !isDeepStrictEqual(existing, chat))) {
             throw blockError(`chat block "${id}" conflicts with its legacy character's embedded chat`);
         }
-        if (!matches) character.chats.push(structuredClone(chat));
+        if (!matches) character.chats.push(copy ? structuredClone(chat) : chat);
     }
 }
 
@@ -380,12 +377,17 @@ function attachSplitChats(characters: unknown, splits: SplitCharacter[], records
             owners.set(character.chaId, matches);
         }
     }
+    // Freshly parsed blocks can go to the first owner. Duplicate chaIds need independent messages.
     const splitOwners = new Set(splits.map(({ character }) => character));
     for (const split of splits) {
         if (!present.has(split.character)) {
             throw blockError(`split character "${split.chaId}" is absent from the characters list`);
         }
-        reconstructSplitChats(split, records.get(split.chaId) ?? new Map());
+        reconstructSplitChats(
+            split,
+            records.get(split.chaId) ?? new Map(),
+            owners.get(split.chaId)?.[0] !== split.character,
+        );
     }
     for (const [chaId, chats] of records) {
         const matches = owners.get(chaId);
@@ -393,12 +395,12 @@ function attachSplitChats(characters: unknown, splits: SplitCharacter[], records
             throw blockError(`chat blocks belong to nonexistent character "${chaId}"`);
         }
         for (const character of matches) {
-            if (!splitOwners.has(character)) recoverLegacyChats(character, chats);
+            if (!splitOwners.has(character)) recoverLegacyChats(character, chats, character !== matches[0]);
         }
     }
 }
 
-function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
+function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number, omitKvValues = false) {
     const blocks: SaveBlock[] = [];
     const names = new Set<string>();
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -502,7 +504,8 @@ function decodeBlocks(bytes: Uint8Array, maxDecodedBytes: number) {
             }
             case BLOCK_TYPE.KV:
                 if (block.name.startsWith("kv:")) {
-                    setOwn(kv, block.name.slice(3), parseBlock(block));
+                    const value = parseBlock(block);
+                    setOwn(kv, block.name.slice(3), omitKvValues ? undefined : value);
                 }
                 break;
             case BLOCK_TYPE.CONFIG:

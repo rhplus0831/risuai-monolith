@@ -37,8 +37,7 @@ import {
     runUpstreamImportWorker,
 } from "../data/upstream/importRunner.ts";
 import { type StagedFileReport, verifyStagedFile } from "../data/restore/stageValidatedSnapshot.ts";
-import { STAGED_ASSETS_DIR, STAGED_DATABASE_FILE } from "../data/upstream/importStage.ts";
-import { UpstreamFormatError } from "../data/upstream/risuSave.ts";
+import { STAGED_ASSETS_DIR, STAGED_DATABASE_FILE, UpstreamFormatError } from "../data/upstream/importContract.ts";
 import { type DiagnosticsRecorder, recordSafely } from "../diagnostics/log.ts";
 import { readJsonBody } from "../http/body.ts";
 import { type FileImportStream, type ImportSlot, serveFileImport } from "../http/fileImport.ts";

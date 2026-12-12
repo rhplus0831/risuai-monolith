@@ -13,6 +13,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../kinds.ts";
 import { createResourceStore, type ResourceStore } from "../resourceStore.ts";
 import { stageValidatedSnapshot, type StagedFileReport } from "../restore/stageValidatedSnapshot.ts";
 import { type ColdRecordResult, readColdEntry, type UpstreamArchivePlan } from "./archive.ts";
+import { STAGED_ASSETS_DIR, STAGED_DATABASE_FILE } from "./importContract.ts";
 import { convertUpstreamDatabase } from "./importDatabase.ts";
 import { decodeUpstreamSave, type UpstreamSave } from "./risuSave.ts";
 
@@ -30,11 +31,6 @@ import { decodeUpstreamSave, type UpstreamSave } from "./risuSave.ts";
 
 /** Chats per `applyChanges` call while the staged store is written. */
 const CHAT_BATCH = 200;
-
-/** The staged store's file in the staging folder, what the commit verifies and installs. */
-export const STAGED_DATABASE_FILE = "resources.sqlite";
-/** The folder of the extracted assets in the staging folder; asset `i` of the plan is `assets/<i>`. */
-export const STAGED_ASSETS_DIR = "assets";
 
 export type UpstreamStageInput = {
     /** The spooled `.bin`. */
@@ -90,6 +86,7 @@ export async function stageUpstreamImport(
         }
         let decoded: UpstreamSave | null = decodeUpstreamSave(await readRecord(handle, plan.database), {
             maxDecodedBytes: input.maxDecodedBytes,
+            omitKvValues: true,
         });
         onProgress("decode", 1, 1);
 

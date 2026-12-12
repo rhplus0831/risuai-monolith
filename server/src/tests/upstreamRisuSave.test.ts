@@ -3,12 +3,8 @@ import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { Packr } from "msgpackr";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-    decodeUpstreamDatabase,
-    decodeUpstreamSave,
-    encodeUpstreamDatabase,
-    UpstreamFormatError,
-} from "../data/upstream/risuSave.ts";
+import { UpstreamFormatError } from "../data/upstream/importContract.ts";
+import { decodeUpstreamDatabase, decodeUpstreamSave, encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import {
     blockSave,
     chatBlock,
@@ -308,6 +304,17 @@ describe("self-contained block saves", () => {
         }
     });
 
+    it("validates SaveKV values without retaining them when only namespaces are needed", () => {
+        const options = { ...LIMIT, omitKvValues: true };
+        const bytes = encodeBlockSave({ characters: [] }, { kv: { one: { data: "first" }, two: ["second"] } });
+        expect(decodeUpstreamSave(bytes, options).kv).toStrictEqual({ one: undefined, two: undefined });
+
+        const damaged = encodeRawBlock({ type: 12, name: "kv:three", data: Buffer.from("{") });
+        expect(formatError(() => decodeUpstreamSave(Buffer.concat([bytes, damaged]), options)).message).toContain(
+            'block "kv:three" is damaged',
+        );
+    });
+
     it("refuses truncated block headers, names, lengths, and data", () => {
         const block = encodeRawBlock({ type: 1, name: "root", data: Buffer.from('{"characters":[]}') });
         // Cuts within type/flag/name-length, the name, the u32 length, and the data.
@@ -414,15 +421,35 @@ describe("split-chat block saves", () => {
         ]);
     });
 
+    it("attaches listed and recovered chat blocks without copying their messages for a single owner", () => {
+        const blocks = [
+            split(["listed"]),
+            chatBlock("first", "owner", "listed", { message: [{ data: "first" }] }),
+            chatBlock("second", "owner", "extra", { message: [{ data: "second" }] }),
+            encodeJsonBlock(2, "legacy", { chaId: "legacy", chats: [] }),
+            chatBlock("third", "legacy", "third", { message: [{ data: "third" }] }),
+        ];
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            decode(...blocks);
+            expect(clone).not.toHaveBeenCalled();
+        } finally {
+            clone.mockRestore();
+        }
+    });
+
     it("clones shared chat records for each character with the same chaId", () => {
         const { characters } = decode(
             split(["shared"]),
             chatBlock("record", "owner", "shared", { message: [{ data: "original" }] }),
             splitCharacterBlock("second-character", { chaId: "owner" }, ["shared"]),
+            encodeJsonBlock(2, "legacy", { chaId: "owner", chats: [] }),
         );
-        const [first, second] = characters as { chats: { message: { data: string }[] }[] }[];
+        const [first, second, legacy] = characters as { chats: { message: { data: string }[] }[] }[];
         first.chats[0].message[0].data = "edited";
         expect(second.chats[0].message).toEqual([{ data: "original" }]);
+        second.chats[0].message[0].data = "another edit";
+        expect(legacy.chats[0].message).toEqual([{ data: "original" }]);
     });
 
     it.each([
