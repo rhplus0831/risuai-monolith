@@ -5,6 +5,7 @@ import { getChatVarOf } from "../parser/chatVar.svelte";
 import { type Message, type loreBook } from "../storage/database.svelte";
 import { tokenize } from "../tokenizer";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
+import { loreWriteFenced } from "../storage/chatFieldDraft.svelte";
 import { risuChatParser } from "../parser/parser.svelte";
 import { findCharacterbyId, getUserName, pickHashRand, selectSingleFile } from "../util";
 import { alertError, alertNormal } from "../alert";
@@ -26,8 +27,6 @@ import {
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { findCharacter, updateCharacter } from "../storage/characterStore.svelte";
 import { readLorebookFile } from "./lorebookImport";
-import { chatStatusKey, generatingChatKeys } from "./chatStatus.svelte";
-import { isLocalSend } from "./localSends";
 
 /**
  * Provides the tab host for `shared/lore/activation.ts` and lore editor/import/export helpers. Activation pins its
@@ -35,19 +34,10 @@ import { isLocalSend } from "./localSends";
  * pinned to a character version), and supplies its ref to variables, CBS, and module lookup; token counts use its
  * display ids. The editor, import, and export helpers work on the selected character's own record. The
  * calculator in `src/ts/process/infunctions.ts` still reads the selected chat. Replacing the owner's chats invalidates
- * the run. Local lore writes replace the whole array and are fenced by local sends, followed jobs, and locks to avoid
- * overwriting job-written entries. Global lore edits are not fenced. Imports capture their destination before the file
- * dialog.
+ * the run. Local lore writes replace the whole array, so they use the draft's `loreWriteFenced` guard to preserve
+ * entries written by jobs, including those announced by the feed. Global lore edits are not fenced. Imports capture
+ * their destination before the file dialog.
  */
-
-/**
- * Whether a send of this tab or a job this tab knows of runs in `ref`'s chat: the fence of
- * `localLoreDraft.svelte.ts`. A local lore write sends the whole array as this tab holds it, so one
- * written while the job runs would drop the entries its Lua `upsertLocalLoreBook` writes.
- */
-function localLoreWriteFenced(ref: ChatRef): boolean {
-    return isLocalSend(ref) || generatingChatKeys().has(chatStatusKey(ref));
-}
 
 /** Appends entries to the selected chat's local lore (through the chat module); refused during a job there. */
 function appendLocalLore(entries: loreBook[]) {
@@ -56,7 +46,7 @@ function appendLocalLore(entries: loreBook[]) {
     if (!ref || !chat) {
         return;
     }
-    if (localLoreWriteFenced(ref)) {
+    if (loreWriteFenced(ref)) {
         alertError(language.chatGenerating);
         return;
     }
@@ -243,7 +233,6 @@ export async function importLoreBook(mode: "global" | "local") {
                 updateCharacter(chaId, { globalLore: [...(character.globalLore ?? []), ...lore] });
             }
         } else if (chatTarget) {
-            const { loreWriteFenced } = await import("../storage/chatFieldDraft.svelte");
             // Loaded again: the dialog may have outlasted the chat's stay in memory.
             const chat = await ensureChatLoaded(chatTarget);
             if (chat && chatOwnerToken(chatTarget.chaId) === chatOwner) {

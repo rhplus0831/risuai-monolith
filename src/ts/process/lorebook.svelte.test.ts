@@ -401,6 +401,23 @@ describe("adding chat lorebook entries during a job in the chat", () => {
         ]);
     });
 
+    it("refuses entries and folders while the feed lists a preview from another tab", async () => {
+        const { lorebook, language, stored, ref } = await fenced();
+        const { noteGenerationFrame } = await import("./generationProgress.svelte");
+        const job = { jobId: "preview", characterId: ref.chaId, chatId: ref.chatId };
+        noteGenerationFrame({ ...job, state: "running", kind: "preview", clientId: "other-tab", startedAt: 1, at: 1 });
+        lorebook.addLorebook(1);
+        lorebook.addLorebookFolder(1);
+        expect(stored()).toEqual([]);
+        expect(alerts.error).toHaveBeenCalledTimes(2);
+        expect(alerts.error).toHaveBeenCalledWith(language.chatGenerating);
+
+        noteGenerationFrame({ ...job, state: "ended" });
+        lorebook.addLorebook(1);
+        lorebook.addLorebookFolder(1);
+        expect(stored()).toEqual(["New Lore 1", "New Folder"]);
+    });
+
     it("is fenced by this tab's own send of the chat only", async () => {
         const { lorebook, beginLocalSend, language, stored, ref, chaId } = await fenced();
         const releaseOther = beginLocalSend({ chaId, chatId: "other" })!;
