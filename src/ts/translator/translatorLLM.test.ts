@@ -93,6 +93,8 @@ import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { beginLocalSend } from "src/ts/process/localSends";
 import {
     applyEdittransToStoredTranslation,
+    clearLLMCache,
+    importLLMCacheFromJSON,
     exportLLMCacheAsJSON,
     getCurrentTranslatorPreset,
     getLLMCache,
@@ -188,9 +190,9 @@ const succeed = (...results: string[]) => {
 /** A send of some chat of this tab on the registry: the translator serves the cache only meanwhile. */
 const sending = () => beginLocalSend({ chaId: "c", chatId: "k" })!;
 
-beforeEach(() => {
+beforeEach(async () => {
     request.requestChatData.mockReset();
-    store.clear();
+    await clearLLMCache();
     // No stored auxiliary key unless a test installs one in the mask.
     llmSecretState.queue.length = 0;
     setMaskedSecrets(maskSecrets({}, "secrets"), [], "secrets");
@@ -313,6 +315,68 @@ describe("rendered LLM request sharing", () => {
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "Translation failed" });
         await expect(renderRow(true)).resolves.toBe("Hello");
         expect(play).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a paid rendered translation through refused writes until the cache is cleared", async () => {
+        const source = "Refused cache write";
+        const row = (cacheOnly = false) => translateHTML(source, false, "", -1, false, null, undefined, cacheOnly);
+        vi.spyOn(LLMCacheStorage, "setItem").mockRejectedValue(new Error("Full"));
+        succeed("Paid answer", "Repeated answer");
+        expect(await row()).toBe("Paid answer");
+        expect(await row()).toBe("Paid answer");
+        expect(request.requestChatData).toHaveBeenCalledOnce();
+        expect(await row(true)).toBe("Paid answer");
+        expect(await getLLMCache(source)).toBe("Paid answer");
+        expect(await searchLLMCache("Refused")).toEqual([{ key: source, value: "Paid answer" }]);
+        await expect(writeLLMCacheEntry(llmTranslationCacheKey(source), "Edit")).rejects.toThrow("Full");
+        expect(await row()).toBe("Paid answer");
+        await clearLLMCache();
+        expect(await row(true)).toBe(source);
+    });
+
+    it("bounds in-memory answers when all writes fail", async () => {
+        vi.spyOn(LLMCacheStorage, "setItem").mockRejectedValue(new Error("Full"));
+        request.requestChatData.mockResolvedValue({ type: "success", result: "Answer" });
+        for (let i = 0; i < 129; i++) await translateHTML("Entry " + i, false, "", -1);
+        expect(await getLLMCache("Entry 0")).toBeNull();
+        expect(await getLLMCache("Entry 1")).toBe("Answer");
+        await clearLLMCache();
+    });
+
+    it.each(["edit", "clear"])("keeps a late storage failure from undoing a cache %s", async (action) => {
+        const source = "Delayed write";
+        let reject!: (reason: Error) => void;
+        const delayed = new Promise<string>((_, fail) => {
+            reject = fail;
+        });
+        const writes = vi.spyOn(LLMCacheStorage, "setItem").mockReturnValueOnce(delayed);
+        succeed("Paid answer");
+        const row = translateHTML(source, false, "", -1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(writes).toHaveBeenCalledOnce();
+        if (action === "edit") await writeLLMCacheEntry(llmTranslationCacheKey(source), "Edited");
+        else await clearLLMCache();
+        reject(new Error("Full"));
+        expect(await row).toBe("Paid answer");
+        expect(await getLLMCache(source)).toBe(action === "edit" ? "Edited" : null);
+    });
+
+    it("lets edits and imports replace a regenerated answer held only in the tab", async () => {
+        const source = "Regenerated entry";
+        const key = llmTranslationCacheKey(source);
+        await writeLLMCacheEntry(key, "Previous");
+        const writes = vi.spyOn(LLMCacheStorage, "setItem");
+        for (const replacement of ["Edit", "Import"]) {
+            writes.mockRejectedValueOnce(new Error("Full"));
+            succeed("Regenerated");
+            expect(await translateHTML(source, false, "", -1, true)).toBe("Regenerated");
+            expect(await getLLMCache(source)).toBe("Regenerated");
+            expect(await searchLLMCache(source)).toEqual([{ key: source, value: "Regenerated" }]);
+            expect(await exportLLMCacheAsJSON()).toEqual({ [key]: "Regenerated" });
+            if (replacement === "Edit") await writeLLMCacheEntry(key, replacement);
+            else await importLLMCacheFromJSON({ [key]: replacement });
+            expect(await getLLMCache(source)).toBe(replacement);
+        }
     });
 
     it("shares one request and cache write while an aborted caller leaves the other subscribed", async () => {

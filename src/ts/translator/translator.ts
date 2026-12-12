@@ -1103,10 +1103,27 @@ export function llmTranslationCacheKey(text: string): string {
     return llmCacheKeyPrefix(llmTranslationContext()) + text;
 }
 
+// A paid render can succeed even when browser storage refuses a write. Keep the newest such answers
+// in this tab under the same context keys. Bound both entry count and total UTF-16 units, including keys.
+const renderedFallback = new Map<string, string>();
+const MAX_RENDERED_FALLBACK_ENTRIES = 128;
+function retainRenderedAnswer(key: string, value: string) {
+    renderedFallback.delete(key);
+    let chars = key.length + value.length;
+    if (chars > MEMORY_CACHE_CHARS) return;
+    for (const [source, answer] of renderedFallback) chars += source.length + answer.length;
+    for (const [source, answer] of renderedFallback) {
+        if (chars <= MEMORY_CACHE_CHARS && renderedFallback.size < MAX_RENDERED_FALLBACK_ENTRIES) break;
+        renderedFallback.delete(source);
+        chars -= source.length + answer.length;
+    }
+    renderedFallback.set(key, value);
+}
+
 /** Reads a full captured cache key, treating blank values as misses. */
 export async function readLLMCacheEntry(key: string): Promise<string | null> {
     try {
-        const value = await LLMCacheStorage.getItem<string>(key);
+        const value = renderedFallback.get(key) ?? (await LLMCacheStorage.getItem<string>(key));
         return value?.trim() ? value : null;
     } catch (error) {
         throw markTransient(error);
@@ -1116,6 +1133,10 @@ export async function readLLMCacheEntry(key: string): Promise<string | null> {
 /** Writes the full key captured by an editor, without resolving the current preset or languages again. */
 export async function writeLLMCacheEntry(key: string, value: string): Promise<void> {
     await LLMCacheStorage.setItem(key, value);
+    renderedFallback.delete(key);
+    // A late failure from an older render must not mask a successful edit or import.
+    const producer = llmGenerations.get(key);
+    if (producer) producer.newest = 0;
 }
 
 type LLMFlight = {
@@ -1234,12 +1255,23 @@ async function translateLLM(
         }
     }
     const isNewest = claim?.();
+    async function publish(value: string) {
+        // Editing and non-rendered callers still require durable storage.
+        if (!isNewest) return writeLLMCacheEntry(cacheKey, value);
+        if (!isNewest()) return;
+        try {
+            await LLMCacheStorage.setItem(cacheKey, value);
+            if (isNewest()) renderedFallback.delete(cacheKey);
+        } catch {
+            if (isNewest() && !signal?.aborted) retainRenderedAnswer(cacheKey, value);
+        }
+    }
     // Exclude Chain-of-Thought: the reasoning blocks leave the text before anything else;
     // a text left blank is an empty translation, cached without a request. A failure below still
     // returns the text as it was given.
     const requestText = context.stripInput ? stripTranslatorReasoning(text) : text;
     if (context.stripInput && requestText.trim() === "") {
-        if (!isNewest || isNewest()) await writeLLMCacheEntry(cacheKey, "");
+        await publish("");
         return "";
     }
     // Protect the whole block so neither encoded CSS nor its attributes reach the model.
@@ -1310,8 +1342,8 @@ async function translateLLM(
         }
         return text;
     }
-    if (!batch && (!isNewest || isNewest())) {
-        await writeLLMCacheEntry(cacheKey, result);
+    if (!batch) {
+        await publish(result);
         // Only rendered producers claim a generation. Notify once, even with multiple waiting rows.
         if (isNewest?.() && !signal?.aborted && settings.memoryTranslateMedia.playMessageOnTranslateEnd) {
             new Audio(sendSound).play().catch(() => {});
@@ -1325,6 +1357,14 @@ export async function getLLMCache(text: string): Promise<string | null> {
     return await readLLMCacheEntry(llmTranslationCacheKey(text));
 }
 
+async function visitLLMCache(visit: (value: string, key: string) => void) {
+    const fallback = new Map(renderedFallback);
+    await LLMCacheStorage.iterate<string, void>((value, key) => {
+        if (!fallback.has(key)) visit(value, key);
+    });
+    fallback.forEach(visit);
+}
+
 /**
  * The cached translations, as `translateHTML` translates now, whose source contains `partialKey`;
  * each `key` is the source text (plugin API v3 `searchTranslationCache`).
@@ -1332,7 +1372,7 @@ export async function getLLMCache(text: string): Promise<string | null> {
 export async function searchLLMCache(partialKey: string): Promise<{ key: string; value: string }[]> {
     const prefix = llmCacheKeyPrefix(llmTranslationContext());
     const results: { key: string; value: string }[] = [];
-    await LLMCacheStorage.iterate<string, void>((value, key) => {
+    await visitLLMCache((value, key) => {
         if (key.startsWith(prefix) && key.slice(prefix.length).includes(partialKey) && value.trim()) {
             results.push({ key: key.slice(prefix.length), value });
         }
@@ -1343,7 +1383,7 @@ export async function searchLLMCache(partialKey: string): Promise<{ key: string;
 /** Exports all contexts with their full storage keys, including legacy entries that current lookups ignore. */
 export async function exportLLMCacheAsJSON(): Promise<Record<string, string>> {
     const result: Record<string, string> = {};
-    await LLMCacheStorage.iterate<string, void>((value, key) => {
+    await visitLLMCache((value, key) => {
         result[key] = value;
     });
     return result;
@@ -1358,7 +1398,7 @@ export async function importLLMCacheFromJSON(data: Record<string, string>): Prom
     let failed = 0;
     for (const [key, value] of Object.entries(data)) {
         try {
-            await LLMCacheStorage.setItem(key, value);
+            await writeLLMCacheEntry(key, value);
             count++;
         } catch {
             failed++;
@@ -1370,6 +1410,8 @@ export async function importLLMCacheFromJSON(data: Record<string, string>): Prom
 /** Clears the browser LLM cache across contexts; stored message translations and the memory pair cache are separate. */
 export async function clearLLMCache(): Promise<void> {
     await LLMCacheStorage.clear();
+    renderedFallback.clear();
+    for (const producer of llmGenerations.values()) producer.newest = 0;
 }
 
 interface pEdittransScript {

@@ -258,6 +258,9 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
 - Browser LLM cache: LocalForage `LLMTranslateCache` (`LLMCacheStorage`) is separate from `Message.translation`. See
   `llmCacheKeyPrefix`, `readLLMCacheEntry`, `searchLLMCache` and `exportLLMCacheAsJSON` for key, blank-read and raw
   export rules. `llmInFlight` and `llmGenerations` track live producers by key.
+- If storage refuses a rendered result, the tab keeps up to 128 answers and four million UTF-16 units including keys.
+  Reads, search and export see these answers until eviction, a successful write to the same key, cache clearing or tab
+  reload. Explicit edits and imports still report storage failures.
 - The in-memory non-LLM pair cache is separate from `LLMTranslateCache`. The module header and `translate` contract in
   `src/ts/translator/translator.ts` own its composer/render consumers and shared producers; direct TTS/playground
   `runTranslator` calls bypass it.
