@@ -519,6 +519,16 @@ describe("the registry's charges", () => {
         expect(bounded(50_000).risuChatParser(growing)).toBe("y".repeat(5000));
     });
 
+    it("keeps the surrounding #each items when the host cannot serialize a nested value", () => {
+        const parse = bounded(1000).risuChatParser;
+        // Some engines serialize iteratively, so simulate the failure with a small array.
+        vi.spyOn(JSON, "stringify").mockImplementationOnce(() => {
+            throw new RangeError("Maximum call stack size exceeded");
+        });
+        const input = '{{#each ["before",[1],[2],"after"] as x}}{{slot::x}}|{{/each}}';
+        expect(parse(input)).toBe("before|undefined|[2]|after|");
+    });
+
     it("stops copying #each bodies when slot expansion runs out of work", () => {
         const items = Array<string>(50).fill("x");
         const slot = "{{slot::item}}";

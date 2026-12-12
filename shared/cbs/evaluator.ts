@@ -304,6 +304,18 @@ export function parseArray(p1: string): unknown[] {
     }
 }
 
+/** A #each slot uses "undefined" for values without JSON text, including a host's nesting overflow. */
+function eachSlotText(value: unknown): string {
+    if (typeof value === "string") return value;
+    try {
+        return JSON.stringify(value) ?? "undefined";
+    } catch (error) {
+        // Some engines parse deeper JSON than they can serialize. Keep the remaining iterations.
+        if (!(error instanceof RangeError)) throw error;
+        return "undefined";
+    }
+}
+
 export function parseDict(p1: string): { [key: string]: unknown } {
     try {
         return JSON.parse(p1);
@@ -945,11 +957,9 @@ function parseText(ev: Evaluator, da: string, arg: CbsParseArg, budget: CbsBudge
                             let added = "";
                             const slot = `{{slot::${sub}}}`;
                             for (let i = 0; i < array.length; i++) {
-                                const value =
-                                    typeof array[i] === "string" ? (array[i] as string) : JSON.stringify(array[i]);
+                                const value = eachSlotText(array[i]);
                                 if (budget) {
-                                    // An element that is not a string or JSON makes the replacement "undefined".
-                                    spendCbsWork(budget, 1 + replaceAllBound(matchResult, slot, String(value)));
+                                    spendCbsWork(budget, 1 + replaceAllBound(matchResult, slot, value));
                                 }
                                 added += matchResult.replaceAll(slot, value);
                             }

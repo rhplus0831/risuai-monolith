@@ -88,6 +88,8 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 - `arrayassert` and `objectassert` charge new array slots before a write can grow an array, including by setting
   `length`. `element` walks the JSON value's own keys and indices. It returns strings unchanged, other values as JSON
   text and `"null"` for a missing path. It also follows nested strings containing JSON.
+- If the host can parse a nested `#each` item but runs out of stack serializing it, `eachSlotText` uses `"undefined"`
+  for that slot. The loop still charges the replacement and continues with the next item.
 - CBS dates use the evaluating host's time zone. `dateTimeFormat` formats month and weekday names in English.
   `metadata::browserlang` and its aliases read the tab language separately.
 
