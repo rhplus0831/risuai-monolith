@@ -3,27 +3,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 
-await vi.hoisted(async () => {
-    const { Buffer: BufferPolyfill } = await import("buffer");
-    (globalThis as any).Buffer = BufferPolyfill;
-});
-
-const captured = vi.hoisted(() => ({
-    api: null as null | Record<string, any>,
-    file: null as null | ((value: { name: string; data: Uint8Array } | null) => void),
-    asset: null as null | ((path: string) => void),
-    chunks: [] as { key: string; value: string }[],
-}));
+const captured = vi.hoisted(() => ({ api: null as null | Record<string, any> }));
 
 vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
-vi.mock("src/ts/globalApi.svelte", async () =>
-    (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({
-        saveAsset: vi.fn(() => new Promise<string>((resolve) => (captured.asset = resolve))),
-    }),
-);
-vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertConfirm: vi.fn(async () => true),
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("./permissionStore", async () =>
+    (await import("./tests/permissionStoreMock")).createPermissionStoreMock({
+        hasPermissionGrant: () => true,
+        getLastGrantTime: () => Date.now(),
     }),
 );
 vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
@@ -33,20 +21,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 }));
 vi.mock("src/ts/process/index.svelte", () => ({
     sendChat: vi.fn(),
-}));
-vi.mock("src/ts/process/files/inlays", () => ({ reencodeImage: vi.fn(async (data: Uint8Array) => data) }));
-vi.mock("src/ts/pngChunk", () => ({
-    PngChunk: {
-        readGenerator: async function* () {
-            yield* captured.chunks;
-        },
-    },
-}));
-vi.mock("src/ts/util", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/util")>()),
-    selectSingleFile: vi.fn(
-        () => new Promise<{ name: string; data: Uint8Array } | null>((resolve) => (captured.file = resolve)),
-    ),
 }));
 
 import { recordData, setRecordWriteListener } from "src/ts/storage/records.svelte";
