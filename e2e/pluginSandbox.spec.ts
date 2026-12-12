@@ -308,10 +308,6 @@ test("an RPC that resolves after plugin unload sends no reply and the app reload
     expect(await probe.evaluate(({ lateReplies }) => lateReplies)).toEqual([]);
     await probe.dispose();
 
-    // Serve the app shell's decorative font stylesheet locally for the offline reload.
-    await page.route("https://fonts.googleapis.com/css2?family=Tilt+Prism&family=Yellowtail&display=swap", (route) =>
-        route.fulfill({ contentType: "text/css", body: "" }),
-    );
     await openApp(page, baseURL!);
     const reloaded = await findSandboxFrame(page);
     expect(

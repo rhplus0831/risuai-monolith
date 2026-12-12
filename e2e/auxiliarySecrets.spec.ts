@@ -17,10 +17,6 @@ function afterLabel(scope: Page | Locator, label: string) {
 }
 
 async function setup(s: Session, originals: Map<string, unknown>) {
-    // The isolated browser does not fetch the app shell's decorative fonts.
-    await s.page.route("https://fonts.googleapis.com/css2?family=Tilt+Prism&family=Yellowtail&display=swap", (route) =>
-        route.fulfill({ contentType: "text/css", body: "" }),
-    );
     await s.open();
     await settle(s.page);
     await s.page.goto("/manifest.json");
