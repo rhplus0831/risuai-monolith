@@ -1,9 +1,10 @@
 import { expectedTextEdit } from "./expectedTextEdit";
-import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBDatabase, IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import {
     chatTarget,
+    checkJournalRow,
     recordTarget,
     orderTarget,
     MAX_JOURNAL_ENTRY_BYTES,
@@ -151,7 +152,7 @@ async function cleanup(sync: typeof import("../resourceSync.svelte")) {
     await flushJournal();
 }
 
-/** Keep a real IndexedDB transaction active until release, so no split write can commit early. */
+/** Keep the next IndexedDB write active until release. */
 function holdJournalCommit() {
     let released = false;
     let entered!: () => void;
@@ -527,28 +528,39 @@ describe("resource save journal", () => {
 
     it("drafts the discarded order during collection recovery while a newer reorder survives", async () => {
         const { fake, chat, sync } = await boot();
-        const base = fake.order("c")!.revision;
-        // Move the revision twice so the server ends at the original order on a newer base.
-        fake.store.applyChanges({ chatOrders: [{ characterId: "c", baseRevision: base, ids: ["j", "k"] }] });
+        chat.createChat("c", { id: "n", name: "N", note: "", localLore: [], message: [] });
+        await sync.flushResources();
+        const sent = { baseRevision: fake.order("c")!.revision, ids: ["j", "n", "k"] };
+        // The remote vector must differ from both local attempts so readback alone cannot satisfy either one.
         fake.store.applyChanges({
-            chatOrders: [{ characterId: "c", baseRevision: fake.order("c")!.revision, ids: ["k", "j"] }],
+            chatOrders: [{ characterId: "c", baseRevision: sent.baseRevision, ids: ["k", "n", "j"] }],
         });
+        const queued = { baseRevision: fake.order("c")!.revision, ids: ["n", "k", "j"] };
         fake.holdNextBatch = true;
-        chat.reorderChats("c", ["j", "k"]);
-        await vi.advanceTimersByTimeAsync(500);
-        expect(await orderLayers()).toEqual({ sent: { baseRevision: base, ids: ["j", "k"] } });
-        chat.reorderChats("c", ["k", "j"]);
+        chat.reorderChats("c", sent.ids);
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(await orderLayers()).toEqual({ sent });
+        chat.reorderChats("c", queued.ids);
         await flushJournal();
         fake.releaseBatch!();
         await vi.advanceTimersByTimeAsync(0);
         await flushJournal();
-        const expected = { sent: { baseRevision: base, ids: ["j", "k"] } };
-        const captured = await draft("order", orderTarget("c"), fake.store.epoch(), expected);
+        const captured = await draft("order", orderTarget("c"), fake.store.epoch(), { sent });
+        expect(await orderLayers()).toEqual({ latest: queued });
+
+        fake.holdNextBatchResponse = true;
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(fake.batchBodies().flatMap((body) => body.chatOrders ?? [])).toEqual([
+            { characterId: "c", ...sent },
+            { characterId: "c", ...queued },
+        ]);
+        expect(await orderLayers()).toEqual({ sent: queued });
+        fake.releaseBatchResponse!();
         await cleanup(sync);
-        expect(await draft("order", orderTarget("c"), fake.store.epoch(), expected)).toEqual(captured);
+        expect(await draft("order", orderTarget("c"), fake.store.epoch(), { sent })).toEqual(captured);
         expect(await orderLayers()).toEqual({});
-        expect(fake.order("c")!.ids).toEqual(["k", "j"]);
-        expect(chat.chatList("c").map((entry) => entry.id)).toEqual(["k", "j"]);
+        expect(fake.order("c")!.ids).toEqual(queued.ids);
+        expect(chat.chatList("c").map((entry) => entry.id)).toEqual(queued.ids);
     });
 
     it("drafts only the sent and queued edits removed by a generating refusal and saves the retained edits", async () => {
@@ -871,6 +883,33 @@ describe("resource save journal", () => {
         },
     );
 
+    it("waits for a create's dispatched mark to commit on an open journal before sending", async () => {
+        const { fake, characterStore, sync } = await boot();
+        const key = target("characters", "new");
+        characterStore.addCharacter({ chaId: "new", name: "New", chats: [] });
+        await flushJournal();
+        const pending = (await layers(key)).latest;
+        expect(pending).toMatchObject({ op: "create", baseRevision: null });
+
+        fake.holdNextBatch = true;
+        const held = holdJournalCommit();
+        try {
+            await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+            await held.started;
+            await vi.advanceTimersByTimeAsync(199);
+            expect(fake.batchCount()).toBe(0);
+        } finally {
+            held.release();
+        }
+
+        // A commit releases the save immediately, without waiting out the 200 ms deadline.
+        expect(await layers(key)).toEqual({ sent: { ...pending, dispatched: true, inDoubt: false } });
+        expect(fake.batchCount()).toBe(1);
+        fake.releaseBatch!();
+        await sync.flushResources();
+        expect(fake.record("characters", "new")!.data.name).toBe("New");
+    });
+
     it("waits at most 200 ms for a create's stalled journal, then sends anyway", async () => {
         const held = holdOpen();
         const { fake, characterStore } = await boot(false);
@@ -1146,8 +1185,7 @@ describe("chat save journal", () => {
         },
     );
 
-    // A recoverable whole batch must become two durable identities before its prefix leaves.
-    it("commits the split before sending its first 5000 operations, also across an ordinary save cycle, then sends the remainder under a new id", async () => {
+    async function stageOversizedGroup() {
         const { fake, chat, sync } = await boot();
         const base = fake.chat("c", "k")!.revision;
         const ops = Array.from({ length: 5001 }, (_, index) =>
@@ -1159,7 +1197,66 @@ describe("chat save journal", () => {
         expect(whole.ops.map((entry) => entry.op)).toEqual(ops);
         expect(chat.unloadPendingChatWork(Number.MAX_SAFE_INTEGER)).toEqual([]);
         expect(fake.batchCount()).toBe(0);
+        const prefix = {
+            characterId: "c",
+            chatId: "k",
+            baseRevision: base,
+            groupId: whole.groupId,
+            ops: ops.slice(0, 5000),
+        };
+        const suffix = { characterId: "c", chatId: "k", ops: ops.slice(5000) };
+        return { fake, chat, sync, whole, prefix, suffix };
+    }
 
+    it("sends the prefix after two split failures and the suffix under a new id", async () => {
+        const { fake, sync, whole, prefix, suffix } = await stageOversizedGroup();
+        let failures = 0;
+        let failuresAtDispatch: number | undefined;
+        fake.beforeNextBatch = () => {
+            failuresAtDispatch = failures;
+        };
+        fake.holdNextBatchResponse = true;
+        const put = IDBObjectStore.prototype.put;
+        const abortSplit = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (...args) {
+            const request = put.apply(this, args);
+            const row = checkJournalRow(args[0]);
+            if (
+                failuresAtDispatch === undefined &&
+                row?.type === "mutation" &&
+                row.scope === "chat" &&
+                row.layers.resend?.value.groupId === whole.groupId
+            ) {
+                this.transaction.addEventListener("abort", () => failures++);
+                this.transaction.abort();
+            }
+            return request;
+        });
+
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(await chatLayers()).toEqual({ pending: whole });
+        expect(failures).toBe(1);
+        expect(fake.batchCount()).toBe(0);
+        // Drain the retry before advancing the clock to the next save. Keep failing writes until dispatch.
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        await rows();
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(failuresAtDispatch).toBe(2);
+        abortSplit.mockRestore();
+
+        const acknowledged = fake.chat("c", "k")!.revision;
+        fake.releaseBatchResponse!();
+        await sync.flushResources();
+        const groups = fake.batchBodies().flatMap((body) => body.chats ?? []);
+        expect(groups).toEqual([prefix, { ...suffix, baseRevision: acknowledged, groupId: expect.any(String) }]);
+        expect(groups[1].groupId).not.toBe(whole.groupId);
+        expect(fake.texts("c", "k")).toEqual(["edit-5000", "edit-4999", "C"]);
+        await flushJournal();
+        expect(await chatLayers()).toEqual({});
+    });
+
+    // A recoverable whole batch must become two durable identities before its prefix leaves.
+    it("commits the split before sending its first 5000 operations, also across an ordinary save cycle, then sends the remainder under a new id", async () => {
+        const { fake, chat, sync, prefix, suffix } = await stageOversizedGroup();
         const held = holdJournalCommit();
         const saving = sync.flushResources();
         // Observe a rejection even if an earlier assertion fails while the request is held.
@@ -1186,33 +1283,25 @@ describe("chat save journal", () => {
             await rows();
             const split = await chatLayers();
             expect(split.resend).toEqual({
-                ops: ops.slice(0, 5000),
-                baseRevision: base,
-                groupId: whole.groupId,
+                ops: prefix.ops,
+                baseRevision: prefix.baseRevision,
+                groupId: prefix.groupId,
                 seq: expect.any(Number),
                 inDoubt: false,
             });
             expect(split.pending).toEqual({
-                ops: [{ op: ops[5000], before: { value: "edit-4998" } }],
-                baseRevision: base,
+                ops: [{ op: suffix.ops[0], before: { value: "edit-4998" } }],
+                baseRevision: prefix.baseRevision,
                 groupId: expect.any(String),
             });
-            expect(split.pending!.groupId).not.toBe(whole.groupId);
-            expect(bodiesOfK()).toEqual([
-                { characterId: "c", chatId: "k", baseRevision: base, groupId: whole.groupId, ops: ops.slice(0, 5000) },
-            ]);
+            expect(split.pending!.groupId).not.toBe(prefix.groupId);
+            expect(bodiesOfK()).toEqual([prefix]);
             const acknowledgedBase = fake.chat("c", "k")!.revision;
             fake.releaseBatchResponse!();
             await saving;
             expect(bodiesOfK()).toEqual([
-                { characterId: "c", chatId: "k", baseRevision: base, groupId: whole.groupId, ops: ops.slice(0, 5000) },
-                {
-                    characterId: "c",
-                    chatId: "k",
-                    baseRevision: acknowledgedBase,
-                    groupId: split.pending!.groupId,
-                    ops: ops.slice(5000),
-                },
+                prefix,
+                { ...suffix, baseRevision: acknowledgedBase, groupId: split.pending!.groupId },
             ]);
             await vi.advanceTimersByTimeAsync(500);
             expect(await chatLayers()).toEqual({});
