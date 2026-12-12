@@ -347,6 +347,43 @@ describe("chat instance registrations", () => {
 });
 
 describe("plugin reload lifecycle", () => {
+    it("finishes disabling a plugin and restarts its peer despite invalid and throwing unload callbacks", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        settings.plugins = [{ ...plugin("retired"), script: "risuai.onUnload(undefined)" }, plugin("keeper")];
+        await loadPlugins();
+        const old = host("retired");
+        const peer = host("keeper");
+        const cleanup = vi.fn();
+        old.api.onUnload(() => {
+            throw new Error("cleanup failed");
+        });
+        old.api.onUnload(cleanup);
+        await old.api.addRisuReplacer("beforeRequest", vi.fn());
+        await old.api.registerBodyIntercepter(vi.fn());
+        old.api.registerSetting("Settings", vi.fn());
+        expect(pluginHooks.replacerbeforeRequest.size).toBe(1);
+        expect(bodyIntercepterStore).toHaveLength(1);
+        expect(additionalSettingsMenu).toHaveLength(1);
+
+        settings.plugins[0].enabled = false;
+        try {
+            await loadPlugins();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("onUnload"));
+            expect(error).toHaveBeenCalledWith(expect.stringContaining("unload"), expect.any(Error));
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(old.terminate).toHaveBeenCalledOnce();
+            expect(getV3PluginInstance("retired")).toBeUndefined();
+            expect(pluginHooks.replacerbeforeRequest.size).toBe(0);
+            expect(bodyIntercepterStore).toHaveLength(0);
+            expect(additionalSettingsMenu).toHaveLength(0);
+            expect(peer.terminate).toHaveBeenCalledOnce();
+            expect(host("keeper")).not.toBe(peer);
+        } finally {
+            if (!old.terminate.mock.calls.length) old.terminate();
+        }
+    });
+
     it("terminates a guest and finishes reload at the cleanup deadline after an unload callback rejects", async () => {
         const name = "rejecting-cleanup";
         settings.plugins = [plugin(name)];

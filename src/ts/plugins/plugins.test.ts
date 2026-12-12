@@ -326,7 +326,7 @@ describe("plugin source replacement", () => {
         "%s preserves disabled state and compatible arguments, defaulting new or changed declarations",
         async (path) => {
             const original = script(
-                "//@api 3.0\n//@version 1.0.0\n//@arg secret string\n//@arg count int\n//@arg changed int\n//@arg removed string",
+                "//@api 3.0\n//@version 1.0.0\n//@arg secret string\n//@arg count int\n//@arg changed int\n//@arg removed string\n//@arg active int {{checkbox}}\n//@arg quiet int {{checkbox}}",
             );
             await importPlugin(original);
             await pluginsStarted();
@@ -336,7 +336,7 @@ describe("plugin source replacement", () => {
             });
             Object.assign(settings.plugins[0], {
                 enabled: false,
-                realArg: { secret: "saved-api-key", count: 42, changed: 7, removed: "old" },
+                realArg: { secret: "saved-api-key", count: 42, changed: 7, removed: "old", active: "1", quiet: "0" },
             });
 
             const replace = (source: string) => {
@@ -353,7 +353,7 @@ describe("plugin source replacement", () => {
             await pluginsStarted();
             expect(settings.plugins[0]).toMatchObject({
                 enabled: false,
-                realArg: { secret: "saved-api-key", count: 42, changed: 7, removed: "old" },
+                realArg: { secret: "saved-api-key", count: 42, changed: 7, removed: "old", active: "1", quiet: "0" },
             });
 
             let reviewStarted!: () => void;
@@ -365,7 +365,7 @@ describe("plugin source replacement", () => {
             });
             const replacing = replace(
                 script(
-                    "//@api 3.0\n//@version 3.0.0\n//@arg secret string\n//@arg count int\n//@arg changed string\n//@arg added int",
+                    "//@api 3.0\n//@version 3.0.0\n//@arg secret string\n//@arg count int\n//@arg changed string\n//@arg added int\n//@arg active int",
                 ),
             );
             await started;
@@ -381,6 +381,7 @@ describe("plugin source replacement", () => {
                 count: 42,
                 changed: "",
                 added: 0,
+                active: 1,
             });
             expect(mocks.alertError).not.toHaveBeenCalled();
         },

@@ -67,6 +67,43 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
+it("opens a plugin without argument declarations and leaves its record untouched", () => {
+    const plugin = { name: "helper", script: "", version: "3.0" };
+    applyRaw("plugins", [{ ...plugin }]);
+    flushSync();
+    expandFirstPlugin();
+    expect(target.querySelector('[aria-labelledby="show-params"][aria-expanded="true"]')?.textContent).toContain(
+        "helper",
+    );
+    expect(JSON.parse(JSON.stringify(settings.plugins))).toEqual([plugin]);
+});
+
+it("creates missing argument values on the first checkbox edit and keeps the checkbox encoding", () => {
+    applyRaw("plugins", [
+        {
+            name: "helper",
+            script: "",
+            version: "3.0",
+            arguments: { active: "int" },
+            argMeta: { active: { checkbox: "Active" } },
+        },
+    ]);
+    flushSync();
+    expandFirstPlugin();
+    const checkbox = target.querySelector<HTMLInputElement>('input[alt="Active"]')!;
+    expect(checkbox.checked).toBe(false);
+    expect(settings.plugins[0].realArg).toBeUndefined();
+    for (const value of ["1", "0"]) {
+        checkbox.click();
+        flushSync();
+        expect(settings.plugins[0].realArg).toEqual({ active: value });
+        expect(checkbox.checked).toBe(value === "1");
+    }
+    settings.plugins[0].realArg.active = 1;
+    flushSync();
+    expect(checkbox.checked).toBe(true);
+});
+
 it("stores a finite int radio value or default 0 for a malformed suffix, and checks the stored option", () => {
     const finite = target.querySelector<HTMLInputElement>('input[alt="Finite"]')!;
     const malformed = target.querySelector<HTMLInputElement>('input[alt="Malformed"]')!;

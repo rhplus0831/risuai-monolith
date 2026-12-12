@@ -52,6 +52,7 @@
         PLUGIN_COMPLETION_QUIET_SECONDS,
         pluginCompletionQuietMs,
         pluginAllowsLegacyUnsafeWrites,
+        pluginArgumentValue,
         pluginInstanceLocalKeys,
         pluginNeededForAuxRequests,
     } from "../../../../shared/plugins.ts";
@@ -193,7 +194,8 @@
     }
     function writeArgument(target: PluginRowTarget, arg: string, value: string | number) {
         updatePluginRow(target, (plugin) => {
-            if (Object.hasOwn(plugin.realArg, arg) && Object.is(plugin.realArg[arg], value)) return;
+            if (Object.is(pluginArgumentValue(plugin, arg), value)) return;
+            plugin.realArg ??= {};
             plugin.realArg[arg] = value;
             notePluginArgumentsChanged();
         });
@@ -824,11 +826,12 @@
                     {/each}
                 </div>
             {/if}
-            <!--List up args-->
-            {#if Object.keys(plugin.arguments).filter((i) => !i.startsWith("hidden_")).length > 0 && showParams.has(identity)}
+            {@const argumentKeys = Object.keys(plugin.arguments ?? {})}
+            {#if showParams.has(identity) && argumentKeys.some((arg) => !arg.startsWith("hidden_"))}
                 <div class="flex flex-col mt-2 bg-dark-900/50 p-3">
-                    {#each Object.keys(plugin.arguments) as arg}
+                    {#each argumentKeys as arg}
                         {#if !arg.startsWith("hidden_")}
+                            {@const current = pluginArgumentValue(resolvePlugin(target), arg)}
                             {#if typeof plugin?.argMeta?.[arg]?.divider === "string"}
                                 {#if plugin?.argMeta?.[arg]?.divider}
                                     <div class="flex items-center mt-6">
@@ -851,10 +854,7 @@
                             {#if Array.isArray(plugin.arguments[arg])}
                                 <SelectInput
                                     className="mt-2 mb-4"
-                                    bind:value={
-                                        () => resolvePlugin(target)?.realArg[arg] as string,
-                                        (value) => writeArgument(target, arg, value)
-                                    }
+                                    bind:value={() => current ?? "", (value) => writeArgument(target, arg, value)}
                                 >
                                     {#each plugin.arguments[arg] as a}
                                         <OptionInput value={a}>a</OptionInput>
@@ -864,8 +864,7 @@
                                 {#if plugin?.argMeta?.[arg]?.textarea}
                                     <TextAreaInput
                                         bind:value={
-                                            () => resolvePlugin(target)?.realArg[arg] as string,
-                                            (value) => writeArgument(target, arg, value)
+                                            () => String(current ?? ""), (value) => writeArgument(target, arg, value)
                                         }
                                         popupEditorContext={pluginFieldContext(target, `argument:${arg}`)}
                                         ariaLabel={`${target.name}: ${arg}`}
@@ -874,8 +873,7 @@
                                 {:else if plugin?.argMeta?.[arg]?.radio}
                                     {#each plugin?.argMeta?.[arg]?.radio?.split(",") as radioOption}
                                         <CheckInput
-                                            check={resolvePlugin(target)?.realArg[arg] ===
-                                                radioOption.split("|").at(-1)}
+                                            check={current === radioOption.split("|").at(-1)}
                                             onChange={(e) => {
                                                 if (e) {
                                                     writeArgument(target, arg, radioOption.split("|").at(-1));
@@ -888,8 +886,7 @@
                                 {:else}
                                     <TextInput
                                         bind:value={
-                                            () => resolvePlugin(target)?.realArg[arg] as string,
-                                            (value) => writeArgument(target, arg, value)
+                                            () => String(current ?? ""), (value) => writeArgument(target, arg, value)
                                         }
                                         placeholder={plugin?.argMeta?.[arg]?.placeholder}
                                     />
@@ -897,7 +894,7 @@
                             {:else if plugin.arguments[arg] === "int"}
                                 {#if plugin?.argMeta?.[arg]?.checkbox}
                                     <CheckInput
-                                        check={resolvePlugin(target)?.realArg[arg] === "1"}
+                                        check={current === "1" || current === 1}
                                         onChange={(e) => {
                                             writeArgument(target, arg, e ? "1" : "0");
                                         }}
@@ -911,7 +908,7 @@
                                         {@const parsedValue = parseInt(radioOption.split("|").at(-1))}
                                         {@const radioValue = Number.isFinite(parsedValue) ? parsedValue : 0}
                                         <CheckInput
-                                            check={resolvePlugin(target)?.realArg[arg] === radioValue}
+                                            check={current === radioValue}
                                             onChange={(e) => {
                                                 if (e) {
                                                     writeArgument(target, arg, radioValue);
@@ -924,7 +921,7 @@
                                 {:else}
                                     <NumberInput
                                         bind:value={
-                                            () => resolvePlugin(target)?.realArg[arg] as number,
+                                            () => Number(current ?? 0),
                                             (value) => {
                                                 if (Number.isFinite(value)) writeArgument(target, arg, value);
                                             }

@@ -989,6 +989,17 @@ describe("setArg, setArgument, and the theme APIs", () => {
         expect(css("--FontColorBold")).toBe("#0f172a");
     });
 
+    it("reads unset arguments from an installed plugin without a value map and accepts its first write", async () => {
+        const installer = await makeApi();
+        await installer.setDatabase({ plugins: [{ name: "helper", script: "", version: "3.0" }] });
+        const api = await makeApi("helper");
+        expect(api.getArg("helper::mode")).toBeUndefined();
+        expect(await api.getArgument("mode")).toBeUndefined();
+        await api.setArgument("mode", 7);
+        expect(api.getArg("helper::mode")).toBe(7);
+        expect(await api.getArgument("mode")).toBe(7);
+    });
+
     it("setArg, getArg, and setArgument access only the calling plugin's own keys and refuse cross-plugin or bad values", async () => {
         settings.plugins = [
             { name: "other", script: "", version: "3.0", realArg: { foo: "bar" } },

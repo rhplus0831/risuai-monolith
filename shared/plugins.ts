@@ -102,6 +102,12 @@ export interface ProviderPluginCustomLink {
  */
 export type RisuPlugin = ProviderPlugin;
 
+/** Imported rows can omit the value map. Only an own entry is a configured argument. */
+export function pluginArgumentValue(plugin: RisuPlugin | undefined, key: string): string | number | undefined {
+    const values = plugin?.realArg;
+    return values && Object.hasOwn(values, key) ? values[key] : undefined;
+}
+
 /** Retain configured values whose argument types still match after a script replacement. */
 export function preservePluginArguments(incoming: RisuPlugin, previous: RisuPlugin): RisuPlugin["realArg"] {
     const keys = new Set([...Object.keys(incoming.realArg ?? {}), ...Object.keys(incoming.arguments ?? {})]);
@@ -109,13 +115,20 @@ export function preservePluginArguments(incoming: RisuPlugin, previous: RisuPlug
         [...keys].flatMap((key): [string, number | string][] => {
             const type = incoming.arguments?.[key];
             const beforeType = previous.arguments?.[key];
-            const value = previous.realArg?.[key];
-            const compatible = Array.isArray(type)
-                ? Array.isArray(beforeType) && typeof value === "string" && type.includes(value)
-                : type !== undefined && type === beforeType && typeof value === (type === "int" ? "number" : "string");
-            if (compatible && Object.hasOwn(previous.realArg ?? {}, key)) return [[key, value]];
-            if (Object.hasOwn(incoming.realArg ?? {}, key)) return [[key, incoming.realArg[key]]];
-            return [];
+            const value = pluginArgumentValue(previous, key);
+            if (type === "int" && beforeType === "int") {
+                if (typeof value === "number") return [[key, value]];
+                // Settings stores checkbox states as strings, while plain and radio inputs use numbers.
+                if (value === "1" || value === "0") {
+                    if (incoming.argMeta?.[key]?.checkbox) return [[key, value]];
+                    if (previous.argMeta?.[key]?.checkbox) return [[key, Number(value)]];
+                }
+            } else if (typeof value === "string") {
+                if (type === "string" && beforeType === "string") return [[key, value]];
+                if (Array.isArray(type) && Array.isArray(beforeType) && type.includes(value)) return [[key, value]];
+            }
+            const fallback = pluginArgumentValue(incoming, key);
+            return fallback === undefined ? [] : [[key, fallback]];
         }),
     );
 }

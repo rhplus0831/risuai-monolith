@@ -88,6 +88,7 @@ import {
 } from "src/ts/storage/mutationValidation";
 import {
     pluginAllowsLegacyUnsafeWrites,
+    pluginArgumentValue,
     pluginInstanceLocalKeys,
     preservePluginArguments,
 } from "../../../../shared/plugins.ts";
@@ -809,15 +810,17 @@ const addPluginUnloadCallback = (instance: PluginInstanceRecord, callback: Funct
 /**
  * Takes the instance's unload callbacks and calls each one, in registration order, before
  * returning: the first sets the registration fence, so nothing may yield ahead of it. Returns the
- * promises the callbacks returned.
+ * promises the callbacks returned. A callback that throws cannot skip later cleanup.
  */
 const callInstanceUnloadCallbacks = (instance: PluginInstanceRecord): Promise<void>[] => {
     const callbacks = instance.unloadCallbacks.splice(0);
     const promises: Promise<void>[] = [];
     for (const callback of callbacks) {
-        const result = callback();
-        if (result instanceof Promise) {
-            promises.push(result);
+        try {
+            const result = callback();
+            if (result instanceof Promise) promises.push(result);
+        } catch (error) {
+            console.error("[Plugin] Error running an unload callback:", error);
         }
     }
     return promises;
@@ -2764,11 +2767,10 @@ const parseOwnLegacyArg = (ownerName: string, method: "getArg" | "setArg", arg: 
 const getOwnArg = (ownerName: string, arg: string) => {
     const realArg = parseOwnLegacyArg(ownerName, "getArg", arg);
     if (realArg === undefined) return undefined;
-    for (const plugin of settings.plugins) {
-        if (plugin.name === ownerName) {
-            return Object.hasOwn(plugin.realArg, realArg) ? plugin.realArg[realArg] : undefined;
-        }
-    }
+    return pluginArgumentValue(
+        settings.plugins.find((plugin) => plugin.name === ownerName),
+        realArg,
+    );
 };
 
 const setOwnArg = (ownerName: string, arg: string, value: string | number) => {
@@ -4056,13 +4058,11 @@ export const makeRisuaiAPIV3 = (
         },
 
         //New APIs for v3
-        getArgument: async (key: string) => {
-            for (const p of settings.plugins) {
-                if (p.name === plugin.name) {
-                    return Object.hasOwn(p.realArg, key) ? p.realArg[key] : undefined;
-                }
-            }
-        },
+        getArgument: async (key: string) =>
+            pluginArgumentValue(
+                settings.plugins.find((entry) => entry.name === plugin.name),
+                key,
+            ),
         setArgument: async (key: string, value: string) => {
             warnRefused(`the argument ${key}`, () => setPluginArgument(plugin.name, key, value));
         },
@@ -4602,6 +4602,10 @@ export const makeRisuaiAPIV3 = (
         },
         onUnload: (callback: () => void) => {
             if (refuseRegistration("onUnload")) return;
+            if (typeof callback !== "function") {
+                console.warn(`[RisuAI Plugin: ${identity.name}] Refused onUnload without a function`);
+                return;
+            }
             addPluginUnloadCallback(instance, callback);
         },
         /**

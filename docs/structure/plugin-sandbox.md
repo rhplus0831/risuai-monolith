@@ -36,7 +36,8 @@ entrypoints.
   `registerV3Runtime`, `hasRunningV3Plugins`, and the permission wrappers the settings pages call.
   `apiV3/providerMeta.ts` holds `customV3ProviderMetaStore`. `apiV3/permissionIdentity.ts` holds `pluginPermissions`,
   `permissionTimeKeys` and `cleanPluginPermissionGrants`.
-- `shared/plugins.ts`: `RisuPlugin`, `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs`. See
+- `shared/plugins.ts`: `RisuPlugin`, `pluginArgumentValue`, `preservePluginArguments`,
+  `PLUGIN_COMPLETION_QUIET_SECONDS`, `pluginCompletionQuietMs`. See
   [chat instance options](plugin-chat-instances.md#options) for `pluginInstanceLocalKeys` and
   `KNOWN_INSTANCE_LOCAL_KEYS`.
 - `src/lib/Setting/Pages/PluginSettings.svelte`: the installed list and arguments, including the unsupported-API badge
@@ -92,6 +93,8 @@ entrypoints.
 - `applyPluginLoad` calls `clearPluginHooks` before `loadV3Plugins`. See `loadV3Plugins` for the order of unload,
   provider and DOM resets, and new starts. A failed `executePluginV3` start drains only that attempt's registrations.
   With no plugin to load and none running, it neither imports `v3.svelte.ts` nor clears hooks.
+- `onUnload` warns and ignores non-functions. `callInstanceUnloadCallbacks` logs synchronous failures and continues with
+  the remaining callbacks in order.
 - Remote host sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` so a
   deferred reload cannot replace their hooks. Startup waits cover main instances.
 
@@ -264,6 +267,9 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 
 - `db.plugins: RisuPlugin[]`, saved as the `plugins` resource. The device list is browser-local
   ([off here](#off-on-this-device)).
+- `PluginSettings.svelte` shows no argument controls for a missing `arguments` map. A missing `realArg` reads as unset
+  until the first edit. `preservePluginArguments` keeps the strings `"1"` and `"0"` for `int` checkboxes and converts
+  them to numbers when a replacement switches that argument to a plain or radio input.
 - `PluginSettings.svelte` edits `completionWait` and `completionQuietSeconds` on API `3.0` rows. The UI and remote host
   read them through `pluginCompletionQuietMs`. The server stores their raw values. `upsertPlugin` preserves the
   installed values across replacement. These fields are outside `loadSignature`, so changing them leaves guests running.
