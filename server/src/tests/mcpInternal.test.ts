@@ -520,6 +520,15 @@ describe("internal:risuai on the server: reads", () => {
         expect(await lookup()).toEqual({ id: "o" });
     });
 
+    it("keeps character lookups strict when a tool supplies a number instead of a string", async () => {
+        const s = setup();
+        s.put("characters", "123.0", character("123.0", "Numeric"));
+        expect(s.text(await s.tool("risu-get-character-info", { id: 123 }))).toContain("not found");
+        expect(JSON.parse(s.text(await s.tool("risu-get-character-info", { id: "123.0", fields: ["id"] })))).toEqual({
+            id: "123.0",
+        });
+    });
+
     it("reads the pin from the chat summary, including when it changes during consent", async () => {
         const s = setup();
         s.hooks.ask = async () => {

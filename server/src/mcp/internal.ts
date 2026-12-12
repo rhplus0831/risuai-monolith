@@ -232,6 +232,8 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
     const risuAccessHost = (ctx: HostContext): RisuAccessHost => ({
         // Resolve the stored name before applying the job chat's version of the card.
         getCharacter: (id) => {
+            // Model arguments reach this handler unchecked. SQLite would coerce a numeric id to text.
+            if (id && typeof id !== "string") return undefined;
             const chaId = id ? store.firstCharacterId(id) : scope.characterId;
             return chaId ? asRead(storedCharacter(chaId)) : undefined;
         },
