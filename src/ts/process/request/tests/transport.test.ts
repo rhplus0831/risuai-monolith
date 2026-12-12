@@ -1258,7 +1258,50 @@ describe("the callbacks", () => {
         expect(answers()).toEqual([]);
     });
 
-    it("parses a `cbs` callback with the captured chat and scope (or the payload's chat), and answers each callback once by id", async () => {
+    it("resends the same answer after a 503 without running the tool again", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const stream = controlledResponse();
+        const firstPost = deferred();
+        const posts: { path: string; method?: string; body: string }[] = [];
+        stubs.fetch.mockImplementation(async (path, init) => {
+            if (path === "/api/llm/request") return stream.response;
+            posts.push({ path, method: init?.method, body: init?.body as string });
+            if (posts.length === 1) {
+                firstPost.resolve();
+                return new Response(null, { status: 503 });
+            }
+            return Response.json({ accepted: true });
+        });
+
+        const pending = requestServer(baseArg(), "model", null);
+        stream.event(accepted);
+        stream.event({ type: "callback", id: "cb-1", name: "mcpTool", payload: { name: "roll", args: { sides: 6 } } });
+        try {
+            await firstPost.promise;
+            await vi.advanceTimersByTimeAsync(499);
+            expect(posts).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(posts).toHaveLength(2);
+            expect(posts[0]).toMatchObject({ path: "/api/llm/request/req-1/answer", method: "POST" });
+            expect(JSON.parse(posts[0].body)).toEqual({
+                clientId: "tab-1",
+                callbackId: "cb-1",
+                outcome: "answered",
+                value: [{ type: "text", text: "tool says" }],
+            });
+            expect(posts[1]).toEqual(posts[0]);
+            // The second POST was accepted even though the final reply has yet to arrive.
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(posts).toHaveLength(2);
+            expect(stubs.callTool).toHaveBeenCalledOnce();
+            stream.event(success);
+        } finally {
+            stream.close();
+        }
+        expect(await pending).toEqual(success.response);
+    });
+
+    it("parses CBS with the captured scope and reuses the answer for duplicate callback frames", async () => {
         // The scope is the request chat's binding, not the selection (`preset-2` is selected meanwhile).
         selectPreset("preset-2");
         stubs.parserScoped.mockImplementationOnce(() => {
