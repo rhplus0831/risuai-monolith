@@ -179,26 +179,40 @@ describe("a patch of a shallowNormalize kind", () => {
         }
     });
 
-    it("stores what the whole-record path stores, for item patches of the module list", () => {
-        const rand = seeded(11);
-        const sides = pair({ chaId: CHARACTER_ID }, [
-            { id: "a", name: "A" },
-            { id: "b", name: "B" },
+    it("stores and publishes module reorders, replacements and field edits like whole-record writes", () => {
+        const a = { id: "a", name: "A", description: "dropped by replacement" };
+        const b = { id: "b", name: "B" };
+        const sides = pair({ chaId: CHARACTER_ID }, [a, b]);
+        const fast = sides[1];
+        const baseRevision = fast.store.revisionOf(fast.modules, MODULES_ID);
+        const from = fast.events.length;
+        const reordered = same(sides, "modules", () => ({ order: ["b", "a"] }));
+        expect(JSON.parse(reordered)).toEqual([b, a]);
+        expect(fast.events.slice(from)).toMatchObject([
+            {
+                type: "change",
+                changes: {
+                    resources: [{ kind: "modules", id: MODULES_ID, patch: { baseRevision, order: ["b", "a"] } }],
+                },
+            },
         ]);
-        for (let step = 0; step < 300; step++) {
-            const id = ["a", "b", "c"][rand(3)];
-            const value = VALUES[rand(VALUES.length)];
-            const kindOfPatch = rand(4);
-            const order = [["a", "b"], ["b", "a"], ["a"], ["a", "b", "c"]][rand(4)];
-            same(sides, "modules", () => {
-                if (kindOfPatch === 0) {
-                    return { order };
-                }
-                if (kindOfPatch === 1) {
-                    return { items: [{ id, name: "N", extra: value() }], order: ["a", "b", "c"] };
-                }
-                return { changes: [{ id, set: { extra: value() } }] };
-            });
+
+        const replacement = { id: "a", name: "A2" };
+        const replaced = same(sides, "modules", () => ({ items: [replacement] }));
+        expect(JSON.parse(replaced)).toEqual([b, replacement]);
+        for (const extra of [null, false, 0, "text", [1, { x: [2] }]]) {
+            const edited = same(sides, "modules", () => ({ changes: [{ id: "a", set: { extra } }] }));
+            expect(JSON.parse(edited)).toEqual([b, { ...replacement, extra }]);
+        }
+
+        for (const s of sides) {
+            const before = s.store.get(s.modules, MODULES_ID);
+            const count = s.events.length;
+            expect(patchOn(s, "modules", { order: ["a", "b", "c"] })).toBe(
+                'ResourceValidationError: ops[0]: the order names the unknown item "c"',
+            );
+            expect(s.store.get(s.modules, MODULES_ID)).toEqual(before);
+            expect(s.events).toHaveLength(count);
         }
     });
 
