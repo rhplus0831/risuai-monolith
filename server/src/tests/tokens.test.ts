@@ -582,9 +582,9 @@ describe("createTokenCounter", () => {
                       })
                     : scope();
             const texts = Array.from({ length }, (_, i) => String(i));
-            const scan = async () => {
+            const scan = async (history = texts) => {
                 const results = [];
-                for (const text of texts) results.push(await counter.count(text, selected));
+                for (const text of history) results.push(await counter.count(text, selected));
                 return results;
             };
             const work = () => (source === "Google" ? fetches : reads);
@@ -593,9 +593,16 @@ describe("createTokenCounter", () => {
             for (let pass = 0; pass < 2; pass++) {
                 const before = work();
                 expect(await scan()).toEqual(first);
-                expect(work() - before).toBeLessThan(length / 2);
+                // Each pass must miss the overflow. Allow some extra work for colliding eviction hints.
+                expect(work() - before).toBeLessThan((length - capacity) * 1.25);
                 expect(work() - before).toBeGreaterThanOrEqual(length - capacity);
             }
+            // The evicted prefix can become the entire active history. Repeated visits must admit it again.
+            const prefix = texts.slice(0, length - capacity);
+            for (let pass = 0; pass < 2; pass++) await scan(prefix);
+            const before = work();
+            expect(await scan(prefix)).toEqual(first.slice(0, prefix.length));
+            expect(work()).toBe(before);
             if (source === "Google") expect(reads).toBe(0);
         },
     );

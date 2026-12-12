@@ -116,39 +116,62 @@ function tokenizerForScope(scope: TokenCountScope) {
 
 /**
  * A history scan that just overflows an LRU otherwise evicts every next text before it can hit.
- * Reserve one slot for the latest miss. When replacing it, skip admission to the LRU once if the
- * text was recently evicted. Eight 16-bit hints per count cover scans several times the cache
- * size in 24 KB for Google and 160 KB for local counts. Collisions can change admission choices,
- * while counts always use the full digest.
+ * Reserve one slot for the latest miss. On its way out, skip a recently evicted text at most once
+ * per pass over the LRU. A faster repeat admits it again, so a smaller working set can take over.
+ * Eight 16-bit hints per count cost 24 KB for Google and 160 KB for local counts. The low two bits
+ * hold the pass that skipped the text (0 for a fresh eviction). Collisions only affect admission.
+ * Counts always use the full digest.
  */
 function countCacheForScans(capacity: number) {
-    const counts = new LRUMap<string, number>(capacity - 1);
-    let latest: { key: string; count: number } | undefined;
+    type Entry = { key: string; count: number; pass: number };
+    const counts = new LRUMap<string, Entry>(capacity - 1);
+    let latest: Entry | undefined;
     let evicted: Uint16Array | undefined;
+    const passMask = 0b11;
+    let pass = 1;
+    let remaining = counts.capacity;
+
+    // Each visit moves an entry to the front. Until a pass ends, the next eviction is always unvisited.
+    function visit(entry: Entry) {
+        if (entry.pass === pass) return;
+        entry.pass = pass;
+        if (--remaining === 0) {
+            remaining = counts.capacity;
+            pass = pass === 1 ? 2 : 1;
+        }
+    }
+
     return {
         get(key: string) {
-            return latest?.key === key ? latest.count : counts.get(key);
+            if (latest?.key === key) return latest.count;
+            const entry = counts.get(key);
+            if (entry) visit(entry);
+            return entry?.count;
         },
         set(key: string, count: number) {
             if (counts.size < counts.capacity || counts.has(key)) {
-                counts.set(key, count);
+                const entry = { key, count, pass: counts.peek(key)?.pass ?? 0 };
+                counts.set(key, entry);
+                visit(entry);
                 return;
             }
             const previous = latest;
-            latest = { key, count };
+            latest = { key, count, pass: 0 };
             if (!previous || previous.key === key) return;
             evicted ??= new Uint16Array(capacity * 8);
             const hash = Number.parseInt(previous.key.slice(0, 8), 16);
             const slot = hash % evicted.length;
-            const hint = hash >>> 16;
-            if (hint !== 0 && evicted[slot] === hint) {
-                evicted[slot] = 0;
+            const hint = (hash >>> 16) & ~passMask;
+            const last = evicted[slot];
+            if (hint !== 0 && (last & ~passMask) === hint && (last & passMask) !== pass) {
+                evicted[slot] = hint | pass;
                 return;
             }
-            const removed = counts.setpop(previous.key, previous.count);
+            const removed = counts.setpop(previous.key, previous);
+            visit(previous);
             if (removed?.evicted) {
                 const oldHash = Number.parseInt(removed.key.slice(0, 8), 16);
-                evicted[oldHash % evicted.length] = oldHash >>> 16;
+                evicted[oldHash % evicted.length] = (oldHash >>> 16) & ~passMask;
             }
         },
     };

@@ -82,9 +82,10 @@
   persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
   tab's count LRU and the server's in-memory id LRU.
 - The server's count LRUs use fixed-size digests of `tokenCountKey` for local counts and of text and model ID for Google
-  counts. Both reserve one entry for the latest miss and keep bounded eviction hints to reduce misses during repeated
-  history scans. Google counts remain process-local. The id LRU is keyed by scope and text and bounded in bytes and
-  entries. See the `tokens.ts` header and `createTokenCounter` for the keys and the limits.
+  counts. Both reserve one entry for the latest miss. During repeated history scans, bounded eviction hints can keep a
+  recently evicted text out of the LRU once per full pass. A faster repeat can admit it again when the history shrinks.
+  Google counts remain process-local. The id LRU is keyed by scope and text and bounded in bytes and entries. See the
+  `tokens.ts` header and `createTokenCounter` for the keys and the limits.
 - `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
   hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses
   family identity and text, so two model scopes using one family can share a disk entry.
