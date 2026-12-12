@@ -67,7 +67,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   must escape `ChatScreen`'s `isolate`.
 - `src/lib/Others/LoreBudgetStopDialog.svelte`: the stop request and answer lifecycle in its header. Its navigation
   buttons open sidebar views through `sidebarLeaveDevTool` and `loreBookSubmenuRequest`, which the panels take and
-  clear.
+  clear. For a [pinned character version](persistence.md#character-versions), the dialog waits for the card to name the
+  limit. A snapshot's own limit is read-only; the inherited global limit opens Memory settings. Manage lorebook opens
+  the chat's lore for a pinned version.
 - `src/ts/gui/dialogLayers.ts`: `topBindingLayer` names the topmost open popup editor, picker, or chat dialog, and
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.

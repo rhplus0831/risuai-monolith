@@ -7,7 +7,9 @@ import { initHotkey } from "src/ts/hotkey";
 import { askLoreBudgetStop } from "src/ts/process/loreBudgetStop";
 import { loreBudgetStopFixture } from "src/ts/process/tests/loreBudgetStopFixture";
 import * as settingJump from "src/ts/setting/settingJump.svelte";
-import { acceptRemoteChat, selectChat } from "src/ts/storage/chatStore.svelte";
+import { loadCharacterVersion, resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
+import * as client from "src/ts/storage/resourceClient";
+import { acceptRemoteChat, selectChat, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import {
@@ -78,6 +80,7 @@ afterEach(async () => {
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
     while (get(loreBudgetStopDialog)) get(loreBudgetStopDialog)!.resolve("close");
     document.body.replaceChildren();
+    resetCharacterVersions();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -136,6 +139,37 @@ it("names the character's own limit and opens its lorebook settings", async () =
     expect(get(CharConfigSubMenu)).toBe(3);
     expect(get(sidebarLeaveDevTool)).toBe(true);
     expect(get(loreBookSubmenuRequest)).toBe(2);
+});
+
+it.each([true, false])("uses the pinned card when its own lore limit is present=%s", async (own) => {
+    const id = "past";
+    const loreSettings = { tokenBudget: 0 };
+    seed({ versions: [{ id }], ...(!own && { loreSettings }) });
+    setChatMeta(ref, { characterVersionId: id });
+    const card = { name: "Past owner", ...(own && { loreSettings }) };
+    vi.spyOn(client, "readRefs").mockResolvedValueOnce({
+        epoch: "epoch",
+        items: [{ kind: "characterVersions", id, revision: "r1", data: { id, characterId: "c", card } }],
+    });
+    void askLoreBudgetStop(ref, loreBudgetStopFixture);
+    const { target, button } = renderShown();
+    expect(button("changeLimit")).toBeNull();
+    expect(target.querySelector("[data-lore-budget-stop-limit]")).toBeNull();
+    await loadCharacterVersion(id);
+    flushSync();
+    expect(target.textContent).toContain("Past owner");
+    const source = target.querySelector("[data-lore-budget-stop-limit]")?.textContent;
+    if (own) {
+        expect(source).toContain("pinned character version");
+        expect(button("changeLimit")).toBeNull();
+        button("manageLorebook")!.click();
+        expect(get(loreBookSubmenuRequest)).toBe(1);
+    } else {
+        expect(source).toContain("global lorebook token limit");
+        button("changeLimit")!.click();
+        expect(settingJump.currentJump()).toMatchObject({ id: "adv.lbToken" });
+        expect(get(loreBookSubmenuRequest)).toBeNull();
+    }
 });
 
 it("opens Manage lorebook in the character editor and closes settings and the grid", async () => {

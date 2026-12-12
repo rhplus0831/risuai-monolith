@@ -2,7 +2,7 @@
     import { onMount } from "svelte";
     import { language } from "src/lang";
     import { characterList } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
     import { chatEntry, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { openSetting } from "src/ts/setting/settingJump.svelte";
     import { settingLocation, type SettingHit } from "src/ts/setting/searchIndex";
@@ -33,13 +33,18 @@
     let { request }: Props = $props();
     const entry = $derived(chatEntry(request.ref));
     const owner = $derived(characterList().find((character) => character?.chaId === request.ref.chaId));
-    /** The stopped chat's character as that chat names it: its snapshot's name for a chat pinned to a character version. */
-    const shownName = $derived(effectiveCharacter(request.ref)?.name);
-    /** The limit is the owner's own (`loreSettings.tokenBudget`, 0 included), read now: it names where to change it. */
-    const ownBudget = $derived(owner?.type === "character" && owner.loreSettings?.tokenBudget != null);
+    // The sidebar edits the owner's current card. A pinned card's limit is read-only, and its
+    // absence means the global limit applies even if the owner has since set one.
+    const card = $derived(effectiveCharacterState(request.ref));
+    const settled = $derived(card.state === "head" || card.state === "ready");
+    const ownBudget = $derived(
+        card.character?.type === "character" && card.character.loreSettings?.tokenBudget != null,
+    );
+    const shownName = $derived(card.character?.name);
     const navigable = $derived.by(() => {
         const selected = currentChatRef();
         return (
+            settled &&
             selected?.chaId === request.ref.chaId &&
             selected.chatId === request.ref.chatId &&
             owner?.type === "character" &&
@@ -103,7 +108,7 @@
     }
 
     function manageLorebook() {
-        openLorebookTab(null);
+        openLorebookTab(card.state === "ready" ? 1 : null);
         request.resolve("manageLorebook");
     }
 </script>
@@ -131,11 +136,17 @@
                 <span title={language.contextUsage.loreBudgetHelp}>{language.contextUsage.loreBudget}</span>
                 <span class="tabular-nums">{fmt(request.stop.budgetUsed)} / {fmt(request.stop.budget)}</span>
             </div>
-            <span class="text-xs text-textcolor2" data-lore-budget-stop-limit>
-                {ownBudget
-                    ? language.loreBudgetStopDialog.limitOwnCharacter
-                    : language.loreBudgetStopDialog.limitGlobal}
-            </span>
+            {#if settled}
+                <span class="text-xs text-textcolor2" data-lore-budget-stop-limit>
+                    {#if !ownBudget}
+                        {language.loreBudgetStopDialog.limitGlobal}
+                    {:else if card.state === "ready"}
+                        {language.loreBudgetStopDialog.limitPinned}
+                    {:else}
+                        {language.loreBudgetStopDialog.limitOwnCharacter}
+                    {/if}
+                </span>
+            {/if}
         </div>
         <div class="flex flex-col gap-1 text-sm">
             <span class="font-semibold">
@@ -173,14 +184,16 @@
                 {language.loreBudgetStopDialog.warnOffAndSend}
             </button>
             {#if navigable}
-                <button
-                    type="button"
-                    class="bg-darkbutton hover:bg-selected border border-darkborderc rounded-md px-4 py-2"
-                    data-lore-budget-stop-action="changeLimit"
-                    onclick={changeLimit}
-                >
-                    {language.loreBudgetStopDialog.changeLimit}
-                </button>
+                {#if !ownBudget || card.state === "head"}
+                    <button
+                        type="button"
+                        class="bg-darkbutton hover:bg-selected border border-darkborderc rounded-md px-4 py-2"
+                        data-lore-budget-stop-action="changeLimit"
+                        onclick={changeLimit}
+                    >
+                        {language.loreBudgetStopDialog.changeLimit}
+                    </button>
+                {/if}
                 <button
                     type="button"
                     class="bg-darkbutton hover:bg-selected border border-darkborderc rounded-md px-4 py-2"

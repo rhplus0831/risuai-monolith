@@ -1722,6 +1722,7 @@ export const languageKorean = {
         notCalled: "모델은 호출되지 않았습니다.",
         messageKept: "보낸 메시지는 채팅에 남아 있습니다.",
         limitOwnCharacter: "이 한도는 캐릭터 자체 설정이며, 캐릭터의 로어북 설정에서 바꿀 수 있습니다.",
+        limitPinned: "이 채팅에 고정된 캐릭터 버전의 한도입니다. 이 버전의 설정은 읽기 전용입니다.",
         limitOwnGroup: "이 한도는 그룹 자체 설정이며, 그룹의 로어북 설정에서 바꿀 수 있습니다.",
         limitGlobal: "전역 로어북 토큰 한도이며, 메모리 설정에서 바꿀 수 있습니다.",
         warnOffAndSend: "이 채팅에서 경고를 끄고 전송",

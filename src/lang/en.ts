@@ -2372,6 +2372,7 @@ export const languageEnglish = {
         notCalled: "The model was not called.",
         messageKept: "Your message is in the chat.",
         limitOwnCharacter: "This limit is the character's own, set in its lorebook settings.",
+        limitPinned: "The pinned character version sets this limit. Its settings are read-only.",
         limitOwnGroup: "This limit is the group's own, set in its lorebook settings.",
         limitGlobal: "This is the global lorebook token limit, set in the Memory settings.",
         warnOffAndSend: "Don't warn in this chat and send",
