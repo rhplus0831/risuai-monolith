@@ -1233,6 +1233,24 @@ it("accepts an untouched cold message order baseline and refuses a concurrent ch
     expect(b.chat.findChat(other)?.message.map(({ data }) => data)).toEqual(["Concurrent edit", "Last"]);
 });
 
+it("allows a detached message reorder when opening the chat loads its memos separately", async () => {
+    const stored = chatData("held");
+    stored.message.push({ chatId: "last", role: "user", data: "Last" });
+    stored.memos = { memo: { text: "Remember", createdAt: 1, updatedAt: 1 } };
+    const b = await boot(await fixture({ c: [stored] }));
+    const copy = structuredClone(await b.api.getCharacterFromIndex(0)).chats[0];
+    expect(b.chat.findChat(held)).toBeUndefined();
+    copy.message.reverse();
+    await b.chat.ensureChatWindowLoaded(held);
+    expect(b.chat.chatWindow(held)?.omittedMeta).toContain("memos");
+    b.fake.requests.length = 0;
+
+    expect(await b.api.setChatToIndex(0, 0, copy, {})).toEqual({ applied: true, conflicts: [] });
+    expect(requestedChats(b.fake)).toHaveLength(0);
+    expect(b.chat.findChat(held)?.message.map(({ data }) => data)).toEqual(["Last", "Saved held"]);
+    expect(b.chat.findChat(held)?.memos).toEqual(stored.memos);
+});
+
 it.each(["setChar", "setCharacter", "setCharacterToIndex"])(
     "%s skips omitted and unchanged chats, even after a held chat is evicted",
     async (method) => {

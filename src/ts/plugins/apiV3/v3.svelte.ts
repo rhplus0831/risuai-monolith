@@ -2470,7 +2470,8 @@ function chatWriteBaseline(read: CapturedPluginRead | undefined) {
     if (!baseline || baseline.version !== -1 || !revision) return baseline;
     const { ref, chat } = baseline;
     if (heldChatRevision(ref) !== revision || isChatBehind(ref) || chatHasUnackedWork(ref)) return baseline;
-    return JSON.stringify(findChat(ref)) === JSON.stringify(chat) ? aliasedChatBaseline(ref, chat) : baseline;
+    // A window can hydrate memos and oocLog after the messages, changing only the order of the keys.
+    return isEqual(findChat(ref), chat) ? aliasedChatBaseline(ref, chat) : baseline;
 }
 
 /** Capture all submitted tokens before consent; subsequent reads cannot change this call's baselines. */
