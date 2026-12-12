@@ -1,11 +1,18 @@
 <script lang="ts">
     import { getAbortSignal } from "svelte";
     import { alertError } from "src/ts/alert";
+    import { pluginHooks } from "src/ts/plugins/pluginHooks";
+    import { getModules } from "src/ts/process/modules";
+    import { activePreset } from "src/ts/storage/settingsViews.svelte";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
-    import { currentChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatCoordinates, currentChatRef } from "src/ts/storage/chatStore.svelte";
     import { cssImportTrust } from "src/ts/parser/cssImportTrust.svelte";
     import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.svelte";
     import { moduleBackgroundEmbedding, ReloadGUIPointer } from "src/ts/stores.svelte";
+    import { isCbsPlainText } from "../../../shared/cbs/evaluator.ts";
+    import type { customscript } from "../../../shared/database.ts";
+
+    const isDisplayRule = (script: customscript) => script?.type === "editdisplay";
 
     // The open chat's card: a chat pinned to a character version shows its snapshot's background.
     const currentCharacter = $derived(effectiveCharacter());
@@ -26,11 +33,27 @@
         void $ReloadGUIPointer;
         void cssImportTrust.cssImportPolicyVersion;
 
-        // Transcript changes re-evaluate CBS and display scripts. Keep media mounted until the
-        // sanitized output actually changes, even while the latest transform is still running.
+        const text = $derived(risuChatParserForDisplay(source, { chara }));
+        // Display scripts and a second CBS pass can read history even when the tab's expansion
+        // stays the same. Keep that dependency for CBS backgrounds with either kind of work.
+        const hasCbs = !isCbsPlainText(source);
+        const dynamicDisplay = $derived(
+            !isCbsPlainText(text) ||
+                activePreset.regex?.some(isDisplayRule) ||
+                chara.customscript?.some(isDisplayRule) ||
+                (chara.type === "character" && chara.triggerscript?.length) ||
+                getModules().some((module) => module?.trigger?.length || module?.regex?.some(isDisplayRule)),
+        );
+        const displayHistory = $derived.by(() => {
+            if (!hasCbs) return;
+            // The plugin registry is a plain Set. Check it again on each transcript change.
+            const coordinates = chatCoordinates(currentChatRef());
+            return pluginHooks.editdisplay.size || dynamicDisplay ? coordinates : undefined;
+        });
+        // Keep media mounted until the sanitized output changes.
         $effect(() => {
+            void displayHistory;
             const signal = getAbortSignal();
-            const text = risuChatParserForDisplay(source, { chara });
             void ParseMarkdown(text, chara, "back", -1, {}, undefined, signal).then(
                 (rendered) => {
                     if (!signal.aborted) html = rendered;

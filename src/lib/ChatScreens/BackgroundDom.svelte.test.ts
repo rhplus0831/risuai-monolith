@@ -23,6 +23,7 @@ vi.mock("src/ts/alert", async (original) => ({
 
 import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssImportTrust.svelte";
 import { serverProcessScript } from "src/ts/parser/transformClient";
+import { pluginHooks } from "src/ts/plugins/pluginHooks";
 import {
     appendMessage,
     currentChatRef,
@@ -79,7 +80,7 @@ const styleText = () =>
 
 const ref = { chaId: "c1", chatId: "chat-1" };
 
-function installBackground(backgroundHTML: string) {
+function installBackground(backgroundHTML: string, scripted = false) {
     installFlatDatabaseWithChats({
         characters: [
             {
@@ -87,6 +88,9 @@ function installBackground(backgroundHTML: string) {
                 type: "character",
                 name: "C1",
                 backgroundHTML,
+                customscript: scripted
+                    ? [{ type: "editdisplay", in: "C1", out: "{{lastmessageid}}", comment: "" }]
+                    : [],
                 chatPage: 0,
                 chats: [
                     {
@@ -124,8 +128,35 @@ function holdNextTransform() {
 }
 
 describe("BackgroundDom refreshes", () => {
+    it("does not repeat a display transform for a character name when the transcript grows and shrinks", async () => {
+        installBackground("<span>{{char}}</span>");
+        mounted.push(mount(BackgroundDom, { target }));
+        await until(() => target.querySelector("span")?.textContent === "C1");
+        const ids = appendMessage(ref, { role: "user", data: "Next" });
+        await settle();
+        removeMessagesUnasked(ref, ids);
+        await settle();
+        expect(target.querySelector("span")?.textContent).toBe("C1");
+        expect(serverProcessScript).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes a static expansion for a display hook registered after mount", async () => {
+        installBackground("<span>{{char}}</span>");
+        mounted.push(mount(BackgroundDom, { target }));
+        await until(() => target.querySelector("span")?.textContent === "C1");
+        const hook = (text: string) => text;
+        pluginHooks.editdisplay.add(hook);
+        try {
+            appendMessage(ref, { role: "user", data: "Next" });
+            await settle();
+            expect(serverProcessScript).toHaveBeenCalledTimes(2);
+        } finally {
+            pluginHooks.editdisplay.delete(hook);
+        }
+    });
+
     it("keeps the same media node through appends and deletions, including while a display script runs", async () => {
-        installBackground("<audio></audio><span>{{char}}</span>");
+        installBackground("<audio></audio><span>{{char}}</span>", true);
         mounted.push(mount(BackgroundDom, { target }));
         await until(() => target.querySelector("span")?.textContent === "C1");
         const audio = target.querySelector("audio");
@@ -140,6 +171,7 @@ describe("BackgroundDom refreshes", () => {
         removeMessagesUnasked(ref, ids);
         await settle();
         expect(target.querySelector("audio")).toBe(audio);
+        expect(serverProcessScript).toHaveBeenCalledTimes(3);
     });
 
     it("keeps an unchanged background mounted across text checkpoints in a partial tail", async () => {
