@@ -9,28 +9,22 @@ let dismissedBuild: string | null = null;
 
 export const serverUpdateNotice = readonly(notice);
 
-export function noteServerBuild(serverBuild: unknown, clientBuildOverride = clientBuild) {
+export function noteServerBuild(serverBuild: unknown) {
     if (typeof serverBuild !== "string" || serverBuild.length === 0) return;
 
-    if (clientBuildOverride === null) baselineBuild ??= serverBuild;
-    if (serverBuild === (clientBuildOverride ?? baselineBuild)) {
-        if (clientBuildOverride !== null) dismissedBuild = null;
+    if (clientBuild === null) baselineBuild ??= serverBuild;
+    if (serverBuild === (clientBuild ?? baselineBuild)) {
+        if (clientBuild !== null) dismissedBuild = null;
         notice.set(null);
         return;
     }
 
-    notice.set(serverBuild === dismissedBuild ? null : { serverBuild, clientBuild: clientBuildOverride });
+    notice.set(serverBuild === dismissedBuild ? null : { serverBuild, clientBuild });
 }
 
 export function dismissServerUpdateNotice() {
     const current = get(notice);
     if (current === null) return;
     dismissedBuild = current.serverBuild;
-    notice.set(null);
-}
-
-export function resetServerUpdateNotice() {
-    baselineBuild = null;
-    dismissedBuild = null;
     notice.set(null);
 }

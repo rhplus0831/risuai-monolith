@@ -384,8 +384,8 @@ send asks another browser to start the send and provide those callbacks.
 - `generationJobsPluginWork.test.ts` uses `FakeSocket` to deliver job events and fake timers to advance retries.
 - `src/ts/network/tests/generationJobsMock.ts` is the job transport double; see
   [mock factories](test-harness.md#mock-factories).
-- `src/ts/network/serverUpdateNotice.test.ts` calls `noteServerBuild` with an explicit bundle build (`null` for none),
-  so it controls the comparison, baseline and dismissal without a feed or a real bundle id.
+- `src/ts/network/serverUpdateNotice.test.ts` stubs `__RISU_BUILD__` before each fresh import to cover comparison,
+  baseline and dismissal with known and unknown bundle builds.
 - `pushNotifications.test.ts` uses `fakeSubscription` to control subscription and endpoint behavior and
   `FakeNotification` to control permission and page notices.
 - Browser checks: [job protocol, handoff and headless host probes](playwright-harness.md#check-and-measurement-scripts)

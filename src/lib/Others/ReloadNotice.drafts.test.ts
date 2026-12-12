@@ -3,10 +3,19 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { alertReloadNotice, dismissReloadNotice, reloadNotice } from "src/ts/alert";
-import { noteServerBuild, resetServerUpdateNotice } from "src/ts/network/serverUpdateNotice";
+import { noteServerBuild } from "src/ts/network/serverUpdateNotice";
 import { recoveryDrafts } from "src/ts/storage/recoveryDrafts.svelte";
 import type { DraftEntry } from "src/ts/storage/draftJournal";
 import ReloadNotice from "./ReloadNotice.svelte";
+
+vi.mock(
+    "src/ts/buildInfo",
+    () =>
+        ({
+            buildInfo: { commit: "123456789", date: null, dirty: false },
+            buildId: "123456789",
+        }) satisfies typeof import("src/ts/buildInfo"),
+);
 
 const NOW = Date.UTC(2026, 9, 28, 12);
 let target: HTMLDivElement;
@@ -45,14 +54,14 @@ afterEach(async () => {
     target.remove();
     recoveryDrafts.replace([], "current-epoch");
     dismissReloadNotice();
-    resetServerUpdateNotice();
+    noteServerBuild("123456789");
     vi.clearAllTimers();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
 
 it("shows Reload and Dismiss controls for a server build update", () => {
-    noteServerBuild("server-build", "client-build");
+    noteServerBuild("server-build");
     flushSync();
 
     const banner = target.querySelector("[data-server-update-notice]")!;
