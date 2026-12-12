@@ -309,7 +309,8 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 ## Invariants
 
 - The plugin's internal `name` is its identity: storage, IPC allowlists, arguments, folders and grant timestamps use it;
-  grants use script hashes. Updates must keep the name.
+  grants use script hashes. Updates must keep the name. `pluginChannels` scopes listeners by receiver name, then by
+  channel name.
 - A write to any plugin's `realArg` calls `notePluginArgumentsChanged`, or `notePluginArgumentListChange` for a list
   replacement, as `collectionStore.svelte.ts` and the remote apply in `resourceSync.svelte.ts` do. `handlersAreCurrent`
   in `transformClient.ts` drops a transform batch whose argument generation changed.

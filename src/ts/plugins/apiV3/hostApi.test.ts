@@ -77,6 +77,7 @@ import { selection, selectPersona, selectPreset } from "src/ts/storage/selection
 import { activePreset, selectedPersonaIndex, settings } from "src/ts/storage/settingsViews.svelte";
 import { rootSnapshot } from "src/ts/storage/snapshots.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { pluginFixture } from "../tests/pluginsMock";
 import { createPluginInstanceRecord, makeRisuaiAPIV3, executePluginV3, loadV3Plugins } from "./v3.svelte";
 
 /**
@@ -1337,6 +1338,35 @@ describe("registration cleanup ownership", () => {
         await api.setChatPanel("", { id: "cleanup-panel" });
         expect(instance.unloadCallbacks).toHaveLength(baseline);
         for (const cleanup of [...instance.unloadCallbacks]) await cleanup();
+    });
+
+    it("keeps each plugin's own channel registration independent through unload", async () => {
+        installDatabase({ characters: [] });
+        const short = pluginFixture("panel", { allowedIPC: ["panel"] });
+        const long = pluginFixture("panel-ui", { allowedIPC: ["panel-ui"] });
+        settings.plugins = [short, long];
+        const listen = (plugin: typeof short, channel: string) => {
+            const instance = createPluginInstanceRecord();
+            const api = makeRisuaiAPIV3(document.createElement("iframe"), plugin, plugin, instance);
+            const receive = vi.fn();
+            api.addPluginChannelListener(channel, receive);
+            return {
+                receive,
+                post: () => api.postPluginChannelMessage(plugin.name, channel, "ready"),
+                unload: async () => {
+                    for (const cleanup of [...instance.unloadCallbacks]) await cleanup();
+                },
+            };
+        };
+        const first = listen(short, "-ui-news");
+        const second = listen(long, "-news");
+        first.post();
+        second.post();
+        await second.unload();
+        first.post();
+        await first.unload();
+        expect(first.receive).toHaveBeenCalledTimes(2);
+        expect(second.receive).toHaveBeenCalledExactlyOnceWith("ready", { sender: long.name, channel: "-news" });
     });
 
     it("replaces panel, menu and channel cleanup closures on refresh so unload runs only the latest registrations", async () => {

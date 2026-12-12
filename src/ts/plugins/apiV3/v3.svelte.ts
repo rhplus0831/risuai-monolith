@@ -292,7 +292,7 @@ import {
  * `permission`, and a new registration or dialog needs its chat-role branch.
  */
 
-const pluginChannel = new Map<string, Function>();
+const pluginChannels = new Map<string, Map<string, Function>>();
 type TrackedEventListener = {
     eventTarget: EventTarget;
     type: string;
@@ -4958,10 +4958,15 @@ export const makeRisuaiAPIV3 = (
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             if (refuseRegistration("addPluginChannelListener") || chat) return;
-            pluginChannel.set(plugin.name + channelName, callback);
+            const name = plugin.name;
+            let channels = pluginChannels.get(name);
+            if (!channels) pluginChannels.set(name, (channels = new Map()));
+            channels.set(channelName, callback);
             retainCleanup("channel", channelName, () => {
-                if (pluginChannel.get(plugin.name + channelName) === callback)
-                    pluginChannel.delete(plugin.name + channelName);
+                const current = pluginChannels.get(name);
+                if (!current || current.get(channelName) !== callback) return;
+                current.delete(channelName);
+                if (current.size === 0) pluginChannels.delete(name);
             });
         },
         postPluginChannelMessage: (pluginName: string, channelName: string, message: any) => {
@@ -4989,7 +4994,7 @@ export const makeRisuaiAPIV3 = (
                 return;
             }
 
-            const callback = pluginChannel.get(pluginName + channelName);
+            const callback = pluginChannels.get(pluginName)?.get(channelName);
             if (callback) {
                 callback(message, {
                     sender: currentPluginName,
