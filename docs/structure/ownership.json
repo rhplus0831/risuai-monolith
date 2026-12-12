@@ -312,7 +312,7 @@
       "part": "span, meter, and dropped-stage output consumed by request history"
     },
     {
-      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes}.test,{generationJobs,jobChannel,promptRunner}Harness}.ts",
+      "match": "server/src/tests/{{chatBinding,completionHolds,dynamicAssets,generation*,jobChannel{,.?*},jobMetadataScope,jobModules,jobRequestModelPreflight,jobScope*,outputMeter,promptRunner{,.?*},thoughts,tokenRoutes}.test,{generationJobs,generationMetadata,generationSocket,jobChannel,promptRunner}Harness,promptResources}.ts",
       "guide": "server-generation"
     },
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
@@ -322,7 +322,7 @@
       "guide": "server-resources"
     },
     {
-      "match": "server/src/tests/{{backups{,.?*},importCharx,importModule,importRealm,restoreWorker,snapshots}.test,backupsHarness,exportRunnerMock,stagedRestore}.ts",
+      "match": "server/src/tests/{{backups{,.?*},importCharx,importModule,importRealm,restoreWorker,snapshots}.test,backupsHarness,exportRunnerMock,fileImportHarness,stagedRestore}.ts",
       "guide": "server-backups"
     },
     { "match": "server/src/tests/memoryStoreHarness.ts", "guide": "structured-memory/store" },
@@ -330,7 +330,7 @@
       "match": "server/src/tests/{{memoryStore{,.?*},restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
       "guide": "structured-memory"
     },
-    { "match": "server/src/tests/{testSupport,unhurriedLimits}.ts", "guide": "test-harness" },
+    { "match": "server/src/tests/{plainNode,testSupport,unhurriedLimits}.ts", "guide": "test-harness" },
     { "match": "server/src/tests/fixtures/cbs-parity.json", "guide": "cbs-rendering/runtime" },
     { "match": "server/src/tests/fixtures/memoryPackage.json", "guide": "structured-memory" },
     { "match": "server/src/tests/fixtures/baseline/markdown.json", "guide": "cbs-rendering/transforms" },
@@ -414,7 +414,7 @@
     { "match": "src/ts/{assetList,exportBatches,personaImport}.test.ts", "guide": "characters-modules" },
     { "match": "src/ts/messageSearch.test.ts", "guide": "chat-pipeline" },
     { "match": "src/ts/bootstrap.journalRecovery{,.?*}.test.ts", "guide": "draft-recovery" },
-    { "match": "src/ts/tests/bootstrapJournalRecoveryHarness.ts", "guide": "draft-recovery" },
+    { "match": "src/ts/tests/{bootstrapJournalRecoveryHarness,bootstrapPage}.ts", "guide": "draft-recovery" },
     {
       "match": "src/ts/{alertBrowserLog,alertCardExport,alertQueue,alertTerminal,sourcemap,util}.test.ts",
       "guide": "global-api"
@@ -499,7 +499,7 @@
     },
     { "match": "server/src/prompt/memory/structured/importPackage{,.test}.ts", "guide": "structured-memory/pages" },
     {
-      "match": "server/src/prompt/memory/structured/{card,lanes,retrieve,step,testRun}{,.test,.?*.test}.ts",
+      "match": "server/src/prompt/memory/structured/{{card,lanes,retrieve,step,testRun}{,.test,.?*.test},tests/retrieveHarness}.ts",
       "guide": "structured-memory/read"
     },
     {
@@ -563,7 +563,10 @@
       "match": "src/lib/ChatScreens/DefaultChatScreen.{controls,foreignProgress,screenshot}.test.ts",
       "guide": "chat-screen"
     },
-    { "match": "src/lib/ChatScreens/tests/{contextMeterHarness.ts,ChatsStub.svelte}", "guide": "chat-screen" },
+    {
+      "match": "src/lib/ChatScreens/tests/{contextMeterHarness.ts,ChatsStub.svelte,draftBrowser.ts}",
+      "guide": "chat-screen"
+    },
     {
       "match": "src/lib/ChatScreens/ContextMeter{,.memory}.svelte{,.test.ts}",
       "guide": "chat-screen",
@@ -679,7 +682,7 @@
     },
     { "match": "src/ts/toggles/**", "guide": "chat-metadata" },
     {
-      "match": "src/ts/storage/{chatBinding.svelte.ts,chatBindingPick.ts,chatSettingsCopy.{ts,test.ts},tests/chatBinding*.test.ts}",
+      "match": "src/ts/storage/{chatBinding.svelte.ts,chatBindingPick.ts,chatSettingsCopy.{ts,test.ts},tests/chatBinding{*.test,Harness}.ts}",
       "guide": "chat-metadata"
     },
     {
@@ -759,7 +762,7 @@
       "guide": "cbs-rendering/runtime"
     },
     {
-      "match": "src/ts/parser/{{transformClient,transformResults,displayTransformRecovery.svelte}.ts,tests/{transformClient{,.?*}.test.ts,transformClientHarness.ts,transformResults.test.ts,transformReactive.svelte.ts,displayTransformRecovery.svelte.test.ts}}",
+      "match": "src/ts/parser/{{transformClient,transformResults,displayTransformRecovery.svelte}.ts,tests/{transformClient{,.?*}.test.ts,transformClientHarness.ts,transformIndexedDb.ts,transformResults.test.ts,transformReactive.svelte.ts,displayTransformRecovery.svelte.test.ts}}",
       "guide": "cbs-rendering/transforms"
     },
     { "match": "src/ts/parser/**", "guide": "cbs-rendering/display" },
@@ -902,7 +905,7 @@
     { "match": "src/lib/Others/AlertToast.{svelte,test.ts}", "guide": "global-api" },
     { "match": "src/ts/tests/{alertMock,globalApiMock}.ts", "guide": "global-api" },
     { "match": "src/ts/tests/lowLevelAccessDialog.ts", "guide": "characters-modules" },
-    { "match": "src/ts/tests/characterCatalogMock.ts", "guide": "characters-modules" },
+    { "match": "src/ts/tests/{characterCatalogMock,importMocks}.ts", "guide": "characters-modules" },
     { "match": "src/ts/tests/pointerPress.ts", "guide": "ui-theming" },
     { "match": "src/ts/globalApiDisclosure.test.ts", "guide": "global-api" },
     { "match": "src/etc/Airisu.webp", "guide": "global-api" },
@@ -1005,7 +1008,7 @@
       "match": "util/{agentTest.mjs,agentTestScope.mjs,agentTestReporter.ts,agentTestResults.mjs,requireHuman.mjs,overloadTest.mjs,testInventory.mjs,testFileBudgets.json}",
       "guide": "test-harness"
     },
-    { "match": "src/ts/tests/mockOverrides.ts", "guide": "test-harness" },
+    { "match": "src/ts/tests/{mockOverrides,moduleParserMocks}.ts", "guide": "test-harness" },
     { "match": "{package.json,pnpm-lock.yaml,vite.config.ts,version.json}", "guide": "build-test-platforms" },
     { "match": "tsconfig*.json", "guide": "build-test-platforms" },
     { "match": "src/ts/sw.*.test.ts", "guide": "build-test-platforms" },
