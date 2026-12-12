@@ -7,7 +7,6 @@ import {
     allowedEntrySlots,
     isFreeHeadingPageType,
     isPageProseSlot,
-    isPageEntrySlot,
     type MemoryPageEntry,
     type CharacterSectionSlot,
     type MemoryEventsStatus,
@@ -58,6 +57,10 @@ import {
     entryVectorText,
     pageNamedInTexts,
     prepareMentionText,
+    proseSections,
+    shownEntries,
+    shownRelationships,
+    shownSections,
     relationshipTargetLabel,
     relationshipVectorText,
     sectionVectorText,
@@ -773,18 +776,6 @@ function unawareFacts(page: MemoryPage, reading: PageReading, best: ReadonlyMap<
         .map((fact) => fact.fact);
 }
 
-/** The sections of `page` that can show: a suppressed one never does, and a blank one has nothing to. */
-const shownSections = ({ sections }: Pick<MemoryPage, "sections">) =>
-    sections.filter(({ suppressed, body }) => !suppressed && body.trim() !== "");
-
-const shownEntries = (page: MemoryPage) =>
-    (page.entries ?? []).filter(
-        (entry) => isPageEntrySlot(page.type, entry.slot) && !entry.suppressed && entry.text.trim() !== "",
-    );
-
-const shownRelationships = ({ relationships }: Pick<MemoryPage, "relationships">) =>
-    (relationships ?? []).filter(({ suppressed, standing }) => !suppressed && standing.trim() !== "");
-
 function filterStructuredRelationships(page: MemoryPage, reading: PageReading): MemoryRelationship[] {
     return shownRelationships(page).filter(({ target }) =>
         target.kind === "page"
@@ -855,17 +846,6 @@ export function recordVectorTexts(
             ]),
         ],
     };
-}
-
-function proseSections(page: MemoryPage): MemorySection[] {
-    if (isFreeHeadingPageType(page.type) || page.type === "scene") return shownSections(page);
-    return shownSections(page).filter(
-        ({ heading }) =>
-            isPageProseSlot(page.type, heading) ||
-            (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
-                page.relationships === undefined &&
-                heading === "relationships"),
-    );
 }
 
 function relatedSections(page: MemoryPage, best: ReadonlyMap<string, number> | null): MemorySection[] {

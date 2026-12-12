@@ -7,6 +7,7 @@ import {
     allowedEntrySlots,
     isFreeHeadingPageType,
     isPageProseSlot,
+    isPageEntrySlot,
     pageEntryKey,
     type MemoryPageEntry,
     type MemoryPageEntryHistorySnapshot,
@@ -665,6 +666,29 @@ export function withoutFrozenTargets(
     };
 }
 
+/** The sections of `page` that can show: a suppressed one never does, and a blank one has nothing to. */
+export const shownSections = ({ sections }: Pick<MemoryPage, "sections">) =>
+    sections.filter(({ suppressed, body }) => !suppressed && body.trim() !== "");
+
+export const shownEntries = (page: MemoryPage) =>
+    (page.entries ?? []).filter(
+        (entry) => isPageEntrySlot(page.type, entry.slot) && !entry.suppressed && entry.text.trim() !== "",
+    );
+
+export const shownRelationships = ({ relationships }: Pick<MemoryPage, "relationships">) =>
+    (relationships ?? []).filter(({ suppressed, standing }) => !suppressed && standing.trim() !== "");
+
+export function proseSections(page: MemoryPage): MemorySection[] {
+    if (isFreeHeadingPageType(page.type) || page.type === "scene") return shownSections(page);
+    return shownSections(page).filter(
+        ({ heading }) =>
+            isPageProseSlot(page.type, heading) ||
+            (PAGE_SLOT_SCHEMAS[page.type].hasRelationships &&
+                page.relationships === undefined &&
+                heading === "relationships"),
+    );
+}
+
 /** The text embedded for a section: retrieval must embed exactly this, or the vector warmed here goes unused. */
 export function sectionVectorText(
     { title }: Pick<MemoryPage, "title">,
@@ -1236,41 +1260,42 @@ export function receiptPages(changes: PageChanges): MemoryReceipt["pages"] {
     }));
 }
 
-/** Text for the sections and relationships `changes` wrote and left standing; scenes take no vectors. */
+/** Warm only rows that retrieval scores. Always pages still supply names for links from auto pages. */
 export function changedSectionTexts(changes: PageChanges, titles?: ReadonlyMap<string, string>): string[] {
     const resolvedTitles = new Map(titles ?? []);
     for (const { page } of changes.values()) {
         if (page.contextMode === "never") resolvedTitles.delete(page.id);
         else resolvedTitles.set(page.id, page.title);
     }
-    return [...changes.values()].flatMap(({ page, sections }) => {
-        if (page.type === "scene") return [];
-        const headings = new Set(
-            sections
-                .filter(
-                    (row) =>
-                        row.relationshipId === undefined &&
-                        row.entryId === undefined &&
-                        row.heading !== "relationships",
-                )
-                .map(({ heading }) => heading),
-        );
-        const relationships = new Set(
-            sections.filter((row) => row.relationshipId !== undefined).map(({ relationshipId }) => relationshipId),
-        );
-        const entryIds = new Set(sections.flatMap((row) => row.entryId ?? []));
-        return [
-            ...(page.entries ?? [])
-                .filter(({ id }) => entryIds.has(id))
-                .map((entry) => entryVectorText(page, entry, resolvedTitles)),
-            ...page.sections
-                .filter(({ heading }) => headings.has(heading))
-                .map((section) => sectionVectorText(page, section)),
-            ...(page.relationships ?? [])
-                .filter(({ id }) => relationships.has(id))
-                .map((rel) => relationshipVectorText(page, rel, resolvedTitles)),
-        ];
-    });
+    const texts: string[] = [];
+    for (const { page, sections } of changes.values()) {
+        if (!sections.length || page.type === "scene" || page.contextMode === "always" || page.contextMode === "never")
+            continue;
+        const headings = new Set<string>();
+        const relationships = new Set<string>();
+        const entryIds = new Set<string>();
+        for (const { heading, relationshipId, entryId } of sections) {
+            if (entryId !== undefined) entryIds.add(entryId);
+            else if (relationshipId !== undefined) relationships.add(relationshipId);
+            else if (heading !== "relationships") headings.add(heading);
+        }
+        if (entryIds.size) {
+            for (const entry of shownEntries(page)) {
+                if (entryIds.has(entry.id)) texts.push(entryVectorText(page, entry, resolvedTitles));
+            }
+        }
+        if (headings.size) {
+            for (const section of proseSections(page)) {
+                if (headings.has(section.heading)) texts.push(sectionVectorText(page, section));
+            }
+        }
+        if (relationships.size && PAGE_SLOT_SCHEMAS[page.type].hasRelationships) {
+            for (const rel of shownRelationships(page)) {
+                if (relationships.has(rel.id)) texts.push(relationshipVectorText(page, rel, resolvedTitles));
+            }
+        }
+    }
+    return texts;
 }
 
 /**

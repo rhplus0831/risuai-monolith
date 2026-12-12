@@ -29,6 +29,7 @@ import { inheritedRecords } from "./inherit.ts";
 import { parseMemoryPackage } from "./importPackage.ts";
 import {
     applyPageTool,
+    changedSectionTexts,
     changeEntry,
     MemoryPageToolRefusal,
     revertChange,
@@ -39,7 +40,7 @@ import { applyPatches, commitPages, parsePatches, showTargets, writablePage } fr
 import { rebuildChanges } from "./rebuild.ts";
 import { flagUnsupportedSections } from "./edits.ts";
 import { parseRestoredRecords } from "./restore.ts";
-import { retrieveLanes } from "./retrieve.ts";
+import { recordVectorTexts, retrieveLanes } from "./retrieve.ts";
 
 const stamp = (eventId = "e2", at = 200): PageStamp => {
     let n = 0;
@@ -83,6 +84,47 @@ const charPage = (id: string, title = id, extra: Partial<MemoryPage> = {}): Memo
     type: "character",
     sections: [sec("identity", `${title} bio`), sec("currentState", `${title} waits`)],
     ...extra,
+});
+
+it("warms only changed page rows retrieval can score and preserves visible target names", () => {
+    const pages = (["always", "never", "auto"] as const).map((contextMode) =>
+        charPage(contextMode, contextMode.toUpperCase(), {
+            contextMode,
+            sections: [sec("identity", "Courier"), { ...sec("currentState", "Hidden"), suppressed: true }],
+            entries: [
+                entry("a", "inventory", "Key", "Brass", { targetPageId: "always" }),
+                entry("b", "inventory", "Map", "Hidden", { suppressed: true }),
+            ],
+            relationships: ["Mira", "Oren"].map((name, i) => ({
+                id: name,
+                target: { kind: "name" as const, name },
+                standing: "Friend",
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+                ...(i ? { suppressed: true as const } : {}),
+            })),
+        }),
+    );
+    const changes: PageChanges = new Map();
+    for (const page of pages) {
+        changes.set(page.id, {
+            page,
+            created: false,
+            sections: [
+                ...page.sections.map(({ heading }) => ({ heading })),
+                ...page.entries!.map(({ slot, id }) => ({ heading: slot, entryId: id })),
+                ...page.relationships!.map(({ id }) => ({ heading: "relationships", relationshipId: id })),
+            ],
+        });
+    }
+    const texts = changedSectionTexts(changes);
+    expect(texts).toHaveLength(3);
+    expect(texts[0]).toContain("ALWAYS");
+    expect(texts.toSorted()).toEqual(
+        recordVectorTexts({ events: [], pages }, { events: false, pages: true }).pages.toSorted(),
+    );
 });
 
 it("parses entry patches, accepts text alias, prioritizes condition/relevant entries, and enforces isolated refusals", () => {
