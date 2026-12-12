@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 // The Translation page's items (`translation.md`): `lang.llmTranslationTarget` is shown for the LLM
 // translator only; `legacyTranslation` for every translator but the LLM one on `"message"` (it
 // drives the rendered path); `translateBeforeHTML` and `autoTranslateCachedOnly` only for the LLM
-// translator on `"rendered"`. The conditions read `ctx.settings.memoryTranslateMedia` alone, so a
+// translator on `"rendered"`. The conditions read translator and experimental settings, so a
 // minimal context stands in for the real one.
 
 vi.mock("../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -30,12 +30,12 @@ import { initializeRecords, resetRecords } from "../storage/records.svelte";
 import { importLLMCacheFromJSON } from "../translator/translator";
 import { translationSettingsItems } from "./translationSettingsData";
 import type { SettingContext, SettingItem } from "./types";
-import { getSettingValue, updateSettingValue } from "./utils";
+import { checkCondition, getSettingValue, updateSettingValue } from "./utils";
 
 type Media = { translator: string; translatorType: string; llmTranslationTarget: string };
 
-const ctx = (media: Media): SettingContext =>
-    ({ settings: { memoryTranslateMedia: media } }) as unknown as SettingContext;
+const ctx = (media: Media, useExperimental = false): SettingContext =>
+    ({ settings: { memoryTranslateMedia: media, ui: { useExperimental } } }) as unknown as SettingContext;
 
 const item = (id: string): SettingItem => {
     const found = translationSettingsItems.find((entry) => entry.id === id);
@@ -88,6 +88,22 @@ describe("the Translation page's stored-translation items", () => {
         // No translator language: nothing.
         expect(visible({ translator: "", translatorType: "llm", llmTranslationTarget: "message" })).toEqual([]);
         expect(visible({ translator: "", translatorType: "google", llmTranslationTarget: "message" })).toEqual([]);
+    });
+
+    it("only shows provider options used by the enabled translator", () => {
+        const controls = (translatorType: string, useExperimental = true, translator = "ko") => {
+            const context = ctx({ translator, translatorType, llmTranslationTarget: "rendered" }, useExperimental);
+            return ["lang.combineTranslation", "adv.noWaitTrans", "adv.exp.googleTrans"].filter((id) =>
+                checkCondition(item(id), context),
+            );
+        };
+        expect(controls("llm")).toEqual([]);
+        expect(controls("deepl")).toEqual(["lang.combineTranslation"]);
+        expect(controls("deeplX")).toEqual(["lang.combineTranslation", "adv.noWaitTrans"]);
+        expect(controls("google")).toEqual(["lang.combineTranslation", "adv.exp.googleTrans"]);
+        expect(controls("google", false)).toEqual(["lang.combineTranslation"]);
+        expect(controls("google", true, "")).toEqual([]);
+        expect(controls("deeplX", true, "")).toEqual([]);
     });
 
     it("offers the four remaining translators and no Bergamot item", () => {

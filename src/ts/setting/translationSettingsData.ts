@@ -190,7 +190,9 @@ export const translationSettingsItems: SettingItem[] = [
         labelKey: "combineTranslation",
         bindKey: "combineTranslation",
         helpKey: "combineTranslation",
-        condition: (ctx) => !!ctx.settings.memoryTranslateMedia.translator,
+        condition: (ctx) =>
+            !!ctx.settings.memoryTranslateMedia.translator &&
+            ctx.settings.memoryTranslateMedia.translatorType !== "llm",
     },
 
     {
@@ -236,6 +238,9 @@ export const translationSettingsItems: SettingItem[] = [
         type: "check",
         labelKey: "noWaitForTranslate",
         bindKey: "noWaitForTranslate",
+        condition: (ctx) =>
+            !!ctx.settings.memoryTranslateMedia.translator &&
+            ctx.settings.memoryTranslateMedia.translatorType === "deeplX",
     },
 
     // Moved from Accessibility, keeping its id.
@@ -253,7 +258,10 @@ export const translationSettingsItems: SettingItem[] = [
         type: "check",
         labelKey: "newGoogleTranslateExperimental",
         bindKey: "useExperimentalGoogleTranslator",
-        condition: (ctx) => ctx.settings.ui.useExperimental,
+        condition: (ctx) =>
+            ctx.settings.ui.useExperimental &&
+            !!ctx.settings.memoryTranslateMedia.translator &&
+            ctx.settings.memoryTranslateMedia.translatorType === "google",
         helpKey: "unrecommended",
         helpUnrecommended: true,
     },

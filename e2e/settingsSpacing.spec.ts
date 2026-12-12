@@ -109,7 +109,6 @@ const pages: SettingsView[] = [
         name: "Translation",
         ready: "translation.header",
         menu: 21,
-        sections: ["translation.experimental"],
         block: ["translation.header", "lang.llmPresets", "lang.exportCache", "lang.importCache", "lang.clearCache"],
         field: [
             "lang.translatorLang",
@@ -117,7 +116,7 @@ const pages: SettingsView[] = [
             "lang.llmTranslationTarget",
             "lang.translatorHistoryMaxTokens",
         ],
-        row: ["lang.combineTranslation", "adv.noWaitTrans", "acc.showTranslationLoading", "adv.exp.googleTrans"],
+        row: ["acc.showTranslationLoading"],
     },
     {
         name: "Language",
@@ -552,19 +551,30 @@ test("settings rows and fields follow their neighbors' spacing", async ({ page, 
                     const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
                     settings.memoryTranslateMedia.llmTranslationTarget = "rendered";
                 }),
-            sections: ["translation.experimental"],
             block: ["translation.header", "lang.llmPresets", "lang.exportCache", "lang.importCache", "lang.clearCache"],
             field: ["lang.translatorLang", "lang.translatorType", "lang.llmTranslationTarget"],
             row: [
                 "lang.legacyTranslation",
                 "lang.translateBeforeHTML",
                 "lang.autoTranslateCachedOnly",
-                "lang.combineTranslation",
-                "adv.noWaitTrans",
                 "acc.showTranslationLoading",
-                "adv.exp.googleTrans",
             ],
         });
+        for (const type of ["google", "deeplX"] as const) {
+            const option = type === "google" ? "adv.exp.googleTrans" : "adv.noWaitTrans";
+            await visit({
+                name: `Translation / ${type}`,
+                menu: 21,
+                ready: option,
+                open: () =>
+                    page.evaluate(async (provider) => {
+                        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
+                        settings.memoryTranslateMedia.translatorType = provider;
+                    }, type),
+                sections: type === "google" ? ["translation.experimental"] : [],
+                row: ["lang.combineTranslation", "lang.legacyTranslation", option, "acc.showTranslationLoading"],
+            });
+        }
 
         // Display reads the legacy flag at mount. Custom HTML and the Waifulike sliders are mutually exclusive.
         await page.evaluate(async () => {
