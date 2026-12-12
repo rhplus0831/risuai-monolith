@@ -24,7 +24,7 @@ import { ResourceBatchConflictError, ResourceEpochError, type ResourceStore } fr
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
 import { createJobCbsHost, serverCbsLimits, type ServerCbsTimeLimits } from "../jobs/cbsHost.ts";
 import type { JobChannel } from "../jobs/channel.ts";
-import { checkChatBinding, readChatBindingState } from "../jobs/chatBinding.ts";
+import { checkChatBinding, readChatBindingLookup, readChatBindingState } from "../jobs/chatBinding.ts";
 import { GenerationRunnerError } from "../jobs/generationJobs.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
 import { characterVersionGoneBody } from "../jobs/effectiveCharacter.ts";
@@ -663,14 +663,10 @@ export function createTranslationRunner(deps: {
         if (!section) {
             return [];
         }
-        const read = store.readRefs([{ kind: section, id: SINGLETON_RESOURCE_ID }], {
-            chats: [{ characterId: target.characterId, id: target.chatId }],
-        });
+        const read = store.readRefs([{ kind: section, id: SINGLETON_RESOURCE_ID }]);
         const media = read.items[0]?.data as
             { translator?: unknown; translatorType?: unknown; llmTranslationTarget?: unknown } | undefined;
-        const chat = read.chats[0]?.data;
         if (
-            !chat ||
             typeof media?.translator !== "string" ||
             media.translator === "" ||
             media.translatorType !== "llm" ||
@@ -678,30 +674,26 @@ export function createTranslationRunner(deps: {
         ) {
             return [];
         }
+        const chat = store.chatSummary(target.characterId, target.chatId);
         const settings = readChatTranslationSettings(chat);
-        if (!settings.autoTranslate) {
+        if (!chat || !settings.autoTranslate) {
             return [];
         }
         // The ids pass the display binding and name existing records, as a joiner's must: a refused
         // hand-off is not reported as handed over because another caller's run is in flight.
-        const binding = readChatBindingState(store, kinds, target);
+        const lookup = readChatBindingLookup(store, kinds);
         if (
-            !binding.chat ||
-            checkChatBinding(
-                binding.chat,
-                binding.lookup,
-                { presetId: target.presetId, modelPresetId: target.modelPresetId, personaId: target.personaId },
-                "display",
-            ) ||
-            !binding.lookup.promptPreset(target.presetId) ||
-            !binding.lookup.modelPreset(target.modelPresetId) ||
-            !binding.lookup.persona(target.personaId)
+            checkChatBinding(chat, lookup, target, "display") ||
+            !lookup.promptPreset(target.presetId) ||
+            !lookup.modelPreset(target.modelPresetId) ||
+            !lookup.persona(target.personaId)
         ) {
             return [];
         }
+        const messages = store.readMessagesById(target.characterId, target.chatId, messageIds);
         const handed: string[] = [];
         for (const messageId of new Set(messageIds)) {
-            const message = chat.message.find((entry) => entry.chatId === messageId);
+            const message = messages.get(messageId);
             if (!message || (settings.translateBotOnly && message.role === "user")) {
                 continue;
             }

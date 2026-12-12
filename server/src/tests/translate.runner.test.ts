@@ -307,6 +307,29 @@ describe("createTranslationRunner over a fake request layer", () => {
         expect(runner.workingCount()).toBe(0);
     });
 
+    it("avoids scanning the transcript to decide whether a send needs stored translation", () => {
+        const { runner } = build();
+        const ids = new Set(CHAT.message.map((message) => message.chatId));
+        const parsedRows = () => {
+            const parse = vi.spyOn(JSON, "parse");
+            try {
+                expect(runner.handOff(target(), ["m0"])).toEqual([]);
+                return parse.mock.results.filter((result) => result.type === "return" && ids.has(result.value?.chatId))
+                    .length;
+            } finally {
+                parse.mockRestore();
+            }
+        };
+        patch("memoryTranslateMedia", { translator: "", translatorType: "google" });
+        expect.soft(parsedRows()).toBe(0);
+        // A cold chat summary may read the newest row for its preview.
+        patch("memoryTranslateMedia", { translator: "ko", translatorType: "llm", llmTranslationTarget: "message" });
+        expect.soft(parsedRows()).toBeLessThanOrEqual(1);
+        // With translation enabled, the named row alone determines whether it is a bot reply.
+        chatBatch([{ op: "meta", set: { autoTranslate: true, translateBotOnly: true }, unset: [] }]);
+        expect(parsedRows()).toBeLessThanOrEqual(2);
+    });
+
     it("handOff starts an unforced run per message when the chat auto-translates on the stored LLM translation, skips user messages with translateBotOnly, and returns only the ids with a run", async () => {
         const { runner, lock } = build();
         const pending = pendingAnswers();

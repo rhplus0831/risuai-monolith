@@ -181,9 +181,10 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 ### Send hand-off
 
 1. After the final writes and before `done`, `handOffTranslations` in `server/src/prompt/runner.ts` calls `handOff`. The
-   send proceeds immediately. `handOff` checks the stored chat and settings and returns the ids with runs in flight; a
-   stale hand-edited translation is refused, so the hand-off never replaces it. The job's `translating` notice reaches
-   `src/ts/network/jobChannel.ts`, which calls `followStoredTranslations` in
+   send proceeds immediately. `handOff` checks global settings, then the
+   [chat summary](server-resources.md#chat-summaries) and display binding before looking up the sent messages by id. It
+   returns only ids with runs in flight and never replaces a stale hand-edited translation. The job's `translating`
+   notice reaches `src/ts/network/jobChannel.ts`, which calls `followStoredTranslations` in
    `src/ts/translator/storedTranslation.svelte.ts` for those ids.
 2. Follow requests use the same POST and refresh flow. See `requestStoredTranslation` for joining, retrying and why a
    follow skips the save barrier. `follow.report` queues an `alertError` notice behind any question, so it cannot
