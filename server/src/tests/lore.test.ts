@@ -1106,6 +1106,18 @@ describe("@@inject_lore", () => {
         ]);
     });
 
+    it("@@inject_replace inserts dollar sequences literally at the first match in a lore entry", async () => {
+        const text = "$$ $& $` $'";
+        const result = await run(
+            [
+                lore("target", "x", "before slot after slot"),
+                lore("replace", "x", "@@inject_lore target\n@@inject_replace slot\n" + text),
+            ],
+            [user("x")],
+        );
+        expect(result.actives.map(({ prompt }) => prompt)).toEqual([`before ${text} after slot`]);
+    });
+
     it("@@inject_at carries the location for the prompt builder without consuming the active", async () => {
         const result = await run([lore("main", "x", "@@inject_at main\n@@inject_prepend\ninto main")], [user("x")]);
         expect(result.actives[0]).toMatchObject({

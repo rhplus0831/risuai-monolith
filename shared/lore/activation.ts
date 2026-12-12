@@ -809,7 +809,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                     break;
                 }
                 case "replace": {
-                    foundLore.prompt = foundLore.prompt.replace(lore.inject!.param, lore.prompt);
+                    foundLore.prompt = foundLore.prompt.replace(lore.inject!.param, () => lore.prompt);
                     break;
                 }
             }

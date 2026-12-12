@@ -358,9 +358,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 `shared/lore/activation.ts` defines matching and flag writes at `searchRows`, `activateLore`, and `LoreBudget`.
 Activation drops orphaned overrides; [admission](#invariants) refuses them. Child entries and keep or don't-activate
-decorators use matched-entry identities. See `searchMatch` for plain-key and CBS comment handling. One activation reuses
-normalized text and regex results for unchanged rows across queries and recursion rounds. A failed regex test ends the
-query, and later scans reuse that failure until the row changes or the activation ends.
+decorators use matched-entry identities. See `searchMatch` for plain keys and CBS comments. Each activation caches
+normalized text and regex results per unchanged row. A failed test ends its query on every pass. `@@inject_replace`
+inserts literal text at the first match in a lore entry or prompt card.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per

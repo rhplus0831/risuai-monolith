@@ -741,6 +741,31 @@ describe("the context report", () => {
 
     const NEW_CHAT_TOKENS = "[Start a new chat]".length + 3; // 21
 
+    it("@@inject_replace inserts and counts literal dollar sequences in a template card", async () => {
+        const prompt = "$$ $& $` $'";
+        const { run } = contextAssembly({
+            messages: [],
+            template: [plain("main", "before slot after slot")],
+            lore: [
+                {
+                    depth: 0,
+                    pos: "",
+                    prompt,
+                    role: "system",
+                    order: 0,
+                    tokens: prompt.length,
+                    priority: 0,
+                    source: "replace",
+                    inject: { operation: "replace", location: "main", param: "slot", lore: false },
+                },
+            ],
+        });
+        const { texts, report } = await run();
+        const expected = `before ${prompt} after slot`;
+        expect(texts).toEqual([expected]);
+        expect(report.input).toBe(expected.length + 3);
+    });
+
     it("returns the lore budget alert before memory, tool listing and recount, while ordinary assembly reports rejections", async () => {
         const { host, counts, run } = contextAssembly({ messages: [{ chatId: "u", data: "Question" }], hypaV3: true });
         host.activateLore = async (options) => ({

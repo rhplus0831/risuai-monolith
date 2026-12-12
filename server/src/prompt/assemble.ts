@@ -1491,7 +1491,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         break;
                     }
                     case "replace": {
-                        text = text.replace(lore.inject!.param, lore.prompt);
+                        text = text.replace(lore.inject!.param, () => lore.prompt);
                         break;
                     }
                 }
