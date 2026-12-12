@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { language } from "src/lang";
 
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
@@ -240,9 +241,13 @@ describe("AssetSaveQueue", () => {
     });
 });
 
-it.each(["missing", "check failure"])(
-    "reloads canonical keys at queue completion after %s before returning",
-    async (failure) => {
+it.each([
+    { failure: "missing", elapsed: 3_599_999, expired: false },
+    { failure: "missing", elapsed: 3_600_000, expired: true },
+    { failure: "check failure", elapsed: 0, expired: false },
+])(
+    "waits for the final canonical asset repair before checking the lease ($failure, $elapsed ms)",
+    async ({ failure, elapsed, expired }) => {
         vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
         const bytes = [new Uint8Array([1]), new Uint8Array([2])];
         const keys = bytes.map((b) => `assets/${createHash("sha256").update(b).digest("hex")}.png`);
@@ -258,9 +263,11 @@ it.each(["missing", "check failure"])(
         }));
         const disk = new Map<string, Uint8Array>();
         const events: string[] = [];
+        const repair = deferred<void>();
         vi.mocked(assetKey).mockImplementation(async (b) => keys[b[0] - 1]);
         vi.mocked(saveAssetBatch).mockImplementation(async (batch) => {
             events.push("upload");
+            if (events.length > 1) await repair.promise;
             for (const item of batch) disk.set(item.key, item.bytes);
             if (events.length === 1) disk.delete(keys[0]);
         });
@@ -273,7 +280,19 @@ it.each(["missing", "check failure"])(
                 ? Response.json({ error: "unavailable" }, { status: 500 })
                 : Response.json({ missing: [keys[0]] });
         });
-        expect(await saveAssets(items)).toEqual(keys);
+        const saving = saveAssets(items);
+        const settled = vi.fn();
+        void saving.then(settled, settled);
+        try {
+            await drain();
+            expect(events).toEqual(["upload", "final check", "upload"]);
+            await vi.advanceTimersByTimeAsync(elapsed);
+            expect(settled).not.toHaveBeenCalled();
+        } finally {
+            repair.resolve();
+        }
+        if (expired) await expect(saving).rejects.toThrow(language.errors.assetClaimsExpired);
+        else await expect(saving).resolves.toEqual(keys);
         expect(events).toEqual(["upload", "final check", "upload"]);
         const repaired = vi.mocked(saveAssetBatch).mock.calls[1][0];
         expect(repaired.map(({ key }) => key)).toEqual(failure === "missing" ? [keys[0]] : keys);
