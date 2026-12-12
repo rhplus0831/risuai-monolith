@@ -440,7 +440,7 @@
       "guide": "chat-store"
     },
     {
-      "match": "src/ts/storage/tests/{draftJournal{,.?*}.test.ts,fakeLockManager.ts,recoveryBootServer.ts}",
+      "match": "src/ts/storage/tests/{draftJournal{,.?*}.test.ts,fakeLockManager.ts,journalWrites.ts,recoveryBootServer.ts}",
       "guide": "draft-recovery"
     },
     { "match": "src/ts/storage/tests/collectionStore.test.ts", "guide": "plugin-sandbox" },

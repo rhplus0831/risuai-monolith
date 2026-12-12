@@ -10,6 +10,7 @@ import {
     type JournalWrite,
 } from "../draftJournal";
 import { createFakeLockManager } from "./fakeLockManager";
+import { writeEntries } from "./journalWrites";
 
 const chatKey = "c\0k";
 const record = { epoch: "epoch", scope: "record" as const, target: "characters\0c" };
@@ -168,7 +169,7 @@ describe("record recovery ownership", () => {
         ["adopt", "move"],
     ] as const)("reserves a %s record until committed %s", async (arrival, finish) => {
         const old = await start();
-        await old.write([{ ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } }]);
+        await writeEntries(old, [{ ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } }]);
         await old.close();
         if (arrival === "adopt") sessionStorage.clear();
         const journal = await start();
@@ -176,9 +177,11 @@ describe("record recovery ownership", () => {
         const reserved = await journal.readOwn();
         expect(reserved).toHaveLength(1);
         expect(
-            await journal.write([{ ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } }]),
+            await writeEntries(journal, [
+                { ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } },
+            ]),
         ).toEqual(["skipped"]);
-        await journal.remove([{ ...record, version: journal.nextVersion() }]);
+        await journal.write([], [{ ...record, version: journal.nextVersion() }], []);
         expect(await journal.readOwn()).toEqual(reserved);
         if (finish === "release") expect(await journal.release([record])).toEqual([null]);
         else {
@@ -188,17 +191,17 @@ describe("record recovery ownership", () => {
             expect(await journal.listDrafts()).toMatchObject([{ id, layers: reserved[0].layers }]);
         }
         expect(
-            await journal.write([
+            await writeEntries(journal, [
                 { ...record, version: journal.nextVersion(), layers: { latest: latest("released") } },
             ]),
         ).toEqual(["written"]);
-        await journal.remove([{ ...record, version: journal.nextVersion() }]);
+        await journal.write([], [{ ...record, version: journal.nextVersion() }], []);
         expect(await journal.readOwn()).toEqual([]);
     });
 
     it("keeps a record reserved and intact after its draft transaction aborts", async () => {
         const old = await start();
-        await old.write([{ ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } }]);
+        await writeEntries(old, [{ ...record, version: old.nextVersion(), layers: { latest: latest("last copy") } }]);
         await old.close();
         const journal = await start();
         const reserved = await journal.readOwn();
@@ -212,7 +215,9 @@ describe("record recovery ownership", () => {
         abort.mockRestore();
         expect(await journal.listDrafts()).toEqual([]);
         expect(
-            await journal.write([{ ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } }]),
+            await writeEntries(journal, [
+                { ...record, version: journal.nextVersion(), layers: { latest: latest("newer") } },
+            ]),
         ).toEqual(["skipped"]);
         expect(await journal.readOwn()).toEqual(reserved);
     });
@@ -230,9 +235,9 @@ describe("atomic refusal replacement", () => {
                 delete: false,
                 reason: "refused",
             };
-            expect(await journal.write([{ ...address, version: journal.nextVersion(), layers: { refused } }])).toEqual([
-                "written",
-            ]);
+            expect(
+                await writeEntries(journal, [{ ...address, version: journal.nextVersion(), layers: { refused } }]),
+            ).toEqual(["written"]);
             const source = await journal.readOwn();
             if (budget === "total") await occupyBudget(MAX_JOURNAL_TOTAL_BYTES - source[0].size);
             const version = journal.nextVersion();
@@ -255,16 +260,18 @@ describe("atomic refusal replacement", () => {
                     },
                 },
             };
-            expect(await journal.write([replacement], [{ ...address, version, layers: ["refused"] }])).toEqual([
+            expect(await writeEntries(journal, [replacement], [{ ...address, version, layers: ["refused"] }])).toEqual([
                 "skipped",
             ]);
             expect(await journal.readOwn()).toEqual(source);
             if (budget === "total") await occupyBudget(0);
             // Reuse the refused swap's version: an accidentally raised fence would reject it.
             expect(
-                await journal.write([{ ...address, version, layers: { refused: { ...refused, reason: "retry" } } }]),
+                await writeEntries(journal, [
+                    { ...address, version, layers: { refused: { ...refused, reason: "retry" } } },
+                ]),
             ).toEqual(["written"]);
-            await journal.remove([{ ...address, version, layers: ["refused"] }]);
+            await journal.write([], [{ ...address, version, layers: ["refused"] }], []);
             expect(await journal.readOwn()).toEqual([]);
         },
     );

@@ -27,6 +27,7 @@ import {
     recordTarget,
 } from "../draftJournal";
 import { createFakeLockManager, type FakeLockManager } from "./fakeLockManager";
+import { writeEntries } from "./journalWrites";
 
 // The draft journal's store (`draftJournal.ts`) over `fake-indexeddb`, an injected clock, and a fake
 // Web Locks manager: keys and per-layer versions (a late write never resurrects a removed layer, a
@@ -363,7 +364,7 @@ describe("start and ownership", () => {
             expect(tab.journal.tabId).toBeNull();
             expect(tab.events).toEqual([{ kind: "sync", phase: "journalFailed", reason: "unavailable" }]);
             expect(h.locks.requests).toEqual([]);
-            expect(await tab.journal.write([characterWrite(1, { latest: latest("x") })])).toEqual(["off"]);
+            expect(await writeEntries(tab.journal, [characterWrite(1, { latest: latest("x") })])).toEqual(["off"]);
             expect(await tab.journal.readOwn()).toEqual([]);
         }
     });
@@ -376,7 +377,7 @@ describe("start and ownership", () => {
         expect(h.locks.held()).toEqual([ownerLockName("id-1")]);
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
-        await tab.journal.write([
+        await writeEntries(tab.journal, [
             characterWrite(v1, { latest: latest("one") }),
             characterWrite(v2, { latest: latest("two") }, recordTarget("characters", "c2")),
         ]);
@@ -405,8 +406,8 @@ describe("start and ownership", () => {
         expect(copy.journal.tabId).toBe("id-2");
         expect(first.storage.getItem(JOURNAL_TAB_KEY)).toBe("id-2");
         expect(h.locks.held().sort()).toEqual([ownerLockName("id-1"), ownerLockName("id-2")]);
-        await first.journal.write([characterWrite(first.journal.nextVersion(), { latest: latest("first") })]);
-        await copy.journal.write([characterWrite(copy.journal.nextVersion(), { latest: latest("copy") })]);
+        await writeEntries(first.journal, [characterWrite(first.journal.nextVersion(), { latest: latest("first") })]);
+        await writeEntries(copy.journal, [characterWrite(copy.journal.nextVersion(), { latest: latest("copy") })]);
         expect((await first.journal.readOwn()).map((row) => row.tabId)).toEqual(["id-1"]);
         expect((await copy.journal.readOwn()).map((row) => row.tabId)).toEqual(["id-2"]);
 
@@ -574,7 +575,9 @@ describe("start and ownership", () => {
     it("close waits for the calls in flight (their rows land), then releases the owner lock; later calls answer as off and a start after close is false", async () => {
         const h = harness();
         const tab = await started(h);
-        const writing = tab.journal.write([characterWrite(tab.journal.nextVersion(), { latest: latest("landed") })]);
+        const writing = writeEntries(tab.journal, [
+            characterWrite(tab.journal.nextVersion(), { latest: latest("landed") }),
+        ]);
         // Two microtasks: the write has its connection and its transaction is created.
         await null;
         await null;
@@ -584,7 +587,7 @@ describe("start and ownership", () => {
         await closing;
         expect(h.locks.held()).toEqual([]);
         expect(Object.keys(await rows(h.factory))).toEqual([mutationKey(EPOCH, "id-1", "record", CHARACTER)]);
-        expect(await tab.journal.write([characterWrite(5, { latest: latest("late") })])).toEqual(["off"]);
+        expect(await writeEntries(tab.journal, [characterWrite(5, { latest: latest("late") })])).toEqual(["off"]);
         expect(await tab.journal.readOwn()).toEqual([]);
         expect(await tab.journal.adoptOrphans()).toBe(0);
         expect(
@@ -600,14 +603,16 @@ describe("start and ownership", () => {
         const h = harness();
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { latest: latest("old") })]);
+        await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("old") })]);
         const other = recordTarget("characters", "c2");
-        const writing = tab.journal.write([characterWrite(tab.journal.nextVersion(), { latest: latest("x") }, other)]);
-        const removing = tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }]);
+        const writing = writeEntries(tab.journal, [
+            characterWrite(tab.journal.nextVersion(), { latest: latest("x") }, other),
+        ]);
+        const removing = tab.journal.write([], [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }], []);
         const composing = tab.journal.putComposer("k", { input: "typed", translate: "", files: [] });
         await tab.journal.close();
         expect(await writing).toEqual(["written"]);
-        expect(await removing).toBeUndefined();
+        expect(await removing).toEqual({ committed: true, writes: [], drafts: [] });
         expect(await composing).toBe("written");
         expect(Object.keys(await rows(h.factory)).sort()).toEqual(
             ["composer\u0000k", mutationKey(EPOCH, "id-1", "record", other)].sort(),
@@ -660,7 +665,9 @@ describe("start and ownership", () => {
         const tab = page(h, { indexedDB: factory, openTimeoutMs: 50 });
         expect(await drive(tab.journal.start(), 50)).toBe(true);
         hang.on = true;
-        const writing = tab.journal.write([characterWrite(tab.journal.nextVersion(), { latest: latest("stuck") })]);
+        const writing = writeEntries(tab.journal, [
+            characterWrite(tab.journal.nextVersion(), { latest: latest("stuck") }),
+        ]);
         await null;
         await null;
         const closing = tab.journal.close();
@@ -683,18 +690,19 @@ describe("writes, removals, and versions", () => {
         const v2 = journal.nextVersion();
         const v3 = journal.nextVersion();
         const other = recordTarget("characters", "other");
-        await journal.write([
+        await writeEntries(journal, [
             characterWrite(v1, { sent: sent("A"), latest: latest("B") }),
             characterWrite(v1, { latest: latest("old") }, other),
         ]);
-        await journal.write([characterWrite(v2, { latest: latest("newer B") })]);
+        await writeEntries(journal, [characterWrite(v2, { latest: latest("newer B") })]);
         h.clock.now += HOUR;
         const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
         const reads = vi.spyOn(IDBObjectStore.prototype, "get");
         const puts = vi.spyOn(IDBObjectStore.prototype, "put");
         const deletes = vi.spyOn(IDBObjectStore.prototype, "delete");
         expect(
-            await journal.write(
+            await writeEntries(
+                journal,
                 [
                     characterWrite(v3, { refused: { op: "update", text: "refused", reason: "too big" } }),
                     characterWrite(v3, { sent: sent("replacement") }, other),
@@ -726,9 +734,9 @@ describe("writes, removals, and versions", () => {
             layers: { sent: { version: v3, value: sent("replacement") } },
         });
         expect(Object.keys(own.find((row) => row.target === other)!.layers)).toEqual(["sent"]);
-        // The combined removal also fences a delayed write, just as remove() does.
-        expect(await journal.write([characterWrite(v1, { sent: sent("late A") })])).toEqual(["stale"]);
-        await journal.write([], [{ epoch: EPOCH, scope: "record", target: other, version: v3 }]);
+        // The combined removal also fences a delayed write.
+        expect(await writeEntries(journal, [characterWrite(v1, { sent: sent("late A") })])).toEqual(["stale"]);
+        await writeEntries(journal, [], [{ epoch: EPOCH, scope: "record", target: other, version: v3 }]);
         expect((await journal.readOwn()).map((row) => row.target)).toEqual([CHARACTER]);
         await journal.close();
     });
@@ -740,7 +748,7 @@ describe("writes, removals, and versions", () => {
         const v2 = journal.nextVersion();
         const dropped = sent(JSON.stringify({ desc: "dropped local text" }));
         const newer = latest(JSON.stringify({ desc: "surviving newer text" }));
-        await journal.write([characterWrite(v1, { sent: dropped })]);
+        await writeEntries(journal, [characterWrite(v1, { sent: dropped })]);
         const before = await journal.readOwn();
         const removal = { epoch: EPOCH, scope: "record" as const, target: CHARACTER, version: v1, layers: ["sent"] };
         const capture: ConflictDraft = {
@@ -792,7 +800,7 @@ describe("writes, removals, and versions", () => {
             writes: [],
             drafts: ["written"],
         });
-        await journal.remove([{ ...removal, layers: undefined }]);
+        await journal.write([], [{ ...removal, layers: undefined }], []);
         expect(await journal.listDrafts()).toEqual(drafts);
         expect((await journal.readOwn())[0].layers).toEqual({ latest: { version: v2, value: newer } });
         await journal.close();
@@ -802,11 +810,15 @@ describe("writes, removals, and versions", () => {
         const h = harness();
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v1, { latest: latest("one", "create") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("one", "create") })])).toEqual([
+            "written",
+        ]);
         h.clock.now += HOUR;
         const v2 = tab.journal.nextVersion();
         expect(
-            await tab.journal.write([characterWrite(v2, { sent: sent("one", "create"), latest: latest("two") })]),
+            await writeEntries(tab.journal, [
+                characterWrite(v2, { sent: sent("one", "create"), latest: latest("two") }),
+            ]),
         ).toEqual(["written"]);
         const own = await tab.journal.readOwn();
         expect(own).toEqual([
@@ -834,7 +846,7 @@ describe("writes, removals, and versions", () => {
         const chatTargetKey = "cha\0chat";
         const v3 = tab.journal.nextVersion();
         expect(
-            await tab.journal.write([
+            await writeEntries(tab.journal, [
                 {
                     epoch: EPOCH,
                     scope: "chat",
@@ -852,14 +864,22 @@ describe("writes, removals, and versions", () => {
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest(null, "delete") })])).toEqual(["written"]);
-        expect(await tab.journal.write([characterWrite(v1, { sent: sent("one", "update") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest(null, "delete") })])).toEqual([
+            "written",
+        ]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("one", "update") })])).toEqual([
+            "written",
+        ]);
         let [row] = await tab.journal.readOwn();
         expect(row).not.toHaveProperty("op");
         expect(row.scope === "record" && row.layers.latest?.value.op).toBe("delete");
         expect(row.scope === "record" && row.layers.sent?.value.op).toBe("update");
         expect(row.version).toBe(v2);
-        await tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1, layers: ["sent"] }]);
+        await tab.journal.write(
+            [],
+            [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1, layers: ["sent"] }],
+            [],
+        );
         [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers)).toEqual(["latest"]);
         expect(row.scope === "record" && row.layers.latest?.value).toEqual(latest(null, "delete"));
@@ -873,14 +893,16 @@ describe("writes, removals, and versions", () => {
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v2, { latest: latest("two") })]);
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest("two again") })])).toEqual(["stale"]);
-        expect(await tab.journal.write([characterWrite(v1, { latest: latest("one") })])).toEqual(["stale"]);
-        expect(await tab.journal.write([characterWrite(v1, { latest: null })])).toEqual(["stale"]);
+        await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("two") })]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("two again") })])).toEqual([
+            "stale",
+        ]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("one") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: null })])).toEqual(["stale"]);
         expect((await tab.journal.readOwn())[0].scope === "record" && (await tab.journal.readOwn())[0].layers).toEqual({
             latest: { version: v2, value: latest("two") },
         });
-        expect(await tab.journal.write([characterWrite(v3, { latest: null })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v3, { latest: null })])).toEqual(["written"]);
         expect(await tab.journal.readOwn()).toEqual([]);
         expect(await rows(h.factory)).toEqual({});
     });
@@ -892,17 +914,21 @@ describe("writes, removals, and versions", () => {
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
         // The acknowledgement arrives before the journal write of the same version is called.
-        const removing = tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }]);
-        expect(await tab.journal.write([characterWrite(v1, { sent: sent("one"), latest: latest("one") })])).toEqual([
-            "stale",
-        ]);
+        const removing = tab.journal.write([], [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }], []);
+        expect(
+            await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("one"), latest: latest("one") })]),
+        ).toEqual(["stale"]);
         await removing;
         expect(await rows(h.factory)).toEqual({});
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest("two") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("two") })])).toEqual(["written"]);
         // A per-layer fence: `sent` through v3 is gone, `latest` at v3 lands.
-        void tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v3, layers: ["sent"] }]);
-        expect(await tab.journal.write([characterWrite(v3, { sent: sent("three") })])).toEqual(["stale"]);
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest("three") })])).toEqual(["written"]);
+        void tab.journal.write(
+            [],
+            [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v3, layers: ["sent"] }],
+            [],
+        );
+        expect(await writeEntries(tab.journal, [characterWrite(v3, { sent: sent("three") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v3, { latest: latest("three") })])).toEqual(["written"]);
         const [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && row.layers).toEqual({ latest: { version: v3, value: latest("three") } });
     });
@@ -913,19 +939,23 @@ describe("writes, removals, and versions", () => {
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { sent: sent("one"), latest: latest("one") })]);
-        await tab.journal.write([characterWrite(v2, { latest: latest("two") })]);
-        await tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }]);
+        await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("one"), latest: latest("one") })]);
+        await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("two") })]);
+        await tab.journal.write([], [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }], []);
         let [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && row.layers).toEqual({ latest: { version: v2, value: latest("two") } });
         expect(row.version).toBe(v2);
         // A removal of a version never stored still covers the older layer ("through").
-        await tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v3 }]);
+        await tab.journal.write([], [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v3 }], []);
         expect(await tab.journal.readOwn()).toEqual([]);
         // A removal for a key that holds nothing, or names a missing layer, does nothing.
         const v4 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v4, { latest: latest("four") })]);
-        await tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v4, layers: ["sent"] }]);
+        await writeEntries(tab.journal, [characterWrite(v4, { latest: latest("four") })]);
+        await tab.journal.write(
+            [],
+            [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v4, layers: ["sent"] }],
+            [],
+        );
         [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers)).toEqual(["latest"]);
         expect(tab.events).toEqual([]);
@@ -937,12 +967,12 @@ describe("writes, removals, and versions", () => {
         const secrets = recordTarget("secrets", "secrets");
         const v1 = tab.journal.nextVersion();
         expect(
-            await tab.journal.write([
+            await writeEntries(tab.journal, [
                 characterWrite(v1, { latest: latest(`{"googleSearchCredentials":"${SECRET}"}`) }, secrets),
             ]),
         ).toEqual(["ineligible"]);
         expect(
-            await tab.journal.write([
+            await writeEntries(tab.journal, [
                 characterWrite(tab.journal.nextVersion(), { latest: latest(null, "delete") }, secrets),
             ]),
         ).toEqual(["ineligible"]);
@@ -954,18 +984,22 @@ describe("writes, removals, and versions", () => {
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
         expect(
-            await tab.journal.write([characterWrite(v2, { sent: sent(plain), latest: latest(plain) }, PROVIDERS)]),
+            await writeEntries(tab.journal, [
+                characterWrite(v2, { sent: sent(plain), latest: latest(plain) }, PROVIDERS),
+            ]),
         ).toEqual(["written"]);
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest(WITH_HEADER) }, PROVIDERS)])).toEqual([
-            "ineligible",
-        ]);
+        expect(
+            await writeEntries(tab.journal, [characterWrite(v3, { latest: latest(WITH_HEADER) }, PROVIDERS)]),
+        ).toEqual(["ineligible"]);
         let [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers)).toEqual(["sent"]);
         expect(JSON.stringify(await rows(h.factory))).not.toContain(SECRET);
         // The refused version fences its layer: the same version cannot land later.
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest(plain) }, PROVIDERS)])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v3, { latest: latest(plain) }, PROVIDERS)])).toEqual([
+            "stale",
+        ]);
         const v4 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v4, { latest: latest(plain) }, PROVIDERS)])).toEqual([
+        expect(await writeEntries(tab.journal, [characterWrite(v4, { latest: latest(plain) }, PROVIDERS)])).toEqual([
             "written",
         ]);
         [row] = await tab.journal.readOwn();
@@ -979,7 +1013,7 @@ describe("writes, removals, and versions", () => {
         const credential = `{"googleSearchCredentials":"${SECRET}"}`;
         for (const target of ["secrets", "\0secrets", "secrets\0", "secrets\0a\0b"]) {
             expect(
-                await tab.journal.write([
+                await writeEntries(tab.journal, [
                     characterWrite(tab.journal.nextVersion(), { latest: latest(credential) }, target),
                 ]),
                 target,
@@ -1005,10 +1039,10 @@ describe("writes, removals, and versions", () => {
         const key = mutationKey(EPOCH, "id-1", "record", CHARACTER);
         const opaque = { ...UNKNOWN_FORMAT_ROW, tabId: "id-1", note: "the only copy" };
         await rawPut(h.factory, key, opaque);
-        expect(await tab.journal.write([characterWrite(tab.journal.nextVersion(), { latest: latest("new") })])).toEqual(
-            ["skipped"],
-        );
-        await tab.journal.remove([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: 99 }]);
+        expect(
+            await writeEntries(tab.journal, [characterWrite(tab.journal.nextVersion(), { latest: latest("new") })]),
+        ).toEqual(["skipped"]);
+        await tab.journal.write([], [{ epoch: EPOCH, scope: "record", target: CHARACTER, version: 99 }], []);
         expect(
             await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: 99 }]),
         ).toEqual([null]);
@@ -1020,7 +1054,7 @@ describe("writes, removals, and versions", () => {
         const h = harness();
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
-        const writing = tab.journal.write([characterWrite(v1, { latest: latest("kept") })]);
+        const writing = writeEntries(tab.journal, [characterWrite(v1, { latest: latest("kept") })]);
         const moving = tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: CHARACTER, version: v1 }]);
         expect(await writing).toEqual(["written"]);
         expect(await moving).toEqual(["id-2"]);
@@ -1034,14 +1068,14 @@ describe("writes, removals, and versions", () => {
             ]),
         ).toEqual([["id-2", CHARACTER, "kept"]]);
         expect(drafts[0].createdAt).toBe(T0);
-        expect(await tab.journal.write([characterWrite(v1, { latest: latest("kept") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("kept") })])).toEqual(["stale"]);
         expect(await tab.journal.readOwn()).toEqual([]);
         // An existing older entry with the move queued behind a newer write drafts the newer text.
         const other = recordTarget("characters", "c2");
         const v2 = tab.journal.nextVersion();
         const v3 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v2, { latest: latest("older") }, other)]);
-        void tab.journal.write([characterWrite(v3, { latest: latest("newer") }, other)]);
+        await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("older") }, other)]);
+        void writeEntries(tab.journal, [characterWrite(v3, { latest: latest("newer") }, other)]);
         expect(await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: other, version: v3 }])).toEqual(
             ["id-3"],
         );
@@ -1055,8 +1089,8 @@ describe("writes, removals, and versions", () => {
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { sent: sent("one") }, PROVIDERS)]);
-        await tab.journal.write([characterWrite(v2, { latest: latest("two") }, PROVIDERS)]);
+        await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("one") }, PROVIDERS)]);
+        await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("two") }, PROVIDERS)]);
         expect(
             await tab.journal.moveToDrafts([{ epoch: EPOCH, scope: "record", target: PROVIDERS, version: v1 }]),
         ).toEqual([null]);
@@ -1158,12 +1192,12 @@ describe("uncloneable values", () => {
         const h = harness();
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { sent: sent("kept"), latest: latest("older") })]);
+        await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("kept"), latest: latest("older") })]);
         const other = recordTarget("characters", "c2");
         const v2 = tab.journal.nextVersion();
         const uncloneable = { ...latest("newer"), callback: () => {} } as unknown as ReturnType<typeof latest>;
         expect(
-            await tab.journal.write([
+            await writeEntries(tab.journal, [
                 characterWrite(v2, { latest: uncloneable }),
                 characterWrite(v2, { latest: latest("other") }, other),
             ]),
@@ -1176,7 +1210,7 @@ describe("uncloneable values", () => {
         expect(mine.size).toBe(journalValueSize(stored));
         expect(Object.keys(own.find((entry) => entry.target === other)!.layers)).toEqual(["latest"]);
         // The fence holds: a late write of the replaced value does not bring it back.
-        expect(await tab.journal.write([characterWrite(v1, { latest: latest("older") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("older") })])).toEqual(["stale"]);
     });
 });
 
@@ -1228,19 +1262,23 @@ describe("budgets and expiry", () => {
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
         const v2 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v1, { sent: sent("small"), latest: latest("small") })])).toEqual(
-            ["written"],
-        );
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES)) })])).toEqual(
-            ["skipped"],
-        );
+        expect(
+            await writeEntries(tab.journal, [characterWrite(v1, { sent: sent("small"), latest: latest("small") })]),
+        ).toEqual(["written"]);
+        expect(
+            await writeEntries(tab.journal, [characterWrite(v2, { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES)) })]),
+        ).toEqual(["skipped"]);
         expect(tab.events).toEqual([{ kind: "sync", phase: "journalSkipped", reason: "tooLarge", entries: 1 }]);
         let [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && Object.keys(row.layers)).toEqual(["sent"]);
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest("small again") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("small again") })])).toEqual([
+            "stale",
+        ]);
         const v3 = tab.journal.nextVersion();
         expect(
-            await tab.journal.write([characterWrite(v3, { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 2048)) })]),
+            await writeEntries(tab.journal, [
+                characterWrite(v3, { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 2048)) }),
+            ]),
         ).toEqual(["written"]);
         [row] = await tab.journal.readOwn();
         expect(row.size).toBeLessThanOrEqual(MAX_JOURNAL_ENTRY_BYTES);
@@ -1288,7 +1326,7 @@ describe("budgets and expiry", () => {
         // 7 drafts + 2 composers + 1 opaque, each just under an eighth of the total: over it by a quarter. A small
         // mutation evicts the expired composer first (oldest), then drafts d0..., until it fits.
         const v1 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v1, { latest: latest("small") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("small") })])).toEqual(["written"]);
         let keys = Object.keys(await rows(h.factory));
         expect(keys).not.toContain("composer\0old");
         expect(keys).toContain("composer\0live");
@@ -1302,7 +1340,7 @@ describe("budgets and expiry", () => {
         const v2 = tab.journal.nextVersion();
         const before = Object.keys(await rows(h.factory)).sort();
         expect(
-            await tab.journal.write([
+            await writeEntries(tab.journal, [
                 characterWrite(
                     v2,
                     { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 300)) },
@@ -1317,7 +1355,7 @@ describe("budgets and expiry", () => {
         let n = 0;
         while (outcome === "written" && n < 12) {
             outcome = (
-                await tab.journal.write([
+                await writeEntries(tab.journal, [
                     characterWrite(
                         tab.journal.nextVersion(),
                         { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 300)) },
@@ -1377,11 +1415,11 @@ describe("budgets and expiry", () => {
         const h = harness();
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
-        await tab.journal.write([characterWrite(v1, { latest: latest("A") })]);
+        await writeEntries(tab.journal, [characterWrite(v1, { latest: latest("A") })]);
         await rawPut(h.factory, "infinite", { format: 7, size: Infinity, createdAt: T0 });
         await rawPut(h.factory, "negative", { format: 7, size: -(MAX_JOURNAL_TOTAL_BYTES * 2), createdAt: T0 });
         const v2 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest("B") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("B") })])).toEqual(["written"]);
         const [row] = await tab.journal.readOwn();
         expect(row.scope === "record" && row.layers.latest?.value.text).toBe("B");
         const all = await rows(h.factory);
@@ -1394,7 +1432,7 @@ describe("budgets and expiry", () => {
         for (let i = 0; i < 9; i++) {
             results.push(
                 (
-                    await tab.journal.write([
+                    await writeEntries(tab.journal, [
                         characterWrite(
                             v3 + i,
                             { latest: latest(big(MAX_JOURNAL_ENTRY_BYTES - 300)) },
@@ -1411,7 +1449,7 @@ describe("budgets and expiry", () => {
     it("leaves expired entries out of readOwn and listDrafts; purgeExpired deletes this tab's expired entries, expired drafts, and expired composer drafts, not another tab's rows or unreadable rows", async () => {
         const h = harness();
         const tab = await started(h);
-        await tab.journal.write([characterWrite(tab.journal.nextVersion(), { latest: latest("old") })]);
+        await writeEntries(tab.journal, [characterWrite(tab.journal.nextVersion(), { latest: latest("old") })]);
         expect(
             await tab.journal.putDraft({
                 epoch: EPOCH,
@@ -1448,7 +1486,7 @@ describe("budgets and expiry", () => {
         expect((await tab.journal.listDrafts()).length).toBe(1);
         expect(await tab.journal.purgeExpired()).toBe(0);
         h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;
-        await tab.journal.write([
+        await writeEntries(tab.journal, [
             characterWrite(tab.journal.nextVersion(), { latest: latest("fresh") }, recordTarget("characters", "fresh")),
         ]);
         expect((await tab.journal.readOwn()).map((row) => row.target)).toEqual([recordTarget("characters", "fresh")]);
@@ -1465,18 +1503,22 @@ describe("budgets and expiry", () => {
         const tab = await started(h);
         const v1 = tab.journal.nextVersion();
         const item = characterWrite(v1, { latest: latest("expired intent") });
-        await tab.journal.write([item]);
+        await writeEntries(tab.journal, [item]);
         h.clock.now = T0 + JOURNAL_ENTRY_TTL_MS;
         const v2 = tab.journal.nextVersion();
         const purging = tab.journal.purgeExpired();
-        const delayed = tab.journal.write([item]);
+        const delayed = writeEntries(tab.journal, [item]);
         expect(await purging).toBe(1);
         expect(await delayed).toEqual(["stale"]);
-        expect(await tab.journal.write([characterWrite(v2, { latest: latest("still delayed") })])).toEqual(["stale"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v2, { latest: latest("still delayed") })])).toEqual([
+            "stale",
+        ]);
         expect(await tab.journal.readOwn()).toEqual([]);
         expect(await rows(h.factory)).toEqual({});
         const v3 = tab.journal.nextVersion();
-        expect(await tab.journal.write([characterWrite(v3, { latest: latest("new intent") })])).toEqual(["written"]);
+        expect(await writeEntries(tab.journal, [characterWrite(v3, { latest: latest("new intent") })])).toEqual([
+            "written",
+        ]);
         expect((await tab.journal.readOwn()).map((row) => row.createdAt)).toEqual([T0 + JOURNAL_ENTRY_TTL_MS]);
     });
 });
@@ -1485,7 +1527,7 @@ describe("adopting orphans", () => {
     async function deadOwner(h: Harness, texts: string[] = ["a", "b"]): Promise<Tab> {
         const dead = await started(h);
         for (const [i, text] of texts.entries()) {
-            await dead.journal.write([
+            await writeEntries(dead.journal, [
                 characterWrite(
                     dead.journal.nextVersion(),
                     { latest: latest(text) },
@@ -1534,7 +1576,7 @@ describe("adopting orphans", () => {
     it("leaves a live owner's rows alone (its lock refused), including a hidden tab that never wrote again", async () => {
         const h = harness();
         const live = await started(h);
-        await live.journal.write([characterWrite(live.journal.nextVersion(), { latest: latest("live") })]);
+        await writeEntries(live.journal, [characterWrite(live.journal.nextVersion(), { latest: latest("live") })]);
         const tab = await started(h);
         expect(await tab.journal.adoptOrphans()).toBe(0);
         expect(tab.events).toEqual([]);
@@ -1594,7 +1636,7 @@ describe("adopting orphans", () => {
         await deadOwner(h, ["dead's text"]);
         h.clock.now = T0 + HOUR;
         const tab = await started(h);
-        await tab.journal.write([
+        await writeEntries(tab.journal, [
             characterWrite(tab.journal.nextVersion(), { latest: latest("mine") }, recordTarget("characters", "c0")),
         ]);
         await rawPut(
@@ -1668,7 +1710,10 @@ describe("adopting orphans", () => {
         const dead = page(h);
         expect(await drive(dead.journal.start(), 50)).toBe(true);
         expect(
-            await drive(dead.journal.write([characterWrite(dead.journal.nextVersion(), { latest: latest("a") })]), 50),
+            await drive(
+                writeEntries(dead.journal, [characterWrite(dead.journal.nextVersion(), { latest: latest("a") })]),
+                50,
+            ),
         ).toEqual(["written"]);
         expect(await drive(dead.journal.close(), 50)).toBeUndefined();
         let releaseHolder!: () => void;
@@ -1696,7 +1741,7 @@ describe("mutation rows reserved for recovery", () => {
             const old = await started(h);
             const chatKey = chatTarget("c1", "chat");
             const orderKey = orderTarget("c1");
-            await old.journal.write([
+            await writeEntries(old.journal, [
                 {
                     epoch: EPOCH,
                     scope: "chat",
@@ -1749,7 +1794,7 @@ describe("mutation rows reserved for recovery", () => {
                 ]),
             );
             expect(
-                await next.journal.write([
+                await writeEntries(next.journal, [
                     {
                         epoch: EPOCH,
                         scope: "chat",
@@ -1782,15 +1827,21 @@ describe("mutation rows reserved for recovery", () => {
                 ]),
             ).toEqual(["skipped", "skipped", "skipped"]);
             expect(await next.journal.readOwn()).toEqual(reserved);
-            await next.journal.remove([
-                { epoch: EPOCH, scope: "chat", target: chatKey, version: next.journal.nextVersion() },
-                { epoch: EPOCH, scope: "order", target: orderKey, version: next.journal.nextVersion() },
-                { epoch: EPOCH, scope: "record", target: CHARACTER, version: next.journal.nextVersion() },
-            ]);
+            await next.journal.write(
+                [],
+                [
+                    { epoch: EPOCH, scope: "chat", target: chatKey, version: next.journal.nextVersion() },
+                    { epoch: EPOCH, scope: "order", target: orderKey, version: next.journal.nextVersion() },
+                    { epoch: EPOCH, scope: "record", target: CHARACTER, version: next.journal.nextVersion() },
+                ],
+                [],
+            );
             expect(await next.journal.readOwn()).toEqual(reserved);
             expect(await next.journal.release(reserved)).toHaveLength(3);
             expect(
-                await next.journal.write([characterWrite(next.journal.nextVersion(), { latest: latest("released") })]),
+                await writeEntries(next.journal, [
+                    characterWrite(next.journal.nextVersion(), { latest: latest("released") }),
+                ]),
             ).toEqual(["written"]);
             const record = (await next.journal.readOwn()).find((row) => row.scope === "record");
             expect(record?.scope === "record" && record.layers.latest?.value).toEqual(latest("released"));
@@ -1840,7 +1891,7 @@ describe("partial recovery hand-over", () => {
             baseRevision: "r1",
             ops: [{ op: { op: "setText" as const, id: "m", text: "newer" }, before: { value: "sent" } }],
         };
-        await old.journal.write([
+        await writeEntries(old.journal, [
             { ...chatAddress, version: old.journal.nextVersion(), layers: { resend, pending } },
             {
                 ...orderAddress,
@@ -1872,16 +1923,16 @@ describe("partial recovery hand-over", () => {
                 resend: chat.layers.resend,
             });
             // The surviving resend stays protected until the recovery queue adopts it.
-            await next.journal.remove([{ ...chatAddress, version: next.journal.nextVersion() }]);
+            await next.journal.write([], [{ ...chatAddress, version: next.journal.nextVersion() }], []);
             expect((await next.journal.readOwn()).find((row) => row.scope === "chat")).toBeDefined();
             expect(await next.journal.release([chatAddress, orderAddress])).toEqual([
                 { resend: chat.layers.resend },
                 order.layers,
             ]);
-            await next.journal.remove([{ ...orderAddress, version: order.version }]);
+            await next.journal.write([], [{ ...orderAddress, version: order.version }], []);
             const version = next.journal.nextVersion();
             expect(
-                await next.journal.write([
+                await writeEntries(next.journal, [
                     {
                         ...chatAddress,
                         version,
@@ -1893,7 +1944,7 @@ describe("partial recovery hand-over", () => {
                 ]),
             ).toEqual(["written"]);
             // An old acknowledgement cannot erase the new page's pending layer.
-            await next.journal.remove([{ ...chatAddress, version: chat.version }]);
+            await next.journal.write([], [{ ...chatAddress, version: chat.version }], []);
             expect(await next.journal.readOwn()).toMatchObject([
                 {
                     scope: "chat",
@@ -1902,7 +1953,7 @@ describe("partial recovery hand-over", () => {
                 },
             ]);
             expect(await next.journal.readOwn()).toHaveLength(1);
-            await next.journal.remove([{ ...chatAddress, version }]);
+            await next.journal.write([], [{ ...chatAddress, version }], []);
             expect(await next.journal.readOwn()).toEqual([]);
         } finally {
             await next.journal.close();

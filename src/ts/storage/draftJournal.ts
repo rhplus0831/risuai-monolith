@@ -43,9 +43,9 @@ import { isJournalEligible } from "./journalEligibility";
  *   acknowledged layer); a removal deletes a layer only through the version it captured, so a late
  *   delete never erases newer work. Versions only order the work of one page: a new page starts above
  *   its stored rows, and a page that is gone sends nothing late.
- *   `write(items, removals)` applies captured-version removals and writes in one transaction, with
- *   the same fences and budgets as separate calls; a replaced entry keeps its creation time.
- *   Its optional conflict captures use stable draft ids and the source row's creation time, read
+ *   `write(items, removals, drafts)` applies captured-version removals and writes in one transaction.
+ *   A replaced entry keeps its creation time.
+ *   Conflict captures use stable draft ids and the source row's creation time, read
  *   before cleanup. These drafts cannot evict one another or be evicted by this transaction's writes.
  *   An over-budget draft is skipped and reported while the surrounding cleanup still commits.
  *   Startup and adopted mutation keys are reserved until recovery installs them and calls
@@ -511,17 +511,13 @@ export interface DraftJournal {
      * Applies captured-version removals and writes in one transaction; values are copied at the call.
      * Uncloneable layers (including state proxies or functions) fail with `journalFailed` `uncloneable`
      * and lose their older stored values, so recovery cannot replay replaced intent. Other items continue.
-     */
-    write(items: JournalWrite[], removals?: JournalRemoval[]): Promise<WriteOutcome[]>;
-    /**
+     *
      * Conflict drafts commit with cleanup, returning `{ committed, writes, drafts }`. Capture-minted
      * ids keep retries and restore snapshots on the same draft key. Source creation times are read
      * before cleanup, including reserved sources without modifying them; an earlier draft keeps its time.
      * Ineligible captures return `ineligible`; `tooLarge` or `budget` skips still commit cleanup.
      */
     write(items: JournalWrite[], removals: JournalRemoval[], drafts: ConflictDraft[]): Promise<JournalWriteResult>;
-    /** Applies the removals in one transaction. */
-    remove(items: JournalRemoval[]): Promise<void>;
     /** This tab's unexpired mutations; recovery can also reserve rows added since startup. */
     readOwn(options?: { reserve?: boolean }): Promise<KeyedEntry<MutationEntry>[]>;
     /**
@@ -1177,18 +1173,6 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         return freed;
     }
 
-    function write(items: JournalWrite[], removals?: JournalRemoval[]): Promise<WriteOutcome[]>;
-    function write(
-        items: JournalWrite[],
-        removals: JournalRemoval[],
-        drafts: ConflictDraft[],
-    ): Promise<JournalWriteResult>;
-    function write(items: JournalWrite[], removals: JournalRemoval[] = [], drafts?: ConflictDraft[]) {
-        return writeBatch(items, removals, drafts ?? []).then((result) =>
-            drafts === undefined ? result.writes : result,
-        );
-    }
-
     function writeBatch(
         items: JournalWrite[],
         removals: JournalRemoval[],
@@ -1493,7 +1477,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         for (const name of layers ?? [null]) raiseFence(name === null ? key : `${key}${NUL}${name}`, version);
     }
 
-    function prepareRemovals(items: JournalRemoval[], deferred: ReadonlySet<string> = new Set()) {
+    function prepareRemovals(items: JournalRemoval[], deferred: ReadonlySet<string>) {
         return items.map((item) => {
             const key = mutationKey(item.epoch, tabId!, item.scope, item.target);
             const removal = { key, version: item.version, layers: item.layers ? [...item.layers] : null };
@@ -1520,20 +1504,6 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             }
         }
         return removed;
-    }
-
-    function remove(items: JournalRemoval[]): Promise<void> {
-        if (!enabled || closed) {
-            return Promise.resolve();
-        }
-        const prepared = prepareRemovals(items);
-        return tracked(undefined, async () => {
-            try {
-                await withDatabase("readwrite", (store) => removeRows(store, prepared));
-            } catch (error) {
-                reportFailure(error, "write");
-            }
-        });
     }
 
     function readOwn({ reserve = false }: { reserve?: boolean } = {}): Promise<KeyedEntry<MutationEntry>[]> {
@@ -2550,8 +2520,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
             return tabId;
         },
         nextVersion: () => ++counter,
-        write,
-        remove,
+        write: writeBatch,
         readOwn,
         adoptOrphans,
         moveToDrafts,

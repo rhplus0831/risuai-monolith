@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { DraftJournal, LayerWrites } from "./storage/draftJournal";
 import { characterTrashTransport } from "./storage/tests/fakeResourceServer";
 import { plain } from "./storage/tests/mutationStoresHarness";
+import { writeEntries } from "./storage/tests/journalWrites";
 import {
     batchPath,
     drain,
@@ -85,9 +86,9 @@ const intent = (text: string | null, baseRevision: string | null) => ({
     baseRevision,
 });
 async function put(journal: DraftJournal, target: string, layers: LayerWrites<"record">, epoch = server.store.epoch()) {
-    expect(await journal.write([{ epoch, scope: "record", target, version: journal.nextVersion(), layers }])).toEqual([
-        "written",
-    ]);
+    expect(
+        await writeEntries(journal, [{ epoch, scope: "record", target, version: journal.nextVersion(), layers }]),
+    ).toEqual(["written"]);
 }
 
 // An actual edit and unanswered network write produce the durable row on the first page.
@@ -109,7 +110,7 @@ describe("boot journal recovery", () => {
         expect(await page.journal.start()).toBe(true);
         const snapshot = { id: "first-chat", name: "Recovered chat", note: "", localLore: [], message: [] };
         expect(
-            await page.journal.write([
+            await writeEntries(page.journal, [
                 {
                     epoch: server.store.epoch(),
                     scope: "chat",
@@ -587,7 +588,7 @@ describe("boot recovery ownership and isolation", () => {
         const page = await openPage();
         expect(await page.journal.start()).toBe(true);
         expect(
-            await page.journal.write([
+            await writeEntries(page.journal, [
                 {
                     epoch: server.store.epoch(),
                     scope: "chat",
@@ -662,7 +663,7 @@ describe("boot recovery ownership and isolation", () => {
             latest: intent('{"wrong":"shape"}', server.record("modules", "main")!.revision),
         });
         expect(
-            await page.journal.write([
+            await writeEntries(page.journal, [
                 {
                     epoch: "previous-epoch",
                     scope: "chat",
@@ -772,7 +773,7 @@ describe("boot recovery ownership and isolation", () => {
         expect(event).toHaveBeenCalledWith({ kind: "sync", phase: "journalFailed", reason: "write", entries: 1 });
         expect(await page.journal.listDrafts()).toEqual([]);
         expect(
-            await page.journal.write([
+            await writeEntries(page.journal, [
                 {
                     epoch: server.store.epoch(),
                     scope: "record",
@@ -818,7 +819,7 @@ describe("boot recovery ownership and isolation", () => {
         await flush();
         expect(ops("ui")).toEqual([]);
         expect(
-            await page.journal.write([
+            await writeEntries(page.journal, [
                 {
                     epoch: server.store.epoch(),
                     scope: "record",
@@ -828,9 +829,11 @@ describe("boot recovery ownership and isolation", () => {
                 },
             ]),
         ).toEqual(["skipped"]);
-        await page.journal.remove([
-            { epoch: server.store.epoch(), scope: "record", target: UI, version: page.journal.nextVersion() },
-        ]);
+        await page.journal.write(
+            [],
+            [{ epoch: server.store.epoch(), scope: "record", target: UI, version: page.journal.nextVersion() }],
+            [],
+        );
         expect(await page.journal.readOwn()).toEqual(reserved);
         const { createComposer } = await import("./process/composerDrafts.svelte");
         const composer = createComposer({ journal: page.journal });

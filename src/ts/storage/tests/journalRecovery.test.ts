@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { createFakeLockManager } from "./fakeLockManager";
+import { writeEntries } from "./journalWrites";
 import type { Chat } from "../../../../shared/database.ts";
 import type { ChatOp } from "../../../../shared/chats.ts";
 import { sealHypaV3Data } from "../../../../shared/structuredMemory.ts";
@@ -331,7 +332,7 @@ describe("boot recovery from held summaries", () => {
         const ids = vi.spyOn(chats, "memberIds");
         if (order) {
             expect(
-                await journal.write([
+                await writeEntries(journal, [
                     {
                         epoch,
                         scope: "order",
@@ -364,7 +365,7 @@ describe("boot recovery from held summaries", () => {
     ])("$name", async ({ ops, draft }) => {
         const groupId = "original-replay-group";
         expect(
-            await journal.write([
+            await writeEntries(journal, [
                 {
                     epoch,
                     scope: "chat",

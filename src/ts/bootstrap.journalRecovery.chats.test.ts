@@ -7,6 +7,7 @@ import { translationSourceHash } from "../../shared/translation/hash.ts";
 import type { DraftJournal, JournalWrite } from "./storage/draftJournal";
 import { settleFlush } from "./storage/tests/flushRetry";
 import { plain } from "./storage/tests/mutationStoresHarness";
+import { writeEntries } from "./storage/tests/journalWrites";
 import {
     batchPath,
     drain,
@@ -120,7 +121,9 @@ async function stageBootWrite(
     const page = await openPage();
     expect(await page.journal.start()).toBe(true);
     expect(
-        await page.journal.write([{ ...write, epoch: server.store.epoch(), version: page.journal.nextVersion() }]),
+        await writeEntries(page.journal, [
+            { ...write, epoch: server.store.epoch(), version: page.journal.nextVersion() },
+        ]),
     ).toEqual(["written"]);
     const [row] = await page.journal.readOwn();
     return { page, row };

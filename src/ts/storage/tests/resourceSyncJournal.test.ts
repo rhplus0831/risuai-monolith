@@ -13,6 +13,7 @@ import {
     type OrderLayerValues,
 } from "../draftJournal";
 import { createFakeLockManager } from "./fakeLockManager";
+import { writeEntries } from "./journalWrites";
 import {
     bootMutations,
     m,
@@ -825,7 +826,7 @@ describe("resource save journal", () => {
         await vi.advanceTimersByTimeAsync(500);
         const [captured] = await rows();
         const newer = sent(JSON.stringify({ theme: "newer writer" }), fake.record("ui", "main")!.revision);
-        await journal.write([
+        await writeEntries(journal, [
             {
                 epoch: captured.epoch,
                 scope: "record",
