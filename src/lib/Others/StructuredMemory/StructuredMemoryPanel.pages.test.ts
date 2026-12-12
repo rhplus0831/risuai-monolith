@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync, unmount } from "svelte";
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
@@ -24,8 +24,6 @@ import {
     install,
     message,
     deferred,
-    instance,
-    mountedPanel,
     open,
     pageViewButton,
     previewAnswer,
@@ -47,6 +45,7 @@ import {
     target,
     typeSection,
     typePageField,
+    unmountPanel,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -1115,8 +1114,7 @@ it("keeps page groups folded after remounting and ignores invalid saved group na
     expect(visiblePageIds()).toEqual(["scene"]);
     expect(localStorage.getItem("risu-memory-pages-folded")).toBe(JSON.stringify("location"));
 
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     await open();
     expect(query(location)?.getAttribute("aria-expanded")).toBe("false");
     expect(visiblePageIds()).toEqual(["scene"]);
@@ -1431,8 +1429,7 @@ it.each(pageForms)(
         await choosePageView("manage");
         press(form.open);
         expect(target.querySelector<HTMLInputElement>(form.field)?.value).toBe(form.value);
-        await unmount(instance!);
-        mountedPanel.instance = undefined;
+        await unmountPanel();
         expect(editorDrafts.records).toHaveLength(1);
         expect(editorDrafts.records[0]).toMatchObject({
             state: "preserved",
@@ -1686,8 +1683,7 @@ it("remembers first normal compaction confirmation across remounts in the sessio
     press("[data-memory-compact-discard]");
     await settle();
 
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     await openCompactSection();
     press("[data-memory-compact-preview]");
     await settle();
@@ -1708,8 +1704,7 @@ it("skips the first-use prompt on a normal section after confirming a userCorrec
     await settle();
 
     state.page.sections[0].userCorrected = false;
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     await openCompactSection();
     press("[data-memory-compact-preview]");
     await settle();
@@ -1729,8 +1724,7 @@ it("still requires userCorrected confirmation even after a normal section was ac
     await settle();
 
     state.page.sections[0].userCorrected = true;
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     await openCompactSection();
     vi.mocked(alertConfirm).mockResolvedValueOnce(false);
     press("[data-memory-compact-preview]");

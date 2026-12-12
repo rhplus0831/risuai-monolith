@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import type { ContextReport } from "../../../../shared/contextReport.ts";
@@ -51,10 +51,8 @@ import {
     facts,
     included,
     install,
-    instance,
     logRound,
     message,
-    mountedPanel,
     open,
     press,
     previewAnswer,
@@ -72,6 +70,8 @@ import {
     setupStructuredMemoryPanel,
     target,
     timelineCoverageRoute,
+    trackPanelMount,
+    unmountPanel,
 } from "./tests/panelHarness";
 
 vi.mock("src/ts/plugins/plugins.svelte", async () =>
@@ -220,8 +220,7 @@ it("aborts pending contents when switching tabs, switching chats, and unmounting
         expect(requests).toHaveLength(beforeSwitch + 1);
         expect(pending()).toEqual([other]);
 
-        await unmount(instance!);
-        mountedPanel.instance = undefined;
+        await unmountPanel();
         expect(pending()).toEqual([]);
     } finally {
         for (const { answer } of requests) answer.resolve(Response.json({ revision: "late" }));
@@ -628,7 +627,7 @@ it("restarts Log pagination on a changed revision without keeping older rows", a
 it("App mounts the structured panel only for structuredMemory and keeps the legacy modal for another algorithm", async () => {
     loadedStore.set(false);
     const { default: App } = await import("../../../App.svelte");
-    mountedPanel.instance = mount(App, { target });
+    trackPanelMount(mount(App, { target }));
     flushSync();
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();
@@ -752,10 +751,12 @@ it.each(["Preview", "context meter"] as const)(
         } else {
             const { default: ContextMeter } = await import("../../ChatScreens/ContextMeter.svelte");
             settings.ui.contextMeter = true;
-            mountedPanel.instance = mount(ContextMeter, {
-                target,
-                props: { chatRef: ref, height: "40px" },
-            });
+            trackPanelMount(
+                mount(ContextMeter, {
+                    target,
+                    props: { chatRef: ref, height: "40px" },
+                }),
+            );
             await settle();
             vi.spyOn(query(".context-meter-chip")!, "getBoundingClientRect").mockReturnValue(
                 new DOMRect(500, 500, 100, 40),
@@ -924,16 +925,18 @@ it("never displays a pending preview's answer after the user switches chats", as
     });
     const selectedRef = writable(ref);
     const state = fromStore(selectedRef);
-    mountedPanel.instance = mount(PreviewTab, {
-        target,
-        props: {
-            get chatRef() {
-                return state.current;
+    trackPanelMount(
+        mount(PreviewTab, {
+            target,
+            props: {
+                get chatRef() {
+                    return state.current;
+                },
+                readOnly: false,
+                refresh: 0,
             },
-            readOnly: false,
-            refresh: 0,
-        },
-    });
+        }),
+    );
     flushSync();
     click("[data-memory-preview-run]");
     await settle();
@@ -980,8 +983,7 @@ it("opens Pages by default and Timeline for a pending target, with reading tabs 
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();
 
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     requestMemoryPanelTarget(ref, { tab: "timeline", id: "event" });
     await open();
     expect(query('[data-memory-panel="timeline"]')).not.toBeNull();
@@ -1549,7 +1551,7 @@ it("App mounts the selected chat's panel despite the opposing global algorithm",
         supaModelType: "none",
     });
     const { default: App } = await import("../../../App.svelte");
-    mountedPanel.instance = mount(App, { target });
+    trackPanelMount(mount(App, { target }));
     flushSync();
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();

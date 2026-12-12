@@ -72,12 +72,18 @@ export async function settle() {
     }
 }
 export let target: HTMLDivElement;
-export let instance: ReturnType<typeof mount> | undefined;
-export const mountedPanel = {
-    set instance(value: typeof instance) {
-        instance = value;
-    },
-};
+let instance: ReturnType<typeof mount> | undefined;
+
+export function trackPanelMount(component: ReturnType<typeof mount>) {
+    instance = component;
+}
+
+export function unmountPanel() {
+    const mounted = instance;
+    instance = undefined;
+    return mounted ? unmount(mounted) : Promise.resolve();
+}
+
 export const releases: (() => void)[] = [];
 export const query = (selector: string) => target.querySelector<HTMLElement>(selector);
 export const click = (selector: string) => {
@@ -93,7 +99,7 @@ export async function expandStatusRows() {
 }
 export const reads = (route = "coverage") => io.authFetch.mock.calls.filter(([url]) => url.includes(`/${route}`));
 export async function open() {
-    instance = mount(StructuredMemoryPanel, { target });
+    trackPanelMount(mount(StructuredMemoryPanel, { target }));
     flushSync();
     await settle();
 }
@@ -561,8 +567,7 @@ function preparePanel() {
 }
 
 async function cleanUpPanel() {
-    if (instance) await unmount(instance);
-    instance = undefined;
+    await unmountPanel();
     for (const release of releases.splice(0)) release();
     await settle();
     resetMemoryTasks();

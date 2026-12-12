@@ -28,7 +28,6 @@ import {
     chooseThreadFilter,
     click,
     deferred,
-    mountedPanel,
     open,
     press,
     query,
@@ -41,6 +40,7 @@ import {
     settle,
     setupStructuredMemoryPanel,
     target,
+    trackPanelMount,
     typeSection,
 } from "./tests/panelHarness";
 
@@ -486,20 +486,22 @@ it("cancels a pending history scroll when a new target omits the history entry",
     const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     releases.push(() => scroll.mockRestore());
     const focus = fromStore(writable<MemoryPanelTarget>({ tab: "pages", id: "p", historyId: "writer-change" }));
-    mountedPanel.instance = mount(PagesTab, {
-        target,
-        props: {
-            chatRef: ref,
-            transcriptComplete: true,
-            readOnly: false,
-            refresh: 0,
-            get focus() {
-                return focus.current;
+    trackPanelMount(
+        mount(PagesTab, {
+            target,
+            props: {
+                chatRef: ref,
+                transcriptComplete: true,
+                readOnly: false,
+                refresh: 0,
+                get focus() {
+                    return focus.current;
+                },
+                open: vi.fn(),
+                jump: vi.fn(),
             },
-            open: vi.fn(),
-            jump: vi.fn(),
-        },
-    });
+        }),
+    );
     await settle();
     expect(query("[data-memory-page-detail]")).toBeNull();
     expect(scroll).not.toHaveBeenCalled();

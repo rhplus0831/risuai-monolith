@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync, unmount } from "svelte";
+import { flushSync } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -35,8 +35,6 @@ import {
     deferred,
     facts,
     install,
-    instance,
-    mountedPanel,
     message,
     open,
     press,
@@ -57,6 +55,7 @@ import {
     target,
     timelineViewButton,
     typePageField,
+    unmountPanel,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -1143,7 +1142,7 @@ it("scrolls a focus to its dated group beyond the first 30 and opens the same ev
     expect(target.querySelectorAll("li[data-memory-event]")).toHaveLength(200);
     expect(query(timelineRow("e0"))).toBeNull();
     expect(reads().map(([url]) => url)).toEqual([timelineCoverageRoute]);
-    await unmount(instance!);
+    await unmountPanel();
 
     const story = deferred<Response>();
     const fetch = io.authFetch.getMockImplementation()!;
@@ -1500,8 +1499,7 @@ it("waits for the pinned full transcript and retries a failed load before offeri
     expect(reads("events/remove").map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
         { revision, ids: ["orphan"], orphans: true },
     ]);
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     // Every pin the gate took is released with the panel.
     expect(releasePin).toHaveBeenCalledTimes(pin.mock.calls.length);
 });
@@ -1835,8 +1833,7 @@ it("preserves an event draft as conflicted when a remote replacement overtakes i
 
 it("preserves the event title and summary once when the panel unmounts", async () => {
     await openDirtyEvent();
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     expect(editorDrafts.records).toMatchObject([{ state: "preserved", value: eventValue }]);
     expect(editorDrafts.records).toHaveLength(1);
     expect(alertSelect).not.toHaveBeenCalled();

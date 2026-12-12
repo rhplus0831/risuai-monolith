@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expectNoChatWork } from "src/ts/storage/tests/expectNoChatWork";
-import { flushSync, unmount } from "svelte";
+import { flushSync } from "svelte";
 import { expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
 import { language } from "src/lang";
@@ -40,9 +40,7 @@ import {
     epoch,
     expandStatusRows,
     install,
-    instance,
     logRound,
-    mountedPanel,
     open,
     press,
     previewAnswer,
@@ -60,6 +58,7 @@ import {
     target,
     typePageField,
     typeSection,
+    unmountPanel,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -630,8 +629,7 @@ it("shows Reset only on the server's offer, confirms it and rereads held summari
         expectNoChatWork(chatStore);
         expect(io.authFetch.mock.calls.filter(([url]) => url === "/api/resources/batch")).toEqual([]);
         expect(query("[data-memory-reset]")).toBeNull();
-        await unmount(instance!);
-        mountedPanel.instance = undefined;
+        await unmountPanel();
     }
 });
 

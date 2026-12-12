@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,8 +20,6 @@ import {
     deferred,
     included,
     install,
-    instance,
-    mountedPanel,
     message,
     open,
     press,
@@ -38,6 +35,7 @@ import {
     setupStructuredMemoryPanel,
     target,
     typePageField,
+    unmountPanel,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -919,8 +917,7 @@ it.each(["stay", "keep", "discard"] as const)(
 
 it("restores a new thread's title and selected people after reopening the panel", async () => {
     await openDirtyThread();
-    await unmount(instance!);
-    mountedPanel.instance = undefined;
+    await unmountPanel();
     expect(editorDrafts.records).toMatchObject([
         { state: "preserved", value: { title: "Who kept the key?", who: ["mira"] } },
     ]);
