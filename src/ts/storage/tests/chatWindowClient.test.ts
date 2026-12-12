@@ -416,8 +416,10 @@ describe("recovery of held chat windows", () => {
     it("keeps off-window memo and bookmark previews through a reply patch and rechecks them on a window copy", async () => {
         const { chat, ref, server, rows } = await windowed();
         const { chatMemoSourceLine } = await import("../../chatMemos");
-        const sources = ["m1", "m2"];
+        const sources = ["m1", "m2", "gone"];
         await chat.loadChatMessageRows(ref, sources);
+        expect(chat.isChatMessageMissing(ref, "gone")).toBe(true);
+        expect(chat.isChatMessageMissing(ref, "m1")).toBe(false);
         const first = chat.heldMessageById(ref, "m1");
         expect(first?.data).toBe("row 1");
         const baseRevision = chat.heldChatRevision(ref)!;
@@ -467,10 +469,22 @@ describe("recovery of held chat windows", () => {
         expect(chat.heldMessageById(ref, "m1")).toBeUndefined();
         expect(chatMemoSourceLine(ref, "m1")).toMatchObject({ present: true, preview: "row 1" });
         expect(chat.heldMessageById(ref, "m2", "preview")?.data).toBe("row 2");
+        expect(chat.isChatMessageMissing(ref, "gone")).toBe(false);
+        expect(chat.isChatMessageMissing(ref, "m2")).toBe(false);
         await chat.loadChatMessageRows(ref, sources);
         expect(chatMemoSourceLine(ref, "m1")).toMatchObject({ present: true, preview: "edited source" });
         expect(chat.heldMessageById(ref, "m2", "preview")).toBeUndefined();
         expect(chatMemoSourceLine(ref, "m2")).toEqual({ present: false });
+        expect(chat.isChatMessageMissing(ref, "m2")).toBe(true);
+    });
+
+    it("skips source reads for a missing message in a complete transcript", async () => {
+        const { chat, ref, server } = await boot();
+        server.requests.length = 0;
+        await chat.loadChatMessageRows(ref, ["gone"]);
+        expect(chat.isChatMessageMissing(ref, "gone")).toBe(true);
+        expect(chat.isChatMessageMissing(ref, "a")).toBe(false);
+        expect(server.requests).toHaveLength(0);
     });
 
     it("installs a bounded send tail and leaves a complete mirror complete", async () => {

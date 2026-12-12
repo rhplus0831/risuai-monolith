@@ -162,9 +162,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Reads retain pins and
   check revisions, owner lifetimes and local work before installation. `installRead` commits `noteWindow` atomically
   before `changed`.
-- Memo and bookmark previews load named rows with `loadChatMessageRows`. A checked patch keeps detached rows. After a
-  job replaces the window, only `heldMessageById`'s preview mode can show prior rows from the same chat while their new
-  read settles.
+- Memo and bookmark previews load named rows with `loadChatMessageRows`. A checked patch keeps untouched detached rows
+  and confirmed misses. `isChatMessageMissing` checks the complete transcript or bounded misses from named reads. After
+  a job replaces the window at a new revision, only `heldMessageById`'s preview mode can show prior rows from the same
+  chat while their new read settles.
 - `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
   ([chat screen](chat-screen.md#chat-screen)). `selectedChatId` and `selectChat` keep the selection on active members
   (their comments). A trash update that affects the open chat closes it with a notice and runs `syncSelection`.

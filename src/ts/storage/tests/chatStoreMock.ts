@@ -49,6 +49,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         chatsLoaded: vi.fn(() => false),
         findChat: vi.fn(() => undefined),
         heldMessageById: vi.fn(() => undefined),
+        isChatMessageMissing: vi.fn(() => false),
         messagePositionOf: vi.fn(() => -1),
         messagePositionStats: vi.fn(() => ({ builds: 0, lookups: 0 })),
         chatRef: vi.fn<ChatStoreModule["chatRef"]>((character, chat) => ({ chaId: character.chaId, chatId: chat.id })),
