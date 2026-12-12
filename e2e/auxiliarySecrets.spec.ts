@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { openApp } from "../util/playwright/stack.mjs";
-import { expect, settle, test, type Locator, type Page } from "./fixtures";
+import { expect, settle, test as base, type Locator, type Page } from "./fixtures";
 import { cleanupCharacter, restoreRecords, serverRecord, session, type Session } from "./multiClient";
 
 type SecretRoute = `/api/${"secrets" | "llm-secrets"}/${string}`;
@@ -49,25 +48,8 @@ async function clearFixtureSecret(s: Session, route: SecretRoute, revision: stri
     expect(response.status, route).toBe(200);
 }
 
-test("auxiliary key editors and shared links mask, replace and clear credentials across reloads", async ({
-    context,
-    baseURL,
-}) => {
-    test.setTimeout(300_000);
-    const s = await session(context, baseURL!);
+function editorActions(s: Session, touched: Map<SecretRoute, string>) {
     const { page } = s;
-    page.setDefaultTimeout(20_000);
-    const originals = new Map<string, unknown>();
-    // The isolated stack starts with blank keys. Each editor checks that before it is changed so
-    // failure cleanup can safely restore the blank value using the write-only route.
-    const touched = new Map<SecretRoute, string>();
-    const batches: string[] = [];
-    page.on("request", (request) => {
-        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/resources/batch") {
-            batches.push(request.postData() ?? "");
-        }
-    });
-
     async function exercise(
         route: SecretRoute,
         editor: Locator,
@@ -124,138 +106,166 @@ test("auxiliary key editors and shared links mask, replace and clear credentials
         touched.delete(route);
     }
 
-    try {
-        await setup(s, originals);
-        originals.set("memoryTranslateMedia", (await serverRecord(s, "memoryTranslateMedia")).data);
-        await openApp(page, baseURL!);
-        await page.goto("/settings/voice");
-        const voice = page.locator('[data-settings-section="voice.tts"]');
-        for (const [label, field] of [
-            ["ElevenLabs API key", "elevenLabKey"],
-            ["Huggingface Key", "huggingfaceKey"],
-            ["fish-speech API Key", "fishSpeechKey"],
-        ] as const) {
-            await test.step(`Voice · ${label}`, () => exercise(`/api/secrets/${field}`, afterLabel(voice, label)));
-        }
-
-        await page.goto("/settings/image-generation");
-        const image = page.locator(".rs-setting-cont-4");
-        const provider = selectWith(page, "stability");
-        for (const [value, label, path] of [
-            ["stability", "Stability API Key", "stabilityKey"],
-            ["fal", "Fal.ai API Key", "falToken"],
-            ["openai-compat", "API Key", "openaiCompatImage/key"],
-            ["wavespeed", "API Key", "wavespeedImage/key"],
-        ] as const) {
-            await test.step(`Image generation · ${value}`, async () => {
-                await provider.selectOption(value);
-                await settle(page);
-                await exercise(`/api/secrets/${path}`, afterLabel(image, label));
-            });
-        }
-
-        async function sharedKey(
-            source: string,
-            field: string,
-            route: SecretRoute,
-            editIn: RegExp,
-            prepare?: () => Promise<void>,
-        ) {
-            const link = page.locator(`[data-credential-status="${field}"]`);
-            const openSource = async () => {
-                await page.goto(source, { waitUntil: "domcontentloaded" });
-                await prepare?.();
-            };
-            const openOwner = async () => {
-                await expect(link).toBeVisible({ timeout: 20_000 });
-                await expect(link.locator('input[type="password"]')).toHaveCount(0);
-                await link.getByRole("button", { name: editIn }).click();
-                await expect(page.locator(`[data-credential="${field}"] input[type="password"]`)).toBeFocused();
-            };
-            await openSource();
-            await openOwner();
-            await exercise(route, page.locator(`[data-credential="${field}"]`), {
-                reopen: openOwner,
-                reload: async (status) => {
-                    await openSource();
-                    await expect(link.getByText(status, { exact: true })).toBeVisible({ timeout: 20_000 });
-                },
-            });
-        }
-
-        await test.step("NovelAI TTS links to the masked Image Generation key even with a different provider", () =>
-            sharedKey("/settings/voice", "NAIApiKey", "/api/secrets/NAIApiKey", /Image Generation.*Novel AI/i));
-        await test.step("Voice links to the shared OpenAI key", () =>
-            sharedKey("/settings/voice", "openAIKey", "/api/llm-secrets/openAIKey", /API Keys/i));
-        await test.step("Imagen links to the shared Google key", () =>
-            sharedKey(
-                "/settings/image-generation",
-                "google",
-                "/api/llm-secrets/google/accessToken",
-                /API Keys/i,
-                async () => {
-                    await provider.selectOption("Imagen");
-                    await settle(page);
-                },
-            ));
-
-        await page.goto("/settings/memory");
-        const memory = page.locator(".rs-setting-cont-4");
-        const embedding = selectWith(page, "openai3small");
-        await test.step("Memory · Voyage and custom embedding keys", async () => {
-            await embedding.selectOption("voyage4");
-            await settle(page);
-            await exercise("/api/secrets/voyageApiKey", afterLabel(memory, "Voyage API Key"));
-            await embedding.selectOption("custom");
-            await settle(page);
-            await exercise("/api/secrets/hypaCustomSettings/key", afterLabel(memory, "Key/Password"));
+    async function sharedKey(
+        source: string,
+        field: string,
+        route: SecretRoute,
+        editIn: RegExp,
+        prepare?: () => Promise<void>,
+    ) {
+        const link = page.locator(`[data-credential-status="${field}"]`);
+        const openSource = async () => {
+            await page.goto(source, { waitUntil: "domcontentloaded" });
+            await prepare?.();
+        };
+        const openOwner = async () => {
+            await expect(link).toBeVisible({ timeout: 20_000 });
+            await expect(link.locator('input[type="password"]')).toHaveCount(0);
+            await link.getByRole("button", { name: editIn }).click();
+            await expect(page.locator(`[data-credential="${field}"] input[type="password"]`)).toBeFocused();
+        };
+        await openSource();
+        await openOwner();
+        await exercise(route, page.locator(`[data-credential="${field}"]`), {
+            reopen: openOwner,
+            reload: async (status) => {
+                await openSource();
+                await expect(link.getByText(status, { exact: true })).toBeVisible({ timeout: 20_000 });
+            },
         });
-        await test.step("Embedding playground links to the shared OpenAI memory key", () =>
-            sharedKey(
-                "/playground/embedding",
-                "supaMemoryKey",
-                "/api/llm-secrets/supaMemoryKey",
-                /Memory/i,
-                async () => {
-                    await embedding.selectOption("openai3small");
-                },
-            ));
-        await test.step("Embedding playground · custom key", async () => {
-            const chooseCustom = async () => {
-                await page.goto("/playground/embedding");
-                await embedding.selectOption("custom");
-            };
-            await chooseCustom();
-            await exercise("/api/secrets/hypaCustomSettings/key", afterLabel(page, "Key/Password"), {
-                reopen: chooseCustom,
-            });
-        });
+    }
+    return { page, exercise, sharedKey };
+}
 
-        await page.goto("/settings/translation");
-        await page.locator('[data-setting-id="lang.translatorLang"] select').selectOption("ko");
-        for (const [provider, id, path] of [
-            ["deepl", "deeplKey", "deeplOptions/key"],
-            ["deeplX", "deeplXToken", "deeplXOptions/token"],
-        ] as const) {
-            await test.step(`Translation · ${provider}`, async () => {
-                await page.locator('[data-setting-id="lang.translatorType"] select').selectOption(provider);
-                await settle(page);
-                await exercise(`/api/secrets/${path}`, page.locator(`[data-setting-id="lang.${id}"]`));
-            });
-        }
-        expect(batches.some((body) => body.includes(firstValue) || body.includes(replacement))).toBe(false);
-        expect(s.errors).toEqual([]);
-    } finally {
+// Each surface has its own document and restoration. Every field keeps its two reload checks.
+const test = base.extend<{ editors: ReturnType<typeof editorActions> }>({
+    editors: async ({ context, baseURL }, use) => {
+        const s = await session(context, baseURL!);
+        const { page } = s;
+        page.setDefaultTimeout(20_000);
+        const originals = new Map<string, unknown>();
+        // The isolated stack starts with blank keys. Each editor checks that before it is changed so
+        // failure cleanup can safely restore the blank value using the write-only route.
+        const touched = new Map<SecretRoute, string>();
+        const batches: string[] = [];
+        page.on("request", (request) => {
+            if (request.method() === "POST" && new URL(request.url()).pathname === "/api/resources/batch") {
+                batches.push(request.postData() ?? "");
+            }
+        });
         try {
-            await context.close();
+            await setup(s, originals);
+            originals.set("memoryTranslateMedia", (await serverRecord(s, "memoryTranslateMedia")).data);
+            await use(editorActions(s, touched));
+            expect(batches.some((body) => body.includes(firstValue) || body.includes(replacement))).toBe(false);
+            expect(s.errors).toEqual([]);
         } finally {
             try {
-                // Both kinds use a record-wide revision, so clear the fields in sequence.
-                for (const [route, revision] of touched) await clearFixtureSecret(s, route, revision);
+                await context.close();
             } finally {
-                await restoreRecords(s, originals);
+                try {
+                    // Both kinds use a record-wide revision, so clear the fields in sequence.
+                    for (const [route, revision] of touched) await clearFixtureSecret(s, route, revision);
+                } finally {
+                    await restoreRecords(s, originals);
+                }
             }
         }
+    },
+});
+
+test("voice editors and the shared OpenAI link mask, replace and clear keys across reloads", async ({ editors }) => {
+    const { page, exercise, sharedKey } = editors;
+    await page.goto("/settings/voice");
+    const voice = page.locator('[data-settings-section="voice.tts"]');
+    for (const [label, field] of [
+        ["ElevenLabs API key", "elevenLabKey"],
+        ["Huggingface Key", "huggingfaceKey"],
+        ["fish-speech API Key", "fishSpeechKey"],
+    ] as const) {
+        await test.step(`Voice · ${label}`, () => exercise(`/api/secrets/${field}`, afterLabel(voice, label)));
+    }
+    await test.step("Voice links to the shared OpenAI key", () =>
+        sharedKey("/settings/voice", "openAIKey", "/api/llm-secrets/openAIKey", /API Keys/i));
+});
+
+test("image editors and shared NovelAI and Imagen links mask, replace and clear keys across reloads", async ({
+    editors,
+}) => {
+    const { page, exercise, sharedKey } = editors;
+    await page.goto("/settings/image-generation");
+    const image = page.locator(".rs-setting-cont-4");
+    const provider = selectWith(page, "stability");
+    for (const [value, label, path] of [
+        ["stability", "Stability API Key", "stabilityKey"],
+        ["fal", "Fal.ai API Key", "falToken"],
+        ["openai-compat", "API Key", "openaiCompatImage/key"],
+        ["wavespeed", "API Key", "wavespeedImage/key"],
+    ] as const) {
+        await test.step(`Image generation · ${value}`, async () => {
+            await provider.selectOption(value);
+            await settle(page);
+            await exercise(`/api/secrets/${path}`, afterLabel(image, label));
+        });
+    }
+    await test.step("NovelAI TTS links to the masked Image Generation key even with a different provider", () =>
+        sharedKey("/settings/voice", "NAIApiKey", "/api/secrets/NAIApiKey", /Image Generation.*Novel AI/i));
+    await test.step("Imagen links to the shared Google key", () =>
+        sharedKey(
+            "/settings/image-generation",
+            "google",
+            "/api/llm-secrets/google/accessToken",
+            /API Keys/i,
+            async () => {
+                await provider.selectOption("Imagen");
+                await settle(page);
+            },
+        ));
+});
+
+test("memory editors and the embedding playground mask, replace and clear keys across reloads", async ({ editors }) => {
+    const { page, exercise, sharedKey } = editors;
+    await page.goto("/settings/memory");
+    const memory = page.locator(".rs-setting-cont-4");
+    const embedding = selectWith(page, "openai3small");
+    await test.step("Memory · Voyage and custom embedding keys", async () => {
+        await embedding.selectOption("voyage4");
+        await settle(page);
+        await exercise("/api/secrets/voyageApiKey", afterLabel(memory, "Voyage API Key"));
+        await embedding.selectOption("custom");
+        await settle(page);
+        await exercise("/api/secrets/hypaCustomSettings/key", afterLabel(memory, "Key/Password"));
+    });
+    await test.step("Embedding playground links to the shared OpenAI memory key", () =>
+        sharedKey("/playground/embedding", "supaMemoryKey", "/api/llm-secrets/supaMemoryKey", /Memory/i, async () => {
+            await embedding.selectOption("openai3small");
+        }));
+    await test.step("Embedding playground · custom key", async () => {
+        await page.goto("/playground/embedding", { waitUntil: "domcontentloaded" });
+        // A reload resets the local model. Reselect it in that same document.
+        const chooseCustom = async () => {
+            await embedding.selectOption("custom");
+        };
+        await chooseCustom();
+        await exercise("/api/secrets/hypaCustomSettings/key", afterLabel(page, "Key/Password"), {
+            reopen: chooseCustom,
+        });
+    });
+});
+
+test("translation editors mask, replace and clear keys across reloads", async ({ editors }) => {
+    const { page, exercise } = editors;
+    await page.goto("/settings/translation");
+    await page.locator('[data-setting-id="lang.translatorLang"] select').selectOption("ko");
+    for (const [provider, id, path] of [
+        ["deepl", "deeplKey", "deeplOptions/key"],
+        ["deeplX", "deeplXToken", "deeplXOptions/token"],
+    ] as const) {
+        await test.step(`Translation · ${provider}`, async () => {
+            await page.locator('[data-setting-id="lang.translatorType"] select').selectOption(provider);
+            await settle(page);
+            await exercise(`/api/secrets/${path}`, page.locator(`[data-setting-id="lang.${id}"]`));
+        });
     }
 });
 
