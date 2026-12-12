@@ -604,12 +604,13 @@ function generationKey(id: string): bigint | string {
         : id;
 }
 
-// Repeated chunks of a live reply need no UUID conversion. Retirement invalidates this last miss.
-let lastLiveGeneration: string | undefined;
+// Reuse one live reply's lookup across chunks and its packed key when the reply ends.
+let lastLiveGeneration: { id: string; key: bigint | string } | undefined;
 function isRetiredGeneration(id: string): boolean {
-    if (id === lastLiveGeneration) return false;
-    if (retiredGenerations.has(generationKey(id))) return true;
-    lastLiveGeneration = id;
+    if (id === lastLiveGeneration?.id) return false;
+    const key = generationKey(id);
+    if (retiredGenerations.has(key)) return true;
+    lastLiveGeneration = { id, key };
     return false;
 }
 
@@ -634,8 +635,12 @@ const feedLocks = new Map<string, { generationId: string; revision: string | nul
  * caller bumps `lockState` when this returns true.
  */
 function retireGeneration(generationId: string): boolean {
-    if (lastLiveGeneration === generationId) lastLiveGeneration = undefined;
-    retiredGenerations.add(generationKey(generationId));
+    if (lastLiveGeneration && lastLiveGeneration.id === generationId) {
+        retiredGenerations.add(lastLiveGeneration.key);
+        lastLiveGeneration = undefined;
+    } else {
+        retiredGenerations.add(generationKey(generationId));
+    }
     let moved = false;
     for (const [messageKey, lock] of feedLocks) {
         if (lock.generationId === generationId) {

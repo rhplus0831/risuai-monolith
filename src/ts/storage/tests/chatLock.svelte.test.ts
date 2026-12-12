@@ -197,12 +197,17 @@ describe("feed locks of a generation this tab's job saw end", () => {
 
     it("retains compact exact UUIDs without conflating differently spelled generation ids", () => {
         const generationId = "00000000-0000-4000-8000-0000000000ab";
+        const hex = "0x" + generationId.replaceAll("-", "");
         const update = { jobId: "uuid", messageId: "a", generationId, text: "A", seq: 0 };
+        const packed = vi.spyOn(globalThis, "BigInt");
         expect(chat.applyServerGeneration(ref, update)).toBe(true);
         const added = vi.spyOn(Set.prototype, "add");
         chat.endServerJob(update.jobId);
         const keys = added.mock.calls.map(([value]) => value);
         added.mockRestore();
+        const conversions = packed.mock.calls.filter(([value]) => value === hex).length;
+        packed.mockRestore();
+        expect(conversions).toBe(1);
         expect(chat.applyServerGeneration(ref, { ...update, seq: 1 })).toBe(false);
         for (const other of [
             generationId.toUpperCase(),
@@ -215,7 +220,7 @@ describe("feed locks of a generation this tab's job saw end", () => {
             expect(chat.isMessageLocked(ref, "a")).toBe(false);
         }
         expect(keys).not.toContain(generationId);
-        expect(keys).toContain(BigInt("0x" + generationId.replaceAll("-", "")));
+        expect(keys).toContain(BigInt(hex));
     });
 
     it("releases the feed lock at the job's end, before the feed's empty list arrives", () => {
