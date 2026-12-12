@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
 import type { Writable } from "svelte/store";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckpointKind, CheckpointSummary } from "../../../shared/chatCheckpoints.ts";
 
 type Checkpoints = typeof import("src/ts/checkpoints/chatCheckpoints.svelte");
@@ -47,7 +47,7 @@ vi.mock("src/ts/parser/parser.svelte", async () => (await import("src/ts/tests/m
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
-import { noteRemoteStreaming } from "src/ts/storage/chatStore.svelte";
+import { forgetCharacter, noteRemoteStreaming } from "src/ts/storage/chatStore.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import ChatCheckpointsDialog from "./ChatCheckpointsDialog.svelte";
 
@@ -135,6 +135,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
     if (mounted) await unmount(mounted);
+    // A held revision from a load confirmation can make the next chat's trash notice look stale.
+    forgetCharacter(ref.chaId);
     target.remove();
     mocks.stores.busy!.set(false);
 });
@@ -184,7 +186,6 @@ describe("checkpoint action refreshes", () => {
 
     it("reads neither list nor policy when the changed-chat confirmation is cancelled", async () => {
         const { acceptRemoteChat, assembleChats, seedChats } = await import("src/ts/storage/chatStore.svelte");
-        onTestFinished(() => seedChats([], []));
         const revision = "00000000-0000-4000-8000-000000000000:1:1";
         const data = { id: "k", name: "Story", message: [], note: "", localLore: [] };
         assembleChats(

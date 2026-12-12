@@ -70,12 +70,11 @@ import { noteMemoryTaskFrame, noteMemoryTaskHello, resetMemoryTasks } from "src/
 import { followedJobs } from "src/ts/process/serverCommands";
 import * as webllm from "src/ts/process/webllm";
 import {
-    ackChatWork,
     acceptRemoteChat,
     findChat,
+    forgetCharacter,
     hydrateChat,
     seedChats,
-    takeChatWork,
     selectChat,
     setChatMeta,
     setChatWorkListener,
@@ -781,6 +780,8 @@ afterEach(async () => {
     for (const release of releases.splice(0)) {
         release();
     }
+    // The work listener leaves edits queued, which would block hydration of the next fixture.
+    forgetCharacter(withData.chaId);
     document.body.replaceChildren();
 });
 
@@ -1397,14 +1398,6 @@ describe("HypaV3Modal's memory task fence", () => {
                 { characterId: "c", id: "n", revision: rev(2) },
             ],
             [{ characterId: "c", revision: rev(1), ids: ["k", "n"] }],
-        );
-        // Earlier cases left their edits queued (their work listener takes nothing); a read applies
-        // only to a chat without local work, so settle them as the save loop would.
-        const work = takeChatWork(new Set());
-        ackChatWork(
-            work,
-            work.groups.map((group) => ({ characterId: group.characterId, id: group.chatId, revision: rev(2) })),
-            work.orders.map((order) => ({ characterId: order.characterId, revision: rev(1), ids: [...order.ids] })),
         );
         resetMemoryTasks();
         mocks.alertNormal.mockClear();
