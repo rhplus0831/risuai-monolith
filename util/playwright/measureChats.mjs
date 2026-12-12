@@ -17,10 +17,10 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 //   idle loaded chats kept, each is a load);
 // - a streamed reply: the frame intervals while it streams (each chunk renders through the chat
 //   screen's readers) and the long tasks, labeled with the chat and chunk settings;
-// - Long's mounted row count and JS heap after a forced collection at the initial 30-row window,
+// - Long's mounted row count and JS heap after a forced collection at its initial window,
 //   the first load-more step past 500 rows, and the end (all LONG_MESSAGES messages, or MAX_ROWS). Load-more
 //   task/paint latency starts at the scroll and waits for new rows before calling window.__time;
-//   the initial sample loads 30 -> 45 rows, and later checkpoints summarize the intervening steps;
+//   the initial sample loads 30 -> 45 rows when available, and later checkpoints summarize the intervening steps;
 // - a second streamed reply into Long, after scrolling to the bottom with its loaded rows still
 //   mounted, with the same frame-interval and long-task reports as Stream, the trim task and retained heap;
 // - a residual stream after wheel input scrolls up and releases the bottom anchor, with up to 600
@@ -28,8 +28,8 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // - opening the chat list (the list entries of 30 chats).
 // Timed as in `measureCharacters.mjs` (task latency, paint; 3 warm-up and 10 measured runs). Compare
 // with a baseline build (`RISU_DIST=<dist of an earlier commit>`). The checks: both streamed replies
-// are on the server, Long reaches its requested row window, trims at the bottom and retains it when scrolled up, no page error, no unexpected
-// egress.
+// are on the server, Long reaches its requested row window, trims oversized windows at the bottom and
+// retains them when scrolled up, no page error, no unexpected egress.
 //
 // Usage: pnpm build && LONG_MESSAGES=2000 node util/playwright/measureChats.mjs
 // Environment: LONG_MESSAGES=2000 (positive integer, Long's history length), CHUNKS=200,
@@ -38,7 +38,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // with at least the initial 30 rows when available),
 // PORT=6263, RISU_DIST=<production build directory>, RISU_CHROME=<Chrome executable>, DEBUG=1 (server logs).
 // Fast-chunk example: CHUNK_MS=0 MAX_ROWS=600 node util/playwright/measureChats.mjs
-import { CHAT_ROW_CAP } from "../../shared/chatLoadPages.ts";
+import { CHAT_ROW_CAP, DEFAULT_CHAT_LOAD_INITIAL_PAGES } from "../../shared/chatLoadPages.ts";
 import { once } from "node:events";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
@@ -71,6 +71,7 @@ if (
         "CHUNKS, LONG_MESSAGES and MAX_ROWS must be positive integers; CHUNK_MS must be a nonnegative number.",
     );
 }
+const initialRows = Math.min(LONG_MESSAGES, DEFAULT_CHAT_LOAD_INITIAL_PAGES);
 const streamSettings = `LONG_MESSAGES=${LONG_MESSAGES}, CHUNKS=${CHUNKS}, CHUNK_MS=${CHUNK_MS}`;
 
 const results = [];
@@ -356,7 +357,7 @@ try {
         }
     }
     console.log(
-        `open Long from the list (${LONG_MESSAGES} messages, the default visible window)`,
+        `open Long from the list (initial window of ${initialRows}/${LONG_MESSAGES} rows)`,
         split(switches.long),
     );
     console.log("open a 20-message chat from the list", split(switches.short));
@@ -483,7 +484,10 @@ try {
     await selectCharacter(manyId);
     await (await chatRow("Long")).click();
     const rowSelector = ".default-chat-screen .chat-message-container";
-    await page.waitForFunction((selector) => document.querySelectorAll(selector).length === 30, rowSelector);
+    await page.waitForFunction(
+        ([selector, count]) => document.querySelectorAll(selector).length === count,
+        [rowSelector, initialRows],
+    );
     const mountedRows = () => page.evaluate((selector) => document.querySelectorAll(selector).length, rowSelector);
     const collectedHeapMB = async () => {
         const cdp = await context.newCDPSession(page);
@@ -499,6 +503,11 @@ try {
     };
     let secondScrollSteps = 0;
     const loadMore = async () => {
+        // Wait outside the sample. The screen ignores more scrolls while the previous page's
+        // rows are still held out of layout, even after all their containers have mounted.
+        await page.waitForFunction(
+            () => !document.querySelector(".default-chat-screen :is(.chat-row-held, .chat-row-pending)"),
+        );
         const step = await page.evaluate(async (selector) => {
             const scroller = document.querySelector(".default-chat-screen");
             const before = document.querySelectorAll(selector).length;
@@ -549,8 +558,11 @@ try {
         longRows = step.rows;
         lastLoad = step.time;
         loadSamples.push(step.time);
-        if (previousRows === 30) {
-            console.log(`Long load-more from initial window (30 -> ${longRows} rows) (ms)`, split([step.time]));
+        if (previousRows === initialRows) {
+            console.log(
+                `Long load-more from initial window (${initialRows} -> ${longRows} rows) (ms)`,
+                split([step.time]),
+            );
         }
         if (!reported500 && longRows > 500) {
             console.log("Long mounted rows (first step past 500)", {
@@ -591,14 +603,21 @@ try {
     );
     const rowsAfterStreaming = await mountedRows();
     console.log(
-        "Long longest long task in the first second after send (trim, ms; 0 = none >= 50 ms)",
+        "Long longest long task in the first second after send (ms; 0 = none >= 50 ms)",
         longStreamed.firstSecondMax,
     );
     console.log("Long mounted rows after streaming", { rows: rowsAfterStreaming, heapMB: await collectedHeapMB() });
-    check("Long: the row window is capped after streaming", rowsAfterStreaming <= CHAT_ROW_CAP + 2, {
-        before: longRows,
-        after: rowsAfterStreaming,
-    });
+    if (longRows > CHAT_ROW_CAP) {
+        check(
+            "Long: bottom streaming trims the oversized window",
+            rowsAfterStreaming >= CHAT_ROW_CAP &&
+                rowsAfterStreaming <= CHAT_ROW_CAP + 2 &&
+                rowsAfterStreaming < longRows,
+            { before: longRows, after: rowsAfterStreaming },
+        );
+    } else {
+        console.log(`SKIP Long: append trim needs more than ${CHAT_ROW_CAP} mounted rows (got ${longRows})`);
+    }
     await page.waitForTimeout(3000);
     const longRead = await api("/api/resources/read", {
         method: "POST",
