@@ -93,16 +93,17 @@
         rerolledTranslationRef: null,
         chatMemoRefs: null,
         // A new copy discards all previews, including those waiting for a response.
-        hasPreview: () =>
-            !!(translation || rerolled || rerolledTranslation || isTranslating || isRerolling || isTranslatingRerolled),
+        hasPreview: () => !!(translation || isTranslating || reroll),
     });
 
     let isTranslating = $state(false);
     let translation = $state<string | null>(null);
-    let isRerolling = $state(false);
-    let rerolled = $state<string | null>(null);
-    let isTranslatingRerolled = $state(false);
-    let rerolledTranslation = $state<string | null>(null);
+    let reroll = $state<{
+        status: "pending" | "failed" | "ready";
+        text: string;
+        translating?: boolean;
+        translation?: string;
+    } | null>(null);
 
     $effect.pre(() => {
         const current = summary;
@@ -190,11 +191,10 @@
     $effect(() => () => rerollRequest?.abort());
 
     async function toggleReroll(): Promise<void> {
-        if (!transcriptComplete || isRerolling) return;
+        if (!transcriptComplete || reroll?.status === "pending") return;
         if (isOrphan()) return;
 
-        isRerolling = true;
-        rerolled = "Loading...";
+        reroll = { status: "pending", text: "Loading..." };
         // The open chat when the reroll began: the summary request is that chat's.
         const summarizeRef = currentChatRef();
         rerollRequest = new AbortController();
@@ -215,14 +215,11 @@
 
             if (signal.aborted) return;
             const summarizeResult = await summarize(toSummarize, false, summarizeContext);
-            if (!signal.aborted) rerolled = summarizeResult;
+            if (!signal.aborted) reroll = { status: "ready", text: summarizeResult };
         } catch {
-            if (!signal.aborted) rerolled = "Reroll failed";
+            if (!signal.aborted) reroll = { status: "failed", text: "Reroll failed" };
         } finally {
-            if (!signal.aborted) {
-                rerollRequest = undefined;
-                isRerolling = false;
-            }
+            if (!signal.aborted) rerollRequest = undefined;
         }
     }
 
@@ -272,20 +269,22 @@
     }
 
     async function toggleTranslateRerolled(regenerate: boolean): Promise<void> {
-        if (isTranslatingRerolled) return;
+        const preview = reroll;
+        if (preview?.status !== "ready" || preview.translating) return;
 
-        if (rerolledTranslation) {
-            rerolledTranslation = null;
+        if (preview.translation) {
+            preview.translation = undefined;
             return;
         }
 
-        if (!rerolled) return;
+        if (!preview.text) return;
 
-        isTranslatingRerolled = true;
-        rerolledTranslation = "Loading...";
+        preview.translating = true;
+        preview.translation = "Loading...";
 
         // Focus on rerolled translation element after it's rendered
         await tick();
+        if (reroll !== preview) return;
 
         if (summaryItemState.rerolledTranslationRef) {
             summaryItemState.rerolledTranslationRef.focus();
@@ -295,23 +294,23 @@
             });
         }
 
-        // Translate
-        const result = await translate(rerolled, regenerate);
-
-        rerolledTranslation = result;
-        isTranslatingRerolled = false;
+        preview.translation = await translate(preview.text, regenerate);
+        preview.translating = false;
     }
 
     function cancelRerolled(): void {
         rerollRequest?.abort();
         rerollRequest = undefined;
-        isRerolling = false;
-        rerolled = null;
-        rerolledTranslation = null;
+        reroll = null;
+    }
+
+    function editRerolled(text: string): void {
+        if (!readOnly && reroll?.status === "ready") reroll.text = text;
     }
 
     function applyRerolled(): void {
-        summary.text = rerolled;
+        if (readOnly || reroll?.status !== "ready" || !reroll.text) return;
+        summary.text = reroll.text;
         translation = null;
         cancelRerolled();
     }
@@ -566,7 +565,7 @@
         </div>
     {/if}
 
-    {#if rerolled}
+    {#if reroll}
         <!-- Rerolled Summary Header -->
         <div class="mt-2 sm:mt-4">
             <div class="flex items-center justify-between">
@@ -574,6 +573,7 @@
                 <div class="flex items-center gap-2">
                     <!-- Translate Rerolled Button -->
                     <button
+                        disabled={reroll.status !== "ready" || !reroll.text}
                         class="p-2 transition-colors text-zinc-400 hover:text-zinc-200"
                         tabindex="-1"
                         use:handleDualAction={{
@@ -595,7 +595,7 @@
 
                     <!-- Apply Button -->
                     <button
-                        disabled={readOnly}
+                        disabled={readOnly || reroll.status !== "ready" || !reroll.text}
                         class="disabled:opacity-50 disabled:cursor-not-allowed p-2 transition-colors text-zinc-400 hover:text-rose-300"
                         tabindex="-1"
                         onclick={applyRerolled}
@@ -611,12 +611,12 @@
             <textarea
                 class="w-full p-2 transition-colors border rounded-sm sm:p-4 min-h-40 sm:min-h-56 resize-vertical border-zinc-700 focus:outline-hidden focus:ring-2 focus:ring-zinc-500 text-zinc-200 bg-zinc-900"
                 tabindex="-1"
-                readonly={readOnly}
-                bind:value={rerolled}></textarea>
+                readonly={readOnly || reroll.status !== "ready"}
+                bind:value={() => reroll?.text ?? "", editRerolled}></textarea>
         </div>
 
         <!-- Rerolled Summary Translation -->
-        {#if rerolledTranslation}
+        {#if reroll.translation}
             <div class="mt-2 sm:mt-4">
                 <div class="mb-2 text-sm sm:mb-4 text-zinc-400">
                     {language.hypaV3Modal.rerolledTranslationLabel}
@@ -627,7 +627,7 @@
                     readonly
                     tabindex="-1"
                     bind:this={summaryItemState.rerolledTranslationRef}
-                    value={rerolledTranslation}></textarea>
+                    value={reroll.translation}></textarea>
             </div>
         {/if}
     {/if}

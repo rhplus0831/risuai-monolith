@@ -767,6 +767,45 @@ afterEach(async () => {
     document.body.replaceChildren();
 });
 
+it("keeps reroll status text out of saved summaries and accepts a successful retry", async () => {
+    const row = summaryRow(open(withData).textarea());
+    let fail!: (error: Error) => void;
+    const pending = new Promise<string>((_, reject) => (fail = reject));
+    vi.mocked(summarize).mockReturnValueOnce(pending).mockResolvedValueOnce("new summary");
+    const settle = async () => {
+        for (let i = 0; i < 6; i++) await tick();
+    };
+    const retry = buttonWithIcon(row, "refresh-cw");
+    const preview = () => row.querySelector<HTMLTextAreaElement>('textarea[tabindex="-1"]')!;
+    const apply = () => buttonWithIcon(row, "check");
+    const checkStatus = () => {
+        apply().click();
+        flushSync();
+        expect(storedSummaries(withData)).toEqual(["one", "two"]);
+        expect(apply().disabled).toBe(true);
+        expect(buttonWithIcon(apply().parentElement!, "languages").disabled).toBe(true);
+        expect(preview().readOnly).toBe(true);
+    };
+
+    retry.click();
+    await settle();
+    checkStatus();
+    expect(vi.mocked(summarize).mock.lastCall?.[2]?.signal?.aborted).toBe(false);
+    fail(new Error("retry"));
+    await settle();
+    expect(preview().value).toBe("Reroll failed");
+    checkStatus();
+    retry.click();
+    await settle();
+    expect(preview().readOnly).toBe(false);
+    expect(preview().value).toBe("new summary");
+    preview().value = "edited summary";
+    preview().dispatchEvent(new Event("input", { bubbles: true }));
+    apply().click();
+    flushSync();
+    expect(storedSummaries(withData)).toEqual(["edited summary", "two"]);
+});
+
 it("aborts a cancelled reroll and leaves a replacement pending until the row unmounts", async () => {
     const modal = open(withData);
     const row = summaryRow(modal.textarea());
