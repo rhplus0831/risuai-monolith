@@ -406,6 +406,23 @@ describe("a tab-run request's captured presets", () => {
         expect(await requestChatData(unscoped, "model")).toMatchObject({ type: "success", result: "from prov-2" });
     });
 
+    it("skips the retry hook if the captured model preset disappears during the first attempt", async () => {
+        trackedRecord<{ requestRetrys: number }>("providers")!.requestRetrys = 1;
+        const hook = vi.fn(async (formated: unknown) => formated);
+        stubs.hooks.replacerbeforeRequest.add(hook);
+        const provider = vi.fn(async () => {
+            deleteRecord("modelPresets", "mp-1");
+            return { success: false, content: "retryable failure" };
+        });
+        stubs.hooks.providers.set("prov-1", provider);
+
+        expect(await requestChatData(argOf(), "model")).toEqual({ type: "fail", result: MODEL_PRESET_GONE });
+        expect(hook).toHaveBeenCalledOnce();
+        expect(provider).toHaveBeenCalledOnce();
+        expect(provider2).not.toHaveBeenCalled();
+        expect(stubs.requestServer).not.toHaveBeenCalled();
+    });
+
     it("is refused, without the provider, when a captured preset is deleted while the tools load or during a replacerbeforeRequest hook", async () => {
         stubs.getTools.mockImplementationOnce(async () => {
             deleteRecord("presets", "pp-1");
