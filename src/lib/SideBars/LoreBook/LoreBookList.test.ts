@@ -12,12 +12,22 @@ import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 // is dispatched here from a patched `Element.prototype.remove`. SortableJS, the token count route
 // (`authFetch`), and the alert dialogs are doubled.
 
-/** The SortableJS instances the lists created (happy-dom cannot drag): their options and lifecycle. */
+type SortableOptions = Record<string, unknown> & {
+    onEnd: (event: {
+        item: HTMLElement;
+        from: HTMLElement;
+        to: HTMLElement;
+        oldIndex: number;
+        newIndex: number;
+    }) => Promise<void>;
+};
+
+/** Capture each list's SortableJS options so a test can finish a drop in happy-dom. */
 const sortables = vi.hoisted(
     () =>
         [] as {
             el: HTMLElement;
-            options: Record<string, unknown>;
+            options: SortableOptions;
             /** The `disabled` option the instance was created with. */
             createdDisabled: boolean;
             destroyed: boolean;
@@ -26,10 +36,10 @@ const sortables = vi.hoisted(
 vi.mock("sortablejs/modular/sortable.core.esm.js", () => {
     class Sortable {
         el: HTMLElement;
-        options: Record<string, unknown>;
+        options: SortableOptions;
         createdDisabled: boolean;
         destroyed = false;
-        constructor(el: HTMLElement, options: Record<string, unknown>) {
+        constructor(el: HTMLElement, options: SortableOptions) {
             this.el = el;
             this.options = options;
             this.createdDisabled = !!options.disabled;
@@ -42,7 +52,7 @@ vi.mock("sortablejs/modular/sortable.core.esm.js", () => {
         destroy() {
             this.destroyed = true;
         }
-        static create(el: HTMLElement, options: Record<string, unknown>) {
+        static create(el: HTMLElement, options: SortableOptions) {
             return new Sortable(el, options);
         }
     }
@@ -88,6 +98,7 @@ import {
 } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import type { loreBook } from "src/ts/storage/database.svelte";
 
@@ -169,7 +180,7 @@ beforeEach(() => {
     process.on("unhandledRejection", onRejection);
     mocks.alertConfirm.mockReset();
     mocks.alertConfirm.mockImplementation(async () => true);
-    mocks.alertError.mockClear();
+    mocks.alertError.mockReset();
     setRecordWriteListener(() => {});
     setCharacterWriteListener({ character: () => {}, membership: () => {} });
     target = document.createElement("div");
@@ -770,6 +781,11 @@ describe("LoreBookList bulk selection", () => {
         button(label).click();
         flushSync();
     };
+    const holdConfirmation = () => {
+        const answer = deferred<boolean>();
+        mocks.alertConfirm.mockReturnValueOnce(answer.promise);
+        return answer.resolve;
+    };
     const boxes = () => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
     const selected = () =>
         boxes()
@@ -911,7 +927,7 @@ describe("LoreBookList bulk selection", () => {
         expect(findChat(ref)?.message.map((row) => row.chatId)).toEqual(["m1"]);
     });
 
-    it("confirms bulk deletion, refuses a fenced link, and removes the selected entries with their child links", async () => {
+    it("refuses a linked bulk deletion if a send starts before or during confirmation and permits a retry", async () => {
         const kept = entry("Kept", { id: "kept" });
         const books = [entry("One", { id: "one" }), entry("Two", { id: "two" }), kept];
         const links = books.map(({ id }) => entry("", { id, mode: "child", alwaysActive: true }));
@@ -921,11 +937,8 @@ describe("LoreBookList bulk selection", () => {
         flushSync();
         const chatWrite = vi.fn();
         setChatWorkListener(chatWrite);
-        let committed!: () => void;
-        const committedWrite = new Promise<void>((resolve) => {
-            committed = resolve;
-        });
-        const characterWrite = vi.fn(committed);
+        const committed = deferred();
+        const characterWrite = vi.fn(() => committed.resolve());
         setCharacterWriteListener({ character: characterWrite, membership: vi.fn() });
         const unchanged = () => {
             expect(globalLore(ref.chaId)).toEqual(books);
@@ -951,11 +964,27 @@ describe("LoreBookList bulk selection", () => {
         flushSync();
         unchanged();
 
+        const confirm = holdConfirmation();
+        const refused = deferred();
+        mocks.alertError.mockClear().mockImplementationOnce(() => refused.resolve());
+        click(language.loreBulk.deleteSelected);
+        expect(button(language.loreBulk.deleteSelected).disabled).toBe(true);
+        const releaseDuringConfirm = beginLocalSend(ref)!;
+        try {
+            confirm(true);
+            await Promise.race([refused.promise, committed.promise]);
+            flushSync();
+            unchanged();
+            expect(mocks.alertError).toHaveBeenCalledExactlyOnceWith(language.chatGenerating);
+        } finally {
+            releaseDuringConfirm();
+        }
+
         expect(button(language.loreBulk.deleteSelected).disabled).toBe(false);
         click(language.loreBulk.deleteSelected);
-        await committedWrite;
+        await committed.promise;
         flushSync();
-        expect(mocks.alertConfirm).toHaveBeenCalledTimes(2);
+        expect(mocks.alertConfirm).toHaveBeenCalledTimes(3);
         expect(globalLore(ref.chaId)).toEqual([kept]);
         expect(findChat(ref)?.localLore).toEqual([links[2]]);
         expect(chatWrite).toHaveBeenCalledTimes(1);
@@ -982,13 +1011,7 @@ describe("LoreBookList bulk selection", () => {
         boxes()[0].click();
         flushSync();
         expect(selected()).toEqual([language.loreBulk.selectEntry("Gamma")]);
-        let resolveConfirm!: (value: boolean) => void;
-        mocks.alertConfirm.mockImplementationOnce(
-            () =>
-                new Promise<boolean>((resolve) => {
-                    resolveConfirm = resolve;
-                }),
-        );
+        const resolveConfirm = holdConfirmation();
         click(language.loreBulk.deleteSelected);
         patchRawCharacter(ref.chaId, [["globalLore", [entry("Beta", { id: "id-b" })]]]);
         flushSync();
@@ -1030,13 +1053,7 @@ describe("LoreBookList bulk selection", () => {
         boxes()[0].click();
         flushSync();
         mocks.alertConfirm.mockClear();
-        let resolveConfirm!: (value: boolean) => void;
-        mocks.alertConfirm.mockImplementationOnce(
-            () =>
-                new Promise<boolean>((resolve) => {
-                    resolveConfirm = resolve;
-                }),
-        );
+        const resolveConfirm = holdConfirmation();
         click(language.loreBulk.deleteSelected);
         expect(mocks.alertConfirm).toHaveBeenCalledOnce();
         setChatMeta(ref, { characterVersionId: "v1" });
@@ -1248,8 +1265,10 @@ describe("LoreBookList filter", () => {
         expect(rows().every(shown)).toBe(true);
     });
 
-    it("disables drag while filtered, on every list created meanwhile, and enables it again after clearing", () => {
-        renderExternal();
+    it("disables drag while filtered on every list and commits a drop after clearing", async () => {
+        install({ alpha: library() });
+        selectCharacter("alpha");
+        render({ submenu: 0 });
         expect(live().map((sortable) => sortable.options.disabled)).toEqual([false]);
         const root = live()[0];
 
@@ -1292,6 +1311,23 @@ describe("LoreBookList filter", () => {
             [true, false],
         ]);
         expect(visibleLabels()).toEqual(["Sword", "Shield", "Helm", "해적선", "Folder", "Beta", "Gamma"]);
+
+        // Sortable moves the DOM row before calling onEnd. Observe the stored list and the rerender.
+        const [first, second] = rows();
+        const [list] = liveSortables(first.parentElement);
+        vi.useFakeTimers();
+        try {
+            second.after(first);
+            const dropped = list.options.onEnd({ item: first, from: list.el, to: list.el, oldIndex: 0, newIndex: 1 });
+            await vi.runAllTimersAsync();
+            await dropped;
+            flushSync();
+        } finally {
+            vi.useRealTimers();
+        }
+        const reordered = ["Shield", "Sword", "Helm", "해적선", "Folder", "Beta", "Gamma"];
+        expect(globalLore("alpha").map(({ comment }) => comment)).toEqual(reordered);
+        expect(visibleLabels()).toEqual(reordered);
     });
 
     it("keeps hidden rows mounted with their open details, and an entry renamed under the filter stays shown", () => {
