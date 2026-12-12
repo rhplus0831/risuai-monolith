@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bootMutations, refJ, refK, warmMutationGraph } from "./mutationStoresHarness";
+import type { ServerHolder } from "./chatStoreHarness";
 
 // The readers that take a chat ref read that chat's display ids (its bound records, else the tab's
 // selection), never the selected chat's binding, over the real stores (`mutationStoresHarness.ts`:
@@ -7,15 +8,10 @@ import { bootMutations, refJ, refK, warmMutationGraph } from "./mutationStoresHa
 // `updateSettings` without captured ids (the record a view shows), `getChatVarOf` (the chat's
 // preset defaults), and `getModules(chatRef)` (the chat's preset's integration list).
 
-const { server, alerts } = vi.hoisted(() => ({
-    server: { current: null as any },
-    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
-}));
+const server = vi.hoisted<ServerHolder>(() => ({ current: null }));
+const alerts = vi.hoisted(() => ({ error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () => (await import("./chatStoreDependencyMocks")).createChatStoreAuthMock(server));
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -24,19 +20,17 @@ vi.mock("../../alert", async () =>
         alertConfirm: vi.fn(async () => true),
     }),
 );
-vi.mock("../../parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("../../parser/parser.svelte", async () =>
+    (await import("../../tests/bootMocks")).createBootMock("parser", { hasher: vi.fn(async () => "") }),
+);
 vi.mock("../../process/index.svelte", () => ({}));
 vi.mock("../../translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("../../process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));
-vi.mock("../../process/files/inlays", () => ({
-    reencodeImage: vi.fn(async (img: Uint8Array) => img),
-    getInlayAsset: vi.fn(),
-    writeInlayImage: vi.fn(),
-}));
+vi.mock("../../process/files/inlays", async () =>
+    (await import("../../tests/bootMocks")).createBootMock("inlays", {
+        reencodeImage: vi.fn(async (img: Uint8Array) => img),
+    }),
+);
 vi.mock("../../tokenizer", () => ({ tokenize: vi.fn(async (text: string) => text.length) }));
 
 /**
@@ -46,9 +40,8 @@ vi.mock("../../tokenizer", () => ({ tokenize: vi.fn(async (text: string) => text
  */
 async function boot() {
     vi.resetModules();
-    const booted = await bootMutations((fake) => {
-        server.current = fake;
-    });
+    const booted = await bootMutations((fake) => (server.current = fake));
+    stopSync = booted.sync.stopResourceSync;
     const { settings, collectionStore, chat, selectionModule, settingsViews } = booted;
     const [p1, p2] = settings.presets.map((preset: any) => preset.id as string);
     const tabPersonaId = settingsViews.activePersona.id!;
@@ -62,8 +55,6 @@ async function boot() {
         icon: "mina-icon",
         largePortrait: true,
     });
-    // The modules before the integration lists name them: `getModules` caches its result by the
-    // joined id list, so a list resolved while a module was missing would stay empty.
     for (const id of ["modA", "modB"]) {
         collectionStore.addModule({ id, name: `Module ${id}`, description: "", lorebook: [] });
     }
@@ -87,12 +78,16 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
+let stopSync: (() => void) | undefined;
 afterEach(() => {
+    stopSync?.();
+    stopSync = undefined;
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     server.current?.close();
+    server.current = null;
 });
 
 describe("the persona helpers", () => {

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
+import type { ChatModule, ServerHolder } from "./chatStoreHarness";
 import { bindingChat, bindingPersistence, ref } from "./chatBindingHarness";
 
 // How a new chat starts (`initialChatBinding`) and how an imported chat is prepared
@@ -23,23 +24,16 @@ import { bindingChat, bindingPersistence, ref } from "./chatBindingHarness";
 //   strings), keeps the rest, sets `bindingReview` (an imported `false` overwritten), mutates the
 //   object, reads nothing from the tab, and the chat created from it is blocked until confirmed.
 
-const serverHolder = vi.hoisted(() => ({ current: null as any }));
+const serverHolder = vi.hoisted<ServerHolder>(() => ({ current: null }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: async (path: string, init?: RequestInit) => serverHolder.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("../../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../serverAuth", async () =>
+    (await import("./chatStoreDependencyMocks")).createChatStoreAuthMock(serverHolder),
+);
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
-type ChatModule = typeof import("../chatStore.svelte");
 type BindingModule = typeof import("../chatBinding.svelte");
 type RecordsModule = typeof import("../records.svelte");
 type ViewsModule = typeof import("../settingsViews.svelte");
@@ -144,6 +138,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     serverHolder.current?.close();
+    serverHolder.current = null;
 });
 
 describe("initialChatBinding", () => {
