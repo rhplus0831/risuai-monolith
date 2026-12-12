@@ -19,7 +19,7 @@ import { materialize, serverNormalizer } from "./serverKinds";
 // `awaitSecretWrites` is the barrier the auxiliary calls take.
 
 const { server, alerts } = vi.hoisted(() => ({
-    server: { current: null as any },
+    server: { current: null as Pick<FakeResourceServer, "fetch"> | null },
     alerts: {
         error: vi.fn(),
         normal: vi.fn(),
@@ -28,9 +28,9 @@ const { server, alerts } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current!.fetch(path, init)),
+);
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -424,8 +424,8 @@ describe("adopting the server's record after a write or a reread", () => {
             settings.llmSecrets.vertexClientEmail = "edited-during";
         } finally {
             release.resolve();
+            expect((await flushing).discarded).toEqual([]);
         }
-        expect((await flushing).discarded).toEqual([]);
         expect(requestLog(fake)).toEqual(["POST /api/resources/batch", "PUT /api/llm-secrets/openAIKey"]);
         expect(settings.llmSecrets.vertexClientEmail).toBe("edited-during");
         const second = await sync.flushResources();

@@ -1,32 +1,23 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { SecretPath } from "../../../../shared/llmSecrets.ts";
 import { advanceUntil, settleFlush } from "./flushRetry";
-import { bootMutations, refJ, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, refJ, warmMutationGraph } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 
 const send = vi.hoisted(() => vi.fn<StoreBackedServer["fetch"]>());
-vi.mock("../serverAuth", async () =>
-    (await import("./serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init, options) => {
-            options?.beforeDispatch?.();
-            return send(path, init);
-        },
-    }),
-);
+vi.mock("../serverAuth", async () => (await import("./serverAuthMock")).createServerAuthMockForFetch(send));
 vi.mock("../../alert", async () => (await import("../../tests/alertMock")).createAlertMock());
 
 const secretPath = { kind: "flat", field: "openAIKey" } satisfies SecretPath;
 const secretRoute = "/api/llm-secrets/openAIKey";
 const key = "test-key";
 let server: StoreBackedServer | undefined;
-let stopSync: (() => void) | undefined;
 
 beforeAll(() => warmMutationGraph(), 60_000);
 
 afterEach(() => {
-    stopSync?.();
+    mutationSync.stopAll();
     server?.close();
-    stopSync = undefined;
     server = undefined;
     vi.clearAllTimers();
     vi.useRealTimers();
@@ -41,7 +32,6 @@ async function boot() {
         server = fake;
         send.mockImplementation(fake.fetch);
     });
-    stopSync = harness.sync.stopResourceSync;
     return { ...harness, secrets: await import("../llmSecrets.svelte") };
 }
 

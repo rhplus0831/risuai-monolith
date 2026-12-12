@@ -4,7 +4,15 @@ import type { PluginUninstallResult } from "../../../../shared/pluginUninstall.t
 import { parseRevisionToken } from "../../../../shared/resources.ts";
 import { deferred } from "./fakeResourceServer";
 import { advanceUntil, settleFlush } from "./flushRetry";
-import { bootMutations, m, refJ, refK, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
+import {
+    bootMutations,
+    mutationSync,
+    m,
+    refJ,
+    refK,
+    SAVE_DEBOUNCE_MS,
+    warmMutationGraph,
+} from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 
 const authFetch = vi.hoisted(() => vi.fn<typeof import("../serverAuth").authFetch>());
@@ -13,15 +21,13 @@ vi.mock("../../alert", async () => (await import("../../tests/alertMock")).creat
 
 const batchPath = "/api/resources/batch";
 let server: StoreBackedServer | undefined;
-let stopSync: (() => void) | undefined;
 
 beforeAll(() => warmMutationGraph(), 60_000);
 
 afterEach(() => {
-    stopSync?.();
+    mutationSync.stopAll();
     server?.close();
     server = undefined;
-    stopSync = undefined;
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -40,7 +46,6 @@ async function boot() {
             return path === batchPath ? batch(init) : fake.fetch(path, init);
         });
     });
-    stopSync = harness.sync.stopResourceSync;
     batch.mockClear();
     return { ...harness, batch };
 }
@@ -356,10 +361,12 @@ it.each([
 
 it("sets the mixed batch deadline from the UTF-8 bytes of the record, chats and reorder", async () => {
     const { batch, fake, chat, settings, sync } = await boot();
-    // Commit the whole batch but lose the answer so the real request deadline expires.
+    // Withhold the committed answer until the request times out or cleanup releases it.
+    const release = deferred();
     batch.mockImplementationOnce(async (init) => {
-        await fake.fetch(batchPath, init);
-        return unanswered(init.signal);
+        const response = await fake.fetch(batchPath, init);
+        await Promise.race([unanswered(init.signal), release.promise]);
+        return response;
     });
     // Each part adds enough UTF-8 bytes to affect the timer even after millisecond rounding.
     const theme = "테마".repeat(32);
@@ -371,15 +378,19 @@ it("sets the mixed batch deadline from the UTF-8 bytes of the record, chats and 
     chat.createChat("c", { id, name: "New", note: "", localLore: [], message: [] });
     chat.reorderChats("c", order);
 
-    await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
-    expect(batch).toHaveBeenCalledOnce();
-    expect(fake.record("ui", "main")!.data.theme).toBe(theme);
-    expect(fake.chat("c", "j")!.data.note).toBe(note);
-    expect(fake.chat("c", id)!.data.name).toBe("New");
-    expect(fake.order("c")!.ids).toEqual(order);
-    const [first] = batch.mock.calls[0];
-    await expectBaseDeadline(first);
-    await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+    try {
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(batch).toHaveBeenCalledOnce();
+        expect(fake.record("ui", "main")!.data.theme).toBe(theme);
+        expect(fake.chat("c", "j")!.data.note).toBe(note);
+        expect(fake.chat("c", id)!.data.name).toBe("New");
+        expect(fake.order("c")!.ids).toEqual(order);
+        const [first] = batch.mock.calls[0];
+        await expectBaseDeadline(first);
+    } finally {
+        release.resolve();
+        await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+    }
 });
 
 it("extends a batch carrying a retried reorder and resets its allowance on an answer", async () => {
