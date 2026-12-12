@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
+import { bindingChat, bindingPersistence, ref } from "./chatBindingHarness";
 
 // How a new chat starts (`initialChatBinding`) and how an imported chat is prepared
 // (`importedChatBinding`), over the chat module booted from summaries against the real server store
@@ -44,29 +45,8 @@ type RecordsModule = typeof import("../records.svelte");
 type ViewsModule = typeof import("../settingsViews.svelte");
 type SelectionModule = typeof import("../selection.svelte");
 
-const m = (id: string, data: string) => ({ role: "user", data, chatId: id }) as any;
-const ref = (chatId: string, chaId = "c") => ({ chaId, chatId });
 const FULL = { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" };
 const TAB = { modelPresetId: "m1", promptPresetId: "p1", bindedPersona: "u1" };
-
-const create = (characterId: string, id: string, chat: Record<string, unknown>) => ({
-    characterId,
-    chatId: id,
-    baseRevision: null,
-    ops: [
-        {
-            op: "create",
-            chat: {
-                id,
-                name: id.toUpperCase(),
-                note: "",
-                localLore: [],
-                message: [m(`${id}-0`, `${id} text`)],
-                ...chat,
-            },
-        },
-    ],
-});
 
 /**
  * Boots the chat module from summaries against a server holding character `c` with the chats
@@ -89,17 +69,17 @@ async function boot() {
             { kind: characters, id: "e", baseRevision: null, data: { chaId: "e", name: "E" } },
         ],
         chats: [
-            create("c", "unbound", {}),
-            create("c", "bound", FULL),
-            create("c", "padded", {
+            bindingChat("c", "unbound", {}),
+            bindingChat("c", "bound", FULL),
+            bindingChat("c", "padded", {
                 modelPresetId: " m1 ",
                 promptPresetId: "p-gone",
                 bindedPersona: "u1",
                 bindingReview: true,
             }),
-            create("c", "reviewed", { ...TAB, bindingReview: false }),
-            create("d", "other", FULL),
-            create("d", "second", {}),
+            bindingChat("c", "reviewed", { ...TAB, bindingReview: false }),
+            bindingChat("d", "other", FULL),
+            bindingChat("d", "second", {}),
         ],
     });
     const chat: ChatModule = await import("../chatStore.svelte");
@@ -136,34 +116,7 @@ async function boot() {
     server.requests.length = 0;
 
     const reads = () => server.requests.filter((request) => request.path === "/api/resources/read").length;
-    /** One save cycle: take, apply on the server, acknowledge; the ops of the one group taken. */
-    const commit = () => {
-        const work = chat.takeChatWork(new Set());
-        const result =
-            work.groups.length + work.orders.length === 0
-                ? { results: [], chats: [], chatOrders: [] }
-                : server.store.applyChanges({
-                      chats: work.groups.map(({ characterId, chatId, baseRevision, ops }) => ({
-                          characterId,
-                          chatId,
-                          baseRevision,
-                          ops,
-                      })),
-                      chatOrders: work.orders.map(({ characterId, baseRevision, ids }) => ({
-                          characterId,
-                          baseRevision,
-                          ids,
-                      })),
-                  });
-        chat.ackChatWork(work, result.chats, result.chatOrders);
-        expect(work.groups.length).toBeLessThanOrEqual(1);
-        return work.groups[0]?.ops ?? [];
-    };
-    /** The server's summary of one chat, as the save loop's list read answers it. */
-    const summaryOf = (chaId: string, chatId: string) =>
-        server.store
-            .readRefs([], { chatSummaryCollections: [chaId] })
-            .chatSummaryCollections![0].chats.find((summary) => summary.id === chatId);
+    const { commit, summaryOf } = bindingPersistence(chat, server);
     /** A fresh chat of `chaId` as the new-chat buttons build it, from `initialChatBinding`. */
     const newChat = (chaId: string) => {
         const created = chat.createChat(

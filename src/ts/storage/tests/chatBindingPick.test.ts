@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
+import { bindingChat, ref } from "./chatBindingHarness";
 
 // The pickers' action (`chatBindingPick.ts` `pickBinding`), the picker highlight (`pickedId`), and
 // the deletion count (`chatsBoundTo` over `countChatEntries`), over the chat module booted from
@@ -49,28 +50,7 @@ const omittedTarget = (pick: PickModule) =>
     pick.pickBinding("promptPresetId", "p2");
 void omittedTarget;
 
-const m = (id: string, data: string) => ({ role: "user", data, chatId: id }) as any;
-const ref = (chatId: string, chaId = "c") => ({ chaId, chatId });
 const TAB = { presetId: "p1", modelPresetId: "m1", personaId: "u1" };
-
-const create = (characterId: string, id: string, chat: Record<string, unknown>) => ({
-    characterId,
-    chatId: id,
-    baseRevision: null,
-    ops: [
-        {
-            op: "create",
-            chat: {
-                id,
-                name: id.toUpperCase(),
-                note: "",
-                localLore: [],
-                message: [m(`${id}-0`, `${id} text`)],
-                ...chat,
-            },
-        },
-    ],
-});
 
 /**
  * The server: character `c` with the chats `unbound` (no binding), `bound` (`m2`, `p2`, `u2`), and
@@ -86,10 +66,10 @@ async function createServer() {
             { kind: server.kind("characters"), id: "d", baseRevision: null, data: { chaId: "d", name: "D" } },
         ],
         chats: [
-            create("c", "unbound", {}),
-            create("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
-            create("c", "partial", { modelPresetId: "m1", promptPresetId: "p-gone", bindingReview: true }),
-            create("d", "other", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
+            bindingChat("c", "unbound", {}),
+            bindingChat("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
+            bindingChat("c", "partial", { modelPresetId: "m1", promptPresetId: "p-gone", bindingReview: true }),
+            bindingChat("d", "other", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
         ],
     });
     return server;

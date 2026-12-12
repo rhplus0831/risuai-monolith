@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
+import { bindingChat, bindingPersistence, ref } from "./chatBindingHarness";
 
 // The client side of a chat's binding (`src/ts/storage/chatBinding.svelte.ts`) over the chat module
 // booted from summaries against the real server store, with the save loop driven by hand (`take` →
@@ -38,28 +39,6 @@ type ChatModule = typeof import("../chatStore.svelte");
 type BindingModule = typeof import("../chatBinding.svelte");
 type RecordsModule = typeof import("../records.svelte");
 
-const m = (id: string, data: string) => ({ role: "user", data, chatId: id }) as any;
-const ref = (chatId: string, chaId = "c") => ({ chaId, chatId });
-
-const create = (characterId: string, id: string, chat: Record<string, unknown>) => ({
-    characterId,
-    chatId: id,
-    baseRevision: null,
-    ops: [
-        {
-            op: "create",
-            chat: {
-                id,
-                name: id.toUpperCase(),
-                note: "",
-                localLore: [],
-                message: [m(`${id}-0`, `${id} text`)],
-                ...chat,
-            },
-        },
-    ],
-});
-
 /**
  * Boots the chat module from summaries, the way `loadData` does, against a server holding
  * character `c` with chats `unbound` (no binding), `reviewed` (bound to `m1`, `p1`, `u1`, with
@@ -76,20 +55,20 @@ async function boot() {
     server.store.applyChanges({
         ops: [{ kind: characters, id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
         chats: [
-            create("c", "unbound", {}),
-            create("c", "reviewed", {
+            bindingChat("c", "unbound", {}),
+            bindingChat("c", "reviewed", {
                 modelPresetId: "m1",
                 promptPresetId: "p1",
                 bindedPersona: "u1",
                 bindingReview: false,
             }),
-            create("c", "padded", {
+            bindingChat("c", "padded", {
                 modelPresetId: " m1 ",
                 promptPresetId: "p-gone",
                 bindedPersona: "u1",
                 bindingReview: true,
             }),
-            create("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
+            bindingChat("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
         ],
     });
     const chat: ChatModule = await import("../chatStore.svelte");
@@ -122,35 +101,7 @@ async function boot() {
     chat.initializeChats();
     server.requests.length = 0;
 
-    const take = () => chat.takeChatWork(new Set());
-    /** One save cycle: take, apply on the server, acknowledge; the ops of the one group taken. */
-    const commit = () => {
-        const work = take();
-        const result =
-            work.groups.length + work.orders.length === 0
-                ? { results: [], chats: [], chatOrders: [] }
-                : server.store.applyChanges({
-                      chats: work.groups.map(({ characterId, chatId, baseRevision, ops }) => ({
-                          characterId,
-                          chatId,
-                          baseRevision,
-                          ops,
-                      })),
-                      chatOrders: work.orders.map(({ characterId, baseRevision, ids }) => ({
-                          characterId,
-                          baseRevision,
-                          ids,
-                      })),
-                  });
-        chat.ackChatWork(work, result.chats, result.chatOrders);
-        expect(work.groups.length).toBeLessThanOrEqual(1);
-        return work.groups[0]?.ops ?? [];
-    };
-    /** The server's summary of one chat, as the save loop's list read answers it. */
-    const summaryOf = (chatId: string) =>
-        server.store
-            .readRefs([], { chatSummaryCollections: ["c"] })
-            .chatSummaryCollections![0].chats.find((summary) => summary.id === chatId);
+    const { take, commit, summaryOf } = bindingPersistence(chat, server);
     /** Another tab's `meta` write on a chat, then the summary list applied as the idle refresh does. */
     const remoteMeta = (chatId: string, set: Record<string, unknown>, unset: string[] = []) => {
         server.chatBatch([
@@ -241,7 +192,11 @@ describe("the binding of an unloaded chat", () => {
             promptPresetId: "p1",
             bindedPersona: "u1",
         });
-        expect(summaryOf("unbound")).toMatchObject({ modelPresetId: "m1", promptPresetId: "p1", bindedPersona: "u1" });
+        expect(summaryOf("c", "unbound")).toMatchObject({
+            modelPresetId: "m1",
+            promptPresetId: "p1",
+            bindedPersona: "u1",
+        });
         expectNoChatWork(chat);
 
         // The chat loaded afterwards shows the same binding; the resolver reads the loaded chat then.
@@ -271,14 +226,14 @@ describe("the binding of an unloaded chat", () => {
             review: true,
         });
         expect(commit()).toEqual([{ op: "meta", set: { bindingReview: true }, unset: [] }]);
-        expect(summaryOf("bound")).toMatchObject({ bindingReview: true });
+        expect(summaryOf("c", "bound")).toMatchObject({ bindingReview: true });
 
         binding.chatBindingPatch(target, { review: false });
         expect(chat.chatEntry(target)).not.toHaveProperty("bindingReview");
         expect(binding.chatBinding(target).ok).toBe(true);
         expect(commit()).toEqual([{ op: "meta", set: {}, unset: ["bindingReview"] }]);
         expect(server.chat("c", "bound")!.data).not.toHaveProperty("bindingReview");
-        expect(summaryOf("bound")).not.toHaveProperty("bindingReview");
+        expect(summaryOf("c", "bound")).not.toHaveProperty("bindingReview");
 
         // `null` unbinds; the other members are untouched.
         binding.chatBindingPatch(target, { personaId: null, modelPresetId: undefined });

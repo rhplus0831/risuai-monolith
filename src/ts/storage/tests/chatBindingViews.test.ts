@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { takeRecordFields } from "./takeRecordFields";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
+import { bindingChat, ref } from "./chatBindingHarness";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
 import { resolveReasoningEffort } from "../../../../shared/llm/thinkingResolver";
 
@@ -44,28 +45,7 @@ type RecordsModule = typeof import("../records.svelte");
 type ViewsModule = typeof import("../settingsViews.svelte");
 type SelectionModule = typeof import("../selection.svelte");
 
-const m = (id: string, data: string) => ({ role: "user", data, chatId: id }) as any;
-const ref = (chatId: string, chaId = "c") => ({ chaId, chatId });
 const TAB = { presetId: "p1", modelPresetId: "m1", personaId: "u1" };
-
-const create = (characterId: string, id: string, chat: Record<string, unknown>) => ({
-    characterId,
-    chatId: id,
-    baseRevision: null,
-    ops: [
-        {
-            op: "create",
-            chat: {
-                id,
-                name: id.toUpperCase(),
-                note: "",
-                localLore: [],
-                message: [m(`${id}-0`, `${id} text`)],
-                ...chat,
-            },
-        },
-    ],
-});
 
 /**
  * The server: character `c` with the chats `unbound` (no binding), `bound` (`m2`, `p2`, `u2`), and
@@ -77,9 +57,9 @@ async function createServer() {
     server.store.applyChanges({
         ops: [{ kind: server.kind("characters"), id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
         chats: [
-            create("c", "unbound", {}),
-            create("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
-            create("c", "partial", {
+            bindingChat("c", "unbound", {}),
+            bindingChat("c", "bound", { modelPresetId: "m2", promptPresetId: "p2", bindedPersona: "u2" }),
+            bindingChat("c", "partial", {
                 modelPresetId: " m1 ",
                 promptPresetId: "p-gone",
                 bindedPersona: "u2",
