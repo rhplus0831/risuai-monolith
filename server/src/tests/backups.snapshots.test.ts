@@ -19,6 +19,7 @@ import {
     createBackupHarness,
     databaseBytes,
     defer,
+    duringMaintenance,
     importArchive,
     listBackups,
     manifestOf,
@@ -342,21 +343,14 @@ describe("POST /api/backups/:id/restore", () => {
         expect((await s.put("characters", "b", { baseRevision: null, data: character("b") })).status).toBe(200);
     });
 
-    it("refuses a restore queued behind another one with 412 before taking its safety snapshot", async () => {
+    it("refuses a restore queued behind another one with 412 before taking its safety snapshot", async ({ signal }) => {
         const s = await defaultServer();
         await s.create("characters", "a", character("a"));
         const snapshot = await s.context.snapshots.snapshotNow();
-        const holding = defer();
-        const entered = defer();
-        const lock = s.context.snapshots.exclusive(async () => {
-            entered.resolve();
-            await holding.promise;
-        });
-        await entered.promise;
-        // The two restores must queue behind the held lock in order. Each request signs and verifies
-        // its JWT first, so under load the second could reach the lock first and win; the route's
-        // `track` call starts `withMaintenance`, which enqueues synchronously, so the second restore
-        // is sent only once the first is queued.
+        const holding = defer(signal);
+        const lock = s.context.snapshots.exclusive(() => holding.promise);
+        // Each request signs and verifies its JWT first. Wait for admission to the restore queue
+        // before sending the next request so it cannot win that race.
         const tracked = vi.spyOn(s.context.snapshots, "track");
         const first = restore(s, snapshot.id);
         await waitFor(() => tracked.mock.calls.length === 1);
@@ -374,51 +368,45 @@ describe("POST /api/backups/:id/restore", () => {
 });
 
 describe("maintenance", () => {
-    it("answers 503 with Retry-After for resource and storage mutations while a restore or import holds the files, reads stay open", async () => {
+    it("answers 503 with Retry-After for resource and storage mutations while a restore or import holds the files, reads stay open", async ({
+        signal,
+    }) => {
         const s = await defaultServer();
         const revision = await s.create("characters", "a", character("a"));
         await writeAsset(s, "assets/x.png", "png");
-        const inside = defer();
-        const release = defer();
-        const maintenance = s.context.snapshots.withMaintenance(async () => {
-            inside.resolve();
-            await release.promise;
+        const { queuedExport, queuedRestoring } = await duringMaintenance(s, signal, async () => {
+            const closed = [
+                await s.put("characters", "a", { baseRevision: revision, data: character("a", { n: 1 }) }),
+                await s.put("characters", "b", { baseRevision: null, data: character("b") }),
+                await s.remove("characters", "a", `?baseRevision=${revision}`),
+                await s.batch([{ kind: "characters", id: "b", baseRevision: null, data: character("b") }]),
+                await writeAsset(s, "assets/y.png", "png"),
+                await removeAsset(s, "assets/x.png"),
+            ];
+            for (const res of closed) {
+                expect(res.status, res.url).toBe(503);
+                expect(res.headers.get("retry-after"), res.url).toBe("5");
+                expect(await res.json(), res.url).toEqual({ error: "Maintenance in progress" });
+            }
+            expect((await s.get("characters", "a")).status).toBe(200);
+            expect((await s.readKinds("characters")).status).toBe(200);
+            expect(await readAsset(s, "assets/x.png")).toBe("png");
+            expect((await s.request("/api/list")).status).toBe(200);
+            expect((await s.request("/api/backups")).status).toBe(200);
+            // A restore or an export arriving meanwhile queues behind the lock instead: the restore's
+            // `stageCopy` takes the lock, so once it is called the restore waits there.
+            const staged = vi.spyOn(s.context.snapshots, "stageCopy");
+            let queuedRestore: Response | null = null;
+            const queuedExport = s.json("/api/backups/export", {});
+            const queuedRestoring = restore(s, "resources-20300101T000000000Z-01234567").then(
+                (res) => (queuedRestore = res),
+            );
+            await waitFor(() => staged.mock.calls.length === 1);
+            expect(queuedRestore).toBeNull();
+            return { queuedExport, queuedRestoring };
         });
-        await inside.promise;
 
-        const closed = [
-            await s.put("characters", "a", { baseRevision: revision, data: character("a", { n: 1 }) }),
-            await s.put("characters", "b", { baseRevision: null, data: character("b") }),
-            await s.remove("characters", "a", `?baseRevision=${revision}`),
-            await s.batch([{ kind: "characters", id: "b", baseRevision: null, data: character("b") }]),
-            await writeAsset(s, "assets/y.png", "png"),
-            await removeAsset(s, "assets/x.png"),
-        ];
-        for (const res of closed) {
-            expect(res.status, res.url).toBe(503);
-            expect(res.headers.get("retry-after"), res.url).toBe("5");
-            expect(await res.json(), res.url).toEqual({ error: "Maintenance in progress" });
-        }
-        expect((await s.get("characters", "a")).status).toBe(200);
-        expect((await s.readKinds("characters")).status).toBe(200);
-        expect(await readAsset(s, "assets/x.png")).toBe("png");
-        expect((await s.request("/api/list")).status).toBe(200);
-        expect((await s.request("/api/backups")).status).toBe(200);
-        // A restore or an export arriving meanwhile queues behind the lock instead: the restore's
-        // `stageCopy` takes the lock, so once it is called the restore waits there.
-        const staged = vi.spyOn(s.context.snapshots, "stageCopy");
-        let queuedRestore: Response | null = null;
-        const queuedExport = s.json("/api/backups/export", {});
-        const queuedRestoring = restore(s, "resources-20300101T000000000Z-01234567").then(
-            (res) => (queuedRestore = res),
-        );
-        await waitFor(() => staged.mock.calls.length === 1);
-        expect(queuedRestore).toBeNull();
-
-        release.resolve();
-        await maintenance;
-        await queuedRestoring;
-        expect(queuedRestore!.status).toBe(404);
+        expect((await queuedRestoring).status).toBe(404);
         const exported = await queuedExport;
         expect(exported.status).toBe(200);
         await exported.arrayBuffer();
@@ -440,9 +428,7 @@ describe("maintenance", () => {
 
         const original = fs.rm;
         const entered = defer();
-        const release = defer();
-        // A timed-out run lets the held removal go, so teardown does not wait behind it.
-        signal.addEventListener("abort", () => release.resolve());
+        const release = defer(signal);
         // The order the removal's file deletion and the restore's maintenance body really ran in.
         const order: string[] = [];
         vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
@@ -490,38 +476,43 @@ describe("maintenance", () => {
 });
 
 describe("shutdown admission", () => {
-    it("refuses restore, import, and export with 503 once dispose has begun, without starting their work", async () => {
+    it("refuses restore, import, and export with 503 once dispose has begun, without starting their work", async ({
+        signal,
+    }) => {
         const s = await defaultServer();
         await s.create("characters", "a", character("a"));
         const snapshot = await s.context.snapshots.snapshotNow();
         const bytes = archiveOf(await databaseBytes(s), { "assets/late.png": "L" });
         const epoch = s.epoch;
         const before = await listBackups(s);
-        const holding = defer();
+        const holding = defer(signal);
         s.context.snapshots.track(() => holding.promise);
         const disposing = s.context.dispose();
 
-        for (const res of [
-            await restore(s, snapshot.id),
-            await importArchive(s, bytes),
-            await s.json("/api/backups/export", {}),
-        ]) {
-            expect(res.status, res.url).toBe(503);
-            expect(res.headers.get("retry-after"), res.url).toBe("5");
-            expect(await res.json(), res.url).toEqual({ error: "The server is shutting down" });
+        try {
+            for (const res of [
+                await restore(s, snapshot.id),
+                await importArchive(s, bytes),
+                await s.json("/api/backups/export", {}),
+            ]) {
+                expect(res.status, res.url).toBe(503);
+                expect(res.headers.get("retry-after"), res.url).toBe("5");
+                expect(await res.json(), res.url).toEqual({ error: "The server is shutting down" });
+            }
+            expect(readdirSync(tmpDir(s))).toEqual([]);
+            expect(assetFiles(s)).toEqual([]);
+            // New resource requests, reads included, are refused too; the store stays open only for
+            // the operations admitted before shutdown began.
+            const refused = await s.request("/api/resources/ui", {}, epoch);
+            expect(refused.status).toBe(503);
+            expect(refused.headers.get("retry-after")).toBe("5");
+            expect(refused.headers.get("connection")).toBe("close");
+            expect((await s.request("/api/backups", {}, epoch)).status).toBe(503);
+            expect(before.map((b) => b.id)).toContain(snapshot.id);
+        } finally {
+            holding.resolve();
+            await disposing;
         }
-        expect(readdirSync(tmpDir(s))).toEqual([]);
-        expect(assetFiles(s)).toEqual([]);
-        // New resource requests, reads included, are refused too; the store stays open only for
-        // the operations admitted before shutdown began.
-        const refused = await s.request("/api/resources/ui", {}, epoch);
-        expect(refused.status).toBe(503);
-        expect(refused.headers.get("retry-after")).toBe("5");
-        expect(refused.headers.get("connection")).toBe("close");
-        expect((await s.request("/api/backups", {}, epoch)).status).toBe(503);
-        expect(before.map((b) => b.id)).toContain(snapshot.id);
-        holding.resolve();
-        await disposing;
         // Dispose waited for every admitted operation: none of the refused ones started work meanwhile.
         expect(readdirSync(tmpDir(s))).toEqual([]);
         expect(assetFiles(s)).toEqual([]);
@@ -597,11 +588,11 @@ describe("staged restore admission", () => {
         },
     );
 
-    it.each([false, true])(
+    it.for([false, true])(
         "queues a second validation until the first ends (first refuses: %s)",
-        async (refuseFirst) => {
+        async (refuseFirst, { signal }) => {
             const entered = defer();
-            const release = defer();
+            const release = defer(signal);
             const queued = defer();
             const runner = testRestoreRunner();
             let calls = 0;
@@ -621,20 +612,20 @@ describe("staged restore admission", () => {
             await s.create("characters", "saved", character("saved"));
             const snapshot = await s.context.snapshots.snapshotNow();
             const first = restore(s, snapshot.id);
-            await entered.promise;
-            expect(s.context.snapshots.gate.active).toBe(false);
-            // Observe admission without changing the queue or its result.
-            const track = s.context.snapshots.track.bind(s.context.snapshots);
-            function observe<T>(start: () => Promise<T>): Promise<T> {
-                const result = track(start);
-                queued.resolve();
-                return result;
-            }
-            const observed = vi.spyOn(s.context.snapshots, "track").mockImplementation(observe);
-            const second = restore(s, snapshot.id);
-            await queued.promise;
-            observed.mockRestore();
+            let second: Promise<Response>;
             try {
+                await entered.promise;
+                expect(s.context.snapshots.gate.active).toBe(false);
+                // Observe admission without changing the queue or its result.
+                const track = s.context.snapshots.track.bind(s.context.snapshots);
+                function observe<T>(start: () => Promise<T>): Promise<T> {
+                    const result = track(start);
+                    queued.resolve();
+                    return result;
+                }
+                vi.spyOn(s.context.snapshots, "track").mockImplementationOnce(observe);
+                second = restore(s, snapshot.id);
+                await queued.promise;
                 expect(calls).toBe(1);
                 expect(await listBackups(s)).toHaveLength(1);
             } finally {
@@ -651,9 +642,9 @@ describe("staged restore admission", () => {
         },
     );
 
-    it("runs version-2 validation through the injected runner outside maintenance", async () => {
+    it("runs version-2 validation through the injected runner outside maintenance", async ({ signal }) => {
         const entered = defer();
-        const release = defer();
+        const release = defer(signal);
         let calls = 0;
         const runner = testRestoreRunner();
         const s = await defaultServer({
@@ -726,11 +717,11 @@ it.each(["initial", "fallback copy"])(
     },
 );
 
-it("retains the restore source as a listed root through rotation and staging cleanup", async () => {
+it("retains the restore source as a listed root through rotation and staging cleanup", async ({ signal }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2030-01-01"));
     const held = defer();
-    const resume = defer();
+    const resume = defer(signal);
     const runner = testRestoreRunner();
     const s = await defaultServer({
         restore: {

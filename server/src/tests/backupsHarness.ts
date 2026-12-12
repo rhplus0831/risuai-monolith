@@ -144,3 +144,20 @@ export function defer(signal?: AbortSignal) {
     signal?.addEventListener("abort", () => resolve(), { once: true });
     return { promise, resolve };
 }
+
+/** Run the checks with mutations closed. A timed-out request must still let the server drain. */
+export async function duringMaintenance<T>(s: ResourceTestClient, signal: AbortSignal, check: () => Promise<T>) {
+    const inside = defer();
+    const release = defer(signal);
+    const maintenance = s.context.snapshots.withMaintenance(async () => {
+        inside.resolve();
+        await release.promise;
+    });
+    try {
+        await inside.promise;
+        return await check();
+    } finally {
+        release.resolve();
+        await maintenance;
+    }
+}

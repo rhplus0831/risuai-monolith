@@ -25,7 +25,7 @@ import { stageUpstreamImport } from "../data/upstream/importStage.ts";
 import { encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { spool } from "../http/spool.ts";
 import { createUpstreamImportStaging } from "../routes/backupsUpstream.ts";
-import { observeFileReads } from "./backupsHarness.ts";
+import { defer, duringMaintenance, observeFileReads } from "./backupsHarness.ts";
 import { encodeBlockSave, encodeRawBlock } from "./fixtures/upstream/blockSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "./fixtures/upstream/database.ts";
 import { buildArchive, createResourceTestClient, hex, type ResourceTestClient } from "./testSupport.ts";
@@ -154,11 +154,7 @@ async function prepare(s: ResourceTestClient, bytes: Uint8Array = upstreamArchiv
     expect(result.report.counts).toMatchObject({ characters: 1, groups: 1, chats: 2, messages: 3 });
     return result;
 }
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
-}
+
 /** A body the route must refuse before reading. */
 function unreadBody() {
     let reads = 0;
@@ -732,7 +728,9 @@ describe("changed since review", () => {
 });
 
 describe("the commit's refusals keep the import waiting", () => {
-    it("answers 412 for the tab's epoch and for a restore since the prepare, 409 while another import runs, and 503 under maintenance", async () => {
+    it("answers 412 for the tab's epoch and for a restore since the prepare, 409 while another import runs, and 503 under maintenance", async ({
+        signal,
+    }) => {
         const s = await server();
         await s.create("characters", "z", character("z"));
         const snapshot = await s.context.snapshots.snapshotNow();
@@ -744,8 +742,8 @@ describe("the commit's refusals keep the import waiting", () => {
         expect(await stale.json()).toEqual({ error: "EpochMismatch", epoch });
 
         // Another archive import holds the slot while its body streams in (the first read means it was admitted).
-        const spooling = deferred();
-        const hanging = deferred();
+        const spooling = defer();
+        const hanging = defer(signal);
         let pulls = 0;
         const body = new ReadableStream<Uint8Array>(
             {
@@ -768,21 +766,17 @@ describe("the commit's refusals keep the import waiting", () => {
             body,
             duplex: "half",
         } as RequestInit);
-        await spooling.promise;
-        await refused(await commitRequest(s, { token: prepared.token }), 409, "Another import is running");
-        hanging.resolve();
+        try {
+            await spooling.promise;
+            await refused(await commitRequest(s, { token: prepared.token }), 409, "Another import is running");
+        } finally {
+            hanging.resolve();
+        }
         expect((await other).status).toBe(400);
 
-        const inside = deferred();
-        const release = deferred();
-        const held = s.context.snapshots.withMaintenance(async () => {
-            inside.resolve();
-            await release.promise;
+        await duringMaintenance(s, signal, async () => {
+            await refused(await commitRequest(s, { token: prepared.token }), 503, "Maintenance in progress");
         });
-        await inside.promise;
-        await refused(await commitRequest(s, { token: prepared.token }), 503, "Maintenance in progress");
-        release.resolve();
-        await held;
         expect(s.context.upstreamStaging.size).toBe(1);
         expect(staged(s)).toHaveLength(1);
 
@@ -867,8 +861,8 @@ describe("a prepare that ends early", () => {
     it("shutdown cancels an upload still streaming in", async () => {
         const s = await server();
         const bytes = upstreamArchive();
-        const reading = deferred();
-        const hang = deferred();
+        const reading = defer();
+        const hang = defer();
         const cancelled = vi.fn();
         let pulls = 0;
         const body = new ReadableStream<Uint8Array>(
@@ -1005,8 +999,8 @@ describe("spool with a signal", () => {
     });
 
     it("cancels the body and throws when the signal aborts while a read waits, keeping what was written", async () => {
-        const waiting = deferred();
-        const hang = deferred();
+        const waiting = defer();
+        const hang = defer();
         const cancel = vi.fn();
         let pulls = 0;
         const body = new ReadableStream<Uint8Array>(
@@ -1043,9 +1037,9 @@ describe("spool with a signal", () => {
 });
 
 /** Hold the first hash read, after the commit took its token and before it can enter maintenance. */
-function holdStagedHash(file: string) {
-    const entered = deferred();
-    const release = deferred();
+function holdStagedHash(file: string, signal: AbortSignal) {
+    const entered = defer();
+    const release = defer(signal);
     observeFileReads(
         (target) => target === file,
         () => {
@@ -1057,9 +1051,9 @@ function holdStagedHash(file: string) {
 }
 
 describe("upstream commit verification window", () => {
-    it.each(["write", "epoch", "shutdown"] as const)(
+    it.for(["write", "epoch", "shutdown"] as const)(
         "rechecks %s after hashing before maintenance and preserves ownership of staging",
-        async (change) => {
+        async (change, { signal }) => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             const s = await server();
             const prepared = await prepare(s);
@@ -1067,22 +1061,28 @@ describe("upstream commit verification window", () => {
             const snapshot = change === "epoch" ? await s.context.snapshots.snapshotNow() : null;
             const epoch = s.epoch;
             const before = await (await s.list("characters")).json();
-            const { entered, release } = holdStagedHash(owned.databaseFile);
+            const { entered, release } = holdStagedHash(owned.databaseFile, signal);
             const committing = commitRequest(s, { token: prepared.token });
-            await entered.promise;
-            expect(s.context.upstreamStaging.get(prepared.token)).toBeNull();
-            expect(existsSync(owned.staging)).toBe(true);
-            expect(s.context.snapshots.gate.active).toBe(false);
-            if (change === "write") {
-                await s.create("characters", "during-hash", character("during-hash"));
-            } else if (change === "epoch") {
-                const restored = await s.request(`/api/backups/${snapshot!.id}/restore`, { method: "POST" });
-                expect(restored.status).toBe(200);
-            } else {
-                s.context.beginShutdown();
+            let backups: ReturnType<typeof s.context.snapshots.list>;
+            try {
+                expect(
+                    await Promise.race([entered.promise.then(() => "hashing"), committing.then(() => "finished")]),
+                ).toBe("hashing");
+                expect(s.context.upstreamStaging.get(prepared.token)).toBeNull();
+                expect(existsSync(owned.staging)).toBe(true);
+                expect(s.context.snapshots.gate.active).toBe(false);
+                if (change === "write") {
+                    await s.create("characters", "during-hash", character("during-hash"));
+                } else if (change === "epoch") {
+                    const restored = await s.request(`/api/backups/${snapshot!.id}/restore`, { method: "POST" });
+                    expect(restored.status).toBe(200);
+                } else {
+                    s.context.beginShutdown();
+                }
+                backups = s.context.snapshots.list();
+            } finally {
+                release.resolve();
             }
-            const backups = s.context.snapshots.list();
-            release.resolve();
             const result = await committing;
             expect(result.status).toBe(change === "write" ? 409 : change === "epoch" ? 412 : 503);
             if (change === "write") {

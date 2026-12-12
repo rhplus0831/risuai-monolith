@@ -275,10 +275,10 @@ describe("POST /api/backups/export", () => {
                 settled();
                 return value;
             });
-            expect(existsSync(staging)).toBe(true);
-            if (end === "disconnect") abort.abort();
-            else s.context.beginShutdown();
             try {
+                expect(existsSync(staging)).toBe(true);
+                if (end === "disconnect") abort.abort();
+                else s.context.beginShutdown();
                 expect(worker.terminate).toHaveBeenCalledOnce();
                 await nextTurn();
                 expect(settled).not.toHaveBeenCalled();
@@ -560,11 +560,11 @@ describe("POST /api/backups/export", () => {
         expect(stopped).toBe(true);
     });
 
-    it("finalizes only after the staging folder exists when the client leaves during its creation", async () => {
+    it("waits for the staging folder when the client leaves during its creation", async ({ signal }) => {
         const s = await defaultServer();
         const original = fs.mkdir;
         const entered = defer();
-        const release = defer();
+        const release = defer(signal);
         vi.spyOn(fs, "mkdir").mockImplementation((async (target: string, options?: unknown) => {
             const result = await (original as (t: string, o?: unknown) => Promise<string | undefined>).call(
                 fs,
@@ -583,19 +583,57 @@ describe("POST /api/backups/export", () => {
             { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: controller.signal },
             null,
         );
-        await entered.promise;
-        controller.abort();
         let stopped = false;
-        const stopping = s.context.snapshots.stop().then(() => (stopped = true));
-        await nextTurn();
-        expect(stopped).toBe(false);
-        release.resolve();
+        let stopping: Promise<boolean>;
+        try {
+            await entered.promise;
+            controller.abort();
+            stopping = s.context.snapshots.stop().then(() => (stopped = true));
+            await nextTurn();
+            expect(stopped).toBe(false);
+        } finally {
+            release.resolve();
+        }
         const res = await pending;
         expect(res.status).toBe(400);
         expect(readdirSync(tmpDir(s))).toEqual([]);
         await stopping;
     });
 });
+
+/** With no read-ahead, the first pull means the server has admitted the upload. */
+async function duringArchiveUpload(
+    s: ResourceTestClient,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+    run: () => Promise<Response>,
+) {
+    const started = defer();
+    const release = defer(signal);
+    const body = new ReadableStream<Uint8Array>(
+        {
+            async pull(controller) {
+                controller.enqueue(bytes.subarray(0, 20));
+                started.resolve();
+                await release.promise;
+                controller.enqueue(bytes.subarray(20));
+                controller.close();
+            },
+        },
+        { highWaterMark: 0 },
+    );
+    const importing = importArchive(s, body);
+    let concurrent: Response;
+    try {
+        expect(await Promise.race([started.promise.then(() => "uploading"), importing.then(() => "finished")])).toBe(
+            "uploading",
+        );
+        concurrent = await run();
+    } finally {
+        release.resolve();
+    }
+    return { imported: await importing, concurrent };
+}
 
 describe("POST /api/backups/import", () => {
     it("discards unfinished rebuilds and staged rows on backup import and reports only nonzero omissions", async () => {
@@ -1036,27 +1074,17 @@ describe("POST /api/backups/import", () => {
         expect(readdirSync(tmpDir(s))).toEqual([]);
     });
 
-    it("refuses an upload that a restore overtook with 412 before writing any asset", async () => {
+    it("refuses an upload that a restore overtook with 412 before writing any asset", async ({ signal }) => {
         const s = await defaultServer();
         await s.create("characters", "a", character("a"));
         const snapshot = await s.context.snapshots.snapshotNow();
         const bytes = archiveOf(await databaseBytes(s), { "assets/stale.png": "S" });
-        let controller!: ReadableStreamDefaultController<Uint8Array>;
-        const body = new ReadableStream<Uint8Array>({
-            start(c) {
-                controller = c;
-            },
-        });
-        const importing = importArchive(s, body);
-        controller.enqueue(bytes.subarray(0, 20));
-        await waitFor(() => readdirSync(tmpDir(s)).some((name) => name.startsWith("import-")));
         const before = await listBackups(s);
-        const restored = await restore(s, snapshot.id);
+        const { imported: res, concurrent: restored } = await duringArchiveUpload(s, bytes, signal, () =>
+            restore(s, snapshot.id),
+        );
         expect(restored.status).toBe(200);
         const { epoch } = (await restored.json()) as { epoch: string };
-        controller.enqueue(bytes.subarray(20));
-        controller.close();
-        const res = await importing;
         expect(res.status).toBe(412);
         expect(await res.json()).toEqual({ error: "EpochMismatch", epoch });
         expect(assetFiles(s)).toEqual([]);
@@ -1066,24 +1094,15 @@ describe("POST /api/backups/import", () => {
         expect(await s.readEpoch()).toBe(epoch);
     });
 
-    it("runs one import at a time and recovers admission after a staging failure", async () => {
+    it("runs one import at a time and recovers admission after a staging failure", async ({ signal }) => {
         const s = await defaultServer();
         const bytes = archiveOf(await databaseBytes(s));
-        let controller!: ReadableStreamDefaultController<Uint8Array>;
-        const body = new ReadableStream<Uint8Array>({
-            start(c) {
-                controller = c;
-            },
-        });
-        const first = importArchive(s, body);
-        controller.enqueue(bytes.subarray(0, 20));
-        await waitFor(() => readdirSync(tmpDir(s)).some((name) => name.startsWith("import-")));
-        const second = await importArchive(s, bytes);
+        const { imported: first, concurrent: second } = await duringArchiveUpload(s, bytes, signal, () =>
+            importArchive(s, bytes),
+        );
         expect(second.status).toBe(409);
         expect(await second.json()).toEqual({ error: "Another import is running" });
-        controller.enqueue(bytes.subarray(20));
-        controller.close();
-        expect((await first).status).toBe(200);
+        expect(first.status).toBe(200);
         await s.readEpoch();
 
         const original = fs.mkdir;

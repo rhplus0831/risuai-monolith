@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { diskNeeded, diskWithFree, liveBytes } from "./assetSweepFixtures.ts";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKind } from "../data/kinds.ts";
@@ -28,7 +29,8 @@ import {
 import { createSnapshotManager, MaintenanceError, type SnapshotManager } from "../data/snapshots.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
 import { installSnapshot, readSnapshot, stageSnapshot } from "./stagedRestore.ts";
-import { createResourceTestClient, testRestoreRunner, sleep } from "./testSupport.ts";
+import { defer } from "./backupsHarness.ts";
+import { createResourceTestClient, testRestoreRunner } from "./testSupport.ts";
 
 const docs: ResourceKind = { name: "docs", schemaVersion: 1, normalize: (input) => input };
 const kinds = createKindRegistry([docs]);
@@ -55,12 +57,6 @@ function setup(options: { intervalMs?: number; keep?: number } = {}) {
     const manager = createSnapshotManager({ store, dir: backups, ...options });
     managers.push(manager);
     return { dir, store, manager, backups };
-}
-
-function defer() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((r) => (resolve = r));
-    return { promise, resolve };
 }
 
 describe("snapshot files", () => {
@@ -706,29 +702,35 @@ describe("periodic snapshots", () => {
 });
 
 describe("stop", () => {
-    it("waits for the running snapshot and every tracked operation, then refuses new ones without starting them", async () => {
+    it("waits for the running snapshot and every tracked operation, then refuses new ones without starting them", async ({
+        signal,
+    }) => {
         const { manager } = setup();
-        const running = defer();
+        const running = defer(signal);
         const entered = defer();
         const job = manager.exclusive(async () => {
             entered.resolve();
             await running.promise;
         });
-        await entered.promise;
-        const tracked = defer();
-        manager.track(() => tracked.promise);
-
+        const tracked = defer(signal);
         let stopped = false;
-        const stopPromise = manager.stop();
-        expect(manager.stop()).toBe(stopPromise);
-        const stopping = stopPromise.then(() => (stopped = true));
-        await sleep(20);
-        expect(stopped).toBe(false);
-        running.resolve();
-        await job;
-        await sleep(20);
-        expect(stopped).toBe(false);
-        tracked.resolve();
+        let stopping: Promise<boolean>;
+        try {
+            await entered.promise;
+            manager.track(() => tracked.promise);
+            const stopPromise = manager.stop();
+            expect(manager.stop()).toBe(stopPromise);
+            stopping = stopPromise.then(() => (stopped = true));
+            await nextTurn();
+            expect(stopped).toBe(false);
+            running.resolve();
+            await job;
+            await nextTurn();
+            expect(stopped).toBe(false);
+        } finally {
+            running.resolve();
+            tracked.resolve();
+        }
         await stopping;
         expect(stopped).toBe(true);
 
@@ -760,7 +762,7 @@ describe("stop", () => {
 });
 
 describe("maintenance gate", () => {
-    it("closes resource and storage mutations while maintenance runs and reopens them after", async () => {
+    it("closes resource and storage mutations while maintenance runs and reopens them after", async ({ signal }) => {
         const { manager } = setup();
         const { gate } = manager;
         expect(gate.active).toBe(false);
@@ -768,17 +770,20 @@ describe("maintenance gate", () => {
         gate.enter()();
 
         const inside = defer();
-        const release = defer();
+        const release = defer(signal);
         const maintenance = manager.withMaintenance(async () => {
             inside.resolve();
             await release.promise;
             return "done";
         });
-        await inside.promise;
-        expect(gate.active).toBe(true);
-        expect(() => gate.assertOpen()).toThrow(new MaintenanceError("Maintenance in progress"));
-        expect(() => gate.enter()).toThrow(MaintenanceError);
-        release.resolve();
+        try {
+            await inside.promise;
+            expect(gate.active).toBe(true);
+            expect(() => gate.assertOpen()).toThrow(new MaintenanceError("Maintenance in progress"));
+            expect(() => gate.enter()()).toThrow(MaintenanceError);
+        } finally {
+            release.resolve();
+        }
         expect(await maintenance).toBe("done");
         expect(gate.active).toBe(false);
         gate.assertOpen();
@@ -794,17 +799,21 @@ describe("maintenance gate", () => {
         const maintenance = manager.withMaintenance(async () => {
             started = true;
         });
-        await sleep(20);
-        // Closed at once, but not started: two mutations are still in flight.
-        expect(gate.active).toBe(true);
-        expect(() => gate.enter()).toThrow(MaintenanceError);
-        expect(started).toBe(false);
+        try {
+            await nextTurn();
+            // Closed at once, but not started: two mutations are still in flight.
+            expect(gate.active).toBe(true);
+            expect(() => gate.enter()()).toThrow(MaintenanceError);
+            expect(started).toBe(false);
 
-        leaveFirst();
-        leaveFirst(); // leaving twice is harmless
-        await sleep(20);
-        expect(started).toBe(false);
-        leaveSecond();
+            leaveFirst();
+            leaveFirst(); // leaving twice is harmless
+            await nextTurn();
+            expect(started).toBe(false);
+        } finally {
+            leaveFirst();
+            leaveSecond();
+        }
         await maintenance;
         expect(started).toBe(true);
         expect(gate.active).toBe(false);
@@ -825,9 +834,12 @@ describe("maintenance gate", () => {
             store.put(docs, "written-inside", 1, null);
         });
         const third = manager.snapshotNow().then(() => order.push("third"));
-        await sleep(10);
-        expect(order).toEqual(["first"]);
-        holding.resolve();
+        try {
+            await nextTurn();
+            expect(order).toEqual(["first"]);
+        } finally {
+            holding.resolve();
+        }
         await Promise.all([first, second, third]);
         expect(order).toEqual(["first", "maintenance", "third"]);
         expect(manager.list()).toHaveLength(2);

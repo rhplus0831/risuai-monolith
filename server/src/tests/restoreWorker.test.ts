@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResourceValidationError } from "../data/resourceStore.ts";
 import { runRestoreWorker, workerRestoreRunner } from "../data/restore/validateRunner.ts";
+import { defer } from "./backupsHarness.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
 
 const SLOW = { tags: ["slow"], timeout: 90_000 };
@@ -136,12 +137,17 @@ it("answers worker OOM with 400 naming RISU_RESTORE_HEAP_MB and removes staging 
     await fs.rm(output);
 });
 
-it.each(["abort", "shutdown"] as const)(
+it.for(["abort", "shutdown"] as const)(
     "terminates a held real worker on %s before cleanup, preserving rows and epoch",
     SLOW,
-    async (end) => {
+    async (end, { signal }) => {
         const latch = new Int32Array(new SharedArrayBuffer(4));
-        const held = deferred();
+        // Leave the worker a way out even if cancellation itself regresses.
+        signal.addEventListener("abort", () => {
+            Atomics.store(latch, 0, 1);
+            Atomics.notify(latch, 0);
+        });
+        const held = defer();
         const controller = new AbortController();
         const reason = new ResourceValidationError("restore cancelled by its owner");
         let folder = "";
@@ -173,11 +179,16 @@ it.each(["abort", "shutdown"] as const)(
         const before = persisted(s);
         const backups = s.context.snapshots.list();
         const restoring = restore(s, snapshot.id);
-        await held.promise;
-        expect(existsSync(folder)).toBe(true);
-        expect(s.context.snapshots.gate.active).toBe(false);
-        if (end === "abort") controller.abort(reason);
-        else s.context.beginShutdown();
+        try {
+            expect(await Promise.race([held.promise.then(() => "held"), restoring.then(() => "finished")])).toBe(
+                "held",
+            );
+            expect(existsSync(folder)).toBe(true);
+            expect(s.context.snapshots.gate.active).toBe(false);
+        } finally {
+            if (end === "abort") controller.abort(reason);
+            else s.context.beginShutdown();
+        }
         const result = await restoring;
         expect(result.status).toBe(end === "abort" ? 400 : 503);
         expect(await result.json()).toEqual({
@@ -190,9 +201,3 @@ it.each(["abort", "shutdown"] as const)(
         expect(readdirSync(tmp(s))).toEqual([]);
     },
 );
-
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
-}
