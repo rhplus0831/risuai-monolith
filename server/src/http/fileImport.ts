@@ -261,6 +261,7 @@ type ImportLifetime = {
     staging: string | null;
     handle: FileHandle | null;
     cancelSource: (() => void) | null;
+    onAbort?: () => void;
     kept: boolean;
     finalize: () => Promise<void>;
 };
@@ -298,6 +299,10 @@ function admit(
         kept: false,
         finalize: () =>
             (finalized ??= (async () => {
+                if (lifetime.onAbort) {
+                    signal.removeEventListener("abort", lifetime.onAbort);
+                    lifetime.onAbort = undefined;
+                }
                 try {
                     lifetime.cancelSource?.();
                 } catch {
@@ -345,16 +350,13 @@ function answerLines(
             .then(finalize)
             .then(() => c.json({ error: "Request aborted" }, 400));
     }
-    signal.addEventListener(
-        "abort",
-        () => {
-            void iterator
-                .return(undefined)
-                .catch(() => {})
-                .finally(finalize);
-        },
-        { once: true },
-    );
+    lifetime.onAbort = () => {
+        void iterator
+            .return(undefined)
+            .catch(() => {})
+            .finally(finalize);
+    };
+    signal.addEventListener("abort", lifetime.onAbort, { once: true });
     c.header("Content-Type", "application/x-ndjson");
     c.header("Cache-Control", "no-store");
     return c.body(iteratorStream(iterator, finalize, { onCancel: () => cancelled.abort() }), 200);

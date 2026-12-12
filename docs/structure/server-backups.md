@@ -164,7 +164,9 @@ assets. File imports publish assets under storage admission, and the tab writes 
 `registerCharxImportRoutes` and `charxLines` for the distinct upload and decoded-asset disk checks.
 
 Follow `registerModuleImportRoutes` for the final asset claims. They renew the leases before the tab writes the module
-record.
+record. The tab requests `x-risu-module-result: asset-keys` and applies the returned keys in record order after checking
+the full asset count. The server still returns the whole filled module by default, and the tab accepts that answer from
+older servers.
 
 ### Maintenance
 

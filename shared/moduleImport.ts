@@ -27,6 +27,8 @@ import { isPlainObject } from "./valueKinds.ts";
 
 /** `POST`: a `.risum` file as the raw body; the answer is NDJSON `ModuleImportLine`s. */
 export const MODULE_IMPORT_PATH = "/api/import/module";
+/** Tabs with the decoded main record request just the stored keys using this header and `asset-keys`. */
+export const MODULE_IMPORT_RESULT_HEADER = "x-risu-module-result";
 export const MODULE_FILE_MAGIC = 111;
 export const MODULE_FILE_VERSION = 0;
 /** The magic, the version, and the main record's `u32le` length. */
@@ -144,11 +146,13 @@ export function decodeModuleMain(bytes: Uint8Array): RisuModule {
 export type ModuleImportProgress = { done: number; total: number };
 
 /**
- * The last line of an import that stored every record: the module as the file holds it, each
- * `assets[i][1]` set to the key its record is stored under (`""` past the file's last record), and
- * how many records were written or found already stored.
+ * Successful result. By default the module includes each stored key at `assets[i][1]`. The compact
+ * result carries the main record's full asset count and the keys in record order. Entries without
+ * records keep their original metadata in both cases.
  */
-export type ModuleImportResult = { module: RisuModule; assetsWritten: number; assetsSkipped: number };
+export type ModuleImportResult = { assetsWritten: number; assetsSkipped: number } & (
+    { module: RisuModule } | { assetCount: number; assetKeys: string[] }
+);
 
 /**
  * The last line of an import that failed: nothing more is written, and the client adds no module

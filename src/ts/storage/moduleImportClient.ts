@@ -1,6 +1,10 @@
-import { MODULE_IMPORT_PATH, type ModuleImportResult } from "../../../shared/moduleImport.ts";
+import {
+    MODULE_IMPORT_PATH,
+    MODULE_IMPORT_RESULT_HEADER,
+    type ModuleImportResult,
+} from "../../../shared/moduleImport.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
-import { importFileOverServer, ServerImportAnswerError, type ServerImportOptions } from "./serverImportClient";
+import { importOverServer, ServerImportAnswerError, type ServerImportOptions } from "./serverImportClient";
 
 /**
  * The client of the server's `.risum` module import (`POST /api/import/module`,
@@ -20,21 +24,47 @@ export {
 export type ModuleImportOptions = ServerImportOptions;
 
 /**
- * Uploads `file` (a `.risum`) and answers the server's result: the module as the file holds it, each
- * stored asset's key in `assets[i][1]`. Throws `ModuleImportRequestError` for a non-2xx answer,
+ * Uploads `file` (a `.risum`) and asks for stored keys. Older servers return the filled module.
+ * Throws `ModuleImportRequestError` for a non-2xx answer,
  * `ModuleImportFailedError` for a failure line, `ModuleImportAnswerError` for a malformed answer, and
  * a network failure of the request or of the body read as it is (a `TypeError`). Aborting the signal
  * rejects with `ServerImportCancelledError`.
  */
 export function importModuleOverServer(file: Blob, options: ModuleImportOptions = {}): Promise<ModuleImportResult> {
-    return importFileOverServer(MODULE_IMPORT_PATH, file, readModuleResult, options);
+    return importOverServer(
+        MODULE_IMPORT_PATH,
+        {
+            body: file,
+            contentType: "application/octet-stream",
+            headers: { [MODULE_IMPORT_RESULT_HEADER]: "asset-keys" },
+        },
+        readModuleResult,
+        options,
+    );
 }
 
-/** The result line, told apart by its `module`. */
+function isCount(value: unknown): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Accept both result formats without retrying an upload. */
 function readModuleResult(line: Record<string, unknown>): ModuleImportResult | null {
-    if (!("module" in line)) {
-        return null;
+    if ("assetKeys" in line) {
+        const { assetKeys, assetCount, assetsWritten, assetsSkipped } = line;
+        if (
+            !Array.isArray(assetKeys) ||
+            !assetKeys.every((key) => typeof key === "string") ||
+            !isCount(assetCount) ||
+            assetKeys.length > assetCount ||
+            !isCount(assetsWritten) ||
+            !isCount(assetsSkipped) ||
+            assetKeys.length !== assetsWritten + assetsSkipped
+        ) {
+            throw new ServerImportAnswerError("Invalid module asset keys");
+        }
+        return { assetKeys, assetCount, assetsWritten, assetsSkipped };
     }
+    if (!("module" in line)) return null;
     if (!isPlainObject(line.module)) {
         throw new ServerImportAnswerError("The result line holds no module");
     }

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { getEventListeners } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -149,6 +150,29 @@ it("accepts a 64 MiB module main record length and refuses one byte more", () =>
 });
 
 describe("POST /api/import/module", () => {
+    it("releases abort listeners after successful uploads without needing a disconnect", async () => {
+        const s = await server();
+        const signals = vi.spyOn(AbortSignal, "any");
+        await recovered(s);
+        await recovered(s);
+        expect(signals.mock.results.flatMap(({ value }) => getEventListeners(value, "abort"))).toHaveLength(0);
+    });
+
+    it("sends only stored keys and counts to a tab that already read the main record", async () => {
+        const s = await server();
+        const module = { ...moduleOf(2), description: "x".repeat(4096) };
+        const bytes = Buffer.from("stored");
+        const result = (
+            await lines(
+                await post(s, risum(module, [bytes]), {
+                    headers: { "x-risu-module-result": "asset-keys" },
+                }),
+            )
+        ).at(-1);
+        expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(200);
+        expect(result).toEqual({ assetCount: 2, assetKeys: [keyOf(bytes)], assetsWritten: 1, assetsSkipped: 0 });
+    });
+
     it("stores decoded bytes at browser keys, preserves metadata, repairs damaged files, skips held ones and accepts legacy empty tails", async () => {
         const s = await server();
         const jpeg = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70]);

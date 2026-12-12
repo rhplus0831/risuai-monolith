@@ -8,6 +8,7 @@ import {
     MODULE_END_MARK,
     MODULE_FILE_HEADER_BYTES,
     MODULE_IMPORT_PATH,
+    MODULE_IMPORT_RESULT_HEADER,
     ModuleFileError,
     type ModuleImportFailure,
     type ModuleImportProgress,
@@ -47,7 +48,7 @@ type ModuleFilePlan = { module: RisuModule; recordsStart: number; records: numbe
 
 /**
  * `POST /api/import/module`: a `.risum` module file as the raw body (`shared/moduleImport.ts`), so
- * the tab neither parses the file nor sends one request per asset. Authenticated before the body is
+ * the tab reads only the main record and uploads all assets together. Authenticated before the body is
  * read; no epoch (only content-addressed files are written, and the client adds the module record
  * itself). The request lifecycle is `serveFileImport`'s (`http/fileImport.ts`): refused before the
  * body is read for a declared length over `maxImportBytes` (413), another import holding the shared
@@ -60,7 +61,8 @@ type ModuleFilePlan = { module: RisuModule; recordsStart: number; records: numbe
  * under the maintenance gate),
  * with throttled `{ done, total }` lines, then `{ module, assetsWritten, assetsSkipped }` with each
  * imported key in `module.assets[i][1]`, or one `{ error }` line at the first failure (nothing more
- * is written). Before the result every filled asset key is claimed again, replaying its source
+ * is written). With `x-risu-module-result: asset-keys`, `assetCount` and `assetKeys` replace `module`.
+ * Before the result every filled asset key is claimed again, replaying its source
  * record when missing. Metadata-only keys renew a lease when present and remain unchanged when
  * missing. Memory holds one asset at a time.
  */
@@ -88,7 +90,7 @@ export function registerModuleImportRoutes(
             missingBody: "Module body required",
             prepare: planModuleFile,
             refusal,
-            lines,
+            lines: (plan, stream) => lines(plan, stream, c.req.header(MODULE_IMPORT_RESULT_HEADER) === "asset-keys"),
         }),
     );
 
@@ -99,6 +101,7 @@ export function registerModuleImportRoutes(
     async function* lines(
         { module, recordsStart, records: total }: ModuleFilePlan,
         { handle: file, signal, finalize }: FileImportStream,
+        keysOnly: boolean,
     ): AsyncGenerator<Uint8Array> {
         try {
             let assetsWritten = 0;
@@ -108,11 +111,8 @@ export function registerModuleImportRoutes(
             const view = new DataView(header.buffer);
             let position = recordsStart;
             const replay = new Map<string, { position: number; length: number; hashHex: string }>();
-            // A writable copy filled as the records stream, assigned once (the module type is readonly);
-            // an absent or null list stays as it was.
-            const filled = Array.isArray(module.assets)
-                ? module.assets.map((asset) => [...asset] as [string, string, string])
-                : null;
+            // Metadata-only keys also need lease renewal, even though the tab already has those keys.
+            const keys = module.assets?.map((asset) => asset[1]) ?? [];
             for (let index = 0; index < total; index++) {
                 if (signal.aborted) {
                     return;
@@ -141,7 +141,7 @@ export function registerModuleImportRoutes(
                     leave();
                 }
                 replay.set(key, { position: assetPosition, length, hashHex });
-                filled![index][1] = key;
+                keys[index] = key;
                 const now = performance.now();
                 if (index + 1 === total || now - lastLine >= PROGRESS_INTERVAL_MS) {
                     lastLine = now;
@@ -151,7 +151,7 @@ export function registerModuleImportRoutes(
             // Replay offsets retain no asset bytes. Only supplied records are required here;
             // metadata-only keys remain portable when absent, and renew their lease when present.
             const claimStart = performance.now();
-            for (const key of new Set(filled?.map((asset) => asset[1]).filter(isAssetStorageKey) ?? [])) {
+            for (const key of new Set(keys.filter(isAssetStorageKey))) {
                 const source = replay.get(key);
                 const hashHex = source?.hashHex ?? contentNameHash(key);
                 const leave = snapshots.gate.enter();
@@ -178,10 +178,19 @@ export function registerModuleImportRoutes(
             }
             if (performance.now() - claimStart >= ASSET_LEASE_MS)
                 throw new Error("Module asset claims expired before completion");
-            if (filled) {
-                module.assets = filled;
+            if (!keysOnly && module.assets) {
+                module.assets = module.assets.map((asset, index) => {
+                    if (index >= total) return asset;
+                    const filled: [string, string, string] = [...asset];
+                    filled[1] = keys[index];
+                    return filled;
+                });
             }
-            const result = ndjsonLine({ module, assetsWritten, assetsSkipped } satisfies ModuleImportResult);
+            const result = ndjsonLine({
+                ...(keysOnly ? { assetCount: keys.length, assetKeys: keys.slice(0, total) } : { module }),
+                assetsWritten,
+                assetsSkipped,
+            } satisfies ModuleImportResult);
             recordSafely(diagnostics, { kind: "lifecycle", phase: "moduleImport" });
             await finalize();
             if (performance.now() - claimStart >= ASSET_LEASE_MS)

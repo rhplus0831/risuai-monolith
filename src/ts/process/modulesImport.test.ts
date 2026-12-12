@@ -1182,6 +1182,16 @@ describe("server module file imports", () => {
         { name: "body disconnected", network: "body", message: () => language.moduleImportInterrupted },
         { name: "malformed answer", body: "not NDJSON\n", message: () => language.errors.noData },
         {
+            name: "a compact result for another asset count",
+            body: ndjson({ assetKeys: [], assetCount: 2, assetsWritten: 0, assetsSkipped: 0 }),
+            message: () => language.errors.noData,
+        },
+        {
+            name: "a compact result missing a stored key",
+            body: ndjson({ assetKeys: [], assetCount: 1, assetsWritten: 1, assetsSkipped: 0 }),
+            message: () => language.errors.noData,
+        },
+        {
             name: "fewer server asset tuples than the file",
             body: ndjson({
                 module: { id: "server-id", name: "Wrong", assets: [] },
@@ -1357,6 +1367,32 @@ describe("server module file imports", () => {
             ["Tail", "kept-key", "png"],
         ]);
         expect(read.id).toMatch(UUID_V4);
+    });
+
+    it("requests stored keys and preserves unfilled metadata-only tuples", async () => {
+        const { modules } = await boot();
+        const source = {
+            id: "file-id",
+            name: "Compact",
+            assets: [
+                ["First", "", "jpg"],
+                ["Second", "existing", "png"],
+            ],
+        };
+        const bytes = await packedMain(JSON.stringify({ type: "risuModule", module: source }));
+        const realFetch = server.current.fetch.bind(server.current);
+        const answer = { assetKeys: ["assets/stored.png"], assetCount: 2, assetsWritten: 1, assetsSkipped: 0 };
+        const fetch = vi.spyOn(server.current, "fetch").mockImplementation((url, init) => {
+            if (url !== "/api/import/module") return realFetch(url, init);
+            return Promise.resolve(new Response(ndjson(answer)));
+        });
+        const module = await modules.importModuleFile(new Blob([new Uint8Array(bytes)]));
+        expect(module?.assets).toEqual([
+            ["First", "assets/stored.png", "jpg"],
+            ["Second", "existing", "png"],
+        ]);
+        const request = fetch.mock.calls.find(([url]) => url === "/api/import/module")!;
+        expect(new Headers((request[1] as RequestInit).headers).get("x-risu-module-result")).toBe("asset-keys");
     });
 
     it("importModuleFile takes the server's keys into copies of the file's tuples, keeping a pair's and an extended tuple's shape; the stored list is frozen", async () => {

@@ -366,8 +366,8 @@ export function stripImportedModuleMcp(module: { mcp?: unknown }): boolean {
  * after decoding, with a notice deferred to `addImportedModule` after a confirmed save. Before anything
  * is sent, the low-level access question is asked and `prepareModuleImport` runs. Then the file
  * itself is uploaded (`importModuleOverServer`, its progress in a cancellable wait), and only the
- * stored assets' keys (`assets[i][1]`) are copied from the server's module into the prepared one; a
- * server module with another asset count is `noData`. Returns the prepared module under a fresh
+ * stored assets' keys (`assets[i][1]`) are copied into the prepared module. A result with another
+ * asset count is `noData`. Returns the prepared module under a fresh
  * id, or null when nothing is to be added: a question was declined, or the failure is already
  * alerted.
  */
@@ -400,7 +400,7 @@ export async function importModuleFile(file: Blob): Promise<RisuModule | null> {
         alertServerImportError(error, moduleImportErrorMessage(error));
         return null;
     }
-    if (!copyStoredKeys(module, stored.module)) {
+    if (!copyStoredKeys(module, stored)) {
         console.error("[Module import] The server's module does not match the file's asset list");
         alertError(language.errors.noData);
         return null;
@@ -426,22 +426,22 @@ async function readModuleFileMain(file: Blob): Promise<RisuModule> {
     return decodeModuleMain(main);
 }
 
-/**
- * Copies each asset's stored key (`assets[i][1]`) from the server's copy of the module into `module`.
- * False, copying nothing, unless both asset lists have the same length (a missing list counts as an
- * empty one) and every entry of the server's is a list.
- */
-function copyStoredKeys(module: RisuModule, stored: RisuModule): boolean {
+/** Match the local list before copying any keys. Older servers send all tuples, including metadata-only entries. */
+function copyStoredKeys(module: RisuModule, stored: ModuleImportResult): boolean {
     const local = module.assets ?? [];
-    const answer: unknown = stored.assets ?? [];
-    if (!Array.isArray(answer) || answer.length !== local.length || !answer.every((entry) => Array.isArray(entry))) {
-        return false;
+    let keys: string[];
+    if ("assetKeys" in stored) {
+        if (stored.assetCount !== local.length) return false;
+        keys = stored.assetKeys;
+    } else {
+        const answer = stored.module.assets ?? [];
+        if (!Array.isArray(answer) || answer.length !== local.length || !answer.every(Array.isArray)) return false;
+        keys = answer.map((entry) => entry[1]);
     }
-    // An absent list stays absent (the server's is empty then).
     if (module.assets) {
         module.assets = local.map((asset, index) => {
             const filled: [string, string, string] = [...asset];
-            filled[1] = (answer as unknown[][])[index][1] as string;
+            if (index < keys.length) filled[1] = keys[index];
             return filled;
         });
     }
