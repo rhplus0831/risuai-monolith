@@ -8,6 +8,7 @@ import { LLMFormat } from "../../../shared/llm.ts";
 import type { GenerationContext } from "../../../shared/jobs.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
+import { readChatBindingState } from "../jobs/chatBinding.ts";
 import { jobMemoryBlockingReason } from "../prompt/runner.ts";
 import { loadJobScope, refreshChat, resolveScopeMemoryModel } from "../jobs/jobScope.ts";
 
@@ -90,6 +91,24 @@ afterEach(() => {
 });
 
 const ids = (scope: ReturnType<typeof loadJobScope>) => scope.db.characters.map((entry) => entry.chaId).sort();
+
+it("reuses the binding records of a synchronous lookup and reloads any changed list", () => {
+    const h = (current = harness());
+    const { records } = readChatBindingState(h.store, h.kinds, h.context);
+    const lists = new Set(records.map((record) => record.kind));
+    const reads = vi.spyOn(h.store, "readKinds");
+    const load = () => loadJobScope(h.store, h.kinds, h.context, { bindingRecords: records });
+    const readLists = () =>
+        reads.mock.calls.flatMap(([kinds]) => kinds.map((kind) => kind.name).filter((name) => lists.has(name)));
+    const initial = load();
+    expect(readLists()).toEqual([]);
+    const personas = h.kinds.get("personas")!;
+    const record = h.store.get(personas, "main")!;
+    h.store.put(personas, "main", [{ ...initial.effectivePersona, name: "Changed" }], record.revision);
+    expect(load().effectivePersona.name).toBe("Changed");
+    expect(initial.effectivePersona.name).not.toBe("Changed");
+    expect(readLists()).toEqual(["personas"]);
+});
 
 describe("the characters of a job's scope", () => {
     it("reads the archived owner, the named speaker, the chat's speakers, and the extras", () => {

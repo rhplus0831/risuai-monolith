@@ -299,14 +299,16 @@ export function loadJobScope(
         metadataOnly?: boolean;
         /** A `chatMeta` read from this synchronous operation, reused only with `metadataOnly`. */
         chatMetadata?: ChatRecord;
+        /** Detached lists from a binding lookup in the same operation, consumed once like admission. */
+        bindingRecords?: readonly CharacterRead[];
         admission?: AdmissionSnapshot;
     } = {},
 ): JobScope {
     const charactersKind = kindOf(kinds, RESOURCE_KIND.characters);
     const admission = options.admission?.epoch === store.epoch() ? options.admission : undefined;
     const cached = new Map(
-        admission?.records
-            .filter((record) => store.revisionOf(kindOf(kinds, record.kind), record.id) === record.revision)
+        (admission?.records ?? options.bindingRecords)
+            ?.filter((record) => store.revisionOf(kindOf(kinds, record.kind), record.id) === record.revision)
             .map((record) => [record.kind, record]),
     );
     const read = store.readKinds(
