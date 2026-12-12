@@ -1,5 +1,5 @@
 import { LLMFormat, type LLMModel } from "../llm.ts";
-import type { MultiModal } from "../openai.ts";
+import type { MultiModal, OpenAIChat } from "../openai.ts";
 
 /**
  * Image token estimates. `IMAGE_RULES` holds the model- and detail-dependent OpenAI tile and patch rules, matched by
@@ -75,15 +75,27 @@ const IMAGE_RULES: ReadonlyArray<{ model: RegExp; rule: ImageRule }> = [
     },
 ];
 
+/** The selected adapter controls which roles send images, even for a profile that overrides its catalogue format. */
+export function imageTokenModel(
+    model: LLMModel,
+    profile: { customAPIFormat: LLMFormat; ollamaRequestFormat: LLMFormat },
+): LLMModel {
+    if (model.id === "reverse_proxy") return { ...model, format: profile.customAPIFormat };
+    if (model.id === "ollama-cloud") return { ...model, format: profile.ollamaRequestFormat };
+    return model;
+}
+
 /** These formats send image `detail` through the OpenAI Chat or Responses adapters. */
-function sendsImageDetail(format: LLMFormat): boolean {
-    return (
-        format === LLMFormat.OpenAICompatible ||
-        format === LLMFormat.OpenAIResponseAPI ||
-        format === LLMFormat.Mistral ||
-        format === LLMFormat.NanoGPT ||
-        format === LLMFormat.NanoGPTResponses
-    );
+function openAIImageAdapter(format: LLMFormat) {
+    switch (format) {
+        case LLMFormat.OpenAICompatible:
+        case LLMFormat.Mistral:
+        case LLMFormat.NanoGPT:
+            return "chat";
+        case LLMFormat.OpenAIResponseAPI:
+        case LLMFormat.NanoGPTResponses:
+            return "responses";
+    }
 }
 
 function fitWithin(width: number, height: number, maxDimension: number): [number, number] {
@@ -128,12 +140,15 @@ export function imageTokens(
     model: LLMModel | undefined,
     requestModel: string | undefined,
     quality: string | undefined,
+    role: OpenAIChat["role"] = "user",
 ): number {
+    const adapter = model && openAIImageAdapter(model.format);
+    if (adapter && role !== "user" && !(adapter === "responses" && role === "system")) return 0;
     const wireId = (requestModel ?? model?.internalID ?? model?.id ?? "").replace(/^openai\//, "");
     // Explicit fallback for every unknown wire id, including other vendors and custom models.
     const rule = IMAGE_RULES.find(({ model }) => model.test(wireId))?.rule ?? GPT4O_RULE;
     // The app treats auto/unspecified as high. Formats without detail always count as high.
-    const detail = quality === "low" && sendsImageDetail(model?.format ?? LLMFormat.OpenAICompatible) ? "low" : "high";
+    const detail = quality === "low" && (!model || adapter) ? "low" : "high";
     let { width = DEFAULT_IMAGE_SIZE, height = DEFAULT_IMAGE_SIZE } = image;
     // Missing (or invalid) dimensions represent a 512x512 image, not zero tiles/patches.
     if (

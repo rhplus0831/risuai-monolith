@@ -4,6 +4,8 @@ import { LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
 import { ChatTokenCounter, type ChatTokenHost } from "../../../shared/prompt/chatTokens.ts";
+import { mainModelOf } from "../llm/settings.ts";
+import { jobSpec, makeRecords } from "./llmRequestsHarness.ts";
 
 describe("ChatTokenCounter image rules", () => {
     const image = (width?: number, height?: number): MultiModal => ({ type: "image", base64: "", width, height });
@@ -112,6 +114,37 @@ describe("ChatTokenCounter image rules", () => {
             expect(counter(model, "low").tokenizeMultiModal(image(1024, 1024)), name).toBe(
                 withDetail.includes(format) ? 85 : 765,
             );
+        }
+    });
+
+    it("counts user images in OpenAI Chat and Responses, plus system images in Responses", async () => {
+        const message = { content: "abc", multimodals: [image()] };
+        for (const [format, system] of [
+            [LLMFormat.OpenAICompatible, 0],
+            [LLMFormat.Mistral, 0],
+            [LLMFormat.NanoGPT, 0],
+            [LLMFormat.OpenAIResponseAPI, 255],
+            [LLMFormat.NanoGPTResponses, 255],
+        ] as const) {
+            const tokens = counter({ ...resolveModelInfo("gpt4o"), format });
+            expect(await tokens.tokenizeChat({ ...message, role: "user" })).toBe(6 + 255);
+            expect(await tokens.tokenizeChat({ ...message, role: "assistant" })).toBe(6);
+            expect(await tokens.tokenizeChat({ ...message, role: "system" })).toBe(6 + system);
+        }
+    });
+
+    it("uses the configured adapter for reverse proxy and Ollama Cloud image roles", async () => {
+        for (const preset of [
+            { aiModel: "reverse_proxy", customAPIFormat: LLMFormat.Anthropic },
+            { aiModel: "ollama-cloud", ollamaRequestFormat: LLMFormat.OpenAICompatible },
+        ]) {
+            const model = mainModelOf(jobSpec(makeRecords({ preset })).spec.loaded.db);
+            const charge = await counter(model).tokenizeChat({
+                role: "assistant",
+                content: "abc",
+                multimodals: [image()],
+            });
+            expect(charge).toBe(preset.aiModel === "reverse_proxy" ? 6 + 255 : 6);
         }
     });
 

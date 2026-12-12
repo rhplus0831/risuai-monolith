@@ -108,6 +108,8 @@
   `context.tokenizer`, a job's `tokenScopeFor`), so token biases and bans of a per-call request use the main model's
   tokenizer (translation sends none). Google supplies only counts. With `googleCloud` selected, `encode` uses the local
   `gemmaSentencePiece` fallback for token ids, including biases and strong bans.
+- For supported images, `ChatTokenCounter` charges OpenAI Chat formats for user images only. Responses formats also
+  count system images. `imageTokenModel` follows the adapter selected on reverse proxy and Ollama Cloud profiles.
 
 ## Recipes
 

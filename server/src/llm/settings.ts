@@ -3,6 +3,7 @@ import type { Credential, CredentialType, Database, ModelPreset } from "../../..
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import { PERSONA_DEFAULTS } from "../../../shared/personas.ts";
+import { imageTokenModel } from "../../../shared/prompt/imageTokens.ts";
 import { PERSONA_ROOT_ALIASES, type PromptPresetField } from "../../../shared/presets.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { FORWARDED_MODEL_PRESET_KEYS, forwardPresetRoots, SECTION_FIELDS } from "../../../shared/sections.ts";
@@ -351,14 +352,15 @@ export function loadStoredSecrets(store: ResourceStore, kinds: ResourceKindRegis
     return collectSecrets(db as Partial<RequestDb>);
 }
 
-/** The main model (`db.aiModel`) in the catalogue, the custom models, and the custom flags. */
+/** The main model for token counting, with the profile's format and image capabilities. */
 export function mainModelOf(db: RequestDb): LLMModel {
-    return resolveModelInfo(db.aiModel ?? "", {
+    const model = resolveModelInfo(db.aiModel ?? "", {
         enableCustomFlags: db.enableCustomFlags,
         customFlags: db.customFlags,
         customModels: db.customModels,
         pluginModels: db.pluginModels,
     });
+    return imageTokenModel(model, db);
 }
 
 /**

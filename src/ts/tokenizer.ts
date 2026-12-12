@@ -16,6 +16,7 @@ import { authFetch } from "./storage/serverAuth";
 import { LRUMap } from "mnemonist";
 import { tokenizerIdentityKey, type TabTokenScope } from "../../shared/tokenizerChoice.ts";
 import { ChatTokenCounter } from "../../shared/prompt/chatTokens.ts";
+import { imageTokenModel } from "../../shared/prompt/imageTokens.ts";
 
 /**
  * The tab's token counts. On-screen counts go through the authenticated `/api/tokens/count` route and playground ids
@@ -366,7 +367,7 @@ export class ChatTokenizer extends ChatTokenCounter {
         super(chatAdditionalTokens, useName, {
             count: (text) => countTokens(text),
             supportsInlayImage,
-            mainModel: () => getModelInfoForMode("model"),
+            mainModel: () => imageTokenModel(getModelInfoForMode("model"), activeMainProfile),
             requestModel: () => {
                 const model = getModelInfoForMode("model");
                 if (model.id === "openrouter") return activeMainProfile.openrouterRequestModel;

@@ -56,7 +56,7 @@ export class ChatTokenCounter {
         }
         if (data.multimodals && data.multimodals.length > 0) {
             for (const multimodal of data.multimodals) {
-                tokens += await this.tokenizeMultiModal(multimodal);
+                tokens += this.tokenizeMultiModal(multimodal, data.role);
             }
         }
         if (data.thoughts && data.thoughts.length > 0 && args.countThoughts) {
@@ -74,13 +74,19 @@ export class ChatTokenCounter {
         return tokens;
     }
 
-    tokenizeMultiModal(data: MultiModal) {
+    tokenizeMultiModal(data: MultiModal, role: OpenAIChat["role"] = "user") {
         if (!this.host.supportsInlayImage()) {
             return this.chatAdditionalTokens;
         }
         if (data.type !== "image") {
             return NON_IMAGE_TOKENS;
         }
-        return imageTokens(data, this.host.mainModel?.(), this.host.requestModel?.(), this.host.gptVisionQuality());
+        return imageTokens(
+            data,
+            this.host.mainModel?.(),
+            this.host.requestModel?.(),
+            this.host.gptVisionQuality(),
+            role,
+        );
     }
 }

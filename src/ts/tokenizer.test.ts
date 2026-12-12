@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { LLMTokenizer } from "../../shared/llm";
+import { LLMFlags, LLMFormat, LLMTokenizer } from "../../shared/llm";
 import { DEFAULT_MODEL_PROFILE_ID, normalizeModelPreset, normalizeModelProfile } from "../../shared/presets";
 import type { TabTokenScope } from "../../shared/tokenizerChoice";
 import { getModelInfo } from "./model/modellist";
@@ -489,6 +489,27 @@ describe("ChatTokenizer", () => {
         activeMainProfile.nanogptRequestModel = "openai/gpt-5.5";
         activeMainProfile.modelId = "nanogpt";
         expect(counter.tokenizeMultiModal(image)).toBe(308);
+    });
+
+    it("counts assistant images according to the active proxy's adapter", async () => {
+        activeMainProfile.modelId = "reverse_proxy";
+        activeMainProfile.enableCustomFlags = true;
+        activeMainProfile.customFlags = [LLMFlags.hasImageInput];
+        const counter = new ChatTokenizer(3, "noName");
+        const message = {
+            role: "assistant" as const,
+            content: "test",
+            multimodals: [{ type: "image" as const, base64: "" }],
+        };
+        for (const [format, cost] of [
+            [LLMFormat.OpenAICompatible, 0],
+            [LLMFormat.Anthropic, 255],
+        ] as const) {
+            activeMainProfile.customAPIFormat = format;
+            const count = counter.tokenizeChat(message);
+            await vi.runAllTimersAsync();
+            expect(await count).toBe(1 + 3 + cost);
+        }
     });
 
     it("keeps the shared arithmetic over server counts, names, thoughts, and unsupported images", async () => {
