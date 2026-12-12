@@ -88,6 +88,15 @@ it("limits selected story rounds to the number of requested IDs", async () => {
 
 const initialCoverage = { revision, events: [{ id: "newest" }], runs: [], next: 7, runsNext: 0 };
 
+it("discards runs supplied by an older server and keeps only the Timeline event window", async () => {
+    const run = { id: "unrecorded", result: "failed", messageIds: ["m1"] };
+    authFetch.mockResolvedValueOnce(Response.json({ ...initialCoverage, runs: [run], runsNext: 1 }));
+
+    const result = await readStructuredMemoryCoverageWindow(ref, { direction: "desc", limit: 1, eventsOnly: true });
+    expect(authFetch).toHaveBeenCalledOnce();
+    expect(result).toEqual({ outcome: "ok", value: { ...initialCoverage, runsNext: null } });
+});
+
 it("collects windowed coverage run pages and preserves the first event cursor", async () => {
     const first = { id: "first-run", result: "failed", messageIds: ["m1"] };
     const last = { id: "last-run", result: "failed", messageIds: ["m2"] };

@@ -6,6 +6,7 @@ import { language } from "src/lang";
 import { alertConfirm, alertToast } from "src/ts/alert";
 import { authFetch } from "src/ts/storage/serverAuth";
 import { runServerJob } from "src/ts/process/serverCommands";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { selectChat } from "src/ts/storage/chatStore.svelte";
@@ -67,7 +68,17 @@ function open(overrides = {}) {
 beforeEach(() => {
     vi.useFakeTimers();
     installFlatDatabaseWithChats({
-        characters: [{ chaId: "c", name: "C", type: "character", chats: [{ id: "k", message: [] }] }],
+        characters: [
+            {
+                chaId: "c",
+                name: "C",
+                type: "character",
+                chats: [
+                    { id: "k", message: [] },
+                    { id: "other", message: [] },
+                ],
+            },
+        ],
     });
     selectCharacter(null);
     vi.mocked(alertConfirm).mockReset().mockResolvedValue(false);
@@ -216,18 +227,19 @@ it("tests only an open chat, reports followed and lost results, and renders the 
     expect(authFetch).not.toHaveBeenCalled();
 });
 
-it("shows the test result while refused-page titles load and keeps it visible when those titles cannot be read", async () => {
+it("shows the latest test result while refused-page titles load, fail or arrive from an earlier chat", async () => {
     const id = "aaaaaaaa-0000-4000-8000-000000000000";
-    let resolveContents!: (response: Response) => void;
-    const lookup = new Promise<Response>((resolve) => {
-        resolveContents = resolve;
-    });
-    const fetch = vi.mocked(authFetch).mockReturnValueOnce(lookup);
+    const otherId = "bbbbbbbb-0000-4000-8000-000000000000";
+    const titles = (id: string, title: string) =>
+        Response.json({ revision: "r", pages: [{ id, title }], threads: [], events: [], runs: [] });
+    const previous = deferred<Response>();
+    const current = deferred<Response>();
+    const fetch = vi.mocked(authFetch).mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
     open();
     selectCharacter("c");
     selectChat("c", "k");
     flushSync();
-    vi.mocked(runServerJob).mockResolvedValue({
+    vi.mocked(runServerJob).mockImplementation(async (ref) => ({
         outcome: "started",
         terminal: {
             type: "done",
@@ -237,13 +249,15 @@ it("shows the test result while refused-page titles load and keeps it visible wh
                 kind: "memoryTest",
                 outcome: "recorded",
                 model: "xcustom:::removed",
-                modelName: "Recorded model",
+                modelName: ref?.chatId === "other" ? "New model" : "Recorded model",
                 inputTokens: 19,
                 outputTokens: 1,
-                refused: [{ candidate: { targetId: id }, refusal: "missingTarget" }],
+                refused: [
+                    { candidate: { targetId: ref?.chatId === "other" ? otherId : id }, refusal: "missingTarget" },
+                ],
             },
         },
-    });
+    }));
     const run = () => button("[data-structured-memory-test-run]");
     run().click();
     await settle();
@@ -255,12 +269,24 @@ it("shows the test result while refused-page titles load and keeps it visible wh
     expect(result().textContent).not.toContain("xcustom:::removed");
     expect(result().querySelector(`[title="${id}"]`)?.textContent).toContain(language.structuredMemory.log.deletedPage);
 
-    resolveContents(
-        Response.json({ revision: "r", pages: [{ id, title: "Current page" }], threads: [], events: [], runs: [] }),
-    );
+    selectChat("c", "other");
+    flushSync();
+    run().click();
+    await settle();
+    expect(fetch).toHaveBeenLastCalledWith("/api/memory/structured/c/other", expect.anything());
+    expect(result().textContent).toContain("New model");
+    expect(result().querySelector(`[title="${otherId}"]`)).not.toBeNull();
+
+    current.resolve(titles(otherId, "Current page"));
     await settle();
     expect(result().textContent).toContain("Current page");
-    expect(result().textContent).not.toContain(id);
+    expect(result().textContent).not.toContain(otherId);
+
+    previous.resolve(titles(id, "Older page"));
+    await settle();
+    expect(result().textContent).toContain("New model");
+    expect(result().textContent).toContain("Current page");
+    expect(result().textContent).not.toContain("Older page");
 
     fetch.mockResolvedValueOnce(Response.json({ error: "Unavailable" }, { status: 503 }));
     run().click();
