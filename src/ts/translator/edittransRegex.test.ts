@@ -44,7 +44,6 @@ const apply = (text: string, scripts: customscript[], chatID = -1) => {
 beforeEach(() => {
     activePreset.regex = [];
     parserCalls.length = 0;
-    vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 describe("applyEdittransRegex", () => {
@@ -63,7 +62,9 @@ describe("applyEdittransRegex", () => {
         ).toBe("hello there");
     });
 
-    it("skips a script with an invalid regex and keeps the remaining ones", () => {
+    it("skips a script with an invalid regex and keeps the remaining ones", ({ onTestFinished }) => {
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        onTestFinished(() => error.mockRestore());
         expect(
             apply("hello world", [script({ in: "(unclosed", out: "x" }), script({ in: "world", out: "there" })]),
         ).toBe("hello there");
@@ -78,7 +79,7 @@ describe("applyEdittransRegex", () => {
     });
 
     it("falls back to the u flag when no native flag is left", () => {
-        expect(apply("aaa", [script({ in: "a", out: "b", ableFlag: true, flag: "<cbs>" })])).toBe("baa");
+        expect(apply("😀😀", [script({ in: "\\p{Emoji}", out: "b", ableFlag: true, flag: "<cbs>" })])).toBe("b😀");
     });
 
     it("parses curly braced syntaxes in IN with the cbs flag", () => {

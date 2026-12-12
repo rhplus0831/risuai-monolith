@@ -88,7 +88,7 @@ describe("the script loop", () => {
         expect(run("Hello hello", [script({ in: "hello", out: "hi", ableFlag: true, flag: "ggi z" })]).data).toBe(
             "hi hi",
         );
-        expect(run("aaa", [script({ in: "a", out: "b", ableFlag: true, flag: "z" })]).data).toBe("baa");
+        expect(run("😀😀", [script({ in: "\\p{Emoji}", out: "b", ableFlag: true, flag: "z" })]).data).toBe("b😀");
         // Quirk: an action-only flag leaves an empty flag string, which falls back to `g`, not `u`.
         expect(run("aaa", [script({ in: "a", out: "b", ableFlag: true, flag: "<cbs>" })]).data).toBe("bbb");
         expect(run("aaa", [script({ in: "a", out: "b", flag: "i" })]).data).toBe("bbb");

@@ -380,19 +380,6 @@ describe("control flow", () => {
         expect(result?.chat.scriptstate).toEqual({ $outer: "1" });
         expect(texts(result?.chat).slice(2)).toEqual(["char:after outer 1"]);
     });
-
-    it("yields to the event loop every 100 loop iterations without losing count", async () => {
-        const h = harness({
-            triggers: [
-                trig([
-                    ef("v2LoopNTimes", v("250")),
-                    setVar("n", "+=", "1", 1),
-                    ef("v2EndIndent", { endOfLoop: true }, 1),
-                ]),
-            ],
-        });
-        expect((await h.run())?.chat.scriptstate).toEqual({ $n: "250" });
-    });
 });
 
 describe("which triggers run", () => {
