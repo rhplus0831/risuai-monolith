@@ -491,6 +491,30 @@ it("offers only finite uploaded vibe strengths and refuses an injected invalid s
     expect(JSON.parse(JSON.stringify(config)).InfoExtracted).toBe(0.5);
 });
 
+it("sorts WaveSpeed models by display name, falling back to the model id for a missing name", async () => {
+    vi.mocked(auxFetch.auxFetchJson).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+            code: 200,
+            data: [
+                { model_id: "a", name: "Zulu", type: "text-to-image", base_price: 1 },
+                { model_id: "Middle", type: "image-to-image", base_price: 1 },
+                { name: "Missing id", type: "text-to-image", base_price: 1 },
+                { model_id: "with-loras", name: "Alpha", type: "text-to-image", base_price: 1 },
+            ],
+        },
+    });
+    const { target } = await render();
+    const options = [...target.querySelectorAll<HTMLOptionElement>("option")].filter((option) =>
+        option.textContent.includes("(price:"),
+    );
+    expect(options.map((option) => option.value)).toEqual(["with-loras", "Middle", "a"]);
+    expect(options[1].textContent.trim()).toMatch(/^Middle /);
+    expect(alertError).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+});
+
 describe("reference image uploads", () => {
     const preview = (target: HTMLElement) => target.querySelector<HTMLImageElement>('img[alt="Base Preview"]');
     const upload = (target: HTMLElement) =>
@@ -551,7 +575,18 @@ describe("reference image uploads", () => {
         expect(preview(target)?.getAttribute("src")).toBe("/assets/newer.png");
     });
 
-    it.each(["Delete", "model reset"] as const)(
+    it("keeps a WaveSpeed reference when switching between image-to-image models", async () => {
+        const { selectModel, target } = await waveSpeed();
+        selectModel("another-reference");
+        expect(settings.secrets.wavespeedImage).toMatchObject({
+            reference_mode: "image",
+            reference_image: "assets/current.png",
+            reference_base64image: "AA==",
+        });
+        expect(preview(target)?.getAttribute("src")).toBe("/assets/current.png");
+    });
+
+    it.each(["Delete", "selecting a text-to-image model"] as const)(
         "keeps a WaveSpeed reference clear after %s during a save",
         async (action) => {
             const { target, button, selectModel } = await waveSpeed();
@@ -563,9 +598,10 @@ describe("reference image uploads", () => {
             expect(save).toHaveBeenCalledOnce();
 
             if (action === "Delete") button("Delete").click();
-            else selectModel("another-reference");
+            else selectModel("with-loras");
             savingImage.finish("assets/stale.png");
             await tick();
+            expect(settings.secrets.wavespeedImage.reference_mode).toBe(action === "Delete" ? "image" : "");
             expect(settings.secrets.wavespeedImage.reference_image).toBeUndefined();
             expect(settings.secrets.wavespeedImage.reference_base64image).toBeUndefined();
             expect(preview(target)).toBeNull();

@@ -136,6 +136,8 @@ Pages live in `src/lib/Setting/Pages/`.
   edited.
 - `uploadImage` commits the reference asset ID and base64 in one `batchRecordWrites` call after saving the asset. Each
   slot supersedes its earlier uploads on a new pick or clear, and unmount fences pending commits.
+- Choosing a WaveSpeed text-to-image model clears the reference mode and image and ignores any pending upload's result.
+  Image-to-image models keep the reference. The picker sorts by display name, using the model ID for a missing name.
 - `StorageSettings` (menu 23): its sections read the page's `Storage/storageController.svelte.ts` (via
   `Storage/storageContext.ts`), so polling ends with the page.
 - Storage › Data health (`storage.healthPanel`, `Storage/StorageHealth.svelte`) scans and repairs through

@@ -216,7 +216,12 @@
 
             // Filter, transform, and sort models by name
             const filteredModels: WavespeedModel[] = responseData.data
-                .filter((model: any) => model.type === "text-to-image" || model.type === "image-to-image")
+                .filter(
+                    (model: any) =>
+                        typeof model?.model_id === "string" &&
+                        model.model_id.trim() !== "" &&
+                        (model.type === "text-to-image" || model.type === "image-to-image"),
+                )
                 .map((model: any) => {
                     // Check if model supports LoRAs
                     const supportsLoras =
@@ -226,14 +231,14 @@
 
                     return {
                         model_id: model.model_id,
-                        name: model.name,
+                        name: typeof model.name === "string" && model.name.trim() ? model.name : model.model_id,
                         base_price: model.base_price,
                         type: model.type,
                         supportsImageInput: model.type === "image-to-image",
                         supportsLoras: supportsLoras,
                     };
                 })
-                .sort((a, b) => a.name.localeCompare(b.model_id));
+                .sort((a, b) => a.name.localeCompare(b.name));
 
             wavespeedModels = filteredModels;
             alertNormal(`Successfully loaded ${filteredModels.length} models`);
@@ -251,7 +256,7 @@
         const selectedModel = wavespeedModels.find((m) => m.model_id === settings.secrets.wavespeedImage.model);
 
         // Reset reference_mode for text-to-image models
-        if (selectedModel?.supportsImageInput) {
+        if (selectedModel?.supportsImageInput === false) {
             settings.secrets.wavespeedImage.reference_mode = "";
             clearWavespeedReferenceImage();
         }
