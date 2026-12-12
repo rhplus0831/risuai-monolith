@@ -325,11 +325,10 @@ export type ChatRowsReadResult =
     | { characterId: string; id: string; revision: string | null; moved: true };
 
 /**
- * What one answer of `POST /api/resources/read` is charged at most, for a client that sent
- * `continue: true`: stored bytes (a record's text, a chat's metadata and message rows, a collection's
- * order and chats, a summary collection's order and stored projections, or named rows and metadata),
- * not the bytes on the wire. A soft budget: an answer's first group is served whatever its size, so nothing grows past
- * being readable.
+ * The soft budget for `POST /api/resources/read` with `continue: true` or at least one chat window.
+ * It charges stored bytes (a record's text, a chat's metadata and message rows, a collection's
+ * order and chats, a summary collection's order and stored projections, or named rows and metadata).
+ * The first group is served whatever its size so it stays readable.
  */
 export const MAX_READ_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -353,18 +352,16 @@ export type ResourceReadEntries = {
 };
 
 /**
- * The body of `POST /api/resources/read`. `continue: true` says the client re-sends what an answer
- * leaves `unanswered`. Without it the answer is whole: an older open tab takes an entry absent from
- * an answer for an entry absent from the server.
+ * The body of `POST /api/resources/read`. With `continue: true` or any `chatWindows` entry the client
+ * must re-send what an answer leaves `unanswered`. Otherwise the server answers in full because
+ * older tabs treat an absent entry as a deletion.
  */
 export type ResourceReadRequest = Partial<ResourceReadEntries> & { continue?: boolean };
 
 /**
- * The answer as the route sends it: `ResourceReadRefsResult`, each entry listed once, plus `unanswered`
- * when `continue: true` met the budget. `unanswered` names what was left out, in the request's
- * shapes and with every list present. A character's record and its two collection entries are served
- * or left out together; every other entry, including a chatRows entry, stands alone. A client
- * re-sends the lists as they are.
+ * The route lists each entry once. With `continue: true` or any chat window, it returns the entries
+ * deferred by the budget in `unanswered` for the client to re-send in the same shape. A character's
+ * record and its two collection entries are served or left out together. Every other entry stands alone.
  */
 export type ResourceReadRefsAnswer = ResourceReadRefsResult & { unanswered?: ResourceReadEntries };
 
@@ -605,7 +602,9 @@ export type ChatMetaFields = {
 
 /**
  * A `ChatPatchBody` whose metadata comes by field (`metaFields`; absent: unchanged) instead of whole.
- * A feed entry carries it when the whole metadata would pass `MAX_FEED_PATCH_BYTES`.
+ * A feed entry can carry a fitting delta when the patch (metadata and rows together) exceeds
+ * `MAX_FEED_PATCH_BYTES` or a targeted metadata write skips reading whole metadata for a chat above
+ * `SMALL_FEED_PATCH_BYTES`. A qualifying `rowDelta` takes precedence.
  */
 export type ChatDeltaBody = Omit<ChatPatchBody, "meta"> & { metaFields?: ChatMetaFields };
 

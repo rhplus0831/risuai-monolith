@@ -466,11 +466,10 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
 - `GET /api/resources?kinds=…` (the boot-cache miss path and the boot fallback) and `GET /api/resources/:kind` answer
   whole kinds outside the read budget (no `unanswered`), at a cost that grows with the data. One read must stay one
   committed state for the boot; a paged form would need `unanswered` and has no design yet.
-- The [read budget](#read-budget) is soft: a chat or a collection past 16 MiB answers whole (append groups grow a chat
-  with no lifetime ceiling; the 100 MiB cap is per request), a client without `continue` is answered whole, and the
-  budget charges stored bytes, not wire bytes or heap. Nothing bounds how many large answers are in flight, and
-  `readRefs` and `JSON.stringify` still run on the serving thread. Decision: Server Byte Budgets D2, D3, and Q3,
-  archive.
+- The soft [read budget](#read-budget) charges stored bytes. A first chat or collection can exceed 16 MiB (appends have
+  a 100 MiB per-request cap and no lifetime cap). Reads with neither `continue: true` nor chat windows return in full.
+  The budget leaves wire size, heap use and concurrency uncapped. `readRefs` and `JSON.stringify` run on the serving
+  thread. Decision: Server Byte Budgets D2, D3, and Q3, archive.
 - The change log is bounded by rows ([Store tables](#store-tables)): ids may be 512 UTF-16 units, so 20,000 rows made an
   82 MB database in a 2026-11-05 probe (a few MB with UUID ids), and pruning with `DELETE` leaves the file allocated.
   Size [retained snapshots](server-backups.md#state) and native archives for the log as well. Decision: Found Issues
