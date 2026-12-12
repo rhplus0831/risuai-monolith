@@ -9,6 +9,7 @@ import type {
     ToolDescriptor,
 } from "../../../shared/llm/request.ts";
 import { type CallbackResult, MAX_PROVIDER_TEXT_CHARS } from "../../../shared/jobs.ts";
+import { normalizeProviders } from "../data/normalize/providers.ts";
 import { failureOf } from "../jobs/generationJobs.ts";
 import type { JobChannel } from "../jobs/channel.ts";
 import {
@@ -19,6 +20,7 @@ import {
 } from "../llm/requests.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import { messages } from "../llm/messages.ts";
+import { requestChatDataOuter } from "../llm/outer.ts";
 import { loadRequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { watchFirstByte } from "../llm/transport.ts";
 import { waitFor } from "./testSupport.ts";
@@ -54,6 +56,60 @@ afterEach(() => {
 });
 
 describe("a job's in-process request (runInJob)", () => {
+    it.each([
+        { format: LLMFormat.Anthropic, streaming: true },
+        { format: LLMFormat.GoogleCloud, streaming: true },
+        { format: LLMFormat.GoogleCloud, streaming: false },
+    ])(
+        "retries a failed provider connection for format $format (streaming=$streaming)",
+        async ({ format, streaming }) => {
+            const records = makeRecords({ preset: { customAPIFormat: format } });
+            records.providers = normalizeProviders({ useStreaming: streaming, requestRetrys: 1 });
+            const { spec } = jobSpec(records, { streaming });
+            const { registry, calls } = harness(records, (_call, index) => {
+                if (index === 0) throw new TypeError("fetch failed");
+                const answer = { candidates: [{ content: { parts: [{ text: "done" }] } }] };
+                if (!streaming) return json(answer);
+                return sse([JSON.stringify(format === LLMFormat.Anthropic ? { type: "message_stop" } : answer)]);
+            });
+            const reportRetry = vi.fn();
+            try {
+                const response = await requestChatDataOuter(spec.arg, spec.mode, {
+                    db: spec.loaded.db,
+                    signal: spec.signal,
+                    reportRetry,
+                    attempt: (arg) => registry.runInJob({ ...spec, arg }),
+                });
+                expect(calls).toHaveLength(2);
+                expect(reportRetry).toHaveBeenCalledTimes(1);
+                expect(response.type).toBe(streaming ? "streaming" : "success");
+                if (response.type === "streaming") await response.result.cancel();
+                expect(registry.liveIds()).toEqual([]);
+            } finally {
+                await registry.dispose();
+            }
+        },
+    );
+
+    it("keeps cancellations and permanent provider failures terminal even if fetch throws", async () => {
+        const records = makeRecords({ preset: { customAPIFormat: LLMFormat.GoogleCloud } });
+        for (const error of [
+            new DOMException("cancelled", "AbortError"),
+            Object.assign(new Error("permanent"), { noRetry: true }),
+            Object.assign(new Error("refused"), { status: 403 }),
+        ]) {
+            const { registry, calls } = harness(records, () => {
+                throw error;
+            });
+            try {
+                expect(await registry.runInJob(jobSpec(records).spec)).toMatchObject({ type: "fail", noRetry: true });
+                expect(calls).toHaveLength(1);
+            } finally {
+                await registry.dispose();
+            }
+        }
+    });
+
     it("sends the stored key, keeps a model's answer as it is, and redacts a failure's text and the exchanges it reports (a job has no tab log)", async () => {
         // There is no `requestLog` notice: a job's exchanges reach only the observer, redacted at the
         // write.
@@ -311,6 +367,24 @@ describe("a job's MCP tools (runInJob)", () => {
         expect(job.ended).toEqual([]);
         expect(registry.liveIds()).toEqual([]);
         await registry.dispose();
+    });
+
+    it("does not replay a tool after the Gemini follow-up loses its connection", async () => {
+        const records = makeRecords({ preset: { customAPIFormat: LLMFormat.GoogleCloud } });
+        const tools = jobTools();
+        const { registry, calls } = harness(records, (_call, index) => {
+            if (index > 0) throw new TypeError("fetch failed");
+            const functionCall = { name: "echo", args: { text: "hi" } };
+            return json({ candidates: [{ content: { parts: [{ functionCall }] } }] });
+        });
+        try {
+            const response = await registry.runInJob(spec(records, tools.tools).spec);
+            expect(tools.calls).toHaveLength(1);
+            expect(calls).toHaveLength(2);
+            expect(response).toMatchObject({ type: "fail", noRetry: true });
+        } finally {
+            await registry.dispose();
+        }
     });
 
     it("ends the request and the job at the spent budget, before any tool runs and with no further provider request, buffered and streaming", async () => {

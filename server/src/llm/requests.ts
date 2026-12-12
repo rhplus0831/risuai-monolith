@@ -35,7 +35,7 @@ import { providerCodeOf } from "./providerCode.ts";
 import { requestChatDataMain, type requestDataResponse, requestModelLookup } from "./request.ts";
 import { type LoadedRequestDb, loadRequestDb, loadAuxiliarySecrets, RequestTargetGoneError } from "./settings.ts";
 import { createTransport, type ExchangeDetail, type FetchLogEntry, type TransportOptions } from "./transport.ts";
-import { hasNoRetry } from "./shared.ts";
+import { hasNoRetry, ProviderResponseError } from "./shared.ts";
 import { dedupeToolDescriptors } from "./toolSchemas.ts";
 import type { VertexTokenCache } from "./vertexToken.ts";
 
@@ -835,6 +835,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             }
             return error;
         };
+        let attemptedTool = false;
         const ctx = buildContext({
             loaded: spec.loaded,
             reportRetry: spec.reportRetry,
@@ -851,6 +852,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 // Every tool call a model asks for is charged, also one an adapter answers itself (an
                 // unknown name, arguments that do not parse): the adapters' loops have no bound.
                 attempt: () => {
+                    attemptedTool = true;
                     if (!spec.tools.charge()) {
                         throw endWith(`The job reached its tool call limit (${spec.tools.limit})`, true);
                     }
@@ -1066,7 +1068,14 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             if (spec.signal.aborted) {
                 throw spec.signal.reason ?? new Error("The job ended");
             }
-            return { type: "fail", result: redactor.text(errorText(reason)), noRetry: true };
+            // Only a transient provider failure may restart an attempt. Replaying a tool round
+            // could repeat side effects, so its follow-up retries belong to the adapter.
+            const retryable =
+                !controller.signal.aborted &&
+                !attemptedTool &&
+                reason instanceof ProviderResponseError &&
+                !reason.noRetry;
+            return { type: "fail", result: redactor.text(errorText(reason)), ...(retryable ? {} : { noRetry: true }) };
         };
         /** `failed`, then the cleanup; the provider code is read once the captures are flushed. */
         const failedAndFinalized = (error: unknown): requestDataResponse => {

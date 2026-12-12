@@ -21,6 +21,7 @@
  */
 
 import { providerFetch } from "./providerFetch.ts";
+import { hasNoRetry, providerFailureOptions, ProviderResponseError } from "./shared.ts";
 
 export type FetchLogEntry = {
     body: string;
@@ -144,10 +145,11 @@ function unreachable(url: string, error: unknown, redact: (text: string) => stri
         shown = `${parsed.origin}${parsed.pathname}`;
     } catch {}
     const cause = (error as { cause?: { message?: string } })?.cause?.message;
-    return new Error(
+    return new ProviderResponseError(
         redact(
             `The server could not reach ${shown}: ${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause})` : ""}`,
         ),
+        hasNoRetry(error) ? { noRetry: true } : providerFailureOptions(error),
     );
 }
 
