@@ -490,23 +490,20 @@ describe("a manual trigger job", () => {
     );
 
     it(
-        "asks its questions in order through the channel, and a question not answered ends the job with an error, the earlier immediate writes kept",
+        "asks questions in order and keeps the writes visible when the owner cancels the first question",
         async () => {
-            const chaId = await seedCharacter({
-                triggers: [
-                    trig("ask", [
-                        setVar("before", "=", "1"),
-                        ef("v2GetAlertInput", { display: "Name?", displayType: "value", outputVar: "name" }),
-                        ef("v2GetAlertSelect", {
-                            display: "Pick",
-                            displayType: "value",
-                            ...v("a|b"),
-                            outputVar: "sel",
-                        }),
-                        say("char", "hi {{getvar::name}} {{getvar::sel}}"),
-                    ]),
-                ],
-            });
+            const ask = trig("ask", [
+                setVar("before", "=", "1"),
+                ef("v2GetAlertInput", { display: "Name?", displayType: "value", outputVar: "name" }),
+                ef("v2GetAlertSelect", {
+                    display: "Pick",
+                    displayType: "value",
+                    ...v("a|b"),
+                    outputVar: "sel",
+                }),
+                say("char", "hi {{getvar::name}} {{getvar::sel}}"),
+            ]);
+            const chaId = await seedCharacter({ triggers: [ask] });
             const answered = await runManual(chaId, "ask", {
                 question: (event) => ({ outcome: "answered", value: event.kind === "alertInput" ? "Ada" : "b" }),
             });
@@ -521,15 +518,22 @@ describe("a manual trigger job", () => {
             ]);
             expect(texts(await readChat(chaId)).at(-1)).toBe("char:hi Ada b");
 
-            const unanswered = await runManual(chaId, "ask", { question: () => ({ outcome: "cancelled" }) });
+            const cancelledId = await seedCharacter({ triggers: [ask] });
+            const unanswered = await runManual(cancelledId, "ask", {
+                question: async (event) => {
+                    expect(event.kind).toBe("alertInput");
+                    expect((await readChat(cancelledId)).data.scriptstate?.$before).toBe("1");
+                    return { outcome: "cancelled" };
+                },
+            });
             expect(unanswered.terminal).toMatchObject({
                 type: "error",
                 message: /Trigger: .*alertInput question ended: cancelled/,
                 // A command job's trigger failure is the script's.
                 stage: "script",
             });
-            const chat = await readChat(chaId);
-            expect(texts(chat)).toHaveLength(3);
+            const chat = await readChat(cancelledId);
+            expect(texts(chat)).toEqual(["char:greeting", "user:second"]);
             expect(chat.data.scriptstate.$before).toBe("1");
         },
         SLOW,
