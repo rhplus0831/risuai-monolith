@@ -205,7 +205,7 @@ function prepareLuaTask(task: LuaTask): { task: QueuedLuaTask; chars: number } {
 }
 
 function luaFailure(error: string, extra: Partial<LuaRunOutput> = {}): LuaRunOutput {
-    return { res: undefined, stopSending: false, error, cpuMs: 0, memory: { used: 0, max: 0 }, ...extra };
+    return { res: undefined, stopSending: false, error, cpuMs: 0, ...extra };
 }
 
 function errorMessage(error: unknown): string {
@@ -607,7 +607,7 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         };
         watch(slot, task, task.cpuMs + watchdogGraceMs);
         try {
-            post(slot, { type: "lua", taskId: task.taskId, input });
+            post(slot, { type: "lua", taskId: task.taskId, input, includeLogs: !!task.host.log });
         } catch (error) {
             finishLua(task, luaFailure(`Lua task cannot cross to the worker: ${errorMessage(error)}`));
             release(slot);
@@ -941,11 +941,8 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
                     },
                 },
             );
-            if (
-                result.error !== undefined ||
-                typeof result.res !== "string" ||
-                JSON.stringify(result.res).length > MAX_HOST_REPLY_CHARS
-            ) {
+            // The worker checks the encoded result against MAX_RESULT_JSON_CHARS before posting it.
+            if (result.error !== undefined || typeof result.res !== "string") {
                 return {
                     error: result.error ?? "The regex scripts returned no text, or too much",
                     ...(result.aborted ? { aborted: true } : {}),

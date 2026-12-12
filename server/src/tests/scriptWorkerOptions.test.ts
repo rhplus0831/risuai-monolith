@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { LuaFactory } from "wasmoon";
 import { createLuaRuntime, type LuaRunInput } from "../lua/runtime.ts";
 import type { RegexOp, ToWorker } from "../scripts/worker.ts";
 import { createScriptWorkerPool, type LuaHost, type LuaTask } from "../scripts/workerPool.ts";
@@ -116,6 +117,41 @@ describe("a pool's configured default limits", () => {
         expect(named.inputs.map((posted) => posted.cpuMs)).toEqual([888]);
     });
 
+    it("only posts print and log lines for a task with a log sink", async () => {
+        const messages = vi.spyOn(Worker.prototype, "emit");
+        const lines = () =>
+            messages.mock.calls.filter(([event, payload]) => event === "message" && payload?.type === "log").length;
+        try {
+            const input = task('print("one") function probe() log("two") return "ok" end');
+            const quiet = await pool.runLua(input);
+            const silentPosts = lines();
+            const logged: string[] = [];
+            const loud = await pool.runLua(input, { host: { log: (value) => logged.push(value) } });
+            expect([quiet.res, loud.res]).toEqual(["ok", "ok"]);
+            expect(logged).toEqual(["one", '"two"']);
+            expect({ silentPosts, sinkPosts: lines() - silentPosts }).toEqual({ silentPosts: 0, sinkPosts: 2 });
+        } finally {
+            messages.mockRestore();
+        }
+    });
+
+    it("accepts regex text without serializing the worker's bounded result again", async () => {
+        const host = { parse: (text: string) => text, repeatBack: () => "", effect: () => {} };
+        const data = 'a "quoted" line';
+        const encode = vi.spyOn(JSON, "stringify");
+        try {
+            const result = await pool.runScripts(
+                { data, scripts: [], mode: "editprocess", chatID: 1, identity },
+                { host },
+            );
+            const resultEncodes = encode.mock.calls.filter(([value]) => value === data).length;
+            expect(result).toEqual({ data });
+            expect(resultEncodes).toBe(0);
+        } finally {
+            encode.mockRestore();
+        }
+    });
+
     it("a regex is armed with regexDeadlineMs unless it names a deadline, and a run's spawned regex with regexDeadlineMs", async () => {
         const defaulted = await armedDelays(() => pool.regex(SANE));
         expect(defaulted.result).toEqual({ value: true });
@@ -153,6 +189,33 @@ describe("a pool's configured default limits", () => {
         expect(second).toEqual({ totalMs: LUA_BUDGET_MS, usedMs: 0, reservedMs: 0 });
     });
 });
+
+it(
+    "prepares just one engine on concurrent warm calls and replaces it once after each run",
+    async () => {
+        const runtime = createLuaRuntime({
+            jsonLua: readFileSync(path.join(REPO_ROOT, "public/lua/json.lua"), "utf8"),
+        });
+        const boots = vi.spyOn(LuaFactory.prototype, "createEngine");
+        try {
+            await Promise.all([runtime.warm(), runtime.warm()]);
+            const counts = [boots.mock.calls.length];
+            for (let i = 0; i < 2; i++) {
+                const result = await runtime.run(
+                    { identity, mode: "probe", cpuMs: LONG_MS, code: "function probe() n = (n or 0) + 1 return n end" },
+                    { aborted: () => false, log: () => {}, callAsync: async () => null, callSync: () => null },
+                );
+                expect(result.res).toBe(1);
+                await runtime.warm();
+                counts.push(boots.mock.calls.length);
+            }
+            expect(counts).toEqual([1, 2, 3]);
+        } finally {
+            boots.mockRestore();
+        }
+    },
+    BOOT_TIMEOUT_MS,
+);
 
 describe("the edit hook payload", () => {
     const pool = createScriptWorkerPool({

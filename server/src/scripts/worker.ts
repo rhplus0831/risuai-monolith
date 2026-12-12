@@ -62,7 +62,7 @@ export type RegexOpResult =
     { value: boolean | RegexMatch | null | string[] | RegexMatch[] } | { error: string; timedOut?: boolean };
 
 export type ToWorker =
-    | { type: "lua"; taskId: number; input: LuaRunInput }
+    | { type: "lua"; taskId: number; input: LuaRunInput; includeLogs: boolean }
     | { type: "regex"; taskId: number; op: RegexOp }
     | { type: "abort"; taskId: number }
     | { type: "hostResult"; callId: number; ok: true; value: unknown }
@@ -254,11 +254,10 @@ if (parentPort) {
             ...(error !== null ? { error } : {}),
             ...(aborted ? { aborted: true } : {}),
             cpuMs: Math.round(performance.now() - start),
-            memory: { used: 0, max: 0 },
         };
     };
 
-    const runLua = async (taskId: number, input: LuaRunInput) => {
+    const runLua = async ({ taskId, input, includeLogs }: Extract<ToWorker, { type: "lua" }>) => {
         const run = { controller: new AbortController(), callIds: new Set<number>() };
         runs.set(taskId, run);
         let result: LuaRunOutput;
@@ -268,7 +267,7 @@ if (parentPort) {
                     ? runScripts(taskId, input)
                     : await runtime.run(input, {
                           aborted: () => run.controller.signal.aborted || abortedByMain(taskId),
-                          log: (value) => post({ type: "log", taskId, value }),
+                          log: includeLogs ? (value) => post({ type: "log", taskId, value }) : () => {},
                           callSync: (name, args, access) => callSync(taskId, name, args, access),
                           callAsync: (name, args, access) =>
                               new Promise((resolve, reject) => {
@@ -284,7 +283,6 @@ if (parentPort) {
                 stopSending: false,
                 error: errorMessage(error),
                 cpuMs: 0,
-                memory: { used: 0, max: 0 },
             };
         } finally {
             // An unawaited host call does not outlive its run: its late answer is dropped.
@@ -303,7 +301,7 @@ if (parentPort) {
     port.on("message", (message: ToWorker) => {
         switch (message.type) {
             case "lua":
-                void runLua(message.taskId, message.input);
+                void runLua(message);
                 break;
             case "regex": {
                 const start = performance.now();

@@ -603,7 +603,6 @@ describe("the transform snapshot's memory budget", () => {
             res: "한".repeat(174763),
             stopSending: false,
             cpuMs: 0,
-            memory: { used: 0, max: 0 },
         });
         const request = h.request("large", { mode: "editdisplay", handlers: "display" }, "short");
         const service = createTransformService(h.deps);
@@ -632,7 +631,6 @@ describe("the transform snapshot's memory budget", () => {
             res: "tiny",
             stopSending: false,
             cpuMs: 0,
-            memory: { used: 0, max: 0 },
         });
         const request = h.request("source", {
             mode: "editdisplay",

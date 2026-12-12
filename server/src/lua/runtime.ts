@@ -31,7 +31,6 @@ export const MAX_LOG_MESSAGE_CHARS = 64 * 1024;
 export const MAX_LOG_CHARS_PER_RUN = 1024 * 1024;
 export const MAX_RESULT_JSON_CHARS = 16 * 1024 * 1024;
 export const LUA_BUDGET_MESSAGE = "Lua CPU budget exceeded (timeout)";
-const PREPARED_ENGINE_TARGET = 2;
 const HOOK_INSTRUCTION_COUNT = 1000;
 const LUA_MASK_COUNT = 8;
 
@@ -75,7 +74,6 @@ export type LuaRunOutput = {
     timedOut?: boolean;
     aborted?: boolean;
     cpuMs: number;
-    memory: { used: number; max: number };
 };
 
 export type LuaRunHooks = {
@@ -524,14 +522,13 @@ function primitiveIn(name: string, value: unknown): unknown {
     return value;
 }
 
-/** One worker's runtime: a factory with `json.lua` mounted and a pool of prepared one-use engines. */
+/** One worker's runtime: a factory with `json.lua` mounted and one prepared single-use engine. */
 export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCaps; prepareCpuMs?: number }) {
     const sleepCaps = options.sleepCaps ?? { perCallMs: MAX_SLEEP_MS, perRunMs: MAX_TOTAL_SLEEP_MS };
     const prepareCpuMs = options.prepareCpuMs ?? DEFAULT_LUA_CPU_MS;
     let factoryPromise: Promise<LuaFactory> | null = null;
-    const prepared: PreparedEngine[] = [];
-    // Pending while an engine boots; a run does not start while it is held, and no boot overlaps a run.
-    let bootGate: Promise<void> | null = null;
+    // Both warm-up and the next run wait for the same boot. No boot overlaps user code.
+    let prepared: Promise<PreparedEngine | null> | null = null;
     let running = false;
     // What the hook charges: the active run's budget, or a boot's while an engine prepares.
     let current: Budget | null = null;
@@ -609,27 +606,19 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
     }
 
     function refill(): void {
-        if (running || bootGate || prepared.length >= PREPARED_ENGINE_TARGET) {
-            return;
-        }
-        bootGate = (async () => {
-            try {
-                while (prepared.length < PREPARED_ENGINE_TARGET && !running) {
-                    prepared.push(await createPrepared());
-                }
-            } catch {
+        if (!running && !prepared) {
+            prepared = createPrepared().catch(() => {
                 // A failed boot leaves the next run to boot its own engine.
-            } finally {
-                bootGate = null;
-            }
-        })();
+                prepared = null;
+                return null;
+            });
+        }
     }
 
     async function acquire(): Promise<PreparedEngine> {
-        while (bootGate) {
-            await bootGate;
-        }
-        return prepared.shift() ?? (await createPrepared());
+        const ready = await prepared;
+        prepared = null;
+        return ready ?? createPrepared();
     }
 
     async function run(input: LuaRunInput, hooks: LuaRunHooks): Promise<LuaRunOutput> {
@@ -654,7 +643,6 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
             res: undefined,
             stopSending: false,
             cpuMs: 0,
-            memory: { used: 0, max: LUA_MEMORY_MAX_BYTES },
         };
         // The worker reports engine errors outside the run's awaits here.
         const faulted = new Promise<never>((_, reject) => {
@@ -731,7 +719,6 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
                 }
             }
             if (engine) {
-                result.memory.used = engine.global.getMemoryUsed();
                 try {
                     // One run per engine: closing it, never returning it, keeps runs isolated.
                     engine.global.close();
@@ -745,12 +732,10 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
     }
 
     return {
-        /** Boots the prepared engines ahead of the first run. */
+        /** Boots one engine ahead of the first run. */
         warm: async (): Promise<void> => {
             refill();
-            while (bootGate) {
-                await bootGate;
-            }
+            await prepared;
         },
         run,
         /** Charges nothing for `ms` of the active run's busy time (a regex its host call spawned). */
