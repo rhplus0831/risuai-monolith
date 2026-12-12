@@ -379,6 +379,8 @@ test("compressed transforms survive home and reload, painting stored text before
             .toBe(30);
         await home(page);
         await page.reload();
+        // A document reload can finish before the app has loaded the character list.
+        await page.locator("[data-char-id]").first().waitFor({ state: "visible", timeout: 30_000 });
         await expect(page.locator(`[data-char-id="${ref.chaId}"]`).first()).toBeVisible();
         await settle(page);
 

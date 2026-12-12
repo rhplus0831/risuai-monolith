@@ -145,6 +145,12 @@ async function answerInput(page: Page, prompt: string, value: string) {
     await expect(alert).toBeHidden();
 }
 
+async function openPlugins(page: Page) {
+    await page.goto("/settings/plugins");
+    // Wait for the lazy page before checking whether a particular plugin or folder was restored.
+    await expect(button(page, "New folder")).toBeVisible({ timeout: 30_000 });
+}
+
 function pluginRow(page: Page, name: string) {
     return page.locator('[aria-labelledby="show-params"]').filter({ has: page.getByText(name, { exact: true }) });
 }
@@ -192,7 +198,7 @@ test("Stage 5A: health scans and atomic plugin uninstall remove owned data", asy
         });
 
         await test.step("Remove the plugin and its data in the same response", async () => {
-            await page.goto("/settings/plugins");
+            await openPlugins(page);
             const row = pluginRow(page, name);
             await expect(row).toBeVisible();
             await button(row, "Remove plugin").click();
@@ -570,7 +576,7 @@ test("Stage 5C: preset and plugin folders, character catalog and cross-character
                 kind: "pluginFolders",
                 name: "Utilities",
                 item: { ...plugin, id: plugin.name },
-                open: () => page.goto("/settings/plugins"),
+                open: () => openPlugins(page),
             },
         ] as const;
         for (const { kind, name, item, open } of folders) {
