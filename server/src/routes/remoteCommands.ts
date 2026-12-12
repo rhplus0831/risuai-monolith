@@ -131,7 +131,6 @@ export function registerRemoteCommandRoutes(
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         epoch: () => string;
-        bodyBytes?: number;
     },
 ) {
     const { commands, auth, limiter } = options;
@@ -147,7 +146,7 @@ export function registerRemoteCommandRoutes(
         if (denied) return denied;
         await next();
     };
-    const limitBody = limitedBody(options.bodyBytes ?? MAX_REMOTE_COMMAND_BODY_BYTES);
+    const limitBody = limitedBody(MAX_REMOTE_COMMAND_BODY_BYTES);
     // Called after the last await: a body arriving across a restore must not enter the new epoch.
     function epochMismatch(c: Context<AppEnv>) {
         const epoch = options.epoch();

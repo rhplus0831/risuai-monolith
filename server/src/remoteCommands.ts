@@ -236,7 +236,6 @@ export function createRemoteCommands(options: {
     }
 
     return {
-        sweep,
         /** Immutable retry identity and sender are checked before looking at target availability. */
         post(body: RemoteCommandPostBody): RemoteCommandOutcome<RemoteCommandStatusAnswer> {
             if (closed) return failure(503, "The server is shutting down");

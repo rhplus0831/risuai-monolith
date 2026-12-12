@@ -1,5 +1,5 @@
 import { cleanupStaging, SPACE_CHECK_BYTES, spool } from "../http/spool.ts";
-import { createStagingBudget, type StagingBudget } from "../http/stagingBudget.ts";
+import type { StagingBudget } from "../http/stagingBudget.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { createHash, type Hash, randomUUID } from "node:crypto";
 import { type BigIntStats, type Dirent, mkdirSync, rmSync } from "node:fs";
@@ -15,13 +15,12 @@ import {
     AssetRecordParser,
     MAX_ASSET_BATCH_NAME_BYTES,
     MAX_ASSET_BATCH_RECORDS,
-    MAX_BODY_BYTES,
 } from "../../../shared/assetBatch.ts";
 import { assetExtension, assetMimeType, isActiveAssetExtension } from "../../../shared/assetMime.ts";
 import { decodeFileName, decodeKeyHeader, resolveStorageKey, STORAGE_NAMESPACES } from "../data/storageKey.ts";
 import { mkdirDurable, syncDir } from "../data/durableWrite.ts";
 import { MaintenanceError, type MaintenanceGate } from "../data/snapshots.ts";
-import { assetVerification, contentNameHash, type AssetVerificationOptions } from "../http/assetVerification.ts";
+import { assetVerification, contentNameHash } from "../http/assetVerification.ts";
 import {
     THUMBNAIL_VERSION,
     ThumbnailBusy,
@@ -454,7 +453,7 @@ export function registerStorageRoutes(
     app: Hono<AppEnv>,
     arg: {
         savePath: string;
-        stagingBudget?: StagingBudget;
+        stagingBudget: StagingBudget;
         auth: AuthStore;
         limiter: MiddlewareHandler<AppEnv>;
         maintenance: MaintenanceGate;
@@ -462,15 +461,11 @@ export function registerStorageRoutes(
         thumbnails: ThumbnailService;
         /** Most records of one batch write (default `MAX_ASSET_BATCH_RECORDS`; tests lower it). */
         maxBatchRecords?: number;
-        /** Single-file upload cap, matching the app's streaming limiter (default 100 MiB). */
-        maxWriteBytes?: number;
-        /** Limits for awaited content verification (defaults: four hashes and 256 MiB per request). */
-        missingVerification?: Omit<AssetVerificationOptions, "signal">;
+        /** Single-file upload cap, matching the app's streaming limiter. */
+        maxWriteBytes: number;
     },
 ) {
-    const { savePath, auth, limiter, maintenance, thumbnails, maxBatchRecords } = arg;
-    const maxWriteBytes = arg.maxWriteBytes ?? MAX_BODY_BYTES;
-    const stagingBudget = arg.stagingBudget ?? createStagingBudget(savePath);
+    const { savePath, auth, limiter, maintenance, thumbnails, maxBatchRecords, maxWriteBytes, stagingBudget } = arg;
 
     /** Admits a mutation, or answers 503 while maintenance holds the files. */
     function enterMaintenanceGate(c: Context<AppEnv>): { leave: () => void } | { closed: Response } {
@@ -1070,7 +1065,6 @@ export function registerStorageRoutes(
                 [...files.keys()],
                 async () => {
                     const verified = await assetVerification.verifyFiles([...files.values()], {
-                        ...arg.missingVerification,
                         signal: c.req.raw.signal,
                     });
                     c.req.raw.signal.throwIfAborted();

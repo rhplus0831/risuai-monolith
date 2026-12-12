@@ -21,7 +21,7 @@ type AssetHasher = (handle: FileHandle) => Promise<string>;
 type BoundedAssetHasher = (handle: FileHandle, size: number, signal?: AbortSignal) => Promise<string | null>;
 
 /** Awaited verification's hasher, parallelism, byte budget, and cancellation signal. */
-export type AssetVerificationOptions = {
+type AssetVerificationOptions = {
     hasher?: BoundedAssetHasher;
     concurrency?: number;
     readBudgetBytes?: number;

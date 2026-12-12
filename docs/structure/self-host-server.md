@@ -389,7 +389,8 @@ for runner and timing rules.
   minimal `dist/index.html`, or a reused one for a restart, with injected kinds, clocks, limits, and services.
   `testRestoreRunner` stages a restore in process, so a gate test starts no worker.
 - Remote relay and presence: `pnpm --silent test:agent server/src/tests/{remoteCommands,events}.test.ts`.
-  `remoteCommandOptions` injects the clock and caps through `createTestServer`.
+  `remoteCommandOptions` injects the clock through `createTestServer`. Relay tests set caps directly on
+  `createRemoteCommands`.
 - Boot, auth, limits, and in-process shutdown admission:
   `pnpm --silent test:agent server/src/tests/{app,listenConfig,logLevel,shutdownAdmission}.test.ts`.
 - Health probe, data health, and plugin uninstall:

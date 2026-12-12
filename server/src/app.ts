@@ -137,7 +137,7 @@ import { createPushService, type PushTransport } from "./push/pushService.ts";
 import { createCompletionHolds } from "./push/completionHolds.ts";
 import { createEventSockets } from "./routes/events.ts";
 import { registerHealthRoute } from "./routes/health.ts";
-import { createRemoteCommands, type RemoteCommandLimits } from "./remoteCommands.ts";
+import { createRemoteCommands } from "./remoteCommands.ts";
 import { registerRemoteCommandRoutes } from "./routes/remoteCommands.ts";
 import { REMOTE_COMMANDS_PATH } from "../../shared/remoteCommands.ts";
 import { MEMORY_TASKS_PATH, registerMemoryTaskRoutes } from "./routes/memoryTasks.ts";
@@ -324,18 +324,12 @@ export function createServerContext(options: {
     memoryTasks?: "disabled" | MemoryTaskService;
     /** The context's memory task service: `now` and `limits` replace its clock and caps (`MEMORY_TASK_LIMITS`). */
     memoryTaskOptions?: { now?: () => number; limits?: Partial<MemoryTaskLimits> };
-    /** The process-local command relay's clock and caps (tests). */
-    remoteCommandOptions?: { now?: () => number; limits?: Partial<RemoteCommandLimits> };
+    /** The process-local command relay's clock (tests). */
+    remoteCommandOptions?: { now?: () => number };
     /** The thumbnail encoder loader and generation limits (default 2 running, 32 queued). */
     thumbnailOptions?: ThumbnailOptions;
-    maintenanceIntervalMs?: number;
-    transformersMaxCacheBytes?: number;
     /** Retention scan clocks, grace, chunk yield, disk probe, and timer delays (tests). */
     assetLifecycle?: AssetLifecycleOptions;
-    /** The chat trash purge's clock and timer delays (tests). */
-    chatTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
-    /** Character trash clock (also used for writes/restores) and purge timer delays. */
-    characterTrashPurge?: { now?: () => number; firstRunDelayMs?: number; intervalMs?: number };
     /** The chat history pass's clock, first delay, free-space check, database size, yield, and log (tests). */
     chatHistoryPass?: ChatHistoryPassTestOptions;
     /** Injected lookup/fetch hooks for testing `/proxy2`'s plugin SSRF guard. */
@@ -405,7 +399,6 @@ export function createServerContext(options: {
         file: path.join(savePath, "data", "resources.sqlite"),
         kinds: resourceKinds,
         guard: generationLock,
-        now: options.characterTrashPurge?.now,
         feed: changeFeed,
         synchronous: parseSqliteSynchronous(process.env.RISU_SQLITE_SYNCHRONOUS),
         beforeChatLoss: (characterId, chatId) => chatLossCapture?.beforeChatLoss(characterId, chatId),
@@ -474,7 +467,7 @@ export function createServerContext(options: {
         isHost: eventSockets.isHost,
         notify: eventSockets.sendToClient,
         diagnostics,
-        ...options.remoteCommandOptions,
+        now: options.remoteCommandOptions?.now,
     });
     const snapshots = createSnapshotManager({
         databaseFile: path.join(savePath, "data", "resources.sqlite"),
@@ -605,7 +598,6 @@ export function createServerContext(options: {
     const transformers = createTransformers({
         cacheDir: path.join(savePath, "models", "transformers"),
         network: options.transformersNetwork,
-        maxCacheBytes: options.transformersMaxCacheBytes,
     });
     const thumbnails = createThumbnailService({
         ...options.thumbnailOptions,
@@ -1246,7 +1238,6 @@ export function createServerContext(options: {
         auth,
         limiter: authenticatedRouteLimiter.middleware,
         epoch: () => resources.epoch(),
-        bodyBytes: options.remoteCommandOptions?.limits?.bodyBytes,
     });
     registerTransformRoutes(app, {
         transforms,
@@ -1275,13 +1266,11 @@ export function createServerContext(options: {
         generationLock.characterHolders(characterId).size > 0 ||
         generationJobs.generationSnapshot().some((job) => job.characterId === characterId);
     const characterTrashPurge = createCharacterTrashPurge({
-        ...options.characterTrashPurge,
         store: resources,
         gate: snapshots.gate,
         characterHeld,
     });
     const chatTrashPurge = createChatTrashPurge({
-        ...options.chatTrashPurge,
         store: resources,
         gate: snapshots.gate,
         uiKind: resourceKinds.get(RESOURCE_KIND.ui),
@@ -1603,7 +1592,6 @@ export function createServerContext(options: {
         memoryTasks,
         push,
         eventSockets,
-        remoteCommands,
         diagnostics,
         realmStaging,
         upstreamStaging,
@@ -1646,7 +1634,7 @@ export function createServerContext(options: {
             diagnostics.start();
             if (!shuttingDown) {
                 assetLifecycle.start();
-                maintenanceTimer ??= setInterval(maintainStorage, options.maintenanceIntervalMs ?? 15 * 60_000);
+                maintenanceTimer ??= setInterval(maintainStorage, 15 * 60_000);
                 maintenanceTimer.unref?.();
                 chatTrashPurge.start();
                 characterTrashPurge.start();
