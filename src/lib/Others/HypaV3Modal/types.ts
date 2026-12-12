@@ -110,6 +110,3 @@ export interface UIState {
     collapsedSummaries: Set<number>;
     dropdownOpen: boolean;
 }
-
-export { DISPLAY_MODE } from "../../../../shared/memory.ts";
-export type { DisplayMode } from "../../../../shared/memory.ts";

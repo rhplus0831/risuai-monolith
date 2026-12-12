@@ -4,18 +4,16 @@
  * in one queue: at most `maxConcurrentTasks` run at once, and at most `tasksPerMinute` start in any
  * 60-second window.
  *
- * - A task's failure is its result (`success: false`), never a rejection. With `failFast` (the
- *   default) the first failure cancels every queued task: each ends with a `TaskCanceledError`
- *   result. Tasks already running are not stopped.
+ * - A task's failure is its result (`success: false`), never a rejection. The first failure cancels
+ *   every queued task with a `TaskCanceledError` result. Tasks already running are not stopped.
  * - `cancelPendingTasks` ends the queued tasks the same way and clears the rate-window retry timer.
  *   Later tasks schedule their own retry against the unchanged window.
  */
 
-/** The limits: 20 tasks per minute, 5 at once, and `failFast` by default. */
+/** Defaults to 20 tasks per minute and 5 at once. */
 export interface TaskRateLimiterOptions {
     tasksPerMinute?: number;
     maxConcurrentTasks?: number;
-    failFast?: boolean;
 }
 
 /** A batch's results, in the order of its tasks. */
@@ -52,7 +50,6 @@ export class TaskRateLimiter {
         this.options = {
             tasksPerMinute: 20,
             maxConcurrentTasks: 5,
-            failFast: true,
             ...options,
         };
 
@@ -186,7 +183,7 @@ export class TaskRateLimiter {
             .then((result) => {
                 resolve(result);
 
-                if (!result.success && this.options.failFast) {
+                if (!result.success) {
                     this.cancelPendingTasks("Task canceled due to previous failure");
                 }
             })
@@ -199,7 +196,7 @@ export class TaskRateLimiter {
     }
 }
 
-/** The error of a task cancelled before it started (`failFast`, `cancelPendingTasks`). */
+/** The error of a task cancelled before it started (`cancelPendingTasks`). */
 export class TaskCanceledError extends Error {
     public readonly name: string;
 

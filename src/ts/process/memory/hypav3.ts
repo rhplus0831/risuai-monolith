@@ -20,12 +20,7 @@ export type SummarizeContext = {
     signal?: AbortSignal;
 };
 
-export type {
-    HypaV3Preset,
-    HypaV3Settings,
-    SerializableHypaV3Data,
-    SerializableSummary,
-} from "../../../../shared/memory.ts";
+export type { SerializableHypaV3Data, SerializableSummary } from "../../../../shared/memory.ts";
 export { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 
 const logPrefix = "[HypaV3]";
