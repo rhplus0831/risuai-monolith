@@ -605,6 +605,12 @@ describe("alert helpers over the queue", () => {
         }
     });
 
+    it("cancels an empty selection without opening a dialog that has no buttons", async () => {
+        const result = alertSelect([], "Choose");
+        expect(holder.queue.hasDialogs()).toBe(false);
+        await expect(result).resolves.toBe("");
+    });
+
     it("resolves each awaited helper with its own dialog's answer, parsed as before, in order", async () => {
         const confirm = alertConfirm("Delete?");
         const refused = alertConfirm("Really?");

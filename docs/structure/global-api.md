@@ -134,6 +134,9 @@
 
 ## Invariants
 
+- `alertSelect` keeps the display text and options in `selection` so a literal `||` in a label cannot shift an answer's
+  index. An empty list resolves as cancellation without opening a dialog. Direct store writes that supply only the
+  legacy `msg` still use its encoded options.
 - Every `AlertComp` dismissal resolves its shown dialog. After an await, pass the captured `alertData` object to
   `alertStore.answer` as `expected`. Status writers use `alertClear`, with the installed object when cleanup can race
   another writer. See `AlertQueue.set` for the dialog-answer behavior of a legacy `none` write.

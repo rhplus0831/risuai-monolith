@@ -330,6 +330,7 @@ export async function alertChatOptions(ref?: ChatRef) {
 
 /** Keep the legacy message for store readers. The dialog renders the original strings and returns an index or "". */
 export async function alertSelect(msg: string[], display?: string) {
+    if (msg.length === 0) return "";
     const message = display !== undefined ? `__DISPLAY__${display}||${msg.join("||")}` : msg.join("||");
     return await openDialog({
         type: "select",
