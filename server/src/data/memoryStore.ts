@@ -616,6 +616,49 @@ export function keptPromptRunIds(rows: readonly Pick<MemoryRun, "id" | "result" 
     return kept;
 }
 
+const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+/** Frozen unversioned indexes predate the compact kind. Only the import reference uses those definitions. */
+function runIndexSchema(runTable: string, legacy = false) {
+    // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
+    // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.
+    const auxiliaryKinds = legacy
+        ? ["flush", "chapter", "threadReview"]
+        : MEMORY_RUN_KINDS.filter((kind) => kind !== "record");
+    const writer = `COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
+        NOT IN (${auxiliaryKinds.map((kind) => `'${kind}'`).join(",")})`;
+    // Names version the kind predicate; SQLite normalizes SQL text, so comparing it is not stable.
+    const suffix = legacy ? "" : "_" + createHash("sha256").update(auxiliaryKinds.join(",")).digest("hex").slice(0, 8);
+    const writerIndexes = {
+        status: `${runTable}_writer_status${suffix}`,
+        retry: `${runTable}_writer_retry${suffix}`,
+        unrecorded: `${runTable}_writer_unrecorded${suffix}`,
+    };
+    const prompts = `CASE WHEN json_valid(data) THEN (${RUN_PROMPT_FIELDS.map((field) => `json_type(data, '$.${field}') IS NOT NULL`).join(" OR ")}) ELSE 0 END`;
+    const protectedRun =
+        "CASE WHEN json_valid(data) THEN (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1) ELSE 0 END";
+    const identifier = legacy ? (name: string) => name : quoteIdentifier;
+    const sql = `
+        CREATE INDEX IF NOT EXISTS ${runTable}_settled ON ${runTable}(chatSeq, seq) WHERE result != 'pending';
+        CREATE INDEX IF NOT EXISTS ${runTable}_protected ON ${runTable}(chatSeq, seq) WHERE ${protectedRun};
+        CREATE INDEX IF NOT EXISTS ${runTable}_prompts ON ${runTable}(chatSeq, seq) WHERE ${prompts};
+        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.status)} ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result IN ('recorded', 'failed');
+        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.retry)} ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result IN ('failed', 'skipped');
+        CREATE INDEX IF NOT EXISTS ${identifier(writerIndexes.unrecorded)} ON ${runTable}(chatSeq, seq)
+            WHERE ${writer} AND result != 'recorded';
+    `;
+    return { writer, writerIndexes, prompts, protectedRun, sql };
+}
+
+/** The live and previously shipped partial indexes a snapshot may carry on either run table. */
+export function snapshotRunIndexesSql(): string {
+    return [MEMORY_TABLES.runs.table, MEMORY_STAGED_TABLES.runs.table]
+        .flatMap((table) => [runIndexSchema(table).sql, runIndexSchema(table, true).sql])
+        .join("\n");
+}
+
 /**
  * One set of record tables with every rule a write over them follows: the live tables and a rebuild's
  * staged ones are two of these, so the two cannot differ in a rule. Every statement is built from
@@ -626,40 +669,15 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
         db.exec(`CREATE INDEX IF NOT EXISTS ${table}_chat_seq ON ${table}(chatSeq, seq)`);
     }
     const runTable = descriptions.runs.table;
-    // Derived indexes only: snapshot/native restore table layouts remain unchanged. Unknown kinds
-    // have the same writer semantics as listedRunKind; malformed JSON never evaluates json_extract.
-    const auxiliaryKinds = MEMORY_RUN_KINDS.filter((kind) => kind !== "record");
-    const writer = `COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
-        NOT IN (${auxiliaryKinds.map((kind) => `'${kind}'`).join(",")})`;
-    // Names version the kind predicate; SQLite normalizes SQL text, so comparing it is not stable.
-    const suffix = createHash("sha256").update(auxiliaryKinds.join(",")).digest("hex").slice(0, 8);
-    const writerIndexes = {
-        status: `${runTable}_writer_status_${suffix}`,
-        retry: `${runTable}_writer_retry_${suffix}`,
-        unrecorded: `${runTable}_writer_unrecorded_${suffix}`,
-    };
+    const { writer, writerIndexes, prompts, protectedRun, sql } = runIndexSchema(runTable);
     const expected = new Set(Object.values(writerIndexes));
-    const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
     const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ?").all(runTable);
     for (const { name } of indexes) {
         if (typeof name === "string" && name.startsWith(`${runTable}_writer_`) && !expected.has(name)) {
             db.exec(`DROP INDEX ${quoteIdentifier(name)}`);
         }
     }
-    const prompts = `CASE WHEN json_valid(data) THEN (${RUN_PROMPT_FIELDS.map((field) => `json_type(data, '$.${field}') IS NOT NULL`).join(" OR ")}) ELSE 0 END`;
-    const protectedRun =
-        "CASE WHEN json_valid(data) THEN (json_extract(data, '$.retryable') = 1 OR json_extract(data, '$.active') = 1) ELSE 0 END";
-    db.exec(`
-        CREATE INDEX IF NOT EXISTS ${runTable}_settled ON ${runTable}(chatSeq, seq) WHERE result != 'pending';
-        CREATE INDEX IF NOT EXISTS ${runTable}_protected ON ${runTable}(chatSeq, seq) WHERE ${protectedRun};
-        CREATE INDEX IF NOT EXISTS ${runTable}_prompts ON ${runTable}(chatSeq, seq) WHERE ${prompts};
-        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.status)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result IN ('recorded', 'failed');
-        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.retry)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result IN ('failed', 'skipped');
-        CREATE INDEX IF NOT EXISTS ${quoteIdentifier(writerIndexes.unrecorded)} ON ${runTable}(chatSeq, seq)
-            WHERE ${writer} AND result != 'recorded';
-    `);
+    db.exec(sql);
     const protectedRuns = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ? AND ${protectedRun}`);
     const oldReceipts = db.prepare(`SELECT id FROM ${runTable} WHERE chatSeq = ? AND result != 'pending'
         AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY seq DESC LIMIT -1 OFFSET ?`);
@@ -2192,7 +2210,7 @@ function isPositiveSafeInteger(value: unknown): value is number {
  * of a snapshot from before `adoptionDeclined` or `heldCandidates`. A partial group, or anything else under one of their
  * names, is a `ResourceValidationError`.
  */
-function memoryStateLayout(source: DatabaseSync): readonly string[] | null {
+export function memoryStateLayout(source: DatabaseSync): readonly string[] | null {
     const layouts = Object.fromEntries(
         Object.entries(MEMORY_TABLE_COLUMNS).map(([table, columns]) => [
             table,
@@ -2311,6 +2329,7 @@ export function walkMemorySnapshot(
     chatIds: ReadonlyMap<number, string>,
     sink: MemorySnapshotSink,
     signal?: AbortSignal,
+    stateColumns = memoryStateLayout(source),
 ): void {
     if (snapshotTableGroup(source, "memory run rollups", { memory_run_rollups: [["chatSeq", "data"]] })) {
         for (const row of source.prepare("SELECT chatSeq, data FROM memory_run_rollups").iterate()) {
@@ -2358,7 +2377,6 @@ export function walkMemorySnapshot(
             sink.rollup?.(row.chatSeq, row.data);
         }
     }
-    const stateColumns = memoryStateLayout(source);
     walkMemoryChapters(source, chatIds, sink, signal);
     if (!stateColumns) {
         walkMemoryFacts(source, chatIds, new Map(), sink, signal);

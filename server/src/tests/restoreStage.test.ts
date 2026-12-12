@@ -101,6 +101,52 @@ function rows(file: string, sql: string) {
     }
 }
 
+it("verifies the snapshot header and index definitions before integrity and the resource walk", () => {
+    const { source } = fixture();
+    // Earlier writers installed unversioned partial indexes. Extra plain column indexes are harmless.
+    const db = new DatabaseSync(source);
+    try {
+        db.exec(`CREATE INDEX extra_sort ON resources (kind, seq);
+        CREATE INDEX memory_runs_writer_status ON memory_runs(chatSeq, seq)
+            WHERE COALESCE(CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END, '')
+        NOT IN ('flush','chapter','threadReview') AND result IN ('recorded', 'failed')`);
+    } finally {
+        db.close();
+    }
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    readSnapshotFile(source, kinds);
+    const statements = prepare.mock.calls.map(([sql]) => sql);
+    const integrity = statements.indexOf("PRAGMA integrity_check");
+    expect(integrity).toBeGreaterThan(-1);
+    for (const sql of ["PRAGMA user_version", "PRAGMA table_xinfo(messages)", "FROM sqlite_schema"]) {
+        const header = statements.findIndex((statement) => statement.includes(sql));
+        expect(header).toBeGreaterThan(-1);
+        expect(header).toBeLessThan(integrity);
+    }
+    expect(statements.findIndex((sql) => sql.includes("FROM resources ORDER BY seq"))).toBeGreaterThan(integrity);
+});
+
+it.each([
+    "PRAGMA user_version = 999",
+    "ALTER TABLE resources ADD COLUMN extra TEXT",
+    "CREATE TABLE extra (value TEXT CHECK (length(value) >= 0))",
+    "CREATE TABLE extra (value TEXT, chars INTEGER AS (length(value)))",
+    "CREATE INDEX extra_sort ON resources (lower(kind))",
+    "DROP INDEX messages_role; CREATE INDEX messages_role ON messages (chatSeq, length(data))",
+    "DROP INDEX memory_runs_settled; CREATE INDEX memory_runs_settled ON memory_runs (chatSeq, seq) WHERE result = 'pending'",
+])("refuses an unsupported snapshot schema before integrity (%s)", (sql) => {
+    const { source } = fixture();
+    const db = new DatabaseSync(source);
+    try {
+        db.exec(sql);
+    } finally {
+        db.close();
+    }
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect(() => readSnapshotFile(source, kinds)).toThrow(ResourceValidationError);
+    expect(prepare).not.toHaveBeenCalledWith("PRAGMA integrity_check");
+});
+
 it("stages and installs source revisions, order, fences and exact checkpoint bytes while rebuilding projections and local state", async () => {
     const { dir, source, output, second } = fixture();
     const sourceBytes = readFileSync(source);

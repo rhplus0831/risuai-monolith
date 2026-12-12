@@ -95,11 +95,13 @@ Realm bodies capped at 4 KiB).
 ### Validation
 
 `server/src/data/restore/stageValidatedSnapshot.ts` `stageValidatedSnapshot` uses `writeValidatedStore` as the staging
-entrypoint for the row walk. Upstream export uses the same walk through `readSnapshotFile`. The walk pre-converts legacy
-character TTS keys with the startup converter before normalizing any rows, staging the changed characters and credential
-records and creating missing credential singletons. The source file stays unchanged.
-`server/src/data/restore/validateRunner.ts` defines worker and in-process selection, `restore.runner`,
-`RISU_RESTORE_HEAP_MB` and how failures are reported.
+entrypoint for the row walk. Upstream export uses the same walk through `readSnapshotFile`. Before `integrity_check`,
+the walk verifies the header and checks all tables, including skipped ones. It refuses generated columns, table checks
+and virtual tables. Partial and expression indexes must match the store's definitions, including the earlier unversioned
+memory writer indexes. Plain column indexes can vary. The walk pre-converts legacy character TTS keys with the startup
+converter before normalizing any rows, staging the changed characters and credential records and creating missing
+credential singletons. The source file stays unchanged. `server/src/data/restore/validateRunner.ts` defines worker and
+in-process selection, `restore.runner`, `RISU_RESTORE_HEAP_MB` and how failures are reported.
 
 ### Install
 

@@ -149,7 +149,9 @@ import {
     type MemoryEventRow,
     type MemoryRecordKind,
     type MemorySnapshotSink,
+    memoryStateLayout,
     projectChatMemory,
+    snapshotRunIndexesSql,
     walkMemorySnapshot,
 } from "./memoryStore.ts";
 
@@ -681,11 +683,73 @@ function characterTtsRewrites(source: DatabaseSync, kinds: ResourceKindRegistry)
     }
 }
 
+let snapshotIndexes: ReadonlySet<string> | undefined;
+
+/** SQLite stores normalized index SQL. Build the reference from trusted DDL only, once per worker. */
+function snapshotIndexDefinitions(): ReadonlySet<string> {
+    if (snapshotIndexes) return snapshotIndexes;
+    const reference = new DatabaseSync(":memory:");
+    try {
+        reference.exec(CHAT_TABLES_SQL + CHAT_OPEN_SCHEMA_SQL + snapshotRunIndexesSql());
+        const rows = reference.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND sql IS NOT NULL").all();
+        snapshotIndexes = new Set(rows.map(({ sql }) => String(sql)));
+        return snapshotIndexes;
+    } finally {
+        reference.close();
+    }
+}
+
+/**
+ * Integrity checking visits every table, even the ones omitted from a restore. Admit only ordinary
+ * columns and the store's own expressions before that scan. Plain column indexes need no SQL match.
+ */
+function checkSnapshotExpressions(source: DatabaseSync): void {
+    const indexes = snapshotIndexDefinitions();
+    const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+    const definition = source.prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?");
+    const tables = source.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table'");
+    for (const { name, sql } of tables.iterate()) {
+        if (
+            typeof name !== "string" ||
+            typeof sql !== "string" ||
+            !/^CREATE TABLE\b/i.test(sql) ||
+            /\bCHECK\b/i.test(sql)
+        ) {
+            throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
+        }
+        const table = quote(name);
+        if (
+            source
+                .prepare(`PRAGMA main.table_xinfo(${table})`)
+                .all()
+                .some(({ hidden }) => hidden !== 0)
+        ) {
+            throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
+        }
+        for (const index of source.prepare(`PRAGMA main.index_list(${table})`).iterate()) {
+            if (typeof index.name !== "string") throw new ResourceValidationError(NOT_A_RESOURCE_DATABASE);
+            // SQLite reports an expression key with cid -2. A partial index also evaluates its predicate.
+            if (
+                index.partial === 0 &&
+                !source
+                    .prepare(`PRAGMA main.index_xinfo(${quote(index.name)})`)
+                    .all()
+                    .some(({ cid }) => cid === -2)
+            )
+                continue;
+            const ddl = definition.get(index.name)?.sql;
+            if (typeof ddl !== "string" || !indexes.has(ddl)) {
+                throw new ResourceValidationError("Unsupported resource database index");
+            }
+        }
+    }
+}
+
 /**
  * Reads and checks a snapshot file (read-only; nothing in it is executed beyond reading), row by row,
  * handing each checked row to `sink`, so what the checks hold is ids, never a table:
- * `integrity_check`, the schema version, the layout (`resources` and `meta` are real tables
- * with this store's columns, and `meta` holds an epoch), and every row (a registered kind at
+ * the schema version, the layout (`resources` and `meta` are real tables with this store's columns,
+ * and `meta` holds an epoch), the schema expressions, `integrity_check`, and every row (a registered kind at
  * its current schema version (rows of a `RETIRED_KINDS` kind are skipped), a valid id, singleton rules, unique kind and id, positive
  * safe-integer `seq` and revision, and data the kind's normalizer and `serialize` accept), and
  * the chat tables (`walkChatSnapshot`: chats of existing characters, messages of existing
@@ -711,12 +775,16 @@ export function walkSnapshotFile(
     }
     try {
         let chatColumns: readonly string[];
+        let memoryColumns: readonly string[] | null | undefined;
         try {
+            chatColumns = assertSnapshotHeader(source, "source");
+            // A best-effort reader can recover from memory layout failures during its own row walk.
+            if (sink.memory && !sink.memoryFailed) memoryColumns = memoryStateLayout(source);
+            checkSnapshotExpressions(source);
             const integrity = source.prepare("PRAGMA integrity_check").all() as { integrity_check: string }[];
             if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
                 throw new ResourceValidationError("The resource database is damaged");
             }
-            chatColumns = assertSnapshotHeader(source, "source");
         } catch (error) {
             if (error instanceof ResourceValidationError) {
                 throw error;
@@ -813,7 +881,7 @@ export function walkSnapshotFile(
         }
         if (sink.memory) {
             try {
-                walkMemorySnapshot(source, chatIds, sink.memory, signal);
+                walkMemorySnapshot(source, chatIds, sink.memory, signal, memoryColumns);
             } catch (error) {
                 if (!sink.memoryFailed) {
                     throw error;
