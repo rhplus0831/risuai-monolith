@@ -190,7 +190,7 @@ describe("the VAPID keys", () => {
             const save = savePath();
             const service = createPushService({ savePath: save, env, transport: fakeTransport().transport });
             expect(service.publicKey(), JSON.stringify(env)).toBeNull();
-            expect(await service.upsert(subscription()), JSON.stringify(env)).toBe(false);
+            expect(await service.register(subscription()), JSON.stringify(env)).toBe("disabled");
             expect(() => readFileSync(serverFile(save, "web_push_vapid.json"))).toThrow();
         }
 
@@ -475,7 +475,7 @@ describe("the subscriptions", () => {
     it("accept a browser's subscription for an allowed push service and store it in save/server/push_subscriptions.json", async () => {
         const { save, service: push } = service();
         const sub = subscription("https://web.push.apple.com/QWxs", { expirationTime: 1_900_000_000_000 });
-        expect(await push.upsert(sub)).toBe(true);
+        expect(await push.register(sub)).toBe("ok");
         const stored = readJson(serverFile(save, "push_subscriptions.json"));
         expect(stored).toEqual({
             version: 1,
@@ -492,7 +492,7 @@ describe("the subscriptions", () => {
         expect(statSync(serverFile(save, "push_subscriptions.json")).mode & 0o777).toBe(0o600);
         // Registered again: one entry, the newer keys.
         const renewed = { ...sub, keys: subscription().keys };
-        expect(await push.upsert(renewed)).toBe(true);
+        expect(await push.register(renewed)).toBe("ok");
         expect(readJson(serverFile(save, "push_subscriptions.json")).subscriptions).toEqual([
             expect.objectContaining({ endpoint: sub.endpoint, keys: renewed.keys }),
         ]);
@@ -511,7 +511,7 @@ describe("the subscriptions", () => {
             "https://a.ntfy.example.net/sub/1",
             "https://FCM.GOOGLEAPIS.COM/upper",
         ]) {
-            expect(await push.upsert(subscription(endpoint)), endpoint).toBe(true);
+            expect(await push.register(subscription(endpoint)), endpoint).toBe("ok");
         }
     });
 
@@ -533,7 +533,7 @@ describe("the subscriptions", () => {
             `${ALLOWED}${"a".repeat(4096)}`,
             "",
         ]) {
-            expect(await push.upsert(subscription(endpoint)), endpoint).toBe(false);
+            expect(await push.register(subscription(endpoint)), endpoint).toBe("invalid");
         }
         expect(() => readFileSync(serverFile(save, "push_subscriptions.json"))).toThrow();
     });
@@ -558,9 +558,9 @@ describe("the subscriptions", () => {
             { ...ok, expirationTime: {} },
         ];
         for (const [index, raw] of bad.entries()) {
-            expect(await push.upsert(raw), `case ${index}`).toBe(false);
+            expect(await push.register(raw), `case ${index}`).toBe("invalid");
         }
-        expect(await push.upsert({ ...ok, expirationTime: undefined })).toBe(true);
+        expect(await push.register({ ...ok, expirationTime: undefined })).toBe("ok");
     });
 
     it("drop invalid rows and a host no longer allowed when loading the file, dedupe endpoints, and keep the newest 50", async () => {
@@ -605,7 +605,7 @@ describe("the subscriptions", () => {
         const subs = Array.from({ length: MAX_PUSH_SUBSCRIPTIONS + 1 }, () => subscription());
         for (const [i, sub] of subs.entries()) {
             vi.setSystemTime(1_700_000_000_000 + i * 1000);
-            expect(await push.upsert(sub)).toBe(true);
+            expect(await push.register(sub)).toBe("ok");
         }
         vi.useRealTimers();
         const stored = readJson(serverFile(save, "push_subscriptions.json")).subscriptions as { endpoint: string }[];
@@ -625,7 +625,7 @@ describe("the subscriptions", () => {
         await push.send(NOTIFICATION);
         expect(calls).toHaveLength(0);
         const sub = subscription();
-        expect(await push.upsert(sub)).toBe(true);
+        expect(await push.register(sub)).toBe("ok");
         await push.remove(sub.endpoint);
         expect(readJson(serverFile(save, "push_subscriptions.json")).subscriptions).toEqual([]);
     });
@@ -666,7 +666,7 @@ describe("the subscriptions", () => {
                 `https://fcm.googleapis.com${mark}evil.test/push`,
                 `https://evil.test${mark}fcm.googleapis.com/push`,
             ]) {
-                expect(await push.upsert(subscription(endpoint)), endpoint).toBe(false);
+                expect(await push.register(subscription(endpoint)), endpoint).toBe("invalid");
             }
         }
         for (const endpoint of [
@@ -677,7 +677,7 @@ describe("the subscriptions", () => {
             "https://-fcm.googleapis.com/push",
             `https://${"a".repeat(64)}.notify.windows.com/push`,
         ]) {
-            expect(await push.upsert(subscription(endpoint)), JSON.stringify(endpoint)).toBe(false);
+            expect(await push.register(subscription(endpoint)), JSON.stringify(endpoint)).toBe("invalid");
         }
     });
 
@@ -697,7 +697,7 @@ describe("the subscriptions", () => {
             "https://fcm.googleapis.com\t/push\n",
         ];
         for (const spelling of spellings) {
-            expect(await push.upsert(subscription(spelling)), spelling).toBe(true);
+            expect(await push.register(subscription(spelling)), spelling).toBe("ok");
         }
         await push.send(NOTIFICATION);
         expect(calls).toHaveLength(spellings.length);
@@ -756,9 +756,9 @@ describe("the subscriptions", () => {
             "base64url",
         );
         const ok = subscription();
-        expect(await push.upsert({ ...ok, keys: { ...ok.keys, p256dh: offCurve } })).toBe(false);
+        expect(await push.register({ ...ok, keys: { ...ok.keys, p256dh: offCurve } })).toBe("invalid");
         const padded = { ...ok, keys: { p256dh: ok.keys.p256dh + "=", auth: ok.keys.auth + "==" } };
-        expect(await push.upsert(padded)).toBe(true);
+        expect(await push.register(padded)).toBe("ok");
         expect(readJson(serverFile(save, "push_subscriptions.json")).subscriptions[0].keys).toEqual(ok.keys);
         await push.send(NOTIFICATION);
         expect(calls[0].subscription.keys).toEqual(ok.keys);
@@ -775,8 +775,9 @@ describe("the subscriptions", () => {
         // The file's place is taken by a directory: the rename of the temporary file fails.
         rmSync(file);
         mkdirSync(file);
-        expect(await push.register(subscription())).toBe("unsaved");
-        expect(await push.upsert(subscription())).toBe(false);
+        const incoming = subscription();
+        expect(await push.register(incoming)).toBe("unsaved");
+        expect(await push.register(incoming)).toBe("unsaved");
         expect(await push.remove(kept.endpoint)).toBe(false);
         await push.send(NOTIFICATION);
         expect(calls.map((call) => call.subscription.endpoint)).toEqual([kept.endpoint]);
@@ -960,8 +961,8 @@ describe("delivery", () => {
         const { push, calls, save } = delivering();
         const a = subscription();
         const b = subscription("https://updates.push.services.mozilla.com/wpush/v2/b");
-        await push.upsert(a);
-        await push.upsert(b);
+        await push.register(a);
+        await push.register(b);
         await push.send(NOTIFICATION);
         expect(calls.map((call) => call.subscription.endpoint).sort()).toEqual([a.endpoint, b.endpoint].sort());
         const keys = readJson(serverFile(save, "web_push_vapid.json"));
@@ -983,7 +984,7 @@ describe("delivery", () => {
 
     it("sends each chat's completion under that chat's own topic, within the RFC 8030 format", async () => {
         const { push, calls } = delivering();
-        await push.upsert(subscription());
+        await push.register(subscription());
         // The last chat repeats the first; the long and unusual ids still hash to a short topic.
         const tags = [
             completionNotificationTag("c", "a"),
@@ -1013,7 +1014,7 @@ describe("delivery", () => {
         const flaky = subscription();
         const offline = subscription();
         for (const sub of [gone, missing, flaky, offline]) {
-            await push.upsert(sub);
+            await push.register(sub);
         }
         failures = {
             [gone.endpoint]: httpError(410),
@@ -1068,12 +1069,12 @@ describe("delivery", () => {
         };
         const push = createPushService({ savePath: save, env: {}, transport });
         const sub = subscription();
-        await push.upsert(sub);
+        await push.register(sub);
         const sending = push.send(NOTIFICATION);
         await started;
         // The browser registered again with new keys while the old send is in flight.
         const renewed = { ...sub, keys: subscription().keys };
-        await push.upsert(renewed);
+        await push.register(renewed);
         release();
         await sending;
         await push.drain();
@@ -1128,7 +1129,7 @@ describe("delivery", () => {
             }) as unknown as PushTransport["sendNotification"],
         };
         const push = createPushService({ savePath: save, env: {}, transport });
-        await push.upsert(subscription());
+        await push.register(subscription());
         const sends = Array.from({ length: 8 }, (_, i) => push.send({ ...NOTIFICATION, body: `n${i}` }));
         await nextTurn();
         expect(started).toEqual(["n0"]);
@@ -1148,7 +1149,7 @@ describe("delivery", () => {
             }) as unknown as PushTransport["sendNotification"],
         };
         const throwing = createPushService({ savePath: savePath(), env: {}, transport: sync });
-        await throwing.upsert(subscription());
+        await throwing.register(subscription());
         await expect(throwing.send(NOTIFICATION)).resolves.toBeUndefined();
 
         push.close();
@@ -1195,7 +1196,7 @@ describe("the push diagnostics", () => {
         const apple = subscription("https://web.push.apple.com/alice-secret");
         const windows = subscription("https://db5p.notify.windows.com/w/?token=x");
         for (const sub of [fcm, android, mozilla, apple, windows]) {
-            await push.upsert(sub);
+            await push.register(sub);
         }
         failures = {
             [android.endpoint]: httpError(410),
@@ -1222,7 +1223,7 @@ describe("the push diagnostics", () => {
         const { push: extra, events: extraEvents } = delivering(undefined, {
             RISU_WEB_PUSH_ALLOWED_HOSTS: "push.example.org",
         });
-        await extra.upsert(subscription("https://push.example.org/sub/1"));
+        await extra.register(subscription("https://push.example.org/sub/1"));
         await extra.send(NOTIFICATION);
         expect(extraEvents).toEqual([{ kind: "push", phase: "accepted", service: "other", jobId: undefined }]);
     });
@@ -1263,7 +1264,7 @@ describe("the push diagnostics", () => {
             },
             diagnostics: queueRecorder,
         });
-        await slow.upsert(subscription());
+        await slow.register(subscription());
         const sends = Array.from({ length: 8 }, () => slow.send(NOTIFICATION, { jobId: JOB }));
         // The sends past the queue are dropped at once, each with its own event.
         const full = byPhase(queued, "dropped");
@@ -1307,11 +1308,11 @@ describe("the push diagnostics", () => {
         };
         const push = createPushService({ savePath: save, env: {}, transport, diagnostics });
         const sub = subscription();
-        await push.upsert(sub);
+        await push.register(sub);
         const sending = push.send(NOTIFICATION, { jobId: JOB });
         await started;
         const renewed = { ...sub, keys: subscription().keys };
-        await push.upsert(renewed);
+        await push.register(renewed);
         release();
         await sending;
         await push.drain();
@@ -1335,7 +1336,7 @@ describe("the push diagnostics", () => {
         const flaky = subscription();
         const fine = subscription();
         for (const sub of [gone, flaky, fine]) {
-            await push.upsert(sub);
+            await push.register(sub);
         }
         failures = { [gone.endpoint]: httpError(410), [flaky.endpoint]: httpError(500) };
         await expect(push.send(NOTIFICATION, { jobId: JOB })).resolves.toBeUndefined();

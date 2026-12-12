@@ -79,8 +79,6 @@ export type PushService = {
     publicKey(): string | null;
     /** Stores a browser's `PushSubscription.toJSON()`; an unchanged, healthy registration within the refresh interval writes nothing. */
     register(subscription: unknown): Promise<PushRegistration>;
-    /** `register(...) === "ok"`. */
-    upsert(subscription: unknown): Promise<boolean>;
     /** Removes an endpoint (also in its noncanonical spelling); false only when the file could not be written. */
     remove(endpoint: unknown): Promise<boolean>;
     /**
@@ -613,7 +611,6 @@ export function createPushService(options: {
     return {
         publicKey: () => keys?.publicKey ?? null,
         register,
-        upsert: async (raw) => (await register(raw)) === "ok",
         async remove(endpoint) {
             const href = canonicalEndpoint(endpoint);
             if (href === null) {
