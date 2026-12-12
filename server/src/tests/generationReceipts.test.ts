@@ -587,15 +587,17 @@ describe("generation receipts on disk", () => {
         for (let n = 0; n < 10_001; n++) finish(receipts, `job-${n}`, START + n);
         now += 10_001;
         receipts.prune(now);
-        expect(counts(file)?.rows).toBe(10_000);
+        const beforeExpiry = Number(counts(file)?.rows);
+        expect(beforeExpiry).toBe(10_000);
         expect(receipts.read("job-0")).toBeNull();
         expect(receipts.read("job-1")).toBeNull();
         expect(receipts.read("job-2")).not.toBeNull();
         now += 72 * HOUR;
         receipts.prune(now);
-        const remaining = Number(counts(file)?.rows);
-        expect(remaining).toBeGreaterThan(1);
-        expect(remaining).toBeLessThan(10_000);
+        // At the row cap, only expiry can remove identities here, up to four batches of 500.
+        const removed = beforeExpiry - Number(counts(file)?.rows);
+        expect(removed).toBeGreaterThan(0);
+        expect(removed).toBeLessThanOrEqual(2_000);
         for (let n = 0; n < 20 && Number(counts(file)?.rows) > 1; n++) receipts.prune(now);
         expect(counts(file)).toEqual({ rows: 1, payloads: 0 });
         expect(receipts.read("running")).toMatchObject({
