@@ -56,9 +56,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - `setMessageText` sends a small edit of a long text as `patchText`, and `setChatMeta` sends an id-keyed `localLore` or
   `loreOverrides` change as `patchLore`, when that is smaller. `patchText` replaces a span only in the exact text its
   `baseLength` and `baseHash` name; `patchLore` names entries by `id` (an override's `entry.id`) and conflicts on a
-  stored entry it omits. The journal stores the whole-value op (`journalForm`). An unanswered compact resend is
-  journaled as refused work for explicit recovery, since an unconditional replay could overwrite text or bring back lore
-  another writer removed.
+  stored entry it omits. Consecutive edits to the same entries can fold when order and required stored ids stay the
+  same. The journal stores the whole-value op (`journalForm`). An unanswered compact resend is journaled as refused work
+  for explicit recovery, since an unconditional replay could overwrite text or bring back lore another writer removed.
 - `validateChatInput` checks every imported chat before writes. `prepareMessages` assigns missing, invalid and duplicate
   ids. Whole-chat writers share [metadata checks](chat-metadata.md#files) with the server. `applyChatResult` validates
   the changes left after conflict resolution before editing the mirror. See

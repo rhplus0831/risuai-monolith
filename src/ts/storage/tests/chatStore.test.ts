@@ -879,6 +879,45 @@ describe("mirror and queue", () => {
         expect(server.texts("c", "k")).toEqual(["two", "B3", "C", "X", "Y"]);
     });
 
+    it("folds repeated lore edits per field and keeps the first journal base and final complete values", async () => {
+        const { server, chat, ref, commit } = await boot();
+        const lore = (content: string) => [
+            { id: "a", content },
+            { id: "b", content: "x".repeat(200) },
+        ];
+        const overrides = (content: string) => lore(content).map((entry) => ({ entry, off: false }));
+        chat.setChatMeta(ref, { localLore: lore(""), loreOverrides: overrides("") });
+        commit();
+        for (const content of ["e", "ed", "edi", "edit"]) chat.setChatMeta(ref, { localLore: lore(content) });
+        for (const content of ["e", "ed", "edi", "edit"]) chat.setChatMeta(ref, { loreOverrides: overrides(content) });
+        const projection = chat.chatJournal.project({ scope: "chat", target: "c\u0000k" });
+        const journal = projection.scope === "chat" ? projection.layers.pending?.ops : undefined;
+        const { work } = commit();
+        const ops = work.groups[0].ops;
+        expect([ops.length, journal?.length]).toEqual([2, 2]);
+        expect(ops).toEqual([
+            { op: "patchLore", field: "localLore", order: ["a", "b"], set: { a: lore("edit")[0] } },
+            { op: "patchLore", field: "loreOverrides", order: ["a", "b"], set: { a: overrides("edit")[0] } },
+        ]);
+        expect(journal).toEqual([
+            { before: { value: { localLore: lore("") } }, op: { op: "meta", set: { localLore: lore("edit") } } },
+            {
+                before: { value: { loreOverrides: overrides("") } },
+                op: { op: "meta", set: { loreOverrides: overrides("edit") } },
+            },
+        ]);
+        expect(server.chat("c", "k")!.data).toMatchObject({
+            localLore: lore("edit"),
+            loreOverrides: overrides("edit"),
+        });
+
+        // The first patch still requires b to exist. Folding a subsequent write to b would lose that check.
+        const changed = lore("y".repeat(200));
+        chat.setChatMeta(ref, { localLore: changed });
+        chat.setChatMeta(ref, { localLore: [changed[0], { id: "b", content: "changed" }] });
+        expect(commit().work.groups[0].ops.map(({ op }) => op)).toEqual(["patchLore", "patchLore"]);
+    });
+
     it.each([{ expectCandidateId: "other" }, { expectCandidatesRevision: 1 }])(
         "keeps a later text edit separate when its candidate observation differs: %j",
         async (candidate) => {

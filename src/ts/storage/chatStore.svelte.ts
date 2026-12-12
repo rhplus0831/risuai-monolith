@@ -30,7 +30,7 @@ import type {
     MessageAnchor,
 } from "../../../shared/chats.ts";
 import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
-import { chatMetaError } from "../../../shared/chatValidation.ts";
+import { chatMetaError, loreOverridesError } from "../../../shared/chatValidation.ts";
 import type { ChatStreaming, ChatStreamingSnapshot } from "../../../shared/events.ts";
 import type { GenerationChatPatchEvent, GenerationChunkEvent, StreamingMessage } from "../../../shared/jobs.ts";
 import { readChatBindingIds, type ChatBindingFields } from "../../../shared/chatBinding.ts";
@@ -2277,6 +2277,28 @@ function coalesce(last: ChatOp, next: ChatOp): boolean {
         (next.op === "meta" && (next.memoPins || next.expectFolderId !== undefined))
     )
         return false;
+    if (last.op === "patchLore" && next.op === "patchLore" && last.field === next.field) {
+        // Keep the first patch's stored-id requirements. Adding a new set key would let a missing
+        // entry through. Repeated edits of the same entries need only their final values.
+        const whole = journalForms.get(next);
+        if (
+            !whole ||
+            !journalForms.has(last) ||
+            !last.set ||
+            !next.set ||
+            next.remove ||
+            last.order.length !== next.order.length ||
+            last.order.some((id, i) => next.order[i] !== id) ||
+            Object.keys(next.set).some((id) => !Object.hasOwn(last.set!, id)) ||
+            (last.field === "loreOverrides" && loreOverridesError(Object.values(last.set)))
+        )
+            return false;
+        last.set = { ...last.set, ...next.set };
+        journalForms.set(last, whole);
+        const receipt = recoveryReceipts.get(last);
+        if (receipt) receipt.remaining = whole;
+        return true;
+    }
     if (last.op === "setText" && next.op === "setText" && !last.generation && !next.generation && last.id === next.id) {
         // The second edit must accept the first edit's output for every row the first could accept.
         if (
@@ -5445,7 +5467,7 @@ export function setChatMeta(
         return refusedHypaV3Data;
     }
     planChatRefusalRelease(ref);
-    const lore: { op: ChatOp; before: JournalBefore }[] = [];
+    const lore: { op: Extract<ChatOp, { op: "patchLore" }>; before: JournalBefore }[] = [];
     for (const field of ["localLore", "loreOverrides"] as const) {
         if (!Object.hasOwn(changes, field)) continue;
         const op = lorePatch(field, chat[field], changes[field], requested[field]);
@@ -5454,7 +5476,9 @@ export function setChatMeta(
             journalForms.set(op, { op: "meta", set: { [field]: changes[field] } });
         }
     }
-    const before = fieldsBefore(chat, [...Object.keys(changes), ...removals]);
+    // A compact field has its own before value. Only the remaining fields belong to the meta op.
+    const fields = [...Object.keys(changes).filter((key) => !lore.some(({ op }) => op.field === key)), ...removals];
+    const before = fields.length ? fieldsBefore(chat, fields) : undefined;
     for (const [key, value] of Object.entries(changes)) {
         chat[key] = clone(value);
     }
@@ -5463,10 +5487,10 @@ export function setChatMeta(
     }
     changed(keyOf(ref.chaId, ref.chatId));
     for (const entry of lore) {
-        delete changes[(entry.op as Extract<ChatOp, { op: "patchLore" }>).field];
+        delete changes[entry.op.field];
         enqueueLocalEdit(ref, entry.op, entry.before);
     }
-    if (Object.keys(changes).length || removals.length)
+    if (before)
         enqueueLocalEdit(
             ref,
             { op: "meta", set: changes, unset: removals, ...(expectFolderId !== undefined ? { expectFolderId } : {}) },
