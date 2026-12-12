@@ -274,6 +274,23 @@ describe("message tag scans", () => {
         expect(spanning).toEqual([]);
     });
 
+    it("closes an empty language fence before intervening prose and the next fence", async () => {
+        const output = document.createElement("div");
+        output.innerHTML = await ParseMarkdown(
+            "```js\n```\n\n**between**\n\n```js\nconst a = 1;\n```",
+            null,
+            "normal",
+            -1,
+            {},
+            null,
+        );
+        expect([...output.querySelectorAll("pre.hljs code")].map((block) => block.textContent)).toEqual([
+            "",
+            "const a = 1;\n",
+        ]);
+        expect(output.querySelector("p strong")?.textContent).toBe("between");
+    });
+
     it("keeps repeated fences and tool names in order and preserves trailing text", async () => {
         const fence = "```unknown\nline 1\nline 2\n```\n\n";
         const tool = "<tool_call>id\uf100Harbor\uf100arg</tool_call>";

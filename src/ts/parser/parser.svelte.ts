@@ -337,11 +337,11 @@ function cacheFence(key: string, html: string) {
     fenceHighlightBytes += bytes;
 }
 
-/** A missing closing marker rules out every later opener too. Keep the nonempty body rule. */
-function* markedBodies(text: string, opening: RegExp, closing: string) {
+/** A missing closing marker rules out every later opener too. Only tool calls require a nonempty body. */
+function* markedBodies(text: string, opening: RegExp, closing: string, minBodyLength = 0) {
     for (let match; (match = opening.exec(text));) {
         const from = opening.lastIndex;
-        const to = text.indexOf(closing, from + 1);
+        const to = text.indexOf(closing, from + minBodyLength);
         if (to === -1) return;
         opening.lastIndex = to + closing.length;
         yield { match, body: text.slice(from, to), end: opening.lastIndex };
@@ -1159,7 +1159,7 @@ function parseThoughtsAndTools(data: string) {
     data = result + data.slice(from);
     result = "";
     from = 0;
-    for (const { match, body, end } of markedBodies(data, /<tool_call>/g, "</tool_call>")) {
+    for (const { match, body, end } of markedBodies(data, /<tool_call>/g, "</tool_call>", 1)) {
         const name = body.split("\uf100", 2)[1] ?? "unknown";
         result +=
             data.slice(from, match.index) +
