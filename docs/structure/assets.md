@@ -112,13 +112,16 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   and `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
 - `GET /api/assets/report` reads the current process's report. The asset ledger keeps grace timestamps and snapshot
   indexes across restarts. Opening it drops the legacy `runs` table. A sweep requires a complete scan in this process.
+  If the ledger fails to open or initialize, the server logs a warning and starts with asset cleanup disabled. Scans
+  stay incomplete until a restart with a usable ledger.
 - After a complete scan, a scheduled tick passes the candidates and orphan inlays past grace to `sweep`, so automatic
   deletion makes the same deletion-time checks as `POST /api/assets/sweep`. Its grace is the scan grace
   (`RISU_ASSET_GRACE_DAYS`, default seven days); the `autoSweep` and `autoReclaimGraceMs` options are test injections.
 - The mark reads live and [snapshot](server-backups.md#snapshots-and-archives) chat rows, including trash, and links
-  snapshots with `snapshots.stageCopy`. Both the mark and `sweep` consult `createExportHolds` from
-  `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a mark incomplete or stall a batch
-  until its wait budget expires.
+  snapshots with `snapshots.stageCopy`. Storage uses the `snapshot <id>` reason prefix to flag unreadable snapshots.
+  Staging, indexing and link cleanup failures leave the scan incomplete with separate reasons. Both the mark and `sweep`
+  consult `createExportHolds` from `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a
+  mark incomplete or stall a batch until its wait budget expires.
 - The mark walks every `resources` row, `characterVersions` snapshots included, so a file only a snapshot's card names
   stays referenced. `attribute` unions live snapshot card assets into the owning character's row under the head's name;
   legacy orphan snapshots still keep their files referenced under no owner.
@@ -267,11 +270,11 @@ every half lease while a composer, send, or journal row owns a claim.
   Decision: Direct Asset URLs closeout, archive.
 - Swept bytes stay in a browser's immutable cache until evicted; browser-only keys are no root. Decision: Asset
   Lifecycle D11, archive.
-- In `server/src/data/assetLifecycle.ts`, a `sweep` batch calls `remark` when `store.writeCount()` or the chat history's
-  `writeCount()` moved since the scan, so an unrelated committed write or capture triggers it. By default the re-mark
-  reads only the changed store, filtered to the batch's names; it never advances the baseline, so each later batch
-  re-marks again. It runs synchronously on the serving thread, so every request waits until it finishes. Decision: Asset
-  Lifecycle D6 and D13, [archive](../archived-plan/README.md).
+- In `server/src/data/assetLifecycle.ts`, a `sweep` batch calls `remark` when either store's `writeCount()` changes,
+  even for an unrelated write. The synchronous re-mark blocks other requests. It covers both stores when the scan's
+  selected live and history rows total at most `fullRemarkMaxRows` (default zero). Otherwise it filters changed stores
+  to the batch's names and keeps the baseline, so later batches repeat the check. Decision: Asset Lifecycle D6 and D13,
+  [archive](../archived-plan/README.md).
 - An asset path lock is held through its write's file steps, and a thumbnail slot (two by default) through its native
   encode, with no caller signal: a second write to the same path or a request for the same thumbnail waits as long as
   the first, and two encodes that never finish hold every thumbnail. Other paths proceed. Decision: owner, 2026-11-24

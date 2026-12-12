@@ -94,7 +94,7 @@ const MEMORY_TABLES = [
     "memory_staged_facts",
 ];
 const CHECKPOINT_TABLES = ["chatCheckpoints", "checkpointPages", "checkpointPageRefs"];
-/** The chat history's text the mark and the re-check read whole, each under its metrics table name. */
+/** Chat history sources for the filtered mark and re-mark, paired with their metrics names. */
 const HISTORY_SOURCES: readonly (readonly [ChatHistoryReferenceSource, string])[] = [
     ["pages", "historyPages"],
     ["previews", "historyCaptures.preview"],
@@ -391,7 +391,7 @@ export type AssetSweepMetrics = {
 };
 /** Retention clocks, maturity, scheduling, bounded work, disk probing, and export-wait controls. */
 export type AssetLifecycleOptions = {
-    /** Full retained rechecks are the default; a lower row cutoff permits comparison with JS narrowing. */
+    /** Maximum selected live and history rows for a full re-mark. Defaults to zero. */
     fullRemarkMaxRows?: number;
     /** May lower the production maximum of 50, never raise it. */
     sweepBatchSize?: number;
@@ -414,43 +414,31 @@ export type AssetLifecycleOptions = {
 /** Retention reports, candidate admission, scan/sweep work, metrics, and shutdown lifecycle. */
 export type AssetLifecycle = ReturnType<typeof createAssetLifecycle>;
 
-/**
- * Opens the retention ledger and builds a scan/sweep service for one live store and its snapshots.
- * start schedules scans and reference-checked reclamation after grace. beginShutdown aborts current
- * work and stops scheduling; close waits for scan/sweep settlement before closing the ledger.
- */
-export function createAssetLifecycle(
-    options: AssetLifecycleOptions & {
-        savePath: string;
-        store: ResourceStore;
-        snapshots: SnapshotManager;
-        exportHolds?: ExportHolds;
-        thumbnails?: { removeKey(key: string): Promise<unknown> };
-        inlaysKind?: ResourceKind;
-        /** Its captures join the live root; omitted, no history is read. */
-        history?: HistoryRoot;
-    },
-) {
-    const { savePath, store, snapshots, history } = options;
-    const holds = options.exportHolds ?? createExportHolds();
-    const offset = options.clockOffsetMs ?? 0;
-    const wallNow = () => (options.wallClock ?? Date.now)() + offset;
-    const monoNow = () => (options.monoClock ?? (() => performance.now()))() + offset;
-    const grace =
-        options.graceMs ?? options.autoReclaimGraceMs ?? (options.graceDays ?? ASSET_GRACE_DEFAULT_DAYS) * DAY_MS;
-    const autoGrace = options.autoReclaimGraceMs ?? grace;
-    if (!Number.isFinite(autoGrace) || autoGrace < 0) throw new Error("Invalid automatic reclamation grace");
-    let lastAutoSweep: AssetSweepResult | null = null;
-    const chunkSize = options.chunkSize ?? 200;
-    const sweepBatchSize = options.sweepBatchSize ?? 50;
-    if (!Number.isSafeInteger(sweepBatchSize) || sweepBatchSize < 1 || sweepBatchSize > 50)
-        throw new Error("Invalid asset sweep batch size");
-    if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) {
-        throw new Error("Invalid asset scan chunk size");
+/** Keep the live store and its snapshots usable if the derived ledger cannot be initialized. */
+function openLedger(file: string) {
+    let db: DatabaseSync | undefined;
+    try {
+        mkdirDurableSync(path.dirname(file));
+        db = new DatabaseSync(file);
+        return prepareLedger(db);
+    } catch (error) {
+        db?.close();
+        console.warn("[Server] Asset ledger unavailable. Asset cleanup disabled:", error);
+        return null;
     }
-    const dbPath = path.join(savePath, "data", "resources.sqlite");
-    mkdirDurableSync(path.dirname(dbPath));
-    const ledger = new DatabaseSync(path.join(savePath, "data", "asset-lifecycle.sqlite"));
+}
+
+function prepareLedger(ledger: DatabaseSync) {
+    function transaction(body: () => void) {
+        ledger.exec("BEGIN");
+        try {
+            body();
+            ledger.exec("COMMIT");
+        } catch (error) {
+            ledger.exec("ROLLBACK");
+            throw error;
+        }
+    }
     // Older ledgers can still contain the unused failedImports table.
     ledger.exec(`PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS unreferenced (key TEXT PRIMARY KEY, since REAL NOT NULL, bytes INTEGER NOT NULL);
@@ -501,6 +489,68 @@ export function createAssetLifecycle(
         ledger.prepare("DELETE FROM snapshotInlays WHERE snapshotId = ?"),
         ledger.prepare("DELETE FROM snapshotIndexed WHERE snapshotId = ?"),
     ];
+    return {
+        close: () => ledger.close(),
+        transaction,
+        selectSnapshotReferences,
+        selectSnapshotInlays,
+        selectSnapshotIndex,
+        selectSnapshotIndexes,
+        deleteSnapshotIndex,
+        indexSnapshot(snapshotId: string, root: Roots, now: number) {
+            transaction(() => {
+                for (const tail of root.tails) insertSnapshotReference.run(snapshotId, tail);
+                for (const id of root.ids) insertSnapshotInlay.run(snapshotId, id);
+                insertSnapshotIndex.run(snapshotId, now);
+            });
+        },
+        selectUnreferencedKeys,
+        selectUnreferencedSince,
+        insertUnreferenced,
+        deleteUnreferenced,
+        selectOrphanIds,
+        selectOrphanSince,
+        insertOrphanInlay,
+        deleteOrphanInlay,
+    };
+}
+
+/**
+ * Opens the retention ledger and builds a scan/sweep service for one live store and its snapshots.
+ * start schedules scans and reference-checked reclamation after grace. beginShutdown aborts current
+ * work and stops scheduling; close waits for scan/sweep settlement before closing the ledger.
+ */
+export function createAssetLifecycle(
+    options: AssetLifecycleOptions & {
+        savePath: string;
+        store: ResourceStore;
+        snapshots: SnapshotManager;
+        exportHolds?: ExportHolds;
+        thumbnails?: { removeKey(key: string): Promise<unknown> };
+        inlaysKind?: ResourceKind;
+        /** Its captures join the live root; omitted, no history is read. */
+        history?: HistoryRoot;
+    },
+) {
+    const { savePath, store, snapshots, history } = options;
+    const holds = options.exportHolds ?? createExportHolds();
+    const offset = options.clockOffsetMs ?? 0;
+    const wallNow = () => (options.wallClock ?? Date.now)() + offset;
+    const monoNow = () => (options.monoClock ?? (() => performance.now()))() + offset;
+    const grace =
+        options.graceMs ?? options.autoReclaimGraceMs ?? (options.graceDays ?? ASSET_GRACE_DEFAULT_DAYS) * DAY_MS;
+    const autoGrace = options.autoReclaimGraceMs ?? grace;
+    if (!Number.isFinite(autoGrace) || autoGrace < 0) throw new Error("Invalid automatic reclamation grace");
+    let lastAutoSweep: AssetSweepResult | null = null;
+    const chunkSize = options.chunkSize ?? 200;
+    const sweepBatchSize = options.sweepBatchSize ?? 50;
+    if (!Number.isSafeInteger(sweepBatchSize) || sweepBatchSize < 1 || sweepBatchSize > 50)
+        throw new Error("Invalid asset sweep batch size");
+    if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) {
+        throw new Error("Invalid asset scan chunk size");
+    }
+    const dbPath = path.join(savePath, "data", "resources.sqlite");
+    const ledger = openLedger(path.join(savePath, "data", "asset-lifecycle.sqlite"));
     let reportVersion = 0;
     let latest: AssetReportContent = {
         generatedAt: null,
@@ -533,20 +583,10 @@ export function createAssetLifecycle(
     let candidates = new Map<string, { key: string; bytes: number; since: number }>();
     let orphanCandidates = new Map<string, { asset: string | null; since: number; bytes: number; revision: string }>();
 
-    function transaction(body: () => void) {
-        ledger.exec("BEGIN");
-        try {
-            body();
-            ledger.exec("COMMIT");
-        } catch (error) {
-            ledger.exec("ROLLBACK");
-            throw error;
-        }
-    }
     const unregisterRemoved = snapshots.onRemoved((id) => {
-        if (closed) return;
-        transaction(() => {
-            for (const statement of deleteSnapshotIndex) statement.run(id);
+        if (closed || !ledger) return;
+        ledger.transaction(() => {
+            for (const statement of ledger.deleteSnapshotIndex) statement.run(id);
         });
     });
     async function pause(signal: AbortSignal) {
@@ -937,6 +977,7 @@ export function createAssetLifecycle(
     }
 
     function classify(
+        ledger: ReturnType<typeof prepareLedger>,
         root: Roots,
         listed: BackupSnapshotInfo[],
         files: Awaited<ReturnType<typeof listAssetFiles>>["files"],
@@ -952,12 +993,12 @@ export function createAssetLifecycle(
         for (const snapshot of listed) {
             indexed.set(
                 snapshot.id,
-                selectSnapshotReferences
+                ledger.selectSnapshotReferences
                     .all(snapshot.id)
                     .map((row) => String(row.tail))
                     .sort(),
             );
-            for (const row of selectSnapshotInlays.all(snapshot.id)) {
+            for (const row of ledger.selectSnapshotInlays.all(snapshot.id)) {
                 allIds.add(String(row.id));
             }
         }
@@ -990,25 +1031,25 @@ export function createAssetLifecycle(
         if (!reasons.length) {
             const unreferencedKeys = new Set(unreferenced.map((file) => file.key));
             const orphanIds = new Set(orphan.map(([id]) => id));
-            for (const row of selectUnreferencedKeys.all()) {
+            for (const row of ledger.selectUnreferencedKeys.all()) {
                 if (!unreferencedKeys.has(String(row.key))) {
-                    deleteUnreferenced.run(row.key);
+                    ledger.deleteUnreferenced.run(row.key);
                 }
             }
             for (const file of unreferenced) {
-                insertUnreferenced.run(file.key, now, file.bytes);
+                ledger.insertUnreferenced.run(file.key, now, file.bytes);
             }
-            for (const row of selectOrphanIds.all()) {
+            for (const row of ledger.selectOrphanIds.all()) {
                 if (!orphanIds.has(String(row.id))) {
-                    deleteOrphanInlay.run(row.id);
+                    ledger.deleteOrphanInlay.run(row.id);
                 }
             }
             for (const [id, { revision }] of orphan) {
-                insertOrphanInlay.run(id, now, revision);
+                ledger.insertOrphanInlay.run(id, now, revision);
             }
         }
-        const since = new Map(selectUnreferencedSince.all().map((row) => [String(row.key), Number(row.since)]));
-        const orphanSince = new Map(selectOrphanSince.all().map((row) => [String(row.id), Number(row.since)]));
+        const since = new Map(ledger.selectUnreferencedSince.all().map((row) => [String(row.key), Number(row.since)]));
+        const orphanSince = new Map(ledger.selectOrphanSince.all().map((row) => [String(row.id), Number(row.since)]));
         const classifiedCandidates = unreferenced
             .filter((file) => since.has(file.key) && since.get(file.key)! + grace <= now && file.mtimeMs <= now - grace)
             .map((file) => ({ key: file.key, bytes: file.bytes, since: since.get(file.key)! }));
@@ -1104,6 +1145,11 @@ export function createAssetLifecycle(
     }
 
     async function run(signal: AbortSignal, runIdentity: AssetRunIdentity): Promise<AssetLifecycleReport> {
+        if (!ledger) {
+            latest = { ...latest, generatedAt: wallNow(), complete: false, reasons: ["Asset ledger unavailable"] };
+            return { ...latest, version: ++reportVersion };
+        }
+        const { selectSnapshotIndex, indexSnapshot, transaction, selectSnapshotIndexes, deleteSnapshotIndex } = ledger;
         const start = monoNow();
         const reasons: string[] = [];
         const stats: AssetScanMetrics = {
@@ -1138,6 +1184,7 @@ export function createAssetLifecycle(
                 }
                 attempted.add(snapshot.id);
                 const link = path.join(savePath, ".tmp", `asset-mark-${randomUUID()}.sqlite`);
+                let operation = `Staging snapshot ${snapshot.id}`;
                 try {
                     await fs.mkdir(path.dirname(link), { recursive: true });
                     signal.throwIfAborted();
@@ -1147,32 +1194,27 @@ export function createAssetLifecycle(
                         continue;
                     }
                     const errors: string[] = [];
+                    // Storage treats the "snapshot <id>:" prefix as evidence that the backup is unreadable.
+                    operation = `snapshot ${snapshot.id}`;
                     const snapshotRoot = await readRoots(link, snapshot.id, signal, errors, stats);
+                    operation = `Indexing snapshot ${snapshot.id}`;
                     signal.throwIfAborted();
                     reasons.push(...errors);
                     if (!errors.length) {
                         const start = monoNow();
                         // A staged link can outlive removal; never reinsert the removed root's index.
                         if (snapshots.resolve(snapshot.id) === null) continue;
-                        transaction(() => {
-                            for (const value of snapshotRoot.tails) {
-                                insertSnapshotReference.run(snapshot.id, value);
-                            }
-                            for (const id of snapshotRoot.ids) {
-                                insertSnapshotInlay.run(snapshot.id, id);
-                            }
-                            insertSnapshotIndex.run(snapshot.id, wallNow());
-                        });
+                        indexSnapshot(snapshot.id, snapshotRoot, wallNow());
                         stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - start);
                     }
                 } catch (error) {
                     signal.throwIfAborted();
-                    reasons.push(`snapshot ${snapshot.id}: ${String(error)}`);
+                    reasons.push(`${operation}: ${String(error)}`);
                 } finally {
                     await fs
                         .rm(link, { force: true })
                         .catch((error: unknown) =>
-                            reasons.push(`snapshot ${snapshot.id} link cleanup: ${String(error)}`),
+                            reasons.push(`Cleaning up link for snapshot ${snapshot.id}: ${String(error)}`),
                         );
                 }
                 signal.throwIfAborted();
@@ -1268,7 +1310,7 @@ export function createAssetLifecycle(
                             }
                         }
                     }
-                    latest = classify(root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
+                    latest = classify(ledger, root, listed, inventory.files, held, wallNow(), reasons, usage, disk);
                     reportVersion++;
                 });
                 stats.longestChunkMs = Math.max(stats.longestChunkMs, monoNow() - finalStart);
@@ -1290,9 +1332,9 @@ export function createAssetLifecycle(
     }
 
     /**
-     * Recheck the writer connection, and the chat history's whole text on its connection, with the same
-     * decoded recognizer as the asynchronous mark, in one synchronous turn. A refused history read throws,
-     * so the batch skips as for any other failed read.
+     * Recheck changed stores for the batch's keys and inlay ids in one synchronous turn. A full
+     * re-mark checks both stores with the mark's general filters. Both paths use the same decoded
+     * recognizer as the mark. A refused history read throws and skips the batch.
      */
     function remark(
         keys: string[],
@@ -1370,7 +1412,15 @@ export function createAssetLifecycle(
         if (closed) refuse("The asset lifecycle is closed");
         if (active || sweepActive) refuse("A scan or sweep is already running");
         if (!identity) refuse("No scan from this process");
-        if (!latest.complete) refuse("Reference set incomplete");
+        if (!latest.complete || !ledger) return refuse("Reference set incomplete");
+        const {
+            selectSnapshotIndex,
+            selectSnapshotReferences,
+            selectSnapshotInlays,
+            indexSnapshot,
+            deleteUnreferenced,
+            deleteOrphanInlay,
+        } = ledger;
         const runIdentity = identity!;
         if (store.epoch() !== runIdentity.epoch) refuse("Store replaced since scan");
         if (monoNow() - completedMono > ASSET_LEASE_MS) refuse("Scan is older than one hour");
@@ -1449,11 +1499,7 @@ export function createAssetLifecycle(
                             const root = await readRoots(file, snapshot.id, signal, reasons, scanStats);
                             if (reasons.length)
                                 throw new Error(`snapshot ${snapshot.id} unreadable: ${reasons.join("; ")}`);
-                            transaction(() => {
-                                for (const tail of root.tails) insertSnapshotReference.run(snapshot.id, tail);
-                                for (const id of root.ids) insertSnapshotInlay.run(snapshot.id, id);
-                                insertSnapshotIndex.run(snapshot.id, wallNow());
-                            });
+                            indexSnapshot(snapshot.id, root, wallNow());
                         }
                     }
                     const listedIds = new Set(listed.map((snapshot) => snapshot.id));
@@ -1795,7 +1841,7 @@ export function createAssetLifecycle(
                 try {
                     await Promise.allSettled([active, sweepActive]);
                 } finally {
-                    ledger.close();
+                    ledger?.close();
                 }
             })();
             return closing;

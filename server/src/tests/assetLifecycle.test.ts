@@ -427,6 +427,42 @@ it("keeps scan reports in memory and drops legacy runs without restarting asset 
     }
 });
 
+it.each(["corrupt", "directory", "invalid schema"])(
+    "keeps the live store and snapshots usable but blocks cleanup when the asset ledger fails (%s)",
+    async (failure) => {
+        const f = fixture();
+        const asset = f.asset("assets/keep");
+        f.put("pluginStorage", "main", { text: "saved" });
+        await f.lifecycle.close();
+        const file = path.join(f.dir, "data", "asset-lifecycle.sqlite");
+        if (failure === "corrupt") writeFileSync(file, "not sqlite");
+        if (failure === "directory") {
+            rmSync(file);
+            mkdirSync(file);
+        }
+        if (failure === "invalid schema") {
+            const ledger = new DatabaseSync(file);
+            ledger.exec("ALTER TABLE unreferenced RENAME COLUMN bytes TO invalid");
+            ledger.close();
+        }
+        const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await f.reopen();
+        expect(warning).toHaveBeenCalledOnce();
+        expect(f.store.get(kinds.get("pluginStorage")!, "main")?.data).toEqual({ text: "saved" });
+        const snapshot = await f.snapshots.snapshotNow();
+        const scan = await f.lifecycle.scan();
+        expect(scan.complete).toBe(false);
+        expect(scan.reasons.join(" ")).toContain("Asset ledger unavailable");
+        f.setNow(NOW + 8 * DAY);
+        await f.lifecycle.tick();
+        expect(f.lifecycle.lastAutoSweep).toBeNull();
+        expect(() => f.lifecycle.sweep({ dryRun: false })).toThrow("Reference set incomplete");
+        expect(readFileSync(asset, "utf8")).toBe("A");
+        expect(await f.snapshots.remove(snapshot.id)).toBe(true);
+        if (failure === "corrupt") expect(readFileSync(file, "utf8")).toBe("not sqlite");
+    },
+);
+
 it("keeps since stamps, removes newly referenced keys, and requires both file age and unreferenced grace", async () => {
     const f = fixture();
     const old = f.asset("assets/old", 3);
@@ -766,7 +802,7 @@ it.each(["unreadable snapshot", "missing live column", "invalid selected JSON"] 
         if (failure === "unreadable snapshot") {
             const snapshot = await f.snapshots.snapshotNow();
             writeFileSync(path.join(f.dir, "backups", `${snapshot.id}.sqlite`), "not sqlite");
-            reason = snapshot.id;
+            reason = `snapshot ${snapshot.id}:`;
         } else if (failure === "missing live column") {
             f.db.exec("ALTER TABLE memory_runs RENAME COLUMN data TO unavailable");
             reason = "memory_runs";
@@ -783,6 +819,36 @@ it.each(["unreadable snapshot", "missing live column", "invalid selected JSON"] 
         expect(report.usage.resourcesDb).toBeGreaterThan(0);
         if (failure === "unreadable snapshot") expect(report.usage.snapshots).toBe(10);
         expect(f.ledger()).toEqual(before);
+    },
+);
+
+it.each(["staging", "index write", "link cleanup"])(
+    "leaves the scan incomplete without flagging a readable snapshot when %s fails",
+    async (failure) => {
+        const f = fixture();
+        f.asset("assets/saved");
+        f.put("pluginStorage", "main", { image: "assets/saved" });
+        const snapshot = await f.snapshots.snapshotNow();
+        f.put("pluginStorage", "main", {});
+        const ledger = new DatabaseSync(path.join(f.dir, "data", "asset-lifecycle.sqlite"));
+        try {
+            if (failure === "staging") vi.spyOn(f.snapshots, "stageCopy").mockRejectedValueOnce(new Error(failure));
+            if (failure === "index write")
+                ledger.exec(`CREATE TRIGGER failIndex BEFORE INSERT ON snapshotIndexed
+                    BEGIN SELECT RAISE(ABORT, 'index write'); END;`);
+            if (failure === "link cleanup") vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error(failure));
+            const report = await f.lifecycle.scan();
+            expect(report.complete).toBe(false);
+            expect(report.reasons).toHaveLength(1);
+            expect(report.reasons[0]).toContain(failure);
+            expect(report.reasons[0]).toContain(snapshot.id);
+            expect(report.reasons[0]).not.toMatch(/^snapshot /);
+            expect(() => f.lifecycle.sweep({ dryRun: false })).toThrow("Reference set incomplete");
+            ledger.exec("DROP TRIGGER IF EXISTS failIndex");
+            expect(await f.lifecycle.scan()).toMatchObject({ complete: true, unreferenced: { count: 0 } });
+        } finally {
+            ledger.close();
+        }
     },
 );
 
@@ -1252,7 +1318,7 @@ it("reads each retained snapshot's tails and inlay ids once per sweep across mul
 it.each(["narrowed", "full"] as const)(
     "keeps the 51st candidate named after the mark across %s batch rechecks",
     async (mode) => {
-        const f = fixture({ fullRemarkMaxRows: mode === "narrowed" ? -1 : Infinity });
+        const f = fixture(mode === "narrowed" ? {} : { fullRemarkMaxRows: Infinity });
         const keys = Array.from({ length: 51 }, (_, i) => `assets/batch-${String(i).padStart(2, "0")}`);
         for (const key of keys) f.asset(key);
         f.chat();
