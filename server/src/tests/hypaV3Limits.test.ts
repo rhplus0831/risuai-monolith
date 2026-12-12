@@ -8,6 +8,7 @@ import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest
 import type { Chat, character } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
+import { TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import { normalizeHypaV3Presets } from "../data/normalize/collections.ts";
 import type { EmbeddingEnv } from "../prompt/embeddings.ts";
 import type { MemoryHost } from "../prompt/memory/host.ts";
@@ -16,8 +17,8 @@ import type { RegexOp, RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 
 // A HypaV3 preset cannot hang or stall the server. The shared constructor (and through it the
-// server normalizer) defaults a batch size or query count that is not an integer of at least 1, a
-// gap threshold that is not an integer of at least 0, and any non-finite number; both
+// server normalizer) defaults invalid batch sizes, query counts, request limits,
+// gap thresholds, and non-finite numbers. Both
 // summarization loops end with an error instead of spinning when the batch does not advance (run
 // in a child process, so a broken guard cannot hang the run); and the summary chunk separator runs
 // on a script worker through `MemoryHost.regex`, with the worker's timeout or the chunking budget
@@ -49,6 +50,14 @@ describe("createHypaV3Preset limits", () => {
         ["lookaheadHeadroomRatio", Number.NaN, 0.15],
         ["memoryTokensRatio", Number.NaN, 0.2],
         ["summarizationRequestsPerMinute", Number.NEGATIVE_INFINITY, 20],
+        ["summarizationRequestsPerMinute", 0, 20],
+        ["embeddingRequestsPerMinute", -1, 100],
+        ["summarizationMaxConcurrent", 0, 1],
+        ["summarizationMaxConcurrent", -2, 1],
+        ["summarizationMaxConcurrent", 1.5, 1],
+        ["embeddingMaxConcurrent", 0, 1],
+        ["embeddingMaxConcurrent", -2, 1],
+        ["embeddingMaxConcurrent", 1.5, 1],
     ] as const)("defaults %s = %s to %s", (key, value, expected) => {
         const settings = createHypaV3Preset("P", { [key]: value }).settings as unknown as Record<string, number>;
         expect(settings[key]).toBe(expected);
@@ -83,6 +92,16 @@ describe("createHypaV3Preset limits", () => {
         });
         expect(out.items[1].settings.gapConfirmTokens).toBe(0);
     });
+});
+
+describe("experimental request limits", () => {
+    it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])(
+        "refuses a limit of %s before any unnormalized task can queue",
+        (limit) => {
+            expect(() => new TaskRateLimiter({ maxConcurrentTasks: limit })).toThrow(/maxConcurrentTasks/);
+            expect(() => new TaskRateLimiter({ tasksPerMinute: limit })).toThrow(/tasksPerMinute/);
+        },
+    );
 });
 
 describe("summarization without progress", () => {

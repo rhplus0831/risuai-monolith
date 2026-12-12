@@ -10,6 +10,16 @@ import { normalizeStructuredMemorySettings } from "./structuredMemory.ts";
  * `resolveHypaV3Budget`. The client memory oracle keeps the original ratio-mode expressions.
  */
 
+/** Window sizes and provider limits must allow the next message or request to make progress. */
+const POSITIVE_INTEGER_KEYS: ReadonlySet<string> = new Set([
+    "maxChatsPerSummary",
+    "queryChatCount",
+    "summarizationRequestsPerMinute",
+    "summarizationMaxConcurrent",
+    "embeddingRequestsPerMinute",
+    "embeddingMaxConcurrent",
+]);
+
 /** The settings that are token amounts: integers >= 0. */
 const TOKEN_AMOUNT_KEYS: ReadonlySet<string> = new Set([
     "gapConfirmTokens",
@@ -20,8 +30,8 @@ const TOKEN_AMOUNT_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * A HypaV3 preset with every setting filled: own, known keys of `existingSettings` with the right
- * type are kept. Numbers must also be finite, `maxChatsPerSummary` and `queryChatCount` must be
- * integers >= 1, `gapConfirmTokens`, `memoryBudgetTokens`, `lookaheadHeadroomTokens`, and
+ * type are kept. Numbers must also be finite, window sizes and request limits must be integers
+ * >= 1, `gapConfirmTokens`, `memoryBudgetTokens`, `lookaheadHeadroomTokens`, and
  * `extraSummarizationTokens` integers >= 0, `lookaheadHeadroomRatio` in [0, 1), and `budgetMode`
  * `"ratio"` or `"tokens"`. Invalid values take their defaults; `budgetMode`'s is `"ratio"`, so a
  * stored or imported preset without one keeps its ratios. `structured` is filled field by field
@@ -74,10 +84,7 @@ export function createHypaV3Preset(name = "New Preset", existingSettings = {}, i
                     if (!Number.isFinite(value)) {
                         continue;
                     }
-                    if (
-                        (key === "maxChatsPerSummary" || key === "queryChatCount") &&
-                        (!Number.isInteger(value) || value < 1)
-                    ) {
+                    if (POSITIVE_INTEGER_KEYS.has(key) && (!Number.isInteger(value) || value < 1)) {
                         continue;
                     }
                     if (TOKEN_AMOUNT_KEYS.has(key) && (!Number.isInteger(value) || value < 0)) {

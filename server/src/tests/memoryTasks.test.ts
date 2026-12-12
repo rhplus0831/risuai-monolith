@@ -133,6 +133,30 @@ describe("a task's chat memory connection", () => {
 });
 
 describe("a hand-off's run", () => {
+    it("defaults invalid imported concurrency so experimental summaries, warming and selection can start", async () => {
+        const t = harness({
+            hypaSettings: {
+                useExperimentalImpl: true,
+                summarizationMaxConcurrent: 0,
+                embeddingMaxConcurrent: -1,
+                recentMemoryRatio: 0,
+                similarMemoryRatio: 1,
+            },
+        });
+        expect(t.jobScope("k1").db.hypaV3Presets[0].settings).toMatchObject({
+            summarizationMaxConcurrent: 1,
+            embeddingMaxConcurrent: 1,
+        });
+        const terminal = t.nextTerminal("k1");
+        handOff(t, "k1", { entries: 4 });
+        await answerAll(t, 2);
+        expect((await terminal).status).toMatchObject({ state: "done", done: 2 });
+        expect(t.embeddings.bodies.flatMap((body) => body.input)).toContain("Summary 1");
+        const selection = await t.selectAgain("k1");
+        expect(selection.error).toBeUndefined();
+        expect(selection.memory!.metrics!.lastSimilarSummaries.length).toBeGreaterThan(0);
+    });
+
     it("starts after the writer lease is released, saves one summary per commit before the next request, warms the summaries' vectors, and a later selection embeds no summary document", async () => {
         const t = harness();
         const lease = await t.service.acquireSummaryWriter(ref("k1"), "job-1");

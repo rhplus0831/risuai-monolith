@@ -309,7 +309,8 @@ lookahead starts at stored coverage and does not defer summaries.
 - Change V3 behavior in the server's parts (the job step and the task call them), `HypaV3Settings`,
   `createHypaV3Preset`, and the settings bindings.
   - A memory-relevant setting the task reads also joins `memorySettingsFingerprint` (`server/src/jobs/jobScope.ts`).
-  - `createHypaV3Preset` owns validation and defaults, including for imports through server normalization.
+  - `createHypaV3Preset` owns validation and defaults, including for imports through server normalization. Experimental
+    concurrency and requests per minute must be positive integers. Invalid values take their defaults.
     `resolveHypaV3Budget` owns the arithmetic. The oracle keeps its original ratio expressions.
   - Extend `MemoryHost`, the runner and task adapters, and the fixture's `hostOf` together. Check
     `MemoryHost.separatorLimits` and `splitBySeparator` for server regex limits. Invalid separators use double newlines.

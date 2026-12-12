@@ -33,7 +33,7 @@ export interface TaskResult<TData> {
 }
 
 /**
- * The limiter. The constructor throws when `maxConcurrentTasks` exceeds `tasksPerMinute`.
+ * The constructor requires positive integer limits and `maxConcurrentTasks` at most `tasksPerMinute`.
  * `taskQueueChangeCallback` hears the queued count after each change (the progress counts).
  */
 export class TaskRateLimiter {
@@ -56,6 +56,11 @@ export class TaskRateLimiter {
             ...options,
         };
 
+        for (const key of ["maxConcurrentTasks", "tasksPerMinute"] as const) {
+            if (!Number.isInteger(this.options[key]) || this.options[key] < 1) {
+                throw new RangeError(`${key} must be a positive integer`);
+            }
+        }
         if (this.options.maxConcurrentTasks > this.options.tasksPerMinute) {
             throw new Error("maxConcurrentTasks must be less than tasksPerMinute");
         }
