@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { language } from "src/lang";
+import { changeLanguage, language } from "src/lang";
 import { CbsLimitError } from "../../../../../shared/cbs/limits";
 import { risuChatParser, risuChatParserForDisplay } from "../../parser.svelte";
 import { holdMockedChats, resetChatVariables, type MockedCharacter } from "./lib";
@@ -95,8 +95,15 @@ describe("the client CBS budget", () => {
         expect(risuChatParserForDisplay("ok {{range::[3]}}")).toBe('ok ["0","1","2"]');
     });
 
-    test("the text has the key in every language file that defines it", () => {
-        expect(language.cbsLimitReached).toContain("{{reason}}");
+    test("each bundled locale preserves the limit reason in its display text", async () => {
+        try {
+            for (const locale of ["en", "cn", "de", "es", "ko", "vi", "zh-Hant"]) {
+                await changeLanguage(locale);
+                expect(language.cbsLimitReached, locale).toContain("{{reason}}");
+            }
+        } finally {
+            await changeLanguage("en");
+        }
     });
 });
 

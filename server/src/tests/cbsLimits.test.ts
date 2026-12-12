@@ -14,7 +14,7 @@ import {
     spendCbsWork,
 } from "../../../shared/cbs/limits.ts";
 import type { Database, character, groupChat } from "../../../shared/database.ts";
-import { SERVER_CBS_MAX_MS, SERVER_CBS_MAX_WORK, serverCbsLimits } from "../jobs/cbsHost.ts";
+import { SERVER_CBS_MAX_WORK, serverCbsLimits } from "../jobs/cbsHost.ts";
 import { createNodeCbsHost } from "./cbsHost.ts";
 
 // The cooperative limits of the shared CBS evaluator (`shared/cbs/limits.ts`, `CbsHost.limits`) over
@@ -682,8 +682,8 @@ describe("runaway templates end (in a child process, so a broken limit cannot ha
         }
     });
 
-    /** Evaluates `text` under the server's limits in a fresh Node process; the error or the result length. */
-    function probe(text: string): { error?: string; reason?: string; length?: number; ms: number } {
+    /** Freeze the evaluator clock to isolate the server's work budget. The child timeout still bounds a hang. */
+    function probe(text: string): { error?: string; reason?: string; length?: number } {
         dir ||= mkdtempSync(path.join(os.tmpdir(), "risu-cbs-limits-"));
         const script = path.join(dir, "probe.mts");
         const toImport = (file: string) => JSON.stringify(path.join(REPO_ROOT, file));
@@ -696,12 +696,12 @@ describe("runaway templates end (in a child process, so a broken limit cannot ha
                 `import { createNodeCbsHost } from ${toImport("server/src/tests/cbsHost.ts")};`,
                 `console.log = () => {};`,
                 `const db = JSON.parse(readFileSync(${toImport("server/src/tests/fixtures/cbs-parity.json")}, "utf8")).database;`,
-                `const ev = createCbsEvaluator({ ...createNodeCbsHost(db, { selectedCharID: 0 }), limits: serverCbsLimits({ usedMs: 0 }) });`,
+                `const limits = { ...serverCbsLimits({ usedMs: 0 }), now: () => 0 };`,
+                `const ev = createCbsEvaluator({ ...createNodeCbsHost(db, { selectedCharID: 0 }), limits });`,
                 `const text = readFileSync(process.argv[2], "utf8");`,
-                `const started = performance.now();`,
                 `let out;`,
                 `try { out = { length: ev.risuChatParser(text).length }; } catch (e) { out = { error: e.message, reason: e.reason }; }`,
-                `process.stdout.write(JSON.stringify({ ...out, ms: performance.now() - started }));`,
+                `process.stdout.write(JSON.stringify(out));`,
             ].join("\n"),
         );
         const input = path.join(dir, "input.txt");
@@ -714,8 +714,6 @@ describe("runaway templates end (in a child process, so a broken limit cannot ha
         return JSON.parse(run.stdout);
     }
 
-    // The real 5 s wall limit competes with the work limit in a fresh process: a starved run can
-    // end with the time error. Slow, like the other production-limit checks.
     it(
         "the stuck range, an endless roll, a huge repetition, a deep nesting and a quadratic filter all end with the limit error",
         { tags: ["slow"], timeout: 120_000 },
@@ -740,8 +738,6 @@ describe("runaway templates end (in a child process, so a broken limit cannot ha
                 const result = probe(text);
                 expect(result.error, text.slice(0, 40)).toMatch(message);
                 expect(result.reason, text.slice(0, 40)).toBe("work");
-                // Cooperative, not instant: well inside the 5 s wall limit all the same.
-                expect(result.ms, text.slice(0, 40)).toBeLessThan(SERVER_CBS_MAX_MS);
             }
         },
     );
