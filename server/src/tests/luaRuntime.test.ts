@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, globalAgent } from "node:https";
@@ -19,6 +19,7 @@ import {
     validateEgressUrl,
 } from "../lua/egress.ts";
 import { createScriptWorkerPool, type LuaTask } from "../scripts/workerPool.ts";
+import { runNode } from "./plainNode.ts";
 import { warmScriptWorkers } from "./warmScriptWorkers.ts";
 
 /**
@@ -43,22 +44,6 @@ afterAll(() => {
         rmSync(dir, { recursive: true, force: true });
     }
 });
-
-/** Runs a script with plain `node` (no flags, no `NODE_OPTIONS`) and returns its exit and output. */
-async function runNode(
-    args: string[],
-    extraEnv: Record<string, string> = {},
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    const env = { ...process.env, ...extraEnv };
-    delete env.NODE_OPTIONS;
-    const child = spawn(process.execPath, args, { cwd: REPO_ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
-    return { code, stdout, stderr };
-}
 
 describe("the address classifier", () => {
     it("blocks private, loopback, link-local, CGNAT, multicast, reserved, and unparseable addresses", () => {
@@ -352,7 +337,7 @@ describe("the pinned TLS transport against a local server", () => {
     it(
         "pins the address, verifies the URL's host, follows no redirect, caps the body, settles on failures, and answers 408 on the deadline",
         { tags: ["slow"], timeout: 40_000 },
-        async () => {
+        async (context) => {
             // A fresh process trusts the minted certificate through NODE_EXTRA_CA_CERTS; the URL names
             // `fable.test` (never resolved: the lookup seam answers a public address, the fetch pins
             // 127.0.0.1), as the server would pin a validated address while the host drives SNI.
@@ -397,9 +382,11 @@ server.close();
 console.log(JSON.stringify({ ok, redirect, big, cut, slow, wrongHost, e2e: JSON.parse(e2e), e2eBig: JSON.parse(e2eBig), e2eTimeout: { ...JSON.parse(e2eTimeout.raw), ms: e2eTimeout.ms } }));
 `,
             );
-            const result = await runNode([script], { NODE_EXTRA_CA_CERTS: path.join(certDir, "cert.pem") });
+            const result = await runNode([script], REPO_ROOT, context, {
+                extraEnv: { NODE_EXTRA_CA_CERTS: path.join(certDir, "cert.pem") },
+            });
+            expect(result.code, result.stderr).toBe(0);
             expect(result.stderr).toBe("");
-            expect(result.code).toBe(0);
             const out = JSON.parse(result.stdout.trim()) as Record<string, Record<string, unknown>>;
             expect(out.ok).toEqual({ value: { status: 200, data: "hello" } });
             expect(out.redirect).toEqual({ value: { status: 302, data: "moved" } });
@@ -421,7 +408,7 @@ describe("the engine lifecycle inside a worker (plain Node)", () => {
     it(
         "keeps the wasm function table flat across runs with awaits, raises the budget inside a resumed coroutine, and runs one task at a time, with every engine created without wasmoon's JS object proxies",
         { tags: ["slow"], timeout: 60_000 },
-        async () => {
+        async (context) => {
             const dir = makeTempDir("risu-lua-runtime-");
             const script = path.join(dir, "runtime.mjs");
             writeFileSync(
@@ -465,9 +452,9 @@ const overlap = await run("function probe(id) return 2 end").catch((error) => er
 console.log(JSON.stringify({ engineOptions, net, resumed: { error: resumed.error, timedOut: resumed.timedOut, cpuMs: resumed.cpuMs }, overlap, concurrent: (await concurrent).res }));
 `,
             );
-            const result = await runNode([script]);
+            const result = await runNode([script], REPO_ROOT, context);
+            expect(result.code, result.stderr).toBe(0);
             expect(result.stderr).toBe("");
-            expect(result.code).toBe(0);
             const out = JSON.parse(result.stdout.trim()) as {
                 engineOptions: Record<string, unknown>[];
                 net: number[];
