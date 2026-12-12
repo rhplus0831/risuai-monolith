@@ -65,7 +65,7 @@ export type LogEventFields = {
 const APP_PATH = /\/((?:server\/src|shared)\/[A-Za-z0-9_/-]{1,200}\.[cm]?[jt]s)$/;
 
 /** The application-relative path of a stack frame's file, or null for any other file. */
-export function serverAppPath(file: string): string | null {
+function serverAppPath(file: string): string | null {
     return APP_PATH.exec(file)?.[1] ?? null;
 }
 

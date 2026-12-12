@@ -13,7 +13,7 @@ import { createRedactor, redactHeaderText, type Redactor } from "../llm/redact.t
 import type { DiagnosticsJournal } from "./journal.ts";
 
 /** The most stored bytes (the rows' `bytes`) one share may hold; a larger job is refused, never cut. */
-export const SHARE_MAX_BYTES = 32 * 1024 * 1024;
+const SHARE_MAX_BYTES = 32 * 1024 * 1024;
 
 /** The first field of a shared copy, so a reader knows what the file is. */
 export const SHARE_FORMAT = "metatron-request-share";

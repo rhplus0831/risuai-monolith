@@ -19,7 +19,7 @@ import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
 
-export { REQUEST_HISTORY_JOBS_PATH, REQUEST_HISTORY_PATH, REQUEST_HISTORY_SHARE_PATH, REQUEST_HISTORY_SHARES_PATH };
+export { REQUEST_HISTORY_PATH, REQUEST_HISTORY_SHARE_PATH };
 
 /** The share route's body cap (its own, after the auth; the app's 100 MiB limit skips the route). */
 export const SHARE_BODY_BYTES = 4 * 1024;

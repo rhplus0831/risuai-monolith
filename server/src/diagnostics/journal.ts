@@ -43,7 +43,7 @@ import type { DiagnosticsRecorder } from "./log.ts";
 export const DIAGNOSTICS_MAX_BYTES = 64 * 1024 * 1024;
 
 /** `maxQueuedBytes`' default: the bytes of event lines waiting for the disk. */
-export const MAX_QUEUED_WRITE_BYTES = 8 * 1024 * 1024;
+const MAX_QUEUED_WRITE_BYTES = 8 * 1024 * 1024;
 
 const RING_SIZE = 300;
 const CLIENT_ERRORS_IN_RING = 30;
@@ -61,7 +61,7 @@ const STATE_FILE = "state.json";
 /** The previous process's last `state.json`, moved aside at creation. */
 const PREVIOUS_STATE_FILE = "state.prev.json";
 /** `restoreBytes`' default: how much of the newest day files creation reads back into the ring. */
-export const RESTORE_BYTES = 4 * 1024 * 1024;
+const RESTORE_BYTES = 4 * 1024 * 1024;
 const REPORTS_KEPT = 50;
 /** A shared copy: `<UTC stamp to the ms>-job-<job id>.json` or `<stamp>-request-<request id>.json`. */
 const SHARE_FILE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(\d{3})Z-(job|request)-([A-Za-z0-9-]{1,80})\.json$/;

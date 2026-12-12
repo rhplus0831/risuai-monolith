@@ -2,10 +2,10 @@ import { GENERATION_ERROR_REASONS, GENERATION_ERROR_STAGES, GENERATION_ID_PATTER
 import { LLMFormat } from "./llm.ts";
 import { BASE_LLM_MODELS } from "./llm/models.ts";
 import { REQUEST_SOURCES } from "./llm/request.ts";
-import { isProviderCode, PROVIDER_CODE_PATTERN } from "./requestHistory.ts";
+import { isProviderCode } from "./requestHistory.ts";
 import { REMOTE_COMMAND_STATES } from "./remoteCommands.ts";
 
-export { isProviderCode, PROVIDER_CODE_PATTERN };
+export { isProviderCode };
 
 /**
  * The diagnostic events: a closed set of kinds, each with an exact-key projection. Content-free by
@@ -52,11 +52,11 @@ export type DiagnosticEvent = { at: number; kind: DiagnosticEventKind; [field: s
 /** What a producer hands over; the projection decides what is kept. */
 export type DiagnosticEventInput = { kind: DiagnosticEventKind; [field: string]: unknown };
 
-export const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
+const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
 
-export const JOB_EVENT_PHASES = ["accepted", "done", "error"] as const;
+const JOB_EVENT_PHASES = ["accepted", "done", "error"] as const;
 
-export const REQUEST_EVENT_STATUSES = ["success", "error", "aborted"] as const;
+const REQUEST_EVENT_STATUSES = ["success", "error", "aborted"] as const;
 
 /**
  * Where a `runtime` event comes from: the process's uncaught exception (`uncaughtExceptionMonitor`'s
@@ -92,7 +92,7 @@ export const RUNTIME_ORIGINS = [
  * is a close while the page was hidden or the browser offline, which does not consume the attach
  * budget (`src/ts/process/serverCommands.ts`).
  */
-export const JOB_LINK_PHASES = [
+const JOB_LINK_PHASES = [
     "attach",
     "detach",
     "attachFailed",
@@ -113,7 +113,7 @@ export const JOB_LINK_PHASES = [
  * connection that never opened; a connection given up because it had no frame for too long or did
  * not open in time, and one replaced because the page came back.
  */
-export const FEED_PHASES = [
+const FEED_PHASES = [
     "connected",
     "disconnected",
     "connectFailed",
@@ -172,7 +172,7 @@ export const SYNC_REASONS = [
     "conflict",
 ] as const;
 
-export const SERVICE_WORKER_PHASES = [
+const SERVICE_WORKER_PHASES = [
     "registered",
     "registerFailed",
     "initFailed",
@@ -247,7 +247,7 @@ export const NOTICES = ["serverJobLost", "serverJobEndedAway", "resourceReloaded
  * The boot cache (`src/ts/storage/bootCache.ts`): the boot fell back to the plain read, a cache write
  * failed, or the cache was cleared after a bad answer or contents.
  */
-export const BOOT_CACHE_PHASES = ["fallback", "writeFailed", "cleared"] as const;
+const BOOT_CACHE_PHASES = ["fallback", "writeFailed", "cleared"] as const;
 
 /** Why: no IndexedDB, a failed or slow cache read, a failed boot request, an answer the cache cannot use, a quota or other write failure. */
 export const BOOT_CACHE_REASONS = [
@@ -262,7 +262,7 @@ export const BOOT_CACHE_REASONS = [
 ] as const;
 
 /** Why a same-origin fetch has no status: it rejected (no answer), or its signal timed out. */
-export const HTTP_FAILURES = ["rejected", "timeout"] as const;
+const HTTP_FAILURES = ["rejected", "timeout"] as const;
 
 export const LIFECYCLE_PHASES = [
     "boot",
