@@ -686,15 +686,19 @@ function storedCoverageEnd(
     chats: readonly OpenAIChat[],
     memo: string | undefined,
     durablePositions: ReadonlyMap<string, number> | undefined,
+    start = 0,
 ): number | undefined {
     // These describe prompt rows, not stored messages (including a serialized null greeting).
     if (!memo || memo === "NewChat" || memo === "NewChatExample" || memo === "firstMessage") return undefined;
     const boundary = durablePositions?.get(memo);
     if (boundary === undefined) return undefined;
-    const next = chats.findIndex(
-        (chat) => isHistoryEntry(chat) && (durablePositions!.get(chat.memo ?? "") ?? -1) > boundary,
-    );
-    return next < 0 ? chats.length : next;
+    for (let index = start; index < chats.length; index++) {
+        const chat = chats[index];
+        if (isHistoryEntry(chat) && (durablePositions!.get(chat.memo ?? "") ?? -1) > boundary) {
+            return index;
+        }
+    }
+    return chats.length;
 }
 
 /**
@@ -720,13 +724,17 @@ function deferredSteps(
     }
     const steps: DeferredStep[] = [];
     let end = 0;
+    // Resume at the last durable boundary. For an earlier memo after a merge, that same row
+    // still follows the memo, and replay never moves backwards. Keep fallback ends independent.
+    let durableStart = 0;
     for (const [index, memos] of coverageMemos.entries()) {
         const found = memos.flatMap((memo) => {
             const at = indexOf.get(memo);
             return at === undefined ? [] : [at];
         });
         const last = memos.length > 0 ? indexOf.get(memos.at(-1)) : undefined;
-        const durableEnd = storedCoverageEnd(chats, memos.at(-1), durablePositions);
+        const durableEnd = storedCoverageEnd(chats, memos.at(-1), durablePositions, durableStart);
+        if (durableEnd !== undefined) durableStart = durableEnd;
         const summaryEnd = Math.max(end, durableEnd ?? (last === undefined ? end : last + 1));
         if (steps.length > 0 && summaryEnd <= end) {
             steps[steps.length - 1] = { end, summaries: index + 1, tokenOnly: false };
