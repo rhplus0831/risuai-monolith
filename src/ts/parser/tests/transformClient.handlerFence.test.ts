@@ -2,9 +2,7 @@ import type { RisuPlugin } from "../../../../shared/plugins";
 import type { TransformMode } from "../../../../shared/transform";
 import type { RecordKind } from "../../storage/records.svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-type Reply = { status?: number; body: unknown };
-type Handler = (path: string, body: any, signal?: AbortSignal) => Reply | Response | Promise<Reply | Response>;
+import { deferred, flush, ok, type Handler } from "./transformClientHarness";
 
 const state = vi.hoisted(() => ({
     current: null as { chaId: string; chatId: string } | null,
@@ -101,13 +99,6 @@ const plugin = (suffix = "A"): RisuPlugin => ({
     customLink: [],
 });
 
-const deferred = <T>() => {
-    let resolve!: (value: T) => void;
-    const promise = new Promise<T>((done) => (resolve = done));
-    return { promise, resolve };
-};
-
-const flush = () => vi.advanceTimersByTimeAsync(20);
 const display = "display" as TransformMode;
 
 let chatCounter = 0;
@@ -292,7 +283,7 @@ describe("transformClient handler-change retry recovery", () => {
         },
     );
 
-    it("settles an obsolete render as cancelled with zero onProvisional callbacks when handler changes exhaust retries", async () => {
+    it("cancels an obsolete render without retrying when the handler arguments change", async () => {
         const ref = newChat();
         const page = await bootWithHook();
         let hold: ReturnType<typeof deferred<void>> | null = null;
@@ -320,11 +311,22 @@ describe("transformClient handler-change retry recovery", () => {
         );
         expect(result.data).toBe("post(pre(row):A)");
         await flush();
+        const upload = state.calls.at(-1)!;
+        const beforeChange = state.calls.length;
         page.client.rerenderMessage(ref, "m0");
         await page.api.setArgument("suffix", "B");
+        // A mistaken fresh request would succeed, so the absence of a failure toast alone is inconclusive.
+        state.handler = (_path, body) => ({
+            body: { results: (body.targets ?? []).map(({ id }: { id: string }) => ok(id, "unexpected retry")) },
+        });
         hold.resolve();
         await flush();
 
+        expect(upload).toMatchObject({ path: "/api/transform", body: { targets: [{ source: "row" }] } });
+        const remaining = state.calls.slice(beforeChange);
+        expect(remaining.map(({ path }) => path)).toEqual(["/api/transform/continue"]);
+        expect(remaining[0].body.snapshotId).toBe("snap-1");
+        expect(remaining[0].body.texts).toEqual([{ id: upload.body.targets[0].id, cancelled: true }]);
         expect(onProvisional).not.toHaveBeenCalled();
         expect(state.toasts).toEqual([]);
         expect(event).not.toHaveBeenCalledWith({ kind: "notice", notice: "transformFailed" });

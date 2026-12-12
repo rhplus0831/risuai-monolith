@@ -11,6 +11,7 @@ import {
     type Reply,
     type Handler,
 } from "./transformClientHarness";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
@@ -627,22 +628,20 @@ describe("batching and splitting", () => {
     it("splits at 4 MiB of UTF-8 and fails a text over 512 KiB alone, without a request, with one toast", async () => {
         const ref = newChat();
         const captured = captureTransform(0)!;
-        // 512 KiB exactly (ASCII) is allowed; 174,763 three-byte characters are 524,289 bytes, one over.
-        const atLimit = "a".repeat(512 * 1024);
+        // 174,762 three-byte characters plus two ASCII digits fill exactly 512 KiB.
+        const texts = Array.from({ length: 10 }, (_, i) => "한".repeat(174_762) + String(i).padStart(2, "0"));
         const overByOne = "한".repeat(174_763);
-        const nineAtLimit = Array.from({ length: 9 }, (_, i) => `${i}`.padEnd(512 * 1024, "b"));
         const over = serverProcessScript(char(ref.chaId), overByOne, "editdisplay", 0, {}, captured, "message");
-        const fits = serverProcessScript(char(ref.chaId), atLimit, "editdisplay", 0, {}, captured, "message");
-        const rest = nineAtLimit.map((text) =>
+        const calls = texts.map((text) =>
             serverProcessScript(char(ref.chaId), text, "editdisplay", 0, {}, captured, "message"),
         );
         await flush();
         expect(await over).toEqual({ data: overByOne, emoChanged: false });
-        expect((await fits).data).toBe(`<${atLimit}>`);
-        expect((await Promise.all(rest)).map((a) => a.data)).toEqual(nineAtLimit.map((text) => `<${text}>`));
-        // 10 texts of 512 KiB: 8 fit in 4 MiB, then 2.
-        expect(transformPosts().map((p) => p.body.targets.length)).toEqual([8, 2]);
-        expect(transformPosts().some((p) => p.body.targets.some((t: any) => t.source === overByOne))).toBe(false);
+        expect((await Promise.all(calls)).map((answer) => answer.data)).toEqual(texts.map((text) => `<${text}>`));
+        const sizes = transformPosts().map(({ body }) =>
+            body.targets.map(({ source }: { source: string }) => Buffer.byteLength(source, "utf8")),
+        );
+        expect(sizes).toEqual([Array(8).fill(512 * 1024), Array(2).fill(512 * 1024)]);
         expect(state.toasts).toEqual(["Render failed: The text is too long to render"]);
     });
 
@@ -1237,33 +1236,44 @@ describe("confirmed display results", () => {
     const lastTarget = () => transformPosts().at(-1)!.body.targets[0];
     const needsSource = (id: string) => ({ body: { results: [], needSource: [{ id }] } });
 
-    it.each(["message", "background"] as const)("hashes a warm %s source once per entry version", async (kind) => {
-        const ref = newChat();
-        const source = "준비된 🙂 source";
-        const index = kind === "message" ? 0 : -1;
-        const render = async () => {
-            const result = serverProcessScript(
-                char(ref.chaId, "simple"),
-                source,
-                "editdisplay",
-                index,
-                {},
-                captureTransform(index)!,
-                kind,
-            );
-            await flush();
-            expect((await result).data).toBe("confirmed");
-            return lastTarget();
-        };
-        const expected = createHash("sha256").update(source, "utf8").digest("hex");
-        for (let pass = 0; pass < 2; pass++) {
+    it.each(["message", "background"] as const)(
+        "sends a warm %s source in full after clearing the tab cache",
+        async (kind) => {
+            const ref = newChat();
+            const source = "준비된 🙂 source";
+            const index = kind === "message" ? 0 : -1;
+            const render = async (expected = "confirmed") => {
+                const result = serverProcessScript(
+                    char(ref.chaId, "simple"),
+                    source,
+                    "editdisplay",
+                    index,
+                    {},
+                    captureTransform(index)!,
+                    kind,
+                );
+                await flush();
+                expect((await result).data).toBe(expected);
+                return lastTarget();
+            };
             state.handler = full("confirmed", "result");
             expect((await render()).source).toBe(source);
             state.handler = same;
-            for (let i = 0; i < 3; i++) expect((await render()).sourceDigest).toBe(expected);
+            const probe = await render();
+            expect(probe).toMatchObject({
+                knownKey: "result",
+                sourceDigest: createHash("sha256").update(source, "utf8").digest("hex"),
+            });
+            expect(probe).not.toHaveProperty("source");
+
             transformResults.clearTransformResults();
-        }
-    });
+            state.handler = full("updated", "replacement");
+            const fresh = await render("updated");
+            expect(fresh.source).toBe(source);
+            expect(fresh).not.toHaveProperty("knownKey");
+            expect(fresh).not.toHaveProperty("sourceDigest");
+        },
+    );
 
     it.each(["same", "needSource"] as const)(
         "confirms a non-simple background after A -> B -> A with a UTF-8 digest and handles %s",
