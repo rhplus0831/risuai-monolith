@@ -29,22 +29,57 @@ const BROWSER_STATE = {
 let collector: Collector;
 let originalFetch: typeof fetch;
 let storageDescriptor: PropertyDescriptor | undefined;
+let visibilityDescriptor: PropertyDescriptor | undefined;
+const detach: (() => void)[] = [];
+
+/** Track just the listeners registered during startup, leaving the page's own handlers in place. */
+function startCollector() {
+    const targets: EventTarget[] = [window, document];
+    const worker = Object.getOwnPropertyDescriptor(navigator, "serviceWorker")?.value;
+    if (worker instanceof EventTarget) targets.push(worker);
+    const listeners = targets.map((target) => ({ target, added: vi.spyOn(target, "addEventListener") }));
+    try {
+        collector.startDiagnosticsCollector();
+    } finally {
+        for (const { target, added } of listeners) {
+            for (const [type, handler, options] of added.mock.calls) {
+                detach.push(() => target.removeEventListener(type, handler, options));
+            }
+            added.mockRestore();
+        }
+    }
+}
+
+function leavePage() {
+    for (const remove of detach.splice(0)) remove();
+    // Flush before changing globals or timers so the previous ring cannot overwrite the next one.
+    collector.flushClientDiagnostics();
+    globalThis.fetch = originalFetch;
+    if (storageDescriptor) Object.defineProperty(globalThis, "sessionStorage", storageDescriptor);
+    if (visibilityDescriptor) Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    else Reflect.deleteProperty(document, "visibilityState");
+}
+
+async function reloadPage({ keepMirror = false } = {}) {
+    leavePage();
+    if (!keepMirror) sessionStorage.clear();
+    vi.resetModules();
+    collector = await import("./collector");
+}
 
 beforeEach(async () => {
     vi.resetModules();
     sessionStorage.clear();
     originalFetch = globalThis.fetch;
     storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    visibilityDescriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
     collector = await import("./collector");
 });
 
 afterEach(() => {
+    leavePage();
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    if (storageDescriptor) {
-        Object.defineProperty(globalThis, "sessionStorage", storageDescriptor);
-    }
-    globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
 });
 
@@ -53,7 +88,7 @@ const projected = (events: DiagnosticEvent[]) =>
     events.map(({ at, lastAt, durationMs, ...rest }) => rest as Record<string, unknown>);
 const ofKind = (kind: string) => collector.clientDiagnosticEvents().filter((event) => event.kind === kind);
 const stored = () => JSON.parse(sessionStorage.getItem("risu-diagnostics") ?? "null") as DiagnosticEvent[] | null;
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 /** An `Error` whose stack is exactly `stack`. */
 function withStack(error: Error, stack: string): Error {
@@ -362,7 +397,7 @@ describe("the ring", () => {
         collector.recordClientEvent({ kind: "page", phase: "offline" });
         expect(collector.clientDiagnosticEvents()).toHaveLength(18);
         expect(collector.clientDiagnosticEvents()[0].repeat).toBeUndefined();
-        collector.startDiagnosticsCollector();
+        startCollector();
         collector.recordClientEvent({ kind: "page", phase: "boot" });
         expect(ofKind("page").filter((event) => event.phase === "boot")).toHaveLength(2);
         for (let i = 0; i < 160; i++) {
@@ -417,7 +452,7 @@ describe("the sessionStorage mirror", () => {
     });
 
     it("records `hidden` and flushes when the page is hidden, flushes on pagehide, and records `visible`, `online`, and `offline`", () => {
-        collector.startDiagnosticsCollector();
+        startCollector();
         setVisibility("hidden");
         expect(projected(stored()!)).toEqual([
             { kind: "page", phase: "boot" },
@@ -442,7 +477,7 @@ describe("the sessionStorage mirror", () => {
     });
 
     it("records the Page Lifecycle's `freeze`, flushing the mirror before the page is frozen, and `resume`", () => {
-        collector.startDiagnosticsCollector();
+        startCollector();
         collector.recordClientEvent({ kind: "feed", phase: "connected", attempt: 0 });
         expect(stored()).toBeNull();
         document.dispatchEvent(new Event("freeze"));
@@ -487,7 +522,7 @@ describe("the sessionStorage mirror", () => {
         }
         sessionStorage.setItem("risu-diagnostics", JSON.stringify(entries));
         collector.recordClientEvent({ kind: "page", phase: "online" });
-        collector.startDiagnosticsCollector();
+        startCollector();
         const events = collector.clientDiagnosticEvents();
         expect(events).toHaveLength(300);
         // The newest 300 of the stored entries are the last 300 http ones; then this page's.
@@ -498,11 +533,10 @@ describe("the sessionStorage mirror", () => {
         expect(JSON.stringify(events)).not.toMatch(/Alice|alice|private/);
 
         // Without the overflow, the hostile entries are dropped on their own and the fields re-projected.
-        vi.resetModules();
+        await reloadPage();
         sessionStorage.setItem("risu-diagnostics", JSON.stringify(entries.slice(0, 11)));
-        const fresh: Collector = await import("./collector");
-        fresh.startDiagnosticsCollector();
-        expect(fresh.clientDiagnosticEvents()).toEqual([
+        startCollector();
+        expect(collector.clientDiagnosticEvents()).toEqual([
             { at: AT, kind: "feed", phase: "disconnected", attempt: 1, code: 1006, repeat: 4, lastAt: AT + 5 },
             { at: AT + 2, kind: "runtime", origin: "error", name: "TypeError", stack: ["src/ts/x.ts:1:2"] },
             { at: AT + 4, kind: "http", method: "GET", status: 404 },
@@ -515,11 +549,10 @@ describe("the sessionStorage mirror", () => {
 
     it("reads nothing from a stored value that is too large, not JSON, or not an array, and the ring still works", async () => {
         for (const raw of [`[${"1,".repeat(300_000)}1]`, "{", '{"at":1,"kind":"page","phase":"boot"}', "null", "42"]) {
-            vi.resetModules();
+            await reloadPage();
             sessionStorage.setItem("risu-diagnostics", raw);
-            const fresh: Collector = await import("./collector");
-            fresh.startDiagnosticsCollector();
-            expect(projected(fresh.clientDiagnosticEvents()), raw.slice(0, 20)).toEqual([
+            startCollector();
+            expect(projected(collector.clientDiagnosticEvents()), raw.slice(0, 20)).toEqual([
                 { kind: "page", phase: "boot" },
                 BROWSER_STATE,
             ]);
@@ -536,7 +569,7 @@ describe("the sessionStorage mirror", () => {
             },
         };
         vi.stubGlobal("sessionStorage", broken);
-        collector.startDiagnosticsCollector();
+        startCollector();
         collector.recordClientEvent({ kind: "page", phase: "online" });
         expect(() => collector.flushClientDiagnostics()).not.toThrow();
         window.dispatchEvent(new Event("pagehide"));
@@ -546,29 +579,27 @@ describe("the sessionStorage mirror", () => {
             { kind: "page", phase: "online" },
         ]);
 
-        vi.resetModules();
+        await reloadPage();
         Object.defineProperty(globalThis, "sessionStorage", {
             configurable: true,
             get() {
                 throw new DOMException("denied", "SecurityError");
             },
         });
-        const second: Collector = await import("./collector");
-        expect(() => second.startDiagnosticsCollector()).not.toThrow();
-        second.recordClientEvent({ kind: "page", phase: "offline" });
-        expect(() => second.flushClientDiagnostics()).not.toThrow();
-        expect(projected(second.clientDiagnosticEvents())).toEqual([
+        expect(() => startCollector()).not.toThrow();
+        collector.recordClientEvent({ kind: "page", phase: "offline" });
+        expect(() => collector.flushClientDiagnostics()).not.toThrow();
+        expect(projected(collector.clientDiagnosticEvents())).toEqual([
             { kind: "page", phase: "boot" },
             BROWSER_STATE,
             { kind: "page", phase: "offline" },
         ]);
 
-        vi.resetModules();
+        await reloadPage();
         Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: undefined });
-        const third: Collector = await import("./collector");
-        expect(() => third.startDiagnosticsCollector()).not.toThrow();
-        expect(() => third.flushClientDiagnostics()).not.toThrow();
-        expect(projected(third.clientDiagnosticEvents())).toEqual([{ kind: "page", phase: "boot" }, BROWSER_STATE]);
+        expect(() => startCollector()).not.toThrow();
+        expect(() => collector.flushClientDiagnostics()).not.toThrow();
+        expect(projected(collector.clientDiagnosticEvents())).toEqual([{ kind: "page", phase: "boot" }, BROWSER_STATE]);
     });
 
     it("leaves the oldest events out of the mirror until it fits what the restore reads, so a fresh page restores the newest", async () => {
@@ -592,12 +623,11 @@ describe("the sessionStorage mirror", () => {
         expect(kept.length).toBeLessThan(300);
         expect(kept.at(-1)!.stack).toEqual(collector.clientDiagnosticEvents().at(-1)!.stack);
 
-        vi.resetModules();
-        const fresh: Collector = await import("./collector");
-        fresh.startDiagnosticsCollector();
+        await reloadPage({ keepMirror: true });
+        startCollector();
         // The restored entries, then this page's boot and its notification state.
-        expect(fresh.clientDiagnosticEvents()).toHaveLength(kept.length + 2);
-        expect(fresh.clientDiagnosticEvents()[0]).toEqual(kept[0]);
+        expect(collector.clientDiagnosticEvents()).toHaveLength(kept.length + 2);
+        expect(collector.clientDiagnosticEvents()[0]).toEqual(kept[0]);
     });
 });
 
@@ -606,7 +636,7 @@ describe("the fetch wrapper", () => {
     function install(answer: (...args: Parameters<typeof fetch>) => Promise<Response>) {
         const original = vi.fn(answer);
         vi.stubGlobal("fetch", original);
-        collector.startDiagnosticsCollector();
+        startCollector();
         return original;
     }
 
@@ -638,8 +668,7 @@ describe("the fetch wrapper", () => {
         vi.doMock("./trafficMeter", async () =>
             (await import("./tests/trafficMeterMock")).createTrafficMeterMock({ meterFetch }),
         );
-        vi.resetModules();
-        collector = await import("./collector");
+        await reloadPage();
         vi.doUnmock("./trafficMeter");
         install(async () => {
             order.push("original");
@@ -664,8 +693,7 @@ describe("the fetch wrapper", () => {
         vi.doMock("./trafficMeter", async () =>
             (await import("./tests/trafficMeterMock")).createTrafficMeterMock({ meterFetch }),
         );
-        vi.resetModules();
-        collector = await import("./collector");
+        await reloadPage();
         vi.doUnmock("./trafficMeter");
 
         const reason = new DOMException("Aborted", "AbortError");
@@ -814,7 +842,7 @@ describe("the fetch wrapper", () => {
         process.on("unhandledRejection", count);
         try {
             void window.fetch("/api/list");
-            await new Promise<void>((resolve) => setTimeout(resolve, 20));
+            await flush();
         } finally {
             process.off("unhandledRejection", count);
             for (const listener of previous) {
@@ -898,7 +926,7 @@ describe("the fetch wrapper", () => {
     it("starts once: a second start neither wraps the wrapper nor records another boot", async () => {
         const original = install(async () => new Response("x", { status: 500 }));
         const wrapped = window.fetch;
-        collector.startDiagnosticsCollector();
+        startCollector();
         expect(window.fetch).toBe(wrapped);
         await window.fetch("/api/list");
         expect(original).toHaveBeenCalledTimes(1);
@@ -907,7 +935,7 @@ describe("the fetch wrapper", () => {
 
     it("leaves the page's fetch alone when there is none to wrap", () => {
         vi.stubGlobal("fetch", undefined);
-        expect(() => collector.startDiagnosticsCollector()).not.toThrow();
+        expect(() => startCollector()).not.toThrow();
         expect(window.fetch).toBeUndefined();
     });
 });
@@ -915,8 +943,8 @@ describe("the fetch wrapper", () => {
 describe("the window's error and rejection listeners", () => {
     it("records an uncaught error as its name and application frames, never its message, beside the page's own handlers", () => {
         const seen: unknown[] = [];
-        window.addEventListener("error", (event) => seen.push((event as ErrorEvent).error));
-        collector.startDiagnosticsCollector();
+        window.addEventListener("error", (event) => seen.push((event as ErrorEvent).error), { once: true });
+        startCollector();
         const error = v8(new TypeError("Alice's secret\n    at evil (http://localhost:3000/src/evil.ts:9:9)"), [
             "    at run (http://localhost:3000/src/ts/process/index.svelte.ts?t=1700000:12:34)",
             "    at http://localhost:3000/node_modules/.vite/deps/chunk-ABC.js?v=1:1:1",
@@ -940,7 +968,7 @@ describe("the window's error and rejection listeners", () => {
     });
 
     it("records an unhandled rejection: a DOMException by its name, a plain object by a listed name without frames, a primitive as `?`", () => {
-        collector.startDiagnosticsCollector();
+        startCollector();
         dispatch("unhandledrejection", new DOMException("The quota has been exceeded.", "QuotaExceededError"));
         dispatch("unhandledrejection", {
             name: "TypeError",
@@ -969,13 +997,13 @@ describe("the window's error and rejection listeners", () => {
         const container = new EventTarget();
         Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
         try {
-            collector.startDiagnosticsCollector();
+            startCollector();
             container.dispatchEvent(new Event("controllerchange"));
             expect(projected(ofKind("serviceWorker"))).toEqual([{ kind: "serviceWorker", phase: "controllerChange" }]);
         } finally {
             delete (navigator as { serviceWorker?: unknown }).serviceWorker;
         }
-        vi.resetModules();
+        await reloadPage();
         Object.defineProperty(navigator, "serviceWorker", {
             configurable: true,
             get() {
@@ -983,10 +1011,9 @@ describe("the window's error and rejection listeners", () => {
             },
         });
         try {
-            const fresh: Collector = await import("./collector");
-            expect(() => fresh.startDiagnosticsCollector()).not.toThrow();
+            expect(() => startCollector()).not.toThrow();
             // The subscription could not be looked up: left out, not false.
-            expect(projected(fresh.clientDiagnosticEvents())).toEqual([
+            expect(projected(collector.clientDiagnosticEvents())).toEqual([
                 { kind: "page", phase: "boot" },
                 { kind: "push", phase: "browserState", permission: "unsupported", standalone: false },
             ]);
@@ -1018,7 +1045,7 @@ describe("this browser's notification state", () => {
             (query: string) => ({ matches: query === "(display-mode: standalone)" && standalone }) as MediaQueryList,
         );
         const container = containerWith(pushManager({ endpoint: "https://fcm.googleapis.com/fcm/send/secret" }));
-        collector.startDiagnosticsCollector();
+        startCollector();
         // Not before the lookup answered.
         expect(ofKind("push")).toEqual([]);
         await flush();
@@ -1049,28 +1076,26 @@ describe("this browser's notification state", () => {
             throw new TypeError("no media");
         });
         containerWith(undefined);
-        collector.startDiagnosticsCollector();
+        startCollector();
         await flush();
         expect(projected(ofKind("push"))).toEqual([{ kind: "push", phase: "browserState", subscribed: false }]);
 
-        vi.resetModules();
+        await reloadPage();
         vi.stubGlobal("Notification", { permission: "default" });
         vi.stubGlobal("matchMedia", undefined);
         containerWith({});
-        const noManager: Collector = await import("./collector");
-        noManager.startDiagnosticsCollector();
+        startCollector();
         await flush();
-        expect(projected(noManager.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
+        expect(projected(collector.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
             { kind: "push", phase: "browserState", permission: "default", subscribed: false },
         ]);
 
-        vi.resetModules();
+        await reloadPage();
         const container = containerWith(undefined);
         container.getRegistration.mockRejectedValue(new DOMException("gone", "InvalidStateError"));
-        const failing: Collector = await import("./collector");
-        failing.startDiagnosticsCollector();
+        startCollector();
         await flush();
-        expect(projected(failing.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
+        expect(projected(collector.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
             { kind: "push", phase: "browserState", permission: "default" },
         ]);
     });
@@ -1082,7 +1107,7 @@ describe("this browser's notification state", () => {
         let answer!: (registration: unknown) => void;
         const container = containerWith(undefined);
         container.getRegistration.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
-        collector.startDiagnosticsCollector();
+        startCollector();
         await vi.advanceTimersByTimeAsync(1999);
         expect(ofKind("push")).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);
@@ -1097,13 +1122,11 @@ describe("this browser's notification state", () => {
         expect(vi.getTimerCount()).toBe(0);
 
         // A lookup that answers in time leaves no wait behind: only the mirror's pending write remains.
-        vi.resetModules();
-        sessionStorage.clear();
+        await reloadPage();
         container.getRegistration.mockResolvedValue(pushManager({}));
-        const fresh: Collector = await import("./collector");
-        fresh.startDiagnosticsCollector();
+        startCollector();
         await vi.advanceTimersByTimeAsync(0);
-        expect(projected(fresh.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
+        expect(projected(collector.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
             { kind: "push", phase: "browserState", permission: "granted", subscribed: true, standalone: false },
         ]);
         expect(vi.getTimerCount()).toBe(1);
