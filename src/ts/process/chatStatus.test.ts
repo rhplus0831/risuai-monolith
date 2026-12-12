@@ -49,9 +49,6 @@ vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: stubs.healthFetch }),
 );
 
-vi.mock("src/lang", () => ({
-    language: { serverJob: { lost: "job lost", endedAway: "ended away" } },
-}));
 vi.mock("../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("../network/generationJobs", async () => {
     const { createGenerationJobsMock, createFollowStub } = await import("../network/tests/generationJobsMock");
