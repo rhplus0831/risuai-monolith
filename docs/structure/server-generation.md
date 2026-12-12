@@ -283,8 +283,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - A tail socket's baseline stays the whole stored chat at the delivered revision, and `SocketWindowCoverage` records
   which rows and fields it holds. It takes a `chatPatch` only when `patchFitsCoverage` holds, else its window
   (`chatWindowEvent`): from its first held row, or the last rows, through the newest, read again from any row the job
-  still streams outside it. Runners request hydration through `emitRecords`, which reads the stored records and routes
-  the job chat through `deliverJobChat`.
+  still streams outside it. For runner hydration, `emitRecords` reads stored records and sends the job chat via
+  `deliverJobChat`.
 - An attach whose `chatRevision` matches the stored revision, with no generated rows, gets no chat frame (a tail socket
   only when the row it named is in the chat). An ended job, or a `chatRevision` other than `sentChat`'s, gets its
   snapshot: whole, or a window read with no whole read once the job ended. Otherwise `attachChat` sends a patch from
@@ -336,8 +336,8 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 
 ## State
 
-- `JobScope` in `server/src/jobs/jobScope.ts` owns the frozen configuration and live overlay contract shared by the
-  prompt runner, CBS, and Lua bindings. Only display loads extra target sources and tracks revisions for transform keys.
+- `JobScope` in `server/src/jobs/jobScope.ts` defines frozen settings and live overlays for the prompt runner, CBS and
+  Lua. Only display loads extra target sources and tracks revisions for transform keys.
 
 ### Job receipts
 
