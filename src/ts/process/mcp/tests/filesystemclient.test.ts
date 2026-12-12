@@ -81,6 +81,8 @@ function createFakeFileHandle(
                 async write(chunk: unknown) {
                     if (typeof chunk === "string") {
                         next += chunk;
+                    } else if (chunk instanceof Blob) {
+                        next += await chunk.text();
                     } else if (chunk instanceof ArrayBuffer) {
                         next += new TextDecoder().decode(chunk);
                     } else if (ArrayBuffer.isView(chunk)) {
@@ -407,7 +409,39 @@ describe("filesystem image reads", () => {
     });
 });
 
+it.each(["fs_copy_file", "fs_move_file"])("passes the source File directly to the writer during %s", async (tool) => {
+    const source = new File(["한글 text"], "source.txt");
+    const read = vi.spyOn(source, "arrayBuffer");
+    const { client, fs } = await openClient({ "source.txt": source }, async () => true);
+    await client.callTool(tool, { source: "source.txt", destination: "result.txt" });
+    expect(fs.readFile("result.txt")).toBe("한글 text");
+    expect(fs.readFile("source.txt")).toBe(tool === "fs_move_file" ? undefined : source);
+    expect(read).not.toHaveBeenCalled();
+});
+
 describe("filesystem search paths", () => {
+    it("finds text across split UTF-8 sequences and stops before reading later slices", async () => {
+        const size = 64 * 1024;
+        const file = new File(["a".repeat(size - 2), "Zé가A", "b".repeat(3 * size)], "book.txt");
+        const read = vi.spyOn(file, "text");
+        const slice = vi.spyOn(file, "slice");
+        const { client } = await openClient({ "sub/book.txt": file, "sub/note.md": "other" });
+        const search = (content: string, caseSensitive = false) =>
+            client.callTool("fs_search_files", { content, caseSensitive, pattern: "*.md" });
+        expect(await search("zÉ가a")).toEqual([{ type: "text", text: "Found 2 matches:\nsub/book.txt\nsub/note.md" }]);
+        expect(read).not.toHaveBeenCalled();
+        expect(slice).toHaveBeenCalledTimes(2);
+        expect(await search("zÉ가a", true)).toEqual([{ type: "text", text: "Found 1 matches:\nsub/note.md" }]);
+        expect(await search("bbbb")).toEqual([{ type: "text", text: "Found 2 matches:\nsub/book.txt\nsub/note.md" }]);
+    });
+
+    it("keeps contextual Greek lowercase across a slice boundary", async () => {
+        const { client } = await openClient({ "text.txt": "a".repeat(64 * 1024 - 4) + "ΟΣΑ" });
+        expect(await client.callTool("fs_search_files", { content: "οσα" })).toEqual([
+            { type: "text", text: "Found 1 matches:\ntext.txt" },
+        ]);
+    });
+
     it("hashes files in the requested directory even when the picked root has a different duplicate pair", async () => {
         const { client } = await openClient({
             "a.txt": "root",

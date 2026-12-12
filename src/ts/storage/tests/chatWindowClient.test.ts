@@ -325,6 +325,39 @@ describe("recovery of held chat windows", () => {
         },
     );
 
+    it("reads a RisuAccess history page from held or detached rows without replacing the window", async () => {
+        const { chat, ref, server, rows } = await windowed(100, 180);
+        const { tabRisuAccessHostFor } = await import("../../process/mcp/risuaccess/host");
+        const host = tabRisuAccessHostFor(ref);
+        const char = host.getCharacter("")!;
+        if (char.type === "group") throw new Error("Expected a character");
+        server.requests.length = 0;
+        expect(await host.currentMessages(char, 20, 130)).toEqual(rows.slice(150, 170));
+        expect(server.requests).toHaveLength(0);
+        expect(await host.currentMessages(char, 20)).toEqual(rows.slice(-20));
+        expect(await host.currentMessages(char, 20, 290)).toEqual(rows.slice(0, 10));
+        expect(await host.currentMessages(char, 20, 301)).toEqual([]);
+        expect(server.requests.map(({ body }) => body.chatWindows)).toEqual([
+            [{ characterId: "c", id: "k", limit: 20, omitAllMeta: true }],
+            [{ characterId: "c", id: "k", limit: 20, beforeIndex: 10, omitAllMeta: true }],
+        ]);
+        expect(chat.findChat(ref)?.message).toEqual(rows.slice(100, 180));
+
+        // A feed notice can move the absolute end while the old window remains visible.
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: chat.heldChatRevision(ref),
+                ops: [
+                    { op: "append", messages: [{ role: "user", chatId: "more", data: "more" }], anchor: { end: true } },
+                ],
+            },
+        ]);
+        chat.noteRemoteChat(ref, server.chat("c", "k")!.revision, undefined, { trashedAt: null });
+        expect(await host.currentMessages(char, 20, 130)).toEqual(rows.slice(151, 171));
+    });
+
     it("reads detached rows with omitAllMeta without changing the held chat", async () => {
         const { chat, ref, server, rows } = await windowed(100, 180);
         const before = clone({

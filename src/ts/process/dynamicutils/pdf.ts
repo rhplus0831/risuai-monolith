@@ -25,29 +25,37 @@ export async function convertPdfToImages(
         cMapUrl,
         cMapPacked: true,
     });
-    const pdf = await loadingTask.promise;
-    const images: string[] = [];
+    try {
+        const pdf = await loadingTask.promise;
+        const images: string[] = [];
 
-    for (let i = 1; i <= pdf.numPages; i++) {
-        const page = await pdf.getPage(i);
-        const viewport = page.getViewport({ scale });
+        for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const viewport = page.getViewport({ scale });
 
-        const canvas = document.createElement("canvas");
-        const context = canvas.getContext("2d")!;
+            const canvas = document.createElement("canvas");
+            const context = canvas.getContext("2d")!;
 
-        canvas.height = viewport.height;
-        canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
 
-        const renderContext = {
-            canvasContext: context,
-            viewport: viewport,
-        };
+            const renderContext = {
+                canvasContext: context,
+                viewport: viewport,
+            };
 
-        await page.render(renderContext).promise;
+            await page.render(renderContext).promise;
 
-        const imageData = canvas.toDataURL(`image/${format}`, quality);
-        images.push(imageData);
+            const imageData = canvas.toDataURL(`image/${format}`, quality);
+            images.push(imageData);
+        }
+
+        return images;
+    } finally {
+        try {
+            await loadingTask.destroy();
+        } catch {
+            // A failed cleanup must preserve the pages or the original conversion error.
+        }
     }
-
-    return images;
 }

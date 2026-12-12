@@ -149,6 +149,7 @@ export class MCPClient {
         };
         instructions?: string;
     };
+    private toolsListed = false;
     cached: {
         prompts?: MCPPrompt[];
         tools?: MCPTool[];
@@ -314,7 +315,7 @@ export class MCPClient {
             const jsonData = JSON.parse(data) as JsonRPC | JsonPing | { jsonrpc: "2.0"; method: string };
             if (!("id" in jsonData)) {
                 if (jsonData.jsonrpc === "2.0" && jsonData.method === "notifications/tools/list_changed") {
-                    this.cached.tools = [];
+                    this.invalidateTools();
                 }
                 return;
             }
@@ -1030,6 +1031,11 @@ export class MCPClient {
         return prompts;
     }
 
+    private invalidateTools() {
+        this.cached.tools = [];
+        this.toolsListed = false;
+    }
+
     async getToolList(_context?: PluginCallContext, signal?: AbortSignal): Promise<MCPTool[]> {
         await this.checkHandshake(signal);
         signal?.throwIfAborted();
@@ -1038,14 +1044,17 @@ export class MCPClient {
             return [];
         }
         const cached = this.cached.tools;
-        if (cached.length > 0) {
+        if (this.toolsListed) {
             return cached;
         }
         const tools = await this.listEntries<MCPTool>("tools", signal);
         signal?.throwIfAborted();
         this.assertOpen();
         // A reset or list change replaces the array while a page is in flight.
-        if (this.cached.tools === cached) this.cached.tools = tools;
+        if (this.cached.tools === cached) {
+            this.cached.tools = tools;
+            this.toolsListed = true;
+        }
 
         return tools;
     }
@@ -1171,7 +1180,7 @@ export class MCPClient {
         this.accessToken = null;
         this.sseEndpoint = null;
         this.sseResponses = {};
-        this.cached.tools = [];
+        this.invalidateTools();
         const legacy = this.legacy;
         this.legacy = null;
         legacy?.abort();

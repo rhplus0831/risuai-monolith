@@ -111,8 +111,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 - The tab's registries `MCPs` and `callOnlyMCPs`, built by `initializeMCPs`; `syncMCPs` resolves each `plugin:` client
   from the current registration on every call.
-- A tab listing or call leases its client set through completion. See `syncMCPs` and `releaseLeases` for retirement
-  after a concurrent registry refresh.
+- Tab callers lease clients through connection and use. `syncMCPs` shares a connecting remote by identifier. A failed
+  connection is retried on the next request. Pruned remotes can be used again while leased. `releaseLeases` retires
+  clients still pruned when the last lease ends.
 - Remembered tool calls live in `chat.toolCalls` of the request's chat. The tab writes with `mergeChatMeta`.
 - `createJobTools` keeps the discovered descriptors and routes in `JobToolState`, keyed by the ordered module MCP
   identifiers. The first request starts the build under the job signal; its own cancellation only stops its wait. See
@@ -157,9 +158,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
   again.
-- A session reset or `notifications/tools/list_changed` clears both remote clients' tool caches. Earlier listings cannot
-  refill them. The server also caches empty lists and shares pending listings until the last caller leaves
-  (`getToolList` in `client.ts`).
+- Both remote clients cache empty tool lists. A session reset or `notifications/tools/list_changed` clears the cache.
+  Earlier listings cannot refill it. The server shares pending listings until the last caller leaves (`getToolList` in
+  `client.ts`).
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
   repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
   normalized tool descriptors after dropping invalid entries.
@@ -169,7 +170,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - On both hosts, `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before
   pagination. Character and chat tools take the first stored match by id or name, even when an earlier name matches a
   later id, and refuse groups. `risu-get-chat-history` requests an oldest-first page from `currentMessages` and returns
-  it newest first. The server reads the page from the message rows and checks the pin through the chat summary.
+  it newest first. The server reads the page from message rows and checks the pin through the chat summary. The tab uses
+  held rows or detached windows at a single revision. Unavailable pages or changed revisions use a full load.
 - While the job's chat is pinned to a character version snapshot, `internal:risuai` answers a lookup that resolves (by
   id or name) to the job's character with its [effective character](server-generation.md#effective-character). The
   catalog listing stays the stored records. `updateCharacter` refuses card fields of that character, reading the stored
@@ -193,10 +195,13 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   Remote MCP and Google Search forward them to network work and throw on abort. `request.ts` converts aborted discovery
   to an `Aborted` failure. `transport.ts` and `jobChannel.ts` report callback errors to the server.
 - `fs_read_file` returns PDF pages and images as raw base64 with the output MIME type. JPEG, PNG, GIF and WebP pass
-  through by signature. SVG uses the text reader. Other raster formats use [browser conversion](media-aux.md#media). A
-  failed conversion or a raster file over 5 MiB before or after conversion returns a text error.
+  through by signature. PDF conversion releases its loading task on success or failure. SVG uses the text reader. Other
+  raster formats use [browser conversion](media-aux.md#media). A failed conversion or a raster file over 5 MiB before or
+  after conversion returns a text error.
 - `fs_search_files` and `fs_find_duplicates` report paths relative to the picked directory even when the search starts
-  in a subdirectory. Content hashing reopens those same paths.
+  in a subdirectory. Content hashing reopens those same paths. Search tests the glob before scanning content in 64 KiB
+  slices. Case-insensitive queries containing Greek sigma use whole-file lowercase for contextual final sigma. Copy and
+  move pass the source File directly to the destination writer.
 - In a tab, `internal:aiaccess` passes the caller's signal to `runLLM`. Child requests share `McpRequestState` with
   their parent. They refuse a second `runLLM` while the first is active. Separate requests can run concurrently.
   Aborting a tab request closes its RisuAccess confirmation and stops any pending character or module write.

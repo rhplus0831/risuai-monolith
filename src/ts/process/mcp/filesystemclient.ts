@@ -703,7 +703,9 @@ export class FileSystemClient extends MCPClientLike {
         const searchDir = searchPath ? await this.getDirectoryHandle(searchPath) : this.directoryHandle;
 
         const prefix = this.parsePathParts(searchPath).join("/");
-        await this.searchInDirectory(searchDir, args.pattern, args.content, prefix, maxDepth, caseSensitive, results);
+        const pattern = args.pattern ? this.globToRegex(args.pattern, caseSensitive) : undefined;
+        const content = caseSensitive ? args.content : args.content?.toLowerCase();
+        await this.searchInDirectory(searchDir, pattern, content, prefix, maxDepth, caseSensitive, results);
 
         return [
             {
@@ -716,7 +718,7 @@ export class FileSystemClient extends MCPClientLike {
 
     private async searchInDirectory(
         dirHandle: FileSystemDirectoryHandle,
-        pattern?: string,
+        pattern?: RegExp,
         content?: string,
         currentPath: string = "",
         maxDepth: number = 10,
@@ -729,24 +731,12 @@ export class FileSystemClient extends MCPClientLike {
             const fullPath = currentPath ? `${currentPath}/${name}` : name;
 
             if (handle.kind === "file") {
-                let matches = false;
-
-                // Pattern matching
-                if (pattern) {
-                    const regex = this.globToRegex(pattern, caseSensitive);
-                    matches = regex.test(name);
-                }
-
-                // Content search
+                let matches = pattern?.test(name);
                 if (!matches && content) {
                     try {
-                        const file = await handle.getFile();
-                        const text = await file.text();
-                        const searchText = caseSensitive ? text : text.toLowerCase();
-                        const searchContent = caseSensitive ? content : content.toLowerCase();
-                        matches = searchText.includes(searchContent);
-                    } catch (error) {
-                        // Skip files that can't be read
+                        matches = await this.fileContains(await handle.getFile(), content, caseSensitive);
+                    } catch {
+                        // Skip files that can't be read.
                     }
                 }
 
@@ -757,6 +747,27 @@ export class FileSystemClient extends MCPClientLike {
                 await this.searchInDirectory(handle, pattern, content, fullPath, maxDepth - 1, caseSensitive, results);
             }
         }
+    }
+
+    /** Keep UTF-8 and matches spanning slices intact. A name match already skipped this read. */
+    private async fileContains(file: File, query: string, caseSensitive: boolean): Promise<boolean> {
+        const chunkSize = 64 * 1024;
+        // Greek final sigma depends on surrounding letters across arbitrarily many combining marks.
+        if (file.size <= chunkSize || (!caseSensitive && /[σς]/.test(query))) {
+            const text = await file.text();
+            return (caseSensitive ? text : text.toLowerCase()).includes(query);
+        }
+        const decoder = new TextDecoder();
+        let overlap = "";
+        for (let start = 0; start < file.size; start += chunkSize) {
+            const end = start + chunkSize;
+            const bytes = await file.slice(start, end).arrayBuffer();
+            const chunk = decoder.decode(bytes, { stream: end < file.size });
+            const text = overlap + (caseSensitive ? chunk : chunk.toLowerCase());
+            if (text.includes(query)) return true;
+            overlap = query.length > 1 ? text.slice(1 - query.length) : "";
+        }
+        return false;
     }
 
     private globToRegex(pattern: string, caseSensitive: boolean): RegExp {
@@ -772,11 +783,11 @@ export class FileSystemClient extends MCPClientLike {
     private async copyFileUnconfirmed(source: string, destination: string): Promise<void> {
         const sourceHandle = await this.getFileHandle(source);
         const file = await sourceHandle.getFile();
-        const content = await file.arrayBuffer();
 
         const destHandle = await this.getFileHandle(destination, true);
         const writable = await destHandle.createWritable();
-        await writable.write(content);
+        // File is a Blob. Let the browser copy it without a full JavaScript buffer.
+        await writable.write(file);
         await writable.close();
     }
 

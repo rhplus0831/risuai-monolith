@@ -526,6 +526,7 @@ describe("MCPClient tool listing", () => {
         try {
             const start = calls.length;
             expect(await client.getToolList()).toEqual([]);
+            expect(await client.getToolList()).toEqual([]);
             expect(calls.slice(start).map((call) => call.body.method)).toEqual([
                 "initialize",
                 "notifications/initialized",

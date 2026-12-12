@@ -74,7 +74,19 @@ type AnyMCPClient = MCPClient | MCPClientLike;
  * consumer ends.
  */
 const leases = new Map<AnyMCPClient, number>();
-const destroyWhenFree = new Set<AnyMCPClient>();
+const destroyWhenFree = new Map<AnyMCPClient, string>();
+/** The same remote identifier may be requested while it is connecting or pruned but still leased. */
+const remotes = new Map<string, MCPClient>();
+
+function retire(key: string, client: AnyMCPClient) {
+    if (leases.has(client)) {
+        destroyWhenFree.set(client, key);
+        return;
+    }
+    destroyWhenFree.delete(client);
+    if (remotes.get(key) === client) remotes.delete(key);
+    client.destroy();
+}
 
 function takeLease(client: AnyMCPClient, held: AnyMCPClient[]) {
     leases.set(client, (leases.get(client) ?? 0) + 1);
@@ -89,9 +101,8 @@ function releaseLeases(held: readonly AnyMCPClient[]) {
             continue;
         }
         leases.delete(client);
-        if (destroyWhenFree.delete(client)) {
-            client.destroy();
-        }
+        const key = destroyWhenFree.get(client);
+        if (key !== undefined) retire(key, client);
     }
 }
 
@@ -213,35 +224,32 @@ async function syncMCPs(
                 }
             }
 
-            const registerRefresh: typeof MCPClient.prototype.registerRefreshToken = (arg) => {
-                addAuthRefresh({
-                    url: mcp,
-                    ...arg,
-                });
-            };
-
-            const getRefresh: typeof MCPClient.prototype.getRefreshToken = async () => {
-                return settings.authRefreshes.find((refresh) => refresh.url === mcp);
-            };
-
-            let mcpClient: MCPClient | undefined;
             try {
                 if (!mcpUrl.startsWith("https://") && !mcpUrl.startsWith("http://")) {
                     throw new Error("Invalid MCP URL");
                 }
-
-                mcpClient = new MCPClient(mcpUrl);
-                mcpClient.registerRefreshToken = registerRefresh;
-                mcpClient.getRefreshToken = getRefresh;
-                await mcpClient.checkHandshake(signal);
-                MCPs[mcp] ??= mcpClient;
-                if (MCPs[mcp] !== mcpClient) {
-                    // Another initialization connected it meanwhile: that client is the one.
-                    mcpClient.destroy();
+                let client = remotes.get(mcp);
+                if (!client) {
+                    client = new MCPClient(mcpUrl);
+                    client.registerRefreshToken = (arg) => addAuthRefresh({ url: mcp, ...arg });
+                    client.getRefreshToken = async () => settings.authRefreshes.find((refresh) => refresh.url === mcp);
+                    remotes.set(mcp, client);
                 }
-                keep(mcp);
+                // checkHandshake shares the connection while each waiter retains its own signal.
+                // Publish only on success, retiring a failed attempt when its last waiter leaves.
+                const connecting: AnyMCPClient[] = [];
+                takeLease(client, connecting);
+                try {
+                    await client.checkHandshake(signal);
+                    signal?.throwIfAborted();
+                    destroyWhenFree.delete(client);
+                    MCPs[mcp] = client;
+                    keep(mcp);
+                } finally {
+                    if (MCPs[mcp] !== client) retire(mcp, client);
+                    releaseLeases(connecting);
+                }
             } catch (error) {
-                mcpClient?.destroy();
                 signal?.throwIfAborted();
                 console.error(`MCP: Failed to initialize MCP at ${mcp}:`, error);
             }
@@ -253,11 +261,7 @@ async function syncMCPs(
             // A shared tab client stays as it is for a server job that uses it: only this reference
             // goes. A client another call is using is destroyed when that call ends.
             if (!TAB_MCP_IDENTIFIERS.includes(key)) {
-                if (leases.has(MCPs[key])) {
-                    destroyWhenFree.add(MCPs[key]);
-                } else {
-                    MCPs[key].destroy();
-                }
+                retire(key, MCPs[key]);
             }
             delete MCPs[key];
         }

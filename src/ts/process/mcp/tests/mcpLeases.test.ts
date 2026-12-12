@@ -202,13 +202,30 @@ describe("the leased MCP clients", () => {
         expect(again.destroyed).toBe(true);
     });
 
-    it("two initializations of one server at once share one client (the duplicate is destroyed), and a listing's leases are released on a failure too", async () => {
+    it("reuses a pruned remote only while an earlier listing still holds its lease", async () => {
+        const release = holdListing(X);
+        const listing = mcp.getMCPTools(undefined, refA);
+        await settleMicrotasks();
+        const [first] = live(X);
+        await mcp.initializeMCPs(undefined, refB);
+        expect(mcp.MCPs[X]).toBeUndefined();
+        await mcp.initializeMCPs(undefined, refA);
+        release();
+        await listing;
+        expect(fakes.byUrl(X)).toHaveLength(1);
+        expect(mcp.MCPs[X]).toBe(first);
+        expect(first.destroyed).toBe(false);
+        await mcp.initializeMCPs(undefined, refB);
+        expect(first.destroyed).toBe(true);
+    });
+
+    it("two initializations of one server at once create one client, and a listing's leases are released on a failure too", async () => {
         const first = mcp.getMCPTools(undefined, refA);
         const second = mcp.getMCPTools(undefined, refA);
         expect((await first).map((tool) => tool.mcpURL)).toEqual([X]);
         expect((await second).map((tool) => tool.mcpURL)).toEqual([X]);
         expect(live(X)).toHaveLength(1);
-        expect(fakes.byUrl(X).length).toBeGreaterThanOrEqual(1);
+        expect(fakes.byUrl(X)).toHaveLength(1);
         const [x] = live(X);
         // A failed listing releases its lease: the next prune destroys the client at once.
         vi.spyOn(x, "getToolList").mockRejectedValueOnce(new Error("boom"));
@@ -242,6 +259,29 @@ it("releases a cancelled listing's lease while an independent chat keeps working
         release();
         await listing;
     }
+});
+
+it("lets one discovery leave without retiring another caller's connecting client", async () => {
+    let release!: () => void;
+    fakes.FakeClient.handshakeGates.set(X, new Promise<void>((resolve) => (release = resolve)));
+    const controller = new AbortController();
+    const first = mcp.getMCPTools(undefined, refA, undefined, controller.signal);
+    const second = mcp.getMCPTools(undefined, refA);
+    controller.abort();
+    await expect(first).rejects.toBe(controller.signal.reason);
+    release();
+    expect(await second).toMatchObject([{ mcpURL: X }]);
+    expect(fakes.byUrl(X)).toMatchObject([{ destroyed: false }]);
+});
+
+it("shares a failed connection across simultaneous discoveries and retries on the next request", async () => {
+    fakes.FakeClient.handshakeGates.set(X, Promise.reject(new Error("unavailable")));
+    const discover = () => mcp.getMCPTools(undefined, refA);
+    expect(await Promise.all([discover(), discover()])).toEqual([[], []]);
+    expect(fakes.byUrl(X)).toMatchObject([{ destroyed: true }]);
+    fakes.FakeClient.handshakeGates.delete(X);
+    expect(await discover()).toMatchObject([{ mcpURL: X }]);
+    expect(fakes.byUrl(X)).toHaveLength(2);
 });
 
 it("destroys a cancelled discovery client and never installs its late handshake in the registry", async () => {

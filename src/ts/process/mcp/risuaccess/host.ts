@@ -11,7 +11,65 @@ import {
 import { CHARACTER_FIXED_FIELDS, MutationValidationError } from "src/ts/storage/mutationValidation";
 import type { RisuAccessHost, RisuAccessWrite } from "../../../../../shared/mcp/risuaccess/host.ts";
 import { getCharacter } from "./utils";
-import { type ChatRef, ensureChatLoaded, selectedChatId } from "src/ts/storage/chatStore.svelte";
+import {
+    type ChatRef,
+    chatCoordinates,
+    chatOwnerToken,
+    chatReadRevision,
+    ensureChatLoaded,
+    findChat,
+    isChatBehind,
+    pinChat,
+    readDetachedChatRows,
+    selectedChatId,
+} from "src/ts/storage/chatStore.svelte";
+
+/** Keep the screen's window in place and page older rows at one revision, even across byte limits. */
+async function historyPage(ref: ChatRef, count: number, offset: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const held = findChat(ref);
+    const coordinates = isChatBehind(ref) ? undefined : chatCoordinates(ref);
+    const end = coordinates ? Math.max(0, coordinates.totalMessages - offset) : undefined;
+    if (end === 0) return [];
+    if (held && coordinates && end !== undefined) {
+        const start = Math.max(0, end - count);
+        const first = coordinates.startIndex;
+        if (start >= first && end <= first + held.message.length) return held.message.slice(start - first, end - first);
+    }
+
+    const release = pinChat(ref);
+    try {
+        const owner = chatOwnerToken(ref.chaId);
+        const revision = chatReadRevision(ref);
+        let beforeIndex = offset ? end : undefined;
+        let rows: Awaited<ReturnType<RisuAccessHost["currentMessages"]>> = [];
+        while (rows.length < count) {
+            // For an unloaded chat an offset first needs the total, available on even a one-row read.
+            const limit = offset && beforeIndex === undefined ? 1 : count - rows.length;
+            const page = await readDetachedChatRows(ref, { limit, beforeIndex }, signal);
+            signal?.throwIfAborted();
+            if (owner !== chatOwnerToken(ref.chaId) || page.status === "gone" || page.status === "cancelled") return [];
+            if (page.status !== "ok" || page.revision !== revision || chatReadRevision(ref) !== revision) break;
+            if (offset && beforeIndex === undefined) {
+                if (offset >= page.totalMessages) return [];
+                beforeIndex = page.totalMessages - offset;
+                continue;
+            }
+            if (page.startIndex + page.messages.length !== (beforeIndex ?? page.totalMessages)) break;
+            rows = [...page.messages, ...rows];
+            if (rows.length === count || page.startIndex === 0) return rows;
+            if (!page.messages.length) break;
+            beforeIndex = page.startIndex;
+        }
+        // Let the chat store reconcile local changes or a moved revision before taking a slice.
+        const messages = (await ensureChatLoaded(ref))?.message ?? [];
+        signal?.throwIfAborted();
+        const last = Math.max(0, messages.length - offset);
+        return messages.slice(Math.max(0, last - count), last);
+    } finally {
+        release();
+    }
+}
 
 /** A mutation's outcome as the shared handlers take it: a refused value is an answer, not a throw. */
 function written(write: () => boolean): RisuAccessWrite {
@@ -66,10 +124,9 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
         currentMessages: async (char, count, offset = 0) => {
             const chatId = chatRef && char.chaId === chatRef.chaId ? chatRef.chatId : selectedChatId(char.chaId);
             if (chatId === null) return [];
-            const messages = (await ensureChatLoaded({ chaId: char.chaId, chatId }))?.message ?? [];
-            if (count === undefined) return messages;
-            const end = Math.max(0, messages.length - offset);
-            return messages.slice(Math.max(0, end - count), end);
+            const ref = { chaId: char.chaId, chatId };
+            if (count === undefined) return (await ensureChatLoaded(ref))?.message ?? [];
+            return historyPage(ref, count, offset, signal);
         },
         updateCharacter: (chaId, patch) => {
             signal?.throwIfAborted();
