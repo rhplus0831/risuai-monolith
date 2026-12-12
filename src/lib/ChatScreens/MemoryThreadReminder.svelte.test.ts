@@ -6,8 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
+import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { takeMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
-import { findChat, patchMessage, selectChat } from "src/ts/storage/chatStore.svelte";
+import { findChat, forgetCharacter, patchMessage, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { authFetch } from "src/ts/storage/serverAuth";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
@@ -154,6 +155,9 @@ beforeEach(() => {
 
 afterEach(async () => {
     if (instance) await unmount(instance);
+    // Reinstalling the same chat leaves a prior message edit queued, which blocks window reads.
+    forgetCharacter(ref.chaId, { discard: true });
+    resetMemoryTasks();
     document.body.replaceChildren();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -302,7 +306,7 @@ it("disables Ask for suggestions and row actions during a local send", async () 
     }
 });
 
-it("disables reminder writes for a stopped rebuild and can still open the memory panel", async () => {
+async function openStoppedRebuild() {
     render();
     fetch.mockResolvedValueOnce(
         Response.json({
@@ -318,13 +322,49 @@ it("disables reminder writes for a stopped rebuild and can still open the memory
     expect(rowIds()).toEqual([key.id]);
     expect(button(labels.done, rows()[0]).disabled).toBe(true);
     expect([...rows()[0].querySelectorAll("button")].every((action) => action.disabled)).toBe(true);
-    expect(button("Ask for suggestions").disabled).toBe(true);
+    expect(button(labels.reminder.suggestions).disabled).toBe(true);
     expect(dialog()?.textContent).toContain(language.structuredMemory.rebuild.readOnly.rebuild);
+}
+
+it("disables reminder writes for a stopped rebuild and can still open the memory panel", async () => {
+    await openStoppedRebuild();
     const panel = button("Open memory panel");
     expect(panel.disabled).toBe(false);
     panel.click();
     expect(get(hypaV3ModalOpen)).toBe(true);
     expect(takeMemoryPanelTarget(ref)).toEqual({ tab: "threads", view: "quiet" });
+});
+
+it("refreshes a stopped rebuild in the open popover when a task ends at the same revision", async () => {
+    const chatRevision = "00000000-0000-4000-8000-000000000001:1:1";
+    const chat = { characterId: ref.chaId, chatId: ref.chatId };
+    seedChats([{ characterId: ref.chaId, id: ref.chatId, revision: chatRevision }], []);
+    await openStoppedRebuild();
+    const task = { kind: "structuredMemory", taskId: "run", total: 5 };
+    noteMemoryTaskFrame({ ...chat, status: { ...task, state: "running", done: 1 } });
+    await settle();
+    expect(paths()).toEqual([threadsPath()]);
+
+    const answer = holdResponse();
+    try {
+        noteMemoryTaskFrame({ ...chat, status: { ...task, state: "done", done: 5, terminalRevision: chatRevision } });
+        await settle();
+        expect(fetch.mock.calls.map(([path, init]) => [init?.method ?? "GET", path])).toEqual([
+            ["GET", threadsPath()],
+            ["GET", threadsPath()],
+        ]);
+        expect(dialog()?.querySelector("[data-quiet-thread] button:enabled")).toBeNull();
+        expect(button(labels.reminder.suggestions).disabled).toBe(true);
+    } finally {
+        // The memory revision and quiet report are unchanged. Only the rebuild marker has gone.
+        answer(threadRead([key]));
+        await settle();
+    }
+    expect(dialog()?.textContent).not.toContain(language.structuredMemory.rebuild.readOnly.rebuild);
+    expect(rowIds()).toEqual([key.id]);
+    expect(button(labels.done, rows()[0]).disabled).toBe(false);
+    expect(rows()[0].querySelector("button:disabled")).toBeNull();
+    expect(button(labels.reminder.suggestions).disabled).toBe(false);
 });
 
 it("keeps the popover open when Ask for suggestions is clicked during a local send", async () => {
