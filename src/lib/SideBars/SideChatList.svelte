@@ -47,7 +47,9 @@
         type ChatListEntry,
         createChat,
         ensureChatLoaded,
+        ensureChatWindowLoaded,
         findChat,
+        pinChat,
         isChatGenerating,
         reorderActiveChats,
         selectedChatId,
@@ -180,13 +182,6 @@
         );
     }
 
-    /** A detached copy of a chat for a copy action, loaded first and found again after the load (null when it is gone). */
-    async function chatCopySource(ref: { chaId: string; chatId: string }): Promise<Chat | null> {
-        await ensureChatLoaded(ref);
-        const chat = findChat(ref);
-        return chat ? ($state.snapshot(chat) as Chat) : null;
-    }
-
     /** Whether a row's chat cannot be sent until its binding is complete (from its list entry). */
     function bindingIncomplete(chat: ChatListEntry): boolean {
         return chatBinding({ chaId: chara.chaId, chatId: chat.id })?.ok === false;
@@ -205,33 +200,32 @@
         const owner = findCharacter(ref.chaId);
         if (!owner || isArchivedGroup(owner)) return;
         switch (option) {
-            case 0: {
-                if (isChatGenerating(ref)) break;
-                const source = await chatCopySource(ref);
-                const owner = findCharacter(ref.chaId);
-                if (!source || !owner || isArchivedGroup(owner) || !isActiveChat(ref) || isChatGenerating(ref)) {
-                    break;
-                }
-                delete source.pinned;
-                createInheritingChat(
-                    ref,
-                    { ...source, name: createChatCopyName(source.name, "Copy", ref.chaId), id: v4() },
-                    { index: 0, select: true },
-                );
-                break;
-            }
+            case 0:
             case 1: {
-                const source = await chatCopySource(ref);
-                const owner = findCharacter(ref.chaId);
-                if (!source || !owner || isArchivedGroup(owner) || !isActiveChat(ref)) {
-                    break;
+                const full = option === 0;
+                if (full && isChatGenerating(ref)) break;
+                const release = pinChat(ref);
+                try {
+                    // A window carries every setting. Only a full copy needs messages, memos and the OOC log.
+                    const load = full ? ensureChatLoaded : ensureChatWindowLoaded;
+                    if (!(await load(ref))) break;
+                    const source = findChat(ref);
+                    const owner = findCharacter(ref.chaId);
+                    if (!source || !owner || isArchivedGroup(owner) || !isActiveChat(ref)) break;
+                    if (full && isChatGenerating(ref)) break;
+                    const name = createChatCopyName(source.name, full ? "Copy" : "Settings", ref.chaId);
+                    const placement = { index: 0, select: true };
+                    if (full) {
+                        const copy = $state.snapshot(source) as Chat;
+                        delete copy.pinned;
+                        createInheritingChat(ref, { ...copy, name, id: v4() }, placement);
+                    } else {
+                        // createChat clones the settings and starts without the source's memory records.
+                        createChat(ref.chaId, chatSettingsCopy(source, name, v4()), placement);
+                    }
+                } finally {
+                    release();
                 }
-                // Plain `createChat`: the source's memory records describe a conversation this chat does not have.
-                createChat(
-                    ref.chaId,
-                    chatSettingsCopy(source, createChatCopyName(source.name, "Settings", ref.chaId), v4()),
-                    { index: 0, select: true },
-                );
                 break;
             }
             case 2: {
@@ -443,7 +437,6 @@
                                 // A filtered view shows every folder open, so a toggle would only change hidden state.
                                 if (!editMode && filterQuery === null) {
                                     chara.chatFolders[i].folded = !folder.folded;
-                                    $ReloadGUIPointer += 1;
                                 }
                             }}
                             class="flex items-center text-textcolor border-solid border-0 border-darkborderc p-2 cursor-pointer rounded-md"
@@ -545,7 +538,6 @@
                                         const d = await alertConfirm(`${language.removeConfirm}${folder.name}`);
                                         const owner = characterList().find((entry) => entry?.chaId === chaId);
                                         if (d && owner) {
-                                            $ReloadGUIPointer += 1;
                                             const folders = owner.chatFolders ?? [];
                                             const index = folders.findIndex((entry) => entry.id === folderId);
                                             if (index !== -1) {
@@ -967,7 +959,6 @@
                         folded: false,
                     });
                     chara.chatFolders = folders;
-                    $ReloadGUIPointer += 1;
                 }}
             >
                 <FolderPlusIcon size={18} />

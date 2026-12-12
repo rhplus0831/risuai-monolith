@@ -105,10 +105,11 @@ import {
     selectPreset,
 } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { getResourceEpoch, setResourceEpoch } from "src/ts/storage/resourceClient";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
-import { memoPanelOpen } from "src/ts/stores.svelte";
+import { memoPanelOpen, ReloadGUIPointer } from "src/ts/stores.svelte";
 import ChatList from "../Others/ChatList.svelte";
 import SideChatList from "./SideChatList.svelte";
 
@@ -373,6 +374,24 @@ describe("a chat row's own buttons", () => {
         expect(side.target.querySelector("[data-risu-chat-idx] input")).toBeNull();
         expect(changeChatTo).not.toHaveBeenCalled();
     });
+});
+
+it("updates chat folders in place without requesting a chat and background remount", async () => {
+    const { target } = renderSide("c");
+    const before = get(ReloadGUIPointer);
+    target.querySelector<HTMLButtonElement>("button:has(svg.lucide-folder-plus)")!.click();
+    flushSync();
+    const folder = target.querySelector<HTMLElement>("[data-risu-chat-folder-idx]")!;
+    expect(folder.querySelector(".risu-chat")!.classList.contains("hidden")).toBe(false);
+    folder.querySelector("button")!.click();
+    flushSync();
+    expect(folder.querySelector(".risu-chat")!.classList.contains("hidden")).toBe(true);
+    expect(byChaId("c").chatFolders[0].folded).toBe(true);
+    folder.querySelector<HTMLElement>('[role="button"]:has(svg.lucide-trash)')!.click();
+    await vi.mocked(alertConfirm).mock.results.at(-1)!.value;
+    await tick();
+    expect(target.querySelector("[data-risu-chat-folder-idx]")).toBeNull();
+    expect(get(ReloadGUIPointer) - before).toBe(0);
 });
 
 it("a folder created after mount accepts a chat drop with or without an existing folder", async () => {
@@ -928,6 +947,40 @@ describe("copying only a chat's settings from the row's options", () => {
             save.mockRestore();
             vi.useRealTimers();
         }
+    });
+
+    it.each(["windowed", "unloaded"])("copies settings without a full read when the source is %s", async (state) => {
+        const source = { chaId: "c", chatId: "window" };
+        installFlatDatabaseWithChats({
+            characters: [{ chaId: "c", type: "character", name: "C", chats: [chat("window", { note: "Setup" })] }],
+        });
+        const fixture = chatWindowFixture(source);
+        fixture.stored.message.unshift({ role: "user", chatId: "earlier", data: "Earlier" });
+        if (state === "windowed") {
+            await fixture.page(1, 1);
+        } else {
+            const revision = chatStore.chatReadRevision(source)!;
+            assembleChats(
+                characterList(),
+                [{ characterId: "c", id: "window", name: "Chat WINDOW", fmIndex: -1, revision }],
+                [{ characterId: "c", revision, ids: ["window"] }],
+            );
+            expect(findChat(source)).toBeUndefined();
+        }
+        const { settle } = mockCopyWork("c");
+        alerts.chatOption = 1;
+        const side = renderSide("c");
+        side.options("Chat WINDOW").click();
+        await settle();
+        expect(first("c").name).toBe("Chat WINDOW (Settings)");
+        const created = findChat({ chaId: "c", chatId: first("c").id })!;
+        expect(created).toMatchObject({ message: [], note: "Setup" });
+        expect(created.localLore).not.toBe(findChat(source)!.localLore);
+        expect(fixture.fullReads()).toBe(0);
+        expect(fixture.read).toHaveBeenCalledOnce();
+        if (state === "windowed") expect(chatStore.chatWindow(source)?.startIndex).toBe(1);
+        else expect(fixture.read.mock.calls[0][1]!.chatWindows![0].omitHeavyMeta).toBe(true);
+        expect(chatStore.hasChatPin(source)).toBe(false);
     });
 
     it("refuses a settings copy for an archived group", async () => {

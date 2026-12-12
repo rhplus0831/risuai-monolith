@@ -83,6 +83,18 @@ describe("chatSettingsCopy", () => {
         });
     });
 
+    it("does not read messages, memos or the OOC log from a live chat", () => {
+        const reads: string[] = [];
+        const live = new Proxy(source, {
+            get(target, key, receiver) {
+                if (key === "message" || key === "memos" || key === "oocLog") reads.push(key);
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        expect(chatSettingsCopy(live, "Settings", "copy").note).toBe(source.note);
+        expect(reads).toEqual([]);
+    });
+
     it("leaves a variable map without prompt toggles out, and starts a bare source with an empty note and lore", () => {
         const bare = { name: "Bare", message: [], GLGlobalVariables: { score: "7" } } as unknown as Chat;
         expect(chatSettingsCopy(bare, "Bare (Settings)", "copy")).toEqual({

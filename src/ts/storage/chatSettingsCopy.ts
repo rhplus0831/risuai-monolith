@@ -74,6 +74,7 @@ export const SETTINGS_COPY_CHAT_FIELDS: Record<keyof ChatMeta, "copy" | "drop" |
 export function chatSettingsCopy(source: DeepReadonly<Chat>, name: string, id: string): Chat {
     const fields: Record<string, unknown> = {};
     for (const [key, behavior] of Object.entries(SETTINGS_COPY_CHAT_FIELDS)) {
+        if (behavior === "drop") continue;
         const value = (source as Record<string, unknown>)[key];
         if (value === undefined) {
             continue;

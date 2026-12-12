@@ -248,8 +248,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 ### Sidebar actions
 
 - Row buttons stop click propagation to the row's open handler. `chatOptions` selects a copied chat without opening it.
-  It uses `createInheritingChat` for a full copy and `createChat` for a settings-only copy
-  ([copied fields](chat-metadata.md#chat-fields)).
+  It pins the source while loading it. A full copy loads the entire chat for `createInheritingChat`. A settings-only
+  copy reads [settings](chat-metadata.md#chat-fields) from the [chat window](chat-store.md#selection) and passes them to
+  `createChat`, which clones them.
 - Chat history opens for the captured row only if it is still active after the options dialog.
 - Restore acts without confirmation. Delete forever and Empty trash ask once. `emptyTrash` captures refs and
   [trash tokens](chat-checkpoints.md#chat-trash) before asking, for the entire character's trash regardless of filter.

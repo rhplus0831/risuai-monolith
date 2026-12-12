@@ -170,16 +170,22 @@ describe("SideChatList archive guards across awaits", () => {
     ])("refuses $label when the owner becomes an archived group while loading the copy source", async ({ option }) => {
         alerts.nextOption = async () => option;
         const load = deferred<Awaited<ReturnType<typeof chatStore.ensureChatLoaded>>>();
-        vi.spyOn(chatStore, "ensureChatLoaded").mockReturnValueOnce(load.promise);
+        const read = vi
+            .spyOn(chatStore, option === 0 ? "ensureChatLoaded" : "ensureChatWindowLoaded")
+            .mockReturnValueOnce(load.promise);
+        const ref = { chaId: "c", chatId: "k" };
 
         const side = renderSide("c");
         side.options("Chat K").click();
-        await vi.waitFor(() => expect(chatStore.ensureChatLoaded).toHaveBeenCalledTimes(1));
+        await flushAsync();
+        expect(read).toHaveBeenCalledExactlyOnceWith(ref);
+        expect(chatStore.hasChatPin(ref)).toBe(true);
 
         archiveCharacter("c");
-        load.resolve(chatStore.findChat({ chaId: "c", chatId: "k" }));
+        load.resolve(chatStore.findChat(ref));
         await flushAsync();
 
+        expect(chatStore.hasChatPin(ref)).toBe(false);
         expect(chatStore.chatList("c").map((entry) => entry.id)).toEqual(["k"]);
     });
 
