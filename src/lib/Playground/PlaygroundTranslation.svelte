@@ -26,6 +26,11 @@
     let bulk = $state(false);
     let keepContext = $state(false);
     let bulkProgressText = $state("");
+
+    function translateText(text: string, translatorNote?: string) {
+        // runTranslator's reverse=true uses the supplied languages in source-to-output order.
+        return runTranslator(text, true, sourceLang, outputLang, { globalPreset: true, translatorNote });
+    }
 </script>
 
 <span>{language.sourceLanguage}</span>
@@ -109,12 +114,10 @@
                         bulkProgressText += ` (previous ${await tokenize(prContext)} tokens)`;
                     }
 
-                    const translatedChunk = await runTranslator(preChunks[i], false, sourceLang, outputLang, {
-                        translatorNote: prContext
-                            ? `<Previous Content>${prContext.trim()}</Previous Content>\n${pvc}`
-                            : "",
-                        globalPreset: true,
-                    });
+                    const translatedChunk = await translateText(
+                        preChunks[i],
+                        prContext ? `<Previous Content>${prContext.trim()}</Previous Content>\n${pvc}` : "",
+                    );
                     if (keepContext) {
                         prContexts.push(
                             `<Original>${preChunks[i]}</Original><Translated>${translatedChunk}</Translated>`,
@@ -140,7 +143,7 @@
                 return;
             }
             loading = true;
-            output = await runTranslator(r, false, sourceLang, outputLang, { globalPreset: true });
+            output = await translateText(r);
             loading = false;
         } catch (error) {
             console.error(error);

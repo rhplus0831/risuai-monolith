@@ -194,10 +194,11 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground: `pnpm --silent test:agent src/lib/Playground` (inlay explorer previews, Whisper windowing, MP3 headers,
-  subtitle cleanup and abort).
+- Playground: `pnpm --silent test:agent src/lib/Playground` (single and bulk translation direction, inlay explorer
+  previews, Whisper windowing, MP3 headers, subtitle cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond image-preview retry, inlay preview and deletion, and the subtitle paths above.
+  guide's playground tools beyond image-preview retry, inlay preview and deletion, and the translation and subtitle
+  paths above.
 
 ## Known Hazards
 

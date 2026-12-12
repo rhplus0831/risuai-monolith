@@ -404,10 +404,11 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: TTSPlaybackC
  * VOICEVOX and Hugging Face pass the shared synthesis signal to their translators in
  * `src/ts/translator/translator.ts`, suppressing translator alerts after synthesis is cancelled.
  * Cancelling one run releases its wait and aborts synthesis if it was the last waiter.
- * When `character.hfTTS.language !== "en"`, Hugging Face calls `runTranslator` once
- * before the retry loop and reuses its result. A JSON 503 with a usable `estimated_time`
- * waits with `retryDelay` on the same signal before retrying; any other 503, like any other
- * status of 400 or above, alerts the HTTP error with the response body.
+ * When `character.hfTTS.language !== "en"`, Hugging Face uses `runTranslator` to translate
+ * from English into the voice language once and reuses the result for retries.
+ * A JSON 503 with a usable `estimated_time` waits with `retryDelay` on the same signal
+ * before retrying. Any other 503, like any other status of 400 or above, alerts the
+ * HTTP error with the response body.
  * GPT-SoVITS with non-default gain runs `runPostprocessorPipeline` explicitly before
  * `playProcessedAudio`, preserving audio hooks while adding its GainNode.
  */
@@ -697,7 +698,7 @@ async function synthesize(
         case "huggingface": {
             signal.throwIfAborted();
             if (character.hfTTS.language !== "en") {
-                text = await runTranslator(text, false, "en", character.hfTTS.language, { signal });
+                text = await runTranslator(text, true, "en", character.hfTTS.language, { signal });
             }
             while (true) {
                 signal.throwIfAborted();

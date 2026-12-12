@@ -128,6 +128,35 @@ afterEach(() => {
 });
 
 describe("auxiliary TTS credentials", () => {
+    it("translates English into the Hugging Face voice language before requesting speech", async () => {
+        installFlatDatabase({
+            characters: [],
+            translatorType: "deeplX",
+            noWaitForTranslate: true,
+            deeplXOptions: { url: "https://deeplx.test" },
+        });
+        deps.auxSecretSet.mockReturnValue(true);
+        deps.auxFetchJson.mockResolvedValueOnce({ ok: true, status: 200, data: { data: "こんにちは" } });
+        const speaker = {
+            chaId: "voice-character",
+            ttsMode: "huggingface",
+            hfTTS: { model: "test/voice", language: "ja" },
+        } as ClientCharacter;
+
+        await sayTTS(speaker, "Hello");
+
+        expect(deps.auxFetchJson).toHaveBeenCalledExactlyOnceWith(
+            "deeplx-translate",
+            "https://deeplx.test/translate",
+            expect.objectContaining({ body: { text: "Hello", source_lang: "EN", target_lang: "JA" } }),
+        );
+        expect(deps.auxFetch).toHaveBeenCalledExactlyOnceWith(
+            "huggingface-tts",
+            "https://api-inference.huggingface.co/models/test/voice",
+            expect.objectContaining({ body: { inputs: "こんにちは" } }),
+        );
+    });
+
     it("sends a normalized Hugging Face model URL through /proxy2", async () => {
         const { auxFetch } = await vi.importActual<typeof import("../network/auxFetch")>("../network/auxFetch");
         deps.auxFetch.mockImplementationOnce(auxFetch);
