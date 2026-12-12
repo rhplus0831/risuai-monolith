@@ -366,29 +366,37 @@ it.each(["picker", "paste"] as const)(
     },
 );
 
-it.each(["missing", "failed"])("keeps an attachment removable when its preview is %s", async (outcome) => {
-    const ui = await mountComposer();
-    const read = vi.spyOn(await import("src/ts/process/files/inlays"), "getInlayAsset");
-    if (outcome === "missing") read.mockResolvedValue(null);
-    else read.mockRejectedValue(new Error("Preview failed"));
-    vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
-        { type: "asset", data: "unavailable" },
-    ]);
-    ui.type("Keep my text");
-    ui.menu();
-    ui.click(ui.menuItem(language.postFile));
-    await drive(Promise.resolve());
-    expect(read).toHaveBeenCalledWith("unavailable");
-    const remove = ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`);
-    expect(remove?.parentElement?.textContent).toContain(language.attachmentPreviewUnavailable);
-    ui.click(remove);
-    ui.hide();
-    expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Keep my text", files: [] });
-});
+it.each(["missing", "missing bytes", "failed"])(
+    "keeps an attachment removable when its preview is %s",
+    async (outcome) => {
+        const ui = await mountComposer();
+        const inlays = await import("src/ts/process/files/inlays");
+        const read = vi.spyOn(inlays, "getInlayMedia");
+        if (outcome === "missing") read.mockResolvedValue(null);
+        else if (outcome === "missing bytes") {
+            read.mockResolvedValue({ type: "image", asset: "assets/missing.png" });
+            vi.spyOn(inlays, "getInlayObjectUrl").mockResolvedValue(null);
+        } else read.mockRejectedValue(new Error("Preview failed"));
+        vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
+            { type: "asset", data: "unavailable" },
+        ]);
+        ui.type("Keep my text");
+        ui.menu();
+        ui.click(ui.menuItem(language.postFile));
+        await drive(Promise.resolve());
+        expect(read).toHaveBeenCalledWith("unavailable");
+        const remove = ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`);
+        expect(remove?.parentElement?.textContent).toContain(language.attachmentPreviewUnavailable);
+        ui.click(remove);
+        ui.hide();
+        expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Keep my text", files: [] });
+    },
+);
 
 it("journals screen sends, restores on switch, flushes on hide, and tracks attachments", async () => {
     const { target, input, type, click, menuItem, menu, hide, journal } = await mountComposer();
 
+    const encode = vi.spyOn(FileReader.prototype, "readAsDataURL");
     async function attach() {
         // Await the upload itself before driving UI timers; hashing the media has no time budget.
         const written = new Promise<void>((resolve) => {
@@ -404,6 +412,9 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
     menu();
     io.selectFiles.mockResolvedValue([new File([new Uint8Array([1, 2, 3])], "voice.mp3")]);
     await attach();
+    const preview = () => target.querySelector("audio source")?.getAttribute("src");
+    const firstUrl = preview();
+    expect.soft(firstUrl).toMatch(/^blob:/);
     hide();
     const attached = await drive(journal.readComposer(a));
     expect(attached).toMatchObject({ input: "A to send", files: [expect.any(String)] });
@@ -416,6 +427,8 @@ it("journals screen sends, restores on switch, flushes on hide, and tracks attac
     hide();
     const sendFiles = (await drive(journal.readComposer(a)))!.files;
     expect(sendFiles).toHaveLength(1);
+    expect(encode).not.toHaveBeenCalled();
+    expect(preview()).toBe(firstUrl);
     let refuse!: (error: Error) => void;
     io.createJob.mockImplementationOnce(
         () =>
@@ -1644,6 +1657,39 @@ async function detachedDraftComposer() {
     const fullLoad = vi.spyOn(chat, "ensureFullChatLoaded");
     return { ui, chat, ref, read, fullLoad, revision };
 }
+
+it.each(["held", "outside", "missing", "moved", "non-user"])(
+    "checks a saved send by id without replacing the reader's window (%s)",
+    async (outcome) => {
+        const { ui, chat, ref, read, revision } = await detachedDraftComposer();
+        const id = outcome === "held" ? "a-user" : "outside";
+        const saved = { input: "My message", translate: "", files: [], userMessageId: id };
+        await drive(ui.journal.putComposer(a, saved));
+        const remove = vi.spyOn(ui.journal, "removeComposer");
+        const original = read.getMockImplementation()!;
+        read.mockImplementation(async (refs, options) => {
+            if (!options?.chatRows) return original(refs, options);
+            const target = { characterId: "c", id: "a", revision };
+            const message = { role: outcome === "non-user" ? "char" : "user", data: saved.input, chatId: id };
+            const rows = outcome === "missing" ? [] : [{ id, after: null, message }];
+            return {
+                epoch: io.server!.epoch,
+                items: [],
+                chatRows: [outcome === "moved" ? { ...target, moved: true } : { ...target, rows }],
+            };
+        });
+        await ui.remount();
+        await until(() => remove.mock.calls.length > 0 || ui.input().value !== "");
+        expect.soft(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toHaveLength(0);
+        expect(read.mock.calls.flatMap(([, options]) => options?.chatRows ?? [])).toEqual(
+            outcome === "held" ? [] : [{ characterId: "c", id: "a", revision, messageIds: [id], meta: [] }],
+        );
+        expect(chat.chatWindow(ref)).toMatchObject({ startIndex: 0, hasNewer: true });
+        const landed = outcome === "held" || outcome === "outside";
+        expect(ui.input().value).toBe(landed ? "" : saved.input);
+        expect(await drive(ui.journal.readComposer(a))).toEqual(landed ? null : saved);
+    },
+);
 
 it("runs the ordinary Draft hook from a detached window without moving the reader or completing history", async () => {
     const { ui, chat, ref, read, fullLoad } = await detachedDraftComposer();

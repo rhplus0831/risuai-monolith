@@ -95,6 +95,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   [Unload](resource-sync.md#unload).
 - While only a window of the chat is held, `reroll`, `unReroll`, and `screenShot` first call `ensureFullChatLoaded` and
   recheck the selected chat after it.
+- Restoring a journaled send checks its user message id through `loadChatMessageRows` and `heldMessageById`. An
+  unavailable read keeps the draft and retry id. Attachment previews share the bounded `getInlayObjectUrl` cache and
+  leave missing files removable.
 - A send from a detached older window (`chatWindow(...).hasNewer`) goes through `sendTail` after a checked flush. Its
   `peek` reads only the last stored row for an empty Send or Continue, so a refusal, a declined _says nothing_ or a
   Draft hook leaves the reader's window. Its `install` puts the bounded live tail in place (`ensureChatTailLoaded`,

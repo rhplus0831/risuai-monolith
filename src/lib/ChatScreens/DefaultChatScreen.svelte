@@ -66,11 +66,14 @@
         chatOwnerToken,
         type ChatRef,
         currentChatRef,
-        ensureChatLoaded,
+        ensureChatWindowLoaded,
         ensureFullChatLoaded,
         ensureChatTailLoaded,
         readDetachedChatRows,
         chatWindow,
+        heldMessageById,
+        isChatMessageMissing,
+        loadChatMessageRows,
         loadChatWindow,
         findChat,
         onChatRemoved,
@@ -161,7 +164,7 @@
     } from "src/ts/process/inputTranslation.svelte";
     import { processMultiCommand } from "src/ts/process/command";
     import { postChatFile } from "src/ts/process/files/multisend";
-    import { getInlayAsset } from "src/ts/process/files/inlays";
+    import { getInlayMedia, getInlayObjectUrl } from "src/ts/process/files/inlays";
     import { composerPlaceholder } from "./composerPlaceholder";
     import Chats from "./Chats.svelte";
     import ContextMeter from "./ContextMeter.svelte";
@@ -263,6 +266,16 @@
             return sendDrafts.retryIdFor({ chaId, chatId }, draft);
         },
     });
+
+    // Reuse the upload's cached Blob when available. Missing bytes still show the removable placeholder.
+    async function attachmentPreview(id: string) {
+        const media = await getInlayMedia(id);
+        if (!media) return null;
+        if (media.type === "signature") return media;
+        const url = await getInlayObjectUrl(id);
+        return url ? { type: media.type, url } : null;
+    }
+
     let displayGeneration = 0;
     onDestroy(() => {
         displayGeneration++;
@@ -474,13 +487,20 @@
                 void composer
                     .restore(chatKeyOf(ref), {
                         landed: async (userMessageId) => {
+                            const release = pinChat(ref);
                             try {
-                                const chat = await ensureChatLoaded(ref);
-                                return chat?.message.some(
-                                    (message) => message.role === "user" && message.chatId === userMessageId,
-                                );
+                                const chat = await ensureChatWindowLoaded(ref);
+                                if (!chat || chat !== findChat(ref)) return undefined;
+                                // Named reads skip held rows. A moved or unavailable read leaves the send unconfirmed.
+                                await loadChatMessageRows(ref, [userMessageId]);
+                                if (chat !== findChat(ref)) return undefined;
+                                const message = heldMessageById(ref, userMessageId);
+                                if (message) return message.role === "user";
+                                return isChatMessageMissing(ref, userMessageId) ? false : undefined;
                             } catch {
                                 return undefined;
+                            } finally {
+                                release();
                             }
                         },
                     })
@@ -3082,26 +3102,26 @@
                 >
                     {#each composer.files as file, i}
                         <div class="relative">
-                            {#await getInlayAsset(file).catch(() => null)}
+                            {#await attachmentPreview(file).catch(() => null)}
                                 <span class="pr-6">{language.loading}</span>
                             {:then inlayAsset}
                                 {#if !inlayAsset}
                                     <span class="pr-6">{language.attachmentPreviewUnavailable}</span>
                                 {:else if inlayAsset.type === "image"}
                                     <img
-                                        src={inlayAsset.data}
+                                        src={inlayAsset.url}
                                         alt={language.image}
                                         class="max-w-48 max-h-48 border border-darkborderc"
                                     />
                                 {:else if inlayAsset.type === "video"}
                                     <video controls class="max-w-48 max-h-48 border border-darkborderc">
-                                        <source src={inlayAsset.data} type="video/mp4" />
+                                        <source src={inlayAsset.url} />
                                         <track kind="captions" />
                                         {language.attachmentPreviewUnavailable}
                                     </video>
                                 {:else if inlayAsset.type === "audio"}
                                     <audio controls class="max-w-48 max-h-24 border border-darkborderc">
-                                        <source src={inlayAsset.data} type="audio/mpeg" />
+                                        <source src={inlayAsset.url} />
                                         {language.attachmentPreviewUnavailable}
                                     </audio>
                                 {:else}
