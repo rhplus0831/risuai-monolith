@@ -1,12 +1,13 @@
 // @vitest-environment node
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import type { ChatGroup } from "../../../shared/chats.ts";
+import type { ChatGroup, ChatRecord } from "../../../shared/chats.ts";
 import { parseContextReport } from "../../../shared/contextReport.ts";
 import {
     job,
     patchProviders,
     readChat,
     runPromptJob,
+    runnerFeed,
     runnerStore,
     seedCharacter,
     server,
@@ -44,14 +45,35 @@ function provideReply(stream: boolean, text = "Reply.") {
 it.each([
     { mode: "typed input", context: { input: "Cross the bridge.", userMessageId: "cross" } },
     { mode: "a reply only", context: {} },
-])("a send with $mode clears saved suggestions even without the sending tab", async ({ context }) => {
+])("a send with $mode clears saved suggestions on its first append without a tab", async ({ context }) => {
+    const messages = [question, { role: "char", chatId: "r", data: "You see a bridge." }];
     const chaId = await seedCharacter({
         name: "Ann",
-        messages: [question, { role: "char", chatId: "r", data: "You see a bridge." }],
+        messages,
         chat: { suggestMessages: ["Ask about the bridge."] },
     });
+    let firstAppend: ChatRecord | undefined;
+    let announcedRevision: string | null = null;
+    onTestFinished(
+        runnerFeed.subscribe((event) => {
+            if (firstAppend || event.type !== "change") return;
+            const change = event.changes.chats.find((chat) => chat.characterId === chaId && chat.id === "k");
+            if (!change) return;
+            const stored = runnerStore.readChatSource(chaId, "k");
+            if (!stored.data || stored.data.message.length <= messages.length) return;
+            firstAppend = stored;
+            announcedRevision = change.revision;
+        }),
+    );
     provideReply(true, "The bridge collapses.");
     expect(await runPromptJob("send", chaId, context)).toMatchObject({ type: "done" });
+    const added = context.input
+        ? { role: "user", chatId: context.userMessageId, data: context.input }
+        : { role: "char", chatId: expect.any(String) };
+    expect(firstAppend).toMatchObject({
+        revision: announcedRevision,
+        data: { message: [...messages, added], suggestMessages: [] },
+    });
 
     const tail = runnerStore.readRefs([], {
         chatWindows: [{ characterId: chaId, id: "k", limit: 30, omitHeavyMeta: true }],

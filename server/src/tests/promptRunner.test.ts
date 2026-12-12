@@ -17,7 +17,6 @@ import { createTokenizers } from "../prompt/tokenizers/index.ts";
 import { createTokenCounter, GOOGLE_COUNT_MAX_CONCURRENT, type TokenCountScope } from "../prompt/tokens.ts";
 import * as localModels from "../prompt/transformers.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
-import { sleep } from "./testSupport.ts";
 import { UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 import {
     REPO_ROOT,
@@ -965,13 +964,35 @@ describe("a send", () => {
     it(
         "skips the input stage for a user message the chat already holds under the id, and refuses the id of another role",
         async () => {
-            const chaId = await seedCharacter({ name: "Ann" });
+            const chaId = await seedCharacter({
+                name: "Ann",
+                chat: { scriptstate: { $inputs: "0" } },
+                triggerscript: [trig("input", [ef("v2SetVar", { var: "inputs", operator: "+=", ...v("1") })])],
+            });
+            const send = () =>
+                job(
+                    "send",
+                    chaId,
+                    { input: "hi", userMessageId: "user-1" },
+                    {
+                        hooks: { ...NO_GENERATION_HOOKS, scripts: ["editinput"] },
+                        answerCallback: (event) => ({ outcome: "answered", value: event.payload.text }),
+                    },
+                );
             providerState.mode = { chunks: ["One."], delayMs: 0 };
-            expect((await job("send", chaId, { input: "hi", userMessageId: "user-1" })).terminal?.type).toBe("done");
+            const first = await send();
+            expect(first.terminal?.type).toBe("done");
+            expect(first.events.filter((event) => event.type === "callback")).toMatchObject([
+                { name: "editinput", payload: { text: "hi" } },
+            ]);
+            expect((await readChat(chaId)).data.scriptstate.$inputs).toBe("1");
+
             providerState.mode = { chunks: ["Two."], delayMs: 0 };
-            const again = await job("send", chaId, { input: "hi", userMessageId: "user-1" });
+            const again = await send();
             expect(again.terminal?.type).toBe("done");
+            expect(again.events.filter((event) => event.type === "callback")).toEqual([]);
             const chat = await readChat(chaId);
+            expect(chat.data.scriptstate.$inputs).toBe("1");
             expect(texts(chat)).toEqual(["user:hello", "char:One.", "char:Two."]);
             expect(again.events.some((event) => event.type === "accepted" && event.userMessageId)).toBe(false);
             const replyId = chat.data.message[1].chatId;
@@ -1103,43 +1124,38 @@ describe("a send", () => {
     );
 
     it(
-        "writes the checkpoint 3 s after a chunk while the provider stalls, before any other chunk",
-        { tags: ["slow"], timeout: SLOW },
+        "writes the checkpoint 3 s into a stalled stream and stores the rest when the provider resumes",
         async () => {
             const chaId = await seedCharacter({ name: "Ann" });
             const release = deferred<void>();
+            const firstChunk = deferred<void>();
             providerState.mode = {
                 chunks: ["First.", " Second."],
                 delayMs: 0,
                 holdBeforeChunk: { index: 1, until: release.promise },
             };
-            const started = Date.now();
-            const pending = job("send", chaId);
+            // Keep the provider's timeouts live but freeze the stream clock throughout admission.
+            vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+            const cleanup = cleanupOnce(() => {
+                release.resolve();
+                vi.useRealTimers();
+            });
+            const pending = job("send", chaId, {}, { onChunk: () => firstChunk.resolve() });
             try {
-                // Read sequentially: the stored checkpoint persists while the provider is held.
-                const deadline = started + 15_000;
-                for (;;) {
-                    const stored = texts(await readChat(chaId)).at(-1);
-                    if (stored === "char:First.") {
-                        // readReply starts its checkpoint clock after job creation. Pin the documented
-                        // 3 s interval independently of production so an eager checkpoint fails.
-                        expect(Date.now() - started).toBeGreaterThanOrEqual(3000);
-                        break;
-                    }
-                    if (Date.now() > deadline) {
-                        throw new Error(`Checkpoint not stored while provider held: ${JSON.stringify(stored)}`);
-                    }
-                    await sleep(25);
-                }
+                await Promise.race([firstChunk.promise, pending]);
+                await vi.advanceTimersByTimeAsync(2999);
+                expect(texts(await readChat(chaId))).toEqual(["char:"]);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(texts(await readChat(chaId))).toEqual(["char:First."]);
                 release.resolve();
-                const { terminal } = await pending;
-                expect(terminal?.type).toBe("done");
-                expect(texts(await readChat(chaId)).at(-1)).toBe("char:First. Second.");
+                expect((await pending).terminal?.type).toBe("done");
+                expect(texts(await readChat(chaId))).toEqual(["char:First. Second."]);
             } finally {
-                release.resolve();
+                cleanup();
                 await pending;
             }
         },
+        SLOW,
     );
 
     it(

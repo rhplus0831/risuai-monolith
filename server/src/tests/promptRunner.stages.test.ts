@@ -343,7 +343,7 @@ describe("editprocess reuse across sends", () => {
 });
 
 describe("trigger stage chat copies", () => {
-    it("skips chat and card work for unselected stages while preserving the start result and named runs", async () => {
+    it("returns detached stage chats and runs selected named and request triggers", async () => {
         const unusedModelService = () => {
             throw new Error("These triggers must not use model services");
         };
