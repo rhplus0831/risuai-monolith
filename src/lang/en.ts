@@ -1289,6 +1289,7 @@ export const languageEnglish = {
         dataChanged: "The data changed while searching. Search again.",
         chatGone: "That chat no longer exists.",
         messageGone: "That message is no longer in the chat.",
+        jumpLoadFailed: "Could not load that part of the chat. Try again.",
     },
     longPressToPopupEditor: "Long Press to Open Popup Editor",
     popupEditorMonaco: "Code editor (Monaco)",

@@ -313,6 +313,29 @@ it("opens the full history and scrolls to the greeting row without treating it a
 });
 
 describe("windowed message jumps", () => {
+    it("distinguishes a failed target load from a missing message and stops stale jumps", async () => {
+        const { deps, state, container } = screen(ids(5));
+        try {
+            deps.prepareTarget = async () => {
+                throw new Error("offline");
+            };
+            await expect(runMessageJump("other", deps)).resolves.toBe("loadFailed");
+            deps.prepareTarget = async () => false;
+            await expect(runMessageJump("other", deps)).resolves.toBe("loadFailed");
+            await expect(runMessageJump({ greeting: true }, deps)).resolves.toBe("loadFailed");
+            deps.prepareTarget = async () => true;
+            await expect(runMessageJump("other", deps)).resolves.toBe("gone");
+            deps.prepareTarget = async () => {
+                state.current = false;
+                return false;
+            };
+            await expect(runMessageJump("other", deps)).resolves.toBe("stopped");
+            expect(state.scrolled).toEqual([]);
+        } finally {
+            container.remove();
+        }
+    });
+
     it("mounts only a bounded neighborhood around an old target and awaits only the target row", async () => {
         const messages = ids(1000);
         const { state, deps, container } = screen(messages, { loadPages: 30 });
@@ -321,6 +344,7 @@ describe("windowed message jumps", () => {
         const prepared: unknown[] = [];
         deps.prepareTarget = async (target) => {
             prepared.push(target);
+            return true;
         };
         deps.setWindowEnd = (value) => {
             windowEnd = value;

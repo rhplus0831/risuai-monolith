@@ -206,6 +206,28 @@ async function partialNavComposer(renderGreeting = false, start = 4) {
     return { ui, chat, read, windowAnswer, full, revision, epoch };
 }
 
+it.each(["rejected", "refused", "missing"])("reports a %s message jump from a partial window", async (outcome) => {
+    const { chat, read, windowAnswer } = await partialNavComposer();
+    const { requestMessageJump, messageJumpStopped } = await import("src/ts/messageSearch.svelte");
+    const { alertNormal } = await import("src/ts/alert");
+    vi.mocked(alertNormal).mockClear();
+    if (outcome === "rejected") read.mockRejectedValueOnce(new Error("offline"));
+    else if (outcome === "refused") read.mockResolvedValueOnce({ ...windowAnswer(0), chatWindows: [] });
+    else read.mockResolvedValueOnce(windowAnswer(8));
+
+    const token = requestMessageJump(navRef, "absent");
+    await drive(messageJumpStopped(token));
+    expect(read).toHaveBeenCalledTimes(1);
+    if (outcome === "missing") {
+        expect(alertNormal).toHaveBeenCalledExactlyOnceWith(language.messageSearch.messageGone);
+        expect(io.alertError).not.toHaveBeenCalled();
+    } else {
+        expect(alertNormal).not.toHaveBeenCalled();
+        expect(io.alertError).toHaveBeenCalledExactlyOnceWith(language.messageSearch.jumpLoadFailed);
+        expect(chat.chatWindow(navRef)?.startIndex).toBe(4);
+    }
+});
+
 it("keeps the historical end mounted when full hydration reveals an existing tail, then follows a new append", async () => {
     const { ui, chat, read, full, revision, epoch } = await partialNavComposer();
     const { jump, visible } = navViewport(ui);

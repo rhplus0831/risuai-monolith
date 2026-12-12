@@ -34,7 +34,7 @@ export function messageJumpWindow(arg: { length: number; index: number; loadPage
     return { clearFold: folded !== -1, loadPages: Math.max(kept, length - index + MESSAGE_JUMP_MARGIN) };
 }
 
-export type MessageJumpOutcome = "done" | "gone" | "stopped";
+export type MessageJumpOutcome = "done" | "gone" | "loadFailed" | "stopped";
 
 export interface MessageJumpDeps {
     /** The jump still owns the screen: its token is current, its chat selected and shown, the transcript the same. */
@@ -51,7 +51,8 @@ export interface MessageJumpDeps {
     setLoadPages(value: number): void;
     /** Detached windows opt into bounded mounting; legacy hosts keep their expanding behavior. */
     setWindowEnd?(value: number | null): void;
-    prepareTarget?(target: MessageJumpTarget): Promise<void>;
+    /** True when the target can be looked up, false when its window could not be installed. */
+    prepareTarget?(target: MessageJumpTarget): Promise<boolean>;
     /** Svelte's `tick`. */
     tick(): Promise<void>;
     /** `Chats.whenRendered()`: the rows' deferred mount and reveal. */
@@ -68,8 +69,9 @@ export interface MessageJumpDeps {
 
 /**
  * Brings a message or greeting of the selected chat into view and rings it. Window-aware hosts
- * prepare the target and mount its bounded neighborhood; ownership checks protect every wait. `gone` when the chat no
- * longer holds it; `stopped` when the jump lost the screen or the row never showed.
+ * prepare the target and mount its bounded neighborhood. Ownership checks protect every wait.
+ * `loadFailed` means preparation failed, `gone` that the chat no longer holds the message, and
+ * `stopped` that the jump lost the screen or the row never showed.
  */
 export async function runMessageJump(messageId: MessageJumpTarget, deps: MessageJumpDeps): Promise<MessageJumpOutcome> {
     const greeting = typeof messageId !== "string";
@@ -97,7 +99,11 @@ export async function runMessageJump(messageId: MessageJumpTarget, deps: Message
         return row && (greeting ? row.dataset.chatIndex === "-1" : row.dataset.chatId === messageId) ? row : null;
     };
 
-    if (deps.prepareTarget && !(await settle(deps.prepareTarget(messageId)))) return "stopped";
+    if (deps.prepareTarget) {
+        const ready = await Promise.race([deps.prepareTarget(messageId).catch(() => false), stopped]);
+        if (ready === STOPPED || !deps.isCurrent()) return "stopped";
+        if (!ready) return "loadFailed";
+    }
     for (let round = 0; round < MESSAGE_JUMP_ROUNDS; round++) {
         if (!deps.isCurrent()) {
             return "stopped";

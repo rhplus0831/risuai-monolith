@@ -828,7 +828,7 @@
                             ? state.hasOlder
                             : !current?.message.some((row) => row.chatId === target))
                     ) {
-                        await loadChatWindow(
+                        return loadChatWindow(
                             ref,
                             typeof target === "string"
                                 ? { messageId: target, limit: pageSize }
@@ -837,6 +837,7 @@
                             isCurrent,
                         );
                     }
+                    return true;
                 },
                 setWindowEnd: (value) => {
                     if (!isCurrent()) return;
@@ -869,6 +870,7 @@
                 },
             });
             if (outcome === "gone" && isCurrent()) alertNormal(language.messageSearch.messageGone);
+            if (outcome === "loadFailed" && isCurrent()) alertError(language.messageSearch.jumpLoadFailed);
             if (outcome === "done" && isCurrent()) {
                 const greeting = typeof messageId !== "string";
                 const reachedLocalIndex = greeting
@@ -891,7 +893,7 @@
                 navAnchor = null;
             }
             if (token !== undefined) {
-                if (outcome === "stopped" || !isCurrent()) cancelMessageJump(token);
+                if (outcome === "stopped" || outcome === "loadFailed" || !isCurrent()) cancelMessageJump(token);
                 else completeMessageJump(token);
             }
         } catch (error) {

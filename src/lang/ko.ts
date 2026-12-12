@@ -1284,6 +1284,7 @@ export const languageKorean = {
         dataChanged: "검색 도중 데이터가 변경되었습니다. 다시 검색해 주세요.",
         chatGone: "해당 채팅이 더 이상 존재하지 않습니다.",
         messageGone: "해당 메시지가 더 이상 채팅에 존재하지 않습니다.",
+        jumpLoadFailed: "해당 부분의 대화 내역을 불러오지 못했습니다. 다시 시도해 주세요.",
     },
     credentialEditIn: (place: string) => `${place}에서 편집`,
     supaMemoryKeyShared: "OpenAI API 키 (요약 및 임베딩 공용)",

@@ -119,7 +119,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   `runMessageJump`, which resolves targets by id again after every await.
 - Its `prepareTarget` loads the server slice around a message missing from the held window, or the chat's start for the
   greeting at `-1`, through `loadChatWindow`. `setWindowEnd` then mounts a bounded neighborhood of at most 200 rows
-  instead of the whole history.
+  instead of the whole history. A rejected or refused window read returns `loadFailed` and asks the user to retry. Only
+  a successful lookup can report a missing message. A jump that loses the screen stops silently.
 
 ### Chat navigation
 
@@ -208,8 +209,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
 - `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
   mocks the export plan and capture.
-- Not tested: the mounted screen's claim of a requested jump and its handoff to `scrollToMessageId`.
-  `messageJump.test.ts` drives the helper.
+- `DefaultChatScreen.controls.test.ts` covers a requested jump from a partial window, including read failures and a
+  missing target. `messageJump.test.ts` drives the helper.
 - Not tested in the browser: screenshot failure and cancellation scroll restoration, the notice for partial downloads,
   and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
   clearing on cancellation before any downloads.
