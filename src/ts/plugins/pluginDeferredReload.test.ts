@@ -54,27 +54,11 @@ vi.mock("./apiV3/v3.svelte", () => ({
         return () => mocks.workListeners.delete(listener);
     },
 }));
-vi.mock("src/ts/storage/resourceSync.svelte", async (importOriginal) => ({
-    ...(await importOriginal<Record<string, unknown>>()),
-    onRemoteRecordApplied: (listener: (kind: string, id: string) => void) => {
-        mocks.remoteListeners.add(listener);
-        return () => mocks.remoteListeners.delete(listener);
-    },
-}));
 
-import { settings } from "src/ts/storage/settingsViews.svelte";
-import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import {
-    auxRequestRefusal,
-    loadPluginForNow,
-    onWithheldChange,
-    setPluginOffHere,
-    withheldPluginNames,
-} from "./devicePlugins";
-import { loadPlugins, reloadPluginsWhenIdle } from "./plugins.svelte";
-import { pluginHooks } from "./pluginHooks";
-
-installFlatDatabase({ characters: [], plugins: [] });
+type Plugins = typeof import("./plugins.svelte");
+let settings: typeof import("src/ts/storage/settingsViews.svelte").settings;
+let loadPlugins: Plugins["loadPlugins"];
+let reloadPluginsWhenIdle: Plugins["reloadPluginsWhenIdle"];
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -115,6 +99,10 @@ function receiveOffHere(names: string[] | null) {
 }
 
 beforeEach(async () => {
+    // Device actions import the loader on demand. Use one page's settings and loader throughout a case.
+    vi.resetModules();
+    localStorage.clear();
+    vi.spyOn(window, "addEventListener");
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     mocks.idle = true;
     mocks.guestStartup = undefined;
@@ -122,9 +110,23 @@ beforeEach(async () => {
     mocks.loadV3Plugins.mockReset().mockImplementation(async () => {});
     mocks.alertError.mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(await import("../storage/resourceSync.svelte"), "onRemoteRecordApplied").mockImplementation((listener) => {
+        mocks.remoteListeners.add(listener);
+        return () => mocks.remoteListeners.delete(listener);
+    });
+    (await import("../storage/tests/installFlatDatabase")).installFlatDatabase({ characters: [], plugins: [] });
+    ({ settings } = await import("../storage/settingsViews.svelte"));
+    ({ loadPlugins, reloadPluginsWhenIdle } = await import("./plugins.svelte"));
 });
 
 afterEach(() => {
+    // Module resets leave the shared window and the mocked subscriptions alive.
+    for (const [type, listener, options] of vi.mocked(window.addEventListener).mock.calls) {
+        if (type === "storage") window.removeEventListener(type, listener, options);
+    }
+    mocks.remoteListeners.clear();
+    mocks.permissionListeners.clear();
+    mocks.workListeners.clear();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -150,6 +152,7 @@ describe("the reload after a remote plugins change", () => {
         expect(loads()).toEqual([["script-compare"], ["script-compare"]]);
     });
     it("reloads once with the new list when a remote change disables a loaded plugin, resetting the hooks first", async () => {
+        const { pluginHooks } = await import("./pluginHooks");
         settings.plugins = [plugin("a1"), plugin("a2")];
         await loadPlugins();
         expect(loads()).toEqual([["a1", "a2"]]);
@@ -608,6 +611,7 @@ describe("device plugin reloads", () => {
     });
 
     it("applies local off and temporary load requests while plugin work is busy", async () => {
+        const { loadPluginForNow, setPluginOffHere, withheldPluginNames } = await import("./devicePlugins");
         mocks.idle = false;
         vi.spyOn(crypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
         receiveOffHere(["device-legacy"]);
@@ -639,6 +643,7 @@ describe("device plugin reloads", () => {
     it.each(["this tab", "another tab"] as const)(
         "withholds a plugin reactivated by %s until the replacement guest finishes startup",
         async (tab) => {
+            const { auxRequestRefusal, setPluginOffHere } = await import("./devicePlugins");
             const name = "reactivated-notes";
             settings.plugins = [plugin(name, { neededForAuxRequests: true })];
             await setPluginOffHere(name, true);
@@ -674,6 +679,7 @@ describe("device plugin reloads", () => {
     );
 
     it("keeps withholding active while a sibling restarted guest is still starting after the named plugin finishes", async () => {
+        const { auxRequestRefusal, loadPluginForNow, setPluginOffHere } = await import("./devicePlugins");
         const primary = "primary-plugin";
         const reactivated = "secondary-plugin";
         settings.plugins = [
@@ -731,6 +737,7 @@ describe("device plugin reloads", () => {
     });
 
     it("notifies withheld listeners only when list or plugin record changes alter the withheld set", async () => {
+        const { onWithheldChange, withheldPluginNames } = await import("./devicePlugins");
         settings.plugins = [plugin("watch-notes"), plugin("watch-search", { enabled: false })];
         flushSync();
         const listener = vi.fn(() => withheldPluginNames());
@@ -755,14 +762,10 @@ describe("device plugin reloads", () => {
 });
 
 describe("reload outcomes on a fresh boot", () => {
-    // Boot outcomes belong to one page lifetime; use that page's settings and safe-boot modules too.
     async function freshBoot(safe = false) {
-        vi.resetModules();
         history.replaceState(null, "", safe ? "/?safe=plugins" : "/");
-        localStorage.clear();
         const { beginSafeBoot } = await import("../safeBoot");
         beginSafeBoot();
-        (await import("../storage/tests/installFlatDatabase")).installFlatDatabase({ characters: [], plugins: [] });
         return import("./plugins.svelte");
     }
 
@@ -783,7 +786,6 @@ describe("reload outcomes on a fresh boot", () => {
         async (outcome) => {
             const plugins = await freshBoot(outcome === "pluginsOff");
             if (outcome !== "pluginsOff") {
-                const { settings } = await import("../storage/settingsViews.svelte");
                 settings.plugins = [plugin("boot")];
             }
             const outcomes: string[] = [];
