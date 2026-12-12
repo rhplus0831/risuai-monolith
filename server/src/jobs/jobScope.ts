@@ -17,7 +17,7 @@ import type { ChatGroupResult, ChatOp, ChatRecord } from "../../../shared/chats.
 import { LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import type { HypaV3Preset } from "../../../shared/memory.ts";
 import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
-import { COLLECTION_KIND, SECTION_KIND, forwardPresetRoots } from "../../../shared/sections.ts";
+import { COLLECTION_KIND, type CollectionKind, SECTION_KIND, forwardPresetRoots } from "../../../shared/sections.ts";
 import {
     normalizeStructuredMemorySettings,
     STRUCTURED_MEMORY_ALGORITHM,
@@ -189,14 +189,17 @@ export function requireEffectiveCharacter(
 }
 
 /**
- * The resource kinds `loadJobScope` reads whole: every record of them has its revision in
- * `JobScope.revisions`. `characterVersions` is not one: a load reads only the snapshot its chat names.
+ * The resource kinds for a scope. Jobs use all collections and display supplies its own subset.
+ * `characterVersions` is separate because a load reads only the snapshot its chat names.
  */
-export function jobScopeKinds(kinds: ResourceKindRegistry): ResourceKind[] {
+export function jobScopeKinds(
+    kinds: ResourceKindRegistry,
+    collections: readonly CollectionKind[] = Object.values(COLLECTION_KIND),
+): ResourceKind[] {
     const kind = (name: string) => kindOf(kinds, name);
     return [
         ...Object.values(SECTION_KIND).map(kind),
-        ...Object.values(COLLECTION_KIND).map(kind),
+        ...collections.map(kind),
         kind(RESOURCE_KIND.presets),
         kind(RESOURCE_KIND.modules),
         kind(RESOURCE_KIND.characters),

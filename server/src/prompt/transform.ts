@@ -22,7 +22,7 @@ import { type JobScope, jobScopeKinds, scopeChat } from "../jobs/jobScope.ts";
 import { createJobRunState, createRunSetup, type GenerationRunnerDeps, type RunSetup } from "../jobs/runSetup.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import type { LuaBudget } from "../scripts/workerPool.ts";
-import { isDisplayKeyKind } from "./displayKinds.ts";
+import { DISPLAY_COLLECTIONS, isDisplayKeyKind } from "./displayKinds.ts";
 import {
     createDisplayScopeLoader,
     MAX_RETAINED_BYTES,
@@ -307,7 +307,7 @@ function boundResponse(response: TransformResponse): TransformResponse {
  * key and fences older fills from repopulating it. Results keep their emotions; the tab applies
  * a confirmation key's emotions once.
  *
- * `cachedResults` can answer before building a display projection: it reads job-scope revisions,
+ * `cachedResults` can answer before building a display projection: it reads display-scope revisions,
  * `chatMeta`'s revision, `scriptstate` and `GLGlobalVariables`, and the global-variable value memo
  * keyed by its record revision (reading that record only on a memo miss). The `chatCharacters`
  * memo uses owner id, chat id and chat revision, remembers member and speaker ids including missing
@@ -664,7 +664,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             return null;
         }
         const { characterId, chatId } = request.context;
-        const read = store.readKindRevisions(jobScopeKinds(kinds));
+        const read = store.readKindRevisions(jobScopeKinds(kinds, DISPLAY_COLLECTIONS));
         const chatRecord = store.chatMeta(characterId, chatId);
         if (read.epoch !== epoch || !chatRecord) {
             return null;

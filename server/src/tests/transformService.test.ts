@@ -1615,24 +1615,28 @@ describe("shared display scopes", () => {
         chatRevision: "",
     });
 
-    it("eight uncached batches reuse all configuration and the transcript while reading characters each time", async () => {
+    it("uncached batches reuse configuration and the transcript across send counter writes", async () => {
         const h = open();
         h.setHold(false);
+        const statics = h.kinds.get("statics")!;
+        const revisions = vi.spyOn(h.store, "readKindRevisions");
         const configuration = vi.spyOn(h.store, "readKinds");
         const transcript = vi.spyOn(h.store, "readChatSource");
         const characters = vi.spyOn(h.store, "readRefs");
         const service = createTransformService(h.deps);
         try {
-            for (let i = 0; i < 8; i++) {
-                const response = await service.transform(requestFor(h, `batch${i}`), signal());
-                expect(response.results).toMatchObject([{ ok: true, cached: false }]);
+            for (let messages = 1; messages <= 8; messages++) {
+                h.store.put(statics, "main", { messages, imports: 0 }, h.store.get(statics, "main")!.revision);
+                const response = await service.transform(h.request(`batch${messages}`), signal());
+                expect(response.results).toMatchObject([{ ok: true, text: `Xbatch${messages}!`, cached: false }]);
             }
             expect(h.counts.regex).toBe(8);
             expect(configuration).toHaveBeenCalledTimes(1);
+            expect(revisions.mock.calls.flatMap(([kinds]) => kinds)).not.toContain(statics);
             expect(configuration.mock.calls[0][0].map((kind) => kind.name).sort()).toEqual(
                 jobScopeKinds(h.kinds)
                     .map((kind) => kind.name)
-                    .filter((name) => name !== "characters")
+                    .filter((name) => name !== "characters" && name !== "statics")
                     .sort(),
             );
             expect(transcript).toHaveBeenCalledTimes(1);

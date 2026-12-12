@@ -72,14 +72,16 @@ export function projectSections(
 }
 
 /**
- * Every collection's value under its `Database` name; a `{ items, selectedId }` record is unpacked
- * into its field and its `COLLECTION_SELECTION_FIELDS` name. A missing collection record throws.
+ * Project the requested collections (all by default) under their `Database` names. Unpack a
+ * `{ items, selectedId }` record into its field and its `COLLECTION_SELECTION_FIELDS` name.
+ * A missing requested collection record throws.
  */
 export function projectCollections(
     db: Record<string, unknown>,
     collectionRecord: (collection: CollectionKind) => any,
+    collections: readonly CollectionKind[] = Object.values(COLLECTION_KIND),
 ): void {
-    for (const collection of Object.values(COLLECTION_KIND)) {
+    for (const collection of collections) {
         const record = collectionRecord(collection);
         if (record === undefined) {
             throw new Error(`The server has no ${collection} record`);

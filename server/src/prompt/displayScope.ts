@@ -39,7 +39,7 @@ import {
     type JobScope,
 } from "../jobs/jobScope.ts";
 import { buildRequestDb } from "../llm/settings.ts";
-import { DISPLAY_SCOPED_KINDS } from "./displayKinds.ts";
+import { DISPLAY_COLLECTIONS, DISPLAY_SCOPED_KINDS } from "./displayKinds.ts";
 
 /** Shared entries and request-owned data pinned by pending renders, including running continuations. */
 export const MAX_RETAINED_BYTES = 64 * 1024 * 1024;
@@ -431,7 +431,7 @@ export function createDisplayScopeLoader(
         if (!charactersKind) {
             throw new Error(`Unknown resource kind ${RESOURCE_KIND.characters}`);
         }
-        const configurationKinds = jobScopeKinds(kinds).filter((kind) => kind !== charactersKind);
+        const configurationKinds = jobScopeKinds(kinds, DISPLAY_COLLECTIONS).filter((kind) => kind !== charactersKind);
         const read = store.readKindRevisions(configurationKinds);
         // Every id and revision, in creation order: additions and deletions change the key too.
         const configurationKey = JSON.stringify([read.epoch, read.kinds]);
@@ -467,7 +467,7 @@ export function createDisplayScopeLoader(
 
         const db: Record<string, unknown> = {};
         projectSections(db, single);
-        projectCollections(db, single);
+        projectCollections(db, single, DISPLAY_COLLECTIONS);
         const presets = (single(RESOURCE_KIND.presets) ?? []) as botPreset[];
         db.botPresets = presets;
         db.modules = single(RESOURCE_KIND.modules) ?? [];

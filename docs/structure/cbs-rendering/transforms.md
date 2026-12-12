@@ -144,6 +144,9 @@ or a load's targets share (`readDigests`).
   - The `createTransformService` header in `server/src/prompt/transform.ts` lists the key's inputs (`baseKey`,
     `targetKey`). `DISPLAY_KIND_CLASSIFICATION` and `isDisplayKeyKind` in `server/src/prompt/displayKinds.ts` pick the
     setting revisions it holds.
+  - The result probe and scope loader use `DISPLAY_COLLECTIONS` to skip the `statics` usage counters. A send updates
+    those counters without invalidating the cached configuration. Every loaded setting still contributes its revision to
+    the raw configuration cache key.
   - `createDisplayScopeLoader` (`cachedKeyInputs`) digests the `ui` settings and only the modules, preset, model preset,
     model profiles and persona the chat uses, plus whether each bound and sent id exists, so editing a record the chat
     does not use keeps the key.

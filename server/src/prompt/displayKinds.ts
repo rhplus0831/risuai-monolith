@@ -1,7 +1,12 @@
+import { COLLECTION_KIND } from "../../../shared/sections.ts";
+
+/** Usage counters change on every send. No display stage reads them, even on a cache miss. */
+export const DISPLAY_COLLECTIONS = Object.values(COLLECTION_KIND).filter((kind) => kind !== COLLECTION_KIND.statics);
+
 /**
  * Result-key dependencies of every `jobScopeKinds` kind: whole revisions, scoped content
  * digests, or revisions gated by dynamic display assets. The configuration cache still uses
- * the complete revision vector to guard the raw records used to build each projection.
+ * the complete revision vector of the records loaded for display.
  */
 export const DISPLAY_KIND_CLASSIFICATION = {
     // Request, tokenizer and lore-activation settings: their Lua calls require safe/lowLevel
