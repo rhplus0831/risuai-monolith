@@ -120,6 +120,9 @@ const end = {
 async function until(ready: () => boolean) {
     await expect.poll(ready, { interval: 0, timeout: 60_000 }).toBe(true);
 }
+function waitForHostIdle() {
+    return until(() => !get(host.hostBusy));
+}
 const sendArgs = () => stubs.send.mock.calls[0]![1]!;
 function deliver(extra: { stop?: true } = {}) {
     const delivery = host.receiveHostCommand({ ...frame, ...extra });
@@ -641,7 +644,7 @@ describe("remote host completion holds", () => {
     afterEach(async () => {
         stubs.epoch = "replaced-epoch";
         await vi.advanceTimersByTimeAsync(600_000);
-        await host.completionReleasesSettled();
+        await waitForHostIdle();
     });
 
     it.each(["no target", "notifications off"] as const)(
@@ -676,7 +679,7 @@ describe("remote host completion holds", () => {
                 onEnd: expect.any(Function),
             });
             await vi.advanceTimersByTimeAsync(10_000);
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             expect(stubs.flush).not.toHaveBeenCalled();
         },
@@ -691,7 +694,7 @@ describe("remote host completion holds", () => {
         await deliver();
         expect(sendArgs().completionHoldMs).toBe(holdMs);
         await vi.advanceTimersByTimeAsync(3_000);
-        await host.completionReleasesSettled();
+        await waitForHostIdle();
         expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
     });
 
@@ -717,6 +720,7 @@ describe("remote host completion holds", () => {
         try {
             await sending;
             expect(finished).toHaveBeenCalledExactlyOnceWith(true);
+            expect(get(host.hostBusy)).toBe(true);
             expect(serverSend).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({
                     target,
@@ -731,7 +735,7 @@ describe("remote host completion holds", () => {
             expect(stubs.flush).toHaveBeenCalledExactlyOnceWith({ scope: { resource: 11, chat: 17 } });
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             save.resolve(clean);
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
             expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("plugin-send", EPOCH);
         } finally {
             save.resolve(clean);
@@ -777,7 +781,7 @@ describe("remote host completion holds", () => {
             await vi.advanceTimersByTimeAsync(1_000);
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             save.resolve(clean);
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
             expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
         } finally {
             report.resolve(Response.json({ state: "running", attempt: 7, stopRequested: false }));
@@ -795,7 +799,7 @@ describe("remote host completion holds", () => {
         await vi.advanceTimersByTimeAsync(6_999);
         expect(stubs.releaseCompletion).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        await host.completionReleasesSettled();
+        await waitForHostIdle();
         expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
     });
 
@@ -821,7 +825,7 @@ describe("remote host completion holds", () => {
             expect(stubs.flush).toHaveBeenCalledTimes(1);
             expect(stubs.releaseCompletion).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(1);
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
             expect(stubs.flush).toHaveBeenCalledTimes(2);
             expect(stubs.flush.mock.calls[1]).toEqual([{ scope: { resource: 11, chat: 17 } }]);
             expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
@@ -848,7 +852,7 @@ describe("remote host completion holds", () => {
                 await vi.advanceTimersByTimeAsync(9_999);
                 expect(stubs.releaseCompletion).not.toHaveBeenCalled();
                 await vi.advanceTimersByTimeAsync(1);
-                await host.completionReleasesSettled();
+                await waitForHostIdle();
                 expect(stubs.releaseCompletion).toHaveBeenCalledExactlyOnceWith("sender-request", EPOCH);
             } finally {
                 sending.resolve(true);
@@ -871,7 +875,7 @@ describe("remote host completion holds", () => {
         expect(reports().at(-1)).toMatchObject({ state: settled ? "done" : "uncertain", result: { ok, settled } });
         expect(stubs.releaseCompletion).toHaveBeenCalledTimes(releases);
         await vi.advanceTimersByTimeAsync(10_000);
-        await host.completionReleasesSettled();
+        await waitForHostIdle();
         expect(stubs.releaseCompletion.mock.calls).toEqual(releases ? [["sender-request", EPOCH]] : []);
         expect(stubs.flush).not.toHaveBeenCalled();
     });
@@ -884,7 +888,7 @@ describe("remote host completion holds", () => {
         expect(stubs.flush).toHaveBeenCalledTimes(1);
         stubs.epoch = "66666666-7777-4888-8999-aaaaaaaaaaaa";
         save.resolve(clean);
-        await host.completionReleasesSettled();
+        await waitForHostIdle();
         await vi.advanceTimersByTimeAsync(10_000);
         expect(stubs.releaseCompletion).not.toHaveBeenCalled();
     });
@@ -968,13 +972,13 @@ describe("pre-send dynamic import failures and hostBusy", () => {
             expect(get(host.hostBusy)).toBe(true);
 
             flush.resolve({ discarded: [], refused: [] });
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
             expect(get(host.hostBusy)).toBe(false);
         } finally {
             sending.resolve(true);
             flush.resolve({ discarded: [], refused: [] });
             await finishDeliveries();
-            await host.completionReleasesSettled();
+            await waitForHostIdle();
         }
     });
 });

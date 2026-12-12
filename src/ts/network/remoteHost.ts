@@ -129,11 +129,6 @@ function isDynamicImportError(error: unknown): boolean {
     );
 }
 
-/** Resolves once every pending detached completion release has settled. */
-export async function completionReleasesSettled(): Promise<void> {
-    while (completionReleases.size) await Promise.all(completionReleases);
-}
-
 /** Captures the host's plugin policy and pending writes before a local or relayed send. */
 export async function prepareHostCompletionHold(requestId = uuid()) {
     const epoch = getResourceEpoch();
