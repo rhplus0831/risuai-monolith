@@ -21,8 +21,9 @@ import { language } from "src/lang";
 import { runServerJob } from "src/ts/process/serverCommands";
 import { resetMemoryTasks, noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
 import { findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
-import { noteRemoteStreaming, patchMessage } from "src/ts/storage/chatStore.svelte";
+import { forgetCharacter, noteRemoteStreaming, patchMessage } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import MemoryReceiptLine from "./MemoryReceiptLine.svelte";
 
@@ -48,6 +49,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     resetMemoryTasks();
     vi.mocked(runServerJob).mockClear();
+    forgetCharacter(ref.chaId, { discard: true });
     installFlatDatabaseWithChats({
         characters: [
             {
@@ -203,6 +205,17 @@ it("shows saved refused-page titles until current titles arrive and keeps refuse
     for (let i = 0; i < 30; i++) await tick();
     expect(target.textContent).toContain("Current title");
     expect(target.textContent).not.toContain("Saved title");
+});
+
+it("shows only the stored receipt on the last reply of a detached older window", async () => {
+    const fixture = chatWindowFixture(ref);
+    await fixture.page(0, 1);
+    render("a1", 0);
+    expect(target.querySelector("[data-memory-receipt]")).toBeNull();
+
+    patchMessage(ref, "a1", { generationInfo: { memory: receipt({ eventId: "event" }) } });
+    flushSync();
+    expect(target.querySelector('[data-memory-receipt="recorded"]')).not.toBeNull();
 });
 
 it("records the newest message or resumes the chat through a job, and disables recording while the task or generation owns it", async () => {

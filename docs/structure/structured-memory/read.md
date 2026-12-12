@@ -99,8 +99,9 @@ when the task ends and health rereads.
 
 `MemoryReceiptLine`'s header owns feed patches, page links and revert. `Chat.svelte` renders it for replies in enabled
 Structured Memory chats, including the `mobilechat` and `cardboard` footers. A local send or known job disables revert.
-Expanded receipts show input/output counts and `memoryModelLabel`. An existing-page refusal reads contents and uses the
-saved title when present.
+Only the newest eligible reply shows a placeholder and Record now while it lacks an outcome. A detached older
+[chat window](../chat-store.md#selection) shows stored outcomes only. Expanded receipts show input/output counts and
+`memoryModelLabel`. An existing-page refusal reads contents and uses the saved title when present.
 
 ### Prompt fine-tuning
 

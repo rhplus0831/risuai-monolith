@@ -14,7 +14,7 @@
         type MemoryReceiptChange,
     } from "src/ts/process/structuredMemory.svelte";
     import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
-    import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatWindow, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import MemoryLinkButton from "../Others/StructuredMemory/MemoryLinkButton.svelte";
     import { pressMemoryRecord } from "../Others/StructuredMemory/memoryRecordPress";
@@ -67,7 +67,9 @@
         const message = chat?.message[idx];
         return message?.chatId === messageId ? message.generationInfo?.memory : undefined;
     });
-    const newest = $derived(newestAssistantMessageId(chat?.message ?? []) === messageId);
+    const newest = $derived(
+        !chatWindow(chatRef)?.hasNewer && newestAssistantMessageId(chat?.message ?? []) === messageId,
+    );
     const status = $derived(memoryTaskStatus(chatRef));
     const taskLive = $derived(status?.state === "queued" || status?.state === "running");
     const view = $derived(memoryReceiptView(stored, { newest, taskLive }));
