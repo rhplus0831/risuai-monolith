@@ -719,6 +719,11 @@ it("maps memory rows to restored chats' fresh seqs with their storage order and 
 it.each([
     ["no such chat", "PRAGMA foreign_keys = OFF; UPDATE memory_events SET chatSeq = 999 WHERE chatSeq = 8", /chat/],
     ["missing memory state", "DELETE FROM memory_state WHERE chatSeq = 8", /memory_state/],
+    [
+        "duplicate run rollup for a chat",
+        "CREATE TABLE memory_run_rollups (chatSeq INTEGER, data TEXT); INSERT INTO memory_run_rollups VALUES (8, '[]'), (19, '[]'), (8, '[]')",
+        /duplicate.*rollup/i,
+    ],
     ["non-JSON data", "UPDATE memory_events SET data = '{'", /JSON/],
     ["invalid status", "UPDATE memory_events SET data = json_set(data, '$.status', 'invalid')", /status/],
     [
@@ -779,6 +784,40 @@ it("accepts live memory with shared ids, an empty state, a re-added event and a 
         store.close();
     }
 });
+
+it.each(["sections", "relationships"])(
+    "skips non-object %s in restored page health and unsupported page ids",
+    async (field) => {
+        const { dir, source } = await memoryFixture();
+        const db = new DatabaseSync(source);
+        try {
+            const update = db.prepare(
+                "UPDATE memory_pages SET data = json_set(data, ?, json(?)) WHERE chatSeq = 8 AND id = ?",
+            );
+            const flagged = { unsupported: true, body: "x".repeat(2000) };
+            update.run(`$.${field}`, JSON.stringify(["legacy text", flagged]), "z");
+            update.run(`$.${field}`, JSON.stringify([JSON.stringify(flagged)]), "a");
+        } finally {
+            db.close();
+        }
+        const store = createResourceStore({ file: path.join(dir, "live.sqlite"), kinds });
+        try {
+            await installSnapshot(store, source, kinds);
+            expect(
+                store.memory.readHealth([
+                    { characterId: "z", chatId: "z" },
+                    { characterId: "a", chatId: "a" },
+                ]),
+            ).toMatchObject([
+                { unsupportedSections: 1, overBudgetSections: field === "sections" ? 1 : 0 },
+                { unsupportedSections: 0, overBudgetSections: 0 },
+            ]);
+            expect(store.memory.readUnsupportedPages("z", "z")).toEqual(["z"]);
+        } finally {
+            store.close();
+        }
+    },
+);
 
 it("restores memory data text byte for byte without reserializing JSON", async () => {
     const { dir, source, output } = await memoryFixture();

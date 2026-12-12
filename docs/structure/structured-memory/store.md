@@ -84,11 +84,11 @@ walk reads them.
   writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
-- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_pages`, `memory_events`, `memory_threads`, `memory_facts` and
-  `memory_runs`: `seq` autoincrement, `chatSeq`, `id`, listed fields, and `data`, the whole record as stored JSON,
-  unique `(chatSeq, id)`. Sections and structured character `relationships` stay embedded in the page's row
-  (`checkHealth` / `readUnsupportedPages` scan `$.sections` and `$.relationships` for `unsupported` entries, and
-  `readHealth` counts `unsupportedFacts` on `memory_facts`).
+- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_state`, `memory_pages`, `memory_events`, `memory_threads` and
+  `memory_runs`. `walkMemoryFacts` checks the optional `memory_facts` layout separately. Each of the five record tables
+  has an autoincrement `seq`, `chatSeq`, `id`, listed fields and `data` (the whole record as JSON), with a unique
+  `(chatSeq, id)` pair. `readHealth` and `readUnsupportedPages` scan the page's embedded `$.sections`, `$.relationships`
+  and `$.entries` for `unsupported` flags. `readHealth` also counts `unsupportedFacts` on `memory_facts`.
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
   `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
   staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the
@@ -111,7 +111,8 @@ walk reads them.
 ## Invariants
 
 - Health's `unsupportedSections` includes unsupported structured entries and relationships. `readUnsupportedPages` finds
-  all three forms; entry scans guard JSON validity, array shape, and object elements before reading `$.unsupported`.
+  all three forms. Both readers skip non-object elements, which a native restore can preserve. Entry scans also check
+  JSON validity and array shape.
 
 - Server code writes the tables only through `store.memory`, synchronously, after the task's or route's fence check. The
   exceptions are a restore's staged writer and install copy, a checkpoint load's `tx.restoreMemory`, in the load's
@@ -121,7 +122,8 @@ walk reads them.
   [staged tables of its own](rebuild.md#a-run), and its swap is one `write`.
 - Native snapshot admission accepts rows a live write can leave. A record needs its chat's `memory_state` row, and
   `checkMemoryRow` bounds its `createdRevision` by that state. A state row can stand alone, and multiple events can
-  share a creation revision. Validation failures are `ResourceValidationError` before the install.
+  share a creation revision. Each chat can have at most one run rollup. Validation failures are
+  `ResourceValidationError` before the install.
 - A memory revision is a token, `<epoch>:<chatSeq>:<revision>`, never a bare number: a chat recreated under the same ids
   restarts at 0, and only the token's `seq` tells the two apart. `readContents` and `readRecord` both answer one.
 - A stale record write is refused whole. A retry requires a fresh revision. The store performs no field merge.

@@ -158,8 +158,8 @@ export type MemoryRecordRead<K extends MemoryRecordKind> = { revision: string; d
 export type MemoryRowTexts = Readonly<Record<MemoryRecordKind, readonly string[]>>;
 
 /**
- * Where `walkMemorySnapshot` hands what it checked: chapters by `seq`, every `memory_state` row, then each
- * record table by `seq`. `row` is the record's columns after `chatSeq`, as `upsert` binds them.
+ * `walkMemorySnapshot` delivers validated run rollups, chapters by `seq`, every `memory_state` row,
+ * then each record table by `seq`. `row` is the record's columns after `chatSeq`, as `upsert` binds them.
  */
 export type MemorySnapshotSink = {
     state(row: { chatSeq: number; revision: number; adoptionDeclined: number; heldCandidates: string }): void;
@@ -1376,8 +1376,8 @@ export function createMemoryTables(
     // sections of the pages out of the trash for their `unsupported` flags and the bodies past their
     // page type's budget (`MEMORY_SECTION_BUDGETS`). SQLite's `length` counts code points where
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
-    // can read differently here; the badge this feeds is advisory. The live pages', events', and runs'
-    // stored bytes bound what one health request scans.
+    // can read differently here; the badge this feeds is advisory. Stored bytes of live pages, events,
+    // facts and runs bound what one health request scans.
     const countStaleEvents = db.prepare(
         `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} WHERE chatSeq = ? AND status = 'stale'`,
     );
@@ -1397,18 +1397,19 @@ export function createMemoryTables(
     const countUnsupportedFacts = db.prepare(
         "SELECT COUNT(*) AS count FROM memory_facts WHERE chatSeq = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.unsupported') = 1 ELSE 0 END",
     );
+    // Native snapshots keep scalar elements verbatim. Only object elements can carry flags or bodies.
     const countSectionFlags = db.prepare(
         "SELECT COALESCE(SUM(s.value ->> '$.unsupported' = 1), 0) AS unsupported, " +
             `COALESCE(SUM(length(s.value ->> '$.body') > CASE p.type ${budgetCases} ELSE 0 END), 0) AS overBudget ` +
             `FROM ${MEMORY_TABLES.pages.table} p, json_each(p.data, '$.sections') s ` +
-            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}'`,
+            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' AND s.type = 'object'`,
     );
     const countRelationshipUnsupported = db.prepare(
         "SELECT COALESCE(SUM(r.value ->> '$.unsupported' = 1), 0) AS unsupported " +
             `FROM ${MEMORY_TABLES.pages.table} p, json_each(` +
             "CASE WHEN json_valid(p.data) AND json_type(p.data, '$.relationships') = 'array' " +
             `THEN p.data ELSE '{"relationships":[]}' END, '$.relationships') r ` +
-            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}'`,
+            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' AND r.type = 'object'`,
     );
     const countEntryUnsupported = db.prepare(
         "SELECT COALESCE(SUM(CASE WHEN r.type = 'object' THEN r.value ->> '$.unsupported' = 1 ELSE 0 END), 0) AS unsupported " +
@@ -1420,9 +1421,9 @@ export function createMemoryTables(
     const selectUnsupportedPages = db.prepare(
         `SELECT p.id FROM ${MEMORY_TABLES.pages.table} p ` +
             `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' ` +
-            "AND (EXISTS (SELECT 1 FROM json_each(p.data, '$.sections') s WHERE s.value ->> '$.unsupported' = 1) " +
+            "AND (EXISTS (SELECT 1 FROM json_each(p.data, '$.sections') s WHERE s.type = 'object' AND s.value ->> '$.unsupported' = 1) " +
             "OR CASE WHEN json_valid(p.data) AND json_type(p.data, '$.relationships') = 'array' " +
-            "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.relationships') r WHERE r.value ->> '$.unsupported' = 1) " +
+            "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.relationships') r WHERE r.type = 'object' AND r.value ->> '$.unsupported' = 1) " +
             "ELSE 0 END OR CASE WHEN json_valid(p.data) AND json_type(p.data, '$.entries') = 'array' " +
             "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.entries') e WHERE e.type = 'object' AND e.value ->> '$.unsupported' = 1) ELSE 0 END) " +
             "ORDER BY p.seq",
@@ -1805,7 +1806,8 @@ export function createMemoryTables(
          * handful of statements each and no message read; null for a missing chat. The staged tables of a
          * rebuild count for nothing. `pendingPatches` counts stored active events whose pending value
          * SQLite reads as an object, and is omitted at zero. `budgetBytes` bounds the stored bytes of live
-         * pages, events, and runs one call scans. A chat over that per-chat cap answers `"unavailable"` without a scan or charge.
+         * pages, events, facts and runs one call scans. A chat over that per-chat cap answers
+         * `"unavailable"` without a scan or charge.
          * After at least one entry, the list stops before the chat whose charge would pass the budget,
          * so it is a prefix of `refs`; with no budget every ref is answered and none is unavailable.
          */
@@ -2304,9 +2306,9 @@ function walkMemoryFacts(
 }
 
 /**
- * Reads optional chapters, then the memory table group, `memory_state` and each record table by `seq`, one
- * row at a time, checking each so that a crafted file is a refusal and never a constraint failure of the
- * staged store. An absent group calls nothing on `sink`; a partial group or a refused row is a
+ * Reads optional run rollups and chapters, then `memory_state` and each record table by `seq`. Checks
+ * one row at a time so a crafted file is refused before it can violate a staging constraint.
+ * An absent group calls nothing on `sink`. A partial group or a refused row is a
  * `ResourceValidationError`. `chatIds` holds each chat's id by its seq (`walkChatSnapshot`).
  *
  * A record passes what a live write checks and what a live write leaves true (`checkMemoryRow`): its
@@ -2332,7 +2334,13 @@ export function walkMemorySnapshot(
     stateColumns = memoryStateLayout(source),
 ): void {
     if (snapshotTableGroup(source, "memory run rollups", { memory_run_rollups: [["chatSeq", "data"]] })) {
-        for (const row of source.prepare("SELECT chatSeq, data FROM memory_run_rollups").iterate()) {
+        let previousChatSeq: number | undefined;
+        for (const [row] of snapshotRows(
+            source,
+            "SELECT chatSeq, data FROM memory_run_rollups ORDER BY chatSeq",
+            "memory_run_rollups: cannot read rollups",
+            signal,
+        )) {
             if (
                 typeof row.chatSeq !== "number" ||
                 !chatIds.has(row.chatSeq) ||
@@ -2340,6 +2348,8 @@ export function walkMemorySnapshot(
                 row.data.length > 65536
             )
                 throw new ResourceValidationError("Invalid memory run rollup");
+            if (row.chatSeq === previousChatSeq) throw new ResourceValidationError("Duplicate memory run rollup");
+            previousChatSeq = row.chatSeq;
             let rows: unknown;
             try {
                 rows = JSON.parse(row.data);
