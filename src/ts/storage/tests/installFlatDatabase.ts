@@ -12,7 +12,7 @@ import { forwardedPresetField, reconcileSelection } from "../settingsViews.svelt
  * installation splits them below). The derived model ids (`aiModel`, `subModel`, `seperateModels`)
  * keep their root names.
  */
-export function takeRootPresetFields(raw: Record<string, unknown>): Record<string, unknown> {
+function takeRootPresetFields(raw: Record<string, unknown>): Record<string, unknown> {
     const preset: Record<string, unknown> = {};
     for (const rootKey of [...FORWARDED_PRESET_KEYS, ...FORWARDED_MODEL_PRESET_KEYS]) {
         if (Object.hasOwn(raw, rootKey)) {
@@ -30,7 +30,7 @@ export function takeRootPresetFields(raw: Record<string, unknown>): Record<strin
  * each non-empty `seperateModels` entry becomes a bare auxiliary slot. A preset without `aiModel`
  * uses the default profile.
  */
-export function modelRecordsOf(preset: Record<string, unknown>): {
+function modelRecordsOf(preset: Record<string, unknown>): {
     modelPreset: Record<string, unknown>;
     profiles: Record<string, unknown>[];
 } {

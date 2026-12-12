@@ -18,7 +18,7 @@ export type ServerKind = {
 
 const SERVER_DATA = "../../../../server/src/data/";
 
-export async function loadServerKinds(): Promise<readonly ServerKind[]> {
+async function loadServerKinds(): Promise<readonly ServerKind[]> {
     const { DEFAULT_RESOURCE_KINDS } = (await import(/* @vite-ignore */ `${SERVER_DATA}kinds.ts`)) as {
         DEFAULT_RESOURCE_KINDS: readonly ServerKind[];
     };

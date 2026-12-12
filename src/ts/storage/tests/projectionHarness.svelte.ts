@@ -60,7 +60,7 @@ export type Candidate = "accessor" | "tracked" | "tracked-cached";
 export const CANDIDATES: readonly Candidate[] = ["accessor", "tracked", "tracked-cached"];
 
 /** The sections the facade forwards (each a singleton `main` record). */
-export const FACADE_SECTIONS = [
+const FACADE_SECTIONS = [
     SECTION_KIND.ui,
     SECTION_KIND.providers,
     SECTION_KIND.secrets,
