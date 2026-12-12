@@ -156,6 +156,9 @@ Kinds (`shared/resources.ts`):
 starting the feed and loading plugins. Read the importer's header and entrypoint for legacy stores, verification before
 local deletion, permission revocations, and restore handling.
 
+- With the IndexedDB driver and a complete database listing, the importer skips absent legacy databases. Other drivers
+  and unavailable listings retain the full LocalForage probe. Eligible stores open concurrently. Imports and
+  verification still run in order.
 - Plugin storage and settings bound each flush wait and verification read separately. On a flush timeout the save
   continues in the background, and the importer leaves the local entry for the next boot. See `waitForResourceFlush` in
   `src/ts/storage/resourceFlushWait.ts` and `VERIFICATION_READ_DEADLINE_MS` in the importer.

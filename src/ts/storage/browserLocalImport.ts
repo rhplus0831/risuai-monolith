@@ -45,8 +45,16 @@ const LOCAL_PREFIX = "safe_plugin_";
 const PERMISSIONS_IMPORTED_KEY = "risu_legacy_plugin_permissions_imported";
 const VERIFICATION_READ_DEADLINE_MS = 30_000;
 
-function store(name: string, storeName: string) {
-    return localforage.createInstance({ name, storeName });
+/** Open only listed databases when the browser can enumerate the IndexedDB driver's stores. */
+async function listedDatabases() {
+    try {
+        if (typeof indexedDB === "undefined" || !indexedDB.databases || localforage.driver() !== localforage.INDEXEDDB)
+            return;
+        const names = new Set((await indexedDB.databases()).map((database) => database.name));
+        if (!names.has(undefined)) return names;
+    } catch {
+        // The browser may allow LocalForage reads but refuse database enumeration.
+    }
 }
 
 async function entries(instance: LocalForage): Promise<[string, unknown][]> {
@@ -155,8 +163,7 @@ async function importInlay(id: string, asset: InlayAsset): Promise<boolean> {
     return written !== null && (await verifyInlay(id, written));
 }
 
-async function importInlays() {
-    const legacy = store("inlay", "inlay");
+async function importInlays(legacy: LocalForage) {
     for (const [id, value] of await entries(legacy)) {
         const asset = value as InlayAsset | null;
         if (!asset || typeof asset !== "object" || !asset.type) {
@@ -173,8 +180,7 @@ async function importInlays() {
     }
 }
 
-async function importSafeLocalPluginStorage() {
-    const legacy = store("plugin", "plugin");
+async function importSafeLocalPluginStorage(legacy: LocalForage) {
     const moved: [string, string, unknown][] = [];
     for (const [localKey, value] of await entries(legacy)) {
         if (!localKey.startsWith(LOCAL_PREFIX)) {
@@ -207,8 +213,7 @@ async function importSafeLocalPluginStorage() {
 }
 
 /** Imports grants once; a durable device marker prevents leftover legacy entries restoring revocations. */
-async function importPermissions() {
-    const legacy = store("plugin_permissions", "plugin_permissions");
+async function importPermissions(legacy: LocalForage) {
     const list = await entries(legacy);
     if (list.length === 0) {
         return;
@@ -254,8 +259,7 @@ async function importPermissions() {
     }
 }
 
-async function importGoogleCredentials() {
-    const legacy = store("google-search-credentials", "credentials");
+async function importGoogleCredentials(legacy: LocalForage) {
     const legacyKey = "google-search-creds";
     const value = await legacy.getItem(legacyKey);
     if (!isGoogleCredentials(value)) return;
@@ -324,35 +328,46 @@ function isGoogleCredentials(value: unknown): value is NonNullable<Database["goo
  * (`src/ts/bootstrap.ts`) awaits it before loading plugins, so a plugin reads its moved values.
  */
 export async function importBrowserLocalData() {
-    const steps: [string, () => Promise<void>][] = [
-        ["inlays", importInlays],
-        ["plugin storage", importSafeLocalPluginStorage],
-        ["plugin permissions", importPermissions],
+    const databases = await listedDatabases();
+    const steps: [name: string, database: string, step: (legacy: LocalForage) => Promise<void>, store?: string][] = [
+        ["inlays", "inlay", importInlays],
+        ["plugin storage", "plugin", importSafeLocalPluginStorage],
+        ["plugin permissions", "plugin_permissions", importPermissions],
         [
             "Iris dialogue",
-            () =>
-                importSectionField(
-                    "irisDialogue",
-                    store("iris_dialogues", "iris_dialogues"),
-                    "current_dialogue",
-                    isDialogue,
-                ),
+            "iris_dialogues",
+            (legacy) => importSectionField("irisDialogue", legacy, "current_dialogue", isDialogue),
         ],
-        ["Google search credentials", importGoogleCredentials],
+        ["Google search credentials", "google-search-credentials", importGoogleCredentials, "credentials"],
     ];
-    for (const [name, step] of steps) {
+    // Earlier boots can leave all five databases present but empty. Overlap only their opens.
+    // Observe errors immediately, even for a later step that a restore might prevent us reaching.
+    const opening = steps
+        .filter(([, database]) => !databases || databases.has(database))
+        .map(async ([name, database, step, storeName = database]) => {
+            try {
+                const legacy = localforage.createInstance({ name: database, storeName });
+                await legacy.ready();
+                return { name, legacy, step };
+            } catch (error) {
+                return { name, error };
+            }
+        });
+    for (const pending of opening) {
+        const prepared = await pending;
         try {
-            await step();
+            if ("error" in prepared) throw prepared.error;
+            await prepared.step(prepared.legacy);
         } catch (error) {
             if (error instanceof ResourceEpochMismatchError) {
                 throw error;
             }
-            console.error(`[Import] Moving ${name} to the server failed; it stays in this browser.`, error);
+            console.error(`[Import] Moving ${prepared.name} to the server failed; it stays in this browser.`, error);
         }
     }
     // Obsolete caches of the removed save codec and the old proxy-auth token copy.
     try {
-        await localforage.dropInstance({ name: "risuSaveCache" });
+        if (!databases || databases.has("risuSaveCache")) await localforage.dropInstance({ name: "risuSaveCache" });
     } catch {}
     try {
         localStorage.removeItem("risuauth");

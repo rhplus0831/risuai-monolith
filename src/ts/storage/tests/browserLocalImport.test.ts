@@ -49,6 +49,7 @@ vi.mock("localforage", () => {
             return copy;
         };
         return {
+            ready: vi.fn(async () => undefined),
             getItem: async (key: string) => clone(table.get(key) ?? null),
             setItem: async (key: string, value: unknown) => {
                 table.set(key, clone(value));
@@ -65,6 +66,8 @@ vi.mock("localforage", () => {
     };
     return {
         default: {
+            INDEXEDDB: "asyncStorage",
+            driver: () => "asyncStorage",
             createInstance: ({ name, storeName }: { name: string; storeName: string }) =>
                 instance(`${name}/${storeName}`),
             dropInstance: vi.fn(async ({ name }: { name: string }) => {
@@ -199,6 +202,61 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe("legacy database discovery", () => {
+    beforeEach(() => forage.clear());
+
+    it("skips absent legacy stores and the old cache on an empty IndexedDB boot", async () => {
+        const databases = vi.fn(async () => []);
+        vi.stubGlobal("indexedDB", { databases });
+        await importer.importBrowserLocalData();
+        expect([...forage.keys()]).toEqual([]);
+        expect(databases).toHaveBeenCalledTimes(1);
+        expect(localStorage.getItem("risuauth")).toBeNull();
+    });
+
+    it("opens existing databases concurrently before the first ordered import", async () => {
+        const { default: localforage } = await import("localforage");
+        const databases = async () =>
+            [INLAY, PLUGIN, PERMISSIONS, IRIS, GOOGLE].map((key) => ({ name: key.split("/")[0] }));
+        vi.stubGlobal("indexedDB", { databases });
+        const firstScan = vi.spyOn(table(INLAY), Symbol.iterator);
+        const created = vi.spyOn(localforage, "createInstance");
+        await importer.importBrowserLocalData();
+        const beforeFirstScan = created.mock.invocationCallOrder.filter(
+            (call) => call < firstScan.mock.invocationCallOrder[0],
+        );
+        expect(beforeFirstScan).toHaveLength(5);
+        for (const instance of created.mock.results) {
+            if (instance.type === "return") expect(instance.value.ready).toHaveBeenCalledBefore(firstScan);
+        }
+    });
+
+    it("still imports present databases and drops a listed cache", async () => {
+        const databases = async () => [{ name: "plugin" }, { name: "risuSaveCache" }];
+        vi.stubGlobal("indexedDB", { databases });
+        table(PLUGIN).set("safe_plugin_legacy", "data");
+        await importer.importBrowserLocalData();
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage.legacy).toBe("data");
+        expect([...forage.keys()]).toEqual([PLUGIN, "dropped:risuSaveCache"]);
+    });
+
+    it("ignores an empty database listing when LocalForage uses another driver", async () => {
+        const { default: localforage } = await import("localforage");
+        vi.spyOn(localforage, "driver").mockReturnValue("localStorageWrapper");
+        vi.stubGlobal("indexedDB", { databases: async () => [] });
+        table(PLUGIN).set("safe_plugin_legacy", "data");
+        await importer.importBrowserLocalData();
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage.legacy).toBe("data");
+    });
+
+    it("falls back to LocalForage if listing databases fails", async () => {
+        vi.stubGlobal("indexedDB", { databases: vi.fn().mockRejectedValue(new Error("unavailable")) });
+        table(PLUGIN).set("safe_plugin_legacy", "data");
+        await importer.importBrowserLocalData();
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage.legacy).toBe("data");
+    });
 });
 
 describe("inlays", () => {
