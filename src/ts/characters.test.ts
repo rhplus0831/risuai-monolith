@@ -660,8 +660,9 @@ describe("character catalog actions", () => {
         expect(alerts.error).not.toHaveBeenCalled();
     });
 
-    it.each(["chat unavailable", "character removed"] as const)("aborts a duplicate when the %s", async (failure) => {
-        const { fake, sync, characters, characterList, transport } = await boot({ summaries: true });
+    async function holdDuplicate() {
+        const fixture = await boot({ summaries: true });
+        const { characters, transport } = fixture;
         const readStarted = deferred<Response>();
         const reply = deferred<Response>();
         onTestFinished(() => reply.resolve(Response.json({ error: "Test ended" }, { status: 400 })));
@@ -682,11 +683,40 @@ describe("character catalog actions", () => {
                 throw new Error("Duplication finished before requesting the chat");
             }),
         ]);
+        server.current = transport;
+        expect(heldResponse.ok).toBe(true);
+        return { ...fixture, duplicating, heldResponse, reply };
+    }
+
+    it("ignores a second Duplicate while the source loads but accepts another after completion", async () => {
+        const { fake, sync, characters, duplicating, heldResponse, reply } = await holdDuplicate();
+        const repeated = characters.duplicateCharacter("a");
+        reply.resolve(heldResponse);
+        const [first, second] = await Promise.all([duplicating, repeated]);
+        expect(first).toEqual(expect.any(String));
+        expect(second).toBeNull();
+
+        const expectSaved = async (...copies: string[]) => {
+            await sync.flushResources();
+            const saved = fake.store.readKinds([fake.kind("characters")], { chats: true });
+            const expected = ["a", "b", ...copies].sort();
+            expect(saved.kinds.characters.map(({ id }) => id).sort()).toEqual(expected);
+            expect(saved.chats?.map(({ characterId }) => characterId).sort()).toEqual(expected);
+        };
+        await expectSaved(first!);
+        const later = await characters.duplicateCharacter("a");
+        expect(later).toEqual(expect.any(String));
+        expect(later).not.toBe(first);
+        await expectSaved(first!, later!);
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
+    it.each(["chat unavailable", "character removed"] as const)("aborts a duplicate when the %s", async (failure) => {
+        const { fake, sync, characters, characterList, duplicating, heldResponse, reply } = await holdDuplicate();
         if (failure === "character removed") {
             await characters.removeChar("a", "Alice");
             await characters.removeChar("a", "Alice", "permanent");
             expect(fake.record("characters", "a")).toBeNull();
-            expect(heldResponse.ok).toBe(true);
             reply.resolve(heldResponse);
         } else {
             reply.resolve(Response.json({ error: "Chat read failed" }, { status: 400 }));
