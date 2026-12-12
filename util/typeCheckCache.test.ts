@@ -4,8 +4,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, 
 import { devNull, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { programKeys } from "./changedChecks.mjs";
-import { cachedRun, checkSettings, compilerInputsDigest, programKey, workingTreeFiles } from "./typeCheckCache.mjs";
+import { changedFiles, programKeys } from "./changedChecks.mjs";
+import { cachedRun, checkSettings, programKey, workingTreeFiles } from "./typeCheckCache.mjs";
 
 const temporary: string[] = [];
 function temporaryDirectory() {
@@ -229,37 +229,6 @@ describe("cachedRun", () => {
         expect(run).toHaveBeenCalledTimes(1);
     });
 
-    it("reruns util after a compiler-resolved installed declaration changes", async () => {
-        const root = temporaryDirectory();
-        const declaration = "node_modules/fixture/index.d.ts";
-        const tsc = path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc");
-        const args = ["-p", "util/tsconfig.json", "--noEmit"];
-        const dir = path.join(root, ".git/type-check-cache");
-        execFileSync("git", ["init", "--quiet"], { cwd: root });
-        write(root, ".gitignore", "node_modules/\n");
-        write(root, "util/tsconfig.json", JSON.stringify({ compilerOptions: { lib: ["ES5"], types: [] } }));
-        write(root, "util/tool.ts", 'import { value } from "fixture";\nexport const count: number = value;\n');
-        write(root, declaration, "export declare const value: number;\n");
-
-        const original = workingTreeFiles(root)!;
-        const utilKey = () => programKeys(settings, original.files, compilerInputsDigest(root, tsc, args)).util;
-        const run = async () => {
-            const result = spawnSync(process.execPath, [tsc, ...args], { cwd: root, encoding: "utf8" });
-            return { code: result.status, output: result.stdout, seconds: 0 };
-        };
-        const before = { ...options(dir, run), key: utilKey() };
-        expect(await cachedRun(before)).toMatchObject({ code: 0, replayed: false });
-        expect(await cachedRun(before)).toMatchObject({ code: 0, replayed: true });
-
-        write(root, declaration, "export declare const value: string;\n");
-        expect(workingTreeFiles(root)?.tree).toBe(original.tree);
-        expect(await cachedRun({ ...before, key: utilKey() })).toMatchObject({
-            code: 2,
-            output: expect.stringContaining("TS2322"),
-            replayed: false,
-        });
-    });
-
     it("runs with force whatever is stored, and replaces the stored result", async () => {
         const dir = temporaryDirectory();
         await cachedRun(options(dir, async () => passed));
@@ -330,25 +299,80 @@ describe("the changed-file type check", () => {
     const invalid = 'export const value: number = "wrong";\n';
     const valid = "export const value: number = 1;\n";
 
-    function project(source: string) {
+    function project() {
         const root = temporaryDirectory();
         const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", CI: "" };
         const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env });
         git("init", "--quiet");
         write(root, ".gitignore", `node_modules/\n${ignored}\n`);
         write(root, "e2e/checked.ts", "export {};\n");
-        mkdirSync(path.join(root, "util"));
+        write(root, "util/tool.ts", "export {};\n");
+        const config = JSON.stringify({ compilerOptions: { lib: ["ES5"], types: [] } });
+        write(root, "e2e/tsconfig.json", config);
+        write(root, "util/tsconfig.json", config);
         for (const file of ["changedChecks.mjs", "typeCheckCache.mjs", "workingTree.mjs", "docsOwner.mjs"]) {
             copyFileSync(path.join(import.meta.dirname, file), path.join(root, "util", file));
         }
         git("add", ".");
         git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture", "--no-gpg-sign");
-        write(root, "e2e/checked.ts", "export const changed = true;\n");
-        write(root, ignored, source);
         for (const name of ["typescript", "svelte-check", "svelte"]) {
             write(root, `node_modules/${name}/package.json`, JSON.stringify({ version: "1", bin: "check.mjs" }));
         }
         write(root, "node_modules/.pnpm/lock.yaml", "fixture\n");
+        const tsc = new URL("../node_modules/typescript/bin/tsc", import.meta.url);
+        write(root, "node_modules/typescript/check.mjs", `import ${JSON.stringify(tsc.href)};`);
+        const check = () =>
+            spawnSync(process.execPath, ["util/changedChecks.mjs", "types", "--base", "HEAD"], {
+                cwd: root,
+                encoding: "utf8",
+                env,
+            });
+        return { root, check, git };
+    }
+
+    it("reruns util after a compiler-resolved installed declaration changes", () => {
+        const { root, check } = project();
+        const declaration = "node_modules/fixture/index.d.ts";
+        write(root, "util/tool.ts", 'import { value } from "fixture";\nexport const count: number = value;\n');
+        write(root, declaration, "export declare const value: number;\n");
+        const original = workingTreeFiles(root)!.tree;
+
+        const first = check();
+        expect(first.status, first.stdout || first.stderr).toBe(0);
+        expect(first.stdout).not.toContain("replayed");
+        const replay = check();
+        expect(replay.status, replay.stdout || replay.stderr).toBe(0);
+        expect(replay.stdout).toContain("2 replayed from stored results");
+
+        write(root, declaration, "export declare const value: string;\n");
+        expect(workingTreeFiles(root)?.tree).toBe(original);
+        const changed = check();
+        expect(changed.status, changed.stdout || changed.stderr).toBe(1);
+        expect(changed.stdout).toContain("FAILED: tsc util (exit 2)");
+        expect(changed.stdout).toMatch(/util[\\/]tool\.ts.*TS2322/);
+        expect(changed.stdout).toContain("tsc e2e (replayed");
+        expect(changed.stdout).not.toContain("tsc util (replayed");
+    });
+
+    it("checks an untracked e2e file when the tracked tree is clean", () => {
+        const { root, check } = project();
+        write(root, "e2e/new.ts", invalid);
+        const result = check();
+        expect(result.status, result.stdout || result.stderr).toBe(1);
+        expect(result.stdout).toContain("FAILED: tsc e2e (exit 2)");
+        expect(result.stdout).toMatch(/e2e[\\/]new\.ts.*TS2322/);
+    });
+
+    it("includes the source and destination of a staged move between programs", () => {
+        const { root, git } = project();
+        git("mv", "util/tool.ts", "e2e/tool.ts");
+        expect(changedFiles(root, "HEAD")).toEqual(["e2e/tool.ts", "util/tool.ts"]);
+    });
+
+    it("reports an ignored input's restored error after the compiler corrected it during a check", () => {
+        const { root, check } = project();
+        write(root, "e2e/checked.ts", "export const changed = true;\n");
+        write(root, ignored, invalid);
         write(
             root,
             "node_modules/typescript/check.mjs",
@@ -362,17 +386,6 @@ describe("the changed-file type check", () => {
                 process.exitCode = 2;
             }`,
         );
-        const check = () =>
-            spawnSync(process.execPath, ["util/changedChecks.mjs", "types", "--base", "HEAD"], {
-                cwd: root,
-                encoding: "utf8",
-                env,
-            });
-        return { root, check };
-    }
-
-    it("reports an ignored input's restored error after the compiler corrected it during a check", () => {
-        const { root, check } = project(invalid);
         write(root, ".git/correct-once", "");
         expect(check().status).toBe(0);
         write(root, ignored, invalid);
@@ -380,14 +393,5 @@ describe("the changed-file type check", () => {
         const restored = check();
         expect(restored.status).toBe(1);
         expect(restored.stdout).toContain("fixture type error");
-    });
-
-    it("replays a passing type check when all inputs stay unchanged", () => {
-        const { check } = project(valid);
-        expect(check().status).toBe(0);
-
-        const replay = check();
-        expect(replay.status).toBe(0);
-        expect(replay.stdout).toContain("1 replayed from stored results");
     });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment node
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -234,9 +234,31 @@ describe("documentation budgets", () => {
         }
     });
 
-    it("rejects an unresolved relative Markdown link", () => {
-        const text = guide({ Scope: "[Missing](missing.md)" });
-        expect(checkDocs(measureDocs(tree({ [GUIDE]: text })))).toEqual([finding(GUIDE, 5, "unresolved-link")]);
+    it("fails the docs check for an unresolved link, reports it on request, and passes warnings alone", () => {
+        const root = tree({ [GUIDE]: guide({ Scope: "[Missing](missing.md)" }) });
+        mkdirSync(path.join(root, "util"));
+        for (const script of ["docsBudget.mjs", "docsDue.mjs", "docsOwner.mjs", "docsRead.mjs", "docsLedger.mjs"]) {
+            copyFileSync(path.join(import.meta.dirname, script), path.join(root, "util", script));
+        }
+        const run = (...args: string[]) =>
+            spawnSync(process.execPath, ["util/docsBudget.mjs", ...args], { cwd: root, encoding: "utf8" });
+
+        const check = run();
+        expect(check.status).toBe(1);
+        expect(check.stderr).toContain(`${GUIDE}:5 unresolved-link missing.md (no such file)`);
+        expect(check.stderr).toContain("[check:docs] FAIL: 1 finding(s)");
+        expect(check.stdout).toBe("");
+
+        const report = run("--report");
+        expect(report.status).toBe(0);
+        expect(report.stdout).toContain(`${GUIDE}:5 missing.md (no such file)`);
+        expect(report.stderr).toBe("");
+
+        writeFileSync(path.join(root, GUIDE), guideAtSize(40_001));
+        const warning = run();
+        expect(warning.status).toBe(0);
+        expect(warning.stdout).toContain(`${GUIDE}:1 over-soft-limit`);
+        expect(warning.stderr).toBe("");
     });
 
     it("rejects an unresolved anchor", () => {
