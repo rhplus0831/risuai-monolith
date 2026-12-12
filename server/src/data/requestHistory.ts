@@ -62,10 +62,11 @@ import {
  * kept, whatever became of their requests. Rows still `running` when the store opens become
  * `interrupted`. `deleteAll` removes them with the requests. An older server ignores the table.
  *
- * The store never throws to its caller: a failure to open leaves it inert (writes skipped, reads
- * empty, `available()` false), including when a newer schema is found: its file is left untouched.
- * A failed operation is skipped with one warning per store (`deleteAll` then answers null). A
- * transaction that cannot be rolled back closes the store. A failed limit read skips that prune.
+ * Synchronous operations never throw to the caller. A failure to open leaves the store inert
+ * (writes skipped, reads empty, `available()` false). A newer schema leaves the file untouched.
+ * A failed synchronous operation is skipped with one warning per store (`deleteAll` then answers null).
+ * A failed rollback closes the store. A failed limit read skips that prune. The asynchronous
+ * `incrementalVacuum` can reject, which the server handles in `maintainStorage`.
  */
 
 export type {
@@ -105,8 +106,9 @@ export type RequestHistoryModel = {
     /** The `LLMFormat` name. */
     provider?: string | null;
     /**
-     * The request interception prompts inserted into the request; a value that is not a whole,
-     * nonnegative number is stored as null. A fixed column: summary metadata, kept with content off.
+     * Count of inserted interception prompts, kept as summary metadata even with content off.
+     * Numeric inputs are truncated toward zero. The count is null unless the result is a
+     * nonnegative safe integer.
      */
     interceptions?: number | null;
 };
@@ -177,7 +179,7 @@ export type RequestHistoryShareRead =
     | { status: "tooLarge"; bytes: number }
     | { status: "failed" };
 
-/** Best-effort history operations: missing or pruned rows are skipped, and failures never escape. */
+/** Best-effort operations skip missing or pruned rows. Only `incrementalVacuum` can reject. */
 export type RequestHistory = {
     /** Begins a pending row once per id; a duplicate id leaves the existing row unchanged. */
     begin(summary: RequestHistoryBegin): void;
@@ -216,9 +218,9 @@ export type RequestHistory = {
     /**
      * The rows of a share with their content, oldest first, read in one read transaction.
      * A `requestId` whose row has a job reads that job's rows; one without a job is read
-     * alone. `missing` when there is no such row; `tooLarge` when the rows' stored bytes pass
-     * `maxBytes` (their content is not read); `failed` when a read failed or the store is unavailable,
-     * never a partial list.
+     * alone. Returns `missing` for absent rows and `tooLarge` when stored bytes exceed `maxBytes`,
+     * checked before selecting prompts, errors or exchanges. An unavailable store or failed read
+     * returns `failed` without a partial list.
      */
     readShare(query: RequestHistoryShareQuery, maxBytes: number): RequestHistoryShareRead;
     /**
@@ -684,6 +686,7 @@ export function createRequestHistory(options: {
             ),
             deleteJobs: open.prepare("DELETE FROM jobs"),
             share: open.prepare("UPDATE requests SET shared_at = ? WHERE id = ?"),
+            shareRequest: open.prepare("SELECT job_id, bytes FROM requests WHERE id = ?"),
             jobOf: open.prepare("SELECT job_id FROM requests WHERE id = ?"),
             jobSize: open.prepare(
                 "SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests WHERE job_id = ?",
@@ -1364,37 +1367,33 @@ export function createRequestHistory(options: {
         readShare(query, maxBytes) {
             return guard<RequestHistoryShareRead>({ status: "failed" }, () =>
                 readTransaction((s): RequestHistoryShareRead => {
-                    let jobId: string | null;
-                    let requestId: string | null = null;
+                    let jobId: string;
                     if ("jobId" in query) {
                         jobId = query.jobId;
                     } else {
-                        const found = s.jobOf.get(query.requestId) as { job_id: string | null } | undefined;
+                        const { requestId } = query;
+                        const found = s.shareRequest.get(requestId) as Pick<SummaryRow, "job_id" | "bytes"> | undefined;
                         if (!found) {
                             return { status: "missing" };
                         }
+                        if (found.job_id === null) {
+                            const bytes = Number(found.bytes);
+                            if (bytes > maxBytes) return { status: "tooLarge", bytes };
+                            const row = s.get.get(requestId) as RecordRow | undefined;
+                            if (!row) return { status: "missing" };
+                            return { status: "ok", target: { jobId: null, requestId }, records: [toRecord(row)] };
+                        }
                         jobId = found.job_id;
-                        requestId = jobId === null ? query.requestId : null;
                     }
-                    if (jobId !== null) {
-                        const size = s.jobSize.get(jobId) as { rows: number | bigint; bytes: number | bigint };
-                        if (Number(size.rows) === 0) {
-                            return { status: "missing" };
-                        }
-                        if (Number(size.bytes) > maxBytes) {
-                            return { status: "tooLarge", bytes: Number(size.bytes) };
-                        }
-                        const rows = s.jobRecords.all(jobId) as RecordRow[];
-                        return { status: "ok", target: { jobId, requestId: null }, records: rows.map(toRecord) };
-                    }
-                    const row = s.get.get(requestId) as RecordRow | undefined;
-                    if (!row) {
+                    const size = s.jobSize.get(jobId) as { rows: number | bigint; bytes: number | bigint };
+                    if (Number(size.rows) === 0) {
                         return { status: "missing" };
                     }
-                    if (Number(row.bytes) > maxBytes) {
-                        return { status: "tooLarge", bytes: Number(row.bytes) };
+                    if (Number(size.bytes) > maxBytes) {
+                        return { status: "tooLarge", bytes: Number(size.bytes) };
                     }
-                    return { status: "ok", target: { jobId: null, requestId: requestId! }, records: [toRecord(row)] };
+                    const rows = s.jobRecords.all(jobId) as RecordRow[];
+                    return { status: "ok", target: { jobId, requestId: null }, records: rows.map(toRecord) };
                 }),
             );
         },
