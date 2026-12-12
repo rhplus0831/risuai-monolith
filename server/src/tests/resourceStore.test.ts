@@ -566,7 +566,9 @@ describe("revision tokens", () => {
         const second = createResourceStore({ file, kinds });
         stores.push(second);
         expect(second.get(presets, "p")).toEqual({ revision: token, data: { name: "one" } });
-        expect(second.list(root)).toEqual([{ id: "r", revision: expect.stringMatching(uuid), data: 1 }]);
+        expect(second.readKinds([root]).kinds.root).toEqual([
+            { id: "r", revision: expect.stringMatching(uuid), data: 1 },
+        ]);
         const next = second.put(presets, "p", { name: "two" }, token).revision;
         expect(next.slice(0, 36)).toBe(token.slice(0, 36));
         expect(second.get(presets, "p")).toEqual({ revision: next, data: { name: "two" } });
@@ -630,13 +632,14 @@ describe("kinds", () => {
         for (const kind of [impostor, foreign]) {
             const message = `Unregistered resource kind: ${kind.name}`;
             expect(() => store.get(kind, "a")).toThrow(message);
-            expect(() => store.list(kind)).toThrow(message);
+            expect(() => store.readKinds([kind])).toThrow(message);
             expect(() => store.put(kind, "a", 2, null)).toThrow(message);
             expect(() => store.delete(kind, "a", "x")).toThrow(message);
         }
         expect(store.get(root, "a")).toEqual({ revision: expect.any(String), data: 1 });
-        expect(store.list(root)).toHaveLength(1);
-        expect(store.list(presets)).toEqual([]);
+        const read = store.readKinds([root, presets]);
+        expect(read.kinds.root).toHaveLength(1);
+        expect(read.kinds.presets).toEqual([]);
     });
 
     it("lists in creation order and rejects invalid ids", () => {
@@ -645,7 +648,7 @@ describe("kinds", () => {
             store.put(root, id, id, null);
         }
         store.put(root, "a", "a2", store.get(root, "a")!.revision);
-        expect(store.list(root).map((item) => [item.id, item.data])).toEqual([
+        expect(store.readKinds([root]).kinds.root.map((item) => [item.id, item.data])).toEqual([
             ["c", "c"],
             ["a", "a2"],
             ["b", "b"],
@@ -1034,12 +1037,13 @@ describe("snapshots", () => {
         expect(epoch).not.toBe(oldEpoch);
         expect(store.epoch()).toBe(epoch);
         expect(store.writeCount()).toBe(before + 1);
-        expect(store.list(root).map((r) => [r.id, r.data])).toEqual([
+        const restored = store.readKinds([root, presets]).kinds;
+        expect(restored.root.map((r) => [r.id, r.data])).toEqual([
             ["b", { v: "b" }],
             ["a", { v: "a" }],
         ]);
-        expect(store.list(presets).map((r) => r.id)).toEqual(["p"]);
-        for (const item of [...store.list(root), ...store.list(presets)]) {
+        expect(restored.presets.map((r) => r.id)).toEqual(["p"]);
+        for (const item of [...restored.root, ...restored.presets]) {
             expect(item.revision.startsWith(`${epoch}:`), item.id).toBe(true);
         }
         // Every token from before is stale, including a create based on the old state.
@@ -1053,7 +1057,7 @@ describe("snapshots", () => {
         feed.subscribe((event) => events.push(event));
         const reopened = fileStore(dir, "live.sqlite", feed);
         expect(reopened.epoch()).toBe(epoch);
-        expect(reopened.list(root).map((r) => r.id)).toEqual(["b", "a"]);
+        expect(reopened.readKinds([root]).kinds.root.map((r) => r.id)).toEqual(["b", "a"]);
 
         // A failing copy rolls the whole replacement back; the snapshot's extra row shows a kept copy.
         source.put(root, "extra", { v: "extra" }, null);
@@ -1066,12 +1070,12 @@ describe("snapshots", () => {
         );
         expect(reopened.epoch()).toBe(epoch);
         expect(reopened.writeCount()).toBe(count);
-        expect(reopened.list(root).map((r) => r.id)).toEqual(["b", "a"]);
+        expect(reopened.readKinds([root]).kinds.root.map((r) => r.id)).toEqual(["b", "a"]);
         expect(events).toEqual([]);
         expect(() => reopened.transaction(() => reopened.replaceAll(failing.file, failing.report))).toThrow(
             "Nested resource transactions are not supported",
         );
-        expect(reopened.list(root)).toHaveLength(2);
+        expect(reopened.readKinds([root]).kinds.root).toHaveLength(2);
     });
 });
 
@@ -1088,7 +1092,7 @@ describe("serialization", () => {
         const stored = store.put(root, "v", value, null).data;
         expect(stored).toEqual({ when: "1970-01-01T00:00:00.000Z", boxed: 3, custom: "j", list: [null, null, 4] });
         expect(store.get(root, "v")!.data).toEqual(stored);
-        expect(store.list(root)[0].data).toEqual(stored);
+        expect(store.readKinds([root]).kinds.root[0].data).toEqual(stored);
     });
 
     it("refuses values whose JSON form would lose a non-finite number", () => {
@@ -2061,7 +2065,7 @@ describe("server-owned character trash", () => {
             store.put(versions, id, { id, characterId, label: id, createdAt: 1, card: { name: id } }, null);
         }
         store.delete(characters, target, revision);
-        expect(store.list(versions).map((row) => row.id)).toEqual(["v1", "v2", "v3"]);
+        expect(store.readKinds([versions]).kinds.characterVersions.map((row) => row.id)).toEqual(["v1", "v2", "v3"]);
         expect(inspect).toHaveBeenCalledTimes(1);
     });
 

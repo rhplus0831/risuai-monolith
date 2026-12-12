@@ -140,6 +140,21 @@ export function registerResourceRoutes(
         }
     }
 
+    /** Both whole-kind GET routes return the same projected records in creation order. */
+    function readProjectedKinds(selected: ResourceKind[], options: { chats?: boolean; chatSummaries?: boolean } = {}) {
+        const read = store.readKinds(selected, { ...options, memoryProjection: true });
+        addStreaming(read);
+        for (const kind of selected) {
+            if (kind.project) {
+                read.kinds[kind.name] = read.kinds[kind.name].map((record) => ({
+                    ...record,
+                    data: project(kind, record.data),
+                }));
+            }
+        }
+        return read;
+    }
+
     /**
      * GET ?kinds=a,b[&chats=1|&chatSummaries=1] returns one committed state:
      * { epoch, kinds: { [kind]: [{ id, revision, data }] }, chats?, chatSummaries?, chatOrders? }.
@@ -174,20 +189,7 @@ export function registerResourceRoutes(
         if (chats !== undefined && chatSummaries !== undefined) {
             return c.json({ error: "chats and chatSummaries cannot be combined" }, 400);
         }
-        const read = store.readKinds(selected, {
-            chats: chats === "1",
-            chatSummaries: chatSummaries === "1",
-            memoryProjection: true,
-        });
-        addStreaming(read);
-        for (const kind of selected) {
-            if (kind.project) {
-                read.kinds[kind.name] = read.kinds[kind.name].map((record) => ({
-                    ...record,
-                    data: project(kind, record.data),
-                }));
-            }
-        }
+        const read = readProjectedKinds(selected, { chats: chats === "1", chatSummaries: chatSummaries === "1" });
         return compressedJson(c, read);
     });
 
@@ -550,10 +552,8 @@ export function registerResourceRoutes(
         if (!kind) {
             return c.json({ error: "Unknown resource kind" }, 404);
         }
-        return compressedJson(c, {
-            epoch: store.epoch(),
-            items: store.list(kind).map((record) => ({ ...record, data: project(kind, record.data) })),
-        });
+        const read = readProjectedKinds([kind]);
+        return compressedJson(c, { epoch: read.epoch, items: read.kinds[kind.name] });
     });
 
     /** 404 for an unknown kind or a missing record, 400 for an invalid id. */

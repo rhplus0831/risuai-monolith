@@ -653,7 +653,7 @@ describe("normalization stamps", () => {
         raw(file, "UPDATE meta SET value = ? WHERE key = 'normalizationStamp'", normalizationStamp(COMMIT_A, kinds));
 
         target.replaceAll(staged.file, staged.report);
-        expect(target.list(doc).map((row) => row.id)).toEqual(["a"]);
+        expect(target.readKinds([doc]).kinds.docs.map((row) => row.id)).toEqual(["a"]);
         expect(target.get(doc, "a")!.data).toEqual({ n: 1 });
         expect(storedStamp(file)).toBe(normalizationStamp(COMMIT_B, kinds));
     });

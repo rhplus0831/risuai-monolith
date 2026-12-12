@@ -3511,20 +3511,10 @@ export function createResourceStore(options: {
         },
 
         /**
-         * Records of one kind in creation order (`seq`). The client keeps `characters` in this order,
-         * which is the order the old save file kept them in.
-         */
-        list<T>(kind: ResourceKind<T>): StoredResource<T>[] {
-            assertOpen();
-            assertKind(kind);
-            return readKind(kind) as StoredResource<T>[];
-        },
-
-        /**
-         * Every record of several kinds, read in one synchronous call, so one committed state. With
-         * `chats`, also every chat (metadata plus messages in order) and every chat order; with
-         * `chatSummaries` (not together with `chats`), every chat's summary (with memoized last-message times)
-         * and every chat order, except characters named by the boot's `skipChatCollections`.
+         * Read one committed state synchronously. Each kind's records follow creation order (`seq`),
+         * preserving the character order from the old save file. `chats` includes all chat orders and
+         * every chat's metadata and ordered messages. The alternative `chatSummaries` includes orders
+         * and summaries with memoized last-message times, except for the boot's `skipChatCollections`.
          * `memoryProjection` is `readRefs`' (`ReadRefsOptions`) and concerns `chats`.
          */
         readKinds(

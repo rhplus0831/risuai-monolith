@@ -51,10 +51,11 @@ headers and method comments.
 Proxies must preserve encoded ids ([Gotchas](self-host-server.md#gotchas)). Shapes: `shared/resources.ts`
 (`ResourceBootRequest`, `ResourceBootResult`, `ChatReadRecord`) and `shared/chats.ts`.
 
-- Reads: `GET /api/resources?kinds=` (whole kinds, one committed state), `POST /api/resources/read` (named records,
-  chats, chat windows, summaries, rows, and collections; the [read budget](#read-budget)), `POST /api/resources/boot`
-  (skips what the tab holds; carries the feed `cursor`), `GET /api/resources/revisions` (revision refs),
-  `GET /api/resources/:kind`, and `GET /api/resources/:kind/:id`.
+- `GET /api/resources/:kind` (`epoch`, `items`) and `GET /api/resources?kinds=` project the records from `readKinds` in
+  creation order. The latter can include chat orders with whole chats (`chats=1`) or summaries (`chatSummaries=1`).
+- `POST /api/resources/read` returns named records, chats, windows, summaries, rows and collections
+  ([read budget](#read-budget)). `POST /api/resources/boot` skips what the tab holds and carries the feed `cursor`.
+  `GET /api/resources/revisions` lists revision refs. `GET /api/resources/:kind/:id` reads one record.
 - Writes, + epoch: `POST /api/resources/batch` (resource ops, chat groups, chat orders; a conflict applies nothing),
   `PUT` and `DELETE /api/resources/:kind/:id` (`baseRevision`; 409 with the current revision).
 - The successful answers of the reads, batch and `PUT` go through `compressedJson`, which compresses an answer of at
@@ -108,7 +109,7 @@ limiter, `no-store`; writes also need the epoch. `GET /api/chat-checkpoints` and
 - `registerResourceRoutes` sets `Cache-Control: no-store` after early body checks. `app.ts` sets it on all credential
   responses, including refusals. Reads and PUT use the kind's `project`, masking `llmSecrets` and `secrets`.
 - Every whole chat or chat window a read returns (`/api/resources/read` `chats`, `chatWindows` and `chatCollections`,
-  `/api/resources?chats=1`) carries `streaming`, the chat's generation locks taken from
+  `/api/resources?kinds=…&chats=1`) carries `streaming`, the chat's generation locks taken from
   `generationJobs.streamingSnapshot()` in the same synchronous step as the store read (`ChatReadRecord`), so the list
   matches the chat's revision; a missing chat and a summary carry none.
 - The tab replaces the chat's feed locks with it ([feed locks](live-updates.md#feed-locks)); a client must treat the
@@ -462,9 +463,9 @@ receipts, the vector cache and the [token count cache](tokenizers.md#state) keep
   OS crash may lose the latest acknowledged commits (no fixed window); the database stays consistent and a process crash
   loses nothing. The client's draft journal drops what an acknowledged commit carried, so a lost commit is not
   recovered. Decision: Server Byte Budgets Q1, archive.
-- `GET /api/resources?kinds=…` (the boot-cache miss path and the boot fallback) and `GET /api/resources/:kind` answer
-  whole kinds outside the read budget (no `unanswered`), at a cost that grows with the data. One read must stay one
-  committed state for the boot; a paged form would need `unanswered` and has no design yet.
+- `GET /api/resources?kinds=…` (boot fallback) and `GET /api/resources/:kind` return whole kinds outside the read
+  budget. Cost grows with the data. Boot needs one committed state. Paging would require `unanswered` and has no design
+  yet.
 - The soft [read budget](#read-budget) charges stored bytes. A first chat or collection can exceed 16 MiB (appends have
   a 100 MiB per-request cap and no lifetime cap). Reads with neither `continue: true` nor chat windows return in full.
   The budget leaves wire size, heap use and concurrency uncapped. `readRefs` and `JSON.stringify` run on the serving

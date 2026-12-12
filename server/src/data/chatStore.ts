@@ -2509,6 +2509,21 @@ export function createChatTables(
         return row ? { seq: row.seq, revision: row.revision, ids: JSON.parse(row.ids) as string[] } : null;
     }
 
+    /** Read chat orders in sequence, skipping cached collections only on a summary boot. */
+    function readOrders(skipped: string | null): ChatOrderRecord[] {
+        const rows = (skipped === null ? selectAllOrders.all() : selectUncachedOrders.all(skipped)) as {
+            seq: number;
+            characterId: string;
+            revision: number;
+            ids: string;
+        }[];
+        return rows.map((row) => ({
+            characterId: row.characterId,
+            revision: tokens.token(row.seq, row.revision),
+            ids: JSON.parse(row.ids) as string[],
+        }));
+    }
+
     /** The character's order row, created (empty) when a legacy path left it missing. */
     function ensureOrder(characterId: string) {
         const order = readOrder(characterId);
@@ -4711,14 +4726,7 @@ export function createChatTables(
             const chats = (selectAllChats.all() as (ChatRow & { characterId: string; id: string })[]).map((row) =>
                 chatRecord(row.characterId, row, messagesBySeq.get(row.seq) ?? []),
             );
-            const chatOrders = (
-                selectAllOrders.all() as { seq: number; characterId: string; revision: number; ids: string }[]
-            ).map((row) => ({
-                characterId: row.characterId,
-                revision: tokens.token(row.seq, row.revision),
-                ids: JSON.parse(row.ids) as string[],
-            }));
-            return { chats, chatOrders };
+            return { chats, chatOrders: readOrders(null) };
         },
 
         /** Summaries and orders in seq order, without reading any skipped character's rows or order ids. */
@@ -4727,19 +4735,7 @@ export function createChatTables(
             const chatSummaries = (
                 (skipped === null ? selectAllSummaries.all() : selectUncachedSummaries.all(skipped)) as ChatSummaryRow[]
             ).map((row) => chatSummary(row));
-            const chatOrders = (
-                (skipped === null ? selectAllOrders.all() : selectUncachedOrders.all(skipped)) as {
-                    seq: number;
-                    characterId: string;
-                    revision: number;
-                    ids: string;
-                }[]
-            ).map((row) => ({
-                characterId: row.characterId,
-                revision: tokens.token(row.seq, row.revision),
-                ids: JSON.parse(row.ids) as string[],
-            }));
-            return { chatSummaries, chatOrders };
+            return { chatSummaries, chatOrders: readOrders(skipped) };
         },
 
         /** A character's order and its chats' summaries (with memoized last-message times), or null when it has no order. */
