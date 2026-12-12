@@ -105,6 +105,8 @@ test("the binding panel's persona row binds the open chat's persona while the ta
     const ref = { chaId, chatId };
     const send = page.locator(".button-icon-send");
     await expect(send).toHaveText("Set up this chat");
+    // Pick a persona in `src/lib/Setting/listedPersona.svelte` from the unbound row in
+    // `src/lib/SideBars/ChatBindingPanel.svelte`.
     const panelRow = page.locator("[data-chat-binding-panel] [data-chat-binding-field='personaId']");
     await expect(panelRow).toContainText("not set");
     expect((await personas(page)).username).toBe("U2");
@@ -194,6 +196,8 @@ test("the binding panel's persona row binds the open chat's persona while the ta
         const { selectCharacter } = await import("/src/ts/storage/selection.svelte.ts");
         selectCharacter(chaId);
     }, chaId);
+    // Chat Settings in `src/lib/SideBars/SideChatList.svelte` opens
+    // `src/lib/Others/ChatBindingDialog.svelte` for the chosen row.
     const chatRow = page.locator("button[data-risu-chat-idx]").filter({ hasText: "Chat 1" });
     await expect(chatRow).toBeVisible();
     await chatRow.locator("[role='button']").first().click();

@@ -73,7 +73,8 @@ test("an edit on the Prompt page followed by a hotkey switch while the input has
         stores.settingsOpen.set(true);
         stores.SettingsMenuIndex.set(stores.PROMPT_SETTINGS_MENU);
     });
-    // The declarative `SettingNumber` of Max Response Size: the label span, then its input.
+    // `src/lib/Setting/Pages/PromptPresetSettings.svelte` renders the Max Response Size field
+    // from `src/ts/setting/botSettingsParamsData.ts`.
     const input = page
         .locator(
             'xpath=//span[starts-with(normalize-space(.), "Max Response Size")]/following-sibling::*[1]/descendant-or-self::input',
@@ -84,6 +85,7 @@ test("an edit on the Prompt page followed by a hotkey switch while the input has
 
     await input.click();
     await input.fill("777");
+    // The preset shortcut in `src/ts/hotkey.ts` runs while the field still has focus.
     await page.keyboard.press("Control+1");
     // The switch re-rendered the same input with P1's value.
     await expect(input).toHaveValue("500");

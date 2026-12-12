@@ -127,7 +127,8 @@ test("the character flows run through the records without an error, save, and su
         ["Beta", "character", 1],
     ]);
 
-    // The chat screen's creator quote: its remove button writes the selected character.
+    // Dismissing `src/lib/ChatScreens/CreatorQuote.svelte` in `src/lib/ChatScreens/DefaultChatScreen.svelte`
+    // must update the selected character.
     const quote = page.locator("div.bg-darkbg", { hasText: "A creator quote" }).locator("button.float-right");
     await expect(quote).toBeVisible();
     await quote.click();
@@ -170,6 +171,7 @@ test("the character flows run through the records without an error, save, and su
         const stores = await import("/src/ts/stores.svelte.ts");
         stores.CharConfigSubMenu.set(0);
     });
+    // The name and inlay view controls in `src/lib/SideBars/CharConfig.svelte` share a character.
     const nameInput = page.getByPlaceholder("Character Name", { exact: true });
     await expect(nameInput).toHaveValue("Alpha");
     await nameInput.fill("Alpha renamed");
@@ -228,7 +230,7 @@ test("the character flows run through the records without an error, save, and su
     expect(list.some((entry) => entry.chaId === created.beta)).toBe(false);
     expect(list.some((entry) => entry.chaId === created.alpha)).toBe(true);
 
-    // The playground's chat: its character is created the first time and reopened the second.
+    // `src/lib/Playground/PlaygroundMenu.svelte` creates the chat's character once and reopens it.
     for (const round of [1, 2]) {
         await page.evaluate(async () => {
             const stores = await import("/src/ts/stores.svelte.ts");
@@ -267,6 +269,7 @@ test("the character flows run through the records without an error, save, and su
         stores.settingsOpen.set(true);
         stores.SettingsMenuIndex.set(14);
     });
+    // Convert the module through its row in `src/lib/Setting/Pages/Module/ModuleSettings.svelte`.
     const content = page.locator(".rs-setting-cont-4");
     await expect(content).toBeVisible();
     const userButtons = content.locator("button:has(svg.lucide-user)");

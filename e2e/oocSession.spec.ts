@@ -183,6 +183,8 @@ test("OOC exchanges stay with their chat and Stop leaves an unanswered question"
     const stop = panel.getByRole("button", { name: "Stop", exact: true });
     const exchange = (text: string) =>
         panel.getByRole("article").filter({ has: page.getByText(text, { exact: true }) });
+    // The composer menu in `src/lib/ChatScreens/DefaultChatScreen.svelte` opens
+    // `src/lib/Others/OocPanel.svelte` without leaving the transcript.
     const openPanel = async () => {
         await transcript.locator("div:has(> textarea.input-text) > button:has(> svg.lucide-menu)").click();
         await transcript.getByText("OOC session", { exact: true }).click();
@@ -199,6 +201,7 @@ test("OOC exchanges stay with their chat and Stop leaves an unanswered question"
     await expect(transcript.getByText(a.message[0].data, { exact: true })).toBeVisible();
     await openPanel();
     await composer.fill(question);
+    // Send and Stop share the active request in `src/ts/ooc/oocSession.svelte.ts`.
     await send.click();
     await expect(exchange(question).getByText(reply, { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(exchange(question).getByRole("button", { name: "Copy answer" })).toBeVisible();

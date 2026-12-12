@@ -318,6 +318,7 @@ test("an RPC that resolves after plugin unload sends no reply and the app reload
     expect(consoleErrors, "browser console errors").toEqual([]);
 });
 
+// The confirmation in `src/lib/Others/AlertComp.svelte` must receive the click over the plugin.
 test("plugin permission alerts paint above the full-screen plugin container", async ({ page, sandbox: { frame } }) => {
     await frame.evaluate(() => (globalThis as any).__sandboxProbe.requestMainDomInFullscreen());
     const dialog = page.locator("[data-alert-dialog]");
@@ -408,6 +409,7 @@ test.describe("unprivileged chat panels", () => {
         page,
         sandbox: { frame, chaId, api },
     }) => {
+        // Check the panel inside the mounted host in `src/lib/ChatScreens/DefaultChatScreen.svelte`.
         await openCharacterChat(page, chaId);
         const panel = page.locator('[data-plugin-chat-panel="confined"]');
         const dialog = page.locator("[data-alert-dialog]");

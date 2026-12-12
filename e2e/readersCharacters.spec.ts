@@ -117,7 +117,7 @@ async function checkReaders(
     const folderAvatar = (name: string) => page.locator("span.avatar", { hasText: name }).first();
     await expect(folderAvatar("Folder One")).toBeVisible();
 
-    // Rename "Folder One"; while the name dialog is open the two folders swap places.
+    // Rename Folder One in `src/lib/SideBars/Sidebar.svelte` while the folders swap places.
     await folderAvatar("Folder One").click({ button: "right" });
     await page.getByRole("button", { name: "Rename Folder", exact: true }).click();
     const nameInput = page.locator("#alert-input");
@@ -171,6 +171,8 @@ async function checkReaders(
     });
     await settle(page);
     const batches = trackBatches(page);
+    // Expand the row in `src/lib/SideBars/LoreBook/LoreBookData.svelte` and edit the prompt
+    // in `src/lib/SideBars/LoreBook/LoreEntryFields.svelte`.
     await page.locator("button", { hasText: "New Lore 1" }).first().click();
     // The entry's prompt (`LoreBookData`'s `bind:value={value.content}`), not the chat input.
     const loreText = page
@@ -205,6 +207,8 @@ async function checkReaders(
         await gridButton.click();
         await expect(page.getByPlaceholder("Search")).toBeVisible();
     };
+    // Select Alpha in `src/lib/Mobile/MobileCharacters.svelte`, then Beta through
+    // `src/lib/Others/GridCatalog.svelte`.
     await openCatalog();
     const alphaRow = page.locator("button", { has: page.locator("span", { hasText: /^Alpha$/ }) }).first();
     await expect(alphaRow).toBeVisible();

@@ -45,6 +45,7 @@ test("selecting a character shows the closed chat, the button or the list opens 
         const { changeChar } = await import("/src/ts/characters.ts");
         await changeChar(id);
     }, chaId);
+    // `src/lib/ChatScreens/ClosedChatScreen.svelte` offers the most recent chat without mounting it.
     const openButton = page.getByRole("button", { name: /Open most recent chat/ });
     await expect(openButton).toBeVisible();
     await expect(openButton).toContainText("Second");
@@ -60,14 +61,15 @@ test("selecting a character shows the closed chat, the button or the list opens 
     await expect(page.getByText("Author's Note").first()).toBeVisible();
     await shot(page, "2-open");
 
-    // The browser's back closes the chat; forward opens it again.
+    // Exercise both history directions in `src/ts/router/router.svelte.ts`.
     await page.goBack();
     await expect(openButton).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/chat/${chaId}$`));
     await page.goForward();
     await expect(page.locator(".default-chat-screen")).toBeVisible();
 
-    // Go Back shows the list again; a row of the list opens that chat.
+    // Go Back in `src/lib/SideBars/OpenChatPanel.svelte` returns to the rows in
+    // `src/lib/SideBars/SideChatList.svelte`. Open a different chat.
     await goBack.click();
     await expect(openButton).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/chat/${chaId}$`));
@@ -123,7 +125,8 @@ test("a character hotkey from the focused author note leaves the destination cha
     const note = page.locator("textarea:not(.input-text)").first();
     await expect(note).toHaveValue("A original");
     await note.fill("A edited");
-    // The field keeps the focus: the hotkey removes it while B is already selected.
+    // `src/lib/SideBars/ChatNoteEditor.svelte` still owns A's edit when the next-character
+    // shortcut in `src/ts/hotkey.ts` moves focus to B.
     await page.keyboard.press("Control+]");
     await expect(page).toHaveURL(new RegExp(`/chat/${ids.b}$`));
     const notes = () =>

@@ -22,6 +22,8 @@ async function expectTopAtOverlap(top: Locator, underneath: Locator) {
     await expect(top).toBeVisible();
 }
 
+// Right-click the prompt in `src/lib/Setting/Pages/PromptPresetSettings.svelte` to open
+// the editor through `src/lib/UI/GUI/TextAreaInput.svelte`.
 async function openSettingsEditor(page: Page) {
     await page.evaluate(async () => {
         const { settings, editedPreset } = await import("/src/ts/storage/settingsViews.svelte.ts");
@@ -77,6 +79,7 @@ test("a popup opened inside HypaV2 paints above its parent and Escape returns fo
         );
         showHypaV2Alert();
     });
+    // `src/lib/Others/AlertComp.svelte` must remain underneath the field's popup editor.
     const alert = page.locator("[data-alert-dialog]");
     const field = alert.locator("textarea").first();
     await expect(field).toHaveValue("Memory chunk");
@@ -110,6 +113,7 @@ test("a visible alert above an ordinary popup wins pointer hits and Escape retur
     await expect(field).toBeFocused();
 });
 
+// `src/ts/hotkey.ts` routes Escape to the top layer chosen by `src/ts/gui/dialogLayers.ts`.
 test("Escape from Preview closes only the popup and a held repeat leaves Settings open", async ({ page }) => {
     await openSettingsEditor(page);
     const popup = page.locator("[data-popup-editor]");
@@ -137,6 +141,8 @@ test("Escape from Preview closes only the popup and a held repeat leaves Setting
         .toBe("Settings editor base");
 });
 
+// `src/lib/Others/PopupEditor.svelte` uses `src/ts/gui/backdropDismiss.ts` to distinguish
+// a backdrop click from the end of a drag.
 test("a press started in the text and released over the backdrop keeps the popup open; a backdrop press closes it", async ({
     page,
 }) => {

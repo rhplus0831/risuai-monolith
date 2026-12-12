@@ -84,6 +84,7 @@ test("a refused chat stays badged and its banner exports the locally edited mess
         expect((await navigation.boundingBox())!.y).toBeGreaterThanOrEqual(bannerBox.y + bannerBox.height);
         await navigation.getByRole("button", { name: "Jump to bottom" }).click({ trial: true });
 
+        // Export the refused draft from `src/lib/UI/RefusedDataBanner.svelte` before leaving the chat.
         await banner.locator('[data-risu-refused-action="export"]').click();
         const [download] = await Promise.all([
             page.waitForEvent("download"),
@@ -95,6 +96,8 @@ test("a refused chat stays badged and its banner exports the locally edited mess
         await page.getByRole("button", { name: "OK", exact: true }).click();
         await expect(banner).toBeVisible();
 
+        // `src/lib/SideBars/ChatStatusBadge.svelte` appears in `src/lib/SideBars/PinnedChatsRail.svelte`
+        // and on the folder and character in `src/lib/SideBars/Sidebar.svelte`.
         const badge = '[role="status"][data-risu-chat-status="refused"]';
         await expect(page.locator(`[data-risu-pinned-chat="${chatId}"]`).locator(badge)).toBeVisible();
         // The status is also part of the folder row's own accessible name.
@@ -108,6 +111,7 @@ test("a refused chat stays badged and its banner exports the locally edited mess
             const { selectCharacter } = await import("/src/ts/storage/selection.svelte.ts");
             selectCharacter(null);
         });
+        // At home, `src/lib/UI/MainMenu.svelte` must show the same status on the pinned chat.
         await expect(page.locator(`[data-risu-home-pinned-chat="${chatId}"]`).locator(badge)).toBeVisible();
         const appBanner = page.locator('[data-risu-refused-banner="app"]');
         await expect(appBanner).toBeVisible();

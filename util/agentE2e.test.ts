@@ -69,7 +69,10 @@ describe("selectSpecs", () => {
         const log = "e2e/structuredMemoryLog.spec.ts";
 
         it.each<[string, string[]]>([
-            ["src/lib/ChatScreens/DefaultChatScreen.svelte", [sends, "e2e/chatBinding.spec.ts"]],
+            [
+                "src/lib/ChatScreens/DefaultChatScreen.svelte",
+                [sends, "e2e/chatBinding.spec.ts", "e2e/pluginSandbox.spec.ts"],
+            ],
             ["src/lib/ChatScreens/Suggestion.svelte", [sends]],
             ["src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte", [ui, log]],
             ["src/lib/Others/StructuredMemory/MemoryTwoPane.svelte", [ui, log]],
@@ -95,7 +98,7 @@ describe("selectSpecs", () => {
             ["src/lib/Setting/CredentialStatusLink.svelte", ["e2e/auxiliarySecrets.spec.ts"]],
             ["src/ts/setting/credentialLinks.ts", ["e2e/auxiliarySecrets.spec.ts"]],
             ["src/lib/Others/ChatBindingDialog.svelte", ["e2e/chatBinding.spec.ts"]],
-            ["src/lib/SideBars/ChatBindingPanel.svelte", ["e2e/chatBinding.spec.ts"]],
+            ["src/lib/SideBars/ChatBindingPanel.svelte", ["e2e/chatBinding.spec.ts", "e2e/personaBinding.spec.ts"]],
             ["src/ts/storage/chatBinding.svelte.ts", ["e2e/chatBinding.spec.ts"]],
             ["src/lib/SideBars/SideChatList.svelte", ["e2e/chatHistoryAndTrash.spec.ts"]],
             ["src/ts/checkpoints/chatTrash.ts", ["e2e/chatHistoryAndTrash.spec.ts"]],
@@ -107,9 +110,29 @@ describe("selectSpecs", () => {
             ["src/ts/process/loreOverrides.ts", ["e2e/chatLoreOverrides.spec.ts"]],
             [
                 "src/lib/ChatScreens/ClosedChatScreen.svelte",
-                ["e2e/jobReattachAndScriptState.spec.ts", "e2e/lazyChats.spec.ts"],
+                ["e2e/jobReattachAndScriptState.spec.ts", "e2e/lazyChats.spec.ts", "e2e/openChat.spec.ts"],
             ],
             ["shared/eligibleHistory.ts", ["e2e/multiClientGeneration.spec.ts"]],
+            ["src/lib/Others/OocPanel.svelte", ["e2e/oocSession.spec.ts"]],
+            ["src/ts/ooc/oocSession.svelte.ts", ["e2e/oocSession.spec.ts"]],
+            ["src/ts/router/router.svelte.ts", ["e2e/openChat.spec.ts"]],
+            ["src/lib/SideBars/ChatNoteEditor.svelte", ["e2e/openChat.spec.ts"]],
+            ["src/lib/Setting/listedPersona.svelte", ["e2e/personaBinding.spec.ts"]],
+            ["src/lib/Others/AlertComp.svelte", ["e2e/pluginSandbox.spec.ts"]],
+            ["src/ts/gui/dialogLayers.ts", ["e2e/popupEditorLayers.spec.ts"]],
+            ["src/lib/Others/PopupEditor.svelte", ["e2e/popupEditorLayers.spec.ts"]],
+            ["src/ts/gui/backdropDismiss.ts", ["e2e/popupEditorLayers.spec.ts"]],
+            ["src/ts/setting/botSettingsParamsData.ts", ["e2e/presetSelection.spec.ts"]],
+            ["src/ts/hotkey.ts", ["e2e/presetSelection.spec.ts"]],
+            ["src/lib/SideBars/Sidebar.svelte", ["e2e/readersCharacters.spec.ts"]],
+            ["src/lib/SideBars/LoreBook/LoreEntryFields.svelte", ["e2e/readersCharacters.spec.ts"]],
+            ["src/lib/Others/GridCatalog.svelte", ["e2e/readersCharacters.spec.ts"]],
+            ["src/lib/ChatScreens/CreatorQuote.svelte", ["e2e/recordsCharacters.spec.ts"]],
+            ["src/lib/SideBars/CharConfig.svelte", ["e2e/recordsCharacters.spec.ts"]],
+            ["src/lib/Playground/PlaygroundMenu.svelte", ["e2e/recordsCharacters.spec.ts"]],
+            ["src/lib/Setting/Pages/Module/ModuleSettings.svelte", ["e2e/recordsCharacters.spec.ts"]],
+            ["src/lib/UI/RefusedDataBanner.svelte", ["e2e/refusedData.spec.ts"]],
+            ["src/lib/SideBars/ChatStatusBadge.svelte", ["e2e/refusedData.spec.ts"]],
         ])("a change to %s selects %j", (changed, files) => {
             expect(existsSync(path.join(root, changed))).toBe(true);
             const result = selectSpecs({
