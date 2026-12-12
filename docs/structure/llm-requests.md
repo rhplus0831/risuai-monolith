@@ -112,6 +112,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `src/lib/UI/NanoGPTProviderPicker.svelte`: pickers that write only their bindable `value`; slot writes are
   `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`'s (see `Coupling`).
 - `src/lib/UI/NanoGPTDashboard.svelte`: the edited profile's account panel. See its header for the stale-answer guard.
+  An active or grace subscription enables opting in. `ModelProfileEditor.svelte` keeps an enabled endpoint editable even
+  after an inactive or failed account read.
 
 ## Flows
 

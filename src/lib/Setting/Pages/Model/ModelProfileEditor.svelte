@@ -233,7 +233,8 @@
 {#if profile.modelId === "nanogpt"}
     <NanoGPTDashboard profile={record} keySet={nanogptKey.keySet} keyVersion={nanogptKey.keyVersion} />
 
-    {#if settings.providers.nanogptSubscriptionState === "active" || settings.providers.nanogptSubscriptionState === "grace"}
+    <!-- A failed account read or expired subscription must still let the user opt out. -->
+    {#if settings.providers.nanogptUseSubscriptionEndpoint || settings.providers.nanogptSubscriptionState === "active" || settings.providers.nanogptSubscriptionState === "grace"}
         <div class="flex items-center mt-3">
             <CheckInput
                 bind:check={() => settings.providers.nanogptUseSubscriptionEndpoint, chooseNanogptSubscription}

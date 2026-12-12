@@ -30,6 +30,7 @@ vi.mock("src/ts/process/prompt", () => ({ tokenizePreset: vi.fn(async () => 0) }
 import { get } from "svelte/store";
 import { changeLanguage, language } from "src/lang";
 import * as modelRegistry from "src/ts/model/modellist";
+import * as nanogpt from "src/ts/model/nanogpt";
 import * as auxRequests from "src/ts/network/auxFetch";
 import * as hordeModels from "src/ts/horde/getModels";
 import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/v3.svelte";
@@ -204,6 +205,52 @@ describe("the Model page", () => {
 });
 
 describe("the Connections tab", () => {
+    it.each(["inactive", "unavailable"] as const)(
+        "keeps an enabled NanoGPT subscription endpoint editable after an %s account read",
+        async (result) => {
+            const profile = settings.modelProfiles[1];
+            profile.modelId = "nanogpt";
+            profile.nanogptRequestModel = "vendor/manual-model";
+            settings.providers.nanogptSubscriptionState = "active";
+            settings.providers.nanogptUseSubscriptionEndpoint = true;
+            setMaskedSecrets(maskLlmSecrets({ nanogptKey: "fixture" }), "all");
+            vi.spyOn(auxRequests, "auxFetch").mockImplementation(async (operation) =>
+                operation === "nanogpt-subscription" && result === "inactive"
+                    ? Response.json({ state: "inactive", period: { currentPeriodEnd: null } })
+                    : new Response(null, { status: 503 }),
+            );
+            const read = vi.spyOn(nanogpt, "getNanoGPTSubscription");
+            const page = render(ModelProfilesSettings);
+            page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+            flushSync();
+            const endpoint = () =>
+                page.querySelector<HTMLInputElement>(`input[alt="${language.nanoGPTUseSubscriptionEndpoint}"]`);
+            expect(endpoint()?.checked).toBe(true);
+            expect(read).toHaveBeenCalledTimes(1);
+            await read.mock.results[0].value;
+            await tick();
+            flushSync();
+            expect(settings.providers.nanogptSubscriptionState).toBe(result === "inactive" ? "inactive" : "");
+            expect(settings.providers.nanogptUseSubscriptionEndpoint).toBe(true);
+            expect(profile.nanogptRequestModel).toBe("vendor/manual-model");
+            page.querySelector<HTMLElement>("[data-profile-id=echo]")!.click();
+            flushSync();
+            page.querySelector<HTMLElement>("[data-profile-id=spare]")!.click();
+            flushSync();
+            expect(endpoint()?.checked).toBe(true);
+
+            endpoint()!.click();
+            flushSync();
+            expect(settings.providers.nanogptUseSubscriptionEndpoint).toBe(false);
+            expect(profile.nanogptRequestModel).toBe("");
+            expect(endpoint()).toBeNull();
+
+            settings.providers.nanogptSubscriptionState = "grace";
+            flushSync();
+            expect(endpoint()?.checked).toBe(false);
+        },
+    );
+
     it("discovers through the edited profile and refreshes a provider list that was opened before discovery finished", async () => {
         settings.modelProfiles[1].modelId = "claude-opus-5";
         settings.modelProfiles[1].credentialId = "named";
