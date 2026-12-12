@@ -262,11 +262,11 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 - A section with standing `userCorrected` gets no automatic compaction. A disputed join keeps its standing and newest
   values. Past the hard length limit only that patch is refused and the person trims it. Decision: Structured Memory
   D13, archive.
-- An applied manual compaction is undone by editing, not by Revert: its `edit` entry keeps the prior text as a word diff
-  until the page's 60-entry history drops it, and restoring it marks the section `userCorrected`. A section past the
-  4,000-character editor limit, which only already-oversized imported or restored data holds, cannot be restored by
-  editing. A preview that does not shorten the body is `notSmaller`, never clamped. Decision: Structured Memory Quality
-  and Latency D8.
+- To undo a manual compaction, edit the section. Its `edit` entry stores the full prior text, which the panel uses for a
+  word diff. [Page history](records.md#state) keeps up to 80 entries and prioritizes the newest two per heading.
+  Restoring the prior text marks the section `userCorrected`. A section past the 4,000-character editor limit, which
+  only already-oversized imported or restored data holds, cannot be restored by editing. A preview that does not shorten
+  the body is `notSmaller`, never clamped. Decision: Structured Memory Quality and Latency D8.
 - `takenBack` is advice, so the model can write the text again. Only a scene field is held. Decision: Structured Memory
   slice 7b, archive.
 - Section budgets count characters and leave `requiredCap` to the read path. Compaction precedes the commit, so record

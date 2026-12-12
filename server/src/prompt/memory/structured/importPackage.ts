@@ -13,17 +13,15 @@ import { isValidResourceId, ResourceValidationError, serialize } from "../../../
 import { parseRestoredRecords, type RestoredRecords } from "./restore.ts";
 
 /**
- * What the import route keeps of a Markdown package, without any I/O: the records its files hold, read
- * back by the grammar the tab's renderers write (`renderMemoryPage`, `renderMemoryTimeline`,
- * `renderMemoryThreads` in `src/ts/process/structuredMemory.svelte.ts`), and what each refused file got
- * wrong. The route owns the fence, the chat's emptiness, and the write.
+ * Reads the Markdown package format written by `renderMemoryPage`, `renderMemoryTimeline`,
+ * `renderMemoryThreads` and `renderMemoryFacts` in `src/ts/process/structuredMemory.svelte.ts`. Returns the
+ * records and refusals without I/O. The route owns the fence, the chat's emptiness, and the write.
  *
- * - A file's Markdown is display and its metadata lines are the authority: a page's fields and its
- *   sections' fields sit in the frontmatter, an event's and a thread's in a `yaml` fence, each line `key:
- *   <JSON>`. Bodies are rebuilt by position from the line counts the metadata gives (`bodyLines`,
- *   `summaryLines`), so a body holding `## x` or `---` splits exactly. Where the layout and the metadata
- *   disagree, the file or the event is refused rather than read two ways, and a file is read to its last
- *   line, so nothing in it goes unseen.
+ * - Metadata lines (`key: <JSON>`) are authoritative. Pages and sections use frontmatter.
+ *   Events, threads and facts use a `yaml` fence. Bodies are rebuilt by position from the line counts
+ *   in the metadata (`bodyLines`, `summaryLines`), so a body holding `## x` or `---` splits exactly.
+ *   A mismatch between layout and metadata refuses the file or event. The reader checks each
+ *   file through its last line.
  * - A record's shape is `parseRestoredRecords`' (`restore.ts`), one record at a time, so this module adds
  *   no second shape check. Before that, what the store would refuse whole is refused per file instead: an
  *   id that is no resource id, a stored text over `MAX_READ_RESPONSE_BYTES`, an id a file of the kind
@@ -240,7 +238,7 @@ function readTimeline(text: string): { version: number | "newer"; events: Timeli
     return { version, events };
 }
 
-/** The threads file's version and threads, each its fence's fields. */
+/** The version and fenced records from `threads.md` or `facts.md`. */
 function readThreads(
     text: string,
     headingField: "title" | "fact" = "title",
@@ -305,11 +303,10 @@ function admitted(
 }
 
 /**
- * The records `files`, the entries of one package zip, hold, and what each refused file got wrong. A file
- * that is not a page file, `timeline.md`, or `threads.md` is `unknownFile`; one the grammar does not read
- * is `unreadable`, with where it broke; a readable `timeline.md` or `threads.md` of a newer version is
- * `newerVersion`. A timeline event that fails on its own is refused as `timeline.md#<id>` and the rest of
- * the file goes on.
+ * Reads page files and the three versioned files `timeline.md`, `threads.md` and `facts.md` from a
+ * package zip. Other paths get `unknownFile`. A grammar error gets `unreadable` with its location.
+ * A versioned file ahead of this reader gets `newerVersion`. A timeline event that fails on its own
+ * is refused as `timeline.md#<id>` and the rest of the file goes on.
  * Without a readable, supported `threads.md`, a readable timeline keeps its events but loses their
  * `openThreads.close` and `transitions`, with `missingThreads`: those ids would name absent threads.
  */
