@@ -71,6 +71,7 @@ import {
     settle,
     setupStructuredMemoryPanel,
     target,
+    timelineCoverageRoute,
 } from "./tests/panelHarness";
 
 vi.mock("src/ts/plugins/plugins.svelte", async () =>
@@ -1098,8 +1099,11 @@ it("badges only verified Pages and Timeline records from the newest valid report
     expect(query("[data-memory-used-legend]")).toBeNull();
 });
 
-it("follows record links between tabs and opens the chat and closes the panel for a message link", async () => {
-    serveMemory();
+it("follows record links between tabs and jumps to the chosen Pages and Timeline citations", async () => {
+    const memory = serveMemory();
+    serveResponseAt(timelineCoverageRoute, () =>
+        Response.json({ ...facts("event", ["u0", "u1"]), revision: memory.revision }),
+    );
     setChatOpen(false);
     await open();
     await chooseTab("threads");
@@ -1130,9 +1134,9 @@ it("follows record links between tabs and opens the chat and closes the panel fo
     await chooseTab("timeline");
     click('[data-memory-event="event"] button');
     await settle();
-    click('[data-memory-source="u0"]');
+    click('[data-memory-source="u1"]');
     expect(selection.chatOpen).toBe(true);
-    expect(pendingMessageJump()).toMatchObject({ ref, messageId: "u0" });
+    expect(pendingMessageJump()).toMatchObject({ ref, messageId: "u1" });
     expect(get(hypaV3ModalOpen)).toBe(false);
 });
 

@@ -880,6 +880,17 @@ async function openDirtyThread() {
     await settle();
 }
 
+async function reopenNewThread() {
+    await chooseTab("threads");
+    press("[data-memory-thread-add]");
+    await settle();
+}
+
+function expectNewThreadFields(title: string, miraSelected: boolean) {
+    expect(target.querySelector<HTMLInputElement>("[data-memory-thread-add-title] input")?.value).toBe(title);
+    expect(query('[data-memory-thread-add-who="mira"]')?.getAttribute("aria-pressed")).toBe(String(miraSelected));
+}
+
 it.each(["stay", "keep", "discard"] as const)(
     "%s decides a tab switch with an unsaved thread title and selected people",
     async (choice) => {
@@ -893,23 +904,20 @@ it.each(["stay", "keep", "discard"] as const)(
         pages.click();
         await settle();
         expect(query(`[data-memory-panel="${choice === "stay" ? "threads" : "pages"}"]`)).not.toBeNull();
-        if (choice === "stay") {
-            expect(target.querySelector<HTMLInputElement>("[data-memory-thread-add-title] input")?.value).toBe(
-                "Who kept the key?",
-            );
-            expect(query('[data-memory-thread-add-who="mira"]')?.getAttribute("aria-pressed")).toBe("true");
-        }
         expect(editorDrafts.records).toHaveLength(choice === "discard" ? 0 : 1);
         if (choice === "keep")
             expect(editorDrafts.records[0]).toMatchObject({
                 state: "preserved",
                 value: { title: "Who kept the key?", who: ["mira"] },
             });
+        if (choice !== "stay") await reopenNewThread();
+        if (choice === "discard") expectNewThreadFields("", false);
+        else expectNewThreadFields("Who kept the key?", true);
         expect(sentEdits()).toEqual([]);
     },
 );
 
-it("preserves a new thread's title and selected people before panel unmount", async () => {
+it("restores a new thread's title and selected people after reopening the panel", async () => {
     await openDirtyThread();
     await unmount(instance!);
     mountedPanel.instance = undefined;
@@ -917,5 +925,8 @@ it("preserves a new thread's title and selected people before panel unmount", as
         { state: "preserved", value: { title: "Who kept the key?", who: ["mira"] } },
     ]);
     expect(editorDrafts.records).toHaveLength(1);
+    await open();
+    await reopenNewThread();
+    expectNewThreadFields("Who kept the key?", true);
     expect(sentEdits()).toEqual([]);
 });
