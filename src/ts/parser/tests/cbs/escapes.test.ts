@@ -79,8 +79,9 @@ test(";", () => {
     expect(parse("{{;}}")).toBe(";");
 });
 
-test(":", () => {
-    expect(parse("{{;}}")).toBe(";");
+test("displayescapedcolon and dec unescape to a colon", () => {
+    expect(parse("{{displayescapedcolon}}")).toBe(":");
+    expect(parse("{{dec}}")).toBe(":");
 });
 
 test("()", () => {
