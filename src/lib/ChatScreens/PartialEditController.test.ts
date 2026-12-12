@@ -220,6 +220,8 @@ afterEach(async () => {
     for (const instance of mounted.splice(0)) {
         await unmount(instance);
     }
+    // Happy DOM retains a drag range after unmount, which suppresses block hover on the next row.
+    window.getSelection()?.removeAllRanges();
     document.body.innerHTML = "";
     vi.unstubAllGlobals();
     vi.clearAllTimers();
@@ -486,7 +488,6 @@ describe("PartialEditController occurrence targeting", () => {
     });
 
     it("block-delete of paragraph 3 with shared openings preserves paragraphs 1 and 2", async () => {
-        window.getSelection()?.removeAllRanges();
         const p1 = "She stepped quietly into the old library and checked the shelves.";
         const p2 = "She stepped quietly into the sunlit garden and counted the roses.";
         const p3 = "She stepped quietly into the *hidden* cellar and lit a small lantern.";
@@ -501,7 +502,6 @@ describe("PartialEditController occurrence targeting", () => {
     });
 
     it("opens the chooser for two identical emphasis paragraphs and edits the chosen one", async () => {
-        window.getSelection()?.removeAllRanges();
         const line = "She walked *quietly* into the room.";
         const source = `${line}\n\n${line}`;
         const html =
@@ -522,7 +522,6 @@ describe("retained paragraph edits", () => {
     const chatRef = { chaId: "c", chatId: "paragraph-drafts" };
 
     beforeEach(() => {
-        window.getSelection()?.removeAllRanges();
         installFlatDatabaseWithChats({
             characters: [
                 {
@@ -645,10 +644,6 @@ describe("the hover buttons over a dialog", () => {
     // The buttons live on `document.body`, above the chat screen's stacking context (`isolate`) that
     // holds the dialogs: a dialog opens with them hidden, or they would stay clickable over it.
     const wrapper = () => document.querySelector<HTMLElement>(".partial-edit-btn-wrapper");
-    // A drag case's selection outlives its body, and a hover over a selection shows no buttons.
-    beforeEach(() => {
-        window.getSelection()?.removeAllRanges();
-    });
 
     it("hides them when the match failure opens", async () => {
         const ui = render({
