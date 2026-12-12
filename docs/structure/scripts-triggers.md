@@ -117,6 +117,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 ### Trigger writes and slash commands
 
+- `createTriggerRuntime` caps each variable string (including local and temporary values) and each written lore text
+  field at 10,000,000 UTF-16 code units. Array growth and literal splits allow 100,000 entries. The runtime checks the
+  size of lore slot substitutions before expansion. Exceeding a limit throws `TriggerEffectLimitError` and preserves
+  earlier writes.
 - `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
   after it. `createCommandExecutor` reads the live chat before each command. Later trigger edits build on the commands'
   writes, and a later append follows any messages the commands added.

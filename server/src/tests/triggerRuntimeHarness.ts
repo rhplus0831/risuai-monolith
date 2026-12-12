@@ -36,6 +36,7 @@ export const trig = (effect: triggerEffect[], extra: Partial<triggerscript> = {}
  */
 export function harness(options: {
     triggers: triggerscript[];
+    limits?: Parameters<typeof createTriggerRuntime>[1];
     chat?: Partial<Chat>;
     char?: Partial<character>;
     moduleTriggers?: triggerscript[];
@@ -239,7 +240,7 @@ export function harness(options: {
         },
         effects,
     };
-    const runtime = createTriggerRuntime(host);
+    const runtime = createTriggerRuntime(host, options.limits);
     /** A Lua setter wrote the run's character: the bindings notify every running trigger. */
     const luaPatched = (patch: Record<string, unknown>) => {
         Object.assign(stored, patch);

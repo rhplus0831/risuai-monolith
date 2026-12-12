@@ -1,4 +1,5 @@
 import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
+import { DEFAULT_CBS_MAX_WORK, replaceAllBound } from "../../../shared/cbs/limits.ts";
 import type { Chat, character, groupChat, loreBook } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
@@ -114,10 +115,13 @@ export type TriggerHost = {
 /** A run stops with an error past this many effects in one job (the client loops forever). */
 export const MAX_TRIGGER_EFFECTS = 100_000;
 
+// Allow as much text as one CBS result. Match the worker's part limit for literal splits and array growth.
+const DEFAULT_TRIGGER_VALUE_LIMITS = { valueChars: DEFAULT_CBS_MAX_WORK, arrayItems: 100_000 };
+
 /** The job's native effect limit was reached: never a script's own failure (`requestChatData`'s request-trigger fallback does not take it). */
 export class TriggerEffectLimitError extends Error {
-    constructor() {
-        super(`more than ${MAX_TRIGGER_EFFECTS} trigger effects in one job`);
+    constructor(message = `more than ${MAX_TRIGGER_EFFECTS} trigger effects in one job`) {
+        super(message);
         this.name = "TriggerEffectLimitError";
     }
 }
@@ -316,8 +320,54 @@ export function hasRequestTriggers(owner: character | groupChat | undefined, mod
         );
 }
 
-export function createTriggerRuntime(host: TriggerHost) {
+export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER_VALUE_LIMITS) {
     const { services, ctx } = host;
+    function checkText(length: number) {
+        if (length > limits.valueChars) {
+            throw new TriggerEffectLimitError(`trigger value exceeds ${limits.valueChars} characters`);
+        }
+    }
+
+    function checkItems(length: number) {
+        if (length > limits.arrayItems) {
+            throw new TriggerEffectLimitError(`trigger array exceeds ${limits.arrayItems} entries`);
+        }
+    }
+
+    // Index by code point. Past the end, append without materializing the gap as an array.
+    function setCharAt(source: string, at: number, value: string): string {
+        checkText(source.length);
+        if (!Number.isInteger(at) || at < 0) return source;
+        checkText(at + 1);
+        let offset = 0;
+        for (const char of source) {
+            if (at-- === 0) {
+                checkText(source.length - char.length + value.length);
+                return source.slice(0, offset) + value + source.slice(offset + char.length);
+            }
+            offset += char.length;
+        }
+        checkText(source.length + value.length);
+        return source + value;
+    }
+
+    function fillLoreSlot(template: string, current: string): string {
+        const slot = "{{slot}}";
+        const text = String(current);
+        // Dollar substitutions can also insert a prefix or suffix. For plain text, count the exact
+        // result so a full entry still fits when the template keeps it unchanged.
+        if (text.includes("$")) {
+            checkText(replaceAllBound(template, slot, text));
+        } else {
+            let length = template.length;
+            for (let i = template.indexOf(slot); i !== -1; i = template.indexOf(slot, i + slot.length)) {
+                length += text.length - slot.length;
+            }
+            checkText(length);
+        }
+        return template.replaceAll(slot, text);
+    }
+
     // Nested runs share these prompt objects; every contributor to a slot must permit remote counting.
     const promptAccess = new WeakMap<AdditionalSysPrompt, Record<keyof AdditionalSysPrompt, boolean>>();
     const now = host.now ?? (() => performance.now());
@@ -347,7 +397,7 @@ export function createTriggerRuntime(host: TriggerHost) {
 
     /** A fatal failure or the run's abort is never turned into an effect's fallback value. */
     const rethrowFatal = (error: unknown) => {
-        if (error instanceof LuaJobFatalError || ctx.signal.aborted) {
+        if (error instanceof LuaJobFatalError || error instanceof TriggerEffectLimitError || ctx.signal.aborted) {
             throw error;
         }
     };
@@ -440,6 +490,12 @@ export function createTriggerRuntime(host: TriggerHost) {
             }
         };
         const writeLore = (change: GlobalLoreChange) => {
+            if (change.type !== "remove") {
+                const fields = change.type === "append" ? change.entry : change.set;
+                for (const text of [fields.key, fields.comment, fields.content]) {
+                    if (typeof text === "string") checkText(text.length);
+                }
+            }
             const next = applyGlobalLoreChange(char.globalLore, change);
             if (!next) return;
             if (!arg.displayMode && !services.patchCharacter({}, ctx, change)) {
@@ -537,6 +593,7 @@ export function createTriggerRuntime(host: TriggerHost) {
         }
 
         function declareLocalVar(key: string, value: string, indent: number) {
+            if (typeof value === "string") checkText(value.length);
             setLocalVar(key, value, indent);
         }
 
@@ -585,6 +642,7 @@ export function createTriggerRuntime(host: TriggerHost) {
         function setVar(key: string, raw: string): boolean {
             services.fence(ctx);
             const value = storableVar(raw);
+            if (typeof value === "string") checkText(value.length);
             if (arg.displayMode) {
                 if (tempVars[key] === value) {
                     return false;
@@ -1219,13 +1277,12 @@ export function createTriggerRuntime(host: TriggerHost) {
                                 ? Number(parse(effect.index))
                                 : Number(getVar(parse(effect.index)));
                         const value = operand(effect.valueType, effect.value);
-                        const source2 = [...source];
-                        source2[at] = value;
-                        setVar(parse(effect.outputVar), source2.join(""));
+                        setVar(parse(effect.outputVar), setCharAt(source, at, value));
                         break;
                     }
                     case "v2SplitString": {
                         const source = operand(effect.sourceType, effect.source);
+                        checkText(source.length);
                         let delimiter: string;
 
                         if (effect.delimiterType === "value") {
@@ -1252,9 +1309,11 @@ export function createTriggerRuntime(host: TriggerHost) {
                                 result = [source];
                             }
                         } else {
-                            result = source.split(delimiter);
+                            // Bound the split itself. One extra part distinguishes overflow from an exact fit.
+                            result = source.split(delimiter, limits.arrayItems + 1);
                         }
 
+                        checkItems(result.length);
                         setVar(parse(effect.outputVar), JSON.stringify(result));
                         break;
                     }
@@ -1263,6 +1322,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                             const varValue = operand(effect.varType, effect.var);
                             const arr = JSON.parse(varValue);
                             const delimiter = operand(effect.delimiterType, effect.delimiter);
+                            if (Array.isArray(arr)) checkText((arr.length - 1) * delimiter.length);
                             setVar(parse(effect.outputVar), arr.join(delimiter));
                         } catch (error) {
                             rethrowFatal(error);
@@ -1354,6 +1414,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                             const varName = parse(effect.var);
                             const arr = JSON.parse(getVar(varName));
                             const value = operand(effect.valueType, effect.value);
+                            if (Array.isArray(arr)) checkItems(arr.length + 1);
                             arr.push(value);
                             setVar(varName, JSON.stringify(arr));
                         } catch (error) {
@@ -1393,6 +1454,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                             const varName = parse(effect.var);
                             const arr = JSON.parse(getVar(varName));
                             const value = operand(effect.valueType, effect.value);
+                            if (Array.isArray(arr)) checkItems(arr.length + 1);
                             arr.unshift(value);
                             setVar(varName, JSON.stringify(arr));
                         } catch (error) {
@@ -1410,6 +1472,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                                     ? Number(parse(effect.start))
                                     : Number(getVar(parse(effect.start)));
                             const value = operand(effect.itemType, effect.item);
+                            if (Array.isArray(arr)) checkItems(arr.length + 1);
                             arr.splice(start, 0, value);
                             setVar(varName, JSON.stringify(arr));
                         } catch (error) {
@@ -1469,6 +1532,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                     case "v2ConcatString": {
                         const source1 = operand(effect.source1Type, effect.source1);
                         const source2 = operand(effect.source2Type, effect.source2);
+                        checkText(source1.length + source2.length);
                         setVar(parse(effect.outputVar), source1 + source2);
                         break;
                     }
@@ -1535,6 +1599,7 @@ export function createTriggerRuntime(host: TriggerHost) {
                         try {
                             const varName = parse(effect.var);
                             const arr = JSON.parse(getVar(varName));
+                            if (Array.isArray(arr)) checkItems(at + 1);
                             arr[at] = value;
                             setVar(varName, JSON.stringify(arr));
                         } catch (error) {
@@ -1773,22 +1838,18 @@ export function createTriggerRuntime(host: TriggerHost) {
                         }
 
                         const currentLore = char.globalLore[at];
-                        const set: Partial<loreBook> = {};
-
-                        let name = operand(effect.nameType, effect.name);
-                        name = name.replace(/{{slot}}/g, currentLore.comment || "");
-                        set.comment = name;
-
-                        let key = operand(effect.keyType, effect.key);
-                        key = key.replace(/{{slot}}/g, currentLore.key || "");
-                        set.key = key;
-
-                        let content = operand(effect.contentType, effect.content);
-                        content = content.replace(/{{slot}}/g, currentLore.content || "");
-                        set.content = content;
-
-                        let insertOrder = operand(effect.insertOrderType, effect.insertOrder);
-                        insertOrder = insertOrder.replace(/{{slot}}/g, (currentLore.insertorder || 100).toString());
+                        const set: Partial<loreBook> = {
+                            comment: fillLoreSlot(operand(effect.nameType, effect.name), currentLore.comment || ""),
+                            key: fillLoreSlot(operand(effect.keyType, effect.key), currentLore.key || ""),
+                            content: fillLoreSlot(
+                                operand(effect.contentType, effect.content),
+                                currentLore.content || "",
+                            ),
+                        };
+                        const insertOrder = fillLoreSlot(
+                            operand(effect.insertOrderType, effect.insertOrder),
+                            (currentLore.insertorder || 100).toString(),
+                        );
                         const insertOrderNum = Number(insertOrder);
                         if (Number.isFinite(insertOrderNum)) {
                             set.insertorder = insertOrderNum;
@@ -1886,13 +1947,19 @@ export function createTriggerRuntime(host: TriggerHost) {
                     case "v2SetDictVar": {
                         try {
                             const value = operand(effect.valueType, effect.value);
-                            const key = operand(effect.keyType, effect.key);
+                            const key = String(operand(effect.keyType, effect.key));
 
                             if (effect.varType === "value") {
                                 break;
                             }
 
                             const dict = JSON.parse(getVar(parse(effect.var)));
+                            // A dictionary operand can contain an array. Both index and length writes can grow it.
+                            if (Array.isArray(dict)) {
+                                const index = Number(key);
+                                if (key === "length") checkItems(Number(value));
+                                else if (Number.isInteger(index) && String(index) === key) checkItems(index + 1);
+                            }
                             dict[key] = value;
                             setVar(parse(effect.var), JSON.stringify(dict));
                         } catch (error) {
