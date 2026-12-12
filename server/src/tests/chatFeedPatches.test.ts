@@ -847,7 +847,15 @@ describe("by-id chat feed patches", () => {
 
     it.each(["create", "replace"] as const)("keeps %s as a plain reference", (op) => {
         const b = setup();
-        if (op === "replace") b.write([{ op, chat: { ...initial, name: "replacement" } }]);
+        if (op === "replace") {
+            const before = b.events.length;
+            const baseRevision = b.read().revision;
+            const applied = b.write([{ op, chat: { ...initial, name: "replacement" } }]);
+            expect(b.events).toHaveLength(before + 1);
+            const revision = applied.chats[0].revision;
+            expect(revision).not.toBe(baseRevision);
+            expect(b.read()).toMatchObject({ revision, data: { name: "replacement" } });
+        }
         expect(b.notice()).toEqual({
             characterId: "c",
             id: "k",

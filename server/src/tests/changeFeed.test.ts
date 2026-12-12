@@ -751,8 +751,8 @@ describe("the store publishes generation locks", () => {
     const lockOf = (messageId: string, generationId: string, seq = 0) => [
         { characterId: "c", id: "k", streaming: [{ messageId, generationId, seq }] },
     ];
-    const setupChat = () => {
-        const context = setup();
+    const setupChat = (file?: string) => {
+        const context = setup(file);
         context.store.put(characters, "c", { chaId: "c", name: "C" }, null);
         context.store.applyChanges({
             chats: [
@@ -774,8 +774,9 @@ describe("the store publishes generation locks", () => {
     };
 
     it("runs `committed` after the commit and before publication, and the published change carries its lists", () => {
-        const { store, events } = setupChat();
-        let hookSaw: { revision: string | null; published: number } | null = null;
+        const file = path.join(makeTempDir("risu-committed-"), "live.sqlite");
+        const { store, events } = setupChat(file);
+        const hookSaw: { revision: string | null; text: unknown; published: number }[] = [];
         const applied = store.applyChanges(
             {
                 chats: [
@@ -783,7 +784,10 @@ describe("the store publishes generation locks", () => {
                         characterId: "c",
                         chatId: "k",
                         baseRevision: store.chatRevision("c", "k"),
-                        ops: [{ op: "setText", id: "r", text: "one", generation: { id: "g1", seq: 1 } }],
+                        ops: [
+                            { op: "begin", id: "r", generationId: "g1" },
+                            { op: "setText", id: "r", text: "one", generation: { id: "g1", seq: 1 } },
+                        ],
                     },
                 ],
             },
@@ -791,15 +795,26 @@ describe("the store publishes generation locks", () => {
                 epoch: store.epoch(),
                 jobToken: "T",
                 committed: (result) => {
-                    // The write is committed when the hook runs (the store's revision is the write's),
-                    // and nothing was published yet.
-                    hookSaw = { revision: store.chatRevision("c", "k"), published: events.length };
-                    expect(result.chats[0].revision).toBe(store.chatRevision("c", "k"));
+                    // Only a different connection distinguishes a commit from the writer's own uncommitted row.
+                    const reader = new DatabaseSync(file, { readOnly: true });
+                    try {
+                        const message = reader
+                            .prepare("SELECT json_extract(data, '$.data') AS text FROM messages WHERE id = ?")
+                            .get("r");
+                        hookSaw.push({
+                            revision: result.chats[0].revision,
+                            text: message?.text,
+                            published: events.length,
+                        });
+                    } finally {
+                        reader.close();
+                    }
                     return lockOf("r", "g1", 1);
                 },
             },
         );
-        expect(hookSaw).toEqual({ revision: applied.chats[0].revision, published: 0 });
+        expect(hookSaw).toEqual([{ revision: applied.chats[0].revision, text: "one", published: 0 }]);
+        expect(applied.chats[0].revision).toBe(store.chatRevision("c", "k"));
         expect(events).toHaveLength(1);
         expect(change(events[0])).toEqual({
             type: "change",
@@ -814,7 +829,7 @@ describe("the store publishes generation locks", () => {
         });
         // A write whose hook returns no lists publishes a plain change (no `streaming` key at all).
         events.length = 0;
-        store.applyChanges(
+        const final = store.applyChanges(
             {
                 chats: [
                     {
@@ -827,7 +842,14 @@ describe("the store publishes generation locks", () => {
             },
             { epoch: store.epoch(), jobToken: "T", committed: () => [] },
         );
-        expect(Object.keys(change(events[0]))).toEqual(["type", "epoch", "changes", "cursor"]);
+        expect(final.chats[0].checkpoints).toEqual(["applied"]);
+        expect(events).toHaveLength(1);
+        expect(change(events[0])).not.toHaveProperty("streaming");
+        expect(change(events[0])).toMatchObject({
+            epoch: store.epoch(),
+            cursor: store.cursor(),
+            changes: { ...empty, chats: [{ characterId: "c", id: "k", revision: final.chats[0].revision }] },
+        });
     });
 
     it("runs `committed` without a feed attached (the job's bookkeeping does not depend on one)", () => {

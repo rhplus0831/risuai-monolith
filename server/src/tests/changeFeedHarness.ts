@@ -44,10 +44,10 @@ export function createChangeFeedHarness() {
         return dir;
     }
 
-    function setup() {
+    function setup(file = ":memory:") {
         const feed = createChangeFeed();
         const lock = createGenerationLock();
-        const store = openStore({ file: ":memory:", kinds, guard: lock, feed });
+        const store = openStore({ file, kinds, guard: lock, feed });
         const events: ChangeFeedEvent[] = [];
         feed.subscribe((event) => events.push(event));
         return { feed, lock, store, events };

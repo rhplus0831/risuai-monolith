@@ -140,18 +140,8 @@ async function setup() {
             if (event.type !== "ping") events.push(event);
         });
         await waitFor(() => events.length > 0);
-        return {
-            ws,
-            events,
-            close: async () => {
-                ws.close();
-                await waitFor(() => !job.ownerAttached());
-            },
-        };
+        return { ws, events };
     };
-    const emit = () => job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
-    const write = (ops: ChatOp[], baseRevision = store.chatRevision("c", "k")) =>
-        job.write(() => ({ chats: [group(ops, baseRevision)] }));
     const scope = loadJobScope(store, kinds, job.context);
     const run = createRunSetup(
         job,
@@ -171,7 +161,7 @@ async function setup() {
         scope,
         { runCharacterId: "c", engineCharacterId: "c" },
     );
-    return { job, store, attach, emit, write, group, admitted, run, reads: () => messageReads };
+    return { job, store, attach, group, run, reads: () => messageReads };
 }
 
 // The actual registry/channel/owner socket. Assert stored state synchronously after the
@@ -244,10 +234,19 @@ describe("coalesced metadata at job output boundaries", () => {
                         mimeType: "image/png",
                     });
                     break;
-                case "write":
-                    // A field outside the summary: a listed one (a rename) reads the last row for its time.
-                    h.write([{ op: "meta", set: { customLabel: "after batch" } }]);
+                case "write": {
+                    const applied = h.job.write(() => {
+                        // The builder must see the flushed note. A label change leaves the summary untouched.
+                        const { revision, data } = h.store.chatMeta("c", "k")!;
+                        const customLabel = `after ${data.note}`;
+                        return { chats: [h.group([{ op: "meta", set: { customLabel } }], revision)] };
+                    });
+                    expect(h.store.chatMeta("c", "k")).toMatchObject({
+                        revision: applied.chats[0].revision,
+                        data: { customLabel: "after batched note" },
+                    });
                     break;
+                }
             }
             const stored = h.store.chatMeta("c", "k")!;
             expect(stored.data).toMatchObject({ scriptstate: { $x: "49" }, note: "batched note" });
