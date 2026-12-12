@@ -23,7 +23,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
+import { pausedReply, readInitialUi, streamReply, waitForApp, watchDocument } from "./tests/smoke.mjs";
 import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../shared/sections.ts";
 import {
@@ -51,8 +51,7 @@ const check = (name, ok, detail) => {
 // A 1x1 PNG.
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-// The provider: a streamed request streams `mode.chunks`, `mode.delayMs` apart; a non-streamed one
-// (a memory summary) answers `Summary result.`. The image route answers the PNG.
+// Only streamed requests use the selected reply. A memory summary gets `Summary result.` and an image request gets the PNG.
 let mode = { chunks: ["Mock ", "reply."], delayMs: 50 };
 const upstream = [];
 const images = [];
@@ -81,14 +80,7 @@ const provider = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Summary result." } }] }));
         return;
     }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    for (const chunk of mode.chunks) {
-        if (res.destroyed) return;
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
-        await new Promise((r) => setTimeout(r, mode.delayMs));
-    }
-    res.write("data: [DONE]\n\n");
-    res.end();
+    await streamReply(res, mode);
 });
 await new Promise((r) => provider.listen(0, providerHost ? "0.0.0.0" : "127.0.0.1", () => r()));
 const providerBase = `http://${providerHost ?? "127.0.0.1"}:${provider.address().port}`;
@@ -520,24 +512,30 @@ try {
     // shows the checkpoint and then the final reply without a reload.
     const baseCount = chat?.message.length ?? 0;
     requests.length = 0;
-    mode = { chunks: ["Tab one. ", "Tab two. ", "Tab three. ", "Tab four."], delayMs: 4500 };
+    mode = pausedReply("Tab one.", " Tab two. Tab three. Tab four.");
+    const sameDocument = await watchDocument(pageB);
     await send(page, "From tab A");
     await page.getByText("Tab one.").first().waitFor({ timeout: 20000 });
     await pageB.bringToFront();
     const live = await pageB
-        .getByText("Tab one.")
+        .getByText("Tab one.", { exact: true })
         .first()
         .waitFor({ timeout: 9000 })
         .then(() => true)
         .catch(() => false);
-    // Still running: tab A's send has not ended and the stored reply is not the final text.
-    const runningAtLive =
-        (await busy(page)) && (await chatOf(tabsId))?.message.at(-1)?.data !== "Tab one. Tab two. Tab three. Tab four.";
-    check("two tabs: the second tab shows a checkpoint of the running reply, no reload", live && runningAtLive, {
-        live,
-        runningAtLive,
-        tail: (await bodyText(pageB)).slice(-300),
-    });
+    // Tab A still shows Stop and the first chunk has reached storage.
+    const runningAtLive = (await busy(page)) && (await chatOf(tabsId))?.message.at(-1)?.data === "Tab one.";
+    const sameAtCheckpoint = await sameDocument();
+    check(
+        "two tabs: the second tab shows a checkpoint of the running reply, no reload",
+        live && runningAtLive && sameAtCheckpoint,
+        {
+            sameAtCheckpoint,
+            live,
+            runningAtLive,
+            tail: (await bodyText(pageB)).slice(-300),
+        },
+    );
     // Every alert node that appears is counted, so a second alert after the first is seen too.
     await pageB.evaluate(() => {
         window.__generatingAlerts = 0;
@@ -571,6 +569,7 @@ try {
     const okB = pageB.getByRole("button", { name: "OK", exact: true });
     if ((await okB.count()) > 0) await okB.first().click();
     await pageB.locator("textarea.input-text").first().fill("");
+    mode.release();
     chat = await waitStored(tabsId, (c) => c.message.at(-1)?.data === "Tab one. Tab two. Tab three. Tab four.", 40000);
     check(
         "two tabs: only tab A's send is stored",
@@ -579,12 +578,14 @@ try {
         chat?.message.map((m) => m.data),
     );
     const final = await pageB
-        .getByText("Tab four.")
+        .getByText("Tab one. Tab two. Tab three. Tab four.", { exact: true })
         .first()
         .waitFor({ timeout: 20000 })
         .then(() => true)
         .catch(() => false);
-    check("two tabs: the second tab shows the final reply without a reload", final, {
+    const sameAtEnd = await sameDocument();
+    check("two tabs: the second tab shows the final reply without a reload", final && sameAtEnd, {
+        sameAtEnd,
         tail: (await bodyText(pageB)).slice(-400),
     });
     await pageB.close();
@@ -713,6 +714,7 @@ try {
     check("no unexpected intercepted outbound attempt", egress.length === 0, egress);
     await context.close();
 } finally {
+    mode.release?.();
     await browser.close();
     await stack?.stop();
     provider.close();

@@ -8,7 +8,7 @@
 // Usage: node util/playwright/checkRecordsSmoke.mjs --base http://localhost:6232 --password docker-pw
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
+import { readInitialUi, waitForApp, watchDocument } from "./tests/smoke.mjs";
 import { chromePath, clearSafeBootAttempts, isolateContext, unexpectedEgress } from "./stack.mjs";
 
 const args = process.argv.slice(2);
@@ -184,6 +184,7 @@ try {
     );
 
     // Edit (character): typed into A's editor; saved, and B shows it without a reload.
+    const sameCharacterDocument = await watchDocument(B.page);
     await description(A.page).click();
     await A.page.keyboard.press("End");
     await A.page.keyboard.type(" Edited in A.", { delay: 30 });
@@ -193,10 +194,15 @@ try {
     );
     check("character edit: saved", savedChar === true, savedChar);
     const liveChar = await waitFor(async () => (await description(B.page).inputValue()) === edited);
-    check("character edit: B shows it without a reload", liveChar === true, liveChar);
+    const sameAfterChar = await sameCharacterDocument();
+    check("character edit: B shows it without a reload", liveChar === true && sameAfterChar, {
+        liveChar,
+        sameAfterChar,
+    });
 
     // Edit (settings): the NovelAI width typed into A's image settings; saved, and B sees it.
     await openImageSettings(A);
+    const sameSettingsDocument = await watchDocument(B.page);
     await width(A.page).fill("640");
     await width(A.page).press("Tab");
     const savedWidth = await waitFor(
@@ -205,7 +211,11 @@ try {
     check("settings edit: saved", savedWidth === true, savedWidth);
     await openImageSettings(B);
     const liveWidth = await waitFor(async () => (await width(B.page).inputValue()) === "640");
-    check("settings edit: B shows it", liveWidth === true, liveWidth);
+    const sameAfterWidth = await sameSettingsDocument();
+    check("settings edit: B shows it without a reload", liveWidth === true && sameAfterWidth, {
+        liveWidth,
+        sameAfterWidth,
+    });
 
     // Reload: A shows both edits from the server, and the reload writes nothing. (No key is pressed
     // here: `hotkeyMatches` once wrote a hotkey's missing modifier flags into the stored list on a

@@ -27,6 +27,13 @@ export async function readInitialUi(api) {
     throw new Error("The app did not save its first-boot defaults");
 }
 
+// A reload can hydrate the same text. Keep a handle to the observing document across the write.
+// Playwright disposes it on document replacement, while selection and history updates preserve it.
+export async function watchDocument(page) {
+    const original = await page.evaluateHandle(() => document);
+    return () => original.evaluate((before) => before === document).catch(() => false);
+}
+
 // Leave the provider on the first chunk until the test has observed the running job.
 // The driver also releases it in finally if that observation fails.
 export function pausedReply(first, rest) {
