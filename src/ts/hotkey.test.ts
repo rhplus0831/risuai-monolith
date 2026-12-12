@@ -44,7 +44,7 @@ import { characterList } from "./storage/characterStore.svelte";
 import type { Database } from "./storage/database.svelte";
 import { setRecordWriteListener } from "./storage/records.svelte";
 import { llmSecretState, setMaskedSecrets } from "./storage/llmSecrets.svelte";
-import { maskLlmSecrets } from "../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../shared/llmSecrets.ts";
 import { chatEntry, selectChat } from "./storage/chatStore.svelte";
 import { selectCharacter, selectedIndex, selection, selectPreset } from "./storage/selection.svelte";
 import { activePreset, editedPreset, selectedPresetIndex, settings } from "./storage/settingsViews.svelte";
@@ -78,7 +78,7 @@ beforeEach(() => {
     selectPreset("");
     // The write-only `llmSecrets` state: an empty masked record and no queued credential write.
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({}));
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"));
     installFlatDatabase({
         characters: [],
         botPresets: [

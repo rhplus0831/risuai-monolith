@@ -32,7 +32,7 @@ import type { SettingContext, SettingItem } from "../../setting/types";
 import type { Database } from "../database.svelte";
 import { changeToModelPreset, changeToPreset } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { applyRaw, recordData, setRecordWriteListener } from "../records.svelte";
 import { pickBinding } from "../chatBindingPick";
 import { chatBindingIds } from "../chatBinding.svelte";
@@ -175,7 +175,7 @@ beforeEach(async () => {
     selectModelPreset("");
     // The write-only `llmSecrets` state (7b): an empty masked record and no queued credential write.
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({}));
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"));
     boot();
 });
 

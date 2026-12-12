@@ -13,7 +13,7 @@ vi.mock("src/ts/network/auxFetch", async (importOriginal) => {
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { getModelInfo, getModelList, LLMFlags, LLMFormat, LLMModels, registerModelDynamic } from "../modellist";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { selectModelPreset, selection } from "src/ts/storage/selection.svelte";
@@ -54,11 +54,14 @@ function boot() {
 beforeEach(() => {
     boot();
     setMaskedSecrets(
-        maskLlmSecrets({
-            google: { accessToken: "fixture" },
-            claudeAPIKey: "fixture",
-            openAIKey: "fixture",
-        }),
+        maskSecrets(
+            {
+                google: { accessToken: "fixture" },
+                claudeAPIKey: "fixture",
+                openAIKey: "fixture",
+            },
+            "llmSecrets",
+        ),
         "all",
     );
 });
@@ -118,7 +121,7 @@ describe("dynamic registry discovery", () => {
         settings.providers.dynamicModelRegistry = true;
         settings.modelProfiles[0].modelId = "claude-opus-5";
         settings.credentials = [{ id: "named", name: "Named", type: "anthropic" }];
-        const mask = maskLlmSecrets({ claudeAPIKey: "fixture", credentials: { named: { key: "fixture" } } });
+        const mask = maskSecrets({ claudeAPIKey: "fixture", credentials: { named: { key: "fixture" } } }, "llmSecrets");
         setMaskedSecrets(mask, "all");
         vi.mocked(auxFetch).mockImplementation(async () => Response.json({ data: [{ id: "claude-fixture" }] }));
 

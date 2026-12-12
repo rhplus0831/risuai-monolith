@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { FLAT_SECRET_FIELDS, maskLlmSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
+import { FLAT_SECRET_FIELDS, maskSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
 import {
     clearSecret,
     deleteEntrySecret,
@@ -34,7 +34,7 @@ beforeEach(() => {
 
 describe("ordinary ids", () => {
     it("creates, replaces, and deletes entries through the queue, in queue order", () => {
-        setMaskedSecrets(maskLlmSecrets({}));
+        setMaskedSecrets(maskSecrets({}, "llmSecrets"));
         setSecret(credentials("a"), "k1");
         expect(secretStatus(credentials("a"))).toEqual({ set: true, hint: "", pending: true });
         expect(secretStatus(credentials("missing"))).toEqual({ set: false, hint: "", pending: false });
@@ -56,7 +56,7 @@ describe("ordinary ids", () => {
     });
 
     it("does not read inherited properties as entries", () => {
-        setMaskedSecrets(maskLlmSecrets({ credentials: {} }));
+        setMaskedSecrets(maskSecrets({ credentials: {} }, "llmSecrets"));
         for (const id of ["constructor", "toString", "__proto__"]) {
             expect(isSecretSet(credentials(id)), id).toBe(false);
         }
@@ -82,7 +82,10 @@ describe("ordinary ids", () => {
         });
         // The mirror's view of a masked record: the siblings as they are, every credential field "".
         const mirror = mirrorFields(
-            maskLlmSecrets({ openAIKey: "sk", vertexClientEmail: "e", google: { accessToken: "t", projectId: "p" } }),
+            maskSecrets(
+                { openAIKey: "sk", vertexClientEmail: "e", google: { accessToken: "t", projectId: "p" } },
+                "llmSecrets",
+            ),
         );
         expect(mirror).toMatchObject({
             vertexClientEmail: "e",
@@ -100,7 +103,7 @@ describe("ordinary ids", () => {
 
 describe("the __proto__ id", () => {
     it("is queued, acknowledged as an own key of the masked record, read back, and replaced", () => {
-        setMaskedSecrets(maskLlmSecrets({}));
+        setMaskedSecrets(maskSecrets({}, "llmSecrets"));
         setSecret(credentials("ordinary"), "o");
         setSecret(credentials("__proto__"), "p1");
         expect(secretStatus(credentials("__proto__"))).toEqual({ set: true, hint: "", pending: true });
@@ -108,7 +111,7 @@ describe("the __proto__ id", () => {
         // The server acknowledges the writes with the masked record: an own `__proto__` key.
         llmSecretState.queue.splice(0);
         setMaskedSecrets(
-            maskLlmSecrets(JSON.parse('{"credentials":{"__proto__":{"key":"p1"},"ordinary":{"key":"o"}}}')),
+            maskSecrets(JSON.parse('{"credentials":{"__proto__":{"key":"p1"},"ordinary":{"key":"o"}}}'), "llmSecrets"),
         );
         const masked = plain(llmSecretState.masked!.credentials);
         expect(Object.hasOwn(masked, "__proto__")).toBe(true);
@@ -124,7 +127,7 @@ describe("the __proto__ id", () => {
     });
 
     it("is deleted like any other id", () => {
-        setMaskedSecrets(maskLlmSecrets({}));
+        setMaskedSecrets(maskSecrets({}, "llmSecrets"));
         setSecret(credentials("__proto__"), "p");
         setSecret(credentials("source"), "s");
         expect(isSecretSet(credentials("__proto__"))).toBe(true);
@@ -142,7 +145,7 @@ describe("the __proto__ id", () => {
 describe("setMaskedSecrets (boot, an acknowledgement, and a conflict reload)", () => {
     it("replaces the whole status with the well-formed leaves of a masked record, own __proto__ key included, and bumps the changed paths", () => {
         // Boot: the first record bumps nothing.
-        setMaskedSecrets(maskLlmSecrets({ credentials: { stale: { key: "gone" } } }));
+        setMaskedSecrets(maskSecrets({ credentials: { stale: { key: "gone" } } }, "llmSecrets"));
         expect(isSecretSet(credentials("stale"))).toBe(true);
         expect(secretVersion(credentials("stale"))).toBe(0);
         const record = JSON.parse(
@@ -177,17 +180,20 @@ describe("setMaskedSecrets (boot, an acknowledgement, and a conflict reload)", (
 
     it("empties the status for a missing or malformed credentials value, and reads no entry of the removed maps", () => {
         for (const value of [undefined, null, "text", 3, ["x"]]) {
-            setMaskedSecrets(maskLlmSecrets({ credentials: { a: { key: "k" } } }));
+            setMaskedSecrets(maskSecrets({ credentials: { a: { key: "k" } } }, "llmSecrets"));
             expect(isSecretSet(credentials("a")), String(value)).toBe(true);
             setMaskedSecrets({ credentials: value } as never);
             expect(isSecretSet(credentials("a")), String(value)).toBe(false);
         }
         // A record stored before the named `credentials` map held the per-record maps: they carry no
         // entry and are not exposed.
-        const masked = maskLlmSecrets({
-            modelPresets: { a: { proxyKey: "k" } },
-            customModels: { a: { key: "k" } },
-        } as never);
+        const masked = maskSecrets(
+            {
+                modelPresets: { a: { proxyKey: "k" } },
+                customModels: { a: { key: "k" } },
+            },
+            "llmSecrets",
+        );
         expect(masked).not.toHaveProperty("modelPresets");
         expect(masked).not.toHaveProperty("customModels");
         setMaskedSecrets(masked);

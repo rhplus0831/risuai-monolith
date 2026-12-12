@@ -43,7 +43,7 @@ vi.mock("src/ts/process/index.svelte", () => ({
 }));
 
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { changeToModelPreset, changeToPreset, removeModelPreset } from "src/ts/storage/presets.svelte";
 import { selection, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, settings } from "src/ts/storage/settingsViews.svelte";
@@ -84,7 +84,7 @@ beforeEach(async () => {
     selectModelPreset("");
     // The write-only `llmSecrets` state: an empty masked record and no queued credential write.
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({}));
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"));
     captured.confirm.length = 0;
     seedGrants();
     // The records installed as the app installs them (there is no whole-database aggregate).

@@ -111,7 +111,7 @@ describe("NanoGPTDashboard", () => {
 vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn() }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 import { normalizeModelProfile } from "../../../shared/presets.ts";
-import { maskLlmSecrets } from "../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { setMaskedSecrets, secretVersion } from "src/ts/storage/llmSecrets.svelte";
 import { credentialStatusFor } from "src/ts/model/credentials";
 
@@ -127,7 +127,7 @@ describe("NanoGPTDashboard binding changes", () => {
                 nanogptSubscriptionState: "",
             });
             setMaskedSecrets(
-                maskLlmSecrets({ nanogptKey: "flat", credentials: { a: { key: "A" }, b: { key: "B" } } }),
+                maskSecrets({ nanogptKey: "flat", credentials: { a: { key: "A" }, b: { key: "B" } } }, "llmSecrets"),
                 "all",
             );
             const flat = { kind: "flat", field: "nanogptKey" } as const;
@@ -167,7 +167,7 @@ describe("NanoGPTProviderPicker binding changes", () => {
                 { id: "b", name: "B", type: "nanogpt" },
             ],
         });
-        setMaskedSecrets(maskLlmSecrets({ credentials: { a: { key: "A" }, b: { key: "B" } } }), "all");
+        setMaskedSecrets(maskSecrets({ credentials: { a: { key: "A" }, b: { key: "B" } } }, "llmSecrets"), "all");
         expect(secretVersion({ kind: "entry", field: "credentials", id: "a" })).toBe(
             secretVersion({ kind: "entry", field: "credentials", id: "b" }),
         );

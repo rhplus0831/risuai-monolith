@@ -84,7 +84,7 @@ import { getFullSettingsData } from "../../setting/searchIndex";
 import { getSettingValue, setSettingValue } from "../../setting/utils";
 import { displaySettingsItems } from "../../setting/displaySettingsData.svelte";
 import type { SettingContext, SettingItem } from "../../setting/types";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { PERSONA_DEFAULTS } from "../../../../shared/personas.ts";
 import {
     MODEL_PRESET_FIELDS,
@@ -378,7 +378,7 @@ beforeEach(() => {
     selectPersona("");
     selectLoreBookPage(0);
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({}));
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"));
     boot();
 });
 

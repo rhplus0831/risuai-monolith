@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { maskLlmSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { reactiveProps } from "../tests/reactiveProps.svelte";
 
@@ -51,7 +51,9 @@ function render(props: { kind?: "llmSecrets" | "secrets"; path: SecretPath; onch
 
 beforeEach(() => {
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({ openAIKey: "sk-stored-SENTINEL-AAAA", credentials: { a: { key: "pk-a" } } }));
+    setMaskedSecrets(
+        maskSecrets({ openAIKey: "sk-stored-SENTINEL-AAAA", credentials: { a: { key: "pk-a" } } }, "llmSecrets"),
+    );
     target = document.createElement("div");
     document.body.appendChild(target);
 });
@@ -126,7 +128,7 @@ describe("SecretInput", () => {
         expect(status()).toBe("Not set · saving");
         // Acknowledged by the server (the queue emptied, the masked record replaced): not set, no button.
         llmSecretState.queue.splice(0);
-        setMaskedSecrets(maskLlmSecrets({ openAIKey: "sk-stored-SENTINEL-AAAA", credentials: {} }));
+        setMaskedSecrets(maskSecrets({ openAIKey: "sk-stored-SENTINEL-AAAA", credentials: {} }, "llmSecrets"));
         flushSync();
         expect(status()).toBe("Not set");
         expect(button("Clear")).toBeNull();

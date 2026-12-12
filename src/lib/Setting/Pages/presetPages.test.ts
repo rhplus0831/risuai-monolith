@@ -35,7 +35,7 @@ import * as auxRequests from "src/ts/network/auxFetch";
 import * as hordeModels from "src/ts/horde/getModels";
 import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/providerMeta";
 import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { alertConfirm, alertError } from "src/ts/alert";
 import * as util from "src/ts/util";
 import { deleteModelProfile, translatorPresetsUsingModelProfile } from "src/ts/storage/collectionStore.svelte";
@@ -125,7 +125,7 @@ function chooseOption(element: HTMLSelectElement, value: string) {
 
 beforeEach(async () => {
     await changeLanguage("en");
-    setMaskedSecrets(maskLlmSecrets({}), "all");
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"), "all");
     vi.spyOn(hordeModels, "getHordeModels").mockResolvedValue([]);
     installFlatDatabase({
         characters: [],
@@ -214,7 +214,7 @@ describe("the Connections tab", () => {
         settings.modelProfiles[0].modelId = "nanogpt";
         settings.providers.nanogptSubscriptionState = "active";
         settings.providers.nanogptUseSubscriptionEndpoint = false;
-        setMaskedSecrets(maskLlmSecrets({ nanogptKey: "fixture" }), "all");
+        setMaskedSecrets(maskSecrets({ nanogptKey: "fixture" }, "llmSecrets"), "all");
         const read = vi.spyOn(nanogpt, "getNanoGPTSubscriptionModels");
         const aux = vi
             .spyOn(auxRequests, "auxFetch")
@@ -236,7 +236,7 @@ describe("the Connections tab", () => {
         flushSync();
         expect(lists()).toEqual(["nanogpt-models", "nanogpt-subscription-models"]);
 
-        setMaskedSecrets(maskLlmSecrets({ nanogptKey: "replacement" }), "all");
+        setMaskedSecrets(maskSecrets({ nanogptKey: "replacement" }, "llmSecrets"), "all");
         flushSync();
         expect(lists()).toEqual(["nanogpt-models", "nanogpt-subscription-models", "nanogpt-subscription-models"]);
         await read.mock.results[1].value;
@@ -253,7 +253,7 @@ describe("the Connections tab", () => {
             profile.nanogptRequestModel = "vendor/manual-model";
             settings.providers.nanogptSubscriptionState = "active";
             settings.providers.nanogptUseSubscriptionEndpoint = true;
-            setMaskedSecrets(maskLlmSecrets({ nanogptKey: "fixture" }), "all");
+            setMaskedSecrets(maskSecrets({ nanogptKey: "fixture" }, "llmSecrets"), "all");
             vi.spyOn(auxRequests, "auxFetch").mockImplementation(async (operation) =>
                 operation === "nanogpt-subscription" && result === "inactive"
                     ? Response.json({ state: "inactive", period: { currentPeriodEnd: null } })

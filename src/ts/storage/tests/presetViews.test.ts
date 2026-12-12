@@ -48,7 +48,7 @@ import {
     removeModelPreset,
 } from "../presets.svelte";
 import { llmSecretState, setMaskedSecrets } from "../llmSecrets.svelte";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { CredentialRefusedError, initializeRecords, resetRecords } from "../records.svelte";
 import { takeRecordFields } from "./takeRecordFields";
 import { selectCharacter, selection, selectLoreBookPage, selectModelPreset, selectPreset } from "../selection.svelte";
@@ -182,7 +182,7 @@ beforeEach(() => {
     selectModelPreset("");
     selectLoreBookPage(0);
     llmSecretState.queue.splice(0);
-    setMaskedSecrets(maskLlmSecrets({}));
+    setMaskedSecrets(maskSecrets({}, "llmSecrets"));
 });
 
 afterEach(() => {

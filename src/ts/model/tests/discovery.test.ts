@@ -8,7 +8,7 @@ import { globalFetch } from "src/ts/globalApi.svelte";
 import * as auxRequests from "src/ts/network/auxFetch";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
-import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import { normalizeModelProfile } from "../../../../shared/presets.ts";
 import {
     getNanoGPTBalance,
@@ -26,7 +26,7 @@ const catalogueLength = LLMModels.length;
 
 beforeEach(() => {
     installFlatDatabase({ credentials: [{ id: "named", name: "Named", type: "custom" }] });
-    setMaskedSecrets(maskLlmSecrets({ credentials: { named: { key: "named-key" } } }), "all");
+    setMaskedSecrets(maskSecrets({ credentials: { named: { key: "named-key" } } }, "llmSecrets"), "all");
     vi.spyOn(auxRequests, "auxFetch").mockImplementation(async () =>
         Response.json({
             data: [{ id: "private-model", name: "Private", pricing: { prompt: "0", completion: "0" } }],
@@ -131,7 +131,7 @@ describe("profile discovery calls", () => {
         ["personalized", getNanoGPTModels],
         ["subscription", getNanoGPTSubscriptionModels],
     ] as const)("%s refuses a missing binding without the default or public list", async (_list, call) => {
-        setMaskedSecrets(maskLlmSecrets({ nanogptKey: "flat-key" }), "all");
+        setMaskedSecrets(maskSecrets({ nanogptKey: "flat-key" }, "llmSecrets"), "all");
         const profile = normalizeModelProfile({ id: "edited", modelId: "nanogpt", credentialId: "gone" });
         expect(await call(profile)).toEqual([]);
         expect(auxFetch).not.toHaveBeenCalled();

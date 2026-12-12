@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("src/ts/network/auxFetch", () => ({ auxFetch: vi.fn() }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
-import { maskLlmSecrets } from "../../../../shared/llmSecrets";
+import { maskSecrets } from "../../../../shared/llmSecrets";
 import { credentialFor, credentialStatusFor, credentialsAccepted, credentialsUsing } from "../credentials";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { setMaskedSecrets, setSecret, secretVersion } from "src/ts/storage/llmSecrets.svelte";
@@ -56,7 +56,7 @@ function boot() {
         ],
     });
     setMaskedSecrets(
-        maskLlmSecrets({ credentials: { work: { key: "k1" }, home: { key: "k2" }, claude: { key: "k3" } } }),
+        maskSecrets({ credentials: { work: { key: "k1" }, home: { key: "k2" }, claude: { key: "k3" } } }, "llmSecrets"),
         "all",
     );
     selectModelPreset("a");
@@ -153,7 +153,7 @@ describe("discovery credential status", () => {
         "treats refused binding %s as no key even when the flat key is set",
         (credentialId) => {
             setMaskedSecrets(
-                maskLlmSecrets({ nanogptKey: "flat", credentials: { work: { key: "openai-key" } } }),
+                maskSecrets({ nanogptKey: "flat", credentials: { work: { key: "openai-key" } } }, "llmSecrets"),
                 "all",
             );
             const nano = normalizeModelProfile({ id: "nano", modelId: "nanogpt", credentialId });
@@ -162,7 +162,10 @@ describe("discovery credential status", () => {
     );
     it("changes refresh identity for A to B and default to bound at equal secret versions", () => {
         setMaskedSecrets(
-            maskLlmSecrets({ nanogptKey: "flat", credentials: { home: { key: "A" }, claude: { key: "B" } } }),
+            maskSecrets(
+                { nanogptKey: "flat", credentials: { home: { key: "A" }, claude: { key: "B" } } },
+                "llmSecrets",
+            ),
             "all",
         );
         settings.credentials.find((key) => key.id === "claude")!.type = "custom";

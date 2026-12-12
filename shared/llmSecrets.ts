@@ -320,15 +320,9 @@ export function withStoredSecrets(
 // ---------------------------------------------------------------------------------------------
 // The masked projection.
 
-export type MaskedLlmSecrets = Record<string, unknown> & {
-    OaiCompAPIKeys: Record<string, MaskedLeaf>;
-    credentials: Record<string, { key: MaskedLeaf }>;
-};
-
 export type MaskedSecrets = Record<string, any>;
 
-/** What a client reads: credentials masked, with readable siblings kept. */
-
+/** Masks credential values and keeps readable siblings for the client. */
 export function maskSecrets(record: Record<string, any>, kind: WriteOnlyKind): MaskedSecrets {
     const spec = secretSpec(kind);
     const mask = (value: unknown) => maskedLeaf(value, kind);
@@ -385,11 +379,6 @@ export function maskSecrets(record: Record<string, any>, kind: WriteOnlyKind): M
         }
     }
     return masked;
-}
-
-/** Compatibility entry point for the original kind. */
-export function maskLlmSecrets(record: Record<string, any>): MaskedLlmSecrets {
-    return maskSecrets(record, "llmSecrets") as MaskedLlmSecrets;
 }
 
 /** The masked leaf of `path` in a masked record (unset when absent). */

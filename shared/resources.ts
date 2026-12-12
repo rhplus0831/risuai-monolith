@@ -837,7 +837,7 @@ export type BackupArchiveManifest = {
  */
 export type SectionResource<K extends SectionKind> = Pick<Database, (typeof SECTION_FIELDS)[K][number]>;
 
-/** The stored record (the server's view); a client reads `MaskedLlmSecrets` (`shared/llmSecrets.ts`). */
+/** The server stores this record. Clients read `MaskedSecrets` from `shared/llmSecrets.ts`. */
 export type LlmSecretsResource = SectionResource<"llmSecrets"> & {
     /** Named credential values, by credential record id. */
     credentials: Record<string, { key: string }>;

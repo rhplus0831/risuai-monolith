@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { encodeSecretPath, maskLlmSecrets, type FlatSecretField, type SecretPath } from "../../../shared/llmSecrets.ts";
+import { encodeSecretPath, maskSecrets, type FlatSecretField, type SecretPath } from "../../../shared/llmSecrets.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
@@ -124,7 +124,7 @@ describe("the masked projection", () => {
     it("answers every read route and the PUT response masked, keeps the siblings readable, and stores the record plaintext for the server", async () => {
         const { s, siblings } = await seeded();
         const expected = {
-            ...maskLlmSecrets({}),
+            ...maskSecrets({}, "llmSecrets"),
             ...siblings,
             openAIKey: { set: true, hint: "AAAA" },
             // A short value has no hint; an unset leaf is `{ set: false, hint: "" }`.
@@ -185,12 +185,15 @@ describe("the masked projection", () => {
 
         // A record stored before the retired maps were removed never shows them: the projection
         // skips them (and the inline `proxyKey`) instead of answering them as readable siblings.
-        const legacy = maskLlmSecrets({
-            ...stored,
-            modelPresets: { p1: { proxyKey: SENTINEL.named } },
-            customModels: { "xcustom:::m1": { key: SENTINEL.url } },
-            proxyKey: SENTINEL.proto,
-        });
+        const legacy = maskSecrets(
+            {
+                ...stored,
+                modelPresets: { p1: { proxyKey: SENTINEL.named } },
+                customModels: { "xcustom:::m1": { key: SENTINEL.url } },
+                proxyKey: SENTINEL.proto,
+            },
+            "llmSecrets",
+        );
         carriesNoSentinel(JSON.stringify(legacy));
         for (const field of ["modelPresets", "customModels", "proxyKey"]) {
             expect(Object.hasOwn(legacy, field), field).toBe(false);
@@ -669,7 +672,9 @@ describe("the downloaded archive and the server snapshot", () => {
         expect(await target.readEpoch()).toBe(epoch);
         const after = await read(target);
         // The normalizer's fresh record: every key unset, the siblings at their defaults.
-        expect(after.data).toEqual(maskLlmSecrets(normalizeLlmSecrets(undefined) as Record<string, unknown>));
+        expect(after.data).toEqual(
+            maskSecrets(normalizeLlmSecrets(undefined) as Record<string, unknown>, "llmSecrets"),
+        );
         expect(after.revision.startsWith(`${epoch}:`)).toBe(true);
         const stored = (await storedRecord(target))!;
         expect(stored.openAIKey).toBe("");
