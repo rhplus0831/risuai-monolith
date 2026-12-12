@@ -155,8 +155,9 @@ function settingsKind(name: string, normalize: (input: unknown) => unknown): Res
 const inlayTypes = new Set(["image", "video", "audio", "signature"]);
 
 /**
- * The plain record kinds check minimum shapes and return the input unchanged, except `presets`,
- * which gets the canonical preset schema. The settings sections and collections
+ * Most plain record kinds validate the shape and return the input unchanged. `presets` applies
+ * the canonical preset schema. `characters` returns a copy with shared defaults and removes any
+ * legacy `oaiTTSConfig.apiKey` (`normalizeCharacterRecord`). The settings sections and collections
  * (`server/src/data/normalize/`) apply their defaults and migrations, which `setDatabase` applied on
  * the client before.
  */

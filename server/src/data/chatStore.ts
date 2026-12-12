@@ -140,10 +140,10 @@ export const CHAT_TABLE_COLUMNS: Record<string, readonly string[]> = {
 /**
  * The ids of the client groups a chat applied, with their results, so a group resent after a lost
  * answer is answered as before instead of applied again. Keyed by the chat's incarnation
- * (`chats.seq`): deleting the chat (a `delete` op, its character's delete, a restore's `replaceAll`)
- * drops them by cascade. Created when missing, so a database from before the table gains it on open;
- * not part of the snapshot layout (`CHAT_TABLE_COLUMNS`), so snapshots with and without it restore
- * alike and a restore starts with none (its new epoch fences every earlier client anyway).
+ * (`chats.seq`). Permanent deletion through Chat Trash (`deleteChat`), character deletion and a restore's
+ * `replaceAll` drop them by cascade. Older databases gain this table on open. It sits outside the
+ * snapshot layout (`CHAT_TABLE_COLUMNS`), so snapshots with and without it restore alike and a
+ * restore starts with no receipts (its new epoch fences every earlier client anyway).
  * `revision` is the chat's revision counter after the group; `result` holds the rest of its answer
  * (`RememberedResult`).
  */
@@ -195,17 +195,17 @@ const MEMORY_DECLINE_COLUMN_SQL = "adoptionDeclined INTEGER NOT NULL DEFAULT 0";
 const MEMORY_HELD_COLUMN_SQL = "heldCandidates TEXT NOT NULL DEFAULT '[]'";
 
 /**
- * Each chat's structured memory (`memoryStore.ts`): a table each for pages, events, threads, and writer
- * runs, one row per record with the whole record as stored JSON in `data`, and `memory_state`, the one
+ * Each chat's structured memory (`memoryStore.ts`): a table each for pages, events, threads, facts and
+ * writer runs, one row per record with the whole record as stored JSON in `data`, and `memory_state`, the one
  * revision over all of them and the chat's decline of adoption, which a chat has no row in until its
  * first memory write. `seq` is storage order, not message order. `data` is the last column, so a
  * table-of-contents read stops before it.
  * Keyed by the chat's incarnation (`chats.seq`): deleting the chat drops its rows by cascade, and the
  * prefix of `UNIQUE (chatSeq, id)` keeps that cascade from scanning a table. `memory_pages_scene` holds
- * a chat to one `scene` page; `memoryStore.ts` refuses a second one before it reaches this index. Created
- * when missing; not part of the required snapshot layout (`CHAT_TABLE_COLUMNS`), so a snapshot from
- * before them restores with none, but a snapshot with any of them has them all checked and restored
- * (`walkMemorySnapshot`). Event citations are derived separately by `MEMORY_EVENT_SOURCES_SQL`.
+ * a chat to one `scene` page. `memoryStore.ts` refuses a second one before it reaches this index.
+ * Created when missing. `walkMemorySnapshot` checks state, pages, events, threads and runs as one
+ * optional snapshot group. `walkMemoryFacts` checks `memory_facts` separately, so older snapshots can
+ * restore without facts. Event citations are derived separately by `MEMORY_EVENT_SOURCES_SQL`.
  */
 export const MEMORY_TABLES_SQL = `
     CREATE TABLE IF NOT EXISTS memory_state (
@@ -1550,11 +1550,13 @@ function lockedTargets(group: PreparedChatGroup): { chat: boolean; messages: Set
  * table from before it, where every existing row reads as not declined, and rebuilds the stored
  * projections. `BEGIN IMMEDIATE` keeps the column checks with their `ALTER`s so a second start finds
  * the columns already present. When the live citation relation was absent, both relations are backfilled from
- * stored event texts in this transaction, skipping text SQLite cannot parse. Rebuilds every chat's
- * projections when the `meta` table's `summaryProjectionVersion` is missing or differs from
- * `SUMMARY_PROJECTION_VERSION`, otherwise only
- * the chats with no row or a row at another revision, so an open with nothing to create or rebuild
- * writes nothing. The seqs come first and each chat's metadata is read alone, so a store with a large
+ * stored event texts in this transaction, skipping text SQLite cannot parse. Before rebuilding summaries,
+ * recovers each matching unfinished reroll from `chatRerollAttempts`, rewriting the message row,
+ * restoring owned variables in `chats.meta` and advancing the chat revision. Clears the journal.
+ * Rebuilds every chat's projection when the `meta` table's `summaryProjectionVersion` is missing
+ * or differs from `SUMMARY_PROJECTION_VERSION`. Otherwise only missing or stale rows need rebuilding.
+ * An open with nothing to create, migrate, recover or rebuild writes nothing.
+ * The seqs come first and each chat's metadata is read alone, so a store with a large
  * chat never holds them all. The only pass that parses metadata for summaries at open; its rows are
  * derived data, not store writes. A metadata value that cannot be projected throws, naming the chat,
  * with the transaction left for the caller to roll back.
@@ -2346,7 +2348,8 @@ export function createChatTables(
      * Stores the metadata and its projection together in the caller's transaction, so no write leaves
      * the projection behind. `summary` is the metadata's `summaryText`, from the caller; nothing is
      * parsed here. Returns the chat's seq. A restore writes both tables its own way: the staged store's
-     * writer (`createChatStagingSink`) and the install's copy (`copyStagedChats`).
+     * writer (`createChatStagingSink`) and the install's copy (`copyStagedChats`). On startup,
+     * `openChatSchema` can restore reroll variables directly before rebuilding stale projections.
      */
     function writeChatMeta(write: ChatMetaWrite, summary: string): number {
         let seq: number;
@@ -2522,7 +2525,7 @@ export function createChatTables(
 
     /**
      * Whether a group touches a message a generation job other than `jobToken` owns: an op that
-     * rewrites or removes it, or a whole-chat replace or delete of a chat holding one. Null when it
+     * rewrites or removes it, or a whole-chat replacement of a chat holding one. Null when it
      * does not; otherwise the messages the group's ops target that such a job owns (from the lock
      * table, in op order; empty for a whole-chat refusal that targets none of them).
      */
@@ -5115,9 +5118,8 @@ export const STAGED_CHAT_SEQS = "temp.stagedChatSeqs";
  * Copies the staged chat tables into the emptied live ones inside the caller's transaction, with the
  * staged store attached as `staged` (`replaceAll`): chats by staged seq, so the live `AUTOINCREMENT`
  * gives each a fresh seq and a later delete and recreate cannot reuse an incarnation; then, through
- * `STAGED_CHAT_SEQS`, their messages, orders, and projections. With the staged writer, this is the one
- * place `chats.meta` is written past `writeChatMeta`: every row here was checked by the staging walk,
- * and nothing is parsed.
+ * `STAGED_CHAT_SEQS`, their messages, orders, and projections. The staging walk checked each row, so
+ * the install copies `chats.meta` and its projection directly without parsing either one.
  */
 export function copyStagedChats(db: DatabaseSync): void {
     // Choose a survivor using the original marks, before the other trashed chats get a fresh retention period.
