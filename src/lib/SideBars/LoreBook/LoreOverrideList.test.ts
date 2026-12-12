@@ -1046,15 +1046,88 @@ function deferredAnswer<T>() {
     return { promise, resolve, reject };
 }
 
+function listVersion() {
+    const owner = selectedCharacter()!;
+    if (owner.type === "group") throw new Error("Expected a character");
+    owner.versions = [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }];
+}
+
+it("restores a disabled snapshot-only child from its chat row after the send fence drops", async () => {
+    const parent = entry("Snapshot lore", { id: "old", key: "castle" });
+    const child = entry("", { id: parent.id, mode: "child" });
+    const plain = entry("Unrelated", { id: parent.id });
+    install({ globalLore: [], localLore: [plain, child] });
+    settings.ui.localActivationInGlobalLorebook = false;
+    listVersion();
+    readRefs.mockResolvedValueOnce({ epoch: "", items: [versionRecord("v1", [parent])] });
+    setChatMeta(ref, { characterVersionId: "v1" });
+    render(true);
+    await settle();
+    expect(await previewPrompts()).toEqual([]);
+    const enable = button(language.enable, row(parent.comment));
+    chatWrites.mockClear();
+    releases.push(beginLocalSend(ref)!);
+    flushSync();
+    expect(enable.disabled).toBe(true);
+    click(enable);
+    expect(chatWrites).not.toHaveBeenCalled();
+
+    releases.pop()!();
+    flushSync();
+    click(enable);
+    expect(stored().localLore).toEqual([plain, { ...child, alwaysActive: true }]);
+    expect(chatWrites).toHaveBeenCalledOnce();
+    expect(await previewPrompts()).toEqual([parent.content]);
+    expect(row(parent.comment).textContent).not.toContain(language.enable);
+    expect(originals()).toEqual([]);
+});
+
+it("withholds child recovery during snapshot reads, after failure, and for missing or disabled parents", async () => {
+    const parent = entry("Head lore", { id: "head" });
+    const child = entry("", { id: parent.id, mode: "child" });
+    install({ globalLore: [parent], localLore: [child] });
+    listVersion();
+    const snapshot = deferredAnswer<{ epoch: string; items: unknown[] }>();
+    readRefs.mockReturnValueOnce(snapshot.promise);
+    render(true);
+    const stale = button(language.enable, row(parent.comment));
+    setChatMeta(ref, { characterVersionId: "v1" });
+    click(stale);
+    expect(stored().localLore).toEqual([child]);
+    click(button(strings.title));
+    expect(target.textContent).toContain(language.loading);
+    expect(target.textContent).not.toContain(language.enable);
+    await settle();
+    snapshot.reject(new Error("read failed"));
+    await settle();
+    expect(target.textContent).toContain(language.characterVersions.loadFailed);
+    expect(target.textContent).not.toContain(language.enable);
+
+    readRefs.mockResolvedValueOnce({ epoch: "", items: [versionRecord("v1", [], "r2")] });
+    noteRemoteCharacterVersion("v1", "r2");
+    await settle();
+    expect(target.textContent).toContain(strings.empty);
+    expect(target.textContent).not.toContain(language.enable);
+
+    noteRemoteCharacterVersion("v1", null);
+    flushSync();
+    expect(target.textContent).toContain(language.characterVersions.pinnedGoneNotice);
+    expect(target.textContent).not.toContain(language.enable);
+
+    setChatMeta(ref, { loreOverrides: [{ entry: parent, off: true }] }, ["characterVersionId"]);
+    flushSync();
+    expect(target.textContent).toContain(strings.linkOffNotice);
+    expect(target.textContent).not.toContain(language.enable);
+    expect(stored().localLore).toEqual([child]);
+});
+
 it("offers local activation only for entries the selected card can link by id", async () => {
     const shared = entry("Shared", { id: "shared" });
     const later = entry("Head only", { id: "later" });
     const idless = entry("No id");
     const older = { ...shared, content: "From the pinned version" };
     install({ globalLore: [shared, later, idless] });
-    const owner = selectedCharacter()!;
-    if (owner.type === "group") throw new Error("Expected a character");
-    owner.versions = [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }];
+    listVersion();
     const snapshot = deferredAnswer<{ epoch: string; items: unknown[] }>();
     readRefs.mockReturnValueOnce(snapshot.promise);
     render(true);

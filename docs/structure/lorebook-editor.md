@@ -73,7 +73,9 @@
   available) and the `offOverrideIds` precedence.
 - A pinned chat offers local activation only for an entry whose id matches an entry in the loaded snapshot
   (`canActivateLocally`). The CHAT, folder and selection toggles skip `child` links. Activation skips a keyless link
-  with `alwaysActive` off, so the checkbox shows it unchecked and checking it re-enables the link in place.
+  with `alwaysActive` off, so the checkbox shows it unchecked and checking it re-enables the link in place. The chat row
+  also offers Enable (`canEnableChild`) when the settled card holds the parent and no override turns it off. This lets a
+  user restore a link whose parent exists only in the pinned version.
 - A fenced entry's prompt stays one mounted `TextAreaInput` with `readonly={disabled}`: an open popup keeps its text,
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it

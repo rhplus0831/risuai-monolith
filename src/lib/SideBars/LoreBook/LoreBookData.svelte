@@ -3,10 +3,10 @@
     import {
         chatFollowsHead,
         effectiveCharacter,
-        effectiveCharacterState,
+        settledEffectiveCharacter,
     } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
-    import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
+    import { localLoreDraft, useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { DetachedWrapperError, recordValueIdentity } from "src/ts/storage/records.svelte";
     import { getContext } from "svelte";
     import { XIcon, LinkIcon, SunIcon, BookCopyIcon, FolderIcon, FolderOpen, PlusIcon } from "@lucide/svelte";
@@ -36,7 +36,9 @@
      * a plain chat entry that kept the same id (an import) is neither shown as linked nor deleted. Off wins over a
      * local activation: an off override (`offOverrideIds`, `shared/lore/overrides.ts`) shows its notice under the
      * checkbox and on a `child` row. The checkbox is disabled, and a change refused before any write (the entry's id
-     * included), while a send or job runs in the selected chat (`loreWriteFenced`).
+     * included), while a send or job runs in the selected chat (`loreWriteFenced`). An inactive keyless link can
+     * also be enabled on its chat row when the settled card holds the parent and the chat leaves it on. This works
+     * even when only the pinned snapshot holds the parent.
      *
      * `locked` (the row belongs to a chat's lore under that fence) disables every write control of the row and its
      * folder list, and opening the row writes nothing.
@@ -107,13 +109,26 @@
         return ref !== null && loreWriteFenced(ref);
     });
 
-    function canActivateLocally(book: loreBook) {
-        if (!selectedChat() || !selectedCharacter()?.globalLore?.includes(book)) return false;
-        const owner = effectiveCharacterState();
-        if (owner.state === "head") return true;
-        if (owner.state !== "ready" || !book.id) return false;
-        const parent = owner.character.globalLore?.find((entry) => entry.id === book.id);
+    function hasLinkParent(book: loreBook) {
+        if (!book.id) return false;
+        const parent = settledEffectiveCharacter()?.globalLore?.find((entry) => entry.id === book.id);
         return !!parent && parent.mode !== "folder" && parent.mode !== "child";
+    }
+    function canActivateLocally(book: loreBook) {
+        const ref = currentChatRef();
+        if (!ref || !selectedChat() || !selectedCharacter()?.globalLore?.includes(book)) return false;
+        return chatFollowsHead(ref) || hasLinkParent(book);
+    }
+    function canEnableChild(book: loreBook) {
+        if (book.mode !== "child" || book.alwaysActive || book.key || !book.id) return false;
+        const ref = currentChatRef();
+        return (
+            !!ref &&
+            localLoreDraft.key === `${ref.chaId}\u0000${ref.chatId}` &&
+            localLoreDraft.value.includes(book) &&
+            hasLinkParent(book) &&
+            !offIds.has(book.id)
+        );
     }
     function isLocallyActivated(book: loreBook) {
         // Activation skips a keyless link when its always-active flag is off.
@@ -177,7 +192,7 @@
     function getParentLoreName(book: loreBook) {
         if (book.mode === "child") {
             // A chat's link names an entry of the card that chat uses.
-            const value = effectiveCharacter()?.globalLore.find((e) => e.id === book.id);
+            const value = effectiveCharacter()?.globalLore?.find((e) => e.id === book.id);
             if (value) {
                 return value.comment.length === 0
                     ? value.key.length === 0
@@ -340,6 +355,19 @@
                 <BookCopyIcon size={20} class="mr-1" />
                 <span>{getParentLoreName(value)}</span>
             </button>
+            {#if canEnableChild(value)}
+                <button
+                    class="mr-1 flex items-center gap-1 rounded-md bg-darkbutton px-2 py-1 text-xs text-textcolor hover:bg-selected disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={language.alwaysActiveInChat}
+                    disabled={locked || chatFenced}
+                    onclick={() => {
+                        if (locked || chatFenced || !canEnableChild(value)) return;
+                        value.alwaysActive = true;
+                    }}
+                >
+                    <SunIcon size={16} />{language.enable}
+                </button>
+            {/if}
             <button
                 class="valuer"
                 disabled={locked}
