@@ -20,6 +20,8 @@
     import PromptSettings from "./PromptSettings.svelte";
     import { openPresetList } from "src/ts/stores.svelte";
     import { selectSingleFile } from "src/ts/util";
+    import { alertError } from "src/ts/alert";
+    import { isBiasEntry } from "../../../../shared/presets.ts";
     import { getModelInfoForMode, LLMFormat } from "src/ts/model/modellist";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
@@ -62,6 +64,24 @@
     const mainPromptField = tokenField((count) => (mainPromptTokens = count));
     const jailbreakField = tokenField((count) => (jailbreakTokens = count));
     const globalNoteField = tokenField((count) => (globalNoteTokens = count));
+
+    async function importBias() {
+        const presetId = editedPreset.id;
+        let parsed: unknown;
+        try {
+            const file = await selectSingleFile(["json"]);
+            if (!file) return;
+            parsed = JSON.parse(new TextDecoder().decode(file.data));
+        } catch {
+            parsed = null;
+        }
+        if (!Array.isArray(parsed) || !parsed.every(isBiasEntry)) {
+            alertError(language.errors.invalidBias);
+            return;
+        }
+        const target = settings.presets.find((preset) => preset.id === presetId);
+        if (target) target.bias = parsed;
+    }
 
     // A search jump opens its tab (1 parameters, 3 others), also for a hidden item; the legacy GUI shows
     // every tab.
@@ -395,7 +415,12 @@
                         </td>
                         <td class="font-medium truncate">
                             <NumberInput
-                                bind:value={editedPreset.bias[i][1]}
+                                bind:value={
+                                    () => editedPreset.bias[i][1],
+                                    (weight) => {
+                                        if (Number.isFinite(weight)) editedPreset.bias[i][1] = weight;
+                                    }
+                                }
                                 max={100}
                                 min={-101}
                                 size="lg"
@@ -424,21 +449,8 @@
                     downloadFile("bias.json", data);
                 }}><DownloadIcon /></button
             >
-            <button
-                class="font-medium cursor-pointer hover:text-textcolor"
-                onclick={async () => {
-                    // The shown preset can change while the file dialog is open: the bias goes to this preset.
-                    const presetId = editedPreset.id;
-                    const sel = await selectSingleFile(["json"]);
-                    if (!sel) {
-                        return;
-                    }
-                    const parsed = JSON.parse(new TextDecoder().decode(sel.data));
-                    const target = settings.presets.find((preset) => preset.id === presetId);
-                    if (Array.isArray(parsed) && target) {
-                        target.bias = parsed;
-                    }
-                }}><HardDriveUploadIcon /></button
+            <button class="font-medium cursor-pointer hover:text-textcolor" onclick={importBias}
+                ><HardDriveUploadIcon /></button
             >
         </div>
     </Accordion>

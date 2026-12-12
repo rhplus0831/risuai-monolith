@@ -317,6 +317,8 @@ Pages live in `src/lib/Setting/Pages/`.
   The live `providers` record omits these compatibility fields.
 - Prompt edits must keep the `PromptItem` discriminated shape and reassign arrays after splicing.
   `normalizePromptTemplate` (`shared/presets.ts`) handles imports.
+- The Prompt page replaces Bias only when every row in the JSON file passes `isBiasEntry` (`shared/presets.ts`). For
+  whole presets, `normalizePreset` keeps valid rows and drops malformed ones on the client and server.
 - Prompt and Request Rules drag previews and drops recheck that the source index still exists in the live list.
   `PromptSettings.svelte` also clears the drag when the edited preset changes.
 - See `SettingSelect.svelte` for option labels and `changeLanguage` in `src/lang/index.ts` for the English fallback.

@@ -424,6 +424,11 @@ export const newPresetId = newId;
 /** A new persona id. */
 export const newPersonaId = newId;
 
+/** A Bias row has text that prompt assembly can expand and a finite provider weight. */
+export function isBiasEntry(entry: unknown): entry is [string, number] {
+    return Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && Number.isFinite(entry[1]);
+}
+
 function normalizePromptRole(role: unknown): "user" | "bot" | "system" | null {
     if (role === "user" || role === "bot" || role === "system") {
         return role;
@@ -533,8 +538,8 @@ function normalizeAuxSlots(value: unknown): ModelPreset["auxSlots"] {
  * as it was, such as `min_p`); any other `null` gets the default, as `setPreset` gave the root copy
  * (a number field cleared in the UI comes back as its default after a reload). Fields outside
  * `fields` are dropped. The `ooba` settings and its `formating` container also receive missing
- * defaults, with a non-object formatting container replaced. Other nested values are not checked
- * beyond those migrations.
+ * defaults, with a non-object formatting container replaced. Preserve usable Bias rows from older
+ * presets and drop malformed ones before the table or prompt assembly reads them.
  */
 function normalizeFields(source: Record<string, unknown>, fields: readonly PresetField[], id: string) {
     const record: Record<string, unknown> = { id };
@@ -584,6 +589,9 @@ function normalizeFields(source: Record<string, unknown>, fields: readonly Prese
     }
     if (owns("promptSettings") && isPlainObject(record.promptSettings)) {
         record.promptSettings.maxThoughtTagDepth ??= -1;
+    }
+    if (owns("bias") && Array.isArray(record.bias)) {
+        record.bias = record.bias.filter(isBiasEntry);
     }
     if (
         owns("formatingOrder") &&

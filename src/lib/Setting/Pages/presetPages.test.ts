@@ -35,7 +35,8 @@ import * as hordeModels from "src/ts/horde/getModels";
 import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/v3.svelte";
 import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertError } from "src/ts/alert";
+import * as util from "src/ts/util";
 import { deleteModelProfile, translatorPresetsUsingModelProfile } from "src/ts/storage/collectionStore.svelte";
 import { normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../../../../shared/presets.ts";
 import { createTranslatorPreset } from "../../../../shared/translatorPresets.ts";
@@ -525,6 +526,64 @@ describe("custom model definitions", () => {
 });
 
 describe("the Prompt page", () => {
+    function openBias() {
+        const page = render(PromptPresetSettings);
+        button(page, language.others).click();
+        flushSync();
+        const accordion = button(page, "Bias");
+        accordion.click();
+        flushSync();
+        const panel = accordion.parentElement!;
+        return { panel, upload: panel.querySelector(".lucide-hard-drive-upload")!.closest("button")! };
+    }
+
+    it.each(['[["hello",5],[1234,-100]]', "[null]", '[["hello","5"]]', '[["hello",1e400]]', "{}", "["])(
+        "rejects invalid Bias JSON %s and leaves the preset's existing entries intact",
+        async (text) => {
+            editedPreset.bias = [["keep", 3]];
+            vi.spyOn(util, "selectSingleFile").mockResolvedValueOnce({
+                name: "bias.json",
+                data: new TextEncoder().encode(text),
+            });
+            openBias().upload.click();
+            await tick();
+            expect(editedPreset.bias).toEqual([["keep", 3]]);
+            expect(alertError).toHaveBeenCalledWith(language.errors.invalidBias);
+        },
+    );
+
+    it("imports valid Bias pairs into the preset that opened the file picker", async () => {
+        settings.presets.push(normalizePreset({ id: "p2", bias: [["keep", 1]] }));
+        vi.spyOn(util, "selectSingleFile").mockResolvedValueOnce({
+            name: "bias.json",
+            data: new TextEncoder().encode('[["hello",0.5],["strong ban",-101]]'),
+        });
+        openBias().upload.click();
+        selectPreset("p2");
+        await tick();
+        expect(settings.presets[0].bias).toEqual([
+            ["hello", 0.5],
+            ["strong ban", -101],
+        ]);
+        expect(editedPreset.bias).toEqual([["keep", 1]]);
+        expect(alertError).not.toHaveBeenCalled();
+    });
+
+    it("keeps a Bias row valid while its weight is cleared for editing", () => {
+        editedPreset.bias = [["keep", 3]];
+        const input = openBias().panel.querySelector<HTMLInputElement>('input[type="number"]')!;
+        input.focus();
+        input.value = "";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        expect(input.value).toBe("");
+        expect(editedPreset.bias).toEqual([["keep", 3]]);
+        input.value = "-5";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        expect(editedPreset.bias).toEqual([["keep", -5]]);
+    });
+
     it("edits Ooba sampling while keeping unused preset fields hidden and intact", () => {
         settings.modelProfiles[0].modelId = "mancer";
         const ooba = { top_a: 0.42, skip_special_tokens: false, formating: { useName: true } };

@@ -170,6 +170,8 @@ export const languageKorean = {
         unknownModel: "오류: 알 수 없는 모델이 선택되었습니다.",
         httpError: "요청 오류:",
         noData: "올바른 파일이 아니거나 데이터가 손상되었습니다.",
+        invalidBias:
+            'Bias를 가져오지 못했습니다. [["hello", 5]]처럼 문자열과 숫자를 한 쌍으로 묶은 JSON 배열을 사용해 주세요.',
         unsupportedPreset:
             "지원하지 않는 버전의 프리셋 파일이거나 프롬프트 프리셋이 아닙니다. 아무것도 가져오지 않았습니다.",
         cardAssetsUnavailable:

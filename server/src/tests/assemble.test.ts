@@ -11,6 +11,7 @@ import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
+import { normalizePresetCollection } from "../data/normalize/presets.ts";
 import { assemblePrompt, type AssemblyHost } from "../prompt/assemble.ts";
 import * as hypaV2 from "../prompt/memory/hypav2.ts";
 import {
@@ -369,6 +370,29 @@ describe("the prompt golden (the browser capture)", () => {
         },
         SLOW,
     );
+});
+
+it("assembles the valid Bias pairs from a preset saved with malformed rows", async () => {
+    const [preset] = normalizePresetCollection([
+        { bias: [["hello", 5], [1234, -100], null, ["missing"], ["string", "1"], ["extra", 1, 2], ["ban", -101]] },
+    ]);
+    const { host } = contextAssembly({
+        messages: [{ chatId: "u", data: "Question" }],
+        db: { bias: preset.bias },
+    });
+    const result = await assemblePrompt(host, {
+        chatAdditonalTokens: 3,
+        continue: false,
+        generationId: "bias",
+        stageTimings: { stage1Duration: 0, stage2Duration: 0 },
+    });
+    expect(result).toMatchObject({
+        type: "prompt",
+        biases: [
+            ["hello", 5],
+            ["ban", -101],
+        ],
+    });
 });
 
 describe("assemblePrompt final token recheck", () => {

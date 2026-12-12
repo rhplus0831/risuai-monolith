@@ -215,6 +215,7 @@ export const languageEnglish = {
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
         noData: "The file is invalid, or its data is corrupted.",
+        invalidBias: 'Bias import failed. Use a JSON array of text and number pairs, such as [["hello", 5]].',
         unsupportedPreset:
             "This preset file is from an unsupported version or is not a prompt preset. Nothing was imported.",
         cardAssetsUnavailable:
