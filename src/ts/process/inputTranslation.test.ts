@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSendKeyMode, type SendKeyMode } from "../../../shared/database.ts";
-import {
-    createInputTranslation,
-    handleMainComposerKeydown,
-    handleTranslationComposerKeydown,
-    type InputTranslationField,
-} from "./inputTranslation.svelte";
+import { createInputTranslation, handleComposerKeydown, type InputTranslationField } from "./inputTranslation.svelte";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -202,15 +197,19 @@ it("resolves the device's send shortcut and falls back to the legacy setting ind
 });
 
 describe.each([
-    { composer: "main", handle: handleMainComposerKeydown },
-    { composer: "translation", handle: handleTranslationComposerKeydown },
-])("$composer composer keyboard shortcuts", ({ composer, handle }) => {
+    { device: "desktop", mobile: false },
+    { device: "mobile", mobile: true },
+])("$device composer keyboard shortcuts", ({ mobile }) => {
+    const otherDevice = mobile ? { sendKeyDesktop: "buttonOnly" as const } : { sendKeyMobile: "buttonOnly" as const };
+
     it.each([
         ["enter", [true, true, true, false, false]],
         ["ctrlEnter", [false, true, true, false, false]],
         ["shiftEnter", [false, false, false, true, false]],
         ["buttonOnly", [false, false, false, false, false]],
-    ] satisfies [SendKeyMode, boolean[]][])("handles %s outside IME composition", (sendKeyMode, expected) => {
+    ] satisfies [SendKeyMode, boolean[]][])("handles %s outside IME composition", (mode, expected) => {
+        const ui = mobile ? { ...otherDevice, sendKeyMobile: mode } : { ...otherDevice, sendKeyDesktop: mode };
+        const sendKeyMode = resolveSendKeyMode(ui, mobile);
         const modifiers = [{}, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }];
         for (const [index, modifier] of modifiers.entries()) {
             for (const isComposing of [false, true]) {
@@ -221,7 +220,7 @@ describe.each([
                     ...modifier,
                 });
                 const options = { sendKeyMode, send: vi.fn(), reroll: vi.fn() };
-                handle(event, options);
+                handleComposerKeydown(event, options);
                 const sends = !isComposing && expected[index];
                 expect(options.send).toHaveBeenCalledTimes(sends ? 1 : 0);
                 expect(event.defaultPrevented).toBe(sends);
@@ -235,11 +234,12 @@ describe.each([
         { signal: "keyCode 229", init: { keyCode: 229 } },
     ])("ignores send and reroll during $signal without preventing default", ({ init }) => {
         for (const sendWithEnter of [true, false]) {
+            const sendKeyMode = resolveSendKeyMode({ ...otherDevice, sendWithEnter }, mobile);
             for (const shortcut of [{ key: "Enter" }, { key: "Enter", shiftKey: true }, { key: "m", ctrlKey: true }]) {
                 const event = new KeyboardEvent("keydown", { ...shortcut, ...init, cancelable: true });
                 const preventDefault = vi.spyOn(event, "preventDefault");
-                const options = { sendWithEnter, send: vi.fn(), reroll: vi.fn() };
-                handle(event, options);
+                const options = { sendKeyMode, send: vi.fn(), reroll: vi.fn() };
+                handleComposerKeydown(event, options);
                 expect(options.send).not.toHaveBeenCalled();
                 expect(options.reroll).not.toHaveBeenCalled();
                 expect(preventDefault).not.toHaveBeenCalled();
@@ -248,20 +248,21 @@ describe.each([
         }
     });
 
-    it("preserves send settings, Shift handling, and Ctrl+M outside composition", () => {
+    it("uses the legacy setting for Shift handling and keeps Ctrl+M outside composition", () => {
         for (const sendWithEnter of [true, false]) {
+            const sendKeyMode = resolveSendKeyMode({ ...otherDevice, sendWithEnter }, mobile);
             for (const shiftKey of [false, true]) {
                 const event = new KeyboardEvent("keydown", { key: "Enter", shiftKey, cancelable: true });
-                const options = { sendWithEnter, send: vi.fn(), reroll: vi.fn() };
-                handle(event, options);
-                const sends = composer === "main" ? sendWithEnter !== shiftKey : sendWithEnter && !shiftKey;
+                const options = { sendKeyMode, send: vi.fn(), reroll: vi.fn() };
+                handleComposerKeydown(event, options);
+                const sends = sendWithEnter !== shiftKey;
                 expect(options.send).toHaveBeenCalledTimes(sends ? 1 : 0);
                 expect(options.reroll).not.toHaveBeenCalled();
                 expect(event.defaultPrevented).toBe(sends);
             }
             const event = new KeyboardEvent("keydown", { key: "m", ctrlKey: true, cancelable: true });
-            const options = { sendWithEnter, send: vi.fn(), reroll: vi.fn() };
-            handle(event, options);
+            const options = { sendKeyMode, send: vi.fn(), reroll: vi.fn() };
+            handleComposerKeydown(event, options);
             expect(options.send).not.toHaveBeenCalled();
             expect(options.reroll).toHaveBeenCalledTimes(1);
             expect(event.defaultPrevented).toBe(true);

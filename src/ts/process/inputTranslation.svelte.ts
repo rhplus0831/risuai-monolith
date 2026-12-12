@@ -157,8 +157,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 }
 
 type ComposerKeydownOptions = {
-    sendWithEnter?: boolean;
-    sendKeyMode?: SendKeyMode;
+    sendKeyMode: SendKeyMode;
     send: () => unknown;
     reroll: () => unknown;
 };
@@ -176,39 +175,12 @@ function sendsOnEnter(event: KeyboardEvent, mode: SendKeyMode): boolean {
     }
 }
 
-/**
- * The main composer uses `sendKeyMode`, falling back to Enter with `sendWithEnter` and Shift+Enter
- * without it. Ctrl+M rerolls. Skipped while an IME composes (`isImeComposing`), with no
- * `preventDefault`, so the IME keeps the key.
- */
-export function handleMainComposerKeydown(event: KeyboardEvent, options: ComposerKeydownOptions) {
+/** All three composers use the resolved device shortcut and Ctrl+M. Leave composing keys to the IME. */
+export function handleComposerKeydown(event: KeyboardEvent, options: ComposerKeydownOptions) {
     if (isImeComposing(event)) {
         return;
     }
-    const mode = options.sendKeyMode ?? (options.sendWithEnter === false ? "shiftEnter" : "enter");
-    if (event.key.toLocaleLowerCase() === "enter" && sendsOnEnter(event, mode)) {
-        options.send();
-        event.preventDefault();
-    }
-    if (event.key.toLocaleLowerCase() === "m" && event.ctrlKey) {
-        options.reroll();
-        event.preventDefault();
-    }
-}
-
-/**
- * The translation composer uses the same explicit modes as the main composer. Without `sendKeyMode`,
- * Enter without Shift sends only with `sendWithEnter` (no Shift+Enter send without it). Ctrl+M rerolls. Skipped while an IME composes, as `handleMainComposerKeydown` is.
- */
-export function handleTranslationComposerKeydown(event: KeyboardEvent, options: ComposerKeydownOptions) {
-    if (isImeComposing(event)) {
-        return;
-    }
-    const sends =
-        options.sendKeyMode === undefined
-            ? options.sendWithEnter && !event.shiftKey
-            : sendsOnEnter(event, options.sendKeyMode);
-    if (event.key.toLocaleLowerCase() === "enter" && sends) {
+    if (event.key.toLocaleLowerCase() === "enter" && sendsOnEnter(event, options.sendKeyMode)) {
         options.send();
         event.preventDefault();
     }

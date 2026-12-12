@@ -74,9 +74,3 @@ export function chatStageOf(map: ReadonlyMap<string, JobStage>, ref: ChatRef): G
     }
     return stage;
 }
-
-/** Clears every job stage and retry count for test isolation. */
-export function resetJobStagesForTests(): void {
-    stages.set(new Map());
-    retries.set(new Map());
-}

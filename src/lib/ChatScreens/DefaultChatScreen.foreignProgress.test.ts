@@ -41,7 +41,8 @@ for (const child of [
 import { language } from "src/lang";
 import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
-import { dropJobStage, resetJobStagesForTests, setJobStage } from "src/ts/process/jobStages";
+import { dropJobStage, setJobStage } from "src/ts/process/jobStages";
+import { resetJobStages } from "src/ts/process/tests/resetJobStages";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { isLocalSend } from "src/ts/process/localSends";
 import { selectChat } from "src/ts/storage/chatStore.svelte";
@@ -81,7 +82,7 @@ beforeEach(async () => {
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);
     Object.defineProperty(navigator, "locks", { value: createFakeLockManager(), configurable: true });
     resetGenerationProgress();
-    resetJobStagesForTests();
+    resetJobStages();
     resetChatStatusForTests();
     followedJobs.set(new Map());
     installFlatDatabaseWithChats({
@@ -184,7 +185,7 @@ afterEach(async () => {
     await settle(pageDraftJournal().close());
     target?.remove();
     resetGenerationProgress();
-    resetJobStagesForTests();
+    resetJobStages();
     resetChatStatusForTests();
     followedJobs.set(new Map());
     vi.clearAllTimers();

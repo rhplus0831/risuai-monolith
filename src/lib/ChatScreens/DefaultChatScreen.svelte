@@ -157,11 +157,7 @@
         GenerationBlockedError,
         refreshStaleChat,
     } from "src/ts/storage/resourceSync.svelte";
-    import {
-        createInputTranslation,
-        handleMainComposerKeydown,
-        handleTranslationComposerKeydown,
-    } from "src/ts/process/inputTranslation.svelte";
+    import { createInputTranslation, handleComposerKeydown } from "src/ts/process/inputTranslation.svelte";
     import { processMultiCommand } from "src/ts/process/command";
     import { postChatFile } from "src/ts/process/files/multisend";
     import { getInlayMedia, getInlayObjectUrl } from "src/ts/process/files/inlays";
@@ -2653,8 +2649,7 @@
                         oncompositionstart={() => inputTranslation.compositionStart("main")}
                         oncompositionend={() => inputTranslation.compositionEnd("main")}
                         onkeydown={(e) =>
-                            handleMainComposerKeydown(e, {
-                                sendWithEnter: settings.ui.sendWithEnter,
+                            handleComposerKeydown(e, {
                                 sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                 send: sendTranslated,
                                 reroll,
@@ -3047,8 +3042,7 @@
                             bind:value={composer.draft}
                             bind:this={inputDraftEle}
                             onkeydown={(event) =>
-                                handleTranslationComposerKeydown(event, {
-                                    sendWithEnter: settings.ui.sendWithEnter,
+                                handleComposerKeydown(event, {
                                     sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                     send: () => {
                                         if (!draftSendDisabled) void sendDraftMessage();
@@ -3081,8 +3075,7 @@
                         oncompositionstart={() => inputTranslation.compositionStart("translation")}
                         oncompositionend={() => inputTranslation.compositionEnd("translation")}
                         onkeydown={(e) =>
-                            handleTranslationComposerKeydown(e, {
-                                sendWithEnter: settings.ui.sendWithEnter,
+                            handleComposerKeydown(e, {
                                 sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
                                 send: sendTranslated,
                                 reroll,
