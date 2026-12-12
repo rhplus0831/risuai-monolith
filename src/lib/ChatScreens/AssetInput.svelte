@@ -1,7 +1,8 @@
 <script lang="ts">
     import { untrack } from "svelte";
     import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
-    import { characterList, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+    import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+    import { effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
     import { FileMusicIcon, PlusIcon } from "@lucide/svelte";
     import { alertError } from "src/ts/alert";
     import { savePickedFiles } from "src/ts/storage/assetQueue";
@@ -13,8 +14,8 @@
 
     /**
      * A character's additional assets as a picker (`onSelect` gets the picked row), with search and paging reset per
-     * character. Adding saves the picked files with `savePickedFiles` and, once all are saved, appends every row in
-     * one write to the character found again by id; a failed save alerts and adds none.
+     * character. Only a chat following the head can add stickers. After saving all files, append every row
+     * to the same head in one write. A failed save alerts and adds none.
      */
 
     interface Props {
@@ -23,6 +24,34 @@
     }
 
     const { currentCharacter, onSelect }: Props = $props();
+
+    // A pinned chat can display the head while its snapshot loads or is unavailable.
+    function uploadTarget() {
+        const state = effectiveCharacterState();
+        if (state.state === "head" && state.character === currentCharacter && state.character.type === "character") {
+            return state.character;
+        }
+    }
+
+    async function addAssets() {
+        const head = uploadTarget();
+        if (!head) return;
+        const files = await selectMultipleFileHandles(["png", "webp", "mp4", "mp3", "gif"]);
+        if (!files.length || uploadTarget() !== head) return;
+        const extension = (file: File) => file.name.split(".").pop().toLowerCase();
+        let keys: string[];
+        try {
+            keys = await savePickedFiles(files, extension);
+        } catch (error) {
+            alertError(error);
+            return;
+        }
+        if (uploadTarget() !== head) return;
+        head.additionalAssets = [
+            ...(head.additionalAssets ?? []),
+            ...files.map((file, i): [string, string, string] => [file.name, keys[i], extension(file)]),
+        ];
+    }
 
     // Search and paging reset per character; each query starts at the first page of matches.
     const ownerId = $derived(currentCharacter.chaId);
@@ -54,45 +83,14 @@
 
 {#if currentCharacter.type === "character"}
     <div class="flex items-center w-full">
-        <button
-            class="hover:text-green-500 bg-textcolor2 flex justify-center items-center w-16 h-16 m-1 rounded-md"
-            onclick={async () => {
-                if (currentCharacter.type === "character") {
-                    // The character this was opened for, found again after each await.
-                    const chaId = currentCharacter.chaId;
-                    const target = () => {
-                        const found = characterList().find((entry) => entry?.chaId === chaId);
-                        return found?.type === "character" ? found : undefined;
-                    };
-                    const da = await selectMultipleFileHandles(["png", "webp", "mp4", "mp3", "gif"]);
-                    if (!target()) {
-                        return;
-                    }
-                    target().additionalAssets = target().additionalAssets ?? [];
-                    if (da.length === 0) {
-                        return;
-                    }
-                    const extension = (f: File) => f.name.split(".").pop().toLowerCase();
-                    let keys: string[];
-                    try {
-                        keys = await savePickedFiles(da, extension);
-                    } catch (error) {
-                        alertError(error);
-                        return;
-                    }
-                    const char = target();
-                    if (char) {
-                        // The list is immutable: appended to the latest one, replaced whole.
-                        char.additionalAssets = [
-                            ...(char.additionalAssets ?? []),
-                            ...da.map((f, i): [string, string, string] => [f.name, keys[i], extension(f)]),
-                        ];
-                    }
-                }
-            }}
-        >
-            <PlusIcon />
-        </button>
+        {#if uploadTarget()}
+            <button
+                class="hover:text-green-500 bg-textcolor2 flex justify-center items-center w-16 h-16 m-1 rounded-md"
+                onclick={addAssets}
+            >
+                <PlusIcon />
+            </button>
+        {/if}
         <TextInput className="m-1 min-w-0 flex-1" placeholder={language.search} bind:value={assetQuery} />
     </div>
     {#if matchedAssets?.length === 0}

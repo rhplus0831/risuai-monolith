@@ -237,6 +237,8 @@ files. Both document the dispatch to the card, preset and module importers.
 
 - The `CharConfig.svelte` contract states the save-then-append rule that its pickers, `addCharEmotion`, `ModuleMenu` and
   `AssetInput` share.
+- `AssetInput` offers uploads only while the chat follows the head, rechecking after picking and saving. A pinned chat
+  can select its existing stickers. The head shown while a snapshot loads is also read-only here.
 - `ModuleMenu` uses `captureModule` before picking regex, lore or assets. The captured identity must still match when
   applying the import, including after a batch asset save.
 

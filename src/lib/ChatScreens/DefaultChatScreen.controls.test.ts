@@ -46,6 +46,94 @@ type Composer = Awaited<ReturnType<typeof mountComposer>>;
 const navButton = (ui: Composer, label: string) => ui.target.querySelector(`[data-chat-nav] [aria-label="${label}"]`);
 const navRef = { chaId: "c", chatId: "a" };
 
+async function stickerPicker() {
+    const ui = await mountComposer({
+        configureCharacter: (character) => {
+            character.additionalAssets = [["Latest", "latest.mp3", "mp3"]];
+            character.versions = [{ id: "v1", label: "Earlier", createdAt: 1 }];
+        },
+    });
+    io.server!.set("characterVersions", "v1", {
+        id: "v1",
+        characterId: "c",
+        label: "Earlier",
+        createdAt: 1,
+        card: {
+            name: "Earlier",
+            creatorNotes: "",
+            alternateGreetings: [],
+            additionalAssets: [["Archived", "archived.mp3", "mp3"]],
+        },
+    });
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { setChatMeta } = await import("src/ts/storage/chatStore.svelte");
+    const { selectedCharacter } = await import("src/ts/storage/characterStore.svelte");
+    const pick = vi.spyOn(await import("src/ts/util"), "selectMultipleFileHandles");
+    const save = vi.spyOn(await import("src/ts/storage/assetQueue"), "savePickedFiles");
+    settings.ui.useChatSticker = true;
+    flushSync();
+    ui.click(ui.target.querySelector("svg.lucide-laugh")!.parentElement);
+    const add = () =>
+        ui.target
+            .querySelector(`input[placeholder="${language.search}"]`)!
+            .parentElement!.querySelector("button:has(.lucide-plus)");
+    const pin = (id?: string) => {
+        if (id) setChatMeta(navRef, { characterVersionId: id });
+        else setChatMeta(navRef, {}, ["characterVersionId"]);
+        flushSync();
+    };
+    const head = selectedCharacter();
+    if (head?.type !== "character") throw new Error("Expected a character for the sticker picker");
+    return { ...ui, add, pin, pick, save, head };
+}
+
+it("offers uploads only for the head and still inserts stickers from a pinned version", async () => {
+    const ui = await stickerPicker();
+    const { loadCharacterVersion } = await import("src/ts/storage/characterVersions.svelte");
+    expect(ui.add()).not.toBeNull();
+    ui.pin("missing");
+    expect.soft(ui.add()).toBeNull();
+    await drive(loadCharacterVersion("v1"));
+    ui.pin("v1");
+    expect.soft(ui.add()).toBeNull();
+    const sticker = [...ui.target.querySelectorAll("button")].find(
+        (button) => button.textContent.trim() === "Archived",
+    );
+    ui.click(sticker ?? null);
+    expect(ui.input().value).toContain("{{audio::Archived}}");
+    ui.pin();
+    ui.pick.mockResolvedValueOnce([new File(["file"], "new.mp3")]);
+    ui.save.mockResolvedValueOnce(["uploaded"]);
+    ui.click(ui.add());
+    await until(() => ui.head.additionalAssets?.length === 2);
+    expect(ui.head.additionalAssets).toEqual([
+        ["Latest", "latest.mp3", "mp3"],
+        ["new.mp3", "uploaded", "mp3"],
+    ]);
+});
+
+it.each(["pick", "save"])("cancels a sticker addition when the chat is pinned during %s", async (phase) => {
+    const ui = await stickerPicker();
+    const { deferred } = await import("src/ts/storage/tests/fakeResourceServer");
+    const pending = deferred();
+    ui.pick.mockImplementationOnce(async () => {
+        if (phase === "pick") await pending.promise;
+        return [new File(["file"], "new.mp3")];
+    });
+    ui.save.mockImplementationOnce(async () => {
+        if (phase === "save") await pending.promise;
+        return ["uploaded"];
+    });
+    ui.click(ui.add());
+    await until(() => ui[phase].mock.calls.length === 1);
+    ui.pin("missing");
+    pending.resolve();
+    await tick();
+    await tick();
+    if (phase === "pick") expect(ui.save).not.toHaveBeenCalled();
+    expect(ui.head.additionalAssets).toEqual([["Latest", "latest.mp3", "mp3"]]);
+});
+
 function navViewport(ui: Composer) {
     const scroller = ui.target.querySelector<HTMLElement>(".default-chat-screen")!;
     scroller.getBoundingClientRect = () => new DOMRect(0, 100, 100, 100);
