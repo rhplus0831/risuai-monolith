@@ -2720,27 +2720,20 @@ function sanitizeSummaryContent(content: string): string {
 
 /**
  * One summary of `oaiMessages` (a window, or the recent chats of the similarity correction): inlay
- * tokens become `[Image]`, the preset's (re)summarization prompt goes through `host.parseChatML`
+ * tokens become `[Image]`, the preset's summarization prompt goes through `host.parseChatML`
  * before `{{slot}}` expands, and the job's `memory` request answers. `<Thoughts>` blocks are stripped. An
  * empty answer throws. A local summarization model (anything but `subModel`) throws
  * `LOCAL_SUMMARIZATION_UNSUPPORTED`.
  */
-export async function summarize(
-    host: MemoryHost,
-    oaiMessages: readonly OpenAIChat[],
-    isResummarize: boolean = false,
-): Promise<string> {
+async function summarize(host: MemoryHost, oaiMessages: readonly OpenAIChat[]): Promise<string> {
     const settings = getCurrentHypaV3Preset(host).settings;
 
     const strMessages = oaiMessages.map((chat) => `${chat.role}: ${sanitizeSummaryContent(chat.content)}`).join("\n");
 
-    const summarizationPrompt = isResummarize
-        ? settings.reSummarizationPrompt.trim() === ""
-            ? "Re-summarize this summaries."
-            : settings.reSummarizationPrompt
-        : settings.summarizationPrompt.trim() === ""
-          ? "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
-          : settings.summarizationPrompt;
+    const summarizationPrompt =
+        settings.summarizationPrompt.trim() === ""
+            ? "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+            : settings.summarizationPrompt;
 
     const formated = summaryMessages(summarizationPrompt, strMessages, host.parseChatML);
 

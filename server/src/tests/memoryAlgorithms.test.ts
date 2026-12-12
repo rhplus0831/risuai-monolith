@@ -1403,7 +1403,7 @@ describe("what the server adds to the algorithms", () => {
             {
                 ...scenario,
                 settings: { supaMemoryPrompt: prompt },
-                preset: { ...scenario.preset, summarizationPrompt: prompt },
+                preset: { ...scenario.preset, summarizationPrompt: prompt, reSummarizationPrompt: "Merge summaries." },
             },
             { parseChatML: (frame) => parseChatML(frame, risuChatParser) },
         );
