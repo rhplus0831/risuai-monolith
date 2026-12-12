@@ -44,27 +44,37 @@ describe("translateStackTrace", () => {
         vi.unstubAllGlobals();
     });
 
-    it("returns translated stack frames when sourcemaps resolve", async () => {
+    it("maps each generated position and leaves an unmapped frame in order", async () => {
         fetchMock.mockResolvedValue({
             ok: true,
             json: async () => ({}),
         });
-        originalPositionFor.mockReturnValue({
-            source: "src/lib/Others/AlertComp.svelte",
-            line: 214,
-            column: 15,
-            name: "loadTranslatedTrace",
+        originalPositionFor.mockImplementation(({ line, column }) => {
+            if (line === 10 && column === 15) {
+                return { source: "src/lib/Others/AlertComp.svelte", line: 214, column: 8, name: "loadTranslatedTrace" };
+            }
+            if (line === 27 && column === 4) {
+                return { source: "src/ts/alert.ts", line: 72, column: 11, name: null };
+            }
+            return { source: null, line: null, column: null, name: null };
         });
 
         const result = await translateStackTrace(`Error: boom
-    at loadTranslatedTrace (http://localhost:4173/assets/index-abc123.js:10:15)`);
+    at a (http://localhost:4173/assets/index-abc123.js:10:15)
+    at unmapped (http://localhost:4173/assets/index-abc123.js:10:19)
+    at b (http://localhost:4173/assets/index-abc123.js:27:4)`);
 
         expect(result).toEqual({
             stackTrace: `Error: boom
-    at loadTranslatedTrace (src/lib/Others/AlertComp.svelte:214:15)`,
+    at loadTranslatedTrace (src/lib/Others/AlertComp.svelte:214:8)
+    at unmapped (http://localhost:4173/assets/index-abc123.js:10:19)
+    at src/ts/alert.ts:72:11`,
             didTranslate: true,
         });
-        expect(fetchMock).toHaveBeenCalledWith("http://localhost:4173/assets/index-abc123.js.map", expect.any(Object));
+        expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+            "http://localhost:4173/assets/index-abc123.js.map",
+            expect.any(Object),
+        );
         expect(destroy).toHaveBeenCalledTimes(1);
     });
 

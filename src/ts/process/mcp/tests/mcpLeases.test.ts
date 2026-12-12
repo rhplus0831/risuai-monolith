@@ -337,36 +337,30 @@ it("shares a failed connection across simultaneous discoveries and retries on th
     expect(fakes.byUrl(X)).toHaveLength(2);
 });
 
-it("destroys a cancelled discovery client and never installs its late handshake in the registry", async () => {
-    let release!: () => void;
-    fakes.FakeClient.handshakeGates.set(
-        X,
-        new Promise<void>((resolve) => {
-            release = resolve;
-        }),
-    );
-    const controller = new AbortController();
-    const reason = new Error("discovery cancelled");
-    let failure: unknown;
-    const discovery = mcp.getMCPTools(undefined, refA, undefined, controller.signal).catch((error) => {
-        failure = error;
-    });
-    try {
-        await settleMicrotasks();
-        const [x] = live(X);
-        expect(x).toBeDefined();
-        controller.abort(reason);
-        await settleMicrotasks();
-        expect(failure).toBe(reason);
-        expect(x.destroyed).toBe(true);
-        release();
-        await discovery;
-        expect(mcp.MCPs[X]).toBeUndefined();
-    } finally {
-        release();
-        await discovery;
-    }
-});
+it.each(["before the answer", "as the answer arrives"])(
+    "retires a discovery client without publishing it when cancelled %s",
+    async (when) => {
+        let release!: () => void;
+        fakes.FakeClient.handshakeGates.set(X, new Promise<void>((resolve) => (release = resolve)));
+        const started = new Promise<void>((resolve) => (fakes.FakeClient.handshakeStarted = resolve));
+        const controller = new AbortController();
+        const reason = new Error("discovery cancelled");
+        const discovery = mcp.getMCPTools(undefined, refA, undefined, controller.signal);
+        try {
+            await started;
+            const [x] = live(X);
+            // When the answer wins the gate, cancellation still precedes the registry continuation.
+            if (when === "as the answer arrives") release();
+            controller.abort(reason);
+            await expect(Promise.race([discovery, settleMicrotasks()])).rejects.toBe(reason);
+            expect(mcp.MCPs[X]).toBeUndefined();
+            expect(x.destroyed).toBe(true);
+        } finally {
+            release();
+            await Promise.allSettled([discovery]);
+        }
+    },
+);
 
 it("does not start a directory picker if cancelled while the tab client is dynamically imported", async () => {
     let release!: () => void;

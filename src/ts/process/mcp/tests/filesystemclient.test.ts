@@ -387,6 +387,16 @@ describe("filesystem image reads", () => {
         if (answer.type === "text") expect(answer.text).toContain("5 MiB");
     });
 
+    it("reports a converted bitmap over 5 MiB as text even when the original is small", async () => {
+        const png = Buffer.alloc(5 * 1024 * 1024 + 1);
+        png.set(Buffer.from("89504e470d0a1a0a", "hex"));
+        vi.spyOn(compression, "doLossyCompression").mockResolvedValueOnce(png);
+        const { client } = await openClient({ "icon.bmp": new File(["BM"], "icon.bmp") });
+        const [answer] = await client.callTool("fs_read_file", { path: "icon.bmp" });
+        expect(answer.type).toBe("text");
+        if (answer.type === "text") expect(answer.text).toContain("Converted image exceeds the 5 MiB limit");
+    });
+
     it("returns a 128 KiB image as raw base64 with its original MIME type", async () => {
         const bytes = new Uint8Array(128 * 1024).fill(0xff);
         bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
