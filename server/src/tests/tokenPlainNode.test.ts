@@ -1,10 +1,10 @@
 // @vitest-environment node
 /** @module-tag slow */
-import { spawn } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, describe, it } from "vitest";
 import { TOKENIZER_FAMILIES, type TokenizerFamily } from "../prompt/tokenizers/index.ts";
+import { runNode } from "./plainNode.ts";
 import {
     type FixtureRecord,
     fixture,
@@ -32,35 +32,9 @@ function makeImageLayoutRoot(): string {
     return root;
 }
 
-/** Runs a script with plain `node` (no flags, no `NODE_OPTIONS`) and returns its exit and output. */
-async function runNode(
-    args: string[],
-    cwd: string,
-    signal?: AbortSignal,
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
-    const env = { ...process.env };
-    delete env.NODE_OPTIONS;
-    const child = spawn(process.execPath, args, {
-        cwd,
-        env,
-        signal,
-        killSignal: "SIGKILL",
-        stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const code = await new Promise<number | null>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", resolve);
-    });
-    return { code, stdout, stderr };
-}
 describe.concurrent("plain Node", () => {
-    it("loads every family cold and concurrently on two sets from an image-layout root, then encodes as the browser", async ({
-        expect,
-    }) => {
+    it("loads every family cold and concurrently on two sets from an image-layout root, then encodes as the browser", async (context) => {
+        const { expect } = context;
         // A fresh process: nothing warmed the module or the wasm binding, and Vitest's module
         // resolution (its `browser` condition) is not in the way.
         const root = makeImageLayoutRoot();
@@ -99,7 +73,7 @@ console.log(JSON.stringify(out));
 `,
         );
         const texts = Object.fromEntries(SHORT_TEXT_NAMES.map((name) => [name, materialize(fixture.texts[name])]));
-        const result = await runNode([script, root, JSON.stringify(texts)], root);
+        const result = await runNode([script, root, JSON.stringify(texts)], root, context);
         expect(result.code, result.stderr).toBe(0);
         const lines = result.stdout.trim().split("\n");
         const sets = JSON.parse(lines[lines.length - 1]) as Record<string, Record<string, FixtureRecord>>[];
@@ -120,7 +94,8 @@ console.log(JSON.stringify(out));
         }
     }, 120_000);
 
-    it("counts every family's smoke strings in a worker and exits without dispose", async ({ expect, signal }) => {
+    it("counts every family's smoke strings in a worker and exits without dispose", async (context) => {
+        const { expect } = context;
         const root = makeImageLayoutRoot();
         const script = path.join(root, "worker.mjs");
         writeFileSync(
@@ -145,7 +120,7 @@ console.log(JSON.stringify(counts));
         );
         const texts = Object.fromEntries(SHORT_TEXT_NAMES.map((name) => [name, materialize(fixture.texts[name])]));
         const families = Object.keys(fixture.families);
-        const result = await runNode([script, JSON.stringify(families), JSON.stringify(texts)], root, signal);
+        const result = await runNode([script, JSON.stringify(families), JSON.stringify(texts)], root, context);
         expect(result.code, result.stderr).toBe(0);
         const counts = JSON.parse(result.stdout.trim());
         for (const family of families) {
@@ -158,10 +133,9 @@ console.log(JSON.stringify(counts));
         }
     }, 120_000);
 
-    it("the loadAll entry reports every family with the browser's counts and exits 0 from the repository root", async ({
-        expect,
-    }) => {
-        const result = await runNode([path.join(TOKENIZERS_DIR, "loadAll.ts"), REPO_ROOT], REPO_ROOT);
+    it("the loadAll entry reports every family with the browser's counts and exits 0 from the repository root", async (context) => {
+        const { expect } = context;
+        const result = await runNode([path.join(TOKENIZERS_DIR, "loadAll.ts"), REPO_ROOT], REPO_ROOT, context);
         expect(result.code, result.stderr).toBe(0);
         const report = JSON.parse(result.stdout) as { families: Record<string, unknown>[]; rssMB: number };
         expect(report.families.map((family) => family.family)).toEqual(TOKENIZER_FAMILIES);
@@ -177,11 +151,10 @@ console.log(JSON.stringify(counts));
         expect(report.rssMB).toBeGreaterThan(0);
     }, 120_000);
 
-    it("the loadAll entry reports the families whose payload is missing and exits 1, the others still counted", async ({
-        expect,
-    }) => {
+    it("the loadAll entry reports the families whose payload is missing and exits 1, the others still counted", async (context) => {
+        const { expect } = context;
         const root = makeTempRoot();
-        const result = await runNode([path.join(TOKENIZERS_DIR, "loadAll.ts")], root);
+        const result = await runNode([path.join(TOKENIZERS_DIR, "loadAll.ts")], root, context);
         expect(result.code, result.stderr).toBe(1);
         const report = JSON.parse(result.stdout) as { families: Record<string, unknown>[] };
         const byFamily = new Map(report.families.map((entry) => [entry.family as TokenizerFamily, entry]));
