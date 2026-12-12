@@ -159,6 +159,26 @@ describe("postChatFile with inlays", () => {
         expect(alertError).not.toHaveBeenCalled();
     });
 
+    it("stores picked media with mixed-case extensions and preserves the selected filenames", async () => {
+        const { postChatFile } = await import("../multisend");
+        vi.mocked(util.selectMultipleFile).mockRestore();
+        const pending = postChatFile("attachment query");
+        const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+        const files = [new File(["photo"], "IMG_0001.JPG"), new File(["audio"], "Track.01.Mp3")];
+        Object.defineProperty(input, "files", { value: files });
+        input.dispatchEvent(new Event("change"));
+
+        const results = await pending;
+        const inlays = results.map(
+            (result) => result.type === "asset" && server.data<InlayResource>("inlays", result.data),
+        );
+        expect(inlays).toMatchObject([
+            { type: "image", name: "IMG_0001.JPG", ext: "png" },
+            { type: "audio", name: "Track.01.Mp3", ext: "mp3" },
+        ]);
+        expect(alertError).not.toHaveBeenCalled();
+    });
+
     it("reports a pasted image write failure and resolves without an attachment", async () => {
         const { postChatFile } = await import("../multisend");
         const error = new Error("Image upload failed");

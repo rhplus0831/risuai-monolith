@@ -297,9 +297,9 @@ export async function postChatFile(
         const results: postFileResult[] = [];
 
         for (const file of files) {
-            const extention = file.name.split(".").at(-1);
+            const extension = file.name.split(".").at(-1)?.toLowerCase();
 
-            switch (extention) {
+            switch (extension) {
                 case "po": {
                     await sendPofile(
                         {

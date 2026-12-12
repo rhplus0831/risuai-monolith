@@ -735,7 +735,9 @@ describe("postInlayAsset", () => {
         ];
         await fc.assert(
             fc.asyncProperty(
-                fc.string({ minLength: 1, maxLength: 10 }).filter((ext) => !supported.includes(ext)),
+                fc
+                    .string({ minLength: 1, maxLength: 10 })
+                    .filter((ext) => !ext.includes(".") && !supported.includes(ext.toLowerCase())),
                 async (ext) => {
                     expect(await I.postInlayAsset({ name: `file.${ext}`, data: new Uint8Array([0x00]) })).toBeNull();
                 },

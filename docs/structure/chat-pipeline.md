@@ -250,6 +250,8 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Attachment and autopilot sends
 
+- `postChatFile` and `postInlayAsset` match extensions case-insensitively and preserve the selected or pasted filename.
+  Use the [file picker](global-api.md#utilts) extension format for the offered types.
 - `postChatFile` pins the captured chat across the picker and all PO files. `sendPofile` rechecks its owner after each
   send. It loads a tail window, including when the held window is detached from the tail, without loading older history.
   A PO file downloads once after every entry succeeds. The parser accepts blank lines and EOF as boundaries, preserves
