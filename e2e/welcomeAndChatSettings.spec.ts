@@ -1,6 +1,6 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { expect, test, type BrowserContext, type Page } from "./fixtures";
+import { expect, settle, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
 import { isolateContext, openApp } from "../util/playwright/stack.mjs";
 
@@ -130,6 +130,8 @@ const views = (page: Page) =>
 /** Seeds a character with one chat, the selected model preset on the mock provider, and the given ui and memory fields, then opens the chat. */
 async function seedChat(s: Session, ui: Record<string, unknown>, memory: Record<string, unknown>) {
     await s.open();
+    // On a fresh stack the first-boot UI defaults can still be saving when the app opens.
+    await settle(s.page);
     const uiRecord = (await s.api("/api/resources/ui/main")).body;
     s.setEpoch(uiRecord.epoch);
     const memoryRecord = (await s.api("/api/resources/memoryTranslateMedia/main")).body;
