@@ -39,8 +39,13 @@ synchronous transaction. They count one store write when rows change and leave t
 
 - Add and replace recheck the event marks and claims at commit. Replace uses a fresh chapter ID so a stale removal of
   the replaced chapter leaves its successor alone.
-- Cost preview and batch creation share `chapterUnits` and the store's `claimedEventIds`. Like chapter writes they honor
-  ID claims in malformed stored chapters. [The chapter call](writer.md#the-chapter-call)
+- Cost preview and batch creation share `chapterPlan` and `plannedUnits`. The store's `claimedEventIds` accounts for
+  claims even in malformed stored chapters. TEMP triggers maintain `memory_chapter_claims` on this connection.
+  `refreshClaims` rebuilds it after an external commit.
+- `makeChapters` in `server/src/prompt/memory/structured/chapters.ts` uses
+  `readRevision(chaId, chatId, { chapters: true })` with the chat revision and group size to decide when to replan. This
+  adds a connection and chapter change stamp to the memory token for internal comparisons only. See
+  [the chapter call](writer.md#the-chapter-call).
 - [Inherit](lifecycle.md#copies-and-branches) runs the table's `copy` in the `store.memory.write` transaction
   ([A memory write](#a-memory-write)). A [rebuild swap](rebuild.md#what-a-rebuild-keeps) remaps, deletes or keeps them
   by mode.
@@ -50,20 +55,12 @@ synchronous transaction. They count one store write when rows change and leave t
 
 ## State
 
-- `store.memory.appendRun` appends a settled auxiliary run under the current epoch. Its body owns the refusals, a
-  rebuild-held chat among them. It counts a snapshot write without moving an existing memory revision, chat revision, or
-  feed. The first append creates `memory_state` at revision 1 so native snapshot admission remains valid. Descending run
-  cursors continue through older rows after an append.
-
 ### Memory tables
 
-The tables sit in `data/resources.sqlite`, keyed by the chat's incarnation `chats.seq` with `ON DELETE CASCADE`, so a
-deleted and recreated chat inherits nothing. Routes still address a chat by `(characterId, chatId)`. The five record
-tables (`memory_pages`, `memory_events`, `memory_threads`, `memory_facts`, `memory_runs`) and `memory_state` are created
-when missing without a version change. The four core record tables and `memory_state` form the required snapshot group,
-while `memory_facts` forms an optional snapshot group (`walkMemoryFacts`) so older snapshots lacking it restore cleanly
-with empty facts; a partial group is refused. [A rebuild's staged tables](rebuild.md#state) are not of the group: no
-walk reads them.
+The tables in `data/resources.sqlite` use `chats.seq` with `ON DELETE CASCADE`, so a recreated chat inherits nothing.
+Routes address chats by `(characterId, chatId)`. Opening a store creates missing tables without a version change. The
+record tables have an autoincrement `seq`, a unique `(chatSeq, id)` pair, listed fields and `data` (the whole record as
+JSON).
 
 - `memory_state` (`chatSeq` primary key, `revision`, `adoptionDeclined`, `heldCandidates`) stores the chat's memory
   revision, [a person's decline](lifecycle.md#the-adoption-choice), and a bounded JSON list of held candidates. A change
@@ -78,29 +75,40 @@ walk reads them.
   `MEMORY_CHAPTERS_SQL`. The native snapshot walk checks its rows as an optional group of their own
   (`walkMemoryChapters`) and a native restore installs them; a snapshot without the table restores none. The
   upstream-compatible export omits them. See [Limitations](records.md#limitations) for what other copies carry.
-- `memory_run_rollups` (`chatSeq` primary key, `data`) holds a chat's usage totals of evicted run receipts.
-  `openMemoryRollups` creates it on first use. `pruneRunReceipts` rolls up older settled runs beyond `maxRunReceipts`
-  (500). It protects pending runs, the latest writer retry and recorded writer run, the five latest recorded or failed
-  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
-- TEMP triggers maintain patch candidates for the last chat checked over the cap. A chat switch or external commit
-  rebuilds them. One metadata walk is reusable for identical stored text up to 64 KiB.
-- Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
-  removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
-- `MEMORY_TABLE_COLUMNS` lists the columns of `memory_state`, `memory_pages`, `memory_events`, `memory_threads` and
-  `memory_runs`. `walkMemoryFacts` checks the optional `memory_facts` layout separately. Each of the five record tables
-  has an autoincrement `seq`, `chatSeq`, `id`, listed fields and `data` (the whole record as JSON), with a unique
-  `(chatSeq, id)` pair.
-- `readHealth` and `readUnsupportedPages` scan the page's embedded `$.sections`, `$.relationships` and `$.entries` for
-  `unsupported` flags. `readHealth` also counts `unsupportedFacts` on `memory_facts`. `readContentsHealth` collects
-  flagged page IDs in the same scan as the counts. When the combined charge exceeds the cap but live pages alone fit,
-  contents uses `readUnsupportedPages` for those IDs.
-- `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
-  `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
-  staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the
-  writer indexes' name hash, and the next open rebuilds them once.
+- `seq` records storage order. Upserts keep it. `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` install
+  `(chatSeq, seq)` indexes for cursor reads. `createRecordSet` also maintains partial run indexes on live and staged
+  tables. A new auxiliary kind changes the writer indexes' name hash and the next open rebuilds them.
+- `memoryStateLayout` accepts all or none of `memory_state`, `memory_pages`, `memory_events`, `memory_threads` and
+  `memory_runs` (`MEMORY_TABLE_COLUMNS`). `walkMemoryFacts` checks `memory_facts` separately, so older snapshots without
+  it restore empty facts. [Staged rebuild records](rebuild.md#state) stay out of the native restore.
 - A native restore keeps the memory revisions and stored `data`. `walkMemorySnapshot` derives listed columns from the
   record, even if a source column differs. `createMemoryStagingSink` and `copyStagedMemory` preserve storage order while
   assigning fresh record sequences and mapping chats to their live incarnations.
+
+### Receipts and rollups
+
+- `store.memory.appendRun` accepts settled auxiliary runs without prompts outside a rebuild. It counts a snapshot write
+  without moving the chat revision, feed or an existing memory revision. When absent, `memory_state` starts at
+  revision 1. Descending run cursors still reach older rows.
+- `pruneRunReceipts` retains `maxRunReceipts` (default 500) **in addition to** protected rows. Those include pending,
+  `retryable` or `active` runs, the latest writer retry and recorded writer run, the five latest recorded or failed
+  writer runs, and IDs in chat metadata or `pendingPatch.runId`.
+- `prepareReceiptProtection` reads `chatMetadata.meta` and reuses one scan for identical text up to 64 KiB. TEMP
+  triggers maintain patch candidates for the last chat checked over the cap. Switching chats or another connection's
+  commit requires a fresh scan.
+- Writes with runs, `appendRun`, a prompt prune and `replace` trigger receipt pruning. `openMemoryRollups` creates
+  `memory_run_rollups` to hold usage totals for evicted runs by chat. `replace` resets prior totals, as does a clear or
+  run removal leaving no run. Native snapshots preserve rollups. Their evicted count also supplies the
+  [Log's `logGeneration`](records.md#log-and-health).
+
+### Health reads
+
+- `readHealth` and `readContentsHealth` share `liveHealth`. Stored bytes of live pages, events, facts and runs determine
+  whether the scan fits. It counts `unsupportedFacts` separately from `unsupportedSections`, which includes unsupported
+  relationships and entries. Contents collects flagged page IDs in the same scan. When only the pages fit, it calls
+  `readUnsupportedPages` for those IDs.
+- Both page queries skip scalar elements in `$.sections`, `$.relationships` and `$.entries` preserved by native
+  restores. Relationships and entries must be arrays. Only prose section bodies count toward `overBudgetSections`.
 
 ## Coupling
 
@@ -115,10 +123,10 @@ walk reads them.
 
 ## Invariants
 
-- Health's `unsupportedSections` includes unsupported structured entries and relationships. `readUnsupportedPages` finds
-  all three forms. Both readers skip non-object elements, which a native restore can preserve. Entry scans also check
-  JSON validity and array shape.
-
+- Keep the SQL in `pageHealth` aligned with `memorySectionOverBudget` in `shared/structuredMemory.ts`. Character
+  `identity` uses `MEMORY_CHARACTER_IDENTITY_BUDGET` (600, matching the analysis preview). Other headings use
+  `MEMORY_SECTION_BUDGETS`. SQLite counts code points and JavaScript counts UTF-16 units, so the advisory badge can
+  disagree for astral characters near the limit.
 - Server code writes the tables only through `store.memory`, synchronously, after the task's or route's fence check. The
   exceptions are a restore's staged writer and install copy, a checkpoint load's `tx.restoreMemory`, in the load's
   transaction under its writer lease, a [chat history](../chat-history.md) restore's `tx.restoreMemory` in its create
@@ -137,10 +145,10 @@ walk reads them.
 - Every stored record must fit `MAX_READ_RESPONSE_BYTES`, including all of a page's embedded sections. Individual input
   limits such as `sectionBodyChars` also apply to edits. The round budget can serve an oversized first row and charges
   the stored representation. See [Limitations](#limitations) for the difference between stored and re-serialized bytes.
-- Table-of-contents statements never return `data`; `octet_length(data)` takes the size from the row's header. The
-  events listing reads `data`, in SQLite, for a row's `pendingPatch` mark; runs read their `kind`. An event has the mark
-  when SQLite reads the field as an object, and text its JSON functions reject has none. Column values come from the
-  serialized record, so `toJSON` cannot make a column disagree with `data`.
+- Contents listings omit `data`. SQLite takes `octet_length(data)` from the row header and reads JSON for event
+  `pendingPatch` (objects only), run `kind` and fact `believes` and `suppressed` flags. Unparseable JSON leaves these
+  marks absent. Listed columns come from the serialized record so `toJSON` cannot make them disagree with `data`. Use
+  `readKindPage` for a single kind's IDs and sizes without JSON parsing.
 - Native snapshot and checkpoint admission use `checkMemoryRow` for row constraints and keep the JSON verbatim.
   `/restore` and Markdown import validate full record shapes with `parseRestoredRecords`. In particular, native rows can
   hold non-object `sources` elements that those routes refuse. Coverage uses `storedMemorySources` to skip them.
@@ -151,6 +159,8 @@ walk reads them.
   and the `CREATE` too, and `MEMORY_TABLE_COLUMNS` matches exactly, so the walk must also take a snapshot of the old
   layout. `adoptionDeclined` shows all of it, and [its rollback cost](#limitations) applies again. Read a new listed
   field through `json_extract` over `data` first when that is enough.
+- When changing partial run indexes, check `snapshotRunIndexesSql` against the reference schema in `resourceStore.ts`.
+  Restore checks expressions against current and previously shipped definitions.
 
 ## Tests
 

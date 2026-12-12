@@ -9,15 +9,9 @@
 
 ## Files
 
-The module headers and export comments hold each module's rules; an entry names the role and the identifiers to look up,
-and keeps what spans files.
-
 - `src/ts/drive/backuplocal.ts` implements `SaveLocalBackup`, `SavePartialLocalBackup`, `SaveUpstreamLocalBackup`, and
-  `LoadLocalBackup`. `src/ts/drive/streamToFile.ts` `streamToFile` shares the `LocalWriter` contract across the
-  downloads, including chat history. Each wait uses `keepAcrossDialogs` so Cancel returns after a dialog closes even
-  while the stream is stalled. Cancel stops the reader and aborts the writer. Cleanup clears only the last wait this
-  transfer installed. See [local downloads](global-api.md#other-globalapi-exports) for the worker handoff and Blob
-  fallback.
+  `LoadLocalBackup`. `src/ts/drive/streamToFile.ts` shares `streamToFile` with chat history. It uses
+  [LocalWriter](global-api.md#other-globalapi-exports) for the worker handoff and Blob fallback.
 - `src/ts/drive/upstreamBackupClient.ts` drives `restoreUpstreamBackup` and the export client (`tabExportRequest`,
   `prepareUpstreamExport`, `downloadUpstreamExport`, `cancelUpstreamExport`). See
   [upstream backup routes](server-backups.md#upstream-backup-routes).
@@ -26,7 +20,7 @@ and keeps what spans files.
 - `shared/upstreamBackup.ts` and `shared/upstreamExportReport.ts` hold the route contracts and report codes, mapped to
   `language.upstreamImport` and `language.upstreamExport`. `shared/backups.ts` owns `selectPartialBackupAssets`.
 - `src/lib/Setting/Pages/Storage/storageController.svelte.ts` owns the snapshot actions in `StorageSnapshots.svelte`.
-  `take` reuses `backupRefusedNote` from the file backup to describe refused writes. See [backup flow](#flows). The
+  `take` reuses `backupRefusedNote` from the file backup to describe refused writes. The
   [server restore flow](server-backups.md#snapshots-and-restore) and
   [checkpoint tables](server-resources.md#checkpoint-tables) describe the saved data.
 - Realm, the Realm part of `src/ts/characterCards.ts`: `hubURL`, `getRisuHub`, `hubAdditionalHTML`, `hubType`,
@@ -41,22 +35,23 @@ and keeps what spans files.
 - `src/lib/Setting/Pages/Advanced/SettingsExportButtons.svelte` exposes the redacted settings report
   (`buildSettingsReport` in `src/ts/storage/snapshots.svelte.ts`), the [request logs](diagnostics.md#browser), and
   statistics. Its localized labels are `showStatistics` and `exportSettingsForBugReport`.
-- The `.bin` converters under `server/src/data/upstream/` (their workers and staging are
-  [server-backups](server-backups.md)'s):
-  - import: `server/src/data/upstream/importContract.ts` (staged paths and `UpstreamFormatError` shared by the route and
-    worker), `server/src/data/upstream/importDatabase.ts` (`convertUpstreamDatabase`),
-    `server/src/data/upstream/importCharacters.ts` (`convertCharacters`),
-    `server/src/data/upstream/importCollections.ts` (`convertPluginStorage`),
-    `server/src/data/upstream/importRecords.ts`;
-  - both directions: `server/src/data/upstream/assetReferences.ts` (`collectUpstreamAssetReferences`,
-    `collectAssetReferences`), `server/src/data/upstream/archive.ts` (`planUpstreamArchive`, `readColdRecord`,
-    `readColdEntry`, `upstreamAssetRecordName`), `server/src/data/upstream/risuSave.ts` (`decodeUpstreamSave`,
-    `encodeUpstreamDatabase`, and the export's streaming `writeUpstreamDatabase`);
-  - export: `server/src/data/upstream/exportDatabase.ts` (`buildUpstreamDatabase`, `METATRON_CHAT_FIELDS`, compiling
-    deferred TypeScript plugins on the export copy via `shared/pluginCodeTranspiler.ts` and reporting unconvertible ones
-    under `plugin-typescript-uncompilable`), `server/src/data/upstream/exportStage.ts` (`stageUpstreamExport`).
+
+### Compatible archive converters in `server/src/data/upstream/`
+
+- `server/src/data/upstream/importContract.ts` shares staged paths and `UpstreamFormatError` across the route and
+  worker. `server/src/data/upstream/importDatabase.ts` (`convertUpstreamDatabase`) uses
+  `server/src/data/upstream/importCharacters.ts` (`convertCharacters`), `server/src/data/upstream/importCollections.ts`
+  (`convertPluginStorage`) and `server/src/data/upstream/importRecords.ts` for record conversion.
+- Both directions use `server/src/data/upstream/assetReferences.ts` (`collectUpstreamAssetReferences`,
+  `collectAssetReferences`), `server/src/data/upstream/archive.ts` (`planUpstreamArchive`, `readColdRecord`,
+  `readColdEntry`, `upstreamAssetRecordName`) and `server/src/data/upstream/risuSave.ts` (`decodeUpstreamSave`,
+  `encodeUpstreamDatabase`, `writeUpstreamDatabase`).
+- `server/src/data/upstream/exportStage.ts` (`stageUpstreamExport`) calls `server/src/data/upstream/exportDatabase.ts`
+  (`buildUpstreamDatabase`). See [server backups](server-backups.md#upstream-backups) for workers and staging.
 
 ## Flows
+
+### File backups and snapshots
 
 - `src/lib/Setting/Pages/UserSettings.svelte` opens the file backup and restore dialogs, exports datasets, and links to
   the Storage page for server snapshots. `LoadLocalBackup` sends a file with `manifest.json` first to
@@ -70,10 +65,22 @@ and keeps what spans files.
   `SavePartialLocalBackup` labels the server's missing entries with that inventory. `selectPartialBackupAssets` selects
   from the archived snapshot on the server. Full export includes regular asset files within the archive size limit and
   lists keys it cannot archive as missing.
-- Native and compatible archives include NovelAI and WaveSpeed reference assets. The tab inventory copies their IDs to
-  label missing images. See `backupImageReferences` in `shared/backups.ts`.
-- For a `characterVersions` snapshot, `selectPartialBackupAssets` takes its card's profile image, the category it takes
-  for a character. See [server backups](server-backups.md#archive-export-and-import) for the full export's asset walk.
+- `selectPartialBackupAssets` takes the profile image of a `characterVersions` snapshot just as for a character. See
+  [server backups](server-backups.md#archive-export-and-import) for the full export's asset walk. Native and compatible
+  archives include NovelAI and WaveSpeed references (`backupImageReferences` in `shared/backups.ts`). The tab copies
+  their IDs to label missing images.
+- Downloads use `keepAcrossDialogs` so Cancel returns after a dialog closes even while the stream is stalled. Cancel
+  stops the reader and aborts the writer until `streamToFile` begins closing the file. Cleanup clears only the last wait
+  this transfer installed.
+- For native `.bin` restores, `restoreErrorText` asks the user to reload and check after a dispatched request loses its
+  answer, its success body is unreadable, or a gateway status arrives without a server JSON error. The server can
+  install after the tab stops waiting. A 413 without a server JSON error gets a proxy upload notice.
+- Snapshot `restore` shows success or epoch conflict and reloads even if the snapshot list refresh fails. Other tabs
+  reload through [restore halt](live-updates.md#restore-halt). The Storage snapshot section's `storage.draftsBackupNote`
+  explains why server backups exclude [browser drafts](draft-recovery.md).
+
+### Compatible backup dialogs and selection
+
 - RisuAI-compatible export uses `SaveUpstreamLocalBackup` for the key choice and report confirmation. After the flush,
   `prepareUpstreamExport(tabExportRequest(...))` projects one server copy with `tabSelectionIds` and the open chat
   (`currentChatRef` as `selectedChat`). The export uses tab preset and persona selection independently of the chat's
@@ -95,14 +102,6 @@ and keeps what spans files.
     hook and says the restore may have happened. The client attempts to cancel any stage without a confirmed commit and
     removes the hook only when the server confirms the cancel with `UPSTREAM_IMPORT_CANCELLED_HEADER`. See
     `commitAnswerLost` and `failureText` for the classifications and proxy upload notice.
-- For native `.bin` restores, `restoreErrorText` asks the user to reload and check after a dispatched request loses its
-  answer, its success body is unreadable, or a gateway status arrives without a server JSON error. The server can
-  install after the tab stops waiting. A 413 without a server JSON error gets a proxy upload notice.
-- Snapshot `restore` shows success or epoch conflict and reloads even if the snapshot list refresh fails. Other tabs
-  reload through [restore halt](live-updates.md#restore-halt).
-- Realm browse starts at `MainMenu` → `RealmMain` → `getRisuHub`. A block written by either `RealmPopUp` host or
-  received through sync updates `settings.ui.blockedRealmCreators`. The listing request and `RealmMain`'s reactive
-  filter both apply it. See the `RealmMain` script header for unblocking and extra HTML.
 
 ### RisuRealm terms
 
@@ -111,6 +110,9 @@ and keeps what spans files.
 
 ### Realm access
 
+- Browse starts at `MainMenu` → `RealmMain` → `getRisuHub`. A block written by either `RealmPopUp` host or received
+  through sync updates `settings.ui.blockedRealmCreators`. Both the listing response and `RealmMain`'s reactive filter
+  apply it. The menu refetches after unblocking.
 - The client checks the creator before opening `?realm=` details or preparing a download. The popup's Chat button
   supplies its known creator to `downloadRisuHub`. ID downloads look up a missing creator only when the block list has
   entries. See `getRealmInfo` and `downloadRisuHub` for lookup failure and missing metadata.
@@ -131,15 +133,19 @@ and keeps what spans files.
 
 ### Upstream database import
 
-- The import worker passes the decoded database, cold records, and archive asset keys to `convertUpstreamDatabase`. Its
-  module header and `convertPresets` describe the projection and normalized store hand-off.
+- The import worker passes the decoded database, cold records and archive asset keys to `convertUpstreamDatabase`. The
+  converter compares `collectAssetReferences` on the converted library with the archive keys. It labels missing assets
+  without a `.png` suffix as `expected` in the report.
+- `convertCustomModels` binds credentials by original index before duplicate model ids are removed. `convertPresets`
+  splits each surviving preset into a prompt and model pair with shared profiles. The selected pair takes current values
+  from the root. Validation failures are reported per preset. If the selected pair fails, the import selects the first
+  surviving or default records.
 - `planUpstreamArchive` passes unusable asset names to the worker for the `asset-name-invalid` report. A reference to
   cold storage with no usable payload is reported as `cold-missing`, including oversized and malformed records.
-- `decodeUpstreamSave` rebuilds split-chat block saves before conversion. A type-7 character block whose `chats` is a
-  `__risuSplitChats` marker gets its chats from the type-3 chat blocks, in the marker's `ids` order. A legacy
-  character's chat blocks that its embedded list lacks are appended to it. The converter therefore sees only plain
-  `chats` arrays. A missing, conflicting, or ownerless chat block refuses the file. See `attachSplitChats` in
-  `risuSave.ts`.
+- `decodeUpstreamSave` rebuilds split chats before conversion. `attachSplitChats` in `risuSave.ts` follows the `ids` of
+  a type-7 character's `__risuSplitChats` marker, then appends unlisted type-3 chats in block order. Legacy lists also
+  recover extra blocks. Duplicate character ids get independent copies. A missing listed chat, conflict or ownerless
+  block refuses the file.
 - Legacy saves reject MessagePack structured-clone references. The upstream writer encodes repeated values separately.
   Accepted MessagePack-only values in settings, plugin storage, chats, and messages use the store's JSON representation.
   `storedForm` and `storedValue` in `importRecords.ts` drive the `messagepack-value` report. An `undefined` object
@@ -154,7 +160,9 @@ and keeps what spans files.
   store append chats in their upstream order after creating their owners.
 - Cold storage is folded on import. See the `importCharacters.ts` header for cold characters, chats, and foreign swipes,
   and `convertPluginStorage` for cold plugin values. The compatible export writes characters and chats inline.
-- `convertChat` drops malformed `memos` using `chatMemosError`, keeps the chat, and keeps valid memo maps.
+- `convertChat` binds chats to the converted prompt and model selections. It preserves `bindedPersona` when the id
+  survives and otherwise uses the selected persona. It removes nonboolean `firstMessageDisabled` and malformed `memos`
+  (`chatMemosError`) while retaining the chat.
 
 ### Upstream database export
 
@@ -167,8 +175,10 @@ and keeps what spans files.
   assets within the single-upload limit. Only the detached export gets inline bytes.
 - `buildUpstreamDatabase` shares the section, collection, selection, and character helpers in
   `server/src/data/databaseProjection.ts` with `loadJobScope`.
-- See `upstreamPreset` and `upstreamHypaV3Presets` for preset projection and conversion to upstream memory ratios. The
-  report names presets with customized Structured Memory settings under `structured-memory-presets`.
+- `upstreamPreset` flattens the chosen model preset into each prompt preset. `upstreamHypaV3Presets` converts memory
+  budgets to upstream ratios. The report names presets with custom Structured Memory settings under
+  `structured-memory-presets`. `upstreamChat` expands compact legacy HypaMemory checkpoints via `expandLegacyHypa` in
+  `shared/legacyHypa.ts`.
 - `upstreamCharacters` keeps archived group records and filters trashed chats before deriving `chatPage`, reporting the
   count as `trashed-chats`. Native backups keep the trash mark. Checkpoints are counted, not read, under `checkpoints`.
   Any exported chat with memory enabled sets its owner's `supaMemory`. A synthetic first chat inherits the owner's
@@ -181,16 +191,18 @@ and keeps what spans files.
   goes into `METATRON_ONLY_SETTINGS`. The five folder lists (`moduleFolders`, `personaFolders`, `presetFolders`,
   `modelPresetFolders`, `pluginFolders`) and `characterFavorites` are among them, so they start empty on import from
   upstream.
-- `buildUpstreamDatabase` reads no `characterVersions` record, and `METATRON_CHARACTER_FIELDS` and
-  `METATRON_CHAT_FIELDS` strip `versions` and `characterVersionId`, so every chat exports under its head card.
+- After validation, `readSnapshotFile` retains only character and singleton resource rows for projection.
+  `METATRON_CHARACTER_FIELDS` and `METATRON_CHAT_FIELDS` strip `versions` and `characterVersionId`, so each chat exports
+  under the head card. It keeps the greeting index but drops `firstMessageDisabled`.
 - `upstreamCharacters` reports omitted `structuredMemoryInstructions` as `character-fields`. `upstreamChat` reports
   omitted memos as `chat-fields` and omitted translations and reroll candidates as `message-translations` and
   `message-candidates`. See the exporter's field lists for the rest of the projection.
+- `upstreamPlugins` compiles deferred TypeScript on the export copy via `shared/pluginCodeTranspiler.ts`, including
+  disabled plugins. It reports successes as `plugin-typescript-compiled` and omits failures with
+  `plugin-typescript-uncompilable`.
 - See `upstreamPluginStorage` for the device-local and cold storage omissions. Upstream import writes legacy
   `_pluginStorage`, which [owned plugin storage](plugin-storage.md#plugin-storage) can read through. The compatible
   export walks assets referenced by retained custom values through `collectUpstreamAssetReferences`.
-- Browser drafts have no server backup source ([draft recovery](draft-recovery.md)). The Storage snapshot section says
-  so in `storage.draftsBackupNote`.
 
 ## State
 
@@ -326,7 +338,7 @@ and keeps what spans files.
 
 ### Gotchas
 
-- `risuSave.ts` has two upstream encoders. The export writes with `writeUpstreamDatabase`, its own incremental
-  MessagePack encoder. Tests, fixtures, and the synthetic checks of `util/upstream/checkBinCompat.mjs` use
-  `encodeUpstreamDatabase`. An encoding change must keep both decoding to the same value. Only `--bin` on a real export
-  checks the streaming writer against upstream.
+- Keep the two encoders in `risuSave.ts` equivalent after decoding. Without `--bin`, `util/upstream/checkBinCompat.mjs`
+  exercises **both**. `checkEncoder` uses `encodeUpstreamDatabase` directly and `checkExport` runs the export routes,
+  including the streaming `writeUpstreamDatabase`. With `--bin`, it checks the supplied archives and skips those
+  synthetic runs.

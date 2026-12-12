@@ -2,22 +2,16 @@
 
 ## Scope
 
-- Owns: per-chat memory settings, trim confirmation, the SupaMemory, HypaMemory V2/V3 and Hanurai algorithms, the rate
-  limiter, the HypaV3 editor modal, and the progress overlay.
-- Start at `shared/chatMemory.ts` for settings, `server/src/prompt/memory/` for send and task execution,
-  `src/ts/process/memory/` for tab summary requests, and `src/lib/Others/HypaV3Modal.svelte` for the editor and its
-  child components.
-- Not here:
-  - The embedding processors, the vector cache, local Transformers.js models and the embedding playground →
-    [embeddings](embeddings.md).
-  - The `structuredMemory` algorithm → [structured-memory](structured-memory/README.md).
-  - The job around the memory step (`server/src/prompt/runner.ts`) →
-    [server generation](server-generation.md#prompt-job-execution).
-  - Settings UI placement → [settings](settings-i18n.md#pages).
+Start at `shared/chatMemory.ts` for per-chat settings, `server/src/prompt/memory/` for SupaMemory, HypaMemory V2/V3,
+Hanurai and background tasks, or `server/src/prompt/runner.ts` for trim and gap questions. This guide also covers the
+rate limiter, tab summaries, HypaV3 editor and progress overlay.
+
+See [embeddings](embeddings.md) for vector caches and local Transformers.js models,
+[structured-memory](structured-memory/README.md) for `structuredMemory`,
+[server generation](server-generation.md#prompt-job-execution) for the surrounding job and
+[settings](settings-i18n.md#pages) for UI placement.
 
 ## Files
-
-Each module's header or the JSDoc of the identifiers named holds its rules; read it with the code.
 
 ### Algorithms
 
@@ -26,16 +20,15 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `shared/legacyHypa.ts` handles legacy HypaMemory checkpoints, branch selection and expansion for editors and exports.
 - `shared/memory.ts`: shared HypaV2 and HypaV3 data shapes, `summaryKey` and the job and task merge helpers
   (`mergeHypaV2Write`, `mergeHypaV3Write`, `mergeHypaV3SelectionWrite`).
-- `src/ts/process/memory/hypav3.ts` exports `summarize` (`SummarizeContext`) for the modal's resummarize and reroll,
-  `getCurrentHypaV3Preset` and `SerializableSummary`. The modal passes the captured chat and abort signal. Cancel, a
-  replacement run and unmount abort the request and suppress late results. An interrupted WebLLM generation releases the
-  engine before the queue advances. See `summarize` for preset and connection resolution without a context.
+- `src/ts/process/memory/hypav3.ts` exports `summarize` (`SummarizeContext`), `getCurrentHypaV3Preset` and
+  `SerializableSummary`. The modal captures the chat, plugin context and abort signal for resummarize and reroll.
+  Cancel, replacement and unmount abort the request and suppress late results.
 - `src/ts/process/memory/tests/hypav3Oracle.ts` keeps the legacy client composition for fixture checks. Its header
   describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
   [HypaV3 parts](#hypav3-parts).
-- The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly. Local requests and
-  unloads run one at a time. The modal queues `unloadEngine` on teardown. A model switch clears the cached engine before
-  unloading it, so a failed switch leaves the next request free to load either model.
+- `src/ts/process/webllm.ts` serializes `chatCompletion` and `unloadEngine` (queued on modal teardown). Interrupting
+  generation releases the engine before the queue advances. A switch clears the cache before unloading so the next
+  request can load either model even if the switch failed.
 - `shared/hypaV3Presets.ts`: `createHypaV3Preset` (re-exported by the tab's `hypav3.ts`), `selectedHypaV3Preset`,
   `resolveHypaV3Budget` ([State](#state)).
 - `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
@@ -78,15 +71,15 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ### Selection, in `assemblePrompt`
 
-`shared/chatMemory.ts` supplies the same rules to assembly, task admission, exports and the tab (including unloaded list
-entries). Resolve the chat at the point the algorithm or switch is needed.
+`shared/chatMemory.ts` resolves two independent choices for assembly, task admission, exports and the tab, including
+unloaded list entries. Assembly needs a configured algorithm and an enabled switch.
 
-- `chatMemoryAlgorithm` honors explicit `structuredMemory` and `hypaV3` chat modes. Missing or malformed modes follow
-  the settings selector's `legacyMemoryAlgorithm`: explicit Structured Memory, Hanurai, HypaV2, HypaV3, SupaMemory when
-  `supaModelType` differs from `none`, then none.
-- `chatMemoryEnabled` gives an explicit chat switch priority. The selected preset's `alwaysToggleOn` can default HypaV3
-  or Structured Memory on. The owner's switch is the final fallback. Assembly needs a configured algorithm and an
-  enabled switch. See [Structured Memory selection and hand-off](structured-memory/read.md#the-read-path).
+- `chatMemoryAlgorithm` maps `structuredMemory` to itself and `hypaV3` to `hypaMemoryV3`. Legacy unsets `memoryMode`.
+  Absent or malformed modes follow `legacyMemoryAlgorithm` in order of priority, from explicit Structured Memory to
+  Hanurai, HypaV2, HypaV3, SupaMemory (when `supaModelType` differs from `none`) and finally none.
+- `chatMemoryEnabled` honors either boolean in `memoryEnabled`. Otherwise the selected preset's `alwaysToggleOn` can
+  enable HypaV3 or Structured Memory, then the owner's `supaMemory` supplies the fallback. See
+  [Structured Memory selection and hand-off](structured-memory/read.md#the-read-path).
 
 ### Server
 
@@ -121,16 +114,17 @@ the send continue.
 SupaMemory and HypaV2 write chat metadata at most once per step. Hanurai writes no memory field. HypaV3 checkpoints
 summaries before writing selection. Assembly skips the final metadata write when the merged fields match storage.
 
-A SupaMemory preview, and a HypaV3 preview without the task service, can persist memory. A HypaV2 preview over the
-context drops the oldest history while more than two entries remain, never past the newest nonblank user turn, and makes
-no summary or embedding. An [OOC preview](server-generation.md#prompt-job-execution) writes only to its detached chat
-and refuses with `oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
+SupaMemory previews can save summaries. HypaV2 previews make no summary, embedding or memory write. Over budget they
+drop the oldest history while more than two entries remain, stopping at the newest nonblank user turn. See
+[HypaV3 job modes](#hypav3-job-modes) for preview selection. An [OOC preview](server-generation.md#prompt-job-execution)
+writes only to its detached chat and refuses with `oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no
+cursor in the anchored history.
 
-When history exceeds the context, SupaMemory refuses a stored `hypa:` text and legacy HypaMemory (`asHyper`) refuses a
-stored plain SupaMemory text, so neither overwrites the other's summary. Both modes resume at the first unsummarized
-message. A chunk can exceed its size limit to take an oversized first entry of any role and include a greeting without a
-message id. A new chunk requires a remaining message id for its cursor. If the history cannot fit even after
-consolidation and no such boundary exists, the step fails without a write.
+Over budget, SupaMemory refuses stored `hypa:` text and legacy HypaMemory (`asHyper`) refuses plain SupaMemory text.
+Both resume **at** the first unsummarized message. `cursorIndex` checks stored positions so a disabled cursor resumes at
+its next eligible message. Without a successor it preserves the cursor and summary. A new chunk may exceed its size
+limit to take an oversized first entry of any role or a greeting without an id. It must leave a message id for the next
+cursor. If consolidation cannot make history fit and no boundary exists, the step fails without a write.
 
 Legacy HypaMemory keeps every cursor in its newest-first `hypa:` array. On a summary write an older checkpoint whose
 chunks exactly match the beginning of a newer full row can store `hypaPrefix` and an empty `hypa` array. Its chunks are
@@ -153,13 +147,18 @@ described under [summary writers](#summary-writers).
 
 ### HypaV3 job modes
 
-`hypaV3Step` in `server/src/prompt/assemble.ts` owns dispatch; its comment says which jobs block, select only, or ask
-the owner tab through `confirmMemoryGap`. Select-only previews skip similarity-correction calls.
+`hypaV3Step` in `server/src/prompt/assemble.ts` dispatches the job. Without the task service even previews block and can
+save new summaries. With it, previews select only. They skip similarity correction but can retrieve vectors and write
+selection metrics or orphan cleanup through `mergeHypaV3SelectionWrite`.
 
-Jobs need membership in the Similar selection for the modal. After splitting the summaries, both implementations skip
-embeddings and correction when all candidates fit the similar allocation or none can fit. The all-fit case records
-Similar indices in chronological order. When ranking can change the Similar and Random chips, it still runs even if the
-two allocations together can cover every summary. The browser fixture keeps ranked indices.
+For input jobs a Plugin memory model or request trigger requires blocking. Otherwise a gap over `gapConfirmTokens` can
+offer an initial run. `confirmMemoryGap` skips the question while a task is queued or running. Dismissal, timeout and
+disconnect continue the send. Stopping the initial run leaves later steps of that job in selection-only mode even if
+they would otherwise block. Compare [the no-memory trim question](#the-no-memory-trim-question).
+
+Both implementations skip embeddings and correction after splitting if all candidates fit the Similar allocation
+(chronological indices) or none fit. Ranking still runs if it can change the modal's Similar and Random chips, even when
+the combined allocations cover every summary. The browser fixture keeps ranked indices.
 
 With a local WebLLM summarization model, Memory Settings disables Similarity Correction and the gap threshold but keeps
 their saved values. Standard selection searches stored summaries using recent messages alone. Select-only sends trim
@@ -168,11 +167,10 @@ uncovered history without asking to generate summaries or forecasting background
 
 ### Summary writers
 
-Jobs and tasks share one per-chat summary writer lease. Before accepting each V3 window, including token-only windows,
-`beginValidation` reads and indexes the current chat once. The executor checks the accepted prefix and the new window
-against this view. It drops the first invalid window and all later windows from the execution. Each summary commits
-separately. The source comments own the write-skipped and retry outcomes. See HypaV3 Background Memory D15 and D16 in
-the [archive](../archived-plan/README.md).
+Jobs and tasks share a per-chat summary writer lease. When sources align, `beginValidation` reads and indexes the
+current chat once per window, including token-only windows. `settleWindow` checks the accepted prefix and new window
+against that view. The execution drops the first invalid window and everything after it. Earlier commits stand because
+each summary saves separately. See HypaV3 Background Memory D15 and D16 in the [archive](../archived-plan/README.md).
 
 ### Background memory task
 
@@ -200,10 +198,11 @@ separate 30 s limit on the flush wait and a 30 s request and body limit after si
 previous fence while the shared save continues. A request timeout frees the slot and leaves Start `uncertain` until feed
 reconciliation or a live retry answer. The server answers `running` for a live task. Cancelling nothing is a no-op.
 
-The `createMemoryTasks` comment lists the start checks, including Plugin-model refusals. At each window and commit,
-HypaV3 stops if the chat switched memory off (`memoryOff`) or changed algorithms (`notHypaV3`). `requireStructured`
-rechecks the algorithm for Structured Memory (`notStructuredMemory`). A mode change that resolves to the same algorithm
-leaves queued work valid because `memorySettingsFingerprint` hashes resolved settings. See the
+At admission, `startChecks` resolves the switch, algorithm and model on a fresh scope. At window and commit boundaries
+HypaV3 checks for explicit `memoryEnabled: false` (`memoryOff`) and a changed algorithm (`notHypaV3`).
+`requireStructured` rechecks the algorithm for Structured Memory (`notStructuredMemory`). Both use
+`server/src/prompt/memory/storedAlgorithm.ts`. A mode change resolving to the same algorithm leaves queued work valid
+because `memorySettingsFingerprint` hashes resolved settings. See the
 [writer task](structured-memory/writer.md#the-writer-task) for recording and page-update fences.
 
 ### Progress and the stop control
@@ -230,12 +229,12 @@ budget. See [request accounting](llm-requests.md#limitations).
 
 ### The no-memory trim question
 
-For input jobs, when a memory method is configured but the chat's resolved switch is off, a no-memory trim asks before
-dropping chat history unless `memoryTrimAck` still applies; a trim that drops only blank history entries (no text, no
-multimodals: the final re-check's rule) asks nothing. `preview` and `previewPrompt` trim without asking. The owner sees
-`alertSelect` in [the job channel](network-jobs.md#job-channel): enable memory, trim once, or ignore future prompts by
-recording `memoryTrimAck`. The runner rechecks the chat's switch before comparing the acknowledgement. An unanswered or
-invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-count) and [Limitations](#limitations).
+With a configured algorithm and the chat switch off, input jobs ask before trimming history with text (even whitespace)
+or multimodals. `preview` and `previewPrompt` trim silently. `confirmMemoryTrim` rechecks the switch before comparing
+`memoryTrimAck`. Unless the acknowledgement applies, the owner's `alertSelect` in
+[the job channel](network-jobs.md#job-channel) offers to enable memory, trim once or record `memoryTrimAck` to ignore
+future prompts. A missing or invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-count) and
+[Limitations](#limitations).
 
 ## State
 
@@ -308,10 +307,10 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
   previews and has no task fence. See [Structured Memory panel edits](structured-memory/panel.md#panel-edits) and
   [receipts](structured-memory/read.md#receipts) for their separate edit guards.
 - HypaV3 reset captures the chat before confirmation and rechecks selection and fences before writing.
-- A chat's `firstMessageDisabled` leaves the greeting out of the history memory reads
-  ([assembly](server-generation.md#prompt-job-execution)). The HypaV3 summary writers' source readers (`readCurrent` in
-  `memoryTasks.ts`, the runner's `memoryJob.readSource`) then return no greeting; keep them in step with assembly. A
-  window holding the greeting, or starting right after it, fails validation once the flag changes.
+- HypaV3 validates the greeting from the [effective character](server-generation.md#effective-character), including a
+  pinned snapshot. The owner's memory switch and count stay on the head. Keep `readCurrent` in `memoryTasks.ts` and the
+  runner's `memoryJob.readSource` in step with [assembly](server-generation.md#prompt-job-execution). Both omit a
+  `firstMessageDisabled` greeting. Changing the flag invalidates a window containing or immediately following it.
 
 ### Deferred stored summaries
 
@@ -369,15 +368,15 @@ lookahead starts at stored coverage and does not defer summaries.
     for shared resolution and the per-chat controls.
   - `pnpm --silent test:agent src/ts/process/memory src/ts/process/{memoryTasks,webllm}.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
     for the tab.
-  - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*}.test.ts` for the server.
-  - `server/src/tests/assemble.test.ts` covers resuming a SupaMemory send after an oversized greeting.
+  - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*,assemble,assemble.hypaMemory}.test.ts` for server
+    algorithms, tasks, trim and gap questions, preview behavior and resuming after an oversized greeting.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/hypaV3Limits.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/perChatSends.spec.ts` (held SupaMemory step), `e2e/lazyChats.spec.ts` (modal cold-switch smoke).
-- Oracle fixture: `server/src/tests/fixtures/memory/algorithms.json`, never regenerated (its `README.md`).
-  `src/ts/process/memory/memoryOracle.test.ts` runs the client against it, `server/src/tests/memoryAlgorithms.test.ts`
-  the server ports over a fake host (`hostOf`). `server/src/tests/hypaV3Fixture.ts` composes the server parts with the
-  browser's error timing and token accounting for these comparisons.
+- Keep `server/src/tests/fixtures/memory/algorithms.json` frozen (see its `README.md`).
+  `src/ts/process/memory/memoryOracle.test.ts` checks the client HypaV3 cases only.
+  `server/src/tests/memoryAlgorithms.test.ts` checks every algorithm on a fake host (`hostOf`).
+  `server/src/tests/hypaV3Fixture.ts` runs the checkpoint executor with browser error timing and token accounting.
 - `createServerContext` overrides: `generationHypaV3SeparatorLimits` replaces the separator limits for jobs and tasks.
   `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
 - `createFakeMemoryTasks` (`server/src/tests/memoryJobsHarness.ts`) stands in for the service: hand-offs and leases
@@ -405,33 +404,28 @@ lookahead starts at stored coverage and does not defer summaries.
 - A mode change keeps stored summaries and records for a later change back. A chat entering Structured Memory shows the
   [adopt-or-decline choice](structured-memory/lifecycle.md#the-adoption-choice) when eligible. Decision: Per-Chat Memory
   plan, D10.
-- Writers inside a job (record now or the gap run when the tab must serve the model, and a send's own HypaV3 summaries)
-  check the chat's algorithm only when admitted; a mode change during that job does not stop them. Detached tasks
-  recheck at every window and commit ([Background memory task](#background-memory-task)). Decision: Per-Chat Memory
-  plan, D17.
-- A message edited after a hand-off invalidates its window and every later one: a chat edited often while a long backlog
-  is summarized can restart the backlog more than once (not measured). Decision: HypaV3 Background Memory D15 and D16,
-  [archive](../archived-plan/README.md).
+- In-job writers (tab-dependent Record now and gap runs, a send's own HypaV3 summaries) check the algorithm only at
+  admission. A later mode change leaves them running. [Detached tasks](#background-memory-task) recheck at each window
+  and commit. Decision: Per-Chat Memory plan, D17.
+- Editing a message after hand-off invalidates its window and every later one. Frequent edits can restart a long backlog
+  repeatedly (unmeasured). Decision: HypaV3 Background Memory D15 and D16, [archive](../archived-plan/README.md).
 - A select-only send leaves out the oldest uncovered history that does not fit the context and keeps the protected tail.
   A failed or skipped task leaves the gap for the next send. The modal shows the task outcome. The gap question, when
   available, includes a failure's `lastTaskError`. See [HypaV3 job modes](#hypav3-job-modes) for local models. Decision:
   HypaV3 Background Memory, "Modes of the V3 step" and D10, [archive](../archived-plan/README.md).
-- The no-memory trim question has gaps: the late removable-message cleanup in `assemblePrompt` (`removable`) runs after
-  formatting and can still drop history without asking; an unanswered question (a timeout, a lost owner) ends the job
-  with an English error, since the server has no localized channel for terminal errors; and a raw record write that
-  turns `supaMemory` on does not bump `supaMemoryOnCount`, so a chat's "don't ask again" survives it. Decision: Found
-  Issues Decisions (owner, 2026-11-08).
-- The `deferStored` replay ([Deferred stored summaries](#deferred-stored-summaries)) approximates the ordinary plan in
-  three ways: a lookahead window cut at the protected tail, or an edited or merged summary, is taken whole, up to one
-  window early; a stored summary reaching into a grown `queryChatCount` tail is taken where the planner would summarize
-  again; past lengths use the current rest-of-prompt size, so a lore swing can move summaries. Prepared summaries can so
-  replace messages earlier than vanilla Hypa would. Decision: owner, 2026-10-27 (document, do not change).
-- The HypaV3 modal fences local sends, followed jobs and known locks. A different tab can miss that job fence, and a
-  plugin's whole-chat result (`applyChatResult`) can bypass it. A whole-field edit that lands after the job can replace
-  its summaries. Decision: owner, 2026-11-10 (known-issues review).
-- The job's own write keeps a change saved before it. A memory task's writes fence the modal of every connected tab (its
-  `memoryTask` frames), but a plugin's whole-chat result that lands after a task's write still replaces its summaries.
-  Decision: owner, 2026-11-10 (known-issues review).
+- After formatting, `assemblePrompt` can drop `removable` history without a trim question. A timeout or lost owner
+  during the question ends the job in English because terminal errors lack a localized channel. A raw write enabling
+  `supaMemory` leaves `supaMemoryOnCount` and the chat's "don't ask again" intact. Decision: Found Issues Decisions
+  (owner, 2026-11-08).
+- [Deferred summaries](#deferred-stored-summaries) can replace history early. `deferStored` takes whole summaries up to
+  one window early after edits, merges or a lookahead window cut at the protected tail. It reuses a summary extending
+  into a larger `queryChatCount` tail where the ordinary planner would summarize again. Replay estimates past lengths
+  with the current prompt size, so a lore change can shift the boundary. Decision: owner, 2026-10-27 (document, do not
+  change).
+- Jobs merge earlier edits, but another tab can miss a [job fence](#memory-writes) and replace summaries with a later
+  whole-field edit. A task fences every connected modal via `memoryTask` frames. A plugin whole-chat result
+  (`applyChatResult`) bypasses both fences and can overwrite either writer's summaries. Decision: owner, 2026-11-10
+  (known-issues review).
 - An edit right after a refused final job hydration can still use a stale modal or lore copy: the job fence drops before
   the idle refresh catches up, and a whole-field write can replace the job's data (`chat-store.md`, job hydration and
   idle refresh). Decision: owner, 2026-11-10 (known-issues review).

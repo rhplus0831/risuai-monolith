@@ -257,7 +257,7 @@
       "guide": "backup-sync-hub"
     },
     { "match": "server/src/tests/swAuth.test.ts", "guide": "build-test-platforms" },
-    { "match": "server/src/tests/cbs*.test.ts", "guide": "cbs-rendering/runtime" },
+    { "match": "server/src/tests/cbs{*.test,Host}.ts", "guide": "cbs-rendering/runtime" },
     {
       "match": "server/src/tests/{{transform,transformBudget,transformService{,.?*}}.test,transformServiceHarness}.ts",
       "guide": "cbs-rendering/transforms"
@@ -268,7 +268,7 @@
       "guide": "chat-pipeline"
     },
     {
-      "match": "server/src/tests/{{diagnostics{,.?*},diagnosticsCrash,logEvent,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test,diagnosticsHarness}.ts",
+      "match": "server/src/tests/{{diagnostics{,.?*},diagnosticsCrash,logEvent,push,requestCapture,requestHistory,requestHistoryJobs,requestHistoryRoutes,requestShare}.test,diagnosticsHarness,requestHistoryFixture}.ts",
       "guide": "diagnostics"
     },
     {
@@ -287,13 +287,16 @@
     },
     { "match": "server/src/tests/fixtures/tokens/**", "guide": "tokenizers" },
     { "match": "server/src/tests/{{mcp{,.?*},mcpInternal,mcpSse}.test,mcpTestHarness}.ts", "guide": "mcp" },
-    { "match": "server/src/tests/{embeddings,vectorCache,transformers}.test.ts", "guide": "embeddings" },
     {
-      "match": "server/src/tests/{{hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts{,.?*},memoryAlgorithms,memoryTaskHost}.test,hypaV3PartsHarness,memory{Jobs,Tasks}{.test,.?*.test,Harness}}.ts",
+      "match": "server/src/tests/{{embeddings,vectorCache,transformers,transformersWorker}.test,vectorCacheHarness}.ts",
+      "guide": "embeddings"
+    },
+    {
+      "match": "server/src/tests/{{hypaV3Budget,hypaV3Limits,hypaV3MemoryWrite,hypaV3Parts{,.?*},memoryAlgorithms,memoryTaskHost}.test,hypaV3Fixture,hypaV3PartsHarness,memory{Jobs,Tasks}{.test,.?*.test,Harness}}.ts",
       "guide": "memory"
     },
     {
-      "match": "server/src/tests/{{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime{,.?*}}.test,triggerRuntimeHarness}.ts",
+      "match": "server/src/tests/{{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime{,.?*}}.test,triggerRuntimeHarness,warmScriptWorkers,promptRunner.scriptCache.test}.ts",
       "guide": "scripts-triggers"
     },
     {
@@ -313,13 +316,13 @@
       "guide": "server-generation"
     },
     { "match": "server/src/tests/{translate{,.?*}.test,translateHarness}.ts", "guide": "translation" },
-    { "match": "server/src/tests/chatHistory*.test.ts", "guide": "chat-history" },
+    { "match": "server/src/tests/chatHistory{*.test,Fixtures}.ts", "guide": "chat-history" },
     {
       "match": "server/src/tests/{{auxiliarySecrets,characterTrash,characterTrashPurge,characterVersions,chatCheckpoint*,chatPatch,chats,chatSourceGeneration,chatStore{,.?*},chatSummaries,chatTrash,chatTrashPurge,chatWindowEfficiency,kinds,messageSearch,normalizationPass,normalizeCharacters,normalizeCollections,normalizeModules,normalizeSections,recordPatchText,rerollRecovery,resource*,sqliteSynchronous}.test,chatStoreHarness,chatDeletion}.ts",
       "guide": "server-resources"
     },
     {
-      "match": "server/src/tests/{{backups{,.?*},importCharx,importModule,importRealm,restoreWorker,snapshots}.test,backupsHarness}.ts",
+      "match": "server/src/tests/{{backups{,.?*},importCharx,importModule,importRealm,restoreWorker,snapshots}.test,backupsHarness,exportRunnerMock,stagedRestore}.ts",
       "guide": "server-backups"
     },
     { "match": "server/src/tests/memoryStoreHarness.ts", "guide": "structured-memory/store" },
@@ -327,7 +330,7 @@
       "match": "server/src/tests/{{memoryStore{,.?*},restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
       "guide": "structured-memory"
     },
-    { "match": "server/src/tests/testSupport.ts", "guide": "test-harness" },
+    { "match": "server/src/tests/{testSupport,unhurriedLimits}.ts", "guide": "test-harness" },
     { "match": "server/src/tests/fixtures/cbs-parity.json", "guide": "cbs-rendering/runtime" },
     { "match": "server/src/tests/fixtures/memoryPackage.json", "guide": "structured-memory" },
     { "match": "server/src/tests/fixtures/baseline/markdown.json", "guide": "cbs-rendering/transforms" },
@@ -339,7 +342,7 @@
     { "match": "shared/tests/{chatMemory,supaMemoryOnCount}.test.ts", "guide": "memory" },
     { "match": "shared/tests/assetBatch.test.ts", "guide": "assets" },
     { "match": "shared/tests/backups.test.ts", "guide": "backup-sync-hub" },
-    { "match": "shared/tests/{personaModules,rpack}.test.ts", "guide": "characters-modules" },
+    { "match": "shared/tests/{moduleImport,personaModules,rpack}.test.ts", "guide": "characters-modules" },
     { "match": "shared/tests/{diagnostics,diagnosticsReport}.test.ts", "guide": "diagnostics" },
     {
       "match": "shared/tests/{chatTranslationSettings,messageTranslation,translateRoute,translatorHistorySlots,translatorPipeline,translatorPresets}.test.ts",
@@ -387,9 +390,9 @@
     },
     { "match": "src/lib/SideBars/DevTool.test.ts", "guide": "chat-pipeline" },
     { "match": "src/lib/SideBars/ChatTranslationPanel.{svelte,test.ts}", "guide": "translation" },
+    { "match": "src/lib/SideBars/ChatBindingPanel.{svelte,test.ts,*.test.ts}", "guide": "chat-metadata" },
     { "match": "src/lib/UI/mainMenuProjection.{ts,test.ts}", "guide": "app-shell" },
     { "match": "src/lib/UI/NanoGPTDashboard.test.ts", "guide": "llm-requests" },
-    { "match": "src/lib/UI/GUI/guiRendering.test.ts", "guide": "settings-i18n" },
     {
       "match": "src/ts/{bootstrap.restoreSnapshot,bootstrap.safeBoot,bootstrap.serviceWorker,hotkey.dialogs,hotkey,keepAliveAudio,observer.markers,observer,safeBoot,stores.importOrder,stores.simpleCharacter}.test.ts",
       "guide": "app-shell"
@@ -428,15 +431,16 @@
     { "match": "src/ts/network/generationJobsPluginWork.test.ts", "guide": "plugin-sandbox" },
     { "match": "src/ts/network/tests/eventSocket.ts", "guide": "live-updates" },
     { "match": "src/ts/process/prompt.tokenize.test.ts", "guide": "tokenizers" },
-    { "match": "src/ts/process/memoryTasks.test.ts", "guide": "memory" },
+    { "match": "src/ts/process/{memoryTasks,webllm}.test.ts", "guide": "memory" },
     { "match": "src/ts/process/structuredMemory{,.?*}.test.ts", "guide": "structured-memory" },
+    { "match": "src/ts/process/tests/structuredMemoryPackage.ts", "guide": "structured-memory" },
     { "match": "src/ts/storage/tests/{bootCache,bootCacheServer}.test.ts", "guide": "app-shell" },
     {
       "match": "src/ts/storage/tests/{assetClient.test.ts,assetClientMock.ts,assetQueue.test.ts,assetLifecycleClient.test.ts,assetReadQueue.test.ts}",
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness},chatLazyLoading.test,chatLock.svelte.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {
@@ -461,7 +465,6 @@
     { "match": "{server/src,shared}/tests/buildInfo.test.ts", "guide": "build-test-platforms" },
     { "match": "shared/prompt/toggles.test.ts", "guide": "cbs-rendering/runtime" },
     { "match": "src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts", "guide": "cbs-rendering/display" },
-    { "match": "src/lib/Others/MonacoEditor.test.ts", "guide": "cbs-rendering/runtime" },
     { "match": "shared/tests/{notifications,logRedaction,localNetwork}.test.ts", "guide": "network-jobs" },
     { "match": "src/lib/ChatScreens/MemoryReceiptLine.svelte*", "guide": "structured-memory" },
     {
@@ -469,7 +472,6 @@
       "guide": "structured-memory/threads"
     },
     { "match": "src/lib/Setting/Pages/StructuredMemoryPrompts.test.ts", "guide": "structured-memory" },
-    { "match": "src/ts/process/chatMemoryInherit.test.ts", "guide": "structured-memory" },
     { "match": "src/lib/Others/{GridCatalog,CharacterVersionMergeDialog}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/Setting/{Pages/PersonaSettings,listedPersona}.test.ts", "guide": "characters-modules" },
     { "match": "src/lib/SideBars/CharConfig.*.test.ts", "guide": "characters-modules" },
@@ -487,24 +489,45 @@
       "guide": "structured-memory/threads"
     },
     {
-      "match": "server/src/prompt/memory/structured/{chapters,quoteTags,usage}{,.test}.ts",
+      "match": "server/src/prompt/memory/structured/{analysis,chapters,quoteTags,recordJob,usage,window,writer}{,.test}.ts",
       "guide": "structured-memory/writer"
     },
     { "match": "server/src/prompt/memory/structured/rebuild{,.test}.ts", "guide": "structured-memory/rebuild" },
     {
-      "match": "server/src/prompt/memory/structured/{patches{,.test},compact{,Preview,.test},flushJob}.ts",
+      "match": "server/src/prompt/memory/structured/{patches{,.test,.?*.test},compact{,Preview,.test},flushJob}.ts",
       "guide": "structured-memory/page-updates"
     },
     { "match": "server/src/prompt/memory/structured/importPackage{,.test}.ts", "guide": "structured-memory/pages" },
+    {
+      "match": "server/src/prompt/memory/structured/{card,lanes,retrieve,step,testRun}{,.test,.?*.test}.ts",
+      "guide": "structured-memory/read"
+    },
+    {
+      "match": "server/src/prompt/memory/structured/{adopt,inherit,reconcile,restore}{,.test}.ts",
+      "guide": "structured-memory/lifecycle"
+    },
     { "match": "server/src/prompt/memory/structured/**", "guide": "structured-memory" },
     { "match": "shared/structuredMemory.ts", "guide": "structured-memory" },
     { "match": "server/src/{data/memoryStore.ts,routes/structuredMemory.ts}", "guide": "structured-memory" },
-    { "match": "src/ts/process/{structuredMemory,chatMemoryInherit}.svelte.ts", "guide": "structured-memory" },
+    { "match": "src/ts/process/structuredMemory.svelte.ts", "guide": "structured-memory" },
+    { "match": "src/ts/process/chatMemoryInherit.{svelte,test}.ts", "guide": "structured-memory/lifecycle" },
     {
       "match": "src/lib/Others/StructuredMemory/{TimelineTab.{svelte,test.ts},HeldTab.svelte,RunTokenBreakdown.svelte}",
       "guide": "structured-memory/panel"
     },
+    {
+      "match": "src/lib/Others/StructuredMemory/{FactsTab,RelationshipsTab,MemoryFact*,MemoryRelationship*,MemoryOneHop,MemoryTwoPane,MemoryEventFacts,MemoryPageShifts,MemoryEntryList}.svelte",
+      "guide": "structured-memory/panel"
+    },
+    {
+      "match": "src/lib/Others/StructuredMemory/{relationshipGraph{,.test},panelStyles,focusNewMemoryForm,StructuredMemoryPanel.{timeline,facts,relationships,entries,pageRelationships,pageSchemas}.test}.ts",
+      "guide": "structured-memory/panel"
+    },
     { "match": "src/lib/Others/StructuredMemory/ThreadsTab.svelte", "guide": "structured-memory/threads" },
+    {
+      "match": "src/lib/Others/StructuredMemory/{MemoryManifest.svelte,memoryText.ts}",
+      "guide": "structured-memory/read"
+    },
     { "match": "src/ts/process/structuredMemoryTextSearch.test.ts", "guide": "structured-memory/panel" },
     {
       "match": "src/ts/process/chatStatus.{svelte.ts,test.ts}",
@@ -683,6 +706,7 @@
       "part": "panel layout, mounting and Escape layers"
     },
     { "match": "shared/{messageSearch,eligibleHistory}.ts", "guide": "chat-pipeline" },
+    { "match": "server/src/prompt/inlayImages.ts", "guide": "chat-pipeline" },
     { "match": "server/src/{routes/ooc.ts,tests/oocRoute.test.ts}", "guide": "ooc-session" },
     {
       "match": "shared/slashCommands.ts",
@@ -735,7 +759,7 @@
       "guide": "cbs-rendering/runtime"
     },
     {
-      "match": "src/ts/parser/{{transformClient,transformResults,displayTransformRecovery.svelte}.ts,tests/{transformClient{,.?*}.test.ts,transformResults.test.ts,transformReactive.svelte.ts,displayTransformRecovery.svelte.test.ts}}",
+      "match": "src/ts/parser/{{transformClient,transformResults,displayTransformRecovery.svelte}.ts,tests/{transformClient{,.?*}.test.ts,transformClientHarness.ts,transformResults.test.ts,transformReactive.svelte.ts,displayTransformRecovery.svelte.test.ts}}",
       "guide": "cbs-rendering/transforms"
     },
     { "match": "src/ts/parser/**", "guide": "cbs-rendering/display" },
@@ -753,16 +777,17 @@
       "match": "docs/reports/surveys/fork-chat-scroll/{probeChatScroll,probeEditorOpen,probePopupSave}.mjs",
       "guide": "chat-transcript"
     },
-    { "match": "src/lib/Others/MonacoEditor.svelte", "guide": "cbs-rendering/runtime" },
     { "match": "src/etc/airisu.cbs", "guide": "cbs-rendering/runtime" },
     { "match": "src/etc/docs/regex.cbs", "guide": "scripts-triggers" },
     { "match": "src/etc/docs/**", "guide": "cbs-rendering/runtime" },
     { "match": "shared/scripts/**", "guide": "scripts-triggers" },
     { "match": "shared/{triggers,naiImageOptions{,.test}}.ts", "guide": "scripts-triggers" },
     { "match": "server/src/{scripts,lua}/**", "guide": "scripts-triggers" },
+    { "match": "server/src/prompt/{commands,scripts,triggers}.ts", "guide": "scripts-triggers" },
     { "match": "src/ts/process/regexFiles.ts", "guide": "scripts-triggers" },
     { "match": "src/lib/SideBars/Scripts/**", "guide": "scripts-triggers" },
     { "match": "src/lib/Playground/Playground{Syntax,Parser}.svelte", "guide": "cbs-rendering/display" },
+    { "match": "src/lib/Playground/PlaygroundDocs.{svelte,test.ts}", "guide": "cbs-rendering/runtime" },
     { "match": "public/lua/**", "guide": "scripts-triggers" },
     { "match": "shared/{requestHistory,diagnostics,diagnosticsReport}.ts", "guide": "diagnostics" },
     { "match": "server/src/data/requestHistory.ts", "guide": "diagnostics" },
@@ -776,18 +801,43 @@
       "guide": "diagnostics"
     },
     { "match": "shared/plugins.{ts,test.ts}", "guide": "plugin-sandbox" },
+    {
+      "match": "shared/pluginCodeTranspiler.ts",
+      "guide": "plugin-sandbox",
+      "shared": true,
+      "part": "TypeScript plugin loading"
+    },
+    {
+      "match": "shared/pluginCodeTranspiler.ts",
+      "guide": "backup-sync-hub",
+      "shared": true,
+      "part": "upstream database export"
+    },
+    { "match": "shared/pluginStorage.ts", "guide": "plugin-storage" },
     { "match": "src/ts/storage/pluginStorageStore.svelte.ts", "guide": "plugin-storage" },
     { "match": "src/ts/plugins/{pluginSafeClass.{ts,test.ts},apiV3/pluginStorage.test.ts}", "guide": "plugin-storage" },
     { "match": "src/ts/plugins/**", "guide": "plugin-sandbox" },
     { "match": "docs/plugin-api/**", "guide": "plugin-sandbox" },
     { "match": "src/lib/Setting/Pages/PluginSettings.svelte", "guide": "plugin-sandbox" },
+    {
+      "match": "src/lib/Setting/Pages/pluginCatalog{,.test}.ts",
+      "guide": "plugin-sandbox",
+      "shared": true,
+      "part": "folder enable actions"
+    },
+    {
+      "match": "src/lib/Setting/Pages/pluginCatalog{,.test}.ts",
+      "guide": "settings-i18n",
+      "shared": true,
+      "part": "Plugin Settings rows"
+    },
     { "match": "src/lib/Setting/Pages/PluginDataSettings.svelte", "guide": "plugin-sandbox" },
     { "match": "src/lib/Others/Plugin*.svelte", "guide": "plugin-sandbox" },
     { "match": "public/plugin_start.7z", "guide": "plugin-sandbox" },
     { "match": "src/ts/process/mcp/**", "guide": "mcp" },
     { "match": "server/src/mcp/**", "guide": "mcp" },
     { "match": "shared/mcp/**", "guide": "mcp" },
-    { "match": "src/ts/process/dynamicutils/pdf.ts", "guide": "mcp" },
+    { "match": "src/ts/process/dynamicutils/pdf{,.test}.ts", "guide": "mcp" },
     { "match": "src/lib/Playground/PlaygroundMCP.svelte", "guide": "mcp" },
     { "match": "src/ts/process/{processzip,modules}.ts", "guide": "characters-modules" },
     { "match": "shared/{charxImport,moduleImport,rpack}.ts", "guide": "characters-modules" },
@@ -797,6 +847,7 @@
     },
     { "match": "src/lib/SideBars/CharConfig.svelte", "guide": "characters-modules" },
     { "match": "src/lib/SideBars/LoreBook/**", "guide": "lorebook-editor" },
+    { "match": "src/ts/process/lorebookImport{,.test}.ts", "guide": "lorebook-editor" },
     { "match": "src/lib/Setting/Pages/Module/**", "guide": "characters-modules" },
     { "match": "src/lib/Setting/Pages/PersonaSettings.svelte", "guide": "characters-modules" },
     { "match": "src/lib/Setting/Pages/personaGrid.{ts,test.ts}", "guide": "characters-modules" },
@@ -840,7 +891,7 @@
     { "match": "shared/{localNetwork,logRedaction,notifications}.ts", "guide": "network-jobs" },
     { "match": "src/ts/chatFold.svelte.ts", "guide": "global-api" },
     { "match": "src/ts/util.ts", "guide": "global-api" },
-    { "match": "shared/{textHash,inlayTokens}.ts", "guide": "global-api" },
+    { "match": "shared/{hashRand,textHash,inlayTokens}.ts", "guide": "global-api" },
     { "match": "src/ts/util/**", "guide": "global-api" },
     { "match": "src/ts/{alert,alertQueue,dragTypes,sourcemap,iris,licenses}*.ts", "guide": "global-api" },
     {
@@ -929,7 +980,7 @@
       "guide": "assets"
     },
     {
-      "match": "server/src/tests/{assetLifecycle,assetVerification,assetThumbnails,assetRoute,assetPreview}.test.ts",
+      "match": "server/src/tests/{{assetLifecycle,assetVerification,assetThumbnails,assetRoute,assetPreview}.test,assetSweepFixtures}.ts",
       "guide": "assets"
     },
     {

@@ -2,8 +2,8 @@
 
 ## Scope
 
-- Owns the character editor's lorebook tabs: the character and chat lore lists, their rows, filter and bulk actions, the
-  chat lore override list, and the lore fence in the editor UI.
+- Owns the character editor's lorebook tabs, the lists shared with module settings, their filters and bulk actions,
+  lorebook file validation, chat overrides and the write fence in the editor.
 - Activation at prompt time belongs to [Lore matching](chat-pipeline.md#lore-matching), the chat lore drafts and their
   send fence to [whole-chat writers](chat-store.md#whole-chat-writers), and card lore, character creation and lore file
   import results to [characters and modules](characters-modules.md#scope).
@@ -12,37 +12,56 @@
 
 ### Lorebook editor
 
-- `src/lib/SideBars/LoreBook/LoreBookSetting.svelte` (the lore tabs), `src/lib/SideBars/LoreBook/LoreBookList.svelte`
-  (`removeEntry`, open details, `LORE_FILTER`, `filterMatches`, bulk selection through `LORE_SELECTION` and
-  `deleteSelected`), `src/lib/SideBars/LoreBook/LoreBookData.svelte` (`activateLocally`, the delete cascade),
-  `src/lib/SideBars/LoreBook/LoreEntryFields.svelte` (fields and token counter).
+- `src/lib/SideBars/LoreBook/LoreBookSetting.svelte` owns the tabs, bulk toggles and override accordion.
+- `src/lib/SideBars/LoreBook/LoreBookList.svelte` owns recursive lists. Start with `LORE_FILTER` and `filterMatches` for
+  search, `LORE_SELECTION` and `deleteSelected` for bulk actions, and `removeEntry` for a single delete.
+- `src/lib/SideBars/LoreBook/LoreBookData.svelte` renders entries, folders and child links. See `activateLocally` for
+  link creation and the header for deletion. `src/lib/SideBars/LoreBook/LoreEntryFields.svelte` shares the fields and
+  token counter with override rows.
 - `src/ts/process/lorebook.svelte.ts`: `importLoreBook` and `exportLoreBook` handle character and chat lore.
 - `readLorebookFile` in `src/ts/process/lorebookImport.ts` reads native and external lore for the character, chat and
   module editors. `prepareLorebookImport` also runs on [module imports](characters-modules.md#module-import).
 
 ### Chat lore overrides
 
-- `src/lib/SideBars/LoreBook/LoreOverrideList.svelte` / `src/lib/SideBars/LoreBook/LoreOverrideRow.svelte`: the chat
-  owner's `globalLore` with an Original/Override/Off state per entry (`stateFor`) and On/Off per folder, matched by
-  `mergeOwnerLore` (`shared/lore/overrides.ts`) and written through `useLoreOverridesDraft`
-  (`src/ts/storage/loreOverridesDraft.svelte.ts`) after the loaded-chat and [send-fence](#lorebook-rows-and-writers)
-  checks. Their component contracts hold the state rules and orphans.
+- `src/lib/SideBars/LoreBook/LoreOverrideList.svelte` matches the first override to the first owner entry per id before
+  grouping folders, as `mergeOwnerLore` in `shared/lore/overrides.ts` does. See `ownerIndex`, `draftPositions` and
+  `overrideFor`.
+- `src/lib/SideBars/LoreBook/LoreOverrideRow.svelte` binds `rowState` through `setRowState`. Entries have
+  Original/Override/Off and folders have On/Off. `stateFor` supplies the control's accessible label.
 
 ## Flows
 
-- Chat lore edits write through the drafts under the send fence: [Lorebook rows and writers](#lorebook-rows-and-writers)
-  and [whole-chat writers](chat-store.md#whole-chat-writers).
+- `LoreBudgetStopDialog.svelte` can open the editor via `loreBookSubmenuRequest`. `LoreBookSetting` consumes the request
+  on mount or while open. On a pinned chat, Manage Lorebook requests the Chat tab.
+- `useLocalLoreDraft` and `useLoreOverridesDraft` in `src/ts/storage/{localLoreDraft,loreOverridesDraft}.svelte.ts`
+  synchronize the selected chat's lists through `createChatFieldDraft`. A [fenced](#lorebook-rows-and-writers) edit
+  reverts to the synchronized value. See [whole-chat writers](chat-store.md#whole-chat-writers).
+- Override and Off keep an editable copy. Folder Off suppresses current and future descendants by the owner's folder
+  keys, leaving their own states intact. Turn Off All instead writes individual entries in owner order and leaves folder
+  states intact. `release` and `resolveOrphan` write directly through `setChatMeta`.
+- A [chat window](chat-store.md#selection) holds both lore lists. Override release, orphan Delete and Move and character
+  lore deletion with a child-link cascade pin the chat through confirmation and recheck the current lists. A local file
+  import still requests full history through `ensureChatLoaded`.
 
 ## State
 
-- Character and chat lore are editing targets. Settings-level global lore pages (`Database.loreBook`) remain stored for
-  snapshots and upstream backups, with no editor or file action.
+- The Character tab edits the head's `globalLore`. The Chat tab edits `localLore` and `loreOverrides` against the
+  [card the chat uses](characters-modules.md#character-versions). `ModuleMenu.svelte` supplies `externalLoreBooks`.
+  Settings-level pages (`Database.loreBook`) remain stored for snapshots and upstream backups, with no editor or file
+  action.
+- The root list shares its query, selection and `useLoreLinks` lookups with nested lists. Search matches names and keys,
+  including a child link's parent. Hidden rows stay mounted. A rename alone preserves the current matches, while an
+  owner change clears the query. See `rootMatches` for appends and draft resyncs.
 
 ## Coupling
 
 - [Card formats](characters-modules.md#card-formats) owns the card readers and `convertCharbook`,
   [Character creation](characters-modules.md#character-creation) owns `prepareNewCharacter`, and
   [Import results](characters-modules.md#import-results) owns the `importLoreBook` write paths.
+- Before consuming input, [Send](chat-pipeline.md#send) checks `refuseOrphanedOverrides` in
+  `src/ts/process/loreOverrides.ts`. Like the editor, it checks orphans against the pinned snapshot when available. A
+  known missing snapshot blocks the send locally. An unresolved snapshot leaves the decision to server admission.
 
 ## Invariants
 
@@ -50,56 +69,58 @@
 
 - `LoreBookList` rows are keyed by entry and guard reads and writes against live-list membership, dropping a stale write
   when another update replaces or removes the entry.
-- `LoreBookList` rebuilds its Svelte arrays after SortableJS DOM moves. Avoid `bind:list[i]` in any other unkeyed list
-  that can change while a focused input is removed.
-- Character creation (`prepareNewCharacter`), lorebook file imports and module imports convert entries below
-  `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to the
-  `@@probability` lines that activation reads. Later edits keep the content as written.
+- `LoreBookList` rebuilds the list after SortableJS DOM moves. Filtering, selection and the chat lock disable drag.
+  `listHolding` treats a row index as a hint. Avoid `bind:list[i]` in unkeyed lists that can change while a focused
+  input is removed.
+- Bulk selection tracks `recordValueIdentity` at the root. Select Visible gathers non-folder rows from expanded lists.
+  Only the action's own replacements inherit selection. Bulk active, move and delete each write the list once and
+  recheck the chat draft and fence for chat lore.
 - The editor ignores `lorePlus` so entries keep their activation fields. Cards and snapshots still carry the flag.
 - Turning off Use Global Settings copies the depth and budget and keeps recursive scanning enabled, matching
   [activation](chat-pipeline.md#lore-matching) without character settings.
-- A malformed entry refuses the whole lorebook import, including every file selected together in the module editor. The
-  import checks string content, keys and comment before writing. Missing keys and comments default to empty text.
-- The character, chat and module editors set `bookVersion` 2 when creating entries, including entries inside folders.
-  [Page export](structured-memory/pages.md#files), MCP module info and [RisuAccess](mcp.md#risuaccess) also set it on
-  new entries. [Character conversion](characters-modules.md#personas-and-conversion) sets it on the module entries
-  generated from the description, greetings and global note replacement to preserve literal `<user>`, `<char>` and
-  `@@end` text through export and re-import. Copied lore keeps its original version.
-- V2/V3 card writers carry each lore entry's `bookVersion` in `extensions.risu_bookVersion`; `convertCharbook` restores
-  numeric versions before creation's legacy text migration. Missing or nonnumeric versions retain that migration.
 - Whole-list writes of `localLore` or `loreOverrides` must honor the [lore fence](chat-store.md#whole-chat-writers).
   Keep the write-time check after a dialog or picker. `loreWriteFenced` observes local sends, followed jobs, generation
   locks, and running jobs from the feed, including previews. Fenced writes report `chatGenerating`.
-- See `exportLoreBook` for the unloaded-chat check (`localLoreExportNotLoaded`).
-- The `LoreBookSetting`, `LoreBookData` and `LoreOverrideList` contracts name the controls the fence locks (export stays
-  available) and the `offOverrideIds` precedence.
-- `LoreOverrideList` resolves Turn Off All in owner order before assigning ids or appending copies. This avoids
-  rebuilding the owner and draft indexes for each new entry. The last remaining owner of a duplicate id keeps it. A
-  pinned chat skips new copies that would require changing its snapshot's ids.
-- A pinned chat offers local activation only for an entry whose id matches an entry in the loaded snapshot
-  (`canActivateLocally`). The CHAT, folder and selection toggles skip `child` links. Activation skips a keyless link
-  with `alwaysActive` off, so the checkbox shows it unchecked and checking it re-enables the link in place. The chat row
-  also offers Enable (`canEnableChild`) when the settled card holds the parent and no override turns it off. This lets a
-  user restore a link whose parent exists only in the pinned version.
+- Export stays available during the fence. `exportLoreBook` refuses a local export until the chat loads
+  (`localLoreExportNotLoaded`). See `LoreBookSetting`, `LoreBookData` and `LoreOverrideList` for the locked controls.
 - A fenced entry's prompt stays one mounted `TextAreaInput` with `readonly={disabled}`: an open popup keeps its text,
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
   could not save ([Limitations](#limitations)).
-- Preserve `LoreBookData`'s delete cascade (its component contract): delete buttons capture click-time
-  `recordValueIdentity`, and `LoreBookList`'s `removeEntry` verifies it before mutating or cascading child links.
-- Bulk delete (`deleteSelected` in `LoreBookList`) repeats the cascade for the selected entries: it refuses when a
-  fenced head-following chat links one, rechecks the chat and owner after confirmation, and removes the linked `child`
-  entries with one `setChatMeta`. Both `LoreBookData` and `deleteSelected` check `chatFollowsHead(ref)` and skip
-  head-lore delete cascades and fences onto pinned chats.
+- `removeEntry` verifies click-time `recordValueIdentity` before deleting an entry or a folder and its direct members.
+  Both `LoreBookData` and `deleteSelected` cascade character lore deletions to the captured chat only when
+  `chatFollowsHead(ref)`. Recheck the owner and fence after confirmation. Refuse deletion if the fenced chat links a
+  target. Otherwise remove matching `child` links in one `setChatMeta`.
+
+### Links and overrides
+
+- Local activation links a character entry by id. On a pinned chat `canActivateLocally` requires a matching parent in
+  the loaded snapshot. `offOverrideIds` takes precedence over links. The CHAT, folder and selection activation toggles
+  skip `child` rows.
+- A keyless link with `alwaysActive` off is inactive. Checking it re-enables it in place. The chat row also offers
+  Enable (`canEnableChild`) when the settled card holds the parent and no override turns it off, including when only the
+  pinned version has the parent.
+- Finish Turn Off All lookups before assigning ids or appending copies to avoid rebuilding indexes per entry. The last
+  remaining owner of a duplicate id keeps it. A pinned chat skips copies that require changing snapshot ids.
 - `LoreBookSetting` auto-open (`settledEffectiveCharacter`) and `LoreOverrideList` orphan rendering and `resolveOrphan`
   gate on settled snapshot state, rendering `language.loading`, `characterVersions.loadFailed`, or
   `characterVersions.pinnedGoneNotice` while loading, failed, or missing.
-- A [chat window](chat-store.md#selection) holds both lore lists. Override release, orphan Delete and Move and character
-  lore deletion with a child-link cascade pin the chat through confirmation and recheck the current lists without
-  loading the full transcript. Orphan actions recheck the selected override object itself.
-- Bulk selection belongs to the root `LoreBookList` and holds entries by `recordValueIdentity`, so an entry replaced by
-  another writer drops out. Selection turns drag off. Bulk active, move and delete each write the whole list once and
-  recheck the chat draft and fence for chat lore. Folders cannot be selected.
+- Orphan actions recheck the selected override object and card version. Move is available only for an on override. It
+  removes that object and appends a copy with a fresh id and no folder to `localLore` in one write.
+
+### File compatibility
+
+- A malformed entry refuses the whole lorebook import, including all files selected together in the module editor.
+  `prepareLorebookImport` requires string content, keys and comment. Missing keys and comments default to empty text.
+- Character creation (`prepareNewCharacter`), lorebook file imports and module imports convert legacy entries below
+  `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to
+  `@@probability` lines. Later edits keep the content as written.
+- Use `bookVersion` 2 for newly authored entries and folders to preserve literal `<user>`, `<char>` and `@@end` on
+  re-import. This includes nested entries, modules, [page exports](structured-memory/pages.md#files), MCP module info,
+  [RisuAccess](mcp.md#risuaccess) and [character conversion](characters-modules.md#personas-and-conversion) from
+  descriptions, greetings and global note replacements. Copied lore keeps its version.
+- V2/V3 card writers store `extensions.risu_bookVersion`. `convertCharbook` restores numeric versions before the
+  creation migration. Missing or nonnumeric versions still take the legacy path.
 
 ## Recipes
 
@@ -108,9 +129,10 @@
 
 ## Tests
 
-- Run `pnpm --silent test:agent src/lib/SideBars/LoreBook src/ts/process/lorebook` and the browser spec
-  `e2e/chatLoreOverrides.spec.ts`. For module imports, run
+- Run `pnpm --silent test:agent src/lib/SideBars/LoreBook src/ts/process/lorebook`. No editor tests are tagged `slow`.
+  For imports and card round trips add `src/ts/characterCardsRoundTrip.test.ts` and run
   `pnpm --silent test:agent src/lib/Setting/Pages/Module/ModuleMenu.assets.test.ts src/ts/process/modulesImportPrepare.test.ts`.
+- `pnpm --silent test:agent --e2e e2e/chatLoreOverrides.spec.ts` checks persistence, orphan refusal and folder Off.
 - Lore editor tests use real records and chat drafts. The SortableJS fake in `LoreBookList.test.ts` records options and
   lifecycle, including re-enabling drag after the filter clears.
 - Not tested: the performance cost of lorebook drag sorting, and a completed reorder through `onEnd` after the lorebook

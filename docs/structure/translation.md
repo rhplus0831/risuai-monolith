@@ -2,19 +2,18 @@
 
 ## Scope
 
-- Owns translation: the providers and the LLM translator, `translateHTML` on the rendered path and the `edittrans`
-  regex, the caches, translator presets and `.risutl`, server translation and the stored translation on messages, the
-  chat row on the stored path, bilingual display, the translator pipeline and its model slots, the translator settings,
-  and the chat's translation settings.
-- Paths: `src/ts/translator/*`, `shared/translation/`, `shared/translatorPresets.ts`, `server/src/translation/`,
-  `src/lib/Setting/Pages/Translation/TranslatorPresetSettings.svelte`.
-- Not here:
-  - TTS, image generation, media compression, the aux-model selector, and the playground tools →
-    [media-aux](media-aux.md).
-  - Aux-model request routing → [model preset slots](llm-requests.md#model-preset-slots) (`requestChatDataMain`).
-  - The settings registry behind the Translation page, and the UI language → [settings-i18n](settings-i18n.md).
-  - Input translation in the composer → [chat-pipeline](chat-pipeline.md) (`inputTranslation.svelte.ts`).
-  - Markdown parsing → [message rendering](cbs-rendering/display.md).
+Owns providers, translator presets and `.risutl`, the LLM pipeline, `edittrans`, caches and global and chat settings.
+
+- [Stored messages](#stored-request-and-refresh) use the server runner and `Message.translation`. Start here for
+  [send hand-off](#send-hand-off), hand edits and [bilingual rows](#bilingual-rendering).
+- [Rendered translation](#rendered-translation) runs `translateHTML` in the tab for chat rows and translated HTML
+  exports. [Message rendering](cbs-rendering/display.md) owns Markdown and sanitization.
+- [Input translation](#input-translation) shares providers with renders.
+  [Chat pipeline](chat-pipeline.md#composer-and-drafts) owns composer state and Send. [Media](media-aux.md) owns TTS and
+  the translation playground.
+
+For model routing see [model preset slots](llm-requests.md#model-preset-slots). For the settings registry and UI
+language see [settings-i18n](settings-i18n.md).
 
 ## Files
 
@@ -106,8 +105,10 @@
 - `shared/translation/pipeline.ts`: shared prompt/step execution and line protection; `translatorStepsToRun`,
   `fillTranslatorSlots`, `translatorHistorySlotCounts`, `buildTranslatorStepMessages`, `parseTranslatorChatML`,
   `stripTranslatorReasoning`, `translatorPipelineSignature`, `runTranslatorPipeline`, `isProtectedTranslationLine`,
-  `translateProtectingLines`. Both runtimes' LLM translations batch protected-line chunks into one framed request; see
-  `translateProtectingLines` for the bound and the per-chunk fallback on a bad or blank frame.
+  `translateProtectingLines`.
+- The server runner and `runTranslator` batch LLM chunks around protected lines unless Send Text As-Is is on. See
+  `translateProtectingLines` for bounds and per-chunk fallback on bad or blank frames. The LLM branch of `translateHTML`
+  always takes the whole input. Send Text As-Is bypasses its style placeholders.
 - `shared/translation/historySlots.ts`: bounded source/translation history; `translatorHistoryCount`,
   `translatorHistoryMaxTokens`, `collectTranslatorHistory`, `translatorHistoryBlock`, `buildTranslatorHistory`. See
   [Coupling](#coupling) for the history consumers.
@@ -153,30 +154,34 @@
 
 ### Stored request and refresh
 
-1. `src/ts/translator/storedTranslation.svelte.ts` `requestStoredTranslation` captures `chatDisplayIds` and the source
-   hash. An unforced request for a hand-edited translation (`edited: true`) whose source changed asks
-   `translationReplaceEdited` and continues as forced only on consent.
-2. It then saves all pending changes through [`flushResources`](resource-sync.md#flushresources). The POST needs this
+1. `requestStoredTranslation` in `src/ts/translator/storedTranslation.svelte.ts` shares one request per message in the
+   tab. `runRequest` checks [withheld plugins](plugin-sandbox.md#off-on-this-device) through `auxRequestRefusal` at
+   entry and just before dispatch, including on follows. This gates the tab's POST. The detached server run can continue
+   and its result remains readable.
+2. A manual request captures `chatDisplayIds` and the source hash. An unforced request for a hand-edited translation
+   (`edited: true`) whose source changed asks `translationReplaceEdited` and continues as forced only on consent.
+3. It then saves all pending changes through [`flushResources`](resource-sync.md#flushresources). The POST needs this
    tab's committed text. `waitForResourceFlush` bounds the wait to 30 seconds. A timeout stops the request while the
    shared save continues. Generation locks (`GenerationBlockedError`), discarded chat work and refused chat or
    chat-order drafts also stop the request.
-3. Manual requests after saving and send hand-offs share a FIFO queue. Each tab admits two stored exchanges at a time to
+4. Manual requests after saving and tab follows share a FIFO queue. Each tab admits two stored exchanges at a time to
    leave room for other HTTP/1.1 traffic. The 21-minute deadline includes queueing, authentication and the response
    body. Expired requests leave the queue. Reading the answer releases the slot before confirmation or chat refresh.
-4. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
+5. On admission, a manual request reports `translationSourceChanged` for changed text, `chatBinding.mismatch` for new
    display ids and `translationEditPreserved` if a forced replacement would overwrite an intervening hand edit. The
    epoch-bearing POST to `/api/translate/message` enters `server/src/routes/translate.ts`, then
    `server/src/translation/runner.ts` with the contract in `shared/translation/route.ts`. The server run is detached
    from the tab. See `requestStoredTranslation` for epoch-mismatch handling.
-5. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
+6. The runner reads the committed source. A trashed chat refuses admission with 409 `chatTrashed`, including a request
    retrying admission after an older source's run. An unforced request for a stale hand-edited translation gets 409
    `staleEditedTranslation`; the tab confirms and retries forced, and a follow reports `translationEditStale`.
-6. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
+7. The runner rechecks the committed source, trash state and epoch around each history count and provider attempt. A
    changed source found there ends the run as `ignored` with no further provider call; a newer-source request ends the
    old run at once and then enters admission. A chat trashed during the run ends it with 409 `chatTrashed`, and the chat
    store refuses a `setTranslation` op for a trashed chat. See [chat trash](chat-checkpoints.md#chat-trash).
-7. A successful `setTranslation` publishes a `chats` resource event. The tab shows the held record as it refreshes;
-   `isTranslateMessageAnswer` validates the HTTP answer for `heldCatchesUp`, which bounds the refresh wait.
+8. A successful `setTranslation` publishes a `chats` resource event. The row displays the held record.
+   `isTranslateMessageAnswer` validates the HTTP answer. Only `applied` can play completion audio. For `applied` and
+   `fresh`, `heldCatchesUp` waits up to 15 seconds for the held translation, source change or removal.
 
 The write carries the translation the run started from (`expectTranslation`). A changed source hash or changed stored
 translation yields `ignored`, preserving a hand edit saved during the run. The runner maps the pipeline's
@@ -184,9 +189,9 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 
 ### Send hand-off
 
-A hand-off skips fresh and hand-edited translations unless joining an existing run. It reuses the display binding
-records and loads one read-only job scope for starts at the same chat revision. Each run keeps its own provider
-settings, deadline, CBS budget and guarded write.
+Hand-off requires a target language, the stored LLM path and chat `autoTranslate`. It skips fresh and hand-edited
+translations unless joining an existing run. It reuses the display binding records and loads one read-only job scope for
+starts at the same chat revision. Each run keeps its own provider settings, deadline, CBS budget and guarded write.
 
 1. After the final writes and before `done`, `handOffTranslations` in `server/src/prompt/runner.ts` calls `handOff`. The
    send proceeds immediately. `handOff` checks global settings, then the
@@ -252,18 +257,20 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
 
 ## State
 
-- `llmTranslationTarget` selects the LLM path. `"message"` uses the held `Message.translation`, with freshness defined
-  by `storedTranslation`. `"rendered"` uses `translateHTML` and the browser cache. `normalizeMemoryTranslateMedia`
-  defaults other values to `"message"`. Pending requests and explicit show/hide choices are tab-local.
+- `llmTranslationTarget` selects the LLM path. With `"message"`, `storedTranslation` treats a valid record as fresh
+  while its `sourceHash` matches `Message.data`, even after a language or preset change. An empty translation is valid.
+  `"rendered"` uses `translateHTML` and the browser cache. `normalizeMemoryTranslateMedia` defaults other values to
+  `"message"`. Pending requests and explicit show/hide choices are tab-local.
 - Browser LLM cache: LocalForage `LLMTranslateCache` (`LLMCacheStorage`) is separate from `Message.translation`. See
   `llmCacheKeyPrefix`, `readLLMCacheEntry`, `searchLLMCache` and `exportLLMCacheAsJSON` for key, blank-read and raw
   export rules. `llmInFlight` and `llmGenerations` track live producers by key.
 - If storage refuses a rendered result, the tab keeps up to 128 answers and four million UTF-16 units including keys.
   Reads, search and export see these answers until eviction, a successful write to the same key, cache clearing or tab
   reload. Explicit edits and imports still report storage failures.
-- The in-memory non-LLM pair cache is separate from `LLMTranslateCache`. The module header and `translate` contract in
-  `src/ts/translator/translator.ts` own its composer/render consumers and shared producers; direct TTS/playground
-  `runTranslator` calls bypass it.
+- Translation Settings offers cache controls for both LLM targets. They operate only on the browser LLM cache. JSON
+  export includes full keys across contexts. Import merges entries and reports partial failures.
+- Composer, suggestion and rendered translations share the in-memory non-LLM pair cache, producers and ten slots
+  (`translateWithSlot`). Direct TTS and playground `runTranslator` calls bypass them.
 - Chat metadata owns the fields in `CHAT_TRANSLATION_FIELD_TYPES`. Both runtimes project them with
   `chatTranslationSummary`; the tab can read and edit them before the transcript loads. See
   `readChatTranslationSettings` for defaults. Legacy global `autoTranslate` and `htmlTranslation` are dropped flat
@@ -295,7 +302,8 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
   [input hooks](chat-pipeline.md#input-hooks).
 - Translator step prompts use `popupMode="literal"`. The [popup](ui-theming.md#gui-primitives) counts the literal
   prompt. `buildTranslatorStepMessages` fills translator slots for the request.
-- `Suggestion.svelte` starts its translation toggle from the chat's `chatAutoTranslate`.
+- `Suggestion.svelte` starts its toggle from `chatAutoTranslate`. `translateSuggest` translates labels in a numbered
+  batch when possible and falls back to individual calls on ambiguous output. Clicking a suggestion uses its source.
 
 ## Invariants
 
@@ -335,9 +343,12 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Server translation: `pnpm --silent test:agent server/src/tests/translate*.test.ts`.
 - Chat row:
   `pnpm --silent test:agent src/lib/ChatScreens/Chat.test.ts src/lib/ChatScreens/PartialEditController.test.ts src/lib/SideBars/ChatTranslationPanel.test.ts`.
-- Rendered-row lifetime: `pnpm --silent test:agent src/lib/ChatScreens/ChatBody.svelte.test.ts`. Preset/step UI
-  (`TranslatorPresetSettings.test.ts`): [settings tests](settings-i18n.md#tests); sentence grouping and style pruning:
-  [rendering tests](cbs-rendering/display.md#tests).
+- For rendered rows run `pnpm --silent test:agent src/lib/ChatScreens/ChatBody.svelte.test.ts`. See
+  [rendering tests](cbs-rendering/display.md#tests) for bilingual styles.
+- For sentence grouping, provider controls, JSON cache import and preset steps run
+  `pnpm --silent test:agent src/ts/parser/tests/sentenceBreaks.test.ts src/ts/setting/translationSettingsData.test.ts src/lib/Setting/Pages/Translation/TranslatorPresetSettings.test.ts`.
+- `translationExport.test.ts` checks the exported chat's bindings, callbacks and snapshot. `storedTranslation.test.ts`
+  controls the save, POST and refresh separately to exercise the tab's queue, edit checks and follows.
 - `server/src/tests/translate.test.ts` documents its real-app `Echo` harness. `server/src/tests/translateHarness.ts`
   `createTranslationRunnerHarness` drives the runner with fake LLM requests, token counts and maintenance gate for
   `translate.runner.test.ts` and `translate.pipeline.test.ts`.

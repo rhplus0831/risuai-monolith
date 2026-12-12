@@ -11,8 +11,10 @@
 ## Files
 
 - `server/src/prompt/memory/structured/lanes.ts`: budget sharing; `readBudget`, `spendLanes`, `LaneItem`, `rawWindow`.
-- `server/src/prompt/memory/structured/retrieve.ts`: candidate retrieval; `retrieveLanes`, `RETRIEVAL_LIMITS`,
-  `prepareRetrieval`, `eventVectorTexts`.
+- `server/src/prompt/memory/structured/retrieve.ts` prepares and ranks candidates with `prepareRetrieval`,
+  `retrieveLanes` and `RETRIEVAL_LIMITS`. `recordVectorTexts` and `eventVectorTexts` also supply background warming.
+- `server/src/prompt/memory/structured/pages.ts` shares page filters and vector text with the writer's
+  `changedSectionTexts`.
 - `server/src/prompt/memory/structured/card.ts`: card rendering and reservation, every lane's lines counted at once;
   `buildMemoryCard`, `RequiredOverLimit`, `pageLine`, `itemTag`.
 - `server/src/prompt/memory/structured/step.ts`: a send's read selection; `readMemoryRecords`, `MemoryRecords`,
@@ -30,7 +32,7 @@
 - `src/lib/Others/StructuredMemory/memoryText.ts` supplies localized codes, `memoryModelLabel`, `memoryEntityResolver`,
   and token formatting.
 - `src/lib/Others/StructuredMemory/memoryRecordPress.ts`: command presses; `pressMemoryRecord`, `pressMemoryTest`,
-  `pressMemoryFlush`, and `pressMemoryCompactPreview` ([compaction](page-updates.md#compaction)).
+  `pressMemoryFlush`, and `pressMemoryCompactPreview` ([preview](page-updates.md#compaction-preview)).
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts`: shared task line; `memoryTaskStatusLine`.
 - `src/ts/process/structuredMemory.svelte.ts` supplies the route client and adapters including `memoryReceiptView`,
   `joinMemoryCoverage`, `memoryRunView`, `memoryRunSummaryView`, and `requestMemoryPanelTarget`.
@@ -63,29 +65,52 @@ applies the chat's preset through `chatHypaV3Preset` in `shared/chatMemory.ts`, 
    `gapTokens` can trigger the writer question. The final token recheck can add report gap tokens and drop entries
    without reselection.
 
-Assembly takes item tags after scripts and `editRequest`, before the final recheck. `verifiedItems` checks surviving
+Assembly removes item tags after scripts and `editRequest`, before the final recheck. `verifiedItems` checks surviving
 holders and `memoryBlock` indexes them for Preview. Lost or untraced memory makes coverage unknown. Otherwise the
 recheck's accounted gap takes precedence, then other raw history loss downgrades covered to unknown. `writerState` uses
-selected records and in-hand repair marks. The stage reports `due`. After final writes and before `done`,
-`handOffMemory` in `server/src/prompt/runner.ts` checks freshness and due work or a waiting manual start. See
-[Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the quiet list.
+selected records and in-hand repair marks. The writer stage, when present, reports a notice reason, `due` or `notDue`.
+After final writes and before `done`, `handOffMemory` in `server/src/prompt/runner.ts` checks freshness and due work or
+a waiting manual start. See [Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the
+quiet list.
 
-`readBudget` derives targets from the applied maximum (`resolveLaneTargets`). `flowItems`, `spendLanes`, and
-`pageKnowledge` render recent timeline/events and structured `MemoryFact` records. A subject page can show a common fact
-even when the subject also holds it offstage. Only on-stage holders show their stance. Unassigned common facts fall back
-to `scene`. Retrieval hides `suppressed` facts and `contextMode === "never"` subjects and holders. Warming lanes follow
-`structuredMemoryEmbeddingLanes`.
+`readBudget` derives targets from the applied maximum (`resolveLaneTargets`). `spendLanes` handles the core round,
+lending and timeline extension. `flowItems` offers full lines and titles. A full timeline line can satisfy an evidence
+dependency on an event and removes that event's exclusion. A title alone does neither. Background warming uses
+`structuredMemoryEmbeddingLanes` even if a small send floors a positive share to zero.
 
 The `retrieve.ts` header owns the story date and its distance labels (`prepareRetrieval`, `storyDateDistance`). The
 default `volatileBeforeLastUser` puts all lanes and the anchor in the volatile part. The rule header alone stays in the
 prompt prefix. See `normalizeStructuredMemorySettings` for the preset toggle and the `card.ts` header for layout.
 
-The meter and Preview share `MemoryManifest`. Character items list shown slots and exclusion codes without text
-(`characterSlots` in `retrieve.ts`). `eventsStatus` keeps `rankEvents`' decision through later passes. Pages shows
-verified slots from the newest valid report (`memoryPageSlotsUsed`). Only the meter calls `standingMemoryReport` with
-the open chat's [health facts](#the-health-badge) and latest receipt. Its comment explains how newer facts clear a
-stored failure. A live task mark replaces pending, recorded or failed on the chip. The label can show `failed` again
-when the task ends and health rereads.
+The meter and Preview share `MemoryManifest`, including [slot reports](#page-selection-and-slot-reports). `eventsStatus`
+keeps `rankEvents`' decision through later passes. Only the meter calls `standingMemoryReport` with the open chat's
+[health facts](#the-health-badge) and latest receipt. Its comment explains how newer facts clear a stored failure. A
+live task mark replaces pending, recorded or failed on the chip. The label can show `failed` again when the task ends
+and health rereads.
+
+### Page selection and slot reports
+
+- `prepareRetrieval` uses the scene's participants and visible `placePageId` as the stage, even if the scene itself is
+  `never`. The cast includes visible pages on stage, named in recent text, one link away, or `always`. `foundPages`
+  follows `page.links`, shown entries' `targetPageId`, and pinned, shown page relationships once. Similarity alone can
+  find a page but does not extend the cast.
+- The required lane offers the scene unless `never`, then all `always` pages with their shown prose and entries. Both
+  page lanes filter relationships and ignore legacy non-slot headings on typed pages. A `never` page supplies no target
+  title for entry vectors or labels.
+- On an `auto` character, `currentState` and shown `condition` entries qualify directly. `identity` needs
+  `pageSimilarity`. The remaining entries, including `abilities`, compete for the same `entriesPerCharacter` places.
+  `relatedEntries` also applies this cap per `auto` location, faction, item or concept page alongside its standard
+  prose. Pin, cast link, recent label mention or similarity qualify an entry. Rank follows pin, cast link, similarity,
+  recency and id. The [writer's cast](writer.md#pages-and-calls) has its own limits.
+- `pageKnowledge` adds unsuppressed `MemoryFact` records. A subject can show a common fact even if it also holds it
+  offstage. Only on-stage holders show a stance. Holderless common facts fall back to the scene when no subject is in
+  the cast, except for a `never` subject. `unawareFacts` can show an on-stage character's ignorance of a secret only
+  when another holder is visible.
+
+For `CHARACTER_SECTION_SLOTS`, `characterSlots` reports inclusion or `empty`, `filtered`, `cold` or `not-matched`
+without text. Suppressed-only slots have no report. Once the transcript is complete,
+[Pages](panel.md#pages-timeline-and-threads) shows only verified slots from the newest valid report
+(`memoryPageSlotsUsed`).
 
 ### Receipts
 
@@ -198,8 +223,9 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 ## Tests
 
 - `structured/lanes.test.ts` and `card.test.ts` use plain values and a fake tokenizer. `structured/retrieve.test.ts`
-  uses a vector cache with a scripted embedding provider and covers unreadable event fields and non-object sources.
-  `structured/pages.test.ts` covers `pageNamedInTexts` boundaries.
+  uses a vector cache with a scripted embedding provider and covers unreadable events, non-object sources and
+  `abilities`. See `retrieve.relationships.test.ts`, `entries.test.ts` and `pageSchemas.test.ts` for cast filtering,
+  warming and entry selection. `structured/pages.test.ts` covers `pageNamedInTexts` boundaries.
 - `assemble*.test.ts` fakes `memoryJob.structuredMemory`. `memoryJobs*.test.ts` and `promptRunner*.test.ts` cover the
   send, preview and command boundary on a real stack. `contextReport.test.ts` checks the stored report parser.
 - `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
@@ -219,8 +245,9 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:
   `pnpm --silent test:agent structuredMemory StructuredMemory LogTab MemoryReceiptLine ContextMeter.memory ChatMemoryPanel Chat.interactions DefaultChatScreen.controls CharConfig.emotions src/ts/process/chatStatus.test.ts`.
-  The read path has no slow or browser spec of its own. The [slow-test table](../test-harness.md#slow-test-table) lists
-  a shared-file case in `promptRunner.test.ts`.
+  The [slow-test table](../test-harness.md#slow-test-table) lists a shared-file case in `promptRunner.test.ts`.
+- `pnpm --silent test:agent --e2e e2e/structuredMemoryUi.spec.ts` checks slot selection and omissions in Preview, the
+  meter and Pages, including a failed embedding in Preview and the meter.
 
 ## Known Hazards
 
@@ -269,34 +296,21 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   Lending and timeline extension use leftovers. Presets set `laneShares` for `auto` and token `laneTargets` for
   `manual`. Decision: Structured Memory Recent Timeline D8 (owner, 2026-11-11). Shares became a preset setting at the
   owner's request on 2026-11-12.
-- The timeline batch-counts full candidates. In nine-probe medians for 1,000-turn ko/en fixtures (2026-11-12,
-  `bb2ede7d6`), on-demand counting saved 91–164 of about 2,600 tokenizer calls and 9–15 ms of about 600 ms at 3,276 and
-  6,553 tokens, within run-to-run spread. At 50,000 tokens it saved no calls, and sequential counting could require up
-  to 200 network round trips. Small budgets can lose a long on-stage page at the default page share. Decision: Recent
-  Timeline D14, 2026-11-11
-  ([costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md)).
+- The timeline batch-counts full candidates to avoid sequential tokenizer trips (measurements in `bb2ede7d6`). Small
+  budgets can lose a long on-stage page at the default page share. See Recent Timeline D14 and
+  [costs and lane shares](../../reports/measurements/server/structured-memory-timeline-2026-11-11.md).
 - The story date can lag in an unrecorded or undated tail. Only Gregorian dates get distance labels, and a date without
   a year counts as within the past year of the story. See the
   [design review](../../reports/audits/plan-runner/structured-memory-story-dates-2026-11-18.md).
-- An `auto` character page always offers `currentState` and unsuppressed condition entries, while `identity` requires
-  `pageSimilarity`. `auto` `location`, `faction`, `item`, and `concept` pages offer standard prose plus up to eight
-  matched entries (by pin, cast link, label mention, or similarity; ranked by pin, cast link, similarity, then recency,
-  same as non-condition character entries). `always` pages offer all standard prose and entries (relationships stay
-  filtered), and legacy non-slot headings on typed pages are ignored on read.
-- The eight manifest slots report inclusion or empty, filtered, cold, and not-matched reasons. Suppressed-only slots are
-  omitted from those reports. Entry vectors and target labels resolve titles only from visible pages, so `never` titles
-  cannot appear through an entry link.
 
 ### Gotchas
 
 - The evidence lane's older-message search requires lexical overlap and embeds at most `lexicalCandidates` excerpts per
   pass for semantic reranking; sources of retrieved events bypass the lexical gate. The pages lane has similarity as a
   channel of its own. `evidenceItems` in `server/src/prompt/memory/structured/retrieve.ts` owns both evidence paths.
-- `eventVectorTexts` is what the writer warms; a retrieval that embeds other text pays for every event again.
+- Keep `eventVectorTexts` and the page filters shared with the writer. For changed page rows, `changedSectionTexts`
+  skips scene, `always`, `never` and suppressed rows but keeps visible target names.
 - Every number in `RETRIEVAL_LIMITS` is a starting value, and a cosine threshold does not mean the same on every model.
-  The stage is the scene page's `participants` and visible `placePageId`, so a named thread waits for them, and 1-hop
-  `foundPages` links follow `page.links`, `pinned` structured page relationships, and unsuppressed nonblank entries with
-  a `targetPageId`, for one hop only.
 - Each reply's stored context report grows with `items` and `excluded`. `lastMemoryManifest` in
   `server/src/data/memoryStore.ts` reads the newest report with an items list, including an empty list.
 - Cold records can lose semantic matches for a send. `sendEmbeddings` shares the foreground `recordTexts` allowance

@@ -2,46 +2,59 @@
 
 ## Scope
 
-- Owns the stored fields of a chat and its messages: how checkpoints, copies, imports, summaries and upstream export
-  treat each field, the chat's binding, its toggle values and toggle preset link, and stored message fields. Add chat
-  metadata through [Recipes](#recipes). See [Chat fields](#chat-fields), [Chat binding](#chat-binding),
-  [Chat toggles](#chat-toggles) and [Messages](#messages).
-- Not here: the `Database` partition, settings records, settings views and the persisted setting recipe
-  ([persistence](persistence.md)); chat writes, merges and selection ([chat store](chat-store.md)); checkpoints
-  ([chat checkpoints](chat-checkpoints.md)); the server's chat tables and summaries
-  ([server resources](server-resources.md#chat-summaries)).
+- Owns [chat fields](#chat-fields), [bindings](#chat-binding), [toggles](#chat-toggles) and [messages](#messages). Add
+  metadata through [Recipes](#recipes).
+- For settings records see [persistence](persistence.md). For writes and selection see [chat store](chat-store.md). For
+  tables see [server resources](server-resources.md#chat-summaries).
 
 ## Files
 
-Each module's rules are in its doc comments; an entry names the path and what to look up.
-
 - `src/ts/storage/chatBinding.svelte.ts`: `chatBinding`, `chatDisplayIds`, `chatBindingPatch`, `initialChatBinding`,
   `importedChatBinding`, `chatsBoundTo`. `src/ts/storage/chatBindingPick.ts`: `pickBinding`. `shared/chatBinding.ts`:
-  `resolveChatBinding`.
-- `src/ts/storage/chatSettingsCopy.ts`: `SETTINGS_COPY_CHAT_FIELDS`.
+  `resolveChatBinding`. `server/src/jobs/chatBinding.ts` checks the ids sent by the tab with `checkChatBinding`.
+- `src/ts/storage/chatSettingsCopy.ts` and `shared/chatCheckpoints.ts` classify each `ChatMeta` field in
+  `SETTINGS_COPY_CHAT_FIELDS` and `CHECKPOINT_CHAT_FIELDS` respectively.
 - `src/ts/toggles/chatToggles.svelte.ts`: `setChatToggle`, `initialChatToggles`, `importedChatTogglePreset`.
   `src/ts/toggles/togglePresets.svelte.ts`: see [Chat toggles](#chat-toggles).
-- In `shared/chatValidation.ts`, `chatMetaError` checks metadata for chat imports, whole-chat writes and the server's
-  `normalizeChatMeta`.
+- `shared/chatValidation.ts` provides `chatMetaError` for chat imports, whole-chat writes and the server's
+  `normalizeChatMeta`. `toolCallRecordError` checks each `toolCalls` entry against the call id, supported response
+  pieces and `MAX_TOOL_CALL_RECORD_BYTES` in `shared/chats.ts`.
 - `shared/chatMemos.ts`: `chatMemosError`, `MAX_CHAT_MEMOS`, `normalizeLegacyChatMemos`. `shared/rerollCandidates.ts`:
   the stored candidate fields.
 
 ## Flows
 
-- Chats are read from the mirror and changed through the chat module; see [access](persistence.md#access) and
-  [chat writes](chat-store.md#chat-writes).
+### Creating and restoring chats
+
+- New Chat (`SideChatList.svelte`, `ChatList.svelte`) reads the character's selected active chat. With `newChatBinding`
+  set to `inherit` (default), `initialChatBinding` takes existing ids without review and `initialChatTranslation` takes
+  [translation settings](translation.md#state), even from a summary. `initialChatToggles` needs the source loaded for
+  its map and link. `empty` skips all three. [Memory preferences](memory.md#state) inherit independently through
+  `initialChatMemory`.
+- For a settings-only copy a [window](chat-store.md#selection) suffices. `createChat` clones the fields
+  `chatSettingsCopy` selects, including note, lore, `fmIndex`, binding with review and only the `toggle_` entries of
+  `GLGlobalVariables`. Messages, memos, OOC log and memory records start empty.
+- A full copy or branch retains the binding, version pin and memos. Both drop the list pin (`pinned`). A branch also
+  drops `oocLog` and `oocSegment`. `createInheritingChat` strips message and candidate receipts before requesting memory
+  inheritance.
+- [Checkpoint loads](chat-checkpoints.md#chat-checkpoints) restore captured fields. They keep the current binding, memos
+  and any custom keys outside `CHECKPOINT_CHAT_FIELDS`. In `GLGlobalVariables`, prompt toggles stay current and other
+  entries come from the checkpoint.
+- [Chat file import](characters-modules.md#chat-exports) and [history restore](chat-history.md) keep only local binding
+  ids and set `bindingReview` (`importedChatBinding`, `server/src/data/chatHistoryCapture.ts`).
+  [Upstream import](backup-sync-hub.md#upstream-database-import) binds converted presets and an existing or selected
+  persona without review. `METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts` lists export omissions.
 
 ## State
 
 ### Chat fields
 
-- `ChatMeta` in `shared/chats.ts` derives from `Chat` in `shared/database.ts`. Read `normalizeChatMeta` in
-  `server/src/data/chats.ts` for write defaults. See [translation state](translation.md#state) for translation fields.
-- Tables classify every `ChatMeta` field: `CHECKPOINT_CHAT_FIELDS` (capture, keep the current value on a checkpoint
-  load, or split), `SETTINGS_COPY_CHAT_FIELDS` in `src/ts/storage/chatSettingsCopy.ts` (the chat row's settings-only
-  copy), and `METATRON_CHAT_FIELDS` in `server/src/data/upstream/exportDatabase.ts` (stripped on upstream export).
-  Summaries carry only what `summaryFields` in `server/src/data/chatStore.ts` projects.
-- Checkpoint loads keep the current values of custom metadata keys outside `CHECKPOINT_CHAT_FIELDS`.
+- `ChatMeta` in `shared/chats.ts` derives from `Chat` in `shared/database.ts`. `normalizeChatMeta` in
+  `server/src/data/chats.ts` defaults `name`, `note`, `localLore` and `fmIndex` (`-1`). The tab's `prepareChatInput`
+  defaults `fmIndex` from the character's `firstMsgIndex` when available.
+- `summaryFields` in `server/src/data/chatStore.ts` projects stored metadata. `summaryWithHead` adds last-message time,
+  preview and trash mark. Summary-only edits require `SUMMARY_FIELD_TYPES` in `src/ts/storage/chatStore.svelte.ts`. A
+  [window](chat-store.md#selection) can omit `memos` or `oocLog`. Call `ensureChatMetaLoaded` before editing either.
 - Memory preferences and `memoryTrimAck` appear in [chat summaries](chat-store.md#summaries-and-refresh).
   [Memory state](memory.md#state) covers inheritance and upstream export.
 - Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` checks `loreOverridesError` and keeps the
@@ -51,81 +64,89 @@ Each module's rules are in its doc comments; an entry names the path and what to
   hook. Copies, branches, and chat imports carry the id.
 - `Chat.loreBudgetWarnOff` is an optional boolean. The meter and send stop honor `true`, and the UI unsets it to restore
   warnings. Copies and chat imports carry it.
-- `Chat.characterVersionId` is an optional resource id naming the `characterVersions` snapshot of its owner that the
-  chat is pinned to; absent, the chat follows the owner's current card. `normalizeChatMeta` refuses any other value.
-  Summaries project it, checkpoints capture it (a load drops a pin the owner's `versions` no longer lists), the
-  settings-only copy carries it, and upstream export strips it.
+- `Chat.characterVersionId` pins the [character card](persistence.md#character-versions). Unset it to follow the owner's
+  current card. `normalizeChatMeta` checks the id's shape. A chat file import or checkpoint load drops a pin absent from
+  the owner's `versions`. Restoring a history capture also checks the snapshot record and owner. Summaries, checkpoints
+  and settings-only copies carry the pin. Upstream export strips it.
 - `Chat.firstMessageDisabled` is an optional boolean that `normalizeChatMeta` type-checks. Checkpoints capture it and
   the settings-only copy carries it. When it is `true`, prompt assembly, memory tasks, and Structured Memory leave out
   the greeting ([assembly](server-generation.md#prompt-job-execution), [memory](memory.md#memory-writes),
   [citations](structured-memory/records.md#invariants)).
-- For `oocLog` merge and first-answer rules see [Map merges](chat-store.md#map-merges). `shared/ooc.ts` defines the
-  limits and validators shared by imports and server writes. A branch drops the log and segment.
-- `Chat.memos` is an optional map of `ChatMemo` records kept outside summaries. A full copy or branch carries the map.
-  See [memo writes](chat-store.md#map-merges), [checkpoints](chat-checkpoints.md#chat-checkpoints), and
-  [chat exports](characters-modules.md#chat-exports).
-- `chatMemosError` in `shared/chatMemos.ts` owns entry validation. The panel and add action cap new cards at
-  `MAX_CHAT_MEMOS`. The shared validator has no map-size cap, so concurrent additions and imports can retain more. Chat
-  imports and snapshot reads recover legacy cards one by one through `normalizeLegacyChatMemos`.
-- An interactive chat window omits `memos` and `oocLog` until a panel loads them. See
-  [Selection](chat-store.md#selection).
-- `isStreaming`/`activeStreamingDisplayOptimizationMode` remain in the type for old data, never stored; a chat's
-  streaming message is its `streamingEntry`.
-- For a settings-only copy, `SideChatList.svelte` passes `chatSettingsCopy` to `createChat`. The copy starts with no
-  message rows or inherited memory records. The chat screen uses the copied `fmIndex` to select the greeting.
+- `shared/ooc.ts` validates [OOC sessions](ooc-session.md). See [map merges](chat-store.md#map-merges) for `oocLog`
+  first-answer rules and memo writes.
+- `Chat.memos` holds `ChatMemo` records outside summaries. `MAX_CHAT_MEMOS` caps additions. Concurrent writes and
+  [chat imports](characters-modules.md#chat-exports) can exceed it because `chatMemosError` checks entries only. Chat
+  imports and snapshot reads recover individual legacy cards with `normalizeLegacyChatMemos`.
+- `isStreaming` and `activeStreamingDisplayOptimizationMode` remain in the type for old data. Writes omit them. See
+  `streamingEntry` in [locks and streaming](chat-store.md#locks-and-streaming).
 
 ### Chat binding
 
-- `bindedPersona`, `promptPresetId`, `modelPresetId`, and `bindingReview` travel in chat summaries. Use `chatBinding`
-  for sends, `chatDisplayIds` for rendering, and `chatBindingPatch` for writes. The first calls `resolveChatBinding` in
-  `shared/chatBinding.ts`. The others document display fallback and metadata patching.
-- The binding panel's pickers name a chat. Settings, their lists, and Ctrl+1..9 select for the tab. Use the explicit
-  `target` in `pickBinding` (`src/ts/storage/chatBindingPick.ts`), which refuses a stale picker when the chat is in the
-  [Trash](chat-checkpoints.md#chat-trash) or gone.
-- Chat-side readers use the active family of `settingsViews.svelte.ts`. The chat store registers the binding source with
-  `setOpenChatBindingSource`, using summary fields while the chat loads. The settings screen uses the edited family over
-  the tab's selection. Its writes have no first-record fallback.
-- `ChatBindingPanel.svelte` shows the "Character version" picker when the owner has stored versions or the chat has a
-  pin. A deleted pin can return to Latest even when no snapshots remain. A switch keeps the shown greeting by text
-  (`transitionGreetingIndex`) or retains `fmIndex` if the old snapshot is gone. After confirmation to prune incompatible
-  lore overrides, it rechecks the destination snapshot and the owner's version list before writing `characterVersionId`,
-  `fmIndex`, and `loreOverrides` in one `setChatMeta`.
-- Read `initialChatBinding` and `importedChatBinding` in `src/ts/storage/chatBinding.svelte.ts` for fresh and imported
-  chats. A full copy or branch keeps its source's binding. Plugin writes preserve the four fields through
-  `pluginPreservedChatKeys` ([plugin write rules](plugin-data-access.md#gotchas)).
+Chats and summaries carry `bindedPersona`, `promptPresetId`, `modelPresetId` and `bindingReview`. Requests use
+`personaId`, `presetId` and `modelPresetId` (`chatContextIds`). The server's `checkChatBinding` has three modes.
+
+| Mode      | Caller                                 | Binding check                                                                                     |
+| --------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `send`    | Generation admission and previews      | `chatBinding` uses `resolveChatBinding`. Require three matching records and no pending review.    |
+| `chain`   | Memory task after a `presetChain` pick | The model preset and persona must match. Only the prompt preset can differ.                       |
+| `display` | Render or stored translation           | Compare only existing bound ids. Ignore review. `chatDisplayIds` falls back per field to the tab. |
+
+- `loadTaskScope` in `server/src/prompt/memory/memoryTasks.ts` first rechecks the original binding with `send`. After a
+  chain pick, it then calls `loadJobScope` in `server/src/jobs/jobScope.ts` with `chain`. All three effective records
+  must exist, including the picked prompt preset.
+- `setOpenChatBindingSource` feeds active settings views from `currentChatRef()` even while loading or on the
+  closed-chat screen. Edited views follow the tab. A read can select the first record when the tab's choice is gone.
+  Writes skip that fallback. Pass an explicit ref for background chats.
+- `pickBinding` targets a panel's chat, or `null` for settings lists and Ctrl+1..9. It refuses a missing record, deleted
+  chat or [trashed chat](chat-checkpoints.md#chat-trash). Picking leaves review unchanged. `chatBindingPatch` unbinds on
+  `null` and clears review on `review: false`.
+- [Plugin writes](plugin-data-access.md#gotchas) preserve these four fields, `memos` and `characterVersionId` on
+  existing chats and omit them for new ones (`pluginPreservedChatKeys`).
+- `ChatBindingPanel.svelte` offers version choice for a pin or stored versions. Even a deleted pin can return to Latest.
+  A switch preserves the greeting by text (`transitionGreetingIndex`) or keeps `fmIndex` if the snapshot is gone. After
+  confirming orphan removal it rechecks the destination and owner list, then applies pin, index and `loreOverrides`
+  changes in one `setChatMeta`.
 
 ### Chat toggles
 
-- `GLGlobalVariables`: the chat's variable overrides, prompt toggles included (`toggle_<key>` → string), not a summary
-  field. `setChatToggle` merges one entry (`mergeChatMeta`), only while loaded and only when the stored value changes. A
-  plugin chat result can merge any key, and `resolveGlobalChatVar` takes overrides without the toggle prefix too.
-- `initialChatToggles` in `src/ts/toggles/chatToggles.svelte.ts` documents what a new chat inherits. Opening a chat or
-  mounting the panel writes no defaults.
-- Checkpoint loads use the `GLGlobalVariables` split defined in `shared/chatCheckpoints.ts`.
+- `GLGlobalVariables` stores chat overrides, including string values under `toggle_<key>`. Saved toggle presets use bare
+  keys in `values` and `kinds`. `resolveGlobalChatVar` in `shared/prompt/toggles.ts` reads chat then legacy
+  `globalChatVariables`. Only defined toggles get kind defaults. An empty string counts for text and textarea toggles.
+- Opening a chat or mounting the panel writes no defaults. `setChatToggle` uses `mergeChatMeta` on a loaded chat
+  whenever the stored value changes, even for the first explicit default. Plugin chat results can merge any key.
 - `Chat.togglePresetId` is outside the summary, metadata merge keys, and the transform key's metadata digest. A saved
   change still moves the chat revision, so transform results that read the transcript or a clock miss. See
-  `importedChatTogglePreset` for link validation on import. Imported toggle values stay as sent.
-- `togglePresets.svelte.ts`: chat operations require `findChat(ref)`; overwrite replaces both maps to drop stale keys.
-  Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges only entries
-  whose raw values differ, then links; the two unsent writes coalesce. Never replace the whole map.
+  `importedChatTogglePreset` for link validation on chat file import. Values stay as sent. Upstream import removes empty
+  `toggle_` values to preserve legacy fallback.
+- Chat operations in `togglePresets.svelte.ts` require `findChat(ref)`. Overwrite replaces both preset maps to drop
+  stale keys. Apply projects only defined keys (`toggleValuesForChat`), defaults missing or incompatible values, merges
+  changed entries and links the preset. The unsent operations coalesce. Preserve unrelated keys.
 
 ### Messages
 
-- `Message` is defined in `shared/database.ts`; `chatId` is its stable per-chat id, assigned by the module.
-- `generationInfo.context` (`ContextReport`) travels with the stored message in checkpoints, exports, and backups. A
-  full generation write can set it. A `setText` or `patchText` write, including a text-only generation patch, keeps the
-  stored report.
+- `Message.chatId` in `shared/database.ts` is unique within a chat. Whole-chat writes assign missing ids and replace
+  invalid or repeated ones. The tab's `prepareMessages` and server's `normalizeMessage` drop invalid message
+  translations.
+- `generationInfo.context` (`ContextReport`) travels with stored messages in checkpoints, JSON exports and backups. Full
+  generation writes can set it. `setText` and `patchText` keep it, including text-only generation patches.
 - `parseContextReport` defines which stored reports a reader accepts. For report fields and budgeting see the
   [chat pipeline](chat-pipeline.md#context-report) and [Structured Memory](structured-memory/README.md).
-- `candidates`, `selected`, `candidatesRevision`, `scriptstateCheckpoint` (`shared/rerollCandidates.ts`): a reply's
-  alternatives, its own fields the selected one's. Chat file imports in the tab and op writes refuse a bad field.
-  Non-strict server reads and imports drop it. The store owns `candidatesRevision`. An append clears other checkpoints.
+- `candidates`, `selected`, `candidatesRevision` and `scriptstateCheckpoint` store reply alternatives and variable
+  state. The message itself carries the selected reply. `normalizeCandidateFields` refuses malformed fields for tab chat
+  imports and strict op writes. Non-strict server reads and imports drop invalid fields. The server owns
+  `candidatesRevision`.
+- `candidateOf` omits `generationInfo.context` and `promptInfo.promptText`. `selectCandidateChange` refreshes the
+  departing slot. It can evict older alternatives to fit the byte budget and refuses a switch if the pair cannot fit
+  with either checkpoint active. See [reroll](chat-pipeline.md#reroll) and
+  [append checkpoint cleanup](server-resources.md#chat-writes-and-checkpoints).
 
 ## Coupling
 
-- [Resources](persistence.md#resources) maps the settings records and routes chats to their own tables and wire ops.
-- The binding readers use the views of [Settings records](persistence.md#settings-records). Preset and persona deletion
-  leaves bindings unchanged ([Selection and deletion](persistence.md#selection-and-deletion)).
+- [Chat writes](chat-store.md#chat-writes) change the [mirror](persistence.md#access).
+  [Resources](persistence.md#resources) maps settings records.
+- [Generation](server-generation.md#generation-admission) and
+  [stored translation](translation.md#stored-request-and-refresh) use different [binding checks](#chat-binding). For
+  deletion see [selection](persistence.md#selection-and-deletion).
 
 ## Invariants
 
@@ -134,14 +155,21 @@ Each module's rules are in its doc comments; an entry names the path and what to
 
 ## Recipes
 
-- Add chat metadata: start with `Chat` and `ChatMeta`. Classify the field in `CHECKPOINT_CHAT_FIELDS` and
-  `SETTINGS_COPY_CHAT_FIELDS`. Check server summary projection, plugin writes, and
+- Add a field to `Chat` and check `ChatMeta`. Decide its validation in `chatMetaError` and align write defaults in
+  `normalizeChatMeta` and `SERVER_META_DEFAULTS`. For maps check `CHAT_META_MERGE_KEYS` and
+  [map merges](chat-store.md#map-merges).
+- Classify it in `CHECKPOINT_CHAT_FIELDS` and `SETTINGS_COPY_CHAT_FIELDS`. Check
+  [creation](#creating-and-restoring-chats), [plugins](plugin-data-access.md) and
   [upstream interchange](backup-sync-hub.md#recipes).
+- For an editable list field update `ChatSummary`, `summaryFields` and `SUMMARY_FIELD_TYPES`. Follow the
+  [summary version rules](chat-store.md#invariants).
 
 ## Tests
 
 - Chat bindings and toggles: `pnpm --silent test:agent chatBinding chatToggles togglePresets togglePresetValues`.
-- Copied chat settings: `pnpm --silent test:agent chatSettingsCopy`.
+- For copies, imports and validation run
+  `pnpm --silent test:agent chatSettingsCopy charactersImportChat shared/chatMemos.test.ts server/src/tests/chats.test.ts`.
+- For partial reads and checkpoint composition run `pnpm --silent test:agent chatWindowClient chatCheckpoints`.
 - The binding panel's character version row:
   `pnpm --silent test:agent src/lib/SideBars/ChatBindingPanel.versions.test.ts`.
 - Stored reply candidates: `pnpm --silent test:agent shared/tests/rerollCandidates.test.ts`.
@@ -150,5 +178,10 @@ Each module's rules are in its doc comments; an entry names the path and what to
 
 ## Known Hazards
 
-Hazards of the stores that write these fields live with their owners: [persistence](persistence.md#known-hazards) and
-[chat store](chat-store.md#known-hazards).
+### Gotchas
+
+- A display can resolve all three ids even while a send is blocked. A chat picker marks only its existing bound id
+  (`pickedId`). See [chat binding](#chat-binding).
+- `pinned` puts the chat in the pinned list, `characterVersionId` selects a card and
+  [`pinChat`](chat-store.md#pins-and-eviction) holds a chat across awaits. See
+  [persistence](persistence.md#known-hazards) and [chat store](chat-store.md#known-hazards).

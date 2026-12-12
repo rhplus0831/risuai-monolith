@@ -2,16 +2,13 @@
 
 ## Scope
 
-- Owns character CRUD (duplicate and favorites included), the group archive boundary, card import and export (PNG, JSON,
-  CharX, V2/V3, off-spec Tavern), PNG tEXt chunks, CharX zip read and write, modules (the `.risum` codec, activation,
-  the effective-set getters), module and character conversion, personas, the shared item folder reader, and the
-  character editor UI.
-- Follow [Lore matching](chat-pipeline.md#lore-matching) for activation at prompt time,
-  [asset sources](assets.md#asset-sources) for `saveAsset`, [Preset lists](settings-i18n.md#preset-lists) for
-  `downloadPreset` and `importPreset`, and [Realm access](backup-sync-hub.md#realm-access) for the hub. The
-  [catalog's sort, menu and recent chats](ui-theming.md#character-catalog-and-recent-chats) and the
-  [preset and plugin folders](settings-i18n.md#preset-lists) are other guides'. The lorebook tabs, lists, bulk actions
-  and chat lore overrides are the [lorebook editor](lorebook-editor.md#scope)'s.
+- This guide covers character CRUD, favorites, versions, archive filters and the editor. It also covers card and chat
+  files (PNG tEXt, JSON, CharX, V2/V3 and off-spec Tavern), module activation, conversion and `.risum`, personas and
+  shared folder membership.
+- Related owners cover [catalog sorting, menus and recent chats](ui-theming.md#character-catalog-and-recent-chats),
+  [lorebook editing and overrides](lorebook-editor.md#scope), [lore activation](chat-pipeline.md#lore-matching),
+  [`saveAsset`](assets.md#asset-sources), [preset files and folders](settings-i18n.md#preset-lists) and
+  [Realm access](backup-sync-hub.md#realm-access).
 
 ## Files
 
@@ -19,61 +16,55 @@ Read the module header or the named entrypoint with its code.
 
 ### Cards and CharX
 
-- `src/ts/characterCards.ts`: card import, export, the drop/link import, and the Realm/hub helpers (`hubURL`). Import:
-  `importCharacterProcess`, `readPngCard`, `importPngCard`, `readCharxCard`, `importCharxCard`,
-  `importCharacterCardSpec`, `convertOffSpecCards`. Export: `exportChar`, `exportCharacterCard`, `createBaseV2`,
-  `createBaseV3`, `JSON_EXPORT_ASSET_LIMIT`. Its header holds the `statics.imports` counting rule.
-- `src/ts/pngChunk.ts`: `PngChunk` (`readGenerator`, `write`, `streamWriter`), the in-tab PNG text chunks.
-- `src/ts/process/processzip.ts`: `CharXImporter` and `CharXWriter`, the in-tab CharX codecs.
-- `shared/charxImport.ts`: the entry rules and zip parsers used by `server/src/routes/importCharx.ts`. See
-  [server file imports](server-backups.md#file-imports), including the PNG reader in `server/src/routes/importPng.ts`.
-- `src/ts/lowLevelAccessImport.ts`: `confirmLowLevelAccessImport`, the import question and the rule for retaining its
-  answer.
+- `src/ts/characterCards.ts` owns card files, drops, links and hub helpers (`hubURL`). Its header explains
+  `statics.imports`. Trace `importCharacterProcess` through `readPngCard`/`importPngCard`,
+  `readCharxCard`/`importCharxCard`, `importCharacterCardSpec` and `convertOffSpecCards`. For export see `exportChar`,
+  `exportCharacterCard`, `createBaseV2`, `createBaseV3` and `JSON_EXPORT_ASSET_LIMIT`.
+- Tab codecs are `PngChunk` (`readGenerator`, `write`, `streamWriter`) in `src/ts/pngChunk.ts` and `CharXImporter` /
+  `CharXWriter` in `src/ts/process/processzip.ts`.
+- `shared/charxImport.ts` defines entry rules and ZIP parsers for `server/src/routes/importCharx.ts`. See
+  [server file imports](server-backups.md#file-imports) for this route and `server/src/routes/importPng.ts`.
+- `src/ts/lowLevelAccessImport.ts` owns `confirmLowLevelAccessImport` and how to retain the answer.
 
 ### Characters
 
-- `src/ts/characters.ts`: character CRUD (`createNewCharacter`, `addCharacter`, `changeChar`, `removeChar`,
-  `restoreChar`, `duplicateCharacter`), favorites (`toggleCharacterFavorite`), the chat file import/export
-  (`importChat`, `exportChat`), and images (`addCharEmotion`, `changeCharImage`).
+- `src/ts/characters.ts` owns the add dialog (`addCharacter`), `createNewCharacter`, `changeChar`, `removeChar`,
+  `restoreChar`, `duplicateCharacter`, `toggleCharacterFavorite`, chat files (`importChat`, `exportChat`,
+  `exportAllChats`) and images (`addCharEmotion`, `changeCharImage`). For the store's `addCharacter` see
+  [creation](#character-creation).
 
 ### Modules
 
 - `src/ts/process/modules.ts`: `RisuModule`, the codecs (`exportModule`, `exportModuleLegacy`, `readModule`), the
   imports, `getModules` and its `getModule*` getters, `applyModule`, and `moduleUpdate`.
-- The `.risum` layout and the server reader are `shared/moduleImport.ts` (`decodeModuleMain`, the route
-  `server/src/routes/importModule.ts`); `shared/rpack.ts` owns `encodeRPack`/`decodeRPack`, which `src/ts/rpack/`
-  bridges for the tab.
+- `shared/moduleImport.ts` defines the `.risum` layout and `decodeModuleMain` for the tab and
+  `server/src/routes/importModule.ts`. `src/ts/rpack/` re-exports `encodeRPack`/`decodeRPack` from `shared/rpack.ts`.
 
 ### Module import
 
-- `src/ts/process/modules.ts`: `importModuleFile`, `prepareModuleImport`, `addImportedModule`, and `importModule`. The
-  MCP URL path `importMCPModule` in `src/ts/process/mcp/mcp.ts` adds directly. See
-  [Saving imported records](#saving-imported-records) for file and share completion.
+- `importModule` dispatches files in `src/ts/process/modules.ts`. For `.risum` see `importModuleFile`,
+  `prepareModuleImport` (including `prepareLorebookImport`) and [`addImportedModule`](#saving-imported-records).
+  `importMCPModule` in `src/ts/process/mcp/mcp.ts` adds a URL directly without waiting for a save.
 
 ### Personas and conversion
 
-- `src/ts/interchangeability.ts`: `convertModuleToCharacter` and `convertCharacterToModule`.
-- `src/ts/persona.ts`: `changeUserPersona`, `selectUserImg`, `exportUserPersona`, and `importUserPersona`.
-- `src/lib/Setting/Pages/PersonaSettings.svelte`: the tab's persona editor and grid (`editedPersonaRecord`,
-  `openFolderId`). `src/lib/Setting/Pages/personaGrid.ts` owns `reorderShown`.
-- `src/lib/Setting/listedPersona.svelte` is the separate flat picker, including when opened from a chat's binding panel.
-  It passes its `chatRef` or `null` to `changeUserPersona`.
+- `src/ts/interchangeability.ts` converts between modules and characters. `convertCharacterToModule` marks generated
+  `@@indicator` lore with `bookVersion: 2` and preserves copied entry versions. `convertModuleToCharacter` rejects MCP.
+- `src/ts/persona.ts` owns `changeUserPersona`, `selectUserImg`, `exportUserPersona` and `importUserPersona`.
+- `src/lib/Setting/Pages/PersonaSettings.svelte` edits `editedPersonaRecord` and tracks `openFolderId`. See
+  `src/lib/Setting/Pages/personaGrid.ts` for `reorderShown` and `src/lib/Setting/listedPersona.svelte` for the flat
+  picker.
 
 ### Character editor
 
-- `src/lib/SideBars/CharConfig.svelte`: the character editor with its emotion and asset tables; regex import calls
-  `importRegex([])`, no-ops on cancel, re-resolves the non-trashed character, and appends to current `customscript`. Its
-  Convert to module action uses `addModule` to reject invalid shapes before changing the module list. The header and the
-  `createBaseV2` comment say what a private card hides or carries; see [Web Push](network-jobs.md#web-push) for
-  `customNotificationMessage`.
-- `CharConfig` always edits the head record. A notice above its tabs names the open chat's pinned version (or says it
-  was deleted), and its share tab opens the merge dialog and lists the stored versions newest first with how many chats
-  (trashed ones included) use each: clone (`extractVersionAsCharacter`), make main (`activateCharacterVersion`), and
-  delete (`deleteCharacterVersion`, disabled while a chat uses it). See
-  [character versions](persistence.md#character-versions).
-- `src/lib/Others/GridCatalog.svelte`: the character catalog (simple, grid, list, recent chats and trash views). It
-  sorts and applies the favorites-only filter through `sortAndFilterCharacters` and opens `CharacterContextMenu.svelte`
-  ([ui-theming](ui-theming.md#character-catalog-and-recent-chats)).
+- `src/lib/SideBars/CharConfig.svelte` edits the head, even on a pinned chat. See its header and `createBaseV2` for
+  private cards, [editor token counts](ui-theming.md#editor-token-counts) for `shownTab` and
+  [Web Push](network-jobs.md#web-push) for `customNotificationMessage`.
+- After `importRegex([])`, `CharConfig` rechecks the character and appends to its current `customscript`. Cancel, trash
+  or deletion stops the write. Convert to module uses `addModule` to validate before insertion.
+- `src/lib/Others/GridCatalog.svelte` uses `sortAndFilterCharacters` and opens `CharacterContextMenu.svelte`
+  ([catalog views](ui-theming.md#character-catalog-and-recent-chats)). Both the catalog and `CharConfig` open
+  [`CharacterVersionMergeDialog.svelte`](#character-versions).
 
 ### Module settings
 
@@ -94,75 +85,68 @@ Read the module header or the named entrypoint with its code.
 
 ### Import transports
 
-- `src/ts/storage/serverImportClient.ts`: `importFileOverServer` and `withServerImportWait` own NDJSON, progress, and
-  cancellation. `keepAcrossDialogs` preserves the wait and Cancel button across queued dialogs and transient toasts.
-- `src/ts/storage/moduleImportClient.ts` (`importModuleOverServer`) and `src/ts/storage/charxImportClient.ts`
-  (`importCharxOverServer`) select the routes. Response contracts live in `shared/moduleImport.ts` and
-  `shared/charxImport.ts`. `serverImportErrorMessage` in `src/ts/process/modules.ts` maps refusals and cancellations to
-  alerts.
+- `src/ts/storage/serverImportClient.ts` owns NDJSON, progress and Cancel. `withServerImportWait` uses
+  `keepAcrossDialogs` to survive queued dialogs and toasts. See `serverImportErrorMessage` in
+  `src/ts/process/modules.ts` for alerts.
+- `src/ts/storage/charxImportClient.ts` (`importCharxOverServer`) calls `importFileOverServer`.
+  `src/ts/storage/moduleImportClient.ts` (`importModuleOverServer`) calls `importOverServer` with
+  `MODULE_IMPORT_RESULT_HEADER` set to `asset-keys`. See `shared/charxImport.ts` and `shared/moduleImport.ts` for
+  responses.
 
 ## Flows
 
 ### Character trash
 
-- `CharConfig.svelte`, `GridCatalog.svelte` and `CharacterContextMenu.svelte` call `removeChar` (trash, or `permanent`
-  from the trash list) and `restoreChar`. They go through `trashCharacter`, `restoreCharacter`, and
-  `deleteCharacterForever` ([tab request](resource-sync.md#character-trash)); the server stamps `trashTime`, refuses
-  trash and delete while a reply is generated, and purges expired trash
-  ([store side](server-resources.md#character-trash-store-side)).
-- A permanent delete captures the epoch, revision, and `trashTime` (`captureCharacterTrash`) before its two confirmation
-  dialogs (`permanentForce` skips them) and is refused as changed if another tab restores, re-trashes, or edits the
-  character. A completed trash or delete deselects the character; a permanent delete from the tab also drops its id from
-  the synced `settings.ui.characterFavorites` (the server's expired-trash purge does not).
+- `CharConfig.svelte`, `GridCatalog.svelte` and `CharacterContextMenu.svelte` use `removeChar`. The catalog's trash view
+  offers `restoreChar` or `permanent` removal. Follow
+  [`trashCharacter`, `restoreCharacter` and `deleteCharacterForever`](resource-sync.md#character-trash) to the
+  [server](server-resources.md#character-trash-store-side) for generation checks, `trashTime` and expiry.
+- Permanent deletion captures epoch, revision and `trashTime` via `captureCharacterTrash` before two confirmations
+  (`permanentForce` skips both). A restore, re-trash or edit invalidates that capture. Trash and delete deselect the
+  character. Only tab-initiated permanent deletion drops its id from `settings.ui.characterFavorites`.
 
 ### Character versions
 
-- A character record (the head) holds the current card and lists its earlier cards in `versions`, each a read-only
-  `characterVersions` snapshot. A chat whose `Chat.characterVersionId` names one runs on that card
-  ([effective character](server-generation.md#effective-character)). Details: [tab](persistence.md#character-versions),
-  [routes](server-resources.md#character-version-store-side), [pin](chat-metadata.md#chat-fields).
-- An updated card is imported, then merged from the catalog menu or `CharConfig`'s share tab.
-  `CharacterVersionMergeDialog.svelte` takes it as the source and lists the other untrashed non-group characters by
-  name. The target's card becomes a snapshot and its unpinned chats are pinned to it (`pinPrevious`, the default) or
-  follow the new card (`followLatest`).
-- The target list, default snapshot label and snapshot metadata use `characterCardVersion`. It reads the editor's
-  `additionalData.character_version`, including an explicit blank. A legacy `characterVersion` supplies the default when
-  `additionalData` is missing. A blank version defaults the label to `v<count + 1>`.
-- A `chatLoreOverrideOrphaned` answer lists each chat with its entries and offers back, prune or pin. `stale`,
-  `generating`, `groupArchived`, and a failed request show inline. Success names the snapshot and offers Character Trash
-  for the source (`removeChar`), closing once it is trashed.
-- `CharConfig`'s make main asks whether unpinned chats keep their card (`pinUnpinnedChats`), then the label (same
-  default), and confirms a prune; refusals alert. Speech settings stay the head's ([TTS](media-aux.md#limitations)).
-- Merge and make main send the preview's `pruneToken` only on confirmation. A change to the affected chats or overrides,
-  even with the same entry names, prompts a fresh review before removal.
-- Once a clone is added, an unconfirmed save warns the user to check their list before cloning again. The clone opens
-  only if it remains available and the user has stayed on the same character and chat.
-- `createBaseV2` and `createBaseV3` list their fields, so PNG, CharX, and JSON exports carry the head card and never
-  `versions`. A snapshot exports once cloned out.
+- The head lists its read-only `characterVersions` snapshots in `versions`. A `Chat.characterVersionId` pin selects the
+  [effective card](server-generation.md#effective-character). See [tab](persistence.md#character-versions),
+  [routes](server-resources.md#character-version-store-side) and [chat fields](chat-metadata.md#chat-fields).
+- `src/lib/Others/CharacterVersionMergeDialog.svelte` takes the selected card as source. Search other untrashed,
+  non-group targets by name. The target's old card becomes a snapshot. Unpinned chats keep that snapshot (`pinPrevious`,
+  default) or use the new card (`followLatest`).
+- Target rows, snapshot labels and metadata use `characterCardVersion` in `shared/characters.ts`. The editor's
+  `additionalData.character_version` string wins, even when blank. Otherwise it checks legacy `characterVersion`. Blank
+  versions default the label to `v<count + 1>`.
+- `chatLoreOverrideOrphaned` lists affected chats and entries. Go back, prune or pin. The dialog shows `stale`,
+  `generating`, `groupArchived` and request failures inline. Success names the snapshot and offers `removeChar` for the
+  source.
+- `CharConfig` shows the open chat's pin or missing snapshot. Its share tab lists snapshots newest first and disables
+  `deleteCharacterVersion` for any used by a chat, including trash. Make main (`activateCharacterVersion`) asks about
+  `pinUnpinnedChats`, the label and any pruning. Refusals alert. [Speech settings](media-aux.md#limitations) stay with
+  the head.
+- Merge and make main send the preview's `pruneToken` only after confirmation. Changed chats or overrides require fresh
+  review even with identical names.
+- Card exports carry only the head. To export a snapshot, clone it with `extractVersionAsCharacter`. The clone opens
+  only if available and selection stayed on the same character and chat. An unconfirmed save warns before retry.
 
 ### Character duplicate
 
-- `duplicateCharacter` pins every active chat (`pinChat`), loads each in full (`ensureFullChatLoaded`) and snapshots it.
-  It alerts `duplicateFailed` and adds nothing when a chat stays partial, the owner is trashed, archived or gone, or a
-  chat leaves the active list. A trashed or archived source, or an id whose duplicate is still running, returns `null`
-  silently.
-- The copy gets new character, chat and message ids, remaps message references in each chat, and drops server-row state
-  and per-message Structured Memory receipts; the function body lists each field. One `addPreparedCharacter` call adds
-  the character with all its chats.
-- Trashed chats and Structured Memory records (pages, events, facts, threads, chapters, and `adoptionDeclined`) are not
-  copied—unlike single-chat Copy (`SideChatList`)—and sealed `hypaV3Data` is dropped
-  ([copies and branches](structured-memory/lifecycle.md#copies-and-branches),
-  [Limitations](structured-memory/lifecycle.md#limitations)).
-- The copy holds the head without `versions`, and only the chats that follow it: a chat pinned to a version snapshot has
-  no card to run on in the copy and is left out, with a notice of how many (`characterVersions.duplicateLeftOut`). With
-  none left, the copy gets the first chat `prepareNewCharacter` supplies. A snapshot becomes a character of its own
-  through `extractVersionAsCharacter` ([character versions](persistence.md#character-versions)).
+- `duplicateCharacter` ignores missing, trashed and archived sources and duplicate requests in flight. It pins every
+  active chat (`pinChat`) and snapshots each as `ensureFullChatLoaded` resolves. A partial load, a lost or ineligible
+  owner, or a captured chat leaving the active list alerts `duplicateFailed` before insertion.
+- One `addPreparedCharacter` inserts the head without `versions` and only its unpinned active chats. The
+  `characterVersions.duplicateLeftOut` notice counts skipped pins. With no copies, `prepareNewCharacter` supplies the
+  first chat.
+- Remap character, chat and message ids and message references. Drop server-row state, per-message memory receipts and
+  sealed `hypaV3Data`. See `duplicateCharacter` for fields. No Structured Memory records transfer here. For single-chat
+  Copy in `SideChatList` see [copies and branches](structured-memory/lifecycle.md#copies-and-branches).
 
 ### Card import
 
-`importCharacterProcess` documents dispatch, PNG asset batching and the CharX `File`/`Blob` boundary. `claimCardAssets`
-checks asset keys before the card is handed to the character store. A CharX file upload stores assets before the tab
-asks the card's questions. A `.risum` asks before upload (`importModuleFile`).
+- `importCharacterProcess` documents dispatch, PNG batching and the CharX `File`/`Blob` boundary. PNG asset chunks and
+  uploaded CharX entries are stored before the card questions. `claimCardAssets` rechecks canonical keys before
+  insertion or return for conversion. Missing bytes require successful replay.
+- `importModuleFile` asks before uploading a `.risum`. `copyStoredKeys` checks the declared asset count and applies the
+  returned keys to the locally prepared module. It accepts older full-module replies without another upload.
 
 ### Realm download
 
@@ -170,100 +154,88 @@ Follow [Realm download](backup-sync-hub.md#realm-download) for staging, the card
 
 ### Saving imported records
 
-- Upload completion hands the result to the importer and clears the cancellable upload wait. `addImportedCharacter` and
-  `addImportedModule` then insert records locally and wait for the resource acknowledgement, including the character's
-  initial chat writes, before announcing success. The save wait has its own deadline (`waitForResourceFlush` in
-  `src/ts/storage/resourceFlushWait.ts`). `importSavePending` ends the UI wait while the shared flush can continue and
-  the journal can recover pending records.
-- `characterURLImport` states when module settings open and when `#share_module` consumes its share. See
-  [Share target](build-test-platforms.md#share-target) for the cache handoff.
+- The cancellable wait ends at handoff. `addImportedCharacter` and `addImportedModule` insert locally and announce
+  success after resource acknowledgement, including initial chat writes. The deadline in
+  `src/ts/storage/resourceFlushWait.ts` (`waitForResourceFlush`) ends the UI wait with `importSavePending`. The flush
+  may continue and journal recovery remains possible.
+- `characterURLImport` opens module settings on confirmed save. `#share_module` consumes a locally added share even if
+  the save is unconfirmed. See [share target](build-test-platforms.md#share-target).
 
 ### Import results
 
-- Character, chat and module lorebook pickers use `readLorebookFile` in `src/ts/process/lorebookImport.ts`. A module
-  gets its new rows only after all selected files pass validation.
-- `importLoreBook("global")` writes through `updateCharacter` using the character id captured before the dialog. The
-  `"local"` path reloads the captured chat, checks its owner token, and applies the shared `loreWriteFenced` guard at
-  the write, including running jobs from the feed ([lorebook writers](lorebook-editor.md#lorebook-rows-and-writers)).
-- A chat's JSON file carries its structured memory beside `data`, which `importChat` restores behind the action:
-  [Chat files](structured-memory/lifecycle.md#chat-files).
-- `importChat` repairs legacy `memos` with `normalizeLegacyChatMemos` (`shared/chatMemos.ts`), dropping the field only
-  when no entry survives, and validates every chat before adding folders or chats. Its v2 branch is `importChatEnvelope`
-  (contract on the function). The chat history's "new chat from this capture" is a server restore instead
-  ([routes and client](chat-history.md#routes-and-client)).
-- The v2 branch shows its success notice only after `waitForChatMemoryTransfer` reports every created chat's memory
-  restore as ok; the other formats show it without a wait.
-- Every format ends in `addChats`, which keeps a chat's `characterVersionId` only when the target character's `versions`
-  lists it, so a file from another character or server follows the head.
-- HTML files with “Include Persona Name” escape the JSON in `.idat` with `escapeHtml`. `importChat` reads `textContent`
-  and accepts an empty `note`, preserving literal entity text and angle brackets in the embedded chat. An HTML file
-  without embedded chat data reports `errors.noData`.
+- `readLorebookFile` in `src/ts/process/lorebookImport.ts` serves characters, chats and modules. Validate every selected
+  file before appending to a module. `importLoreBook("global")` calls `updateCharacter` by captured id. The `"local"`
+  path reloads the captured chat and checks its owner token and `loreWriteFenced`, including feed jobs
+  ([lore writers](lorebook-editor.md#lorebook-rows-and-writers)).
+- Every supported `importChat` format reaches `addChats`. Repair `memos` with `normalizeLegacyChatMemos`
+  (`shared/chatMemos.ts`), validate all chats before writing and retain `characterVersionId` only for snapshots in the
+  target's `versions`. [Imported bindings](chat-metadata.md#chat-binding) require confirmation before sending.
+- V2 JSON uses `importChatEnvelope` for folders, fresh ids and
+  [Structured Memory](structured-memory/lifecycle.md#chat-files) beside `data`. Success requires
+  `waitForChatMemoryTransfer` to report every restore ok. Other formats skip that wait. Creating a chat from a capture
+  uses [server restore](chat-history.md#routes-and-client).
+- HTML import reads escaped JSON from `.idat` via `textContent`, preserving literal entities and angle brackets. An
+  empty `note` is valid. Missing embedded data reports `errors.noData`.
 
 ### Card export
 
-`exportChar` chooses the card format; `exportCharacterCard` and `exportModuleLegacy` read assets in batches and write
-through a `LocalWriter`. Their source comments own the size, missing-asset, and failure contracts. Keep V2/V3 output
-compatible with existing readers ([card formats](#card-formats)).
+`exportChar` chooses the format. `exportCharacterCard` and `exportModuleLegacy` read assets in batches. PNG, CharX and
+standalone `.risum` downloads use [`LocalWriter`](global-api.md#files). JSON uses `downloadFile`, and embedded modules
+use `VirtualWriter`. See the exporter comments for missing assets and failures, and [card formats](#card-formats) for
+compatibility.
 
 ### Chat exports
 
-- `exportAllChats` uses `readChatsDetached` to settle queued saves before reading server copies. It excludes chats in
-  the [Trash](chat-checkpoints.md#chat-trash) before reading structured memory or deciding whether to ask about memos.
-- Dismissing the `exportChat` format picker cancels before the chat is pinned or loaded.
-- `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
-  first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
-  HTML file always omits `memos` from `.idat`. It reads only the Structured Memory row summary and notes the omission of
-  records when the chat has rows or the summary read failed. TXT and HTML Embed export the conversation with its active
-  greeting from `shared/greetings.ts` `greetingText`.
-- For both HTML formats, “Hide Persona Name” masks user labels and case-insensitive matches of the exported chat's
-  persona in greeting and message text after translation. Masking spans inline formatting within a paragraph and covers
-  `alt` and `title` text. It preserves tags and leaves image URLs intact. A file with the name hidden omits the original
-  chat in `.idat`, so it is view-only. Dismissing the persona choice cancels the export.
-- TXT and both HTML modes take the greeting and the owner's speaker name from the card the chat uses
-  (`resolveEffectiveCharacterOrAlert`), including replies whose `saying` names the owner. Other speakers keep their own
-  names. A missing pinned snapshot alerts `characterVersions.gone` and exports nothing.
+- `exportChat` takes a `ChatRef` or captures the selected owner for a chat id. Dismissing the format or persona-name
+  picker cancels before pinning. A jump can replace the pinned transcript during the memory read. Recheck completeness
+  before copying, retry once, then alert `chatExportIncomplete`.
+- `exportAllChats` settles queued saves via `readChatsDetached` and excludes [trash](chat-checkpoints.md#chat-trash)
+  before memory reads or memo prompts. JSON exports and the capture dialog use `confirmExportChatMemos` when any
+  exported chat has memos. “Leave memos out” comes first. One answer covers the file.
+- TXT and both HTML modes use `resolveEffectiveCharacterOrAlert` for `greetingText` (`shared/greetings.ts`) and the
+  owner's name, including when `saying` names the owner. Other speakers retain their names. A missing snapshot alerts
+  `characterVersions.gone` and stops the export.
+- HTML [translation](translation.md#rendered-translation) uses the exported chat. “Hide Persona Name” masks user labels
+  and case-insensitive name matches after translation, across inline formatting and in `alt` and `title`, preserving
+  tags and image URLs. An anonymous file omits `.idat` and is view-only.
+- “Include Persona Name” embeds the chat via `escapeHtml` in an HTML file without memos. HTML files read only the
+  Structured Memory row summary and report omitted records on rows or read failure. HTML Embed copies a table. JSON and
+  embedded chat data expand legacy Hypa prefixes via `expandLegacyHypa`.
 
 ### Drops and deep links
 
-`src/App.svelte` passes drops to `importDroppedFile`; `characterURLImport` handles links, shares, and launch-queue
-files. Both document the dispatch to the card, preset and module importers.
+`src/App.svelte` passes drops to `importDroppedFile`. `characterURLImport` dispatches links, cached shares and
+launch-queue files. It passes the cached response's `Blob` to the card, preset and module importers.
 
 ### Catalog and picker actions
 
-- `ModuleSettings` resolves a captured module id after the export dialog and passes a detached record to the exporter.
-  For deletion it passes the row's captured `recordValueIdentity` to `removeModule` (its comment).
-- A catalog move uses the folder id from the captured `folderChoices`. `moveModule` in `ModuleSettings` checks the
-  module and folder are still present before `moveItemToFolder`, whose comment gives the store's checks. Membership is
-  by id, so duplicate rows move together.
-- Folder switches use all current member ids, including rows hidden by search. `ModuleChatMenu` shows globally or
-  chat-enabled member counts in both toggle and Apply picker modes. Its chat switch uses `setCurrentChatMeta` once and
-  skips globally enabled ids. Disabling an id removes every occurrence from the list being edited, including character
-  right-clicks, whose scope is a single module. A pinned chat shows its snapshot's modules in violet when loaded.
-  Right-clicks cannot edit the head while pinned, but the chat's own switches remain available.
+- After the export dialog `ModuleSettings` resolves the captured id and exports a detached module. Deletion passes the
+  row's `recordValueIdentity` to `removeModule`. `moveModule` rechecks both module and folder from `folderChoices`
+  before `moveItemToFolder`. Duplicate ids move together.
+- Folder switches include members hidden by search. `ModuleChatMenu` counts members enabled globally or in the chat in
+  both toggle and Apply modes. A folder toggle skips global ids and calls `setCurrentChatMeta` once. Disabling removes
+  all occurrences in the edited list. Right-click toggles one character module only on the head. Pinned chats retain
+  chat switches and show their snapshot's modules in violet once loaded.
 
 ### Asset picker writes
 
-- The `CharConfig.svelte` contract states the save-then-append rule that its pickers, `addCharEmotion`, `ModuleMenu` and
-  `AssetInput` share.
-- `AssetInput` offers uploads only while the chat follows the head, rechecking after picking and saving. A pinned chat
-  can select its existing stickers. The head shown while a snapshot loads is also read-only here.
-- `ModuleMenu` uses `captureModule` before picking regex, lore or assets. The captured identity must still match when
-  applying the import, including after a batch asset save.
+- Like `CharConfig.svelte`, `addCharEmotion`, `ModuleMenu` and `AssetInput` save every file before appending all rows to
+  the latest list in one write.
+- `AssetInput` rechecks the same head after picking and saving. Pins can select stickers but cannot upload, even when
+  showing the head during a snapshot load.
+- `ModuleMenu` checks `captureModule` identity before applying picked regex, lore or saved assets.
 
 ## State
 
-- Character, group, and persona fields belong to [resource records](persistence.md#resources). `shared/personas.ts` owns
-  persona defaults and canonical module links.
-- Folder records name member ids. The item lists remain authoritative for which items exist. Read membership with
-  `folderOfItem` or `groupByFolder` in `shared/itemFolders.ts`, including for conflicting or stale member ids.
-- That reader also serves `presetFolders`, `modelPresetFolders` and `pluginFolders` (plugin names, not ids); this guide
-  owns `moduleFolders` and `personaFolders`. Folders affect neither `getModules` / `jobModules` nor an individual module
-  or persona file. See [resource records](persistence.md#resources) for merging and
-  [upstream database export](backup-sync-hub.md#upstream-database-export) for compatibility.
-- Home and the catalog's recency sorts order by `characterLastChattedAt`
-  ([catalog sorts](ui-theming.md#character-catalog-and-recent-chats)). See [Last chatted](chat-store.md#last-chatted)
-  and that function's comment in `src/ts/storage/chatStore.svelte.ts` for active chat timestamps, the legacy
-  `lastInteraction` fallback, and the detached plugin value.
+- [Resource records](persistence.md#resources) own character, group and persona fields. `shared/personas.ts` defines
+  defaults and canonical module links.
+- Item lists define existence. Resolve stale or conflicting folder membership with `folderOfItem` or `groupByFolder` in
+  `shared/itemFolders.ts`. They serve `moduleFolders`, `personaFolders`, `presetFolders`, `modelPresetFolders` and
+  `pluginFolders` (plugin names). Folders affect neither `getModules` / `jobModules` nor individual exports. See
+  [upstream compatibility](backup-sync-hub.md#upstream-database-export).
+- Home and [catalog sorts](ui-theming.md#character-catalog-and-recent-chats) use `characterLastChattedAt` in
+  `src/ts/storage/chatStore.svelte.ts`. See [last chatted](chat-store.md#last-chatted) for active chat timestamps, the
+  `lastInteraction` fallback and detached plugin values.
 
 ## Coupling
 
@@ -280,82 +252,71 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Archived groups
 
-- `groupChat` in `shared/database.ts` stays a character resource with parallel `characters`, `characterTalks` and
-  `characterActive` arrays. `normalizeCharacter` in `shared/characters.ts` keeps group records on the shared data path.
-  Sync, [backups and upstream conversion](backup-sync-hub.md#upstream-library-import) carry them.
-- `isArchivedGroup` in `src/ts/storage/archivedGroup.ts` is the shared tab filter for
-  [STRUCTURE.md D6](../../STRUCTURE.md#data-and-persistence). Character trash can restore or permanently delete a group.
-  Restoring a group keeps it archived.
-- The router checks `canSelectCharacter` before `ensureChat` or `selectChat` and sends group routes home.
-  `selectCharacter` and selection reconciliation in `selection.svelte.ts` also send groups home. The previous and next
-  character hotkeys skip them. `changeChar`, `openPinnedChat`, [remote sends](network-jobs.md#remote-host-commands) and
-  recovery draft Apply refuse them.
-- See `repairCharOrder` and `queueRemoteCharOrderRepair` in `src/ts/storage/characterOrder.ts` for group exclusion on
-  [local and remote order repair](persistence.md#character-order-repair).
-- A group record keeps all its fields. `groupTemplate` and `groupOtherBotRole` stay stored with no Prompt settings
-  controls.
-- `SideChatList.svelte` resolves the owner again before new-chat creation, after the chat options dialog, and after
-  loading the source for either copy. A missing or archived owner ends the action.
+- Preserve `groupChat` in `shared/database.ts` and its parallel `characters`, `characterTalks` and `characterActive`
+  arrays. `normalizeCharacter` keeps groups in sync,
+  [backups and upstream conversion](backup-sync-hub.md#upstream-library-import). `groupTemplate` and `groupOtherBotRole`
+  stay stored without Prompt controls.
+- Use `isArchivedGroup` in `src/ts/storage/archivedGroup.ts` for [D6](../../STRUCTURE.md#data-and-persistence). Trash
+  can permanently delete or restore a group. Restoration leaves it archived.
+- The router checks `canSelectCharacter` before `ensureChat` or `selectChat`. Group routes go home, as do group
+  selections via `selectCharacter` or reconciliation in `selection.svelte.ts`. Previous/next hotkeys skip groups.
+  `changeChar`, `openPinnedChat`, [remote sends](network-jobs.md#remote-host-commands) and recovery draft Apply refuse
+  them.
+- See `repairCharOrder` and `queueRemoteCharOrderRepair` in `src/ts/storage/characterOrder.ts` for
+  [order repair](persistence.md#character-order-repair).
+- `SideChatList.svelte` stops on a missing or archived owner before creation, after the options dialog and after loading
+  either copy's source.
 
 ### Card formats
 
-- Keep the V2 `chara` and V3 `ccv3` readers, off-spec Tavern handling and `convertCharbook` migrations.
-  `src/ts/characterCards.ts` imports and exports `character_version` as text, preserving numeric versions and defaulting
-  a missing version to empty text. Import, the editor and V3 export treat non-string toggles as empty text.
-- `importCharacterCardSpec` defaults non-string `name` and `creator_notes` to empty text, including on a CharX returned
-  for module conversion. `normalizeCharacter` applies the same rule to catalog fields on older stored characters.
-- Keep both CharX readers aligned with the entry rules and allowed differences in `shared/charxImport.ts`. Await
-  `CharXImporter.done()` before using in-tab asset keys. `importCharxCard` defines how an embedded `module.risum`
-  supplies scripts and lore and which record carries the low-level access flag.
-- Keep client/server PNG card and asset-index behavior aligned; the server reader intentionally refuses more malformed
-  or oversized input before writing. Reader details live in `src/ts/pngChunk.ts` and `server/src/routes/importPng.ts`.
-- Card asset references are storage IDs or protocol URIs, never local filesystem paths; exporter numbering follows the
-  original asset lists, not the order assets were fetched.
-- V3 JSON export checks the importer's strict `CARD_DATA_URI_BASE64_LIMIT` against each asset's base64 text after
-  compression, naming the asset with `jsonExportAssetTooLarge`. The total uses input bytes before compression, as
-  documented on `JSON_EXPORT_ASSET_LIMIT`.
-- A `.risum` module can carry up to `MAX_CHARX_ENTRIES` rows per list field, including assets. The tab and server count
-  rows before parsing the JSON. The legacy writer checks that limit before copying assets and limits the main record to
-  64 MiB. CharX export checks the complete embedded module against the 50 MiB entry limit.
-- Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output. Iconless
-  modules use the card exporter's fallback portrait. CharX module import clears it when the card carries
-  `moduleNoneImage`.
-- `importCharacterCardSpec` maps a well-formed `extensions.depth_prompt` to the native field. `createBaseV2` omits
-  emotions and additional assets. `createBaseV3` includes both. V2 export preserves regex lore keys via `use_regex`.
-  Both carry `structuredMemoryInstructions` in `extensions.risuai`.
-- `createBaseV3` writes a VITS character's files as `x-risu-vits` assets mapped by name in `extensions.risuai.vits`.
-  `exportCharacterCard` writes their bytes without `compressExportImage` and renames a CharX `.json` file to `.bin`,
-  since CharX readers skip non-card `.json` entries. Import rebuilds `vits` from the mapping and throws when a mapped
-  asset is missing.
-- `selectCharImg` removes `chara`, `ccv3` and `chara-ext-asset_*` text chunks from a PNG picked as a character portrait.
-  It preserves other text chunks and copies supported metadata into `extentions.pngExif`.
-- Embedded card and module image assets take the `compressImage` path, which uses `db.imageCompression` and leaves
-  stored originals alone. The outer portrait of a PNG card uses `reencodeImage` in `src/ts/process/files/inlays.ts`,
-  preserving PNG bytes. See `doLossyCompression` in `src/ts/media/compressImage/lossyCompression.ts` for encoding, and
-  `exportReencodedImages` for the export's changed-image count.
-- A card whose `character_book` sets `scan_depth`, `token_budget`, and `recursive_scanning` imports as `loreSettings`,
-  overriding the global lorebook settings; its success notice (`importedCharacterNotice`) appends
-  `importedLoreSettings.warning` and lists each value beside the global one.
-- Preserve the decision on the object passed to `confirmLowLevelAccessImport`. A `.risum` retains the local object
-  across upload.
-- A module file or link never brings an MCP server: `readModule`, `importModuleFile`, the module JSON branch of
-  `importModule`, and `#import_module=` delete `mcp` (`stripImportedModuleMcp`); only `importMCPModule` adds one.
-  `addImportedModule` owns the removal toast; `readModule` drops the field silently for CharX embeds.
+- Keep V2 `chara`, V3 `ccv3`, off-spec Tavern and `convertCharbook` migrations. `cardVersionText` preserves numbers as
+  strings and defaults missing `character_version` to empty text. Import, editor and V3 export treat non-string toggles
+  as empty text.
+- `importCharacterCardSpec` defaults non-string `name` and `creator_notes` to empty text even for CharX conversion.
+  `normalizeCharacter` does likewise for stored catalog fields.
+- Follow `shared/charxImport.ts` for entry rules and reader differences. Await `CharXImporter.done()` before using
+  in-tab keys. In `importCharxCard`, an embedded `module.risum` replaces both script lists. A missing list clears that
+  script type. The module replaces lore entries only if it supplies a lorebook. The card controls low-level access and
+  lore settings.
+- Match client and server PNG card and asset indexes. The server refuses more malformed or oversized input before
+  writing. See `src/ts/pngChunk.ts` and `server/src/routes/importPng.ts`.
+- Use storage ids or protocol URIs for assets. Preserve source-list numbering across batched reads and use the name
+  `CharXWriter.write` returns for each `embeded://` URI.
+- V3 JSON limits total input bytes before compression (`JSON_EXPORT_ASSET_LIMIT`) and each asset's base64 length after
+  compression (strictly below `CARD_DATA_URI_BASE64_LIMIT`, else `jsonExportAssetTooLarge` names the asset).
+- For `.risum`, both readers enforce `MAX_CHARX_ENTRIES` per list before parsing JSON. The legacy writer checks before
+  copying assets and caps the main record at 64 MiB. CharX export caps the embedded module at 50 MiB.
+- A module icon requires CharX. `exportModuleLegacy` refuses before opening output. Iconless modules use the fallback
+  portrait, cleared on CharX module import for `moduleNoneImage`.
+- Import maps valid `extensions.depth_prompt` to the native field. `createBaseV2` omits emotions and additional assets
+  but preserves regex lore keys via `use_regex`. `createBaseV3` includes both asset lists. Both carry
+  `structuredMemoryInstructions` in `extensions.risuai`.
+- V3 maps `x-risu-vits` assets by name in `extensions.risuai.vits`. `exportCharacterCard` bypasses `compressExportImage`
+  for VITS and gives its JSON files a `.bin` suffix in CharX. Readers skip non-card `.json` entries. Import rebuilds
+  `vits` and throws on missing mapped assets.
+- For a picked PNG portrait, `selectCharImg` strips `chara`, `ccv3` and `chara-ext-asset_*` text chunks, preserves other
+  chunks and copies supported metadata into `extentions.pngExif`.
+- Embedded images use `compressImage` and `db.imageCompression` without altering originals. The outer PNG portrait uses
+  `reencodeImage` in `src/ts/process/files/inlays.ts`, preserving PNG bytes. See `doLossyCompression` in
+  `src/ts/media/compressImage/lossyCompression.ts` and `exportReencodedImages` for the changed-image count.
+- A `character_book` with `scan_depth`, `token_budget` and `recursive_scanning` sets `loreSettings`, overriding global
+  values. `importedCharacterNotice` compares both sets under `importedLoreSettings.warning`.
+- Preserve the exact object passed to `confirmLowLevelAccessImport` across upload. `importModuleFile`, module JSON in
+  `importModule` and `#import_module=` strip `mcp` via `stripImportedModuleMcp`. `addImportedModule` can show the
+  removal toast after save. `readModule` drops it silently for CharX embeds. Only the explicit `importMCPModule` path
+  imports servers.
 
 ### Asset list rows
 
-- Use `matchingAssetIndices` with normalized names and query. An imported tuple with a missing or non-string name
-  contributes an empty search name so the remaining rows keep their indices. `CharConfig` and `ModuleMenu` keep rename
-  rows visible while their own list replacement is current.
-- `AssetInput` and `ModuleMenu` check `assetPreviewKind` before mounting `LazyFileSrc`. Both preview images and MP4, and
-  the module editor also previews MP3. Other rows retain their names and actions without loading the file.
-- Module assets and character asset/emotion lists are immutable. Replace the whole list and copy the renamed tuple.
-- The editor rows address source indices. Never carry a row index across an owner or list replacement; the sticker
-  picker reads the current tuple. `AssetInput` selects but does not rename rows.
-- See `guardNameFocus` in `CharConfig.svelte` and `ModuleMenu.svelte` for releasing name focus on an outside row or
-  owner replacement and preserving the caret on a local rename.
-- `moduleFieldPlain` and `characterFieldPlain` are read-only views, including when they return a frozen asset list as
-  itself. `characterData()` is an untracked raw list for synchronous lookups only. Write through wrappers or mutations.
+- Pass lowercased names and a trimmed lowercase query to `matchingAssetIndices`. A missing or non-string name
+  contributes an empty string to preserve source indices. `AssetInput` selects the current tuple without renaming.
+- `assetPreviewKind` gates `LazyFileSrc` for images and MP4 in `AssetInput` and `ModuleMenu`. The latter also previews
+  MP3. Other rows keep names and actions without loading the file.
+- Replace asset and emotion lists whole, copying the renamed tuple. Never retain an index across list or owner changes.
+  In `CharConfig` and `ModuleMenu`, `guardNameFocus` releases focus on an outside replacement. The local rename keeps
+  its row visible and preserves the caret.
+- `moduleFieldPlain` and `characterFieldPlain` are read-only, even when returning a frozen list directly.
+  `characterData()` is untracked and for synchronous lookups only. Write through wrappers or mutations.
 
 ### Effective modules
 
@@ -372,33 +333,31 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Character creation
 
-- `oaiTTSConfig.credentialId` names a write-only key; characters never hold `oaiTTSConfig.apiKey`. `normalizeCharacter`
-  drops a supplied key in both runtimes, including plugin setters (its comment). Startup and snapshot staging preserve
-  old keys before this boundary ([store normalization](server-resources.md#store-open-and-normalization)). Card export
-  omits `oaiTTSConfig`.
-- Character identity is `chaId`. Insert through `characterStore` before creating its chats through the chat module.
-  `prepareNewCharacter` owns initialization of the first chat, note, greeting, and lore. See
-  [Character lifecycle](chat-store.md#character-lifecycle) for the split write.
+- `oaiTTSConfig.credentialId` names a write-only key. `normalizeCharacter` drops `oaiTTSConfig.apiKey` on both hosts,
+  including plugin writes. Startup and snapshot staging preserve legacy keys before
+  [normalization](server-resources.md#store-open-and-normalization). Card export omits `oaiTTSConfig`.
+- Use `chaId` and `src/ts/storage/characterStore.svelte.ts` for insertion. `prepareNewCharacter` initializes the first
+  chat, note, greeting and lore. Locally, `addPreparedCharacters` installs chats before inserting the character records.
+  The save loop's [`planBatches`](resource-sync.md#batch-composition) sends characters before chats. See
+  [character lifecycle](chat-store.md#character-lifecycle).
 
 ### Personas
 
-- `PersonaSettings.svelte` edits the tab's selected persona, including with a chat open. The binding panel's
-  `listedPersona` closes when its explicit chat disappears or goes to the Trash. `changeUserPersona` delegates write
-  admission to `pickBinding`; see [Chat binding](chat-metadata.md#chat-binding).
-- Delete through `removePersona` in `src/ts/storage/collectionStore.svelte.ts`. Its comment defines the last-persona
-  guard, selection order, and folder membership removal. The folder and item records save apart, so a deletion that
-  saves alone leaves a stale member id that readers ignore.
-- In the grid only persona tiles drag; `reorderShown` owns the reorder rule. Changing folders, or starting or clearing a
-  search, rebuilds the Sortable instance. A search lists matching personas from every folder with no drag and no add
-  tile.
-- The add tile and import buttons file the new persona in the folder open at the click, if it still exists
-  (`fileNewPersona`). `importUserPersona` returns the imported id or `null` and leaves selection alone.
+- `PersonaSettings.svelte` edits the tab persona even with a chat open. `listedPersona` passes its `chatRef` or `null`
+  to `changeUserPersona` and closes if the target chat vanishes or goes to trash.
+  [`pickBinding`](chat-metadata.md#chat-binding) decides whether to write.
+- `removePersona` in `src/ts/storage/collectionStore.svelte.ts` guards the last persona, selection and folder cleanup.
+  Folder and item saves are separate. Readers ignore stale member ids.
+- Only persona tiles drag (`reorderShown`). Changing folders or toggling search rebuilds Sortable. Search spans folders,
+  disables dragging and hides the add tile.
+- `fileNewPersona` uses the folder open at the click if it survives. `importUserPersona` returns the new id or `null`
+  and leaves selection alone.
 
 ## Recipes
 
-- Add a card field: `createBaseV2`/`createBaseV3`, `importCharacterCardSpec`, the `character` type in
-  `shared/database.ts`, and its default in `normalizeCharacter` (`shared/characters.ts`;
-  [persistence](persistence.md#invariants)). Verify PNG, JSON, and CharX round trips and old Tavern input.
+- For a new card field, update `character` in `shared/database.ts`, `normalizeCharacter` in `shared/characters.ts` and
+  the [version field partition](persistence.md#character-versions) in `shared/characterVersions.ts`. Update
+  `createBaseV2`/`createBaseV3` and `importCharacterCardSpec`. Verify PNG, JSON, CharX and old Tavern input.
 - Add an asset kind: the tuple creation in `CharConfig.svelte`/`AssetInput.svelte`, the asset typing in `createBaseV3`,
   the embedding in `exportCharacterCard`, and the resolution in `importCharacterCardSpec`.
 - Add a module capability through `RisuModule` and `normalizeModule` (`shared/modules.ts`), `ModuleMenu.svelte`,
@@ -430,11 +389,13 @@ files. Both document the dispatch to the card, preset and module importers.
   `e2e/chatBinding.spec.ts`, and `e2e/welcomeAndChatSettings.spec.ts`.
 - `createCharacterCatalogMock` (`src/ts/tests/characterCatalogMock.ts`) stubs the `characters.ts` catalog actions for
   the catalog component tests.
+- `src/ts/tests/lowLevelAccessDialog.ts` provides the expected choices and answers for card and module imports.
 - `StoreBackedServer` connects the client save adapter to the real server store.
 - `createResourceTestClient` exercises the real import routes and lets tests lower limits.
 - `importFixtures.ts` supplies PNG, CharX and V2/V3 cards and checks PNG CRCs. Codec tests use real RPack.
 - `importRealm.test.ts` uses a local Realm stand-in to control download responses.
-- Merge dialog: `pnpm --silent test:agent src/lib/Others/CharacterVersionMergeDialog.test.ts`.
+- For the merge dialog and translated chat exports, run
+  `pnpm --silent test:agent src/lib/Others/CharacterVersionMergeDialog.test.ts src/ts/translator/translationExport.test.ts`.
 - Not tested: the `charxJpeg` export variant, and real ZIP64 or CharX imports larger than 4 GiB through
   `server/src/routes/importCharx.ts` `planCharxFile`.
 

@@ -2,7 +2,8 @@
 
 ## Scope
 
-Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS editor and Playground docs.
+Owns the shared CBS evaluator, host integration, variables, ChatML and Playground reference. See
+[message rendering](display.md#display) for windowed rows and style evaluation.
 
 ## Files
 
@@ -32,9 +33,14 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 
 ### Other parsers and editors
 
-- `src/ts/parser/chatML.ts`: the client ChatML splitter (`parseChatML`), used by `src/ts/process/memory/hypav3.ts`;
-  prompt-card ChatML uses `server/src/prompt/triggers.ts` `parseChatML` from `server/src/prompt/assemble.ts`.
-- `src/lib/Others/MonacoEditor.svelte` has no CBS language support.
+- `src/ts/parser/chatML.ts` supplies `parseChatML` to `src/ts/process/memory/hypav3.ts`. Keep it aligned with
+  `server/src/prompt/triggers.ts` and its `stripThoughtsBlock` helper. The server splitter takes a CBS callback from
+  callers including `server/src/prompt/assemble.ts` for prompt cards and `server/src/prompt/memory/memoryTaskHost.ts`
+  for memory tasks.
+- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live descriptions, including `doc_only` entries.
+  Search matches names and aliases.
+- The popup's CBS preview displays parsed text in a `pre`. For `src/lib/Others/MonacoEditor.svelte`, see
+  [editor controls](../ui-theming.md#dialogs-popovers-and-portals).
 
 ## Flows
 
@@ -45,22 +51,26 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   See `shared/cbs/limits.ts` for the cooperative checks.
 - After the host's scope checks and the call depth check, `parseText` returns plain text (`isCbsPlainText`) unchanged.
   It charges work in batches up to each clock check, including when a nested parse shares the caller's budget.
-- `risuChatParserForDisplay` localizes `CbsLimitError` for the row and its streaming copy,
-  `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`. The standalone server LLM
-  request's `cbs` callback uses `risuChatParserScoped` and reports a parse failure through
-  `src/ts/process/request/transport.ts` (`parseInLoadedChat`).
-- A tab parse for a chat pinned to a [character version](../persistence.md#character-versions) sees that chat's owner
-  under its snapshot's card: `withParseOwner` in `parser.svelte.ts` puts the effective view in the head's place in the
-  database's `characters` for that parse, where shared `contextChar` finds the owner, as the server's job database has
-  it. The parse tracks the pin and the snapshot's arrival.
-- Other characters, and reads outside a parse, stay the stored records. `getChatVar`, `getChatVarOf` and
-  `globalToggleDefinitions` take the character's defaults from the same card.
-- A supplied `chara` provides card fields. Transcript readers use the database's context character and its chats.
-- `matcherArg.chatID` is the row's offset in the held message array. `chatindex`, `lastmessageid`, `pick` and `rollp`
-  use `absoluteChatIndex` and `totalMessages`. The tab reads missing coordinates once on demand (`withChatCoordinates`
-  in `parser.svelte.ts`), including across recursive calls. The server host reads its complete chat.
+- `risuChatParserForDisplay` localizes only `CbsLimitError` for the row, streaming copy,
+  `src/lib/ChatScreens/BackgroundDom.svelte` and `src/lib/Others/PopupEditor.svelte`.
+- `risuChatParser` with a `chatRef` resolves [display IDs](../chat-metadata.md#chat-binding) via `chatDisplayIds`. With
+  all three IDs it uses `risuChatParserScoped`, otherwise it uses the tab's settings views. Plugin hooks and the
+  standalone LLM `cbs` callback (`parseInLoadedChat` in `src/ts/process/request/transport.ts`) pass their captured scope
+  directly. Missing targets fail the scoped parse even for plain text.
+- For a [version pin](../persistence.md#character-versions), `withParseOwner` in `parser.svelte.ts` tracks the pin and
+  snapshot arrival. It substitutes the effective card only for the owner in `characters` during evaluation, matching the
+  server job's view. `getChatVar`, `getChatVarOf` and `globalToggleDefinitions` read defaults from that card.
+- A supplied `chara` provides card fields. Transcript readers use `contextChar` and its chats. The server's
+  `createJobCbsHost` hides the [reroll carrier](../server-generation.md#reroll-in-place) while requested and strips
+  candidate and checkpoint fields from the visible rows. Only the job's own chat accepts variable writes.
+- `matcherArg.chatID` indexes the held array. `chatindex` uses `absoluteChatIndex`, while `lastmessageid`, `pick` and
+  `rollp` use `totalMessages`. The tab reads missing coordinates once on demand (`withChatCoordinates` in
+  `parser.svelte.ts`), including across recursive calls. The server uses its visible chat.
 
 ## State
+
+`scopedEvaluators` in `parser.svelte.ts` caches up to 16 evaluators by prompt preset, model preset and persona IDs. The
+IDs stay fixed while the parser reads the current records on each call.
 
 ### Variable storage
 
@@ -76,11 +86,9 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 - The [tab renderer](display.md#client-host-and-renderer) hosts CBS for Markdown and GUI templates.
 - The tab calculator uses the selected chat's variables even with a supplied `chatRef`. `risuChatParserScoped` keeps
   that selection and uses the scope's preset defaults. The server calculator reads the job's chat.
-- CBS has no group branch. The evaluator ignores a group `chara`, and the character-field functions read only a
-  `type: "character"` record (`fieldCharacter` in `shared/cbs/registry.ts`), so an archived group's chat that a direct
-  API call names ([server limitations](../server-generation.md#limitations)) gets empty fields. See
-  [Archived groups](../characters-modules.md#archived-groups) for the tab boundary.
-- `src/lib/Playground/PlaygroundDocs.svelte` uses `registerCBS` for live function descriptions.
+- The evaluator ignores a group `chara`. With an [archived group](../characters-modules.md#archived-groups) as the
+  [server context](../server-generation.md#limitations), `fieldCharacter` in `shared/cbs/registry.ts` supplies no card
+  fields. `{{char}}` can still return a supplied name or the group's name.
 
 ## Invariants
 
@@ -104,7 +112,7 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
    `parser.svelte.ts` and `server/src/jobs/cbsHost.ts`). The file is strict-checked by the server `tsc`.
 2. Read explicit coordinates and the lazy `getChatCoordinates` fallback as `chatindex` and `lastmessageid` do. Add a
    function to `safeNames` in `shared/cbs/historyProof.ts` only if it reads just its arguments and its own row. Other
-   functions cause a windowed chat to load its history before evaluation.
+   functions make a [windowed row](display.md#windowed-and-streaming-rows) request history before evaluation.
 3. Add a test under `src/ts/parser/tests/cbs/` using the `cbs` helper from `lib.ts`.
 4. Confirm it appears in Playground → CBS docs.
 
@@ -120,13 +128,18 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - Shared toggles: `pnpm --silent test:agent shared/prompt/toggles.test.ts`.
 - `src/ts/parser/tests/cbs/lib.ts`: the `cbs` helper writes a `{{op::args}}` string; `holdMockedChats` installs fixture
   characters and chats the way boot does.
-- Host parity: `server/src/tests/fixtures/cbs-parity.json` holds hand-derived cases pinning the legacy quirks, run
-  through the client host (`src/ts/parser/tests/cbs/hostParity.test.ts`) and a Node host
-  (`server/src/tests/cbs.test.ts`). `hostParity.test.ts` also checks the window coordinates and `isCbsHistoryFree`.
+- `server/src/tests/fixtures/cbs-parity.json` pins legacy quirks across `src/ts/parser/tests/cbs/hostParity.test.ts` and
+  `server/src/tests/cbs.test.ts`. The first checks window coordinates and `isCbsHistoryFree` through
+  `isDisplayCbsHistoryFree`. The second uses the fixture database and empty module lists in
+  `server/src/tests/cbsHost.ts`.
+- `src/ts/parser/tests/scopedParser.test.ts` covers captured IDs, live edits, missing targets and display fallback.
 - `server/src/tests/cbsLimitsJobs.test.ts` drives the job channel against a fake provider to check that a CBS budget
   error stops the job at the failing stage.
 - `slow`: the fresh-process cases of `server/src/tests/cbsLimits.test.ts`.
-- `src/ts/parser/tests/chatML.test.ts` has skipped and FIXME cases.
+- Compare `src/ts/parser/tests/chatML.test.ts` (skips and FIXMEs) with `server/src/tests/thoughts.test.ts` for
+  `<Thoughts>` extraction. Within each part, both splitters take everything between the first opening and last closing
+  tag as one capture. A lone empty block stays intact. Two empty blocks produce a capture containing the intervening
+  tags.
 
 See [message rendering](display.md#tests) for the parser suite and editor tests. Many registry functions have no direct
 tests.
@@ -135,9 +148,9 @@ tests.
 
 ### Limitations
 
-- `{{// ...}}` stays literal everywhere in rendered and prompt text: `shared/cbs/registry.ts` registers it `doc_only`,
-  so the evaluator leaves it. Only name matching strips it and `{{comment:...}}`, multiline and empty bodies included:
-  lore keys (`searchMatch` in `shared/lore/activation.ts`) and Structured Memory page names
+- The evaluator leaves `{{// ...}}` literal (`doc_only`) and still runs calls inside it. `{{comment:...}}` emits a
+  comment only when displaying. `plainMatchText` strips both forms, including multiline and empty bodies, for plain lore
+  keys (`searchMatch` in `shared/lore/activation.ts`) and Structured Memory page names
   ([`pageNamedInTexts`](../structured-memory/read.md#gotchas)). Decision: client/server and upstream parity
   (`server/src/tests/fixtures/cbs-parity.json`).
 - The evaluator has quadratic paths in nesting, `#each` and `filter`. The cooperative budget bounds total work across
@@ -148,6 +161,6 @@ tests.
 ### Gotchas
 
 - `{{time}}` and `{{date}}` print unpadded fields. Use `{{time::HH:mm:ss}}` and `{{date::YYYY-MM-DD}}` for leading
-  zeros. Both functions divide an explicit timestamp by 1,000 before reading it as milliseconds.
+  zeros. Both take Unix microseconds and divide by 1,000 before reading milliseconds. Zero uses the current clock.
 - `{{lastmessage}}` returns the stored text without parsing it. `server/src/tests/fixtures/cbs-parity.json` pins these
   quirks.

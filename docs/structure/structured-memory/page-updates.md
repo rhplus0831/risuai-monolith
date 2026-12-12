@@ -25,178 +25,163 @@
   [command runner](../server-generation.md#runtime-modules) dispatches. `pressMemoryCompactPreview` in
   `src/lib/Others/StructuredMemory/memoryRecordPress.ts` submits it; `previewCompact` and `applyCompact` in
   `src/lib/Others/StructuredMemory/PagesTab.svelte` hold and apply the result.
-- `server/src/prompt/memory/structured/flushJob.ts` owns `runMemoryFlush`. The staged caller is `rebuildWork` in
-  `server/src/prompt/memory/memoryTasks.ts`.
+- `pressMemoryFlush` in `memoryRecordPress.ts` submits Apply now. `server/src/prompt/memory/structured/flushJob.ts` runs
+  the command in `runMemoryFlush`. The staged caller is `rebuildWork` in `server/src/prompt/memory/memoryTasks.ts`.
 
 ## Flows
 
 ### Deferring page updates
 
-After admission, a live window with targets can defer patch and compaction calls. Its event keeps the resolved targets
-in `pendingPatch` and its receipt sets `patchDeferred`. Threads, page creation, scene, links, held-candidate changes and
-the recorded run still commit with the event in [one closing write](writer.md#invariants).
+A live window can defer patching and compaction. The event stores its targets in `pendingPatch` and the receipt sets
+`patchDeferred`. Threads, facts, page creation, scene, links, held candidates and the run still commit with the event in
+[one write](writer.md#invariants).
 
-The window flushes when the count of actionable pending events plus itself reaches `patchBatchEvents`, when
-`patchFlushImportant` is on and this event reaches `importantEventGrade` or creates a page, or when their actionable
-targets and its own name more than `pendingPatchPages` distinct pages. A target is actionable when `actionablePatchPage`
-(`patches.ts`) accepts its page: live, not a scene, and with an editable section or room for a legal addition
-(`writablePage`). Events held only on trashed or `allLocked` pages neither count nor force a flush; settlement still
-considers every eligible event, so gone targets settle. With a threshold of 1, every eligible window flushes, including
-when the setting is restored to 1 with work waiting.
+A window with targets flushes at any of these [thresholds](writer.md#state).
 
-Rebuild and fresh windows ignore `patchFlushImportant`, retaining the event-count and distinct-page limits.
+- Actionable pending events plus this window reach `patchBatchEvents`. At 1 even the first window flushes waiting work.
+- Their actionable targets and this window's targets exceed `pendingPatchPages` distinct pages.
+- With `patchFlushImportant`, this event reaches `importantEventGrade` or creates a page. Rebuild and fresh skip this
+  check.
 
-A window without targets leaves pending events alone. Historical windows and dry runs patch only their own targets. Dry
-runs skip compaction. A repeat keeps its event's pending field. See [writer settings](writer.md#state) for the controls.
+`actionablePatchPage` requires a live non-scene page with an editable value or room for a legal addition
+(`writablePage`). Events held only on trashed or `allLocked` pages do not count. Settlement still checks every eligible
+event. A window without targets leaves pending work alone. Historical windows and dry runs patch only their own targets.
+Dry runs skip compaction. A repeat keeps its pending field.
 
 ### The patch call
 
-`pendingBatch` starts with stored active events with well-shaped pending fields and keeps those still active after
-reconciling against the stored transcript messages. It excludes events marked for re-record and the event the window
-re-records. `mergePatchTargets` walks pending events in storage order, then the current plan. It takes pending targets
-only from live non-scene pages and keeps one row per page in first-seen order, joining reasons within `factChars`.
+`pendingBatch` requires well-shaped targets and active events both in storage and after transcript reconciliation. It
+skips events marked for re-record and the window's replacement source. `mergePatchTargets` takes pending targets on live
+non-scene pages in storage order, then the current plan. Each page gets one row at first mention with reasons joined
+within `factChars`.
 
-`showTargets` shares the prompt budget across rows. Its comment owns charging order, whole editable bodies, `notShown`,
-`maxChars` guidance at `sectionTargetChars` (85% of the budget), locked excerpts, empty standard prose slots, and
-`allLocked` and `overBudget` refusals.
+`showTargets` spends `promptPatchChars` on takebacks, whole editable values in page order (prose, relevant
+relationships, entries), candidate reasons, then locked excerpts. Its comment covers `notShown`, `maxChars` guidance at
+`sectionTargetChars` (85% of budget), empty prose slots, and `allLocked` and `overBudget` refusals.
 
-For relationship visibility and entry order, `showTargets` prepares mention text once. Event text and transcript text
-each get up to `promptPatchChars`, newest first, with event fields capped as in analysis. Each page also uses its own
-candidate reason. Direct page and thread references cover the full batch. These limits leave the stored records and the
-prompt's event text intact.
+For relationship visibility and entry order, mention ranking uses each page's reason, all direct page and thread
+references and the newest event and transcript text (one `promptPatchChars` budget each, analysis limits on event
+fields). These hints leave stored records and the event prompt intact.
 
-`patchSlots` puts the event in `previous`, preserving every key line and its speaker. Knowledge items keep the evidence,
-holder and visibility fields. The writer leaves out `grade`, `axes` and `factId` because patch rules use neither grades
-nor the facts list. A batch uses an `events` list in storage order, with the window's event last. Its `earlier` includes
-only pending events with at least one shown target; events held entirely on trashed, locked or over-budget pages, or
-naming only deleted pages, spend no prompt tokens. For entry links it lists the newest `promptThreads` unresolved
-threads in storage order, including threads on hold. `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order,
-plus a later-event override for a batch. The source owns the predicates for locked or omitted sections, candidate
-reasons, per-type page rules (`location`, `faction`, `item`, `concept`, `note`), editable or empty standard prose slots,
-disputes, corrections, takebacks, and size guidance. Default prompt previews use the full rules.
-[Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
+`patchSlots` puts the event in `previous`, including key lines with speakers and knowledge evidence, holders and
+visibility. It omits `grade`, `axes` and `factId`. A batch lists `events` in storage order with this window last. Only
+pending events with shown targets enter `earlier`. Entry links get the newest `promptThreads` unresolved threads in
+storage order, including holds. `patchRulesFor` selects applicable page, slot, conflict, takeback and size rules in
+`PATCH_RULES` order, adding a later-event override for batches. Default previews use every rule.
+[Fine-tuning](read.md#prompt-fine-tuning) shares runtime slots.
 
-A window's custom or batched patch prompt must fit the run record margin before the call. Oversize fails `inputTooLarge`
-and clears `patchInput`. No rows means no patch call. A failed request or unreadable patch answer records `patchFailed`,
-leaving the window open and earlier events pending. An eligible retry [reuses analysis](writer.md#a-writer-run) and
-builds fresh patch rows.
+No rows means no patch call. A custom or batched window prompt above the run record margin fails `inputTooLarge` and
+clears `patchInput`. Request or answer failure records `patchFailed`, leaving the window open and earlier events
+pending. An eligible retry [reuses analysis](writer.md#a-writer-run) with fresh patch rows.
+
+### Relationship patches
+
+Character `relationships` patches address one target. `showTargets` exposes relevant standings, including unlocked
+legacy prose. `seenRelationships` tracks omitted targets too. `resolveGroup` checks the fresh standing. A new target
+needs another live non-scene page's `targetPageId`. An existing name-only target uses `targetName`. The first write
+converts unlocked legacy relationships through `changeRelationship`. See [manual edits](records.md#the-edit-route).
+
+The prompt uses `relationshipStandingSoftChars`. Windows and flushes pass the resolved hard cap to `applyPatches`. An
+oversized standing refuses only that patch. Duplicate, invalid or unseen targets refuse the page group.
 
 ### Structured entries
 
-`PAGE_SLOT_SCHEMAS` splits typed non-scene pages into standard prose slots (`character`: `identity`, `currentState`;
-`location`: `overview`, `currentState`; `faction`: `overview`, `currentState`; `item`: `overview`, `currentState`;
-`concept`: `overview`, `rules`) and structured `MemoryPage.entries` slots (`character`: `condition`, `abilities`,
-`goals`, `inventory`, `openContinuity`; `location`: `features`, `occupants`; `faction`: `members`, `goals`; `item`:
-`properties`, `holders`; `concept`: `examples`). `note` keeps free prose headings, even when a heading shares an entry
-slot name, and `currentState` omits `(was: ...)` lines on typed pages. Entries are keyed by `pageEntryKey(slot, label)`.
-The writer names one item with `heading` and `entryLabel`, using only `upsert` or `delete`. Optional `targetPageId`
-links to another live non-scene page; `targetThreadId` names a listed thread. Omitted link fields retain existing links.
+`PAGE_SLOT_SCHEMAS` separates prose from `MemoryPage.entries` on typed non-scene pages.
 
-`showTargets` prioritizes `condition` entries on characters, then relevant entries, then the remaining unlocked entries
-within `promptPatchChars`. Locked entries and `entriesNotShown` stay unseen for admission. Locked legacy sections
-sharing an entry slot remain visible and block entry creation, edits, or writer updates in their slot even after
-`entries` exists. Creating an entry keeps any removed unlocked legacy section in history, including its evidence and
-marks, and unlocked legacy conversion frees section capacity under `sectionsPerPage`. Editable legacy non-slot sections
-and `knowledge` are omitted from typed pages' writer rows. `seenEntries` checks the shown text again at commit,
-including additions and deletions during the request.
+| Type        | Prose                      | Entry slots                                                      |
+| ----------- | -------------------------- | ---------------------------------------------------------------- |
+| `character` | `identity`, `currentState` | `condition`, `abilities`, `goals`, `inventory`, `openContinuity` |
+| `location`  | `overview`, `currentState` | `features`, `occupants`                                          |
+| `faction`   | `overview`, `currentState` | `members`, `goals`                                               |
+| `item`      | `overview`, `currentState` | `properties`, `holders`                                          |
+| `concept`   | `overview`, `rules`        | `examples`                                                       |
 
-Reverting a legacy removal requires undoing entries in the same slot first, so a page never restores two sources for one
-slot.
+`note` allows any prose heading, including slot names. Typed `currentState` and entries omit `(was: ...)` lines. Each
+`upsert` or `delete` names a `heading` and `entryLabel` keyed by `pageEntryKey(slot, label)`. `targetPageId` links to
+another live non-scene page. The prompt requests a listed `targetThreadId`. Admission checks all stored threads at
+commit. Omitted fields keep existing links.
 
-Entry text aims for 150 characters and writer admission refuses a submitted value over 400. Disputed joins retain the
-standing value and the newest challenger within `sectionBodyChars`; entries never append `(was: ...)` lines. Valid
-deletes make room under the 64-entry page limit. Only validated writes reserve duplicate keys or consume capacity, and
-refused deletes free no section room. Length, invalid entry target, duplicate entry, and entry capacity refusals affect
-only that patch. History and receipts carry `entryId`, with `entryBefore` preserving prior content. Relationships retain
-their per-target upsert/delete format and standing limits.
+`showTargets` prioritizes `condition`, then relevant entries, then other unlocked entries. Locked entries and
+`entriesNotShown` stay unseen for admission. `seenEntries` checks text and existence again at commit. Writer rows omit
+editable non-slot legacy sections and `knowledge`. A locked legacy section remains visible and blocks edits in its slot
+even with `entries` present. Conversion removes unlocked legacy sections, freeing `sectionsPerPage` capacity and
+preserving evidence and marks in history. Undo entries in that slot before reverting its legacy removal.
 
-`parsePatches` rejects historical `delta` operations. Their shared discriminator and optional payload remain available
-for stored `MemoryRun.patches` and old receipts. No current prompt or admission path uses line patches.
+The writer aims for 150 characters and refuses submissions over 400. Disputed joins keep the standing text and newest
+challenger within `sectionBodyChars`. Only valid writes reserve keys or consume capacity. Only valid deletes make room
+under the 64-entry cap. See [Invariants](#invariants) for isolated refusals. History and receipts carry `entryId`, with
+`entryBefore` preserving prior content. `parsePatches` rejects historical `delta` operations ([stored runs](#state)).
 
 ### Compaction
 
-A dry application of returned patches finds targets through `compactionTargets`. Each attempt tracks changed prose
-headings in memory. Receipts keep the history id for reverts and omit the optional legacy body hashes. A changed,
-eligible section over its budget gets a call aimed at 85% of that budget, rounded down. Per-target `relationships`
-receipt rows (`relationshipId`) and entry receipt rows (`entryId`) are never automatically compacted. The module header
-owns eligibility and the single-answer rules. Compaction frames are code-owned and carry language, date rules and preset
-and owner instructions.
+`compactionTargets` examines a dry application of patches. Changed, eligible prose over budget gets a call aimed at 85%
+of budget, rounded down. Receipts keep the history id and omit legacy body hashes. Rows with `relationshipId` or
+`entryId` never trigger compaction. Code supplies the frames with language, date rules, preset and owner instructions.
 
-During rebuild and fresh, inline compaction additionally requires more than `REBUILD_INLINE_COMPACT_CHARS` (3,400)
-characters. The final flush scans the post-patch staged pages, deduplicating targets and warnings. A separate
-`compactStagedPages` pass handles remaining eligible sections before the swap. `applyStandaloneCompactions` checks
-untouched sections against the requested body and trust marks; its empty evidence stamp preserves existing citations.
-See [the swap](rebuild.md#the-swap) for chaining and logging.
+Rebuild and fresh inline calls also require more than `REBUILD_INLINE_COMPACT_CHARS` (3,400) characters. A final flush
+that settles events scans all staged pages after patching, deduplicating targets and warnings. Only an absent or no-op
+flush lets `rebuildWork` schedule `compactStagedPages` separately. `applyStandaloneCompactions` checks unchanged body
+and trust marks. Its empty stamp preserves existing citations. See [the swap](rebuild.md#the-swap).
 
-`compactionChunks` groups targets in order up to `sectionBodyChars` (4,000) of bodies. One section takes the single
-frame. A larger chunk takes one batch frame with page id, type, title, heading, target length and body per section. The
-batch includes `COMPACT_GENERAL_RULES` once; all eligible sections share uniform factual compaction rules.
-`readBatchCompaction` takes the first item naming each target. The module header owns the batch warnings and when a
-chunk falls back to single calls. A failed call, including an empty response, warns for each target. A thrown failure
-propagates.
+`compactionChunks` groups consecutive bodies up to `sectionBodyChars` (4,000). One target uses the single frame. A batch
+shares `COMPACT_GENERAL_RULES` and sends page id, type, title, heading, target length and body per section.
+`readBatchCompaction` takes each target's first match. The module header covers warnings and fallback to single calls. A
+failed call, including an empty response, warns per target. Thrown failures propagate.
 
-`applyCompactions` applies a shorter answer through `changeSection` only if the closing attempt still changes the
-section to the same body and compaction is still allowed. A patch and its compaction have separate history entries in
-the same write.
+`applyCompactions` writes a shorter answer through `changeSection` only if the closing attempt still changes the section
+to the same eligible body. Patch and compaction have separate history entries in one write.
 
-A person's `memoryCompactPreview` command runs one eligible section through the single frame with the writer's
-instructions and the `compact` stage profile. It refuses scene and trashed pages, blank, locked and disputed sections,
-and `userCorrected` ones unless the command allows them; it does not need the section to be over budget. Like a flush,
-it refuses 409 while the chat's writer task is queued or running, or when the stage needs the tab
-(`jobMemoryBlockingReason`), and fails if the chat changes during the call. It writes no page. A refused preview appends
-no run. Once the section passes those checks, it appends an auxiliary `compact` run, a failed call included, which the
-Log shows; `appendAuxiliaryRun` drops with a warning a run the store refuses, as during a rebuild. It answers the body
-with the memory revision and `bodyHash` it read, or `notSmaller`. An unreadable or blank answer fails the job. Apply is
-[`sectionCompact`](records.md#the-edit-route).
+### Compaction preview
 
-In the Pages tab, an eligible section's Draft compaction button appears only in Manage view. It asks for confirmation
-once per browser session for normal sections, keeping the acknowledgement in `memoryPagesSession`, and every time for
-`userCorrected` sections. Confirming a `userCorrected` draft also satisfies the session check. Drafting reserves the
-chat like a send (`beginLocalSend`) and shows the current and compacted text with their lengths. Apply is disabled once
-the held page's revision or the section's length no longer matches the draft, and a refused Apply keeps the comparison.
+`memoryCompactPreview` uses the single frame, writer instructions and `compact` profile even below budget. It refuses
+scene and trashed pages, blank, locked or disputed sections and unapproved `userCorrected` text. Like a flush, it
+returns 409 for a queued or running writer or a stage needing the tab (`jobMemoryBlockingReason`), and fails if the chat
+changes during the call.
+
+The preview writes no page. Refusals log nothing. Admitted calls, including failures, append a `compact` run for the
+Log. `appendAuxiliaryRun` warns if storage refuses it, as during rebuild. Blank or unreadable answers fail the job.
+Results carry the memory revision and `bodyHash` with a shorter body or `notSmaller`.
+
+Pages offers Draft compaction in Manage. Confirmation lasts one browser session (`memoryPagesSession`). `userCorrected`
+always asks and also satisfies the session check. Drafting uses `beginLocalSend` and compares texts and lengths. A
+changed revision or length disables Apply ([`sectionCompact`](records.md#the-edit-route)). A refused Apply keeps the
+comparison.
 
 ### Settling a batch
 
-Each closing attempt checks that all events considered for settlement still qualify and equal their initial records,
-including pending events omitted from the prompt. A mismatch, or a batch window that has become a repeat, refuses
-`windowChanged`. The closing write settles each participant's targets that the call showed or whose page is gone for
-good (`settlePendingTargets` in `writer.ts`). A target `showTargets` refused, or one naming a trashed page, stays in
-`pendingPatch` for a later flush; a purge settles it. The receipt lists the shown-target refusals. A page refused during
-patch application warns, its shown target still settles, and other pages can commit.
+Each closing attempt requires every participating event to remain eligible and unchanged, even those omitted from the
+prompt. A mismatch or batch window turned repeat refuses `windowChanged`. `settlePendingTargets` in `writer.ts` settles
+shown targets and purged pages. Trashed pages and `showTargets` refusals stay in `pendingPatch`. The receipt lists
+refusals. A page refused at application warns and settles its shown target. Other pages can commit.
 
-For patch and compaction changes, `patchEvidence` supplies evidence from the events that named each page. The newest of
-those events in batch order owns the history entry, and their highest grade feeds highlighting. `changeSection` keeps
-the newest 32 provenance ids and source anchors each, retaining older evidence for identical upserts, disputed joins and
-compactions as its comment describes. The scene and created pages keep the window's stamp. Relationship links still come
-from the current event.
+`patchEvidence` groups patch and compaction evidence by page. The newest contributing event in batch order owns the
+history entry. The highest grade feeds highlighting. `changeSection` keeps the newest 32 provenance ids and 32 source
+anchors, retaining evidence for identical upserts, disputed joins and compactions. Scene and created pages keep the
+window's stamp. Relationship links come from the current event.
 
 ### Flushing without a window
 
-`flushPendingPatches` shares batch eligibility, patch and compaction, and fresh-event checks. Its prompt contains only
-events with shown targets, with the newest of those as the final event. It commits a `flush` run with the changed pages
-and settled events. The row includes patch usage, compaction usage if called, a page receipt, event and page counts, and
-up to eight event titles. Its `done.result`, a `StructuredMemoryFlushResult`, lists every attempted event. A batch whose
-targets are all refused, trashed or gone makes no call and commits a run that settles only the gone targets. When
-nothing is shown and nothing settles, checked on the first read and on each closing attempt, it writes nothing: the
-result lists no event and keeps the refusals. With no eligible event the command returns an empty result without a run.
+`flushPendingPatches` shares batch eligibility, patch, compaction and closing checks. Only events with shown targets
+enter the prompt, newest last. No shown targets means no patch call. With nothing to settle either, the initial read or
+a closing attempt returns refusals and no events without writing. A successful write includes pages, settled events and
+a `flush` run with patch and any compaction usage, a page receipt, event and page counts and up to eight titles.
+`done.result` lists every attempted event in `StructuredMemoryFlushResult`.
 
-`runMemoryFlush` uses the live writer lease and records trigger `manual`. A failed patch request or unreadable answer
-keeps the events pending and attempts a log-only append through `appendAuxiliaryRun` in `usage.ts`, which only warns if
-`store.memory.appendRun` throws. After the commit it emits `done` with no further chat-change check, so a chat change
-after the commit cannot report a committed flush as failed. A staged flush uses trigger `rebuild` and publishes its
-successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild with its pending work in staging. See
-[run fields](records.md#run-fields) for the stored row.
+`runMemoryFlush` takes the live writer lease with trigger `manual`. Patch failure keeps events pending and attempts a
+log-only append through `appendAuxiliaryRun` in `usage.ts`, which warns if `store.memory.appendRun` throws. A committed
+flush emits `done` without another chat-change check. Staged flushes use trigger `rebuild` and publish the successful
+row at [swap](rebuild.md#the-swap). Failure stops rebuild with pending work staged. See
+[run fields](records.md#run-fields).
 
 ## State
 
-- `MemoryEvent.pendingPatch` is the durable queue: optional JSON with `targets: { pageId: string; reason?: string }[]`,
-  holding resolved page ids and reasons. The writer keeps up to `pendingPatchTargets` (16). The batch threshold is
-  `pendingPatchPages` (16 distinct pages). Live and staged contents read `pendingPatch: true` from the JSON without a
-  new column. The contents mark and panel count describe waiting events.
+- `MemoryEvent.pendingPatch` stores `targets: { pageId: string; reason?: string }[]` in event JSON. The writer caps each
+  event at `pendingPatchTargets` (16). The batch threshold is `pendingPatchPages` (16 distinct pages). Live and staged
+  contents derive `pendingPatch: true` from that JSON for the panel's count.
 - `MemoryReceipt.patchDeferred` marks a window that left updates waiting.
-- `MEMORY_PATCH_OPS` lists `upsert`, `delete`, and `delta`. `MemoryPatch.delta` has optional `add` and `remove` arrays
-  and `replace` entries with `match` and `line`. Rewind and rebuild use records and chat. `MemoryRun.patches` keeps
-  parsed ops for inspection. Earlier builds carry them in stored runs and include them in Log downloads.
+- `MEMORY_PATCH_OPS` retains `delta` alongside `upsert` and `delete` for older `MemoryRun.patches` and Log downloads.
+  `MemoryPatch.delta` has optional `add` and `remove` arrays and `replace` entries with `match` and `line`. Rewind and
+  rebuild use records and chat.
 - `STRUCTURED_MEMORY_LIMITS` bounds entry counts and text (`entriesPerPage`, `entryTextSoftChars`,
   `entryTextHardChars`), whole section bodies (`sectionBodyChars`), and a call's patches (`patchesPerCall`).
 - Compaction's `memorySectionOverBudget` and the SQL health count use `MEMORY_CHARACTER_IDENTITY_BUDGET` (600, matching
@@ -231,14 +216,17 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
 
 ## Tests
 
-- `patches.test.ts` and `compact.test.ts` exercise row selection, admission and compaction using in-memory records.
+- In `server/src/prompt/memory/structured/`, `patches.test.ts`, `patches.relationships.test.ts`, `entries.test.ts`,
+  `pageSchemas.test.ts` and `compact.test.ts` exercise row selection, admission and compaction using in-memory records.
   `prompts.test.ts` uses the real CBS evaluator for prompt and slot contracts.
 - `server/src/tests/memoryTasks*.test.ts` uses the real writer with scripted provider results for batching and commit
   behavior. `memoryJobs*.test.ts` exercises command admission and the result wire, the compaction preview included.
 - `StructuredMemoryPanel.pages.test.ts` drives the preview's comparison and Apply.
-- Focused command:
-  `pnpm --silent test:agent patches.test.ts compact.test.ts prompts.test.ts server/src/tests/memoryTasks*.test.ts memoryJobs StructuredMemoryPanel.pages`.
-  None of these tests is tagged `slow` or runs under `e2e`.
+- Run
+  `pnpm --silent test:agent structured/patches structured/entries structured/pageSchemas structured/compact structured/prompts server/src/tests/memoryTasks*.test.ts memoryJobs StructuredMemoryPanel.pages`.
+  None of these tests is tagged `slow`.
+- `pnpm --silent test:agent --e2e e2e/structuredMemoryUi.spec.ts` checks the pending count and Apply now when every
+  target is trashed or locked.
 - Not tested: provider behavior with real batched answers.
 
 ## Known Hazards
@@ -268,10 +256,10 @@ successful row at the [swap](rebuild.md#the-swap). Failure stops the rebuild wit
   values. Past the hard length limit only that patch is refused and the person trims it. Decision: Structured Memory
   D13, archive.
 - To undo a manual compaction, edit the section. Its `edit` entry stores the full prior text, which the panel uses for a
-  word diff. [Page history](records.md#state) keeps up to 80 entries and prioritizes the newest two per heading.
-  Restoring the prior text marks the section `userCorrected`. A section past the 4,000-character editor limit, which
-  only already-oversized imported or restored data holds, cannot be restored by editing. A preview that does not shorten
-  the body is `notSmaller`, never clamped. Decision: Structured Memory Quality and Latency D8.
+  word diff. [Page history](records.md#state) keeps up to 80 entries and prioritizes recent changes and reshape blockers
+  per target. Restoring the prior text marks the section `userCorrected`. A section past the 4,000-character editor
+  limit, which only already-oversized imported or restored data holds, cannot be restored by editing. A preview that
+  does not shorten the body is `notSmaller`, never clamped. Decision: Structured Memory Quality and Latency D8.
 - `takenBack` is advice, so the model can write the text again. Only a scene field is held. Decision: Structured Memory
   slice 7b, archive.
 - Section budgets count characters and leave `requiredCap` to the read path. Compaction precedes the commit, so record

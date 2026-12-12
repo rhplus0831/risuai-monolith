@@ -1,21 +1,15 @@
-# Embeddings: Embedding Processors, Vector Cache, Local Transformers.js Models
+# Embeddings, Vector Cache and Local Transformers.js Models
 
 ## Scope
 
-- Owns: the tab's and the server's embedding processors, the contextual providers, the server vector cache and its
-  in-flight sharing, local Transformers.js models on both sides, embedding credentials, and the embedding playground.
-- Start at `server/src/prompt/embeddings.ts` for the server's port, `src/ts/process/memory/hypamemory.ts` for the tab's
-  engine, and `server/src/prompt/transformers.ts` for server-side local models.
-  [Embedding processors](#embedding-processors) lists both runtimes and their caches.
-- Not here:
-  - The memory algorithms, tasks and settings that call embeddings → [memory](memory.md).
-  - Keyed auxiliary requests and the write-only credential records →
-    [auxiliary credentials](network-jobs.md#auxiliary-credentials) and [LLM credentials](llm-credentials.md).
-  - Playground shell and routing → [UI](ui-theming.md#scope) and [app shell](app-shell.md#router).
+Start at `server/src/prompt/embeddings.ts` for server requests and shared work, `src/ts/process/memory/hypamemory.ts`
+for the tab or `server/src/prompt/transformers.ts` for server-side local models. This guide also covers contextual
+providers, vector caching, embedding credentials and the embedding playground.
+
+See [memory](memory.md) for algorithms and tasks, [auxiliary credentials](network-jobs.md#auxiliary-credentials) and
+[LLM credentials](llm-credentials.md) for stored keys, and [app shell](app-shell.md#router) for playground routing.
 
 ## Files
-
-Each module's header or the JSDoc of the identifiers named holds its rules; read it with the code.
 
 ### Embedding processors
 
@@ -29,25 +23,15 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `src/ts/process/transformers.ts`: the tab's Transformers.js wrappers (`runEmbedding`, `runVITS`, `runTransformers`).
   Each embedding has its own buffer for individual IndexedDB writes. Text generation reuses one idle pipeline for the
   same model and device for up to five minutes. Overlapping calls use separate generators.
-- `server/src/prompt/embeddings.ts`: the server's embedding port on a per-run `EmbeddingEnv`; its header owns cache,
-  provider, and redaction differences from the tab, and the in-flight registry (`shareEmbeddingElements`) that every env
-  of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)). Both processors use the job's
-  stored memory key for OpenAI. Experimental HypaV3 ranks queries through `HypaProcessorV2.similaritySearchScoredBatch`.
-- `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
-  `getMany` returns independent vectors in input order, with null for each miss. The cache keeps recently used decoded
-  vectors by key digest and batches SQLite reads and overdue `used_at` updates. Its header documents both bounds. The
-  Structured Memory warmer finds missing documents with `hasMany`, which checks keys without loading vector contents or
-  updating recency. At startup and after maintenance, `sync(epoch)` invalidates old vectors and pending writes if the
-  epoch changed.
-- `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
-  define queue, loading, and memory limits. The worker reuses one pipeline across consecutive calls with the same task
-  and model. It disposes the pipeline on a switch or inference failure. Its `none` network mode preserves cache reads
-  and restricts fetches to loopback without redirects for the send probe.
-- `createTransformers` `evictModelCache` runs in storage maintenance (`server/src/app.ts`) and after tasks unless a
-  successful task reused a pipeline and the cache was within budget after the last load. Eviction skips loaded, running
-  and queued models. Model directories that individually fit the LRU budget (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`,
-  default 2 GiB) compete for that space. For larger models it keeps only the most recent one used successfully since
-  service start, outside the budget, to avoid downloading it after every send.
+- `server/src/prompt/embeddings.ts` binds an `EmbeddingEnv` to each run through `createEmbeddings` and `forJob`. Both
+  server processors use the job's stored memory key for OpenAI. See the header for provider and redaction rules and
+  `shareEmbeddingElements` for [in-flight sharing](#embedding-flights).
+- `server/src/data/vectorCache.ts` opens the shared SQLite cache through `createVectorCache`. `getMany` returns
+  independent vectors in input order, with null for each miss. The cache keeps decoded vectors by key digest and batches
+  reads and overdue `used_at` updates. See its header for bounds.
+- `server/src/prompt/{transformers,transformersWorker}.ts` run local models in one child process. See
+  `createTransformers` for queue and runtime limits, `withPipeline` for reuse and disposal and [State](#state) for model
+  cache eviction. The send probe's `none` network mode allows cache reads and loopback fetches without redirects.
 
 ### UI
 
@@ -58,35 +42,58 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ## Flows
 
-- The callers' flows stay with their owners: the memory algorithms and tasks in [memory](memory.md#server), the other
-  callers under [Coupling](#coupling).
+### Document and query vectors
+
+- In both runtimes `HypaProcesser.addText` admits each text once. New vectors precede held vectors and cache hits, with
+  first occurrence order within each group. The tab embeds each search query afresh. The server skips empty rankings and
+  uses `getCachedQueries` to embed unique misses and return vectors in query order. This query cache is separate from
+  document vectors even if the provider sends identical requests.
+- [Structured Memory retrieval](structured-memory/read.md#the-read-path) loads hits with `loadCachedDocuments` before
+  choosing which misses to embed. The detached warmer uses `missingDocuments` and `hasMany` to check keys without
+  loading vectors or updating recency.
+- [HypaV3](memory.md#hypav3-parts) groups contextual chunks per summary in `HypaProcesserEx.addSummaryChunksContextual`
+  (standard) or `HypaProcessorV2` (experimental). A partial cache hit re-embeds the group in order.
+  `contextualChunkCacheKey` includes the chunk position and key version so repeated paragraphs stay distinct.
+  Experimental selection uses `HypaProcessorV2.similaritySearchScoredBatch`. Its `getCacheKey` separates Voyage queries
+  from documents with `|query` and lets other models reuse the same vector.
+
+### Local inference
+
+The server worker reuses one pipeline for consecutive calls with the same task and model. It disposes the pipeline on a
+switch or inference failure. Besides embeddings, jobs use it for summaries, image captions and
+[WebLLM text generation](llm-requests.md#request-routing). The tab's `requestWebLLM` calls `runTransformers`. The
+[HypaV3 modal](memory.md#algorithms) uses a separate engine in `src/ts/process/webllm.ts`.
 
 ## State
 
-- The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches). If
-  Cache Storage is absent or opening `tfCache` fails, the tab still loads models without persisting the downloaded
-  files. The server's vectors are in the vector cache ([Embedding processors](#embedding-processors)).
+- The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches).
+  `addText` batches reads and writes. Writes trim storage above 4,096 records, preferring the current request's vectors.
+  The full file still participates in ranking. If Cache Storage is absent or `tfCache` fails to open, the tab can load
+  models without persisting the files.
+- `server/src/app.ts` calls `sync(epoch)` at startup and after maintenance. A changed epoch invalidates the server cache
+  (`save/data/vectors.sqlite`) and drops pending writes from the previous generation.
 - Each `createEmbeddings` service keeps a 1 MiB LRU of dynamic asset indexes. `createAssetSearch` keys each match by
   vector cache generation, embedding space, ordered card and module names, and query. Tied scores are ranked again
   because newly embedded names precede cached names in `HypaProcesser`.
-- The tab's `addText` admits each text once and batches the device cache reads and writes. New vectors precede held
-  vectors and cache hits, with first occurrence order within each group. Writes trim the shared store above 4,096
-  records, preferring to retain the current request's vectors. The cap applies only to storage.
+- `evictModelCache` runs during storage maintenance and after tasks unless a successful task reused a pipeline and the
+  cache was within budget after the last load. Eviction skips loaded, running and queued models. Directories that fit
+  individually share `RISU_TRANSFORMERS_MAX_CACHE_BYTES` (default 2 GiB). The most recently used successful oversized
+  model since service start stays outside this budget to avoid repeated downloads.
 
 ## Coupling
 
-- The memory algorithms and the detached task reach server embeddings through `MemoryHost`
-  ([memory server flow](memory.md#server)); the task warms saved vectors
-  ([background memory task](memory.md#background-memory-task)).
+- [Memory algorithms](memory.md#server) and [background tasks](memory.md#background-memory-task) reach server embeddings
+  through `MemoryHost`. Tasks also warm saved vectors.
 - The tab's `HypaProcesser` also serves file retrieval in `src/ts/process/files/multisend.ts` and graph memory in
   `src/ts/process/mcp/graphmem.ts`. Internal MCP uses server embeddings.
-- The embedding keys (`voyageApiKey`, `hypaCustomSettings.key`) are write-only like `supaMemoryKey`. The tab's keyed
-  Voyage and custom embedding requests use the `voyage-embeddings`, `voyage-contextual-embeddings` and
-  `custom-embeddings` [auxiliary operations](network-jobs.md#auxiliary-credentials); a custom endpoint with no key keeps
-  `globalFetch`.
+- The tab's [auxiliary operations](network-jobs.md#auxiliary-credentials) use write-only keys. `openai-embeddings` uses
+  `supaMemoryKey`, `voyage-embeddings` and `voyage-contextual-embeddings` use `voyageApiKey`, and `custom-embeddings`
+  uses `hypaCustomSettings.key`. An unkeyed custom endpoint uses `globalFetch`.
 - Server embeddings also reach `additionalInformations` in `assemblePrompt`, dynamic assets in
-  `server/src/prompt/scripts.ts`, Lua similarity and similarity effects. An uncached unknown asset marker can start
-  embeddings even without regex scripts. `applyDynamicAssets` owns its output and display stage gates.
+  `server/src/prompt/scripts.ts`, Lua similarity, similarity effects and emotion selection in
+  `server/src/prompt/postProcess.ts`. An uncached unknown asset marker can start embeddings even without regex scripts.
+  `applyDynamicAssets` owns its output and display stage gates.
+- See [media](media-aux.md#coupling) for VITS playback, model import and local Whisper.
 
 ## Invariants
 
@@ -114,15 +121,12 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ## Recipes
 
-- Add an embedding model: `HypaModel` in `shared/memory.ts`, `hypamemory.ts` (`localModels`, `getEmbeds`), the server's
-  `embeddings.ts` (`localModels`), `EmbeddingModel` in `src/ts/process/transformers.ts`, and the UI options. A Voyage
-  model is one entry in `VOYAGE_EMBEDDING_MODELS` or `VOYAGE_CONTEXT_MODELS` plus its `HypaModel` value; the settings
-  list both tables.
-- Add a contextual provider in `contextualEmbedding.ts` and the server's `embeddings.ts`, including the server's grouped
-  paths in `HypaProcessorV2` and `HypaProcesserEx.addSummaryChunksContextual`.
-- For embedding-model and contextual-provider changes, also follow the server/tab contract in
-  `server/src/prompt/embeddings.ts` and the tab's `localModels` comment in `src/ts/process/memory/hypamemory.ts`; update
-  the server's corresponding registries, providers, and processor dispatches.
+- Add a local model to `HypaModel` in `shared/memory.ts`, both `localModels` registries, `EmbeddingModel` in
+  `src/ts/process/transformers.ts`, Memory Settings and the playground. Check dispatch in both `getEmbeds` copies.
+- Add a Voyage model to `HypaModel` and either `VOYAGE_EMBEDDING_MODELS` or `VOYAGE_CONTEXT_MODELS`. Memory Settings
+  lists both tables.
+- Add a contextual provider in `contextualEmbedding.ts` and the server's `embeddings.ts`. Check both
+  [grouped paths](#document-and-query-vectors), cache keys and flight identity.
 
 ## Tests
 
@@ -135,6 +139,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
     recovery after failed model switches, with stub pipelines.
   - `src/ts/process/memory/memoryOracle.test.ts` and `src/lib/Setting/Pages/MemorySettings.structuredMemory.test.ts`
     cover device selection with and without WebGPU.
+- `server/src/tests/vectorCacheHarness.ts` checks committed rows and bytes with an independent SQLite reader.
+- `transformersWorker.test.ts` runs the worker handlers with an in-memory channel and stub pipelines.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/transformers.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/welcomeAndChatSettings.spec.ts` (custom embedding controls).

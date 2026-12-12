@@ -7,8 +7,8 @@ aux-model selector, and playground tools.
 
 - Playground shell and routing belong to [UI](ui-theming.md#scope) and [app shell](app-shell.md#router). Follow
   [tokenizers](tokenizers.md#tab-token-counting) for `PlaygroundTokenizer`, [embeddings](embeddings.md#ui) for
-  `PlaygroundEmbedding`, [MCP](mcp.md) for `PlaygroundMCP`, and [scripts and triggers](scripts-triggers.md) for
-  `PlaygroundSyntax` and `PlaygroundParser`.
+  `PlaygroundEmbedding`, [MCP](mcp.md) for `PlaygroundMCP`, and
+  [CBS and Markdown](cbs-rendering/display.md#client-host-and-renderer) for `PlaygroundSyntax` and `PlaygroundParser`.
 - Follow [translation](translation.md) for translator settings, presets, stored translations and bilingual display,
   [model preset slots](llm-requests.md#model-preset-slots) for request routing, and [inlays](chat-pipeline.md#inlays)
   for inlay storage.
@@ -48,51 +48,69 @@ aux-model selector, and playground tools.
 
 ### Media
 
-- `src/ts/media/index.ts`: the entry, naming its consumers. `src/ts/media/imageType.ts` `getImageType`;
-  `src/ts/media/compressImage/compressImage.ts` `compressImage`; `src/ts/media/compressImage/lossyCompression.ts`
-  `doLossyCompression`, which rejects decode and canvas failures. JPEG detection accepts bytes after the end marker.
-  When canvas WebP encoding is unavailable, exports keep the PNG fallback for PNG, GIF and BMP to preserve transparency.
+- `src/ts/media/index.ts` exports `getImageType` (`src/ts/media/imageType.ts`) for card assets and inlays. JPEG
+  detection accepts bytes after the end marker.
+- Card and module exports call `compressImage` in `src/ts/media/compressImage/compressImage.ts` when handling assets.
+  With `imageCompression` on, JPEG, PNG, GIF and BMP go through `doLossyCompression` in
+  `src/ts/media/compressImage/lossyCompression.ts`. Decode and canvas failures reject. If WebP encoding is unavailable,
+  PNG, GIF and BMP keep the PNG fallback to preserve transparency.
 
 ### Playground
 
 `src/lib/Playground/PlaygroundMenu.svelte` creates or reuses the `§playground` character for playground chat. Its
-`tools` map gives each `PlaygroundStore` id a component loaded on first use through `lazyComponent`.
+`tools` map loads each tool through `lazyComponent` using its `PlaygroundStore` id. See the
+[CBS reference](cbs-rendering/runtime.md#other-parsers-and-editors) and
+[prompt conversion](chat-pipeline.md#prompt-and-templates) for their data sources.
 
-| Component                 | Purpose                                                         |
-| ------------------------- | --------------------------------------------------------------- |
-| `PlaygroundJinja`         | Jinja renderer                                                  |
-| `PlaygroundImageGen`      | Image generation preview                                        |
-| `PlaygroundSubtitle`      | LLM, OpenAI Whisper, or local Transformers Whisper → WebVTT/SRT |
-| `PlaygroundImageTrans`    | multimodal image-text translation                               |
-| `PlaygroundTranslation`   | translation tool                                                |
-| `PlaygroundDocs`          | live CBS docs from `registerCBS`                                |
-| `PlaygroundInlayExplorer` | browse and delete inlays; audio and video load on Preview       |
-| `ToolConversion`          | SillyTavern prompt JSON → presets (`promptConvertion`)          |
-
-`PlaygroundImageTrans` sends a newly picked image in auto mode, or the selected source pixels at their original
-dimensions in manual mode. Cancelling the picker preserves the current image and sends no request. The manual canvas
-reserves one-finger drags for cropping and allows pinch zoom. Only releasing the pointer that started the crop makes it
-ready to translate. Cancellation or loss of capture during the drag clears the selection. Clearing the JSON result
-restores the source image immediately, even when the editor disappears without firing a change event. Nonempty edits
-redraw on change.
-
-`PlaygroundInlayExplorer` resolves the current image key through `getInlayMedia` and uses `LazyFileSrc` near the
-viewport. It requests a 256-pixel thumbnail in direct mode and holds the original in the
-[asset fallback](assets.md#asset-sources).
+| Component                 | Purpose                                                            |
+| ------------------------- | ------------------------------------------------------------------ |
+| `PlaygroundJinja`         | Jinja renderer                                                     |
+| `PlaygroundImageGen`      | Image preview with `createBlankChar()` and no persisted inlay      |
+| `PlaygroundSubtitle`      | LLM, OpenAI Whisper, or local Transformers Whisper → WebVTT/SRT    |
+| `PlaygroundImageTrans`    | Multimodal image-text translation                                  |
+| `PlaygroundTranslation`   | Single and bulk text translation with the global translator preset |
+| `PlaygroundDocs`          | Live CBS docs from `registerCBS`                                   |
+| `PlaygroundInlayExplorer` | Browse and delete inlays. Audio and video load on Preview          |
+| `ToolConversion`          | SillyTavern JSON → presets through `promptConvertion`              |
 
 ### Settings
 
-- `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`: the model preset's `seperateModelsForAxModels` toggle and the
-  `auxSlots` picker (`ProfileSlotSelect`). Edits target `editedModelPreset`.
+- `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte` edits the model preset's `seperateModelsForAxModels` toggle and
+  `auxSlots` through `ProfileSlotSelect`. Edits target `editedModelPreset`.
 
 ## Flows
+
+### Playground requests
+
+- `PlaygroundTranslation` calls `runTranslator` with `reverse: true` so the language arguments are in source-to-output
+  order. Bulk mode can supply earlier translations in the translator note. The playground shares the
+  [browser LLM cache](translation.md#state) with rendered chat translations. Its direct calls bypass the non-LLM pair
+  cache and worker slots.
+- `PlaygroundSubtitle` uses `requestChatData` in `model` mode for both direct media input and translation of a Whisper
+  transcript. `PlaygroundImageTrans` uses `translate` mode and a JSON schema. See
+  [model slots](llm-requests.md#model-preset-slots).
+- `PlaygroundImageTrans` sends a newly picked image in auto mode or the selected source pixels at their original
+  dimensions in manual mode. Cancelling the picker preserves the current image without sending. A one-finger drag crops
+  and a pinch zooms. Only the initiating pointer's release commits the crop. Cancellation or lost capture during the
+  drag clears it. Clearing the JSON restores the image even if the editor disappears before a change event. Nonempty
+  edits redraw on change.
+- `PlaygroundInlayExplorer` resolves the current image key through `getInlayMedia` and uses `LazyFileSrc` near the
+  viewport. It requests a 256-pixel thumbnail in direct mode and holds the original in the
+  [asset fallback](assets.md#asset-sources).
+
+### Speech
 
 - The `src/lib/ChatScreens/Chat.svelte` speech button reads the original message or raw streaming text even while a
   translation is shown. The `speak` command in `src/ts/process/command.ts` sends its argument to `sayTTS` for a
   character. A truthy `ttsMode` exposes `stopTTS` in the `src/lib/ChatScreens/DefaultChatScreen.svelte` menu.
-- With `ttsAutoSpeech` enabled, `server/src/prompt/runner.ts` posts a `tts` job notice containing the character id and
-  text. `src/ts/network/jobChannel.ts` ignores the notice in host mode. Otherwise it looks up the non-group character in
-  the receiving tab and calls `sayTTS` with the notice text.
+- With `ttsAutoSpeech` enabled, `server/src/prompt/runner.ts` posts a `tts` job notice with payload `{ chaId, text }`.
+  The runner takes `text` from `result`. Streams send `stream.result` after the chat output listeners. Buffered replies
+  send the text after `editoutput` and inlay substitution, before the output trigger. Generated images can still appear
+  as `[Generating...]` in that speech text. `src/ts/network/jobChannel.ts` ignores the notice in host mode. Otherwise it
+  looks up the non-group character in the receiving tab and calls `sayTTS` with the notice text.
+
+### Image callbacks
+
 - Emotion images: a server send with `viewScreen === "imggen"` and `inlayViewScreen` off asks the tab's `imggen`
   callback in `jobChannel.ts`. Host mode answers false without generating a local display image. Otherwise `stableDiff`
   requests a prompt on the job's chat and plugin context, then uses the tab's image settings to update `CharEmotion`.
@@ -154,6 +172,8 @@ viewport. It requests a 256-pixel thumbnail in direct mode and holds the origina
   translation.
 - `makeWebVtt` formats local Whisper cues before translation and LLM cues before preview. A missing end uses the next
   start or media duration. Without a finite duration, the final LLM cue lasts five seconds.
+- Subtitle Cancel and unmount both call `cancelRun`. It aborts requests, releases the probe, closes the audio context
+  and cancels the stream reader. `retirePipeline` defers local model disposal until active inference settles.
 
 ## Invariants
 
@@ -165,10 +185,10 @@ viewport. It requests a 256-pixel thumbnail in direct mode and holds the origina
 - `sayTTS` skips blank text after quote filtering and preprocessing. OpenAI `pcm` stays raw in the cache and audio
   hooks. If the final MIME type is `audio/pcm`, `decodeOpenAIPcm` reads mono 24 kHz signed 16-bit little-endian samples.
 - Hugging Face TTS trims model-id whitespace and trailing slashes for both the request URL and synthesis cache key.
-- Keyed answers pass the server's credential-echo checks. Exact string echoes include short credentials.
-  `Redactor.carries` in `server/src/llm/redact.ts` checks substrings for credentials of at least six characters. Binary
-  successes can stream with a media MIME type or recognized media signature. Other inspected responses have a 16 MiB
-  decoded limit. See [auxiliary credentials](network-jobs.md#auxiliary-credentials).
+- Check the [auxiliary credential rules](network-jobs.md#auxiliary-credentials) before changing a keyed provider. Binary
+  successes can stream with a media MIME type or recognized media signature. See
+  [network limitations](network-jobs.md#limitations) and `server/src/routes/proxy.ts` for the distinction between
+  streamed media and inspected bodies.
 - `synthesisCacheKey` names every parameter of a buffered provider request that comes from the character or the
   endpoint, except credentials. A parameter left out replays cached audio after the setting changes. The key holds the
   untranslated text and no translator setting, so after a translator change VOICEVOX and non-English Hugging Face replay
@@ -222,14 +242,13 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
   `pnpm --silent test:agent server/src/tests/{promptTail,luaBindings}.test.ts`.
 - Media: `pnpm --silent test:agent src/ts/media`.
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
-- `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
+- `imageDelivery.test.ts` replaces provider requests and prompt generation, controls image loading and exercises retry
+  after a rejected Playground image request.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground: `pnpm --silent test:agent src/lib/Playground` (CBS docs search, single and bulk translation direction,
-  image crop selection and cancellation, clearing image overlays, inlay explorer previews, Whisper cache selection,
-  windowing and errors, MP3 headers, subtitle preview, downloads, cleanup and abort).
-- Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond CBS docs search, image-preview retry, inlay preview and deletion, and the translation
-  and subtitle paths above.
+- `pnpm --silent test:agent src/lib/Playground` exercises CBS docs search, text and image translation, inlay previews
+  and deletion, subtitles and prompt file removal. `ToolConversion.test.ts` stubs the file picker and converter.
+  `PlaygroundSubtitle.test.ts` controls media duration, audio decoding, model loading and requests.
+- Not tested: real audio decoding or Stop-menu visibility. Request-body coverage varies by provider.
 
 ## Known Hazards
 

@@ -2,16 +2,15 @@
 
 ## Scope
 
-This guide owns the tab's per-chat OOC questions: segments, exchanges, the two answer paths, the partial-answer journal,
-pruning, the panel's actions and the toggle settings. It also owns the server's answer route, `POST /api/ooc/answer`.
-Start at a topic in **Files**.
+This guide covers per-chat OOC questions, answer paths, partial answers, pruning, panel actions, toggle settings and
+`POST /api/ooc/answer`.
 
-Follow [server generation](server-generation.md#prompt-job-execution) for the OOC `preview` assembly and its refusal
-codes, [chat store](chat-store.md#map-merges) for `oocLog` merges and the first stored answer,
-[persistence](persistence.md) for stored validation, and [LLM requests](llm-requests.md#request-routing) for the request
-layer. The panel's layout and mounting belong to [UI](ui-theming.md#dialogs-popovers-and-portals) and
-[Escape order](app-shell.md#escape-order), the preset's `oocToggles` field and its editor to
-[settings](settings-i18n.md#prompt-editors), and sends to [chat pipeline](chat-pipeline.md).
+- See [server generation](server-generation.md#prompt-job-execution) for preview assembly,
+  [chat store](chat-store.md#map-merges) for `oocLog` merges, [persistence](persistence.md) for validation and
+  [LLM requests](llm-requests.md#request-routing) for request routing.
+- Follow [UI](ui-theming.md#dialogs-popovers-and-portals) for panel mounting, [Escape order](app-shell.md#escape-order)
+  for key handling, [settings](settings-i18n.md#prompt-editors) for the preset's `oocToggles` editor and
+  [chat pipeline](chat-pipeline.md) for sends.
 
 ## Files
 
@@ -51,115 +50,107 @@ layer. The panel's layout and mounting belong to [UI](ui-theming.md#dialogs-popo
 
 ### OOC question
 
-`OocPanel.svelte` calls `askOoc` or `retryOoc`. Admission requires an active individual chat, complete bindings, an idle
-slot, valid overrides, and a valid segment anchor. Before the reservation, a withheld plugin marked as needed for
-auxiliary requests refuses the question on both paths (`pluginsWithheld` with `auxRequestRefusal`'s message,
-[off on this device](plugin-sandbox.md#off-on-this-device)). `refreshOoc` moves a missing anchor to the latest message.
-The tab reserves and pins the chat. Trash cancels the flight, and permanent removal clears the session state and partial
-text.
-
-1. The first question anchors a segment at the latest message. The question is merged into `oocLog` before any request;
-   pruning waits for the answer's commit ([Gotchas](#gotchas)).
-2. Direct path: with a resource epoch, a model that is not Plugin or WebLLM, and no registered hooks, providers, scripts
-   or MCP tools, the tab flushes and calls `requestServerOoc`. A flush that discarded or refused this chat's work fails
-   the question with `saveFailed`. The server assembles a `preview` on a detached chat and streams the answer with no
-   tools ([Answer route](#answer-route-flow)). A 404 without a code from an older server falls through to the job path.
-3. Job path: a server `preview` with `context.oocExchangeId` returns the prompt. The caller handles OOC refusals and
-   requires `ooc: true`, then sends `requestChatData` with the captured chat owner and `tools: []`. See
-   [server generation](server-generation.md#prompt-job-execution).
-4. Both paths release the tab's local send slot before `readAnswer`, so the main chat can send while the answer streams.
-   The panel sees each chunk. `savePartial` journals the first chunk immediately and the latest change every 250 ms,
-   flushing on pagehide, Stop and stream completion or failure. Stop or a reload marks the partial text as stopped. A
-   failure leaves the text visible with its error. An unanswered exchange in the current segment can be retried.
-5. The tab merges with `ifOocUnanswered` and holds the pin and answer through a scoped flush. A refused, discarded,
-   unconfirmed, or superseded save reports `saveFailed` and retains the streamed text. See the server's conditional
-   merge and reread rules under [map merges](chat-store.md#map-merges).
+1. `OocPanel.svelte` calls `askOoc` or `retryOoc`. In `runQuestion`, `guard` checks for an active individual chat with
+   no OOC flight, local send, followed job or message lock ([tab status](chat-pipeline.md#state)). Before reservation,
+   `auxRequestRefusal` rejects both paths for a [withheld plugin](plugin-sandbox.md#off-on-this-device) needed for
+   auxiliary requests (`pluginsWithheld`).
+2. Reserve the OOC flight and pin the chat. Load the whole chat and any uncached pinned character version. Repeat
+   admission with binding, version, lore override and anchor checks. Retry requires an unanswered exchange in the
+   current segment. The first question anchors a segment at the latest message or `null` in an empty chat. Merge the
+   question into `oocLog` before preview. Defer [pruning](#gotchas) until answer commit.
+3. `answerQuestion` takes the local send slot. Both paths assemble a server `preview` for `context.oocExchangeId` and
+   require `ooc: true`. The runner cuts a detached chat at the anchor, adds `oocTail` and applies `oocToggleValues`
+   ([server generation](server-generation.md#prompt-job-execution)).
+   - The **direct route** needs an epoch, a model other than Plugin or WebLLM and no request replacers, interceptors,
+     script hooks, providers or custom MCP tools in `registeredHooks`. A `chatOutput` listener alone permits this path.
+     Flush before `requestServerOoc`. Discarded or refused writes affecting the chat, order or character fail with
+     `saveFailed`. Only a 404 without a code and with `error` absent or equal to `Not found` or `Not Found` falls
+     through.
+   - On the **job path**, `runServerJob` returns the preview prompt to the tab. Release the local send slot and call
+     `requestChatData` with the captured owner and `tools: []`.
+4. Both paths free the local send slot before `readAnswer`, allowing main-chat sends during streaming. Each chunk
+   replaces the entire displayed answer. `savePartial` journals the first change immediately, then the latest every 250
+   ms. Flush on pagehide, Stop and stream completion or failure.
+5. Merge with `ifOocUnanswered`. Hold the pin and answer through a scoped flush. A refused, discarded, unconfirmed or
+   superseded save reports `saveFailed` and retains the text. If another answer already exists before merging, clear the
+   partial and report `alreadyAnswered`. See [map merges](chat-store.md#map-merges).
 
 ### Answer route flow
 
-1. `registerOocRoutes` checks auth and the body: valid `characterId`, `chatId` and `oocExchangeId` (400), then
-   `parseLlmRequestBody` over the tab's mode and context with the prompt `arg`, `tools`, `toolRecords` and `channelCall`
-   replaced, so a tab cannot supply the prompt or tools.
-2. Admission checks epoch (412 `EpochMismatch`), shutdown or maintenance (503, `Retry-After: 5`), missing or trashed
-   chat (404 or 409 `chatGone`), and an active answer for the chat or `chatHeld` (409 `chatBusy`). The process admits up
-   to eight active previews and streams combined (429), then checks for an archived group owner (409 `groupArchived`) or
-   orphaned overrides (409 `chatLoreOverrideOrphaned` with `entries`).
-3. Assembly enters the maintenance gate and reserves the per-chat answer slot, then runs a `preview` through the
-   generation runner with `context.oocExchangeId`, `NO_GENERATION_HOOKS`, a channel that refuses asks and callbacks, and
-   a `write` that throws, so it never changes the chat. `JOB_MAX_DURATION_MS`, shutdown, maintenance and the client's
-   disconnect abort it; a timeout answers 504 `previewFailed`, a binding refusal 409 with its code, and a runner error
-   its status and the code it carries (such as `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`), or
-   `previewFailed` when it carries none.
-4. After assembly the route rechecks epoch, maintenance and trash, requires `ooc: true` with messages (500
-   `previewFailed`) and copies `<tool_call>` matches from fresh chat metadata into `toolRecords`. `LlmRequests.start`
-   gets the client signal, `emitFetchLogs: false` (history still records attempts) and `outerLoop: true`. As on the job
-   path, `requestChatDataOuter` retries non-`noRetry` failures within `requestRetrys` and checks buffered answers for
-   banned scripts and the Chat minimum. A refusal answers `requestFailed` with its status.
-5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The route
-   holds both admission slots until the stream finishes, errors, or cancels. The prompt stays on the server. The route
-   leaves the answer merge to the tab (step 5 above).
+1. `registerOocRoutes` checks auth, `characterId`, `chatId`, `oocExchangeId` and client environment.
+   `parseLlmRequestBody` reads mode and context after replacing `arg`, `tools`, `toolRecords` and `channelCall`. Invalid
+   ids or request fields return 400.
+2. Check epoch (412 `EpochMismatch`), shutdown or maintenance (503 with `Retry-After: 5`), missing or trashed chat (404
+   or 409 `chatGone`), an existing answer stream or preview, and a job or lock in `chatHeld` (409 `chatBusy`). The
+   process admits eight concurrent OOC answers including previews (429). Then refuse archived groups (`groupArchived`),
+   missing pinned snapshots (`characterVersionGone`) and orphaned lore overrides on the
+   [effective character](persistence.md#character-versions) (`chatLoreOverrideOrphaned` with `entries`), all 409.
+3. Hold the maintenance gate during assembly. The generation runner gets `NO_GENERATION_HOOKS`, a channel that refuses
+   asks and callbacks and a `write` that throws. Shutdown, maintenance, disconnect and `JOB_MAX_DURATION_MS` abort
+   assembly. Timeout returns 504 `previewFailed`, binding refusal 409 with its code. Runner errors keep their status and
+   code (`oocExchangeGone`, `oocAnchorGone`, `oocMemoryAhead`), defaulting to `previewFailed`.
+4. Recheck epoch, maintenance and trash. Require messages and `ooc: true` (500 `previewFailed`). Resolve `<tool_call>`
+   markers to `toolRecords` from fresh chat metadata. `LlmRequests.start` takes the client signal,
+   `emitFetchLogs: false` and `outerLoop: true`. A refusal returns `requestFailed` with its status.
+   `requestChatDataOuter` retries eligible failures within `requestRetrys`, respects `noRetry` and checks buffered
+   answers for banned scripts and the Chat minimum. These retries share one
+   [history row](diagnostics.md#request-capture-and-job-timing).
+5. Return the `no-store` SSE stream through `omitFetchLogs`. The prompt stays on the server. Keep the per-chat and
+   process slots until EOF, error or cancellation. The tab merges the answer.
 
 ### Panel actions
 
-- `OocPanel.send` captures the draft before `askOoc`. The unchanged text clears on a non-refusal or if another writer's
-  answer is already stored (`alreadyAnswered`).
-- When the chat window omits `oocLog`, the open panel loads it with `ensureChatMetaLoaded`. Delete and Clear earlier
-  also ensure that field is loaded. Refresh uses `ensureChatTailLoaded` for the newest anchor. These actions keep
-  windowed chats bounded ([selection](chat-store.md#selection)).
-- `readOocSegments` gives the panel each segment's id, current flag and ordered exchanges. `oocAnchorKnowledge` reads
-  the current anchor from chat metadata. It reports whether the anchor is present with a count of later messages (from
-  `chatCoordinates`, whole-chat), present without a position (a detached preview row), unknown (a windowed chat that
-  does not hold it), or gone (a complete chat without it). The panel says the anchor is gone only for gone, says it is
-  not loaded for the unknown states, and shows the new-message count only when known.
-- Clearing earlier segments pins the chat across the confirmation and removes only the ids `captureOocRemoval` captured.
-  Attachments come from earlier segments and travel on the next question (`attached`).
-- The header gear's "use this chat's own OOC toggles" copies the preset map into the chat (`useOwnOocToggles`). The
-  offer to force the first checkbox toggle naming OOC in the preset appears only while the chat has no own map, the
-  effective map forces nothing, and this device has not answered it for the preset.
+- `OocPanel.send` captures the chat and draft. Unchanged text clears on a non-refusal or `alreadyAnswered`. The panel
+  uses the chat's effective character for scripts and assets.
+- The open panel, Delete and Clear earlier load an omitted `oocLog` via `ensureChatMetaLoaded`. Refresh starts a new
+  segment on the latest message via `ensureChatTailLoaded` and refuses during a flight. These actions keep
+  [windowed chats](chat-store.md#selection) bounded.
+- `readOocSegments` orders earlier segments by first exchange with the current segment last. `oocAnchorKnowledge` uses
+  `chatCoordinates` for whole-chat counts after the anchor. Detached preview rows prove only presence. A window missing
+  the anchor leaves it unknown. Both cases show `anchorNotLoaded` and no count. Only a complete transcript can prove the
+  anchor gone.
+- Clear earlier pins through confirmation and removes just the ids captured by `captureOocRemoval`. Attach answered
+  earlier exchanges to the next question (`attached`). `oocTail` places each once before the exchange citing it and
+  skips earlier unanswered exchanges.
+- Enabling chat toggles copies the preset map (`useOwnOocToggles`). If this device has yet to answer for the preset and
+  the chat has neither its own map nor forced values, the panel offers the first checkbox whose key or label includes
+  OOC. Acceptance writes `"1"` into the preset.
 
 ## State
 
-- OOC exchanges and segment anchors live in chat metadata. Partial answers live in this browser's `localStorage` under
-  the epoch and chat (`partialPrefix`). Boot discards drafts from old epochs. A confirmed commit clears drafts for the
-  answer and any pruned exchanges. Retry, delete and chat removal also clear their drafts.
-- A draft records the chat revision so a tab with an older log keeps it. Once the log is hydrated and local writes have
-  settled, recovery clears an answered draft at that revision or later and a missing question at a later revision. For
-  older drafts without a revision, recovery must see the question before it can confirm its removal.
-- `useOwnOocToggles` replaces the whole preset map, even with an empty map. Checkbox offer decisions stay on this device
-  per preset (`oocToggleOfferHandled`).
-- Session state (`OocSessionState`: streaming text, busy flag, error, picks) and flights are in this tab's memory, keyed
-  by `chatStatusKey`.
-- The direct route tracks chats in its `answering` set and counts concurrent answers in the process-wide
-  `activeAnswers`. Both reservations last through [stream completion](#answer-route-flow).
+- Chat metadata holds exchanges and anchors. `OocSessionState` (text, busy, error, picks) and flights are tab-local per
+  `chatStatusKey`. Trash stops the flight. Permanent removal clears state and partials. The panel draft survives closing
+  and switching chats. Expansion and translation flags reset with the open chat.
+- `partialPrefix` scopes browser `localStorage` by epoch and chat. Boot discards old epochs. Retry clears a partial on
+  reservation, before the second admission check. Deletion and confirmed saves clear the affected drafts, including
+  pruned exchanges.
+- Recovery shows the newest partial as stopped. When the log is hydrated and writes have settled, `confirmedRevision`
+  uses the installed body to clear an answered draft at its revision or later, or a missing question at a later
+  revision. For a legacy draft without a revision, observe the question before confirming removal.
+- A chat's own map replaces the whole preset map, even when empty. Offer decisions stay on this device per preset
+  (`oocToggleOfferHandled`).
+- The route's `answering` set and process-wide `activeAnswers` count track [direct answers](#answer-route-flow).
 
 ## Coupling
 
-- A change to the OOC `preview` (`context.oocExchangeId`, `oocTail`, the refusal codes) reaches both paths:
-  `callerErrorCodes` in the tab and the route's error mapping. See
-  [server generation](server-generation.md#prompt-job-execution).
-- The tab takes the direct route only if it has a resource epoch and its registered hooks and chat model meet the
-  route's requirements. The server assembles with `NO_GENERATION_HOOKS`. The fallback uses a job `preview` followed by
-  tab `requestChatData` with `tools: []`. See [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
+- An OOC preview change reaches `callerErrorCodes` and the route's error mapping. When changing hook eligibility in
+  `answerQuestion`, check [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
 - The answer's merge and the server's `oocLog` validation are [map merges](chat-store.md#map-merges) and
   [persistence](persistence.md). A refused OOC write in a scoped flush marks the chat's recovery draft discarded
   ([draft recovery](draft-recovery.md)).
 - `parseLlmRequestBody` (`server/src/routes/llm.ts`), `readEvents` (`transport.ts`) and `LlmRequests.start` belong to
   LLM requests' [tab](llm-requests.md#tab-request-layer) and [server](llm-requests.md#server-request-layer) request
-  layers; a change to their body or events reaches the direct path.
+  layers. A change to their body or events reaches the direct path.
 - The route is a resource route for [shutdown admission](self-host-server.md#boot).
 
 ## Invariants
 
-- Only the stored exchange supplies the prompt. The route ignores a tab's prompt and tool declarations, and the job path
-  assembles from `context.oocExchangeId`.
-- Questions and answers live in `oocLog`, never in the chat's messages.
-- The question is saved before any request. Only the tab's conditional merge stores an answer, and the first stored
-  answer wins.
-- A question pins its captured chat through its final write and rechecks the owner token and active chat after each
-  await (`sameChat`).
-- The tab refuses orphaned overrides before the merge, and the route refuses the same way
-  ([chat pipeline](chat-pipeline.md#invariants)).
-- The assembled prompt and fetch logs never reach the tab on the direct path.
+- Build the OOC prompt from the stored exchange. Ignore tab-supplied prompt and tool declarations on the direct route.
+  Keep assembled messages and fetch logs off that route's response.
+- Store questions and answers in `oocLog`, outside transcript messages. Save the question before preview. Only the tab's
+  conditional merge stores an answer. First stored answer wins.
+- Pin the captured chat through the final write. Recheck the owner token and active chat (`sameChat`) before merging and
+  after the flush. Enforce [lore overrides](chat-pipeline.md#invariants) on both sides.
 
 ## Recipes
 
@@ -174,30 +165,31 @@ text.
 
 - Focused:
   `pnpm --silent test:agent src/ts/ooc shared/ooc.test.ts src/lib/Others/OocPanel.test.ts src/lib/Setting/OocToggleEditor.test.ts`
-  for the tab and `pnpm --silent test:agent server/src/tests/oocRoute.test.ts` for the route.
+  for the tab and `pnpm --silent test:agent server/src/tests/{oocRoute,promptRunner.stages}.test.ts` for the route and
+  detached assembly.
 - `e2e`: `e2e/oocSession.spec.ts` runs the panel against a fake streaming provider: an answer, per-chat logs across chat
   switches, and Stop leaving the question unanswered and the transcript unchanged.
 - `src/ts/ooc/oocSession.test.ts` uses the real chat store with the preview job, the answer request and the
   `/api/ooc/answer` fetch mocked.
 - `server/src/tests/oocRoute.test.ts` drives the app with a fake upstream fetch, including the outer loop's retries of a
-  buffered answer.
+  buffered answer and the pinned character's greeting.
+- `OocPanel.test.ts` stubs session actions and `ChatBody` to isolate panel state, keyboard and toggle behavior.
 
 ## Known Hazards
 
 ### Limitations
 
-- An OOC answer that is streaming when the page reloads is not resumed or stored; only its partial text returns, on this
-  browser (Decision: OOC Session D5, owner, 2026-11-14). `tools: []` disables dispatched tool calls and
-  [configured web search](llm-requests.md#provider-responses-and-tools) (OOC Session D16, archive). OpenAI Responses
-  protocol error events fail the stream with a redacted typed error, leaving the exchange unanswered (shared with main
-  chat).
+- Reloading during a stream restores only journaled text in this browser (OOC Session D5, owner, 2026-11-14).
+- `tools: []` disables dispatched tool calls and [configured web search](llm-requests.md#provider-responses-and-tools)
+  (OOC Session D16, [archive](../archived-plan/README.md)).
 - A question loads the whole chat first (`ensureChatLoaded` in `oocSession.svelte.ts`) for the local anchor check and
   the job path, also when the direct route then answers. Decision: owner, 2026-12-09, transport-traffic audit
   (server-side anchor checks deferred).
 
 ### Gotchas
 
-- A new question is merged without pruning; `oocPrune` runs at the answer's commit, so a failed question evicts no
+- OpenAI Responses protocol error events fail the stream with a redacted typed error, leaving the exchange unanswered.
+- A new question checks `oocPrune` for capacity. Only an answer commit applies removals, so a failed question evicts no
   history. It never evicts the current segment, its attachments or the picked attachments. Unanswered exchanges and
   concurrent devices can push `oocLog` past `MAX_OOC_EXCHANGES`; the shared validator accepts
   `OOC_LOG_CONCURRENCY_SLACK` more. At that size, or when `oocPrune` cannot make room, a question is refused

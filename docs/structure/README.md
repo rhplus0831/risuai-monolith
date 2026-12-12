@@ -39,9 +39,9 @@ Use these `##` headings in order. Give a topic its own searchable `###` heading 
 - `Known Hazards` holds [current issues, limitations and gotchas](#known-hazards-and-the-issue-inbox).
 
 An area with three or more guides sharing records and vocabulary gets a folder. Its `README.md` holds the area scope,
-task-to-guide table, and shared files and identifiers. Route to the folder from **Choose By Task** and
-`docs/structure/ownership.json`. Keep flows in the focused guides. Smaller areas use a single guide or a shared name
-prefix. Indexes and READMEs have a free outline.
+task table and shared identifiers. Route **Choose By Task** to this index. In `ownership.json`, route shared entrypoints
+to the folder and focused files to their subguide. Keep flows in the focused guides. Smaller areas use a single guide or
+a shared name prefix. Indexes and READMEs have a free outline.
 
 ## Update and verify a guide
 
@@ -50,26 +50,35 @@ prefix. Indexes and READMEs have a free outline.
 2. For a trim, pointer rewrite, or move, record each removed fact and its destination in the commit message. Name a
    source path and identifier, a guide heading, or `derivable:` plus the entrypoint. Keep the old heading anchor or
    update its inbound links.
-3. Before committing, run `pnpm docs:ledger <guide>` to compare `HEAD` with the edit. Use `--base <ref>` when the old
-   text is at another revision. It checks code-span identifiers and paths from the base's `Files` and `Flows` against
-   the edited guide, the files it names, and the Markdown it links. Add `--strict` to stop wildcard paths from counting
-   as matches. Review moves on the combined tree so parallel trims keep a destination for each fact.
-4. For a new, moved, or deleted source path, check `pnpm docs:owner <path>`. Update `ownership.json` if the path has no
-   rule, routes to the wrong guide, or leaves a rule without matches. Exact and shared rules precede directory
-   fallbacks.
+3. Before committing, run `pnpm docs:ledger <guide>` to compare `HEAD` with the edit. Use `--base <ref>` for another
+   revision. It checks code-span identifiers and paths from the base's `Files` and `Flows` against the guide, files it
+   names and Markdown it links. Add `--strict` to exclude wildcard matches. Read the combined diff for lost conditions,
+   exceptions and test commands. An identifier can survive while its explanation disappears.
+4. Check new, moved or deleted paths with `pnpm docs:owner <path>...`. Include tests and fixtures. Inspect the selected
+   guide even when the command succeeds. A broad fallback can match the wrong area and planned paths also resolve.
+   Correct `ownership.json` if a path is missing or misrouted, or if a rule loses every match. Exact and shared rules
+   precede directory fallbacks. Keep shared rules together with identical patterns and a distinct `part` for each guide.
 5. Format changed files with Prettier and run `pnpm check:docs` for outlines, budgets, links, path spans, ownership and
    verification records. Check bare file names and identifiers in source. Run `pnpm check:tests` after a slow-test table
    edit. See the [checker](build-test-platforms.md#documentation-check) for brace expansion, git-ignored runtime paths
    and report mode.
-6. A rising `pnpm docs:ledger --stale` count or a leading `pnpm docs:due` entry calls for a focused pass. Read the guide
-   section by section against source in one session, fix drift and file outstanding findings. Only after this pass, run
-   `pnpm docs:due --verified <guide>`. It records the current `HEAD` in `docs/structure/verified.json`, so run it while
-   `HEAD` is the revision the guide was read against.
-7. For an owner-requested full audit, read every guide, this README and the index against the same source revision. Have
-   a second reader check the findings. Before committing, run `pnpm docs:due --verified <guide>...` with all the guide
-   names listed by `pnpm docs:due`. The root index and this maintenance README are covered in the audit report. Write
-   the report under `docs/reports/audits/guides/` and update [Last full audit](../../STRUCTURE.md#doc-maintenance) with
-   the date, source revision and report link. Between full audits, verify the individual guides that are due.
+
+### Verification passes
+
+A rising `pnpm docs:ledger --stale [<guide>...]` count or a leading entry in `pnpm docs:due [<guide>...]` calls for a
+focused pass. The first report finds identifiers absent from source. The second counts commits since verification. A
+subguide without its own ownership rules counts the folder's paths. Once a rule names it, only its own paths and shared
+matches count. Check [the tools](build-test-platforms.md#documentation-check) before interpreting a change in either
+report.
+
+- For a focused pass, read the guide section by section against the source in one session, fix drift and file
+  outstanding findings. Only then run `pnpm docs:due --verified <guide>`. This records the current `HEAD` in
+  `verified.json`.
+- For an owner-requested full audit, read every guide, this README and `STRUCTURE.md` against the same source revision.
+  Have a second reader check the findings. Before committing, run `pnpm docs:due --verified <guide>...` with all names
+  listed by `pnpm docs:due` while `HEAD` is still the revision reviewed. Cover the two indexes outside that list in the
+  report under `docs/reports/audits/guides/`. Link it from [Audits](../reports/audits/README.md#guides) and record the
+  date, source revision and report link in [Last full audit](../../STRUCTURE.md#doc-maintenance).
 
 ## Size limits
 

@@ -32,8 +32,8 @@ strictly checks the server and `shared/`.
   `startServer` applies the level before anything logs, so call sites keep plain `console.*`. Use `console.debug` for
   per-request and per-connection lines, as `checkAuth` in `server/src/routes/auth.ts` does when logging failed JWT
   checks. These lines print only at `debug`.
-- `server/src/app.ts` the assembly of state, routes, and lifecycle: `createServerContext`, `RouteLimits`,
-  `attachWebSocket`, `startBackgroundTasks`, `beginShutdown`, `dispose`.
+- `server/src/app.ts` assembles state and routes in `createServerContext` (`RouteLimits`, `attachWebSocket`,
+  `startBackgroundTasks`, `beginShutdown`, `dispose`). `server/src/types.ts` defines Hono's `AppEnv`.
 - `server/src/app.ts` `parseAiDisclosure` reads `RISU_AI_DISCLOSURE` once per context. The flag enables the empty-chat
   warning and request-info disclaimer. It also shows the model button on rows with generation model metadata. See
   [Boot](#boot) for when a change reaches the browser.
@@ -66,7 +66,8 @@ strictly checks the server and `shared/`.
   [request details](diagnostics.md#history-and-checked-failures) use `pickEncoding` with `compressedStream`.
 - `server/src/http/staticCache.ts` the client and `dist/` caching: `createStaticCache`, `serveCachedIndex`,
   `STATIC_COMPRESSIBLE_EXTENSIONS`.
-- `server/src/http/diskSpace.ts` `freeBytes`.
+- `server/src/http/diskSpace.ts` measures available space (`freeBytes`, `ensureFreeSpace`).
+  `server/src/http/stagingBudget.ts` reserves it across concurrent [uploads and exports](#staging-capacity).
 - `server/src/data/sqliteMaintenance.ts` the [storage maintenance](#storage-maintenance) helpers for SQLite stores:
   `initializeAutoVacuum`, `incrementalVacuum`, `checkpointWal`, `vacuumMetrics`.
 - [Diagnostics](diagnostics.md#files) owns request history, the journal, reports, and support shares.
@@ -75,33 +76,32 @@ strictly checks the server and `shared/`.
 
 ### Routes
 
-`server/src/app.ts` `createServerContext` registers HTTP and WebSocket services. Check its middleware and the named
-route module before changing a path, [body cap](#request-bodies), or [shutdown admission](#boot). The static handlers
-precede the API routes:
+`createServerContext` in `server/src/app.ts` registers these handlers in order. Check both the middleware and the route
+module when changing a path, [body cap](#request-bodies) or [shutdown admission](#boot).
 
-1. `GET /`, `GET /index.html`, and `isClientRoutePath` paths (`shared/routes.ts`,
-   [URL routes](app-shell.md#url-routes)): `server/src/http/staticCache.ts` `serveCachedIndex`.
-2. Other `dist/*` GET/HEAD: `server/src/http/staticCache.ts` `createStaticCache`, then `serveStatic` in `app.ts`.
-3. Route families and their owners:
-   - This guide: [proxy](#proxy-routes), [push](#push-routes), [remote commands](#remote-command-routes),
-     [request history and diagnostics](#request-history-and-diagnostics-routes), [chat history](#chat-history-routes),
-     [auth](#auth-routes), and [storage](#storage-routes).
-   - [Server resources](server-resources.md#files), [server backups](server-backups.md#files),
-     [server generation](server-generation.md#files),
-     [display transforms](cbs-rendering/transforms.md#transform-routes), [live-update feed](live-update-feed.md#files),
-     and [structured memory](structured-memory/README.md#files).
-   - [Server resources](server-resources.md#character-trash-store-side) also owns `server/src/routes/characterTrash.ts`
-     (`CHARACTER_TRASH_PATH`) and its purge, and `server/src/routes/characterVersions.ts` (`CHARACTER_VERSIONS_PATH`,
-     [character versions](server-resources.md#character-version-store-side)).
-     [OOC session](ooc-session.md#answer-route-flow) owns `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`). All three are
-     resource routes for [shutdown admission](#boot).
-   - `GET`/`HEAD /health` (`server/src/routes/health.ts`): unauthenticated, unthrottled readiness probe (`no-store`)
-     checking `resources.cursor()` (`503` on shutdown or closed store).
-   - `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`): a resource
-     route on the authenticated limiter. After JWT, a 16 KiB body cap, the maintenance gate and the epoch,
-     `deletePluginAndOwnedStorage` ([plugin uninstall store side](server-resources.md#plugin-uninstall-store-side))
-     removes the plugin and, with `deleteOwnedStorage`, its owned storage in one store transaction. A stale
-     `baseRevision` answers 409.
+1. `GET`/`HEAD /health` (`server/src/routes/health.ts`) checks `resources.cursor()` before the global body limiter. This
+   unauthenticated, unthrottled readiness probe uses `no-store` and answers 503 on shutdown or a closed store.
+2. GET/HEAD requests for `/`, `/index.html` and `isClientRoutePath` paths (`shared/routes.ts`,
+   [URL routes](app-shell.md#url-routes)) get the flagged client via `serveCachedIndex` in
+   `server/src/http/staticCache.ts`.
+3. Registered API and proxy routes handle matching requests without probing `dist/`.
+4. Remaining GET/HEAD requests fall through to `createStaticCache` and then `serveStatic`.
+
+This guide covers [proxy](#proxy-routes), [push](#push-routes), [remote commands](#remote-command-routes),
+[request history and diagnostics](#request-history-and-diagnostics-routes), [chat history](#chat-history-routes),
+[auth](#auth-routes) and [storage](#storage-routes) admission. Follow [server resources](server-resources.md#files),
+[server backups](server-backups.md#files), [server generation](server-generation.md#files),
+[display transforms](cbs-rendering/transforms.md#transform-routes), [live-update feed](live-update-feed.md#files) and
+[structured memory](structured-memory/README.md#files) for their route contracts.
+
+- Resource admission includes `server/src/routes/characterTrash.ts` (`CHARACTER_TRASH_PATH`,
+  [purge](server-resources.md#character-trash-store-side)), `server/src/routes/characterVersions.ts`
+  (`CHARACTER_VERSIONS_PATH`, [versions](server-resources.md#character-version-store-side)) and
+  `server/src/routes/ooc.ts` (`OOC_ANSWER_PATH`, [OOC session](ooc-session.md#answer-route-flow)).
+- `POST /api/plugins/uninstall` (`server/src/routes/pluginUninstall.ts`, `shared/pluginUninstall.ts`) uses resource
+  admission and the authenticated limiter. After JWT, a 16 KiB body cap, the maintenance gate and the epoch,
+  [`deletePluginAndOwnedStorage`](server-resources.md#plugin-uninstall-store-side) removes the plugin and, with
+  `deleteOwnedStorage`, its owned storage in one transaction. A stale `baseRevision` answers 409.
 
 ### Remote-command routes
 
@@ -139,8 +139,9 @@ validators to the hub on its first request, so a hub `304` reaches the browser w
 `server/src/llm/auxOps.ts` ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
 `server/src/http/pluginProxyGuard.ts` (`PluginProxyBlockedError`, `PluginProxyGuardOptions`,
-`validatePluginProxyTarget`, `fetchWithPluginProxyGuard`) enforces SSRF checks on `/proxy2` when
-`allowPluginPrivateNetwork` from `RESOURCE_KIND.pluginPermissions` in `server/src/app.ts` is false.
+`validatePluginProxyTarget`, `fetchWithPluginProxyGuard`) handles marked plugin requests in the shared `reverseProxy`
+handler for both `/proxy` and `/proxy2`. `allowPluginPrivateNetwork` reads `RESOURCE_KIND.pluginPermissions` in
+`server/src/app.ts`. See [Proxying](#proxying).
 
 ### Push routes
 
@@ -174,7 +175,7 @@ module header owns authentication, limiter selection, and body caps.
 `server/src/routes/storage.ts` `registerStorageRoutes` uses `decodeKeyHeader` and `resolveStorageKey` from
 `server/src/data/storageKey.ts`. The route module header owns admission, wire keys, body caps, and response policy.
 
-- `GET /api/{read,list}`, `POST /api/write`, and `GET /api/remove` (no client calls it).
+- `GET /api/{read,list}`, `POST /api/write`, and `GET /api/remove` (no product client calls it).
 - `POST /api/assets/{write,read,missing}` (`shared/assetBatch.ts` framing; `ASSET_MISSING_PATH`).
 - `/api/asset/*` and the cleanup routes `/api/assets/{report,status,preview/*,scan,sweep}`: see
   [server assets](assets.md#server-assets).
@@ -199,9 +200,9 @@ module header owns authentication, limiter selection, and body caps.
   [shutdown during a restore](server-backups.md#shutdown-during-a-restore) for backup and import behavior.
 - Shutdown also refuses transforms, single-file `/api/write` uploads, and credentialed requests to `/proxy` and
   `/proxy2` with 503, `Retry-After: 5`, and `no-store`. Those handlers recheck shutdown after reading the body.
-- The same middleware marks legacy storage, batch assets, both proxies, credential writes, auth and backups `no-store`
-  on every answer, including early refusals (`privateNoStore` in `server/src/app.ts`). Asset URLs, previews, and static
-  files keep their own cache policies.
+- `privateNoStore` covers legacy storage, batch assets, both proxies, credential writes, auth and backups even on early
+  refusals. The `assetLifecycleRoute` check also makes cleanup previews `no-store`. Direct asset URLs and static files
+  keep their own cache policies.
 - See `dispose` in `server/src/app.ts` for the shutdown order. Diagnostics finish after admitted handlers and queued
   subscription writes settle, while the stores they read are open.
 - The browser reads the `serveCachedIndex` flags during [client boot](app-shell.md#boot). A disclosure change needs a
@@ -215,8 +216,20 @@ module header owns authentication, limiter selection, and body caps.
   checkpoint, pruning, `reconcilePendingPluginStorageDeletions`), the [thumbnail cache](assets.md#thumbnail-cache)
   sweep, `evictModelCache` in `server/src/prompt/transformers.ts`, and `retryStagingCleanup` in
   `server/src/http/spool.ts`.
-- `cleanupStaging` keeps a failed staging removal in a process-wide queue. Maintenance and the next `makeStaging` retry
-  it; with 1,024 queued paths `makeStaging` throws, so staged imports, exports and restores fail until removals succeed.
+- `cleanupStaging` queues up to 1,024 failed removals process-wide. Maintenance and the next `makeStaging` retry only
+  queued paths. If the queue remains full, `makeStaging` refuses new staging directories until a removal succeeds.
+
+### Staging capacity
+
+`createServerContext` shares one `createStagingBudget` between [asset uploads](assets.md#file-reads-and-writes) and
+[version-2 exports](server-backups.md#archive-export-and-import). Its 16 GiB reservation ceiling is independent of
+`RISU_MAX_IMPORT_BYTES` and [request body caps](#request-bodies). A failed disk probe skips the free-space check for
+that reservation. A known shortage or a reservation over the ceiling raises `InsufficientStorageError` (507).
+
+- `/api/write` reserves in 4 MiB increments. `/api/assets/write` reserves one whole record at a time and rechecks disk
+  space before writing beyond each 4 MiB interval, regardless of body chunk boundaries.
+- An export holds capacity for its database copy and output until stream cleanup. A path left behind by a failed cleanup
+  stays charged until a later reservation finds it gone.
 
 ### Data health
 
@@ -226,14 +239,14 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 - `createDataHealth` in `server/src/data/dataHealth.ts` admits a scan or a repair only outside shutdown, with the
   maintenance gate open and `x-resource-epoch` equal to the store's epoch. A repair also answers 409 while a generation
   job is live (`hasActiveGenerations`, `generationJobs.live()` in `server/src/app.ts`).
-- Scans and post-repair rescans share one cancellable worker (`server/src/data/dataHealthWorker.ts`, 409 when busy)
-  reading a private read-only SQLite snapshot off the serving thread: `PRAGMA integrity_check(10)`, chat/order/plugin
-  checks, and asset `lstat` calls stop between chunks on disconnect or shutdown. It returns at most
-  `DATA_HEALTH_LIST_CAP` findings and counts the rest.
-- A repair validates its actions and reserves the single repair slot (409 when busy) before taking a labeled safety
-  snapshot with `snapshots.snapshotNow` (507 when the disk preflight fails). Disconnect cancels before the snapshot
-  starts and before the repair transaction. The route rechecks admission and answers 409 if `store.writeCount()` moved
-  during snapshotting.
+- Scans and repairs share one scan slot (409 when busy). Each scan starts a cancellable worker
+  (`server/src/data/dataHealthWorker.ts`) with a read-only SQLite transaction for `PRAGMA integrity_check(10)` and
+  chat/order/plugin checks. File checks use live asset `lstat` calls. The worker handles disconnect or shutdown and
+  returns up to `DATA_HEALTH_LIST_CAP` findings with counts for the rest.
+- A repair validates its actions and holds both the repair and scan slots from before `snapshots.snapshotNow` (labeled
+  safety snapshot, 507 on insufficient space) through the post-commit rescan. Disconnect cancels before the snapshot
+  starts and before the transaction. Recheck admission and `store.writeCount()` immediately before writing. A change
+  during snapshotting answers 409.
 - Deleted chats and changed orders publish like other writes. `remove_orphan_chats` deletes rows directly, without
   [`beforeChatLoss`](chat-history.md#before-a-loss), because the safety snapshot holds them. The answer carries the
   snapshot id and a fresh scan.
@@ -243,9 +256,10 @@ The Storage › Data health page ([settings](settings-i18n.md#pages)) calls thes
 
 ### Login flow
 
-1. The tab keeps an ES256 key pair in IndexedDB. `runAuthCheck` in `src/ts/storage/serverAuth.ts` uses `/api/test_auth`
-   to decide whether to set the password first or proceed to login. Login validates the P-256 public key before
-   registering its hash. A malformed key returns 400.
+1. [Boot](app-shell.md#boot) can start the [shared sign-in check](persistence.md#access) before mount. Only a prompt
+   waits for the app. `runAuthCheck` in `src/ts/storage/serverAuth.ts` probes `/api/test_auth` with the IndexedDB key.
+   `success` skips login, `unset` requires password setup then login, and `incorrect` prompts for login after any clock
+   retry. Login validates the P-256 public key before registering its hash (400 if malformed).
 2. The tab uses the `Date` header on a completed check to offset its clock for five-minute JWTs. If the check says
    `incorrect` and the clocks differ by at least that lifetime, the tab checks once more before prompting. The
    [asset worker](build-test-platforms.md#direct-assets) learns its own offset from a 401 before its single retry.
@@ -262,9 +276,9 @@ message search, and the route module for its cap.
 
 - Finish reading a capped request before returning a response stream. `limitedBody` can check only the declared length
   when a route skips the body. See [snapshot restore](server-backups.md#limitations) for a route that skips it.
-- For partial batch writes and overflow handling, see the `registerStorageRoutes` module header. Batch storage and
-  [backup imports](server-backups.md#backup-routes) have different limits. Batch writes reserve each record in full and
-  recheck disk space before writing beyond each 4 MiB interval.
+- `/api/assets/read` and `/api/assets/write` use the global cap. `/api/assets/missing` applies its own 64 KiB cap after
+  authentication. See `registerStorageRoutes` for partial writes and overflow, [staging capacity](#staging-capacity) for
+  disk reservations and [backup imports](server-backups.md#backup-routes) for their separate limit.
 - Credential `PUT` requests to `/api/llm-secrets/*` and `/api/secrets/*` cap JSON at 128 KiB after authentication.
 
 ### Proxying
@@ -322,9 +336,9 @@ asset layout has no reader or migration.
 ### Process memory
 
 - `assetVerification` and `server/src/http/assetLeases.ts` are process-wide. File locks, leases and verification use
-  absolute paths, while inlay claims use the inlay ID. A context holds the auth state, rate counters, thumbnail work,
-  asset mark's last report and run identity. See [backup state](server-backups.md#state) for export staging,
-  [store state](server-resources.md#process-memory) and [job state](server-generation.md#process-memory).
+  absolute paths, while inlay claims use the inlay ID. A context holds the auth state, rate counters, thumbnail work and
+  [cleanup](assets.md#asset-sweep) report and scan baseline. See [backup state](server-backups.md#state) for export
+  staging, [store state](server-resources.md#process-memory) and [job state](server-generation.md#process-memory).
 - The [remote-command registry](#remote-command-routes) is process-local. See `createRemoteCommands` for retention and
   retry state and [Presence](live-update-feed.md#presence) for what goes over the socket.
 
@@ -350,9 +364,8 @@ asset layout has no reader or migration.
   `readJsonBody` in `server/src/http/body.ts` and preserve its UTF-8 and content-type rules.
 - Keep the [four client-IP buckets](#rate-limits) separate. Preserve the Express behavior documented by `compileTrust`
   and `rateLimitKey`.
-- Serve the flagged page through `serveCachedIndex`. Register both static handlers after the API routes and preserve
-  `setCacheHeaders` for static files. `attachWebSocket` dispatches generation and live-update upgrades from one Node
-  listener.
+- Preserve [route order](#routes) and `setCacheHeaders` for static files. `attachWebSocket` dispatches generation and
+  live-update upgrades from one Node listener.
 - The server uses one local `save/` directory and one process. Docker persistence depends on the `/app/save` volume;
   removing it loses user data and registered keys.
 - Preserve the global cap and route-specific exceptions in [Request bodies](#request-bodies). Keep JSON decoding
@@ -393,7 +406,9 @@ for runner and timing rules.
   `remoteCommandOptions` injects the clock through `createTestServer`. Relay tests set caps directly on
   `createRemoteCommands`.
 - Boot, auth, limits, and in-process shutdown admission:
-  `pnpm --silent test:agent server/src/tests/{app,listenConfig,logLevel,shutdownAdmission}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{app,listenConfig,logLevel,limitedBody,shutdownAdmission}.test.ts`. Check
+  [tab sign-in](persistence.md#tests) and [worker signing](build-test-platforms.md#tests) together after a login or
+  clock change.
 - Health probe, data health, and plugin uninstall:
   `pnpm --silent test:agent server/src/tests/{health,dataHealth,pluginUninstall}.test.ts`.
 - Process shutdown: `shutdown.test.ts` starts a real Node child and signals it. The whole file is

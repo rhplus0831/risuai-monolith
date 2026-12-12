@@ -2,18 +2,10 @@
 
 ## Scope
 
-- Owns the tab's MCP client registry and tool dispatch, the remote JSON-RPC client with its OAuth and sessions, the
-  internal clients (`internal:fs`, `internal:googlesearch`, `internal:dice`, `internal:graphmem`, `internal:aiaccess`,
-  `internal:risuai`), the RisuAccess tools over the tab's host, a plugin's MCP client, remembered tool calls, and how a
-  server job's and a tab request's tool calls reach them.
-- Paths: `src/ts/process/mcp/*` (including `risuaccess/`), `shared/mcp/*`, `server/src/mcp/*`,
-  `src/ts/process/dynamicutils/pdf.ts` (PDF rendering used by the filesystem MCP tool), and
-  `src/lib/Playground/PlaygroundMCP.svelte`.
-- Related guides:
-  - The plugin sandbox, the host API, hook contexts, and the plugin reload → [plugins](plugin-sandbox.md).
-  - The provider request loop that calls tools, and the adapters' tool formats → [LLM requests](llm-requests.md).
-  - A server job's channel, its callbacks, and owner presence →
-    [server generation](server-generation.md#generation-channels).
+This guide covers MCP discovery, dispatch and remembered calls in tabs and server jobs. It owns remote JSON-RPC clients
+and their OAuth sessions, plugin and internal clients, and RisuAccess on both hosts. For provider tool formats and loops
+see [LLM requests](llm-requests.md), for plugin contexts and reload see [plugins](plugin-sandbox.md), and for owner
+presence see [generation channels](server-generation.md#generation-channels).
 
 ## Files
 
@@ -22,6 +14,7 @@
 - `src/ts/process/mcp/mcp.ts`: the tab's client registry and tool dispatch, and the remembered calls. Look up
   `initializeMCPs` (identifier rules), `getTools`/`callTool` (over `getMCPTools`/`callMCPTool`), `readyTabClient`,
   `importMCPModule`, `encodeToolCall`/`decodeToolCall`, `MCPs`, `callOnlyMCPs`.
+- `src/ts/process/mcp/waitWithSignal.ts` lets a caller stop waiting for shared work in the registry or remote client.
 - `src/lib/Playground/PlaygroundMCP.svelte` owns manual listing and invocation. Look up `refresh` and `callMCPTool`.
 
 ### Remote MCP client
@@ -55,8 +48,9 @@
   Character and module writers use `namedEntryIndex` in `shared/mcp/risuaccess/entries.ts` to refuse ambiguous display
   names before asking for consent. They check the current list again before writing a lorebook entry, regex script or
   character asset.
-- `src/ts/process/mcp/risuaccess/`: the tab's side. `tabRisuAccessHostFor(chatRef, signal?)` (which character and
-  history a request's call names), `tabRisuAccessHost` (no request: the Playground), `RisuAccessClient`.
+- In `src/ts/process/mcp/risuaccess/`, `client.ts` defines `RisuAccessClient`. In `host.ts`,
+  `tabRisuAccessHostFor(chatRef, signal?)` resolves request targets and `historyPage` reads message windows.
+  `tabRisuAccessHost` serves the Playground without a request.
 
 ### Server job tools
 
@@ -71,31 +65,33 @@
 
 ### Tool dispatch
 
-A server job does not use the tab's registry (`createJobTools` has the rules; channel in
-[server generation](server-generation.md#generation-channels)):
+- `createJobTools` routes remote servers and `internal:dice` to the server. The server runs `internal:aiaccess`,
+  `internal:risuai` and `internal:graphmem` over job data through `shared/mcp/`. For `internal:fs`,
+  `internal:googlesearch` and `plugin:` clients registered at job creation it calls the owner's tab through `mcpList`
+  and `mcpTool` in `src/ts/network/jobChannel.ts`.
+- See `createJobTools` for skipped servers. A failed listing after a remote handshake or a failed tab listing fails the
+  request without retrying. A reply job other than `preview` lists first in prompt assembly (`toolSchemaTokens` in
+  `server/src/prompt/runner.ts`). `server/src/lua/bindings.ts` reuses that set, skips listing on `toolSet: null`
+  (detached-scope memory) and otherwise lists before the retry loop.
+- Standalone `/api/llm/request` loops run on the server and dispatch MCP calls in the tab. Unless given `tools`,
+  `requestPinnedChatData` in `src/ts/process/request/request.ts` lists for the request, plugin or displayed chat. For a
+  chatless request with discovered tools, it captures the selection at discovery as `toolChatRef`.
+- `requestServer` in `src/ts/process/request/transport.ts` pins the target and passes it to `callTool` on `mcpTool`.
+  With no request or display target, an explicit `null` tool target stays chatless. Only an omitted `toolChatRef` falls
+  back to the selection at transport entry. See
+  [provider responses and tools](llm-requests.md#provider-responses-and-tools).
+- For tab and job calls, `shared/llm/validate.ts` `readToolContent` accepts `resource_link` blocks, skips unfamiliar
+  block types, and rejects the answer if a known block is malformed. Each provider still chooses the blocks it uses.
 
-- Remote servers and `internal:dice` run on the server.
-- `internal:fs`, `internal:googlesearch`, and a `plugin:` MCP registered when the job was created run in the job's tab
-  through the `mcpList` and `mcpTool` callbacks (`src/ts/network/jobChannel.ts`).
-- `internal:aiaccess`, `internal:risuai`, and `internal:graphmem` run on the server over the job's data (`shared/mcp/`).
-- See `createJobTools` for which servers are skipped. A failed listing after a remote handshake or a failed tab listing
-  fails the request without retrying. A reply job other than `preview` lists first in prompt assembly
-  (`toolSchemaTokens` in `server/src/prompt/runner.ts`), and `server/src/lua/bindings.ts` reuses that set. A
-  detached-scope memory request passes `toolSet: null` and lists nothing; other requests list in the bindings.
+### Remembered calls
 
-Standalone tab requests sent to `/api/llm/request` run their tool loops on the server:
-
-- `requestPinnedChatData` in `src/ts/process/request/request.ts` lists tools for the explicit chat or plugin context's
-  chat, defaulting to the selection at discovery. For `mcpTool` callbacks, `requestServer` captures the request chat or
-  the selection at transport entry and passes that target to `callTool` even if the selection changes before the reply.
 - A remembered call (`rememberToolUsage`) is stored in the tab by `encodeToolCall` from the request's `toolRecord`
   event. After saves flush, the server resolves prompt markers with one `chatMeta` read for that chat
-  (`readStoredToolRecords`). Earlier tabs can supply their own records.
+  (`readStoredToolRecords`). Earlier tabs can supply their own records. The
+  [OOC answer route](ooc-session.md#answer-route-flow) supplies its own snapshot.
 - A job stores remembered calls on the server through `runInJob` in `server/src/llm/requests.ts`. Both paths resolve
   markers from the chat's own record. See `encodeToolCall` and `decodeToolCall` in `mcp.ts`. Chatless requests remember
   nothing.
-- For tab and job calls, `shared/llm/validate.ts` `readToolContent` accepts `resource_link` blocks, skips unfamiliar
-  block types, and rejects the answer if a known block is malformed. Each provider still chooses the blocks it uses.
 
 ### Callbacks in the tab
 
@@ -146,84 +142,84 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 ## Invariants
 
-- Keep the request's [offered-tool check](llm-requests.md#provider-responses-and-tools) separate from registry lookup.
-  See `mcp.ts` and `createJobTools` for call-only `internal:risuai` and the first-match routing rule.
-- Both hosts consider each exact MCP identifier once per discovery in first-seen order, even when several enabled
-  modules name a server whose handshake fails.
-- A job's tool set and a tab request's tools offer identical descriptors once (`dedupeToolDescriptors`,
-  [LLM requests](llm-requests.md#server-request-layer)). A same-name descriptor that differs stays offered; its calls
-  still route to the first match.
-- Both remote clients allow at most four outstanding ping replies per client, dropping excess pings without closing the
-  session; success or failure releases a slot, and each admitted reply keeps its deadline.
-- Both remote clients try legacy SSE on a 404 or 405 from the streamable initialize POST and attempt at most one OAuth
-  login per handshake. Concurrent callers of a remote client's `checkHandshake` share the handshake. In the tab,
-  cancellation stops it only when the last caller leaves. On the server, a cancelled leader lets another job retry.
-- Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
-  failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
-  again.
-- Both remote clients cache empty tool lists. A session reset or `notifications/tools/list_changed` clears the cache.
-  Earlier listings cannot refill it. The server shares pending listings until the last caller leaves (`getToolList` in
-  `client.ts`).
-- Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
-  repeated cursor. `mcplib.ts` `listTools` measures raw tool entries. The server's `getToolList` measures normalized
-  tool descriptors after dropping invalid entries.
-- Tab RisuAccess writes use the mutation modules shared with [plugin writes](plugin-data-access.md#invariants). Job
-  writes use the shared validation and a revision-checked resource batch in `createInternalMcps`. Both hosts return
-  `Error:` for a refused value and leave the record untouched.
-- On both hosts, `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before
-  pagination. Character and chat tools take the first stored match by id or name, even when an earlier name matches a
-  later id, and refuse groups. `risu-get-chat-history` requests an oldest-first page from `currentMessages` and returns
-  it newest first. The server reads the page from message rows and checks the pin through the chat summary. The tab uses
-  held rows or detached windows at a single revision. Unavailable pages or changed revisions use a full load.
-- While the job's chat is pinned to a character version snapshot, `internal:risuai` answers a lookup that resolves (by
-  id or name) to the job's character with its [effective character](server-generation.md#effective-character). The
-  catalog listing stays the stored records. `updateCharacter` refuses card fields of that character, reading the stored
-  chat's pin right before the write.
-- The tab host does the same for a request's chat: `RisuAccessClient.callToolForChat` loads the pinned snapshot before
-  the synchronous host is built, `tabRisuAccessHostFor` reads the request chat's character through
-  `resolvedEffectiveCharacterNow` (a gone or unloaded snapshot answers no character, never the stored card), and its
-  `updateCharacter` refuses card fields with the server's message while the chat's pin is set at the write. The
-  Playground host (no request) reads the stored records.
-- Preserve the chat target through `callMCPTool` for graph memory, the implicit character's history, and nested LLM
-  requests. AI access gets the captured prompt and model preset ids when the context names that same chat. For `null`
-  and omitted targets see `MCPClientLike` and the entrypoint comments in `mcp.ts`.
-- Each tab OAuth exchange (discovery, registration, code helper, token exchange, refresh) gets 30 s after app sign-in,
-  including its response body. The authorization page and code prompt are outside that clock. A deadline fails the
-  handshake. Follow `oauthLogin` and `destroy` in `mcplib.ts` for the attempt fence around credential writes.
-- `mcplib.ts` disables the tab request log for the OAuth code helper. The handshake's trace lines and the SSE event
-  lines print only through `debugLog` ([diagnostics](diagnostics.md#browser)); the SSE fallback and unsupported-protocol
-  warnings stay on `console.warn`. The handshake trace masks URL credentials with `redactUrlCredentials`, and legacy SSE
-  logs the `endpoint` event name alone.
-- Pass caller signals from `getTools`/`callTool` and from job callbacks to tab-client readiness, listings and calls.
-  Aborting `readyTabClient` ends that caller's wait for the shared import or first-use prompt and lets discovery release
-  its leases. Other callers can finish the same handshake. Remote MCP and Google Search forward signals to network work
-  and throw on abort. `request.ts` converts aborted discovery to an `Aborted` failure. `transport.ts` and
-  `jobChannel.ts` report callback errors to the server.
-- `fs_read_file` returns PDF pages and images as raw base64 with the output MIME type. JPEG, PNG, GIF and WebP pass
-  through by signature. PDF conversion releases its loading task on success or failure. SVG uses the text reader. Other
-  raster formats use [browser conversion](media-aux.md#media). A failed conversion or a raster file over 5 MiB before or
-  after conversion returns a text error.
-- `fs_search_files` and `fs_find_duplicates` report paths relative to the picked directory even when the search starts
-  in a subdirectory. Content hashing reopens those same paths. Search tests the glob before scanning content in 64 KiB
-  slices. Case-insensitive queries containing Greek sigma use whole-file lowercase for contextual final sigma. Copy and
-  move pass the source File directly to the destination writer.
-- In a tab, `internal:aiaccess` passes the caller's signal to `runLLM`. Child requests share `McpRequestState` with
-  their parent. They refuse a second `runLLM` while the first is active. Separate requests can run concurrently.
-  Aborting a tab request closes its RisuAccess confirmation and stops any pending character or module write.
-- GraphMem keys entries by exact name. `writeMemory` replaces the summary and connections (empty if omitted). Both hosts
-  read the last entry for a repeated name in older graphs, in the first occurrence's position. Reads leave storage
-  alone. The next write saves one entry per name. `readMemory` returns up to 20 ranked entries per term across all
-  connection depths. A limited result sets `truncated: true` and includes any exact name match within those 20.
-- `FileSystemClient` (`internal:fs`) gates destructive operations behind app confirmation (`alertConfirm` via
-  `language.mcpAccessPrompt`, injectable via constructor `confirm`): `fs_delete_file`, `fs_move_file` (one confirmation
-  at entry via unconfirmed internal copy/delete), and overwriting existing targets in `fs_write_file`/`fs_copy_file`.
-  Declining returns `"Access denied by user."` untouched; `directoryHandle` is re-checked after `await`.
-- `FileSystemClient.moveFile` and `copyFile` refuse same-entry operations non-destructively via three-tier
-  `isSameFileEntry` (normalized path segments, handle `isSameEntry`, and canonical on-disk segment resolution) both
-  before confirmation and after `confirmAccess`.
-- `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) keeps `lowLevelAccess` readable via `risu-get-module-info`, omits
-  it from `risu-set-module-info`'s schema, and rejects payloads with an own `lowLevelAccess` property before
-  `writeConfirmed`.
+### Discovery, routing and cancellation
+
+- Discover exact identifiers once in first-seen order, including failed handshakes. `dedupeToolDescriptors` keeps the
+  first declaration with a given name, description and simplified schema, ignoring object key order. `mcp.ts` and
+  `createJobTools` route a name to its first match and keep `internal:risuai` callable when absent from the list.
+- `requestChatDataMain` separately [checks offered names](llm-requests.md#provider-responses-and-tools). Count all
+  attempts, including malformed and unknown calls, toward 64 per job (`MAX_JOB_TOOL_CALLS`) or standalone server request
+  (`MAX_STANDALONE_TOOL_CALLS`).
+- Pass signals from `getTools`/`callTool` and job callbacks through readiness, listings and calls. Cancelling
+  `readyTabClient` releases the caller's wait and lets discovery release its leases. Other callers can finish the import
+  or first-use prompt. Remote MCP and Google Search forward signals to network work and throw on abort. `request.ts`
+  maps aborted discovery to `Aborted`. `transport.ts` and `jobChannel.ts` report callback errors.
+- Preserve the chat target through `callMCPTool` for graph memory, RisuAccess and nested LLM requests. AI access
+  inherits the captured prompt and model preset ids for a matching chat. See `MCPClientLike` for null and omitted
+  targets.
+- `internal:aiaccess` permits one active `runLLM` per job or tab request. In the tab, children inherit the caller's
+  signal and `McpRequestState`. Separate requests can run concurrently, even for the same chat.
+
+### Remote sessions and listings
+
+- Both clients try legacy SSE on a 404 or 405 from the streamable initialize POST and allow one OAuth login per
+  handshake. Concurrent `checkHandshake` callers share the handshake. In the tab it stops when the last caller leaves. A
+  cancelled server leader lets another job retry.
+- Both clients drop excess pings above four outstanding replies per client without closing the session. Each admitted
+  reply keeps its deadline and releases a slot on success or failure.
+- Each `tools/list` page needs HTTP success, no RPC error and a `tools` array, even if empty. Reject the entire listing
+  on any failed page, repeated cursor, or overflow beyond 32 pages, 512 entries or 1 MiB of JSON-encoded entries.
+  `mcplib.ts` `listTools` measures raw entries. The server's `getToolList` counts normalized descriptors after dropping
+  invalid entries. Retry from the first page.
+- Both clients cache complete lists, including empty ones. A session reset or `notifications/tools/list_changed` clears
+  the cache and prevents older listings from refilling it. Only the server shares pending listings until the last caller
+  leaves (`getToolList` in `client.ts`).
+- After app sign-in, each tab OAuth exchange has 30 s including the body. Discovery, registration, code helper, token
+  exchange and refresh timeouts fail the handshake. The authorization page and code prompt have no such deadline. See
+  `oauthLogin` and `destroy` in `mcplib.ts` for credential write checks.
+- `mcplib.ts` disables request logging for the OAuth code helper. Handshake and SSE traces use
+  [`debugLog`](diagnostics.md#browser), with `redactUrlCredentials` for the handshake URL and only the event name for
+  legacy `endpoint`. SSE fallback and unsupported protocol warnings stay on `console.warn`.
+
+### RisuAccess and graph memory
+
+- `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before paging. Character and
+  chat tools refuse groups and take the first stored id or name match. An earlier name beats a later id.
+- `risu-get-chat-history` asks `currentMessages` for an oldest-first page and returns it newest first (default 20,
+  maximum 100). For another character, a job asks the owner's tab for `selectedChat` before reading rows through
+  `readRecentMessages`. The tab reads held rows or detached windows at one revision. A changed revision or incomplete
+  page can require a full load. A caller abort throws before the page status check. Otherwise `gone` and `cancelled`
+  return no rows.
+- A pinned request or job reads its character under the [effective card](server-generation.md#effective-character) after
+  id or name lookup. The server checks the chat summary. `RisuAccessClient.callToolForChat` loads the snapshot before
+  `tabRisuAccessHostFor` reads `resolvedEffectiveCharacterNow` synchronously. A missing or unloaded snapshot in the tab
+  answers no character. Catalog listings and the Playground use stored records.
+- After consent, resolve by id and write synchronously. `updateCharacter` rechecks the chat pin and refuses the owner's
+  card fields while pinned. Aborting a tab request closes its confirmation and stops pending character or module writes.
+- The tab shares mutation modules with [plugin writes](plugin-data-access.md#invariants). Jobs use shared validation and
+  a revision-checked resource batch in `createInternalMcps`. Both return `Error:` for a refused value without writing.
+  `ModuleHandler` (`shared/mcp/risuaccess/modules.ts`) shows `lowLevelAccess` in `risu-get-module-info`, excludes it
+  from the `risu-set-module-info` schema and rejects an own `lowLevelAccess` property before `writeConfirmed`.
+- GraphMem keys by exact name. `writeMemory` replaces summary and connections (empty if omitted). Reads use the last
+  duplicate in the first occurrence's position without changing storage. The next write saves one entry per name.
+  `readMemory` returns up to 20 ranked entries per term across connection depths. A limited result sets
+  `truncated: true` and includes any exact name match within those 20.
+
+### Filesystem tools
+
+- `fs_read_file` reads up to 100,000 bytes of text, including SVG, and reports truncation in bytes. Images and PDF pages
+  return raw base64 with the output MIME type. PDF conversion releases its loading task on success or failure. JPEG,
+  PNG, GIF and WebP pass through by signature. Other rasters use [browser conversion](media-aux.md#media). A conversion
+  failure or a raster over 5 MiB before or after conversion returns a text error.
+- `fs_search_files` and `fs_find_duplicates` return paths relative to the picked directory even for a subdirectory
+  search. Hashing reopens those paths. Search tests the glob before scanning 64 KiB slices. Case-insensitive Greek sigma
+  queries use whole-file lowercase for contextual final sigma.
+- `FileSystemClient` asks once for `fs_delete_file` or `fs_move_file` and before overwriting a target in `fs_write_file`
+  or `fs_copy_file`. Use `alertConfirm` with `language.mcpAccessPrompt` (constructor option `confirm`). Declining
+  returns `"Access denied by user."` without changes. Recheck `directoryHandle` after confirmation.
+- `moveFile` and `copyFile` refuse same-entry operations before and after `confirmAccess`. `isSameFileEntry` checks
+  normalized paths, handle `isSameEntry` and canonical on-disk segments. Both operations pass the source File directly
+  to the destination writer.
 
 ## Recipes
 
@@ -242,12 +238,14 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 ## Tests
 
-- Focused:
-  `pnpm --silent test:agent src/ts/process/mcp src/ts/process/request/tests/transport.test.ts src/ts/network/jobChannel.test.ts`
-  for the tab; `pnpm --silent test:agent server/src/tests/mcp*.test.ts` for the server. Provider adapter tool loops:
-  [LLM requests](llm-requests.md).
-- `slow`: none. `e2e`: `e2e/lazyChats.spec.ts` (RisuAccess history).
-- `mcplib.test.ts`: a fake `fetchNative`. `mcpLeases.test.ts`: a fake `MCPClient` with gated calls.
+- For tab dispatch, discovery and cancellation run
+  `pnpm --silent test:agent src/ts/process/mcp src/ts/process/request/tests/transport.test.ts src/ts/network/jobChannel.callbacks.test.ts`.
+  For server and shared handlers run `pnpm --silent test:agent server/src/tests/mcp*.test.ts shared/mcp`. See
+  [LLM requests](llm-requests.md#tests) for provider loops.
+- `src/ts/storage/tests/{chatWindowClient,characterVersions}.test.ts` cover paged RisuAccess reads and pin checks.
+  `e2e/lazyChats.spec.ts` calls the host directly without a page size. No MCP tests are tagged `slow`.
+- `mcplib.test.ts` uses a fake `fetchNative`. `mcplibStreams.test.ts` controls SSE streams and `mcpLeases.test.ts` gates
+  calls to a fake `MCPClient`.
 - `server/src/tests/mcp.test.ts` covers client transports and OAuth with injected `fetch`. `mcp.jobTools.test.ts` covers
   the registry, job tool set, and owner callbacks. `mcpInternal.test.ts` covers internal tools over a real store.
   `mcpSse.test.ts` covers the shared framing in `shared/mcp/sse.ts` alone.
@@ -256,11 +254,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `util/playwright/checkMcpFixes.mjs`: a manual browser check with a local MCP server that can refuse a token and rotate
   the refresh grant.
 - `googlesearchclient.test.ts` mocks `auxFetch` and `auxSecretSet` for the keyed search and the first-use key prompt.
-- `filesystemclient.test.ts` covers tool advertisement, no-directory errors, destructive-operation confirmation
-  (`fs_delete_file`, `fs_move_file`, and overwriting `fs_write_file`/`fs_copy_file`), and same-entry
-  `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`. Subdirectory tests cover duplicate
-  names and contents, files with the same name at the root, and reading a search result. Image tests cover raw base64, a
-  1 MiB read, the 5 MiB limit, SVG text, file signatures and mocked PDF and raster conversion.
+- `filesystemclient.test.ts` uses a mock `FileSystemDirectoryHandle` and mocked PDF and raster conversion for
+  [filesystem tool](#filesystem-tools) checks, including confirmations, same-entry refusals and subdirectory searches.
 - `shared/mcp/risuaccess/index.test.ts` uses a local host to test read defaults, history limits and duplicate names,
   including a duplicate added during confirmation.
 - `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS

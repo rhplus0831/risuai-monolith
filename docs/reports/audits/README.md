@@ -74,3 +74,4 @@ One report per plan, written before the plan-runner schedules it: see the folder
 | [structure-audit-2026-12-05.md](guides/structure-audit-2026-12-05.md) | `43c64555c` | The fifth full audit: the stage 5 features written up with one owner per side, the new index invariants for chat windows and debug output, eight new guides split out of larger ones plus two moves between guides, and the 10 findings filed outside the guides |
 
 `pnpm check:docs` does not measure this folder; `pnpm format:check` does.
+| [structure-audit-2026-12-12.md](guides/structure-audit-2026-12-12.md) | `eada9df93` | Reviewed the index, Doc Maintenance and all 59 guides. Cleared all 15 size warnings, corrected routing for 87 paths and filed 59 new findings. |

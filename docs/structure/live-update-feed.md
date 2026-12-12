@@ -2,9 +2,8 @@
 
 ## Scope
 
-- Owns the server's change feed and the live-update socket: the `hello`, per-socket frame admission, what a chat write
-  publishes (the writer's own change; the feed's chat entries with summary and by-id body), coalescing per publishing
-  scope, and one frame's publication budget.
+- Owns the server's change feed and live-update socket, including `hello`, frame admission, record patches, the chat
+  writer's own change, feed summaries and bodies, coalescing, replay payloads and publication budgets.
 - Not here: the socket's client and the save loop it feeds ([live updates](live-updates.md#feed-connection)); the
   store's commits, chat summaries, and the epoch ([server resources](server-resources.md)); jobs, the job socket and
   channel ([server generation](server-generation.md)); the memory tasks of `memoryTask` frames
@@ -65,14 +64,22 @@ After updating presence, `onRegister` reissues pending
 target and `remoteCommandState` the sender. The addressed frames wake the [tab](live-updates.md#feed-connection) to read
 over HTTP. Only a compatible host read delivers the command body.
 
+### Feed record entries
+
+For a record patch op, `writePatch` compares stored values after normalization with `feedPartsPatch` or `feedPatch`.
+Projected and hidden hydration kinds get refs only. `copyFeedPatch` checks the byte cap and detaches values from the
+store cache. `recordResource` publishes nested dictionary and name-keyed changes in `entryPatch` so older clients fall
+back to a read. Other field and id-keyed changes use `patch`. See [tab admission](live-updates.md#live-updates).
+
 ### Own chat changes
 
 - A server writer that passes `changes: true` with its `committed` hook to `applyChanges` gets
   `committed(applied, written)`: `written.chats` holds each by-id chat group's change as stored (`ChatWriteChange`),
   aligned with `applied.chats`, uncapped, `undefined` for a group without a by-id change.
-- Two writers ask for it. A generation job's `refreshChatAfterWrite` (`jobs/jobScope.ts`) lays the change onto the job's
-  chat ([server generation](server-generation.md)). The HypaV3 memory task (`prompt/memory/memoryTasks.ts`) reads the
-  stored `meta` to count a summary only when its `hypaV3Data` survived the write guard.
+- A generation job uses the change to advance its [delivery baseline](server-generation.md#job-chat-and-barriers) and
+  refresh the job's chat through `refreshChatAfterWrite` (`jobs/jobScope.ts`). The HypaV3 memory task
+  (`prompt/memory/memoryTasks.ts`) reads the stored `meta` to count a summary only when its `hypaV3Data` survived the
+  write guard.
 - The feed's capped body is taken from the same change; the [publication budget](#publication-budget) and the HTTP batch
   body leave `written` unchanged.
 
@@ -81,17 +88,20 @@ over HTTP. Only a compatible host read delivers the command body.
 For a by-id group, `applyGroup` keeps the summary and optional body in a feed-only `LiveChatChange`, separate from the
 HTTP `ChatGroupResult` and the writer's `ChatWriteChange`. `chatFeedChange` in `server/src/data/chatStore.ts` selects at
 most one fitting body. The wire contract in `shared/resources.ts` (`ChangeSet`, `ChatRowsManifest`) gives the preference
-order for a whole-row patch, field/text diffs and a changed-row manifest. A group on the targeted metadata path
-(`targetedMeta` in `applyGroup`, [chat writes](server-resources.md#chat-writes-and-checkpoints)) offers a whole-row
-patch only while the chat's stored size is within `SMALL_FEED_PATCH_BYTES`; otherwise its metadata goes by field.
+order for a whole-row patch, field/text diffs and a changed-row manifest. When `targetedMeta` in `applyGroup` changes
+metadata, `selectChatBytes` compares the stored **metadata alone** to `SMALL_FEED_PATCH_BYTES`. Above that threshold,
+only field deltas or a manifest can carry the change. See
+[chat writes](server-resources.md#chat-writes-and-checkpoints).
 
 The entry carries a `summary` when the group changed the stored projection or the last message's time or preview
 (`headBefore` and `lastMessageHead` in `applyGroup`). A message op that changes the last message's `time` or its preview
 (`formatChatMessagePreview`: collapsed whitespace, at most 120 characters) thus republishes `lastMessagePreview` without
 a metadata change; an unchanged summary goes as `summaryBase` (`ChangeSet`).
 
-`chatRowDiff` defines the text-base guard. Follow [client patch handling](live-updates.md#chat-live-updates) when
-changing the body or manifest contract.
+`chatRowDiff` sizes a text diff with a placeholder. Only a selected `rowDelta` gets the old text's hash.
+`stagedRowDiffs` in the [client chat store](chat-store.md#summaries-and-refresh) checks the retained prefix fits. When
+`text.base` is present it also verifies the old length and hash. Older senders can omit it. Follow
+[client patch handling](live-updates.md#chat-live-updates) when changing the body or manifest.
 
 Live non-deletion entries and the full revision listing carry `trashedAt` beside the revision. `coalescedChat` keeps the
 later mark even when its body is dropped. Cursor replay (`listChanges`) adds an entry's published payload only while the
@@ -130,17 +140,17 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
 
 ## State
 
-- The change feed and the live-update sockets are process-local and retain no replay history. Reconnecting tabs
-  reconcile using store revisions ([Live-update hello](#live-update-hello)). The outermost publishing scope also hands
-  each budgeted entry to the store's bounded replay payloads (`retainPayload`,
-  [process memory](server-resources.md#process-memory)), even when no feed is attached.
+- The feed and sockets retain no replay history. The store keeps the revision log and a bounded
+  [in-memory payload cache](server-resources.md#process-memory). Even without a feed, `retainPayload` receives each
+  budgeted record and chat entry. `listChanges` runs `budgetedEntries` again across the requested interval, so a
+  [reconnecting tab](live-updates.md#feed-connection) can receive fewer payloads than a continuously connected one.
 
 ## Coupling
 
 - [Server resources](server-resources.md): the store publishes each commit to the feed, and
   [chat summaries](server-resources.md#chat-summaries) are what an entry carries.
-- [Server generation](server-generation.md): the job socket's `chatPatch` keeps the whole `meta`, and the memory task
-  registry supplies the `memoryTask` frames.
+- [Job chat delivery](server-generation.md#job-chat-and-barriers) negotiates metadata separately. A job socket with
+  `meta=fields` can receive `metaFields` in a `chatPatch`. Legacy sockets receive changed metadata as whole `meta`.
 - The client, [live updates](live-updates.md#feed-connection), reconciles on reconnect and applies the entry forms.
 
 ## Invariants
@@ -170,7 +180,8 @@ rewrote, trashed ones included, a ref with summary and trash mark and no body; a
 - Feed:
   `pnpm --silent test:agent server/src/tests/{changeFeed,changeFeed.patches,chatFeedPatches,events,chatMetadataCoalescingEvents}.test.ts`.
   `slow`: none of its own.
-- For the retention purge's feed tombstone, see the [chat trash tests](server-resources.md#tests).
+- See [server resource tests](server-resources.md#tests) for the retention purge's tombstone,
+  `resourcePatchParts.test.ts` for `entryPatch`, and `chatWindowEfficiency.test.ts` for targeted metadata deltas.
 - For client reconnect and replay tests, see [live updates](live-updates.md#tests).
 
 ## Known Hazards

@@ -5,14 +5,14 @@ server.
 
 ## Agent Read Protocol
 
-1. For an edit, read **Repository-Wide Invariants**.
-2. For an edit, pick one guide from **Choose By Task** or look up a file with `pnpm docs:owner <path>`. A folder guide
-   opens its topic index. For questions, design discussions, and a plan's Current State, use the
-   [Answer Protocol](#answer-protocol).
-3. Locate terms with `pnpm docs:find <term>`. Read sections with `pnpm docs:read <guide> [heading...]`, or
-   `pnpm docs:read <guide>:<heading>...` across guides, quoting multiword headings. With no heading, the outline shows
-   file and section sizes. The root `AGENTS.md` (`CLAUDE.md`) says when a whole read is allowed. Start with `Scope`. For
-   edits, read relevant `Invariants`, `Recipes`, and `Tests`.
+1. For an edit, read **Repository-Wide Invariants**, then pick one guide from **Choose By Task** or
+   `pnpm docs:owner <path>`. A folder opens its topic index. For questions, design discussions and a plan's Current
+   State, follow the [Answer Protocol](#answer-protocol).
+2. Start with `Scope`, then the relevant `Invariants`, `Recipes` and `Tests`. Find sections with `pnpm docs:find <term>`
+   or limit a search to an area with `pnpm docs:find --guide <area> <term>`.
+3. `pnpm docs:read <guide>` shows the outline and byte counts. Add headings to read sections, quoting multiword
+   headings. Use `pnpm docs:read "guide:heading" "other-guide:heading"` across guides. [AGENTS.md](AGENTS.md)
+   (`CLAUDE.md`) sets the whole-file read rules.
 4. Follow `Files` to the source contract and `Coupling` to other affected guides.
 5. Confirm identifiers in the current source with `rg -n "<identifier>" <path>`.
 6. After source edits, run V1 and the area's focused checks.
@@ -33,10 +33,10 @@ server.
 
 ### Tooling
 
-- T1. Use the pnpm `packageManager` pin and Node `engines` range in `package.json`. The server uses Node type stripping.
-- T2. Vite and Vitest resolve `src/...` to `/src`. Both the client and strict server compile `shared/`. Use relative
-  `.ts` imports, `import type` and erasable TypeScript there. Keep DOM types and runes in the client.
-- T3. Use runes in `*.svelte` and `*.svelte.ts`. Preserve boundaries with legacy stores.
+- T1. Follow `package.json` for pnpm (`packageManager`) and Node (`engines`). The server uses Node type stripping.
+- T2. Vite and Vitest resolve `src/...` to `/src`. Client and strict server compile `shared/`. Use relative `.ts`
+  imports, `import type` and erasable TypeScript there. Keep DOM types and runes in the client.
+- T3. Use runes in `*.svelte` and `*.svelte.ts`. Preserve legacy store boundaries.
 - T4. Format with `pnpm format:changed --write` or `pnpm exec prettier --write <files>`. Run `pnpm format:check` before
   committing.
 - T5. Describe current behavior and its reason in comments, test titles, identifiers, and file names. Keep plan, phase,
@@ -47,10 +47,11 @@ server.
 - V1. After the last source edit, run `pnpm check` or `pnpm check:changed` and bare `pnpm --silent test:agent`. After a
   later test-only edit run `pnpm check` and that file. Use focused runs while iterating. Run affected slow tests and
   browser specs, and `pnpm build` for build changes. See [test commands](docs/structure/test-harness.md#recipes).
-- V2. Colocate `*.test.ts` files or put them in a sibling `tests/` directory. Vitest uses happy-dom by default. Select
-  Node with `@vitest-environment node`. See the [Vitest setup](docs/structure/test-harness.md#vitest-config-and-setup).
-- V3. Control clocks and synchronization so gate tests do not depend on elapsed time, CPU speed or scheduling. Tag real
-  deadline and performance tests `slow`. Add tests for plausible regressions. See
+- V2. Colocate `*.test.ts` or use a sibling `tests/` directory.
+  [Vitest](docs/structure/test-harness.md#vitest-config-and-setup) defaults to happy-dom. Select Node with
+  `@vitest-environment node`.
+- V3. Control clocks and synchronization. Keep gate tests independent of elapsed time, CPU speed and scheduling. Tag
+  real deadline and performance tests `slow`. Cover plausible regressions. See
   [test rules](docs/structure/test-harness.md#test-rules).
 - V4. Before committing, `rg` changed product exports and file names across `src`, `server`, `shared`, `public`, `util`,
   `e2e`, and `docs`. Update consumers, source-text readers, and guides.
@@ -59,48 +60,47 @@ server.
 - V7. Mock process and I/O boundaries. Share repeated module mocks through
   [typed factories](docs/structure/test-harness.md#mock-factories) in `tests/`. Check defaults against the module's
   exports with `satisfies`.
-- V8. Keep imports of test code out of product modules. Put test-only helpers in `tests/`. Run `pnpm check:tests` after
-  adding, moving, or tagging a test.
-- V9. Tests read product source as text through `node:fs`, not a Vite `?raw` import, which adds the file to the test's
-  module graph.
+- V8. Keep test imports out of product code. Put test helpers in `tests/`. Run `pnpm check:tests` after adding, moving
+  or tagging a test.
+- V9. Read source text in tests with `node:fs`. A Vite `?raw` import adds it to the module graph.
 
 ### Data and persistence
 
-- D1. Edit the tab's settings views, character records and chat store, and route chat writes through
-  `chatStore.svelte.ts`. Legacy `Database` snapshots are detached. Bind fields through getters/setters or synchronized
-  copies. [Pin chats](docs/structure/chat-store.md#pins-and-eviction) before loading and retain the pin, `Chat.id`, and
-  `Message.chatId` across awaits. A held chat can be a [window](docs/structure/chat-store.md#selection): `message`
-  starts at `chatCoordinates(ref).startIndex`. Call `ensureFullChatLoaded` before reading or replacing the whole
-  history.
+- D1. Edit the tab's settings views, character records and chat store. Legacy `Database` snapshots are detached. Bind
+  through getters/setters or synchronized copies. Route chat writes through `chatStore.svelte.ts`.
+  [Pin chats](docs/structure/chat-store.md#pins-and-eviction) before loading. Keep the pin, `Chat.id` and
+  `Message.chatId` across awaits. In a [window](docs/structure/chat-store.md#selection), `message` starts at
+  `chatCoordinates(ref).startIndex`. Call `ensureFullChatLoaded` before reading or replacing the whole history.
 - D2. Give each persisted field a shared type and owning record. Map settings in `shared/sections.ts` and normalize in
   `server/src/data/normalize/`. Default missing chat and message fields. Sends resolve the
   [chat binding](docs/structure/chat-metadata.md#chat-binding) through `resolveChatBinding`, with no fallback. Write the
-  flat model roots (`aiModel`, `subModel`, `seperateModels`) through `writeModelRoot`; see
+  flat model roots (`aiModel`, `subModel`, `seperateModels`) through `writeModelRoot`. See
   [model-root writes](docs/structure/llm-requests.md#compatibility-model-root-writes).
 - D3. Preserve persisted spellings, including `seperateModels`, `seperateParameters`, `moduleIntergration`, and
   `PresensePenalty`.
-- D4. Resource writes carry revision and epoch. Declare fields that must merge together in the merge groups of
-  `src/ts/storage/recordMerge.ts`. Follow the `ChatOp` revision rules in `shared/chats.ts`, preserve optimistic IDs, and
-  refuse append collisions. Use `characterStore` for structural writes and validate external mutations. See
-  [conflicts](docs/structure/resource-sync.md#conflicts) and [chat store](docs/structure/chat-store.md).
-- D5. Keep client/server import parity and shared formats for cards, modules, presets, translator presets, and plugins.
-  Preserve persisted discriminators and append to [LLM descriptor codes](docs/structure/llm-requests.md#invariants)
-  only. See [card formats](docs/structure/characters-modules.md#card-formats).
-- D6. Groups exist only as archived records. Preserve and normalize them, and keep their list, selection, plugin and MCP
-  filters, order repair, and the server's refusals of a group owner. See
-  [archived groups](docs/structure/characters-modules.md#archived-groups).
-- D7. A [trashed chat](docs/structure/server-resources.md#chat-trash) is read-only until restored. Fence job starts and
-  writes, omit trash from active lists and search, and use Chat Trash for deletion and retention.
+- D4. Resource writes carry revision and epoch. Group fields that must merge together in `src/ts/storage/recordMerge.ts`
+  ([conflicts](docs/structure/resource-sync.md#conflicts)). Follow `ChatOp` revision rules in `shared/chats.ts`,
+  preserve optimistic IDs and refuse append collisions. Use `characterStore` for structural writes and validate external
+  mutations. See [chat store](docs/structure/chat-store.md).
+- D5. Keep client/server imports and formats aligned for [cards](docs/structure/characters-modules.md#card-formats),
+  modules, presets, translator presets and plugins. Preserve persisted discriminators.
+  [LLM descriptor codes](docs/structure/llm-requests.md#invariants) are append-only.
+- D6. All [groups](docs/structure/characters-modules.md#archived-groups) are archived. Preserve and normalize them. Keep
+  list, selection, plugin and MCP filters, order repair and server rejection of group owners.
+- D7. Block jobs and ordinary writes for a [trashed chat](docs/structure/server-resources.md#chat-trash). Exclude it
+  from active lists and search. Use Chat Trash for deletion and retention.
+  [Card merge and activation](docs/structure/server-resources.md#character-version-store-side) can still update version
+  pins, greeting indices and lore overrides in trash.
 
 ### Platform and network
 
 - P1. The self-host server and Vite dev inject `globalThis.__NODE__`. Keep `isNodeServer` guarding the boot import in
   `src/main.ts`. See [boot](docs/structure/app-shell.md#boot).
-- P2. Generation jobs run on the server and plugin providers in the owner's tab. Tab requests other than Plugin and
-  WebLLM go through the server. The tab writes `llmSecrets` and `secrets` credentials and reads only their masked
-  status. Use `auxFetch` for stored credentials and `globalFetch`/`fetchNative` otherwise. See
-  [request flows](docs/structure/llm-requests.md#flows), [credentials](docs/structure/llm-credentials.md#invariants) and
-  [transport](docs/structure/network-jobs.md#invariants).
+- P2. Generation jobs run on the server and plugin providers in the owner's tab.
+  [Tab model requests](docs/structure/llm-requests.md#request-routing) use the server except for Plugin and WebLLM. The
+  tab writes `llmSecrets` and `secrets` and reads only [masked status](docs/structure/llm-credentials.md#invariants).
+  Use `auxFetch` for stored credentials and [`globalFetch` or `fetchNative`](docs/structure/network-jobs.md#invariants)
+  otherwise.
 
 ### Security
 
@@ -112,103 +112,106 @@ server.
   trigger effects. See [scripts and triggers](docs/structure/scripts-triggers.md#invariants).
 - S3. `scopeCss` drops unapproved CSS `@import` hosts. A component that renders chat CSS re-renders when
   `cssImportPolicyVersion` changes. See [CSS imports](docs/structure/cbs-rendering/display.md#shared-styles).
-- S4. Client traces of prompts, replies, files or request bodies go through `debugLog`
-  (`src/ts/diagnostics/debugLog.ts`), not `console.log`; never print a credential. Server per-request and chat-text
-  lines use `console.debug`. See [debug output](docs/structure/diagnostics.md#invariants).
+- S4. Route client traces of prompts, replies, files and request bodies through `debugLog`
+  (`src/ts/diagnostics/debugLog.ts`). Keep these traces out of `console.log`. Never print credentials. Use
+  `console.debug` for server request and chat-text logs. See [debug output](docs/structure/diagnostics.md#invariants).
 
 ### UI
 
-- U1. Use [theme tokens](docs/structure/ui-theming.md#theme) in `src/styles.css` for backgrounds, text, and borders.
+- U1. Use [theme tokens](docs/structure/ui-theming.md#theme) from `src/styles.css` for backgrounds, text and borders.
   They support opacity modifiers.
-- U2. Add user-visible strings to `src/lang/en.ts` and import `{ language }` from `src/lang`. Follow
-  [UX copy and glossary](docs/ux-copy.md); see [languages](docs/structure/settings-i18n.md#languages).
-- U3. Use `src/ts/alert.ts` helpers for errors and confirmations.
-- U4. Screen actions change stores. The router applies URLs and mirrors settled state into history. Resolve characters
-  by `selection.characterId` or `selectedCharacter()` and carry stable IDs across awaits. Switch with
-  `selectCharacter(chaId)`, where `null` is home. See [URL routes](docs/structure/app-shell.md#url-routes).
+- U2. Add visible strings to `src/lang/en.ts`. Import `{ language }` from `src/lang`. Follow [UX copy](docs/ux-copy.md)
+  and [languages](docs/structure/settings-i18n.md#languages).
+- U3. Use `src/ts/alert.ts` for errors and confirmations.
+- U4. Change stores and let the [router](docs/structure/app-shell.md#url-routes) mirror settled state. Switch with
+  `selectCharacter(chaId)` (`null` for home). Carry stable IDs across awaits.
+- U5. `selection.characterId` and `selectedCharacter()` identify the head. Display `effectiveCharacter(ref)`. It can
+  fall back to the head when a [pinned card](docs/structure/persistence.md#character-versions) is unavailable. Use
+  `resolveEffectiveCharacter(ref)` before acting.
 
 ### Release
 
 - R1. When the [upstream compatibility release](docs/backlog/upstream-ledger.md) advances, update `version.json`
-  `version` and `appVer` in `src/ts/storage/database.svelte.ts` together. See
-  [release identifiers](docs/structure/build-test-platforms.md#state). Only the owner raises `version.json` `metatron`.
+  `version` and `appVer` in `src/ts/storage/database.svelte.ts` together. Only the owner raises
+  [`metatron`](docs/structure/build-test-platforms.md#state).
 
 ## Choose By Task
 
 ### Chat, models and memory
 
-| Task                                                                                                                                                                                                 | Guide                                                           |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Send, prompt previews and context reports, lore activation/stops, Draft/BTW hooks, slash commands, rerolls, search and inlays                                                                        | [chat-pipeline](docs/structure/chat-pipeline.md)                |
-| OOC questions beside the chat: segments, answer paths, partial answers, pruning, panel actions, toggle settings and `/api/ooc/answer`                                                                | [ooc-session](docs/structure/ooc-session.md)                    |
-| Models, profiles, slots, providers, request interception, retries, streaming, response checks and standalone requests                                                                                | [llm-requests](docs/structure/llm-requests.md)                  |
-| Named API keys and the API Keys tab, credential slots and bindings, write-only credential leaves, auxiliary `/proxy2` operations, output redaction                                                   | [llm-credentials](docs/structure/llm-credentials.md)            |
-| Token counts, tokenizer choice, token-count cache and workers, tokenizer playground                                                                                                                  | [tokenizers](docs/structure/tokenizers.md)                      |
-| Per-chat memory, trim confirmation, SupaMemory, HypaV2/V3, Hanurai and background memory tasks                                                                                                       | [memory](docs/structure/memory.md)                              |
-| Embedding processors, vector cache, embedding credentials, local Transformers.js models and the embedding playground                                                                                 | [embeddings](docs/structure/embeddings.md)                      |
-| Structured Memory store, records, projection, writer, Timeline chapters, Threads and quiet-turn reminders, prompt lanes, receipts and health, panel, lifecycle, rebuild, page tools and page updates | [structured-memory](docs/structure/structured-memory/README.md) |
-| CBS, Markdown, sanitizing, variables, partial edit, code-fence highlighting, display transforms and the server transform service                                                                     | [cbs-rendering](docs/structure/cbs-rendering/README.md)         |
-| Translation providers, translator presets, stored translations and bilingual display                                                                                                                 | [translation](docs/structure/translation.md)                    |
-| TTS, image generation, media compression, auxiliary model selector and media playgrounds                                                                                                             | [media-aux](docs/structure/media-aux.md)                        |
+| Task                                                                                                                       | Guide                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Send, preview, context reports, lore activation and budget stops, Draft/BTW hooks, slash commands, rerolls, search, inlays | [chat-pipeline](docs/structure/chat-pipeline.md)                |
+| OOC questions, answer paths, partials, pruning, toggles, panel and `/api/ooc/answer`                                       | [ooc-session](docs/structure/ooc-session.md)                    |
+| Models, profiles, slots, providers, interception, retries, streaming, response checks, standalone requests                 | [llm-requests](docs/structure/llm-requests.md)                  |
+| API Keys, credential slots and bindings, write-only secrets, auxiliary `/proxy2` requests, redaction                       | [llm-credentials](docs/structure/llm-credentials.md)            |
+| Token counts, tokenizer selection, cache, workers and playground                                                           | [tokenizers](docs/structure/tokenizers.md)                      |
+| Chat memory, trim confirmation, SupaMemory, HypaV2/V3, Hanurai, background tasks                                           | [memory](docs/structure/memory.md)                              |
+| Embedding processors, vector cache, credentials, local Transformers.js models and playground                               | [embeddings](docs/structure/embeddings.md)                      |
+| Structured Memory, Pages, Facts, Relationships, Threads, Timeline, writer, prompt lanes, receipts, rebuild                 | [structured-memory](docs/structure/structured-memory/README.md) |
+| CBS, Markdown, sanitizing, variables, partial edit, code highlighting, display and server transforms                       | [cbs-rendering](docs/structure/cbs-rendering/README.md)         |
+| Translation providers, translator presets, stored translations and bilingual display                                       | [translation](docs/structure/translation.md)                    |
+| TTS, image generation, media compression, auxiliary model selector and media playgrounds                                   | [media-aux](docs/structure/media-aux.md)                        |
 
 ### Client, content and extensions
 
-| Task                                                                                                                                                                                                | Guide                                                            |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Boot, safe boot, window errors, navigation, URL/history, screen stores, flags and hotkeys, home screen and version line                                                                             | [app-shell](docs/structure/app-shell.md)                         |
-| Chat screen layout, composers and their Stop, busy and send-key controls, context meter, message jumps and chat navigation, screenshot export                                                       | [chat-screen](docs/structure/chat-screen.md)                     |
-| Sidebar, chat branches, memo panel, progress window, character catalog sort and favorites, recent chats, folder fold, GUI primitives, popups and theme                                              | [ui-theming](docs/structure/ui-theming.md)                       |
-| Transcript rows, mount hold, reader lock, scroll anchors, message row, message editors, selection and memo actions                                                                                  | [chat-transcript](docs/structure/chat-transcript.md)             |
-| Settings registry, navigation and search, preset pickers, prompt, input hook and request-rule editors, i18n                                                                                         | [settings-i18n](docs/structure/settings-i18n.md)                 |
-| Character cards and trash, archived groups, chat-file import/export, module and persona catalogs, folders, card/module import waits                                                                 | [characters-modules](docs/structure/characters-modules.md)       |
-| Lorebook editor tabs, lore lists and filter, bulk lore actions, chat lore overrides UI                                                                                                              | [lorebook-editor](docs/structure/lorebook-editor.md)             |
-| Asset URLs, thumbnails, Storage cleanup client and previews, signed fetches, asset client, queues and batch codec, the server's asset route, verification, thumbnail cache and asset mark and sweep | [assets](docs/structure/assets.md)                               |
-| globalApi facade, file writers, chat fold, utilities, alerts, toasts, reload and terminal notices and Iris                                                                                          | [global-api](docs/structure/global-api.md)                       |
-| Regex, trigger v2, Lua editors, script engines and server command effects                                                                                                                           | [scripts-triggers](docs/structure/scripts-triggers.md)           |
-| Plugin v3 install and uninstall, sandbox, host API, hooks, providers, permissions and reload                                                                                                        | [plugin-sandbox](docs/structure/plugin-sandbox.md)               |
-| Plugin storage: `pluginStorage`, `getLocalPluginStorage()` and `safeLocalStorage`, write expectations                                                                                               | [plugin-storage](docs/structure/plugin-storage.md)               |
-| Plugin database, character and chat getters and setters, detached chat reads, archived-group filtering and chat-list reconciliation                                                                 | [plugin-data-access](docs/structure/plugin-data-access.md)       |
-| Plugin chat instances: per-chat sandboxes, job hook bindings, instance-local storage keys                                                                                                           | [plugin-chat-instances](docs/structure/plugin-chat-instances.md) |
-| MCP client registry, internal and remote clients, OAuth, tool discovery and dispatch, RisuAccess                                                                                                    | [mcp](docs/structure/mcp.md)                                     |
-| Backup UI and restore selection, upstream format conversion (`server/src/data/upstream/`), Realm download and cancel, creator blocking and settings reports                                         | [backup-sync-hub](docs/structure/backup-sync-hub.md)             |
+| Task                                                                                                       | Guide                                                            |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Boot, safe boot, window errors, navigation, URL/history, stores, flags, hotkeys, home and version          | [app-shell](docs/structure/app-shell.md)                         |
+| Chat layout, composer, Stop and send keys, busy state, context meter, jumps, navigation, screenshot export | [chat-screen](docs/structure/chat-screen.md)                     |
+| Sidebar, branches, memos, progress, catalog sort, favorites, recent chats, folders, GUI, popups, theme     | [ui-theming](docs/structure/ui-theming.md)                       |
+| Transcript rows, mounting, reader lock, scroll anchors, message editing, selection and memo actions        | [chat-transcript](docs/structure/chat-transcript.md)             |
+| Settings registry, navigation, search, presets, prompt editor, input hooks, request rules and i18n         | [settings-i18n](docs/structure/settings-i18n.md)                 |
+| Character cards, versions, merge, trash, archived groups, chat files, modules, personas and imports        | [characters-modules](docs/structure/characters-modules.md)       |
+| Lorebook editor tabs, lists, filters, bulk actions and chat lore overrides                                 | [lorebook-editor](docs/structure/lorebook-editor.md)             |
+| Asset URLs, thumbnails, queues, batch codec, signed loads, verification, mark and sweep, cleanup previews  | [assets](docs/structure/assets.md)                               |
+| `globalApi`, file writers and downloads, chat fold, utilities, alerts, toasts, reload notices and Iris     | [global-api](docs/structure/global-api.md)                       |
+| Regex, trigger v2, Lua editors, script engines and server command effects                                  | [scripts-triggers](docs/structure/scripts-triggers.md)           |
+| Plugin v3 install and uninstall, device switches, sandbox, host API, hooks, providers, permissions, reload | [plugin-sandbox](docs/structure/plugin-sandbox.md)               |
+| `pluginStorage`, `getLocalPluginStorage()`, `safeLocalStorage` and write expectations                      | [plugin-storage](docs/structure/plugin-storage.md)               |
+| Plugin database, character and chat APIs, detached reads, archived groups and chat list reconciliation     | [plugin-data-access](docs/structure/plugin-data-access.md)       |
+| Per-chat plugin sandboxes, job hook bindings and instance-local storage keys                               | [plugin-chat-instances](docs/structure/plugin-chat-instances.md) |
+| MCP registry, internal and remote clients, OAuth, tool discovery, dispatch and RisuAccess                  | [mcp](docs/structure/mcp.md)                                     |
+| Backup UI, restore selection, upstream conversion, Realm downloads, creator blocking, settings reports     | [backup-sync-hub](docs/structure/backup-sync-hub.md)             |
 
 ### Records, synchronization and jobs
 
-| Task                                                                                                                                                                                                                  | Guide                                                  |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| Persisted fields, records, settings views and field ownership                                                                                                                                                         | [persistence](docs/structure/persistence.md)           |
-| Stored chat fields, chat bindings, chat toggles and message fields                                                                                                                                                    | [chat-metadata](docs/structure/chat-metadata.md)       |
-| Boot cache, save entry points and loop, batches, conflicts, merges, credential writes, tab side of plugin uninstall and transport                                                                                     | [resource-sync](docs/structure/resource-sync.md)       |
-| Tab feed connection, incoming records and chats, generation progress, feed locks and restore halt                                                                                                                     | [live-updates](docs/structure/live-updates.md)         |
-| Tab chat writes, chat loading and windows, chat creates and deletes, the trash mark and active lists, memos, editor drafts across remounts, job hydration                                                             | [chat-store](docs/structure/chat-store.md)             |
-| Chat checkpoints (save, list, load) and their dialog, chat trash requests (trash, restore, permanent delete), restore floor on the client                                                                             | [chat-checkpoints](docs/structure/chat-checkpoints.md) |
-| Draft journal, composer rows, boot recovery and recovery drafts                                                                                                                                                       | [draft-recovery](docs/structure/draft-recovery.md)     |
-| Tab fetch and proxy, keyed auxiliary requests (`auxFetch`), upgrade notice, this tab's request log and its redaction, generation socket, follow and recovery, device handoff, remote send and host commands, Web Push | [network-jobs](docs/structure/network-jobs.md)         |
-| Durable request history, job stage timing, checked failures, push, remote send and reload diagnostics, opt-in browser log and traffic meter, reports and support shares                                               | [diagnostics](docs/structure/diagnostics.md)           |
+| Task                                                                                                        | Guide                                                  |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| Persisted fields, record ownership, settings views and effective characters for pinned chats                | [persistence](docs/structure/persistence.md)           |
+| Chat and message fields, chat bindings, version picker and toggles                                          | [chat-metadata](docs/structure/chat-metadata.md)       |
+| Boot cache, saves, batches, conflicts, merges, credential writes, plugin uninstall and transport            | [resource-sync](docs/structure/resource-sync.md)       |
+| Tab feed, incoming records and chats, generation progress, feed locks and restore halt                      | [live-updates](docs/structure/live-updates.md)         |
+| Tab chat loading, windows, edits, creates, trash, active lists, memos, editor drafts and job hydration      | [chat-store](docs/structure/chat-store.md)             |
+| Checkpoint saves, dialog and loads, trash and restore requests, permanent deletion and restore floor        | [chat-checkpoints](docs/structure/chat-checkpoints.md) |
+| Draft journal, composer rows, boot recovery and recovery drafts                                             | [draft-recovery](docs/structure/draft-recovery.md)     |
+| Tab proxy, `auxFetch`, request log, upgrades, job socket and recovery, handoff, remote send, host, Web Push | [network-jobs](docs/structure/network-jobs.md)         |
+| Request history, timing, failures, push, remote send, reloads, browser log, traffic, reports and shares     | [diagnostics](docs/structure/diagnostics.md)           |
 
 ### Server, build and repository tools
 
-| Task                                                                                                                                                                           | Guide                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| Hono process and routes, auth, static serving, storage routes, durable file writes, proxy, remote command relay, push, storage health scan, log level, Docker and deploy files | [self-host-server](docs/structure/self-host-server.md)         |
-| Server resource store, normalization, server chat writes, chat tables and stored memos, message search, chat and character trash and checkpoints                               | [server-resources](docs/structure/server-resources.md)         |
-| Chat history: dated captures of each chat, the timed pass and cleanup, captures before a loss, routes, capture dialog, Storage panel and history file                          | [chat-history](docs/structure/chat-history.md)                 |
-| Server snapshots, restore, version-2 backups, upstream backup transfers and workers, module, CharX and Realm imports                                                           | [server-backups](docs/structure/server-backups.md)             |
-| Generation jobs, receipts and owner/viewer controls, prompt assembly, reply persistence, plugin callbacks, completion push holds, LLM and token routes                         | [server-generation](docs/structure/server-generation.md)       |
-| Server live-update socket, hello, frame admission, chat entries and publication budget                                                                                         | [live-update-feed](docs/structure/live-update-feed.md)         |
-| Build and dev runners, headless host CLI, send timing probe, docs scripts (`check:docs`, `docs:*`), worker/PWA, upstream checks, CI and releases                               | [build-test-platforms](docs/structure/build-test-platforms.md) |
-| Test wrapper and one-sided gate, Vitest config, test inventory and file-size budgets, slow tests, mock factories, network guard                                                | [test-harness](docs/structure/test-harness.md)                 |
-| Playwright spec selection, browser stack and fixtures, two-client checks, browser check and measurement scripts                                                                | [playwright-harness](docs/structure/playwright-harness.md)     |
-| Guide edit rules, path ownership rules, fact ledgers, size limits and issue placement                                                                                          | [Doc Maintenance](docs/structure/README.md)                    |
+| Task                                                                                                        | Guide                                                          |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Hono, auth, static files, storage, durable writes, proxy, command relay, push, health, logging and Docker   | [self-host-server](docs/structure/self-host-server.md)         |
+| Resource store, normalization, chat writes, memos, search, trash, checkpoints and character versions        | [server-resources](docs/structure/server-resources.md)         |
+| Dated chat captures, scheduling, cleanup, pre-loss captures, routes, dialog, Storage and history files      | [chat-history](docs/structure/chat-history.md)                 |
+| Server snapshots, restore, v2 and upstream backup transfers, workers, module, CharX and Realm imports       | [server-backups](docs/structure/server-backups.md)             |
+| Generation jobs, receipts, owner/viewer controls, prompts, reply writes, callbacks, push holds, LLM, tokens | [server-generation](docs/structure/server-generation.md)       |
+| Server live-update socket, hello, frame admission, chat entries and publication budget                      | [live-update-feed](docs/structure/live-update-feed.md)         |
+| Build, dev, headless host, send probe, `check:docs`, `docs:*`, worker/PWA, upstream checks, CI and releases | [build-test-platforms](docs/structure/build-test-platforms.md) |
+| Test wrapper, gate, Vitest, inventory, file budgets, slow tests, mock factories and network guard           | [test-harness](docs/structure/test-harness.md)                 |
+| Playwright selection, stack, fixtures, two-client checks, browser checks and measurements                   | [playwright-harness](docs/structure/playwright-harness.md)     |
+| Guide edits, ownership rules, fact ledgers, size limits, audits and issue placement                         | [Doc Maintenance](docs/structure/README.md)                    |
 
 For unfinished work, see [active plans](docs/plan/README.md). Completed plans and retrieval commands are in the
 [archive](docs/archived-plan/README.md).
 
 ## Path Ownership
 
-`pnpm docs:owner <path>...` prints the first matching guide in `docs/structure/ownership.json`. For shared files it also
-names the other guides and their parts. It accepts planned paths. Vitest files route to the area they exercise; `e2e/`
-specs and browser harnesses route to playwright-harness. `pnpm check:changed` reports the owners of changed paths.
+`pnpm docs:owner <path>...` prints the first matching guide in [ownership.json](docs/structure/ownership.json) plus the
+other guides and their parts for a shared path. Planned paths work too. Check that a path exists separately. Vitest
+files follow their area. Browser harnesses and `e2e/` specs route to
+[playwright-harness](docs/structure/playwright-harness.md). `pnpm check:changed` lists the owners of changed paths.
 
 Search-excluded payloads in `.ignore` are `server/assets/token/`, `public/plugin_start.7z`, `src/etc/docs/`, and
 `src/ts/rpack/`. For intentional searches of these paths, follow [AGENTS.md](AGENTS.md).
@@ -227,8 +230,9 @@ Search-excluded payloads in `.ignore` are `server/assets/token/`, `public/plugin
   addressed by a logical key such as `assets/<hash>.<ext>`, read and written through asset helpers.
 - **Realm / Hub** is the card service reached through the GET-only `/hub-proxy`. **Iris** is the built-in assistant
   using RisuAccess MCP tools.
-- A **chat binding** is the chat's saved prompt preset, model preset and persona selection. See
-  [chat binding](docs/structure/chat-metadata.md#chat-binding).
+- A [chat binding](docs/structure/chat-metadata.md#chat-binding) selects the prompt preset, model preset and persona. A
+  **character version pin** selects a saved card. An unpinned chat follows the current card (**head**). A
+  [chat store pin](docs/structure/chat-store.md#pins-and-eviction) keeps loaded chat data in the tab during work.
 - A **generation job** runs on the server. Its **owner** tab answers the job's browser callbacks, such as plugin
   providers, hooks and tools, and a **handoff** moves that role to another tab. See
   [generation channels](docs/structure/server-generation.md#generation-channels).
@@ -245,8 +249,8 @@ Search-excluded payloads in `.ignore` are `server/assets/token/`, `public/plugin
 
 ## Doc Maintenance
 
-For the guide outline, size limits, fact-ledger checks, and issue inbox, see
-[Doc Maintenance](docs/structure/README.md).
+See [Doc Maintenance](docs/structure/README.md) for the outline, size limits, fact ledger and issue inbox. Use
+[verification passes](docs/structure/README.md#verification-passes) to choose and record the next review.
 
-Last full audit on 2026-12-05 covered this index, Doc Maintenance and all 58 guides at `43c64555c`.
-[Audit report](docs/reports/audits/guides/structure-audit-2026-12-05.md).
+Last full audit on 2026-12-12 covered this index, Doc Maintenance and all 59 guides at `eada9df93`.
+[Audit report](docs/reports/audits/guides/structure-audit-2026-12-12.md).

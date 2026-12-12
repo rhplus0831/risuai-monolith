@@ -2,9 +2,8 @@
 
 ## Scope
 
-- Owns a chat's rebuild, fresh rebuild, and backfill: a run from its plan to its swap, the staged tables, what a rebuild
-  keeps of a person's work and a fresh rebuild discards, the lock a run puts on the chat, and the cost preview that
-  rebuild, backfill, and record now share.
+- Owns Rebuild (`rebuild`), Start over (`fresh`) and Fill gaps (`backfill`), staging, the swap, the chat lock and the
+  cost preview shared with Record now.
 - Start with `rebuildPlan` for transcript selection, `rebuildWork` for execution and `rebuildChanges` for the swap. The
   [writer](writer.md) owns each recording, the [memory task service](../memory.md#background-memory-task) owns task
   admission, and [server resources](../server-resources.md) owns snapshots and transactions.
@@ -12,8 +11,9 @@
 ## Files
 
 - `server/src/prompt/memory/structured/rebuild.ts`: `rebuildPlan` and `rebuildWindow` select sources, `rebuildSeed` and
-  `rebuildChanges` govern preservation, `backfillFolds` attaches sources, and `rebuildStore` adapts the writer.
-  `memoryWorkCost` previews work and `runMemoryRebuild` starts or resumes it.
+  `rebuildChanges` govern preservation (see `rebuiltFacts` and `backfilledFacts` for facts), `backfillFolds` attaches
+  sources, and `rebuildStore` adapts the writer. `memoryWorkCost` previews work and `runMemoryRebuild` starts or resumes
+  it.
 - `server/src/prompt/memory/memoryTasks.ts`: rebuild task execution and chaining; `createMemoryTasks`' rebuild comments,
   `rebuildWork`, `rebuildOpen`, `commitOfRebuild`, `commitRebuildFlush`, `swapRebuild`, `noteRebuildStop`.
 - `server/src/data/memoryStore.ts`: `MEMORY_STAGED_TABLES`, the shared `createRecordSet` write path, and the
@@ -21,7 +21,7 @@
   [store](store.md).
 - `server/src/data/chatStore.ts`: rebuild schema; `MEMORY_REBUILD_TABLES_SQL`, `CHAT_OPEN_SCHEMA_SQL`.
 - `server/src/data/resourceStore.ts`: rebuild transaction boundary and staged writer access; `store.memory.rebuild`,
-  `staged`, `rebuilding`. Owner: [server resources](../server-resources.md).
+  `staged`, `rebuilding` and `versionChangeHeld`. Owner: [server resources](../server-resources.md).
 - `shared/structuredMemory.ts`: rebuild and cost contracts; `STRUCTURED_MEMORY_REBUILD_MODES`,
   `StructuredMemoryRebuild`, `StructuredMemoryCostAnswer`, `StructuredMemoryAbandonAnswer`, `memoryCostTokens`,
   `MEMORY_CALL_OVERHEAD_TOKENS`, `structuredMemoryWriterLanguage`.
@@ -40,7 +40,8 @@
 - `server/src/routes/generations.ts` parses the rebuild command in `parseCommand`. `server/src/jobs/commandRunner.ts`
   dispatches it in `createGenerationRunner`.
 - `server/src/jobs/generationJobs.ts`: run-based job lock; `rebuildLocks`, `memoryRebuilding`.
-- `server/src/app.ts`: rebuild route and checkpoint-load fences; `fenced`, `chatHeld`, `loadLocked`.
+- `server/src/app.ts` wires `fenced` and `chatHeld` for the memory routes and `loadLocked` for
+  `server/src/data/checkpointService.ts`.
 - `server/src/prompt/memory/structured/recordJob.ts`: shared command admission; `admitRecord`. Owner:
   [writer](writer.md).
 - `server/src/prompt/memory/structured/reconcile.ts`: rebuild's message-change reaction; `reconcileMessageChanges`.
@@ -55,36 +56,36 @@
 
 ### A run
 
-A run is a persisted row, outliving tasks and processes. The Structured Memory writer task kind works it through
-`rebuildWork`, with records in its own staged tables until [the one live write](#the-swap).
+The run row outlives its tasks and the server process. `rebuildWork` uses the Structured Memory task kind with separate
+staging tables until [the swap](#the-swap).
 
-1. The tab's `pressMemoryRebuild` or `pressMemoryRebuildResume` submits `memoryRebuild`. Generation admission refuses
-   trashed chats and archived groups before dispatch. `runMemoryRebuild` owns start and resume checks, including the
-   live adoption hold through `admitRecord`.
-2. `store.memory.rebuild.begin` and `MemoryTaskService.rebuild` share one synchronous step. Refusing the queue removes a
-   run created by that press. The job's `done` acknowledges the queue; recording starts on a later turn. The writer gets
-   `rebuildStore`, so its reads, writes, and [failed-window replay](writer.md#a-writer-run) use staged records.
-3. `rebuildStore` advances the cursor in the same write as a `recorded` run that passes `isWriterRun`. Auxiliary runs
-   leave the cursor in place. `commitOfRebuild` calls `commitWindow`, which checks the live adoption hold. The task
-   service owns window ceilings, explicit advances for empty windows, chaining, and stops.
-4. Chaining reuses the task input, and `startChecks` stops it on a settings fingerprint mismatch. Resume uses current
-   settings with the stored plan. Staged windows use the [batching rules](page-updates.md#deferring-page-updates), with
-   rebuild and fresh ignoring the important-event override. At the cursor's end, the task flushes eligible staged events
-   and finishes section compaction before the swap.
+1. `pressMemoryRebuild` or `pressMemoryRebuildResume` submits `memoryRebuild`.
+   [Generation admission](../server-generation.md#generation-admission) refuses trashed chats and archived groups.
+   `runMemoryRebuild` applies `admitRecord` (including the adoption hold) and requires a task service, no queued or
+   running task and a model path that can run without the tab.
+2. `store.memory.rebuild.begin` and `MemoryTaskService.rebuild` share one synchronous step. A queue refusal removes a
+   just-created run but leaves a resumed run intact. Job `done` acknowledges the queue. Recording starts on a later
+   turn. `rebuildStore` directs reads, writes and [failed-window replay](writer.md#a-writer-run) to staging.
+3. `commitOfRebuild` uses `commitWindow` to check live evidence and adoption. `rebuildStore` advances the cursor with
+   each `recorded` run passing `isWriterRun`. Auxiliary runs leave it alone. Unreadable windows advance separately
+   without spending a call.
+4. At `maxWriterWindows` or half the task deadline, unfinished work queues again with the same input. `startChecks`
+   rejects a changed settings fingerprint. Resume takes current settings with the stored plan. Rebuild and fresh use
+   [batching](page-updates.md#deferring-page-updates) without the important-event override. The task flushes eligible
+   staged events and finishes compaction before swap.
 
-`DELETE /api/memory/tasks/...` pauses the task and keeps the run. Every persisted rebuild has an opaque `runId`,
-retained across restart and resume. The panel's `abandonStructuredMemoryRebuild` sends the `runId` captured before
-confirmation to `POST .../rebuild/abandon`; a replacement run returns 409 `changed` without cancelling its task or
-deleting staging, and a matching run cancels and clears staging in one synchronous step. Its comment owns refusals and
-no-run behavior.
+`DELETE /api/memory/tasks/...` pauses work and leaves the run. Its opaque `runId` survives restart and resume.
+`abandonStructuredMemoryRebuild` sends the ID captured before confirmation to `POST .../rebuild/abandon`. A different
+run returns 409 `changed`. A missing run returns `abandoned: false`. Neither cancels a task. A match cancels and clears
+staging synchronously unless a job holds the chat or the chat is trashed.
 
-The panel uses the run from contents in addition to the tab's task fence. Its run row (`data-memory-rebuild`) is never
-hidden behind the status count, and the offer (`data-memory-rebuild-offer`) is in the Settings tab only while no run
-exists. It rereads contents when a known run's task ends and after a successful abandon. `/threads` rounds also carry
-rebuild status for revision-bound reminder actions.
+The panel combines contents and the tab's task fence. The status count never hides the run row (`data-memory-rebuild`).
+After loading contents, Settings shows `data-memory-rebuild-offer` when no adoption choice is pending and no run exists.
+The panel rereads contents when a known run's task ends and after abandon. Both `/threads` and `/facts` rounds include
+rebuild status.
 
-Run-specific controls use the mode in `StructuredMemoryRebuildMode`. The job refusal `memoryRebuilding` has no run
-details, so its localized message names all three modes.
+Run controls use `StructuredMemoryRebuildMode`. The `memoryRebuilding` refusal lacks run details, so its localized
+message names all three modes.
 
 ### The plan
 
@@ -109,54 +110,58 @@ abandoned.
 
 ### What a rebuild keeps
 
-`rebuildSeed` supplies pages and threads before the writer starts. `seededPage` owns page choices and marked sections,
-including the [reshaped mark](pages.md#what-a-merge-or-split-does-to-history). Marked entries and their history also
-survive; `rebuildSeed` includes retained relationship `target.pageId` targets (`target.kind === "page"`) and linked
-entry/thread pages in `namedPages` so protected entries keep usable links and unmarked targets survive. Stable page ids
-let writer patches address the seeded records. Events are never seeded. `rebuildChanges` compares live records at the
-swap, so a retraction during the run counts. `swappedEvent` owns the transfer of corrected wording, trust marks and
-adoption lineage, including lineage through a retracted overlap. Corrected title and summary cross verbatim; several
-overlapping corrections are joined in live storage order, so writer length targets never shorten a person's text.
+A regular rebuild starts with `rebuildSeed` and no events. `rebuildChanges` checks live records again at swap, so a
+retraction during the run counts.
 
-At the swap, `restoreMarkedRows` matches each staged row by id or by key (slot and label for entries, target for
-relationships). If these identify different marked rows, the first in live order wins. Unmatched marked rows follow in
-live order. After restoring marked entries, `withMarkedSections` drops the oldest unmarked staged entries and their
-history when necessary to stay within `entriesPerPage`, and drops stale legacy `relationships` sections and legacy
-history whenever structured relationships exist while protecting locked legacy sections and leaving `note` pages
-untouched. Retained marked entries are never discarded for capacity.
+- **Pages.** `seededPage` keeps chosen identities, marked sections, entries and relationships with their history.
+  [Reshaped pages](pages.md#what-a-merge-or-split-does-to-history) keep all of them. Protected links keep page IDs
+  usable. `namedPages` includes relationship `target.pageId` (`target.kind === "page"`), entry targets, retained
+  threads' `who` and retained facts' holders and subjects.
+- **Entries and relationships.** `restoreMarkedRows` matches ID or key (slot and label for entries, target for
+  relationships), taking the first live mark on disagreement. Unmatched marks follow in live order. `withMarkedSections`
+  meets `entriesPerPage` by dropping the oldest unmarked staged entries and their history. Structured relationships
+  supersede legacy `relationships` sections and history, except locked legacy sections. The rule leaves `note` pages
+  alone.
+- **Threads.** The seed includes threads without `openedBy` and those a retained entry names by `targetThreadId`, with
+  their [reminder answers](threads.md#state). The writer must regenerate unlinked automatic threads. The swap installs
+  staged threads.
+- **Facts.** Locked, `userCorrected` and provenance-free facts enter the seed. `rebuiltFacts` protects locked facts and
+  restores corrected text, subject and marks while merging holders and evidence. It removes replaced event IDs from
+  provenance and holder `sinceEventId` and flags newly unsupported facts. The swap removes live facts absent from the
+  result.
+- **Events.** `swappedEvent` carries trust marks from overlapping unretracted events. It joins corrected titles and
+  summaries verbatim in live storage order, without writer length limits. One correction can also carry its story time.
+  Adoption lineage crosses even a retracted overlap.
+- **Chapters.** The swap remaps members by shared sources and keeps old synopsis marks. Changed or unmatched members
+  read stale. Chapters with no live member disappear. Backfill keeps chapters, though a fold can change placement and
+  `memoryChapterOutOfDate` can flag reordered members. `chapterAuto` runs only after ordinary detached recording.
 
-`rebuildSeed` keeps threads without `openedBy` and threads linked by retained entries, including their stored reminder
-answers and the ids of the pages their `who` names. Other threads with `openedBy` lose those answers at the swap. A
-fresh rebuild removes all old threads and their answers. See [reminder state](threads.md#state).
+Rebuild and backfill skip staged copies of pages now in live trash, including pages trashed by
+[confirmed deletion](lifecycle.md#retraction-and-edits) after seeding.
 
-Stored HypaV3 summaries keep their [reset path](projection.md#the-reset). The live store's write preserves an adoption
-decline. `rebuildChanges` carries adoption lineage into a fresh rebuild so the summaries stay resettable.
+Start over (`fresh`) seeds nothing. Its swap replaces events, pages, threads and facts, including personal edits, and
+clears page trash and chapters. It retains adoption lineage, the live adoption decline and the Log. Stored HypaV3
+summaries keep their [reset path](projection.md#the-reset).
 
-When Start over's preview finds no call, `pressMemoryClear` reads contents for the revision and asks if there are pages,
-trashed pages, events, or threads to remove. It calls [the clear route](records.md#the-clear-route) instead of a command
-job. `rebuildChanges` requires a staged event for an ordinary or fresh rebuild to swap.
-
-A fresh rebuild (`fresh`, the panel's Start over) seeds an empty record set. Its completed swap removes old records and
-page trash. A regular rebuild and a backfill skip staged pages whose ids appear in live page trash at the swap. This
-keeps the stored page and its marks intact when a [confirmed delete](lifecycle.md#retraction-and-edits) trashes a page
-after the run seeds it. See `rebuildChanges` for the write sets.
-
-During a run, chapters change only at a completed [swap](#the-swap). A rebuild's swap remaps the members of replaced
-events onto the staged events that cite the same sources and keeps the old synopsis marks, so a changed or unmatched
-member reads stale. A chapter left with no live member goes. Fresh deletes every chapter and backfill keeps them. A fold
-can change event placement without changing event ids or text. Timeline's `memoryChapterOutOfDate` can then flag a
-chapter whose member order changed. The `chapterAuto` follow-up runs only after ordinary detached recording.
+Regular and fresh swaps require a staged event. If Start over previews zero calls, `pressMemoryClear` reads the revision
+and asks before removing pages, page trash, events, threads or facts via [the clear route](records.md#the-clear-route).
+No model job runs.
 
 ### Backfill
 
-An uncited greeting can be the only planned window and still start a backfill if an eligible anchored message remains.
-See `rebuildPlan` for its placement and [the cost preview](#the-cost-preview) for how it is counted.
+Backfill starts from live pages without threads, facts or events. An uncited greeting can form the only window if an
+eligible anchored message remains. See `rebuildPlan` for placement and [cost preview](#the-cost-preview) for counting.
 
-Backfill can plan uncovered user messages whose replies are already recorded. With `omitUserMessages`, a user-only
-window advances without a model call and the swap can fold those anchors into live events. `rebuildWork` supplies the
-live page ids as `historical.frozenPages` for each task. The staged writer's `historicalAnalysis`,
-`withoutFrozenTargets` and `commitPages` leave existing pages, their links, the scene and threads alone while adding
-events and new pages. Historical windows patch their own targets and never defer.
+An uncited user message can enter the plan even when its reply is recorded. With `omitUserMessages` a user-only window
+advances without a call. The swap can fold those anchors into live events.
+
+`rebuildWork` supplies live page IDs as `historical.frozenPages` per task. `historicalAnalysis`, `withoutFrozenTargets`
+and `commitPages` preserve existing pages, links, scene and threads while adding events and new pages. Historical
+windows patch their own targets without deferral.
+
+At swap `backfilledFacts` matches staged facts by ID or normalized text and redirects event `factId` references. It adds
+unmatched facts and skips locked matches. Others keep their wording and marks but can gain evidence, holders, common
+visibility and a newer timestamp. Restored support clears `unsupported`.
 
 ### The swap
 
@@ -195,40 +200,46 @@ live records and their revision alone.
 
 ### During a run
 
-The lock is the run row, lasting until a completed resume or abandon. Job admission is the chokepoint: a stopped run's
-send could write live records through a gap run or hand-off that the swap would lose. The fences span
-`server/src/jobs/generationJobs.ts`, `server/src/app.ts`, the writer's commit and the store's `rebuilding` read.
+The run row holds the lock even between tasks. A send on a stopped run could record a gap or hand off work that the swap
+would lose. Two checks guard different operations.
 
-| During a run                                        | What happens                                                                                                |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Send, continue, commands other than `memoryRebuild` | Admission refuses 409 `memoryRebuilding` while the chat selects Structured Memory                           |
-| Preview                                             | Allowed: no write                                                                                           |
-| `memoryRebuild`                                     | Reaches admission; an existing run requires resume                                                          |
-| Memory write routes, inherit into this chat         | 409 `fenced`: each write route of `registerStructuredMemoryRoutes` but `rebuild/abandon` checks it          |
-| Inherit from, chat file, checkpoint save            | Allowed: reads live records                                                                                 |
-| Checkpoint load                                     | Refused as `generating` via `loadLocked`; `busy` would also bar saves                                       |
-| Move chat to trash                                  | Invalidates the task and preserves the run and its resume flag. Generation and abandon refuse while trashed |
-| Permanent chat deletion or purge                    | `invalidate` ends the task. The chat cascade removes the run and staging                                    |
-| Whole-chat replace                                  | Task ends; `noteSourceReplaced` drops staging and prevents resume; abandon still works                      |
-| Message edit or confirmed delete                    | `reconcileMessageChanges` reacts on live records, then staging                                              |
-| In-flight window's source changed                   | Stops `windowChanged`; resume rereads that window                                                           |
-| Live writer past admission                          | `commitWindow` refuses `windowChanged`; staged `rebuildStore` reports no run                                |
-| Algorithm switched away                             | `rebuilding` releases job/load locks; run waits for the panel to return                                     |
-| Maintenance, shutdown, restart                      | Task ends, run stays; no automatic resume or startup scan                                                   |
-| Snapshot restore                                    | `DELETE FROM chats` cascades the run away; the install also clears orphan staged rows                       |
+- **Algorithm-dependent lock.** `rebuilding` reads the stored mode and the Legacy fallback. While the chat selects
+  Structured Memory, `rebuildLocks` in `server/src/jobs/generationJobs.ts` refuses send, continue, reroll and all
+  commands except `memoryRebuild` with 409 `memoryRebuilding`. An existing run requires resume.
+- **Run presence.** `fenced` in `server/src/app.ts` checks `status` regardless of algorithm. Memory mutations via
+  `registerStructuredMemoryRoutes`, including inheritance into this chat, return 409 `fenced` except for
+  `rebuild/abandon`. An admitted live writer meets `windowChanged` at `commitWindow`. The staged `rebuildStore` reports
+  no run to its own writer.
 
-The job and checkpoint-load lock follows `rebuilding`, which uses the chat's stored mode and the global fallback for
-Legacy chats. A detached task checks the current algorithm in `rebuildOpen` at window, commit, advance, chain, and swap
-boundaries. A switch away ends the task with `notStructuredMemory` and leaves the run. Memory mutation routes use
-`status` so they still fence it. A checkpoint load allowed after the switch marks the run's source replaced, leaving
-only abandon.
+**Previews and copies**
+
+- `preview` and `previewPrompt` bypass the rebuild lock. Neither runs the Structured Memory writer. Ordinary previews
+  can still apply [start triggers](../server-generation.md#prompt-job-execution).
+- Checkpoint save, chat file export and inheritance from this chat read live records. Checkpoint load checks
+  `loadLocked` (`rebuilding`) and refuses as `generating`. Using `busy` for rebuilds would also bar saves.
+- Card merge and activation check `versionChangeHeld` across each affected character's chats, even trashed ones. Any
+  `rebuilding` chat blocks the change as `generating`.
+
+**Changes and recovery**
+
+- Switching away releases algorithm-dependent locks. `rebuildOpen` rechecks at window, commit, advance, chain and swap
+  boundaries. A mismatch ends work with `notStructuredMemory` and preserves the run.
+- A whole-chat replace, including a checkpoint load after switching away, ends the task. `noteSourceReplaced` drops
+  staging and leaves only abandon available.
+- Message edits and confirmed deletes reach `reconcileMessageChanges` on live records and then staging. A changed source
+  during recording stops the window with `windowChanged`. Resume rereads it.
+- Moving to trash invalidates the task but preserves the run and its resume flag. Generation and abandon refuse while
+  trashed. Permanent deletion or purge ends the task through `invalidate` and cascades to run and staging.
+- Maintenance, shutdown or restart stops work. The run survives without startup scan or automatic resume. Snapshot
+  restore cascades through `DELETE FROM chats` and explicitly clears orphan staging rows.
 
 ### The cost preview
 
 `readStructuredMemoryCost` calls `GET .../cost`. The route uses `memoryWorkCost` and returns
 `StructuredMemoryCostAnswer` without writing. `rebuildCost` supplies the synchronous preview for all three rebuild modes
 and is also called in [the clear route](records.md#the-clear-route)'s write step. The route owns query admission and
-`memoryCostTokens` owns the estimate for analysis input.
+`memoryCostTokens` estimates analysis input as total UTF-8 bytes divided by three, rounded up, plus
+`MEMORY_CALL_OVERHEAD_TOKENS` per call.
 
 `rebuildCost` includes the greeting's bytes in any window that cites it. Record now's `windowsCost` includes greeting
 bytes only for a greeting-only window. Both count such a window as one call and zero messages, so the confirmation
@@ -238,16 +249,21 @@ includes a greeting repair's call.
 shows the preset's grouping limits. These planning settings stay outside the settings fingerprint and affect new plans,
 leaving a persisted plan unchanged.
 
-A backfill preview with `omitUserMessages` on also returns possible `folds` from stored event status. The swap
-reconciles those targets against the chat. `pressMemoryRebuild` and `pressMemoryRecord` own confirmation thresholds and
-cadence conversion. The server accepts `turns` 1 or 2 without checking cadence.
+The server accepts `turns` 1 or 2 without checking cadence. An unreadable preview prompts at unknown cost.
+
+- `pressMemoryRebuild` asks for one turn with `everyTurn`, otherwise two. It confirms even one call. With
+  `omitUserMessages` a backfill preview counts possible `folds` by stored status. The swap reconciles targets against
+  the chat. A fold-only confirmation omits model cost. Zero calls and folds means no work except
+  [Start over](#what-a-rebuild-keeps).
+- `pressMemoryRecord` asks before two or more calls. `recordTurns` uses two turns for token cadence and `everyK` above
+  one, otherwise one. The preview stops at `maxWriterWindows`.
 
 ### The language change
 
-The writer's `openRun` stores `language`; the contents route reads the newest `recorded` run's language as
-`recordedLanguage`. The panel's `languageChange` compares it with `structuredMemoryWriterLanguage` and warns beside the
-rebuild buttons in Settings; outside Settings a status row (`data-memory-language-notice`) says so and opens Settings.
-The comparison starts no work; a person must press. The panel owns the no-language case.
+`openRun` captures `language`. The contents route returns `recordedLanguage` from the newest `recorded` writer run,
+ignoring auxiliary runs. The panel's `languageChange` compares it with `structuredMemoryWriterLanguage`. With the
+rebuild offer available, a difference warns in Settings or adds a status row (`data-memory-language-notice`) opening
+Settings. Missing recorded language suppresses the warning. Only a press starts work.
 
 ## State
 
@@ -281,24 +297,27 @@ The comparison starts no work; a person must press. The panel owns the no-langua
 
 ## Recipes
 
-- A new mark on a record: add it to `sectionMarked` or `swappedEvent`, and to `seededPage` if it is a page's.
+- For a new mark check `sectionMarked`, `relationshipMarked` or `swappedEvent`, plus `seededPage` for pages and
+  `rebuildSeed`, `rebuiltFacts` and `backfilledFacts` for facts.
 - A new record kind: add it to `MEMORY_STAGED_TABLES` and `MEMORY_REBUILD_TABLES_SQL` beside `MEMORY_TABLES`, and decide
   in `rebuildChanges` whether a run replaces it.
 - A new path that writes live memory: refuse it in `fenced` or at job admission, or a swap loses what it wrote.
 
 ## Tests
 
-- `structured/rebuild.test.ts` drives planning, preservation, folds, and cost calculations on plain records.
+- `server/src/prompt/memory/structured/rebuild.test.ts` exercises planning, preservation, folds and cost calculations.
+  `entries.test.ts` covers entry retention.
 - `memoryStore.history.test.ts` uses a real SQLite file to check staging, cursor advances, rollback, reopen, and
   snapshots.
-- `memoryTasks*.test.ts` uses the real store with a scripted provider. A new service over the same store stands in for a
-  restart.
+- `memoryTasks.rebuild.test.ts` uses the real store with a scripted provider. A new service over the same store stands
+  in for a restart.
 - `structuredMemoryRoutes*.test.ts` drives the routes, the lock, the fence, the command's admission, and the reaction to
   a chat write on a real app.
-- `StructuredMemoryPanel*.test.ts` and `MemoryReceiptLine.svelte.test.ts` drive the controls and presses.
+- `characterVersions.test.ts` checks activation and merge refusal, including a rebuild on a trashed chat.
+- `StructuredMemoryPanel.records.test.ts` and `MemoryReceiptLine.svelte.test.ts` drive the controls and presses.
   `src/ts/process/structuredMemory.test.ts` scripts `authFetch` at the client transport boundary.
 - Focused command
-  `pnpm --silent test:agent rebuild memoryStore memoryTasks structuredMemoryRoutes StructuredMemoryPanel MemoryReceiptLine src/ts/process/structuredMemory.test.ts`.
+  `pnpm --silent test:agent rebuild server/src/prompt/memory/structured/entries.test.ts memoryStore memoryTasks structuredMemoryRoutes characterVersions StructuredMemoryPanel MemoryReceiptLine src/ts/process/structuredMemory.test.ts`.
   No `slow` or `e2e` membership of its own.
 - Not tested: a real browser or a real provider; `firstMessageDisabled` in a rebuild's plan, window check, cost or swap.
 
@@ -311,23 +330,22 @@ Decisions: Structured Memory slice 6b, archive, unless an entry names another.
 - A staged event that is stale or marked for re-record waits through the pre-swap flush and keeps its pending field in
   the live records. It takes part once eligible again or is replaced by re-recording. Decision: Structured Memory Writer
   Cost D28.
-
 - A stopped run keeps its lock across restarts while the chat selects Structured Memory. Pausing leaves the run in
   place.
 - Backfill leaves existing pages, the scene, and threads as they stand. See [Backfill](#backfill) for historical writes.
 - A rebuild forgets reverts on sections with no mark: such a section is written anew, its history goes, and the writer
   can propose the change again. Decision: Structured Memory slice 7b, archive.
-- A fresh rebuild forgets everything a person did to the records, and the confirmation says so; it does not touch the
-  chat's stored HypaV3 summaries, which keep their own reset. Decision: owner, 2026-11-09.
-- A person's state change or rename on a writer's thread does not survive a rebuild: only `openedBy` says whose a thread
-  is ([threads](threads.md#limitations)).
+- A fresh rebuild discards personal edits to memory records. Stored HypaV3 summaries keep their own reset. Decision:
+  owner, 2026-11-09.
+- A regular rebuild loses status and rename edits on writer threads unless a retained entry links to them. Decision:
+  [thread retention](threads.md#limitations).
 - Old receipts stay on their messages with their event and run ids. Fill gaps can record a reply while its receipt line
   still says failed. The context meter clears that writer state when [the health read](read.md#the-read-path) returns
   `lastRunFailed: false`.
 - Seeded and carried text stays in its language, and a resume under another language leaves a mix.
 - A pin spreads to every staged event sharing a message or greeting, so an adopted summary's pin reaches all its turns'
   events.
-- The cost preview's `record` mode has no cadence, so `everyK` above 2 overstates calls.
+- The cost preview's `record` mode approximates cadence, so `everyK` above 2 can overstate calls.
 - The analysis input estimate can run high in English and low in Korean. It excludes patches, compaction, and output.
   See the [measured range](../../reports/measurements/server/structured-memory-2026-11-03.md#the-cost-preview).
   Decision: owner, 2026-11-08.

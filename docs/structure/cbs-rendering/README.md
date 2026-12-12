@@ -2,25 +2,26 @@
 
 ## Scope
 
-The shared CBS evaluator serves the tab and server. The tab also renders message Markdown, HTML, styles, assets and
-inlays. Display transforms run on the server's transform service, which the tab calls and whose results both sides
-cache.
+The tab and server share CBS evaluation. The tab renders messages and calls the server for display scripts. Both sides
+cache transform results.
 
 ## Guides
 
-| Task                                                                                                                                                                                | Guide                               |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| CBS functions, host evaluation and limits, variables and toggles, ChatML, editor support                                                                                            | [CBS runtime](runtime.md)           |
-| Message Markdown, sanitizing, streaming, inlays and other assets, shared styles, partial edits and code highlighting                                                                | [Message rendering](display.md)     |
-| Display scripts, the server transform service and its routes, read guards and cache keys, plugin continuations, failures and retries, settled refresh, tab and server result caches | [Display transforms](transforms.md) |
+| Task                                                                                              | Guide                               |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| CBS functions, hosts, limits, variables, toggles, ChatML and Playground docs                      | [CBS runtime](runtime.md)           |
+| Row history, Markdown, sanitizing, streaming, assets, inlays, CSS, partial edits and highlighting | [Message rendering](display.md)     |
+| Display scripts, routes, read guards, caches, plugin continuations, retries and settled refresh   | [Display transforms](transforms.md) |
 
 ## Files
 
-- `shared/cbs/` holds the evaluator, registry and host contract. The static author docs are in `src/etc/airisu.cbs` and
-  the search-excluded `src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs`.
-- `src/ts/parser/parser.svelte.ts` hosts CBS in the tab and renders Markdown. `server/src/jobs/cbsHost.ts` supplies the
-  server host. `src/ts/parser/transformClient.ts` calls `server/src/prompt/transform.ts` through
-  `server/src/routes/transform.ts` for display scripts.
+- `shared/cbs/` holds the evaluator, registry and host contract. The
+  [Playground reference](runtime.md#other-parsers-and-editors) uses the live registry. `src/etc/airisu.cbs` and the
+  search-excluded `src/etc/docs/{cbs_docs,cbs_intro,docs_text}.cbs` are static files.
+- In `src/ts/parser/parser.svelte.ts`, follow [`risuChatParser`](runtime.md#evaluation) for tab evaluation and
+  [`ParseMarkdown`](display.md#display) for rendering. `server/src/jobs/cbsHost.ts` supplies the server host.
+- `src/ts/parser/transformClient.ts` calls `server/src/prompt/transform.ts` through `server/src/routes/transform.ts` for
+  [display scripts](transforms.md#display-transform).
 
 See [scripts and triggers](../scripts-triggers.md) for script execution,
 [chat transcript](../chat-transcript.md#message-row) for row lifetimes, [translation](../translation.md) for bilingual

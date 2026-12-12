@@ -2,110 +2,104 @@
 
 ## Scope
 
-- Resolve the credential a model sends: the credential slot a model accepts, a named API key and its binding, and the
-  provider default keys. Add or change a write-only credential leaf or an auxiliary `/proxy2` operation. Change the
-  secret projection of request output (`redact.ts`) or the API Keys tab. See [credentials](#credentials),
-  [redaction](#redaction) and [key settings pages](#key-settings-pages).
-- Model resolution, preset slots, provider requests and adapters belong to [LLM requests](llm-requests.md). Neighboring
-  owners cover [credential storage](persistence.md), [credential writes](resource-sync.md#credential-writes), the
-  [credential routes](server-resources.md#credential-routes) and the tab's
-  [keyed auxiliary calls](network-jobs.md#auxiliary-credentials).
+- Change [named API keys and bindings](#credentials), provider defaults, write-only fields, auxiliary `/proxy2`
+  operations, [request redaction](#redaction) or the [API Keys tab](#key-settings-pages).
+- Follow [LLM requests](llm-requests.md) for model slots and adapters, [persistence](persistence.md) for records,
+  [resource sync](resource-sync.md#credential-writes) for saves,
+  [server resources](server-resources.md#credential-routes) for credential routes and
+  [network jobs](network-jobs.md#auxiliary-credentials) for tab transport.
 
 ## Files
 
-Each module's rules are in its doc comments (module header, then the named exports); an entry names the path, its role,
-and what to look up.
-
 ### Credentials
 
-- `shared/llm/credentialSlots.ts` `credentialSlotOf`: the named-key type a model accepts, and the provider and model
-  exceptions (`CREDENTIAL_TYPES` in `shared/database.ts`).
-- `CHARACTER_TTS_CREDENTIAL_TYPES` in `shared/llm/credentialSlots.ts` admits OpenAI/custom keys for character speech.
-  `credentialsUsing` includes every character binding, even with speech disabled, in the key deletion confirmation.
-  Values stay in `llmSecrets.credentials.<id>.key`; only the server's `openai-tts-character` row reads them.
-- `shared/llm/credentialBinding.ts` `resolveCredentialBinding`: the one binding decision the tab and the server share,
-  with its refusal reasons in order.
-- `src/ts/model/credentials.ts`: the tab's readers: `credentialFor`, `credentialsAccepted` (the select options),
-  `credentialsUsing` (the delete confirmation), and `credentialStatusFor` (the discovery key gate `keySet` and the
-  refresh identity `keyVersion`).
-- `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts`, `src/ts/model/ollama.ts`: discovery and account fetches with
-  the edited profile through [auxiliary credentials](network-jobs.md#auxiliary-credentials). See the module headers for
-  the keyless NanoGPT and local Ollama paths.
-- `server/src/llm/credentials.ts` `resolveCredential`, `defaultCredentialKey`: the server's resolver over the plaintext
-  keys; refusal messages are `server/src/llm/messages.ts` `errors.credential*`.
-- `shared/llmSecrets.ts` `WRITE_ONLY_KINDS`: the credential leaves, route and merge rules of the write-only `llmSecrets`
-  and auxiliary `secrets` records, with the path codec, `writeSecret`, `maskSecrets` and `secretValues`.
-- `server/src/llm/auxOps.ts` `AUX_OPS`, `planAuxOp`: the `/proxy2` auxiliary operations and their plan; the `planAuxOp`
-  comment owns the profile and character rules. `server/src/app.ts` `auxCredential` (over `resolveCredential`) and
-  `auxRecords` supply its stored inputs.
-- `shared/auxTargets.ts`: the endpoint resolvers of the stored-target rows, shared by the server rows and the tab
-  callers ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
+- `shared/llm/credentialSlots.ts` `credentialSlotOf` maps model IDs and providers to accepted key types
+  (`CREDENTIAL_TYPES` in `shared/database.ts`). `CHARACTER_TTS_CREDENTIAL_TYPES` admits OpenAI and custom keys for
+  character speech. Server adapters choose defaults.
+- `shared/llm/credentialBinding.ts` `resolveCredentialBinding` defines the shared decision and refusal order.
+- `src/ts/model/credentials.ts` provides `credentialFor`, `credentialsAccepted` for select options, `credentialsUsing`
+  for deletion and `credentialStatusFor` for discovery (`keySet` and `keyVersion`).
+- `src/ts/model/openrouter.ts`, `src/ts/model/nanogpt.ts` and `src/ts/model/ollama.ts` handle profile discovery and
+  account reads. See their headers for keyless NanoGPT and local Ollama.
+- `server/src/llm/credentials.ts` supplies `resolveCredential` and `defaultCredentialKey`. Refusals use
+  `server/src/llm/messages.ts` `errors.credential*`.
+- `shared/llmSecrets.ts` `WRITE_ONLY_KINDS` defines write-only leaves, routes and merge rules for `llmSecrets` and
+  `secrets`. See the path codec, `writeSecret`, `maskSecrets` and `secretValues`.
+- `server/src/llm/auxOps.ts` defines `AUX_OPS` and `planAuxOp`. `server/src/app.ts` supplies `auxCredential` and
+  `auxRecords`. `shared/auxTargets.ts` builds stored endpoints for both runtimes.
 
 ### Redaction
 
-- `server/src/llm/redact.ts`: `collectSecrets`, `createRedactor`, and re-exported `REDACTED`/`redactHeaderText` from
-  `shared/logRedaction.ts`. The secret projection shares credential-header, query-value and URL userinfo masking with
-  the [tab log](network-jobs.md#state).
+- `server/src/llm/redact.ts` defines `collectSecrets` and `createRedactor` and re-exports `REDACTED` and
+  `redactHeaderText` from `shared/logRedaction.ts`. Header, query and URL userinfo masking is shared with the
+  [tab log](network-jobs.md#state).
 
 ### Key settings pages
 
-Each component's contract is the JSDoc block at the top of its `<script>`.
-
-- `src/lib/Setting/Pages/ApiKeysSettings.svelte` (`API_KEYS_SETTINGS_MENU`): named keys and bindings. It hosts
-  `src/lib/Setting/Pages/Model/ProviderDefaultKeys.svelte`, the editor for default keys shared with media and TTS. See
-  its header for when those rows appear.
-- `src/lib/UI/GUI/CredentialSelect.svelte`: the per-profile key select.
+- `src/lib/Setting/Pages/ApiKeysSettings.svelte` (`API_KEYS_SETTINGS_MENU`) lists named keys and profile bindings.
+  `src/lib/Setting/Pages/Model/ProviderDefaultKeys.svelte` selects default rows from the edited preset's models, image
+  provider and status links for OpenAI and Google.
+- `src/lib/UI/GUI/CredentialSelect.svelte` binds a profile. `src/lib/UI/GUI/SecretInput.svelte` queues replacement or
+  clearing of a value and shows its masked status.
 
 ## Flows
 
-- The tab sends [keyed auxiliary calls](network-jobs.md#auxiliary-credentials) through `auxFetch` to `/proxy2`. The
-  `openai-completions` and `google-count-tokens` operations retain their JSON response contracts for compatibility. The
-  tab uses the [server token route](tokenizers.md#flows) for Google counts.
-- [Credential writes](resource-sync.md#credential-writes) have their own queue.
+- The API Keys tab edits metadata through `src/ts/storage/collectionStore.svelte.ts`. Both write-only records share the
+  separate [credential queue](resource-sync.md#credential-writes). `deleteCredential` leaves bindings intact and queues
+  cleanup. Send cleanup only after metadata deletion is saved. The confirmation includes unused profiles and characters
+  with speech disabled. `setProfileCredential` with `null` removes a profile binding.
+- `credentialFor` checks masked status including pending writes. Server `mergeCredentials` in
+  `server/src/llm/settings.ts` joins metadata and stored values for generation and profile discovery.
+  `resolveCredential` returns a key, a Vertex account, a refusal or the default decision. An invalid binding never
+  selects a provider default.
+- `auxFetch` sends the operation and optional profile or character ID to `/proxy2`. `server/src/routes/proxy.ts` calls
+  `planAuxOp` with the stored records. See [tab save waits](network-jobs.md#auxiliary-credentials) and
+  [proxy routes](self-host-server.md#proxy-routes) for response handling.
+- `openai-completions` and `google-count-tokens` retain their JSON contracts for compatibility. Jobs post fixed OpenAI
+  memory completions directly. The tab uses the [server token route](tokenizers.md#flows) for Google counts.
 
 ## State
 
-- `db` fields:
-  - Keys per provider: the flat defaults (`llmSecrets` flat fields, `OaiCompAPIKeys`); a custom model and the reverse
-    proxy have none. Auxiliary service keys live in the `secrets` record. `WRITE_ONLY_KINDS` lists both records'
-    credential leaves; their other fields are readable.
-  - Named API keys: `credentials` (records), `llmSecrets.credentials.<id>.key` (values), and the profiles'
-    `credentialId`.
+- Provider defaults live in `llmSecrets`. An unbound `keyIdentifier` model uses its own `OaiCompAPIKeys` entry. Custom
+  models and reverse proxies have no flat default. `secrets` holds auxiliary service keys. Siblings of write-only fields
+  remain readable.
+- `credentials` holds named-key metadata and `llmSecrets.credentials.<id>.key` holds the value. Model profiles reference
+  `credentialId`. Character speech uses `oaiTTSConfig.credentialId`.
 
 ## Coupling
 
-- `WRITE_ONLY_KINDS` drives the credential routes ([server resources](server-resources.md#credential-routes)), the
-  masked resource kinds (`server/src/data/kinds.ts`), the tab's masked state ([persistence](persistence.md#resources)),
-  the archive scrub ([server backups](server-backups.md#archive-export-and-import)) and `collectSecrets`. A leaf added
-  there is masked, write-only and redacted on all of these paths.
-- A `shared/auxTargets.ts` resolver change moves the tab caller's URL and the server's admitted endpoint together; they
-  must stay equal or the row refuses ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
-- The request layer's `server/src/llm/settings.ts` `loadAuxiliarySecrets` and `loadStoredSecrets` read redaction inputs
-  that stay out of the request database ([server request layer](llm-requests.md#server-request-layer)). Slot and
-  named-key refusals stay identical across runtimes, and adapters use the resolved key
-  ([LLM request invariants](llm-requests.md#invariants)).
+- `WRITE_ONLY_KINDS` drives the [credential routes](server-resources.md#credential-routes), masked kinds
+  (`server/src/data/kinds.ts`), [tab state](persistence.md#resources),
+  [archive scrub](server-backups.md#archive-export-and-import) and `collectSecrets`.
+- Keep tab and server endpoint builders aligned. For custom embeddings, `resolveCustomEmbeddingsTarget` appends the path
+  before query and fragment. `customEmbeddingRoute` also feeds the [vector cache](embeddings.md#embedding-credentials).
+- Follow [request invariants](llm-requests.md#invariants) for adapter routing. `loadStoredSecrets` reads current keys
+  again for history shares, including named values still stored after their metadata was deleted.
 
 ## Invariants
 
-- `redact.ts` owns the secret projection of logs, errors, notices, callbacks, and tool records; model answer text
-  remains unredacted. A new credential field joins `WRITE_ONLY_KINDS`, which `collectSecrets` reads.
-- Auxiliary `secrets` values never enter a request's `db`. The redactors built over a request's `db` add them
-  separately: `loadAuxiliarySecrets` in `createLlmRequests`, `secretValues(scope.db, "secrets")` in the job's tool,
-  memory and translation services. The `/proxy2` and embedding redactors hold only the credentials their own requests
-  use.
+- Use the shared resolver in both runtimes. Keep masked presence in sync with server acceptance when changing a
+  credential type. Test the pending and saved states.
+- `redact.ts` masks logs, errors and notices. The request layer refuses callback payloads and remembered tool records
+  flagged by `redactor.carries` to preserve protocol values. Model answer text stays unredacted.
+- Auxiliary `secrets` stay outside the request `db`. `createLlmRequests` adds `loadAuxiliarySecrets` to the redactor.
+  Tool, memory and translation services add `secretValues(scope.db, "secrets")`. The `/proxy2` and embedding redactors
+  use the credentials for their own calls.
 
 ## Recipes
 
-- Add a credential leaf: list it in `shared/llmSecrets.ts` (`FLAT_SECRET_FIELDS` and the other lists, or their `AUX_`
-  forms for the `secrets` record), in the record's `SECTION_FIELDS` (`shared/sections.ts`) and in its normalizer
-  ([persistence](persistence.md#resources)). A keyed auxiliary call also needs an `AUX_OPS` row and an `auxFetch` caller
-  ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
-- A new provider's named-key row: see the provider recipe in [LLM requests](llm-requests.md#recipes).
+- For a [new provider](llm-requests.md#recipes), add a `credentialSlotOf` row, prefer `arg.key` in the adapter and cover
+  it in `shared/llm/tests/credentialSlots.test.ts`. A new key type needs a `CREDENTIAL_TYPES` entry and
+  `language.sharedApiKeys.types` and `language.sharedApiKeys.defaults` strings. Check the default key editor's path map.
+- Register a new leaf in `shared/llmSecrets.ts` (`FLAT_SECRET_FIELDS` or the appropriate nested or map list, `AUX_`
+  lists for `secrets`), `SECTION_FIELDS` in `shared/sections.ts` and the [normalizer](persistence.md#resources).
+- For a keyed auxiliary call, add an `AUX_OPS` row and an `auxFetch` caller. Check `auxiliarySettingsOps` in
+  `src/ts/network/auxFetch.ts` for the [required save waits](network-jobs.md#auxiliary-credentials).
 
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent shared/llm/tests/credential* shared/tests/auxTargets.test.ts src/ts/model/tests/credentials.test.ts server/src/tests/{llmSecrets,auxOps,auxiliarySecrets}.test.ts`.
+  `pnpm --silent test:agent shared/llm/tests/credential* shared/tests/auxTargets.test.ts src/ts/model/tests/{credentials,discovery}.test.ts src/lib/UI/GUI/SecretInput.test.ts server/src/tests/{llmSecrets,auxOps,auxiliarySecrets}.test.ts`.
 - Write-only kinds: `server/src/tests/llmSecrets.test.ts`, `auxiliarySecrets.test.ts` (its leaf inventory is independent
   of `WRITE_ONLY_KINDS`), `shared/tests/auxTargets.test.ts`, and `auxOps.test.ts` for `planAuxOp`.
 - `e2e`: `e2e/apiKeys.spec.ts` (key editing and profile binding through the real server).

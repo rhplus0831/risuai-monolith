@@ -2,14 +2,14 @@
 
 ## Scope
 
-Use this guide for asset transport, storage, verification, thumbnails, and the asset mark and sweep, browser and server:
-the tab's logical asset keys, display URLs, thumbnails, preview lifetimes, signed fetches, bulk save and read queues,
-Storage cleanup client and shared batch framing, and the server's asset route, content-name verification, thumbnail
-cache, and asset lifecycle. The [server guide](self-host-server.md#storage-routes) owns the other storage routes, their
-admission and body caps. The [service worker](build-test-platforms.md#direct-assets) signs subresources. For the
-contents of an import, see [cards and modules](characters-modules.md). Their
-[limitations](characters-modules.md#limitations) cover card asset replay and character asset name filtering. Inlay
-storage and its media object URLs belong to [chat pipeline](chat-pipeline.md#inlays).
+Use this guide for logical asset keys, display URLs, thumbnails, preview lifetimes, signed fetches, bulk queues, batch
+framing, content-name verification and both sides of Storage cleanup (asset mark and sweep).
+
+- The [server guide](self-host-server.md#storage-routes) owns storage admission and body caps. The
+  [service worker](build-test-platforms.md#direct-assets) signs subresources.
+- See [cards and modules](characters-modules.md) for import contents,
+  [card asset replay and name filtering](characters-modules.md#limitations). [Chat pipeline](chat-pipeline.md#inlays)
+  covers inlay storage and its media object URLs.
 
 ## Files
 
@@ -65,7 +65,9 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   `verifyFiles`, `holdsVerifiedAsset`. `server/src/http/assetThumbnails.ts` the thumbnail service and cache:
   `createThumbnailService`, `ThumbnailRequest`, `ENTRY_NAME`. It re-exports `THUMBNAIL_VERSION` from
   `shared/assetThumbnails.ts`.
-- `server/src/data/assetLifecycle.ts` the [asset mark](#asset-mark) and sweep: `recognize`, `sweep`.
+- `server/src/data/assetLifecycle.ts` implements the [asset mark](#asset-mark) and [sweep](#asset-sweep)
+  (`createAssetLifecycle`, `recognize`, `classify`, `sweep`). `server/src/http/assetLeases.ts` owns locks, leases and
+  [inlay claims](#inlay-claims).
 - `GET`/`HEAD /api/asset/*`: `assetHeaders`, `serveAssetFile`, `shared/assetMime.ts` (`assetMimeType`,
   `isActiveAssetExtension`), `assetVerification`. See `registerStorageRoutes` for the thumbnail variant's validators,
   caching, and redirects (`x-risu-thumbnail`).
@@ -73,6 +75,8 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
   `registerAssetLifecycleRoutes`, `shared/assetLifecycle.ts`.
 
 ## Flows
+
+### Display and fallback
 
 1. `src/ts/bootstrap.ts` probes the worker at `/sw/init` during registration. Direct display requires the ready-worker
    flag (`setUsingSw`), a positive capability (`setDirectAssets`) and a controller. Otherwise display calls use
@@ -84,61 +88,73 @@ The asset routes in `server/src/routes/storage.ts` `registerStorageRoutes` and `
    retries it once through the fallback, keeping a `?w=` thumbnail size through `getThumbSrc`. See
    [worker signing](build-test-platforms.md#direct-assets) and [server caching](#server-assets).
 
-- Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour sweep lease
-  under the server's key lock. `saveAssets` checks the canonical keys again before the caller hands off the references.
-  A failed check replays all canonical items in bounded batches without `sha256` so every record is written. Keep item
-  loaders replayable through that check and any later import hand-off.
-- The Storage controller polls `readStorageStatus` and reads the report when the scan ends or the version changes. Its
-  Scan, holding a report, starts with `startStorageScanCompact` (`compact=1`, only `{ running, version }`) and reads the
-  report only when the version moved or the scan is not running.
-- A failed backup or card import can leave published files. The [asset mark](#asset-mark) finds them through the normal
-  inventory scan and uses the usual references, leases, file age and sweep grace. The asset ledger ignores any legacy
-  `failedImports` table.
-- At the `loadAssetPreview` deadline, the next queued preview can start. `StorageAssetPreview.svelte` shows the fallback
-  icon and can retry the same key on a newer report. The preview route refuses an image with no WebP thumbnail over 256
-  KiB (413), so that icon shows instead of the original.
-- Fallback render reads use `AssetReadError.status` to decide whether to retry.
+### File reads and writes
+
 - `readAsset` sends canonical content-named keys (`assetContentHash`) through authenticated
   `GET /api/asset/<hex of UTF-8 key>` with `cache: "no-cache"`. The browser revalidates with the server's ETag and
-  reuses cached bytes on 304, while overwrites, deletions, and refusals are checked afresh. A 404 on this route or an
-  empty successful body returns `null`; other non-2xx answers retain their status in `AssetReadError`. Other keys keep
-  `/api/read` and its `file-path` header. Both branches share `requestWithRetry` and its retry/abort behavior.
+  reuses cached bytes on 304. A 404 on this route or an empty successful body returns `null`. Other keys use `/api/read`
+  and its `file-path` header. Both branches use `requestWithRetry` for retries and aborts. Other non-2xx answers
+  preserve `AssetReadError.status` for fallback render retries.
+- Before an upload skips an existing canonical asset, a verified `missingAssets` answer renews its one-hour lease under
+  the server's key lock. At handoff `saveAssets` rechecks only canonical keys generated without a `customId`. It reloads
+  missing items, or the entire rechecked set if the check fails. It verifies each reloaded key and omits `sha256` to
+  force the bounded repair batches. Keep loaders replayable. A final pass lasting a full lease fails the handoff.
+- Single (`/api/write`) and batch (`/api/assets/write`) uploads share
+  [staging capacity](self-host-server.md#staging-capacity) with version-2 backup exports. See
+  `server/src/http/stagingBudget.ts` for reservations and failed cleanup.
 - Chat attachments use `AssetWriteError.status` for `attachmentTooLarge` on a 413 (`src/ts/process/files/multisend.ts`).
+
+### Storage cleanup
+
+- `src/lib/Setting/Pages/Storage/storageController.svelte.ts` starts a scan with `startStorageScan` for a first report
+  or `startStorageScanCompact` (`compact=1`, only `{ running, version }`) when holding one. It polls `readStorageStatus`
+  during a run and reads the full report when the run ends or its version changes.
+- `ASSET_LIST_CAP` limits the two cleanup lists. `unreferenced.candidates` includes only files past grace.
+  `orphanInlays.records` includes younger records too. `sweepAssets` always sends both selections, using `[]` for the
+  other list. Omitting `keys` at the API selects every file candidate, even beyond the visible list. Omitting `inlays`
+  selects none.
+- `StorageAssetPreview.svelte` keeps a successful preview for the same key and retries a failed one on a newer report.
+  `loadAssetPreview` releases its slot at the deadline. An original over 256 KiB without a WebP thumbnail gets a 413, so
+  the row shows the fallback icon.
 
 ### Asset mark
 
-- `createAssetLifecycle` starts scanning an hour after `startBackgroundTasks`, then daily. Each tick first removes
-  unreferenced checkpoint pages (`store.checkpoints.sweep`). `POST /api/assets/scan` can start a scan on demand. The
-  retention roots and complete-scan rules are in `server/src/data/assetLifecycle.ts`. Boot reads `RISU_ASSET_GRACE_DAYS`
-  and `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
+- `startBackgroundTasks` schedules the first `tick` after an hour, then daily. It skips busy or maintenance periods,
+  reclaims unreferenced checkpoint pages (`store.checkpoints.sweep`), then scans and can [sweep](#asset-sweep).
+  `POST /api/assets/scan` only starts a scan. Boot reads `RISU_ASSET_GRACE_DAYS` (default seven, minimum three) and
+  `RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS`.
 - `GET /api/assets/report` reads the current process's report. The asset ledger keeps grace timestamps and snapshot
-  indexes across restarts. Opening it drops the legacy `runs` table. A sweep requires a complete scan in this process.
-  If the ledger fails to open or initialize, the server logs a warning and starts with asset cleanup disabled. Scans
-  stay incomplete until a restart with a usable ledger.
-- After a complete scan, a scheduled tick passes the candidates and orphan inlays past grace to `sweep`, so automatic
-  deletion makes the same deletion-time checks as `POST /api/assets/sweep`. Its grace is the scan grace
-  (`RISU_ASSET_GRACE_DAYS`, default seven days); the `autoSweep` and `autoReclaimGraceMs` options are test injections.
+  indexes across restarts. Opening it drops the legacy `runs` table. If the ledger fails to open or initialize, the
+  server logs a warning and disables cleanup. Scans stay incomplete until a restart with a usable ledger.
+- `classify` counts live references, export holds, young files and active leases before checking snapshot matches. A
+  snapshot's `heldBytes` sums the sizes of files held solely by it. A failed backup or card import can leave files for
+  this normal inventory scan. The ledger ignores any legacy `failedImports` table.
 - The mark reads live and [snapshot](server-backups.md#snapshots-and-archives) chat rows, including trash, and links
   snapshots with `snapshots.stageCopy`. Storage uses the `snapshot <id>` reason prefix to flag unreadable snapshots.
   Staging, indexing and link cleanup failures leave the scan incomplete with separate reasons. Both the mark and `sweep`
   consult `createExportHolds` from `server/src/routes/backupsUpstreamExport.ts`. A pending export key set can make a
   mark incomplete or stall a batch until its wait budget expires.
-- The mark walks every `resources` row, `characterVersions` snapshots included, so a file only a snapshot's card names
-  stays referenced. `attribute` unions live snapshot card assets into the owning character's row under the head's name;
-  legacy orphan snapshots still keep their files referenced under no owner.
-- Single (`/api/write`) and batch (`/api/assets/write`) asset uploads reserve staging capacity in the shared
-  `server/src/http/stagingBudget.ts` pool with incremental free-space checks, keeping failed cleanup charged until
-  removed.
+- `readRoots` selects all inlays and filters other `resources` rows by content, including `characterVersions`.
+  `attribute` adds version card assets to the owning character's row under the head's name. A legacy orphan version
+  still retains its files without a listed owner.
 - The mark reads [chat history](chat-history.md) through `readReferenceChunk`. Each window returns matching rows and the
   last rowid for pagination. Only selected live and history rows count toward `fullRemarkMaxRows`.
-- The scan saves the resource epoch and both stores' write counts in memory before reading its first chunk. The sweep
-  uses those starting values to detect writes during the scan and refuses a changed epoch.
 - The mark, snapshot indexing and the sweep's synchronous re-mark share one recognizer (`walkJson`), whose nested JSON
   decoding comes from `decodeNestedAssetJson` in `server/src/data/upstream/assetReferences.ts`. Bump
   `SNAPSHOT_RECOGNIZER_VERSION` whenever recognition widens, so the lifecycle clears the stored snapshot indexes at open
   and re-indexes the retained snapshots.
-- `POST /api/assets/sweep` deletes eligible past-grace candidates. See `sweep` for the lock order and the checks in the
-  synchronous deletion turn.
+
+### Asset sweep
+
+- Scheduled cleanup and `POST /api/assets/sweep` share `sweep`. Both need an hour of uptime and a complete scan from
+  this process within the last hour. The scheduled pass selects files and orphan inlays past scan grace (`autoSweep` and
+  `autoReclaimGraceMs` are test options).
+- `scanBaseline` stays in memory. It captures the epoch and both stores' write counts before the first chunk. A changed
+  epoch blocks deletion. A changed write count triggers a [re-mark](#limitations). Each batch skips deletion while a
+  chat history capture could have committed ahead of its write count.
+- See `sweep` for lock order and final checks. A real sweep clears ledger stamps in one transaction per file or inlay
+  batch before updating the report. It yields outside the locks between batches so queued writes can land before the
+  next check. A dry run leaves the files, records and stamps intact.
 
 ## State
 
@@ -172,24 +188,28 @@ key's entries, and [storage maintenance](self-host-server.md#storage-maintenance
 
 ### Inlay claims
 
-Claims protect unsent attachments from the [asset sweep](#asset-mark). A write renews for one lease. The tab renews
-every half lease while a composer, send, or journal row owns a claim.
+Claims protect unsent attachments from the [asset sweep](#asset-sweep). In `server/src/routes/resources.ts`,
+`claimInlay` renews the ID and its asset lease on targeted reads and successful writes. Boot and bulk collection reads
+leave claims alone. The tab renews every half lease while a composer, send, or journal row owns a claim.
 
 - `src/ts/process/files/inlays.ts` provides `holdInlayClaims` and `releaseInlayClaims` for live owners and
   `setInlayClaimSource` for polled owners. `inlayClaimIds` collects composer files and inlay markers in its text.
 - `src/ts/process/sendDraft.ts` owns sends until a server read settles the user message. A failed send whose message is
   missing gets one more lease.
 - `DraftJournal.listComposerValues` supplies unexpired composer rows for renewal.
-- Displaced recovery sends remain in the journal until a server `chatRows` read confirms their user message. A client
-  mirror match alone never retires that draft or ends its claim renewal.
+- [Displaced recovery sends](draft-recovery.md#composer-api) keep their claims until a server `chatRows` read confirms
+  the user message. A mirror match alone cannot retire the draft.
 
 ## Coupling
 
-- Card and module importers use `saveAssets` or `AssetSaveQueue` for incoming items. Their exporters consume
-  `loadAssetsInBatches`. Each crosses the [asset client](#asset-client) and [batch codec](#batch-codec) to reach the
+- Card and module imports via `saveAssets` and exports via `loadAssetsInBatches` use the [asset client](#asset-client)
+  and [batch codec](#batch-codec). The in-tab CharX `AssetSaveQueue` bounds individual `saveAsset` calls to the
   [server storage routes](self-host-server.md#storage-routes).
 - An archive shares the batch record framing. A codec change also reaches `server/src/data/archive.ts` and the
   [backup importer and exporter](server-backups.md#archive-export-and-import).
+- `MAX_BODY_BYTES` in `shared/assetBatch.ts` sets the default [app cap](self-host-server.md#request-bodies). Its other
+  consumers are [browser-local import](persistence.md#browser-local-import) and the inline image reads in
+  `server/src/data/upstream/exportStage.ts`.
 - [Chat History captures](chat-history.md#coupling) keep the assets and inlays they reference even after the live chat
   is gone. The server's [asset mark and sweep](#asset-mark) include capture references.
 - Browsers and the service worker follow the asset route's thumbnail redirects to the original. The page uses the same
@@ -198,12 +218,10 @@ every half lease while a composer, send, or journal row owns a claim.
 ## Invariants
 
 - Asset references are logical `assets/...` paths, never URLs or OS paths.
-- Bulk asset writes use `saveAssets`, or `AssetSaveQueue` for arriving items, never a `saveAsset` loop: each fresh
-  canonical asset makes a missing check and a write in the storage rate bucket (`server/src/app.ts`), which
-  `AssetSaveQueue` bounds but still makes per item. Keep loads lazy and producers under queue admission.
-- Server file imports reuse `serveFileImport` (`server/src/http/fileImport.ts`) for admission and spooling. Tab exports
-  use `loadAssetsInBatches`. Bulk tab imports throttle admission and batch writes through `saveAssets`. A record over
-  the batch byte cap goes alone. In-flight loads and writes can push retained bytes past that cap.
+- Keep bulk reads and writes on the [queues](#asset-queues) with lazy loads and producer admission. A `saveAsset` loop
+  spends a missing check and a write per fresh canonical asset in the storage rate bucket (`server/src/app.ts`). A
+  record over the client batch byte cap goes alone. In-flight work can push retained bytes past that cap.
+- Server file imports reuse `serveFileImport` (`server/src/http/fileImport.ts`) for admission and spooling.
 - A content-addressed asset name is trusted for immutable caching only after its bytes are verified. Asset responses
   open and stat one file handle; thumbnail generation uses that same handle. Keep `/api/asset/*` authenticated and
   preserve its security headers, range, conditional-request, and thumbnail behavior.
@@ -224,10 +242,12 @@ every half lease while a composer, send, or journal row owns a claim.
   (`/api/asset/<hex>`) renews the lease when the request reaches the server. The cleanup route leaves the lease
   untouched and checks that the candidate is still eligible.
 - Change thumbnail sizes together in `server/src/routes/storage.ts`, `ThumbnailRequest.size` and `ENTRY_NAME` in
-  `server/src/http/assetThumbnails.ts`, and `getThumbSrc` in `src/ts/globalApi.svelte.ts`. The cleanup preview calls
-  `thumbnails.get` with its own size in `server/src/routes/assetLifecycle.ts`. See `THUMBNAIL_VERSION` in
-  `shared/assetThumbnails.ts` for when to bump it; the browser sends it as `v`, and the asset route answers another `v`
-  with `private, no-cache`.
+  `server/src/http/assetThumbnails.ts`, `src/lib/UI/GUI/LazyFileSrc.svelte` and the `getThumbSrc`, `holdFileSrc` and
+  `recoverDirectAssetElement` paths in `src/ts/globalApi.svelte.ts`. The cleanup preview calls `thumbnails.get` with its
+  own size in `server/src/routes/assetLifecycle.ts`.
+- Bump `THUMBNAIL_VERSION` in `shared/assetThumbnails.ts` to invalidate existing variants and original-image decisions.
+  It keys the browser URL (`v`), the server's disk entry and the variant ETag. A stale valid `v` gets
+  `private, no-cache` for the variant.
 
 ## Tests
 
@@ -240,9 +260,11 @@ every half lease while a composer, send, or journal row owns a claim.
   `pnpm --silent test:agent src/ts/bootstrap.serviceWorker.test.ts src/lib/ChatScreens/ChatBody.assetReads.svelte.test.ts`.
 - Browser specs: `pnpm --silent test:agent --e2e e2e/storedFileSrc.spec.ts` ([test-harness](test-harness.md)). Probes:
   `util/playwright/measureFileSources.mjs` and `probeDirectAssets.mjs`.
-- Asset mark and sweep, capture retention and sweep rechecks:
-  `pnpm --silent test:agent server/src/tests/assetLifecycle.test.ts`. Its timed recognizer case belongs to the
-  [slow tier](test-harness.md#slow-test-table).
+- Asset mark, scheduled cleanup and retention rechecks:
+  `pnpm --silent test:agent server/src/tests/{assetLifecycle,storageGc}.test.ts`. The timed recognizer case in
+  `assetLifecycle.test.ts` belongs to the [slow tier](test-harness.md#slow-test-table).
+- `server/src/tests/assetSweepFixtures.ts` controls wall and monotonic clocks, candidate age and scheduler ticks
+  (`sweepClock`, `matureSweep`, `startAssetSchedule`) while file work and batch yields run on real turns.
 - Server asset route, verification, thumbnails and cleanup previews:
   `pnpm --silent test:agent server/src/tests/asset{Route,Verification,Thumbnails,Preview}.test.ts`.
   - `assetRoute.test.ts` covers content-name caching, auth, ranges, validators and `/api/assets/missing` answers; it
@@ -280,10 +302,9 @@ every half lease while a composer, send, or journal row owns a claim.
   selected live and history rows total at most `fullRemarkMaxRows` (default zero). Otherwise it filters changed stores
   to the batch's names and keeps the baseline, so later batches repeat the check. Decision: Asset Lifecycle D6 and D13,
   [archive](../archived-plan/README.md).
-- An asset path lock is held through its write's file steps, and a thumbnail slot (two by default) through its native
-  encode, with no caller signal: a second write to the same path or a request for the same thumbnail waits as long as
-  the first, and two encodes that never finish hold every thumbnail. Other paths proceed. Decision: owner, 2026-11-24
-  (reproduction round): a stalled file step or encode is not bounded.
+- Asset lock waiters can abort. A stalled file step under the lock still blocks that path. A native thumbnail encode
+  holds its slot through completion, so two stalled encodes fill the default pool and block new generations. Cache hits
+  need no slot. Decision by the owner on 2026-11-24 (reproduction round).
 - `/api/asset/*` verification is in memory and stat-based; it starts empty after restart and cannot detect an outside
   same-size edit that restores the full stat. Decision: owner, 2026-11-10 (known-issues review).
 

@@ -15,20 +15,15 @@
 
 ### Relevant `package.json` scripts
 
-`package.json` is the script inventory; as JSON it holds no comments, so the roles are here. Test commands and
-`check:tests` belong to [test-harness](test-harness.md#recipes).
+See `package.json` for commands and [test-harness](test-harness.md#recipes) for tests and `check:tests`.
 
-| Script                             | Use                                                                                           |
-| ---------------------------------- | --------------------------------------------------------------------------------------------- |
-| `dev`                              | Vite only; requires a running `server`.                                                       |
-| `build`                            | Vite with source maps, then `util/compressDist.mjs`.                                          |
-| `check`                            | `util/changedChecks.mjs types --all`; see [Changed-file checks](#changed-file-checks).        |
-| `check:changed` / `format:changed` | `util/changedChecks.mjs` `types` / `format`; see [Changed-file checks](#changed-file-checks). |
-| `check:docs` / `docs:*`            | See [Documentation check](#documentation-check).                                              |
-| `server` / `server:local-only`     | Node runs `server/src/main.ts` with type stripping; `--local-only` binds loopback.            |
-| `host:headless`                    | System Chrome as an unattended Remote Host; see [Headless host](#headless-host).              |
-| `dev:agent` / `dev:human`          | Agent or human full stack; see [Dev runner](#dev-runner).                                     |
-| `format` / `format:check`          | Repository-wide Prettier; `format:check` caches in `node_modules/.cache/prettier/`.           |
+- `dev` starts Vite alone. Pair it with `server` (Node runs `server/src/main.ts` with type stripping) or
+  `server:local-only` (loopback). [Dev runner](#dev-runner) starts both with `dev:agent` or `dev:human`.
+- [`host:headless`](#headless-host) runs system Chrome as an unattended Remote Host.
+- `build` runs Vite with source maps, then `util/compressDist.mjs`.
+- [Changed-file checks](#changed-file-checks) explains `check`, `check:changed` and `format:changed`. `format` and
+  `format:check` run repository-wide Prettier. The check caches in `node_modules/.cache/prettier/`.
+- See [Documentation check](#documentation-check) for `check:docs` and `docs:*`.
 
 ### Changed-file checks
 
@@ -56,28 +51,30 @@
 - For code spans naming repository paths, see `pathChecker` and `pathProblem` in `util/docsBudget.mjs` for brace
   expansion, glob matching, and git-ignored runtime paths. Check identifiers and bare file names with targeted `rg`. The
   link check covers relative `.md` links and local heading anchors.
-- Guide tools and their source contracts:
-  - `pnpm docs:read <guide> [heading...]` uses `util/docsRead.mjs`. Its header gives heading matching, `--all`, and
-    `<guide>:<heading>` multi-guide reads. `readCommand` takes the multi-guide form only when the first argument names
-    no guide and has text on both sides of `:`. A token that selects no section warns on stderr and sets exit status 2
-    while the others print (`multiSectionReport`). `SMALL_GUIDE_BYTES` sets the outline's whole-guide hint.
-  - `pnpm docs:find [--guide <name>] [--] <term>...` uses `util/docsFind.mjs`. Its header gives the matching rules and
-    `--guide` scopes. It prints at most `MAX_RESULTS` sections, each with the `pnpm docs:read` command that opens it,
-    and exits 1 when nothing matches and 2 on invalid arguments. See `findCommand` and `searchFiles`.
-  - `pnpm docs:owner <path>...` uses `util/docsOwner.mjs` to resolve single and shared owners from
-    `docs/structure/ownership.json`.
-  - `pnpm docs:contracts <file-or-dir>...` uses `util/docsContracts.mjs` to show module headers, documented and
-    undocumented exports, and re-exports. Parse errors go to stderr and set exit status 1 while valid files still print.
-    See its header for supported file types and directory exclusions.
-  - `pnpm docs:ledger <guide> [--base <ref>] [--strict]` uses `util/docsLedger.mjs` to trace base `Files` and `Flows`
-    identifiers against the working guide and its named files. `pnpm docs:ledger --stale [<guide>...]` reports
-    unresolved source identifiers across all sections. See the header for the separate scopes and exit statuses.
-  - `pnpm docs:due [<guide>...]` uses `util/docsDue.mjs` to count commits on owned paths.
-    `pnpm docs:due --verified <guide>...` records `HEAD` in `docs/structure/verified.json` after a verification pass.
-  - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure guide reads in local Claude Code
-    transcripts. Its header lists what counts, per guide and per heading, and what it misses. In Bash arguments
-    `shellArguments` joins continued lines outside single quotes. Save a measurement under
-    `docs/reports/measurements/toolchain/`.
+  [Doc Maintenance](README.md#update-and-verify-a-guide) gives the workflow. Use these entrypoints when changing the
+  tools.
+
+- `util/docsRead.mjs` implements `pnpm docs:read`. See its header for heading matching, `--all`, and multi-guide syntax.
+  `readCommand` switches to multi-guide mode if the first argument names no guide and has text on both sides of `:`. In
+  `multiSectionReport`, misses warn on stderr and set exit status 2 while other sections still print.
+  `SMALL_GUIDE_BYTES` sets the outline's whole-guide hint.
+- `util/docsFind.mjs` implements `pnpm docs:find [--guide <name>] [--] <term>...`. `searchFiles` requires every term
+  within one heading's own text, including its title. Exact then partial heading matches outrank body hits.
+  `findCommand` prints up to `MAX_RESULTS` sections with read commands, exits 1 for no match and 2 for bad arguments.
+- `util/docsOwner.mjs` resolves `pnpm docs:owner` from `docs/structure/ownership.json`. Its header defines the globs,
+  precedence and shared groups. `checkOwnership` detects wholly shadowed rules, not individually misrouted paths.
+- `util/docsContracts.mjs` lists module headers, documented and undocumented exports and re-exports for
+  `pnpm docs:contracts <file-or-dir>...`. Parse errors go to stderr and set exit status 1 while valid files still print.
+  See its header for file types and directory exclusions.
+- `util/docsLedger.mjs` implements `pnpm docs:ledger`. The base comparison checks `Files` and `Flows` against the
+  working guide and its named targets. `--stale` compares identifiers in all sections with the source vocabulary. See
+  the header for exclusions and exit statuses.
+- `util/docsDue.mjs` counts non-merge commits on owned paths for `pnpm docs:due` using today's rules. `ownershipName`
+  falls back to an area only when no rule names its subguide. `--verified` records `HEAD` in
+  `docs/structure/verified.json`. Only `docs:due` checks that a recorded commit exists.
+- `util/guideReads.mjs` implements `pnpm docs:reads [--out <file>] [<dir>...]`. Its header gives the scope of local
+  Claude Code transcript counts. `shellArguments` joins Bash line continuations outside single quotes. Save measurements
+  under `docs/reports/measurements/toolchain/`.
 
 ### Config files
 
@@ -176,8 +173,8 @@
 - `public/sw.js`: the hand-written, unbundled worker. Its header holds the routes, cache and update contract. Look up
   `fetchAsset`, `getAssetAuth`, `signAssetAuth`, `readAssetKeyPair` (signed asset loads), `getSource`, `registerCache`,
   `checkCache` (the cache fallback), and `showPushNow`, `windowState`, `appendPushRecords`, `openFromNotification` (Web
-  Push). `pendingDownloads` holds the one-use paths for [local downloads](global-api.md#other-globalapi-exports). Each
-  path expires after 30 seconds if the browser does not claim it.
+  Push). `pendingDownloads` holds the one-use paths for [local downloads](global-api.md#streamed-downloads). Each path
+  expires after 30 seconds if the browser does not claim it.
 - `util/risuUserscript.user.js`: exposes `GM_fetch` as `unsafeWindow.userScriptFetch`, which `globalFetch` uses when
   present, after its local-network and plain-fetch routes.
 
@@ -219,10 +216,10 @@ in [self-host-server](self-host-server.md).
   [chat instances](plugin-chat-instances.md#what-a-chat-instance-sees) use the same grants.
 - `scheduleRestart` and `tick` use the app's visible Remote Host screen to measure ready time. Only a full minute of
   live, ready time resets backoff. A live plugins-off page can accrue ready time while waiting for safe boot to settle.
-  Once settled and idle (`data-busy="false"`, plugins not off), `tick` reloads once per target build through
-  `[data-server-update-reload] button` on `[data-server-update-notice]`. Queued writes and page-close holds keep the
-  page busy. A dismissed unload warning cancels navigation and lets the host retry when idle. See the
-  [reload limits](#limitations).
+- Once settled and idle (`data-busy="false"`, plugins enabled), `tick` clicks `[data-server-update-reload] button` on
+  `[data-server-update-notice]`. Queued writes and page-close holds keep the page busy. `lastUpdateReloadBuild` prevents
+  a loop if the same build notice survives reload. A connected feed without a notice clears it. Dismissing an unload
+  warning also lets the host retry when idle. See the [reload limits](#limitations).
 
 ### CI
 
@@ -257,14 +254,14 @@ The page, the worker, and the server's asset route together ([assets](assets.md)
 
 ### Share target
 
-The manifest's `share_target` POST reaches the worker's `/sw/share`, which caches the first file at `/sw/share/<kind>`
-and redirects to `/#share_<kind>`. `characterCards.characterURLImport` uses `importPendingShare` to read the pending
-file directly from Cache Storage even on an uncontrolled page, deleting it only after a truthy import result. A thrown,
-falsy, or cancelled import retains it. A missing Cache Storage API or missing entry skips the import.
+The worker caches the first supported file posted to `/sw/share` at `/sw/share/<kind>` and redirects to
+`/#share_<kind>`. Without a supported file the redirect goes home. `bootstrap.ts` starts resource sync before calling
+`characterURLImport` so imports can wait for a save. It invokes the importer before the router rewrites the URL.
 
-`bootstrap.ts` starts resource sync before invoking `characterURLImport` so an import can wait for its save. It invokes
-the import before starting the router, which rewrites the URL. For module shares, see the
-[save acknowledgement and consumption rule](characters-modules.md#saving-imported-records).
+`importPendingShare` reads Cache Storage even on an uncontrolled page. A missing API or cache entry skips the import.
+Card, preset and module importers take a Blob. Only a truthy result deletes the entry. A module counts as consumed once
+added locally, even if the save goes unacknowledged, to avoid duplicate imports. See
+[save acknowledgement](characters-modules.md#saving-imported-records).
 
 ### Worker Web Push
 
@@ -360,7 +357,9 @@ the import before starting the router, which rewrites the URL. For module shares
 
 ## Tests
 
-Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
+See [test-harness](test-harness.md) for test rules and slow cases. For the documentation tools run
+`pnpm --silent test:agent util/docs*.test.ts util/guideReads.test.ts`. For both sides of worker registration run
+`pnpm --silent test:agent src/ts/bootstrap.serviceWorker.test.ts src/ts/sw.*.test.ts server/src/tests/swAuth.test.ts`.
 
 - `src/ts/sw.share.test.ts` (node) runs `public/sw.js` under `node:vm` with a fake `self`, an in-memory `caches`, and
   Node's `Request`/`Response`/`FormData`; the manifest's `share_target` is read from `public/manifest.json`. A fake
@@ -412,11 +411,11 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
 
 ### Limitations
 
-- When the live-update `hello` reports a new `build` (`data-server-update-notice`), the headless host reloads once for
-  that build after safe-boot settling while idle. Rebuilds without a new `hello.build` (same-commit `-dirty` rebuilds or
-  replacing `dist/` without a reconnect) still need a script restart or a remote “Reload page”. The script logs feed
-  state changes and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md) at
-  `f545e0fb8`.
+- When the live-update `hello` reports a new `build` (`data-server-update-notice`), the headless host reloads once for a
+  pending notice after safe-boot settling while idle. Rebuilds without a new `hello.build` (same-commit `-dirty`
+  rebuilds or replacing `dist/` without a reconnect) still need a script restart or a remote “Reload page”. The script
+  logs feed state changes and the app owns reconnection. See the [decision in the archive](../archived-plan/README.md)
+  at `f545e0fb8`.
 - `vite.config.ts`'s `server.proxy` forwards uploads, but Vite's HTTP listener keeps Node's 300 s `requestTimeout`; the
   backend's four-hour upload allowance does not extend the dev listener's deadline. Decision: Large Asset Import and
   Export, kept limits, [archive](../archived-plan/README.md).

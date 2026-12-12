@@ -20,8 +20,8 @@ edits.
   `stableStreamingPrefix`, `StreamingRenderCache`, `StreamingPrePass`). See [Display](#display) for the callers.
 - `src/ts/parser/assetSearch.ts`: the bounded asset-name distance (`boundedDistance`) and
   `src/lib/ChatScreens/ChatBody.svelte`'s image prefix scan (`findAssetPrefix`).
-- `src/ts/parser/safeHtml.ts`: `escapeHtml` for scalar names and `sanitizeExportHtml`, the final HTML export policy
-  shared with `parseMarkdownSafe`.
+- `src/ts/parser/safeHtml.ts` provides `parseGuiHtml` for GUI templates, `escapeHtml` for scalar names and
+  `sanitizeExportHtml` for exports and `parseMarkdownSafe`.
 - `src/ts/parser/chatStyleSyntax.ts`: `replaceStyleBlocks` scans style tags for Markdown encoding, render reuse checks,
   and [translation placeholders](../translation.md#llm-translation). `withoutBackgroundUrls` scans whole inline
   declarations for Hide All Images. `checkCssStatementStrings` checks string termination in `@import`, `@charset` and
@@ -29,8 +29,8 @@ edits.
 - `shared/cssImportPolicy.ts`: CSS import target decoding, hostname normalization and the font allowlist.
   `src/ts/parser/cssImportTrust.svelte.ts` owns session prompts and policy invalidation;
   `src/lib/ChatScreens/CssImportBanner.svelte` offers host approval and session dismissal.
-- `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` and `src/lib/Playground/PlaygroundParser.svelte`
-  runs `ParseMarkdown`.
+- `src/lib/Playground/PlaygroundSyntax.svelte` runs `risuChatParser` with `consistantChar` (fixed names).
+  `src/lib/Playground/PlaygroundParser.svelte` runs `ParseMarkdown` with no character or display scripts.
 
 ### Inlays
 
@@ -52,35 +52,38 @@ edits.
 
 ### Display
 
-1. `src/lib/ChatScreens/Chat.svelte` `displaya` runs the row's CBS pre-pass (`displayPrePass`:
-   `risuChatParserForDisplay` with `rmVar` and `visualize`).
-2. `src/lib/ChatScreens/ChatBody.svelte` `markParsing` captures the transform context and calls `ParseMarkdown` in
-   `notrim` mode for the body. It passes one capture and abort signal through rendering, translation and retries. See
-   the `ParseMarkdown` contract for asset and Markdown stages,
-   [Rendered translation](../translation.md#rendered-translation) for translation branches, and the `ChatBody` contract
-   and `src/ts/parser/renderErrors.ts` for retryable reads.
-3. `ChatBody`'s `shownBody` sanitizes the result (`trimMarkdown`, then bilingual pruning), or
-   `trimMarkdownSharingStyles` for a body with a `<style>` or `<risu-style>` under a `ChatStyleRegistry`
-   ([Shared styles](#shared-styles)). Eligible rows reuse it on remount from `finishedRows` (the `ChatBody` header),
-   gated by `Chat.svelte`'s `displayCbsReady`.
+1. `src/lib/ChatScreens/Chat.svelte` runs the row's CBS pre-pass through `displaya` → `displayPrePass` →
+   `risuChatParserForDisplay` with `rmVar` and `visualize`. [Strong streaming](#windowed-and-streaming-rows) shows raw
+   untranslated text. The stored bilingual source and copying a raw stream still use the pre-pass.
+2. In `src/lib/ChatScreens/ChatBody.svelte`, `markParsing` passes one transform capture and abort signal through
+   rendering, [translation](../translation.md#rendered-translation) and retries. See the `ChatBody` header and
+   `src/ts/parser/renderErrors.ts` for retryable reads.
+3. `ParseMarkdown` prepares assets, the [display transform](transforms.md#display-transform) and inlays before
+   `ChatBody` checks `finishedRows`. A hit can skip formatting and sanitizing only with matching inputs and
+   `displayCbsReady` for both pre-passes. See [Caches](#caches).
+4. On a miss, `formatPreparedMarkdown` handles thoughts, tools and styles and renders Markdown in `normal` and `notrim`
+   modes. Only `notrim` defers sanitizing to `shownBody`, which calls `trimMarkdown` before bilingual pruning or
+   `trimMarkdownSharingStyles` for a `<style>` or `<risu-style>` under a [`ChatStyleRegistry`](#shared-styles).
 
-- On a windowed chat `matcherArg.chatID` stays the held offset. The client reads missing `absoluteChatIndex` and
-  `totalMessages` on demand ([`chatCoordinates`](../chat-store.md#selection)) and loads the chat
-  (`ensureFullChatLoaded`) before a `displayPrePass` or `ParseMarkdown` style that `isCbsHistoryFree` cannot prove. A
-  style uses held rows while this tab streams into the chat or has unacknowledged work. Mounted rows refresh after the
-  deferred read succeeds.
-- While a row streams, `displayPrePass` evaluates only the text after its stable prefix through `StreamingPrePass`,
-  keyed by message id, index and name. `markParsing` reuses settled block HTML through `StreamingRenderCache` on the
-  `notrim` path when no stored display or bilingual pairing applies and there is no transform or a locked one, since an
-  unlocked display script may rewrite earlier blocks. Changed `streamContext` inputs reset it. Text that
-  `stableStreamingPrefix` rejects takes the full path.
+### Windowed and streaming rows
+
+- `matcherArg.chatID` indexes held rows. The client reads missing `absoluteChatIndex` and `totalMessages` on demand
+  ([`chatCoordinates`](../chat-store.md#selection)). When `isCbsHistoryFree` cannot prove the row safe, `displayPrePass`
+  requests `ensureFullChatLoaded`, then resolves the local index again by message ID. A refused read uses held rows.
+  Retries wait for a change in work or window state and an idle chat.
+- `ParseMarkdown` checks styles separately for the selected chat, even in `notrim`. `loadStyleHistory` shares the read
+  across rows and defers it while this tab streams into the chat or has unacknowledged work. `onStyleHistoryLoaded`
+  refreshes affected mounted rows when history arrives.
+- `StreamingPrePass` reuses a stable text prefix. `StreamingRenderCache` reuses settled block HTML on the `notrim` path
+  without a shown stored translation or bilingual pairing, provided the transform is absent or locked. An unlocked
+  script can rewrite earlier blocks. Changes to `streamContext` reset reuse. Text rejected by `stableStreamingPrefix`
+  takes the full path.
 
 ### Shared styles
 
-- `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header have the placeholder, ordering, and
-  retained-sheet rules; foreign-namespace `<style>` elements (SVG/MathML) stay inline rather than hoisting into HTML
-  `ChatStyle` buckets. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
-- Equal CSS after CBS is scoped once ([Caches](#caches)) and reaches the registry as one `css` string.
+- `trimMarkdownSharingStyles` and the `src/ts/parser/chatStyles.ts` header define placeholders, order and retained
+  sheets. See [Bilingual rendering](../translation.md#bilingual-rendering) for pruning order.
+- Equal CSS after CBS shares a [scoping cache](#caches). Sharing the sheet also requires equal sanitized attributes.
 - `scopeCss` removes denied and unapproved `@import` nodes, including inside grouping rules. Built-in font hosts and
   selected Korean font paths on jsDelivr remain allowed. Other HTTPS hosts require approval through the chat banner or
   Display → Theme → Custom CSS. `ui.allowedCssImportHosts` stores exact host grants; Ignore only hides the prompt for
@@ -88,28 +91,28 @@ edits.
   `@import`.
 - Retained layer sheets keep the first declaration order of layers. The shared-sheet position still matters for
   conflicts the layer step leaves tied. `scopeCss` sends unsupported `@scope` syntax to the CSS error fallback.
-- The registry's hidden container sits at the end of `.default-chat-screen`, after the rows, greeting, `BackgroundDom`,
-  suggestions, and plugin panels. Custom-GUI sheets in `Chat.svelte` stay at their row positions.
-- `Chats` mounts its rows with its contexts (`getAllContexts`). Without a registry (`BookmarkList`, an `App` sibling,
-  and component tests) a row keeps its own `<style>`s.
+- The registry sits at the end of `.default-chat-screen`, after rows, greeting, `BackgroundDom`, suggestions and plugin
+  panels. Custom GUI sheets stay in the row.
+- `Chats` passes the registry through `getAllContexts`. Rows outside it (`BookmarkList`, component tests) keep their own
+  styles.
 
 ### Partial edits
 
-- `PartialEditController.svelte` maps rendered selection back to source through `partialEdit.ts`. With a chat and
-  message id, `proceedWithEdit` opens a draft through `openPartialEditorDraft`. Remounts release the draft for reuse
-  when the same range is selected again. See [Message editors](../chat-transcript.md#message-editors) for reply and
-  range identity.
-- In `partialEdit.ts`, Stage 2 anchor pairing bounds span length (`maxSpanLen`), rejects blank-line crossings for
-  single-paragraph selections, checks interior similarity (`stripInlineMarkup`, `bigramSimilarity`, and CBS macro
-  precision), clamps confidence below `0.95`, and deduplicates overlapping spans.
-- Stage 3 fuzzy matching uses `boundedDistance` with `maxDist = Math.min(CUTOFF, threshold)` and gates candidates on
-  `d <= maxDist`. Stage 4 reuses the selection’s bigram profile. Selections longer than 2,000 normalized UTF-16 units
-  need an exact or anchor match. The controller passes `edit` or `delete` to both matchers, and only deletion extends
-  fuzzy and bigram matches toward line boundaries.
-- The row's `handlePartialEditSave` cancels the original edit's `save` event when the target is locked. The controller
-  keeps the draft on refusal. An original-text save carries the `TextEditExpectation` captured at selection
-  ([by-id ops](../chat-store.md#by-id-ops)) into `setMessageText`, so an edit of a body that a Continue or candidate
-  switch replaced is refused. Translated selections use `savePartialTranslation` for either
+- With chat and message IDs, `PartialEditController.svelte`'s `proceedWithEdit` calls `openPartialEditorDraft`.
+  Selecting the same range after remount reuses the draft. See [Message editors](../chat-transcript.md#message-editors).
+- `blockText` reads hovered blocks in place to avoid reloading media. Both block and drag selections use the first
+  successful match stage in `partialEdit.ts`. The controller proceeds for one match or exactly one at or above `0.95`
+  confidence. It offers a chooser for other multiple matches.
+- After exact matches, anchor pairing bounds spans (`maxSpanLen`), rejects blank-line crossings for single-line
+  selections, checks interior text (`stripInlineMarkup`, `bigramSimilarity` and CBS precision), caps confidence below
+  `0.95` and removes overlaps.
+- Fuzzy matching allows up to 500 normalized UTF-16 units (`boundedDistance`, `d <= maxDist`, where
+  `maxDist = Math.min(CUTOFF, threshold)`). Bigram matching reuses the selection profile up to 2,000 units. Both
+  matchers take `edit` or `delete`. Only deletion extends approximate ranges toward line boundaries.
+- The row's `handlePartialEditSave` cancels `save` for a locked original, keeping the draft open. Otherwise the
+  controller closes on dispatch. Even after remount, `setMessageText` receives the draft's first whole-message
+  `TextEditExpectation`. The [by-ID write](../chat-store.md#by-id-ops) is optimistic. The server rejects a changed base
+  or candidate, including after Continue. Translated selections use `savePartialTranslation` for either
   [translation path](../translation.md#stored-display-and-edits).
 - `Chat.svelte` keys the controller by reply and source text and hides it during a lock or stored bilingual display.
 
@@ -117,9 +120,9 @@ edits.
 
 ### Caches
 
-- Parser caches: `fileSrcCache` (2,000 entries, oldest inserted first), `scopeCss` (256 entries / 4 MiB),
-  `literalStyleSources` (the same bounds), `fenceHighlights` (256 entries / 4 MiB, keyed with the UI language's error
-  label), `scopedEvaluators` and the `syncAssetsCache` maps. Controller loss in `src/ts/bootstrap.ts` clears
+- `scopeCss`, `literalStyleSources` and `fenceHighlights` each keep up to 256 entries / 4 MiB. Fence keys include the UI
+  language's error label. See [CBS state](runtime.md#state) for `scopedEvaluators`.
+- `fileSrcCache` evicts the oldest insertion past 2,000 entries. Controller loss in `src/ts/bootstrap.ts` clears
   `fileSrcCache` through `invalidateFileSrcCache`. `blob:` sources skip `fileSrcCache`: the fallback cache that owns
   them can revoke them. The tab caches inlay URLs in `mediaObjectUrls` in `src/ts/process/files/inlays.ts`.
 - `ChatBody.svelte`'s `finishedRows` keeps sanitized row HTML and style descriptors across remounts
@@ -132,10 +135,8 @@ edits.
 
 ## Coupling
 
-- `PopupEditor.svelte` passes its session's `readonly` to `MonacoEditor.svelte`. The editor updates `readOnly` on the
-  existing instance as the session's write fence changes.
+- See [popup editors](../ui-theming.md#dialogs-popovers-and-portals) for Monaco and the session's write fence.
 - [CBS evaluation](runtime.md#evaluation) owns parse limits and the behavior when a display pre-pass hits one.
-
 - [Chat transcript](../chat-transcript.md#message-row) owns row lifetimes. [Translation](../translation.md) owns
   bilingual sentence grouping and translated HTML. The [transform client](transforms.md#script-transform-client) owns
   the server display stage.
@@ -165,16 +166,15 @@ edits.
   before classification: `data:`, other non-HTTPS schemes, relative URLs, credentials, malformed targets and path
   traversal are always stripped without prompting. Built-in CDN path checks use URL-normalized paths and repository or
   package boundaries, never a blanket grant for jsDelivr. User grants match exact normalized DNS hostnames.
-- `restoreStyles` preserves foreign element namespaces (SVG, MathML) via `createElementNS` instead of creating HTML
-  `<style>` nodes, so `innerHTML` escapes `<` and `&` in foreign style text instead of emitting raw HTML markup.
-  `trimMarkdownSharingStyles` leaves foreign-namespace `<style>` elements inline.
+- `restoreStyles` preserves SVG and MathML namespaces with `createElementNS` so `innerHTML` escapes `<` and `&` in their
+  style text. `trimMarkdownSharingStyles` keeps those `<style>` elements inline.
 - Code that serializes or clones a row (plugins reading `.chattext`, `html-to-image` screenshots, which inline computed
   styles) gets the placeholders without the shared CSS, plus any retained sheets.
 - A row whose sheet was removed after a real gap (a `{#key}` reload, a remount) gets a new one. Rows `Chats` trims are
   detached at once but unmounted over the next frames, and keep their sheets until then.
-- Asset maps use the selected character's tuples and `getModuleAssets`, even for a row's `simple` argument. See
-  `syncAssetsCache` for lazy rebuild and fallback inputs. Lorebook edits and disabled module asset edits leave the
-  parser maps and `ChatBody`'s `imageAssets` intact.
+- Exact asset maps and `ChatBody`'s `imageAssets` use the open chat's `effectiveCharacter()` (including a pinned card)
+  and `getModuleAssets`, even for a row's `simple` argument. Lorebook edits and disabled module asset edits leave both
+  intact. See `syncAssetsCache` for lazy rebuild and fallback inputs.
   - `ChatBody` reads module assets before any translation or cache await so a module edit invalidates a render even when
     the parser reads assets after an await.
   - `resetAssetsCache(charAssets, emoAssets, moduleAssets)` keeps its public signature and map shape; an explicit reset
@@ -200,21 +200,18 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   `pnpm --silent test:agent src/ts/parser` (the colocated `streamingRender.test.ts` and `parser.lazyMarkdown.test.ts`
   sit beside `tests/`).
 - `src/lib/ChatScreens/Chat.controls.test.ts` exercises GUI name substitutions against ordinary CBS output.
-- CSS import policy, style namespaces, and live approval: `shared/tests/cssImportPolicy.test.ts`,
-  `src/ts/parser/tests/trimMarkdownStyle.test.ts`, `src/ts/parser/tests/trimMarkdownSharingStyles.test.ts`,
-  `src/lib/ChatScreens/CssImportBanner.svelte.test.ts`, `src/lib/ChatScreens/ChatBody.styles.svelte.test.ts`, and
-  `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover foreign SVG `<style>` namespace preservation and
-  HTML escaping, `@import` stripping, cache replay, approval, mounted sheets, and English/Korean key parity.
+- `shared/tests/cssImportPolicy.test.ts`, `src/ts/parser/tests/trimMarkdown{Style,SharingStyles}.test.ts`,
+  `src/lib/ChatScreens/{CssImportBanner,ChatBody.styles}.svelte.test.ts` and
+  `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover SVG namespaces, HTML escaping, `@import`
+  stripping, cache replay, approval, mounted sheets and English/Korean key parity.
 - Cache replay tests use `resetCssImportTrustState` to clear pending and dismissed prompts while keeping the saved
   grants, policy version, scoped CSS and finished rows intact.
-- Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
-  `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
-  [UI checks](../ui-theming.md#tests).
+- Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts` and
+  `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`) run with the [UI checks](../ui-theming.md#tests).
 - Finished-row reuse: `src/lib/ChatScreens/ChatBody.{assets,styles}.svelte.test.ts`. The windowed pre-pass:
   `Chat.controls.test.ts` under [chat transcript tests](../chat-transcript.md#tests).
 - `src/ts/parser/tests/parseMarkdownLifetime.test.ts` stubs `getFileSrc`, `getInlayMedia`, and `serverProcessScript` to
   abort or reject a render between its awaits.
-
 - The [browser golden fixture](transforms.md#tests) excludes stored inlays and embedding-based dynamic assets. Tab media
   paths have focused coverage in `src/ts/parser/tests/{inlayAssets,parseMarkdownLifetime}.test.ts`.
   `src/ts/parser/tests/partialEdit.test.ts` covers occurrences, rendered ruby, anchor pairing, the fuzzy cutoff,

@@ -2,15 +2,16 @@
 
 ## Scope
 
-- Owns the memory panel: its coordinator, the status lines above the selected tab, the Pages, Facts, Relationships,
-  Held, Timeline, Evidence missing, Coverage, Preview, Log and Settings tabs, panel edits and the writer line.
+- Owns the memory panel, its status lines, Pages, Facts & secrets, Relationships, Held candidates, Timeline, Missing
+  evidence, Coverage, Preview, Log, Settings, panel edits and the writer line.
 - Follow [the area map](README.md) for records, writer, lifecycle and rebuild. [Read](read.md) owns prompt selection,
   context reports, receipts, the meter and the health badge, [Threads](threads.md) the Threads tab, and
   [pages](pages.md) the page tools that Pages hosts.
 
 ## Files
 
-- `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte`: panel coordinator; `TABS`, `refresh`, `readOnly`.
+- `src/lib/Others/StructuredMemory/StructuredMemoryPanel.svelte` coordinates `tabLoaders`, `TABS`, `refresh` and
+  `readOnly`.
 - `src/App.svelte` mounts the panel. `src/lib/ChatScreens/DefaultChatScreen.svelte` and
   `src/lib/SideBars/CharConfig.svelte` open it.
 - `src/lib/Others/StructuredMemory/GreetingCitation.svelte` handles greeting-source navigation and revision-bound
@@ -19,24 +20,23 @@
 - `src/lib/Others/StructuredMemory/PreviewTab.svelte`: preview view; `run`.
 - `src/lib/Others/StructuredMemory/PagesTab.svelte`: page reader, editor, search, per-page facts, and flagged sections;
   `readRecord`, `sendChange`, `openAskedEntry`, `sectionReverts`.
-- `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte`: the two-pane shell of Pages, Evidence missing and Facts; a
-  list pane and a detail body that scroll apart, a pinned header, the body's scroll reset on `resetKey`, and below `sm`
-  either the `pane` switch with Back (`narrow="switch"`) or the detail alone (`narrow="detail"`). Its root is
-  `data-memory-two-pane`, with the shown pane in `data-pane`.
+- `src/lib/Others/StructuredMemory/MemoryEntryList.svelte` edits one page slot's structured entries.
+- `src/lib/Others/StructuredMemory/RelationshipsTab.svelte` loads the `MemoryRelationshipGraph.svelte` view.
+  `MemoryPageShifts.svelte` and `MemoryOneHop.svelte` show a single page's neighborhood. All three use
+  `relationshipGraph.ts` and `MemoryRelationshipHistory.svelte`.
+- `src/lib/Others/StructuredMemory/MemoryTwoPane.svelte` owns the shared list and detail shell, `data-memory-two-pane`,
+  `data-pane` and `resetKey`.
 - `src/lib/Others/StructuredMemory/focusNewMemoryForm.ts` scrolls the New page and Add fact forms into view when they
   mount and focuses the first field.
-- `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor and the Facts
-  tab: the section heading, the gaps between and inside sections, the divided list and its row, and the prose line
-  height.
+- `src/lib/Others/StructuredMemory/panelStyles.ts` shares heading, section, list and prose styles across Pages and
+  Facts.
 - `src/lib/Others/StructuredMemory/FactsTab.svelte`, `MemoryFactHolders.svelte`, `MemoryFactPeople.svelte` &
   `MemoryFactMatrix.svelte`: knowledge fact manager, filters, holders editor, people list (fed by `memoryFactPeople` in
   `structuredMemory.svelte.ts`), and read-only character matrix.
-- `src/lib/Others/StructuredMemory/UnsupportedTab.svelte`: the Evidence missing tab, `PagesTab` under
-  `only="unsupported"`.
-- `src/lib/Others/StructuredMemory/TimelineTab.svelte`: event Read and Manage views (Manage also surfaces retained
-  chapters with only retracted surviving members once chapter and coverage revisions match and member statuses are
-  known, with chapter-only Delete), Read's text search, the check notice, and repairs; `reconciled`, `readStory`,
-  `reveal`, `sendRepair`, `rerecord`.
+- `src/lib/Others/StructuredMemory/UnsupportedTab.svelte` wraps `PagesTab` with `only="unsupported"` for Missing
+  evidence. `HeldTab.svelte` manages held candidates.
+- `src/lib/Others/StructuredMemory/TimelineTab.svelte` owns event Read and Manage views, chapters, search, the check
+  notice and repairs. See `reconciled`, `readStory`, `reveal`, `sendRepair` and `rerecord`.
 - `src/lib/Others/StructuredMemory/LogTab.svelte` owns run summaries, filters, `readRound`, and `exportLog`.
   `RunTokenBreakdown.svelte` renders ratios and expanded stage and slot usage.
 - `src/lib/Others/StructuredMemory/MemoryEventFacts.svelte`: an event's state changes, knowledge, relationship shifts,
@@ -53,30 +53,32 @@
 
 ### The memory panel
 
-`hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` requests a destination in Pages,
-Facts, Relationships, Timeline or Threads. Pages, Facts, Relationships, Threads and Held use `beginContentsRead` to
-sequence contents updates. `TABS` splits into the five story tabs (`Pages`, `Relationships`, `Facts`, `Timeline`,
-`Threads`, with `Facts` counting `isAsymmetricMemoryFact` items) and the inspection/settings tabs (`Held`,
-`Unsupported`, `Coverage`, `Preview`, `Log`, `Settings`) toggled via `data-memory-panel-tools` (whose count sums active
-held candidates and flagged evidence sections or pages). Display's `structuredMemoryModalWidth` bounds panel width;
-concurrent `readStructuredMemoryContents` share a request by chat/epoch/write count, last departing reader aborts.
-Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)` supplies
-preset settings.
+`hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` names a story destination (Pages,
+Relationships, Facts, Timeline or Threads). Display's `structuredMemoryModalWidth` bounds the width. `toggleTools`
+switches between story tabs and tools (Held, Missing evidence, Coverage, Preview, Log, Settings). It remembers the last
+available tab in each group until the chat changes. With no remembered tool, it prefers flagged pages, then active held
+candidates, then Settings. The `data-memory-panel-tools` count sums active held candidates and flagged sections or
+pages. The Facts badge counts `isAsymmetricMemoryFact` items.
 
-The selected tab renders in one container that scrolls. Pages, Evidence missing and Facts fill its height and scroll
+The coordinator tracks completed contents reads by chat identity and `refresh`. Pages, Facts, Relationships, Threads and
+Held request contents on mount. `beginContentsRead` numbers requests so older answers cannot replace newer ones.
+Concurrent `readStructuredMemoryContents` calls share compatible reads by chat, epoch and write count. The last
+departing reader aborts the request. Preview runs only on demand. `chatEntry(ref)` supplies preset settings.
+
+The selected tab renders in one container that scrolls. Pages, Missing evidence and Facts fill its height and scroll
 inside `MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch, or the
 Facts bar, stay pinned. Below the shell's minimum height the container scrolls instead, and every control stays
 reachable. Other tabs scroll in the container. Choosing another page scrolls the body to its top before a history entry
-or search hit scrolls; a reset that comes while the body is hidden waits until it shows. Below `sm` one pane shows:
-`pane` turns to `"detail"` when `select` accepts a navigation the user made (rows, search hits, links in the detail,
-`focus`, `createPage`), stays for `runTool`, and Back (`data-memory-pane-back`) or a cleared selection sets `"list"`.
+or search hit scrolls. A reset while hidden waits until the body shows. Below `sm`, Pages uses `narrow="switch"`. `pane`
+turns to `"detail"` when `select` accepts a navigation (rows, search hits, links, `focus`, `createPage`), stays for
+`runTool`, and returns to `"list"` on Back (`data-memory-pane-back`) or a cleared selection.
 
 The panel and HypaV3 modal use `memoryTranscriptGate` to pin the chat while mounted and call `ensureFullChatLoaded`.
-`chatWindow` must hold the transcript and metadata. The gate checks live residency since paging can re-window a pinned
-chat ([chat store](../chat-store.md)). Failed or partial loads wait for Try again. The selected tab mounts during
-loading and receives `transcriptComplete`. Only Log waits to mount. Until complete, the panel withholds reconciliation,
-Coverage, message positions and “message gone” labels, last-send badges, Threads' quiet list, “now” anchor, add and
-state changes, Timeline ages, re-record, keep, the orphan sweep and the writer line's record press.
+`findChat(ref)` must resolve and `chatWindow(ref)` must be `undefined`. The gate checks live residency since paging can
+re-window a pinned chat ([chat store](../chat-store.md)). Failed or partial loads wait for Try again. The selected tab
+mounts during loading and receives `transcriptComplete`. Only Log waits to mount. Until complete, the panel withholds
+reconciliation, Coverage, message positions and “message gone” labels, last-send badges, Threads' quiet list, “now”
+anchor, add and state changes, Timeline ages, re-record, keep, the orphan sweep and the writer line's record press.
 
 The contents route in `server/src/routes/structuredMemory.ts` is authoritative for `adoption`, `rebuild`,
 `recordedLanguage`, `health`, `unsupportedPages` and `heldCandidates`. [Rebuild controls](rebuild.md#a-run) keep the
@@ -84,14 +86,11 @@ read-only fence after task end until contents rereads. Releasing read-only also 
 generation job. `activeTabValue` keeps the contents read alive across tab count changes. `pressRun` reuses the refresh
 when a followed job ends. A direct clear still refreshes after confirmation, even if a job ended during the question.
 
-The status rows between the tab bar and the tab are ordered by `rankMemoryStatusRows` over `MEMORY_STATUS_ROWS`:
-failures, the [adoption choice](lifecycle.md#the-adoption-choice) and a paused writer line, a rebuild run and the
-read-only lines, pending page updates, then the rest; the header comment gives the whole order. The first row renders. A
-run's row is never hidden and follows it, so pause, resume and abandon stay a press away. The rest render only after the
-count button (`data-memory-status-more`) is pressed, a choice kept for the chat while the panel is open. Hiding a row
-changes rendering only. The rebuild offer is Settings' last block, passed as `rebuildOffer` while contents are held with
-nothing adoptable and no run. Outside Settings a language change adds a row (`data-memory-language-notice`) whose button
-opens Settings.
+`rankMemoryStatusRows` shows the first applicable `MEMORY_STATUS_ROWS` entry, prioritizing failures, the
+[adoption choice](lifecycle.md#the-adoption-choice) and writer pause. An active rebuild always keeps its controls
+visible. `data-memory-status-more` expands the remaining rows until collapsed or the chat changes. Hidden rows still
+update. Settings ends with `rebuildOffer` while contents are held with nothing adoptable and no run. Outside Settings, a
+language change adds a row (`data-memory-language-notice`) that opens Settings.
 
 “Apply now” appears for positive `health.pendingPatches` (missing means zero). Without health the panel counts active
 marked rows and contents omits `pendingPatchStatus`. That status splits actionable and held events by stored targets
@@ -104,24 +103,28 @@ count adds no badge or meter state.
 through `onContents`, opens Pages after promotion and opens Timeline for an event. Other accepted actions install the
 returned list and revision. A failed action or a refresh during the write triggers a contents read.
 
+### Coverage and citations
+
 Coverage and Timeline reconcile route facts against the whole transcript without writes. `joinMemoryCoverage` sets row
-priority. Coverage, Timeline Manage and Pages share `GreetingCitation` jumps and repairs. Pages Manage reads coverage
-for provenance citations and checks the current greeting without hashing cited messages. Timeline Read offers the jump.
+priority. During streaming, Coverage passes the current reply's nonblank and screening states separately so unchanged
+states need no new join per chunk. Only changes to the roles or text of gap and leaving rows trigger fresh counts
+(`countedChats`). Citation hashes remain reactive.
+
+Coverage, Timeline Manage and Pages share `GreetingCitation` jumps and repairs. Pages Manage reads coverage for
+provenance citations and checks the current greeting without hashing cited messages. Timeline Read offers the jump.
 `memoryItemsUsed` uses the meter's newest valid report for last-send badges.
 
 ### Pages, Timeline, and Threads
 
-The [coverage route](records.md#the-read-routes) returns event facts in storage order at one revision.
-`memoryTimelineRows` owns message order and aging. Pages hosts [page tools](pages.md). `open(target)` sets tab `focus`.
-`jump(target)` calls `setChatOpen`, then `requestMessageJump` with a message id or `{ greeting: true }`, then closes the
-panel.
+`memoryTimelineRows` places and ages events from the [coverage route](records.md#the-read-routes). Pages hosts
+[page tools](pages.md). `open(target)` sets tab `focus`. `jump(target)` calls `setChatOpen`, then `requestMessageJump`
+with a message id or `{ greeting: true }`, then closes the panel.
 
-The Pages list groups title matches with `memoryPageTree`, the scene first. Every other group's header is a button
-(`data-memory-page-group-toggle`, `aria-expanded`) with the number of title matches, and folds the group. A group
-holding the selected page, and every group while the title filter has text, shows open. The order select
-(`data-memory-page-order`) orders rows inside each group with `memoryPageOrder`: used in the last send first (the
-default, else contents order), by name, or as added. `shownRows` counts open groups' rows only. The list always renders
-through the selected row. Show more adds up to 200 rows from that visible limit, even after a filter clears.
+`memoryPageTree` groups title matches, scene first. Other groups fold via `data-memory-page-group-toggle`
+(`aria-expanded`, match count). The selected group and all matches during a title filter stay open. `memoryPageOrder`
+sorts within groups by last-send use (default, then contents order), name or creation order (`data-memory-page-order`).
+`shownRows` counts open rows only. Rendering extends through the selection. Show more adds up to 200 rows from that
+limit, even after the filter clears.
 
 Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
 `sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision without the page. The
@@ -133,46 +136,26 @@ Refresh forces a new count. A failed count shows as unavailable and can be retri
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Page hits open Pages, fact hits open Facts, and event hits open or reveal an event in
   Timeline. See [read routes](records.md#the-read-routes) for bounds.
-- `/find?page=...` joins knowledge facts, relationship shifts, threads and events. `PagesTab.svelte` shows per-page
-  facts, navigates `kind: "fact"` hits to `FactsTab`, and rejects stale answers. `FactsTab.svelte` manages
-  `factAdd`/`factEdit`/ `factLock`/`factSuppress`/`factKeep`/`factRelease`/`factDelete`.
+- `readNamingEvents` uses `/find?page=...&view=recent` for event mentions, relationship shifts and threads.
+  `readPageFacts` fetches the actual fact bodies at the contents revision when its fact listing is nonempty.
+  `selectedFacts` matches a page as subject or holder. Event knowledge and the current fact list can differ.
 - Read holds no edit controls. Its page facts (`pageFacts`) list secrets first, eight at once
   (`data-memory-page-facts-all`), hiding lock/edit badges and grouping character facts by perspective
-  (`data-memory-page-fact-group`), with "Open in Facts" inline; Reveal, Lock, Delete and Add
+  (`data-memory-page-fact-group`), with "Open in Facts" inline. Reveal, Lock, Delete and Add
   (`data-memory-page-fact-reveal`, `-delete`, `-add-open`, `-add`, `-add-save`) render in Manage only.
-- A character page's last-send slot lines (`data-memory-page-slots`) render only in Manage as a closed `<details>` first
-  in the body; its summary counts the slots the report includes and leaves out, not stored sections.
-
-`MemoryPageShifts.svelte` groups the already-loaded page mention events by counterparty without more requests. It shows
-latest incoming/outgoing changes, filters, sorting, optional notes and expandable chronological history. Six rows
-precede show-all. `MemoryOneHop.svelte` offers a responsive neighborhood view with measured curves on wide screens and
-stacked clusters on mobile. Both link event history to Timeline and missing pages stay unlinked.
-
-`RelationshipsTab.svelte` reads contents, `/relationships`, and `/relationship-standings`, aborting superseded reads and
-accepting only current chat replies. The panel keys the tab by chat identity. Refresh keeps the graph mounted so search,
-filters and valid selections survive. If the visible pairs stay the same, refresh also preserves node positions, pan and
-zoom. `MemoryRelationshipGraph.svelte` provides filters (including minimum event shifts, which leaves
-current-standing-only pairs behind when set above 0), node dragging, pan/zoom and separated node/pair inspectors
-(Current standing vs Relationship shifts, plus unlinked name-only entries in the node inspector). `relationshipGraph.ts`
-owns shared grouping, filtering, sorting, `standingsForPage` and deterministic force layout. SVG projection uses screen
-pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions take separate curved
-paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer selection remembers
-the down target through pointer capture. Page targets can preselect a node.
+- A character page's last-send slot lines (`data-memory-page-slots`) render only in Manage. The closed `<details>`
+  counts included and omitted [report slots](read.md#page-selection-and-slot-reports).
 
 `MemoryEntryList.svelte` renders each typed page's entry slots (`allowedEntrySlots`), hiding empty slots in Read while
 keeping them in Manage. Manage supports item edits, optional page/thread links, locks, evidence keeps, preservation,
-release, and deletion. The 500-character warning is advisory; user edits allow 4,000 characters. Search hits highlight
+release, and deletion. The 500-character warning is advisory. User edits allow 4,000 characters. Search hits highlight
 and scroll to `entryId`, and history and Log show entry labels.
 
-In `PagesTab.svelte`, character pages render `MemoryPage.relationships` as per-target rows in Read and Manage (plus
-target linking for `kind: "name"` rows, lock/delete/release controls, `unsupported` Keep/Revert resolution, and a
-non-blocking warning badge from `relationshipStandingWarningChars` without applying preset writer caps). Receipt lines
-(`MemoryReceiptLine.svelte`) and Log applied changes format `heading: "relationships"` with `relationshipTarget`.
-
-Timeline pages bounded coverage newest-first at one revision. A jump can keep paging until its event appears. Read
-fetches stories by loaded event id, keeps titles on failure and preserves valid dates without time text. Manage rereads
-open events and checks the editor base. Timeline and Log share `MemoryEventFacts` and `storyTimeText`. Facts localize
-headings and resolve page/thread references through maps or resolvers. An open callback links live records.
+Timeline requests newest-first coverage windows with `eventsOnly` at one revision. A jump can keep paging until its
+event appears. Read fetches stories by newly loaded event id, keeps titles on failure and preserves valid dates without
+time text. Manage rereads open events and checks the editor base. Timeline and Log share `MemoryEventFacts` and
+`storyTimeText`. Facts localize headings and resolve page/thread references through maps or resolvers. An open callback
+links live records.
 
 Manage confirms [retracted-event deletions](records.md#the-remove-route) and warns about lost message or greeting
 coverage. The bulk orphan sweep sends `orphans: true` in revision-bound `MEMORY_REMOVE_EVENTS_MAX` batches. The server
@@ -182,9 +165,29 @@ warning.
 Timeline Read joins chapters, story, and coverage. It checks `memoryChapterOutOfDate` at a shared revision after all
 members of that chapter are loaded or coverage is exhausted. `pressMemoryChapters` requires memory on. A batch checks
 `/chapters/cost` and asks before two or more calls. Remake sends directly. After either action, the newest applicable
-chapters read releases the controls.
+chapters read releases the controls. Manage offers chapter-only Delete for retained chapters with only retracted
+surviving members once chapter and coverage revisions match and member statuses are known.
 
 See [Threads](threads.md) for panel targets, quiet-thread reports, composer reminders, and review.
+
+### Relationships
+
+`PagesTab.svelte` shows `MemoryPage.relationships` per target. Manage supports linking `kind: "name"` targets, lock,
+delete and release. `relationshipStandingWarningChars` gives an advisory warning independent of writer caps.
+`MemoryReceiptLine.svelte` and Log label `heading: "relationships"` changes with `relationshipTarget`.
+
+`MemoryPageShifts.svelte` groups the loaded event mentions by counterparty without another request. It shows latest
+incoming and outgoing changes, filters, sort, notes and six rows before show-all. `MemoryOneHop.svelte` uses measured
+curves on wide screens and stacked clusters on mobile. Both share chronological history links to Timeline with the
+graph. Missing pages stay unlinked.
+
+`RelationshipsTab.svelte` reads contents, `/relationships` and `/relationship-standings` concurrently, ignoring
+superseded answers. A refresh keeps the graph mounted for the same chat, preserving filters, search and valid
+selections. Unchanged visible pairs also keep node positions, pan and zoom. `relationshipGraph.ts` owns grouping,
+sorting, `standingsForPage` and deterministic layout. In `MemoryRelationshipGraph.svelte`, standing-only pairs have
+dashed edges, add no event shifts and disappear above a zero shift minimum. The node inspector includes unlinked names.
+Page targets can preselect a node. Screen coordinates keep labels fixed in size during zoom, mutual directions follow
+separate curves and pointer capture retains the initial target.
 
 ### A page's Read parts
 
@@ -198,7 +201,7 @@ agree.
 
 With two or more parts, the pinned header holds the jump bar: one button per part (`data-memory-page-jump`) with the
 loaded count of relationships, `selectedFacts` while the facts read is held, or naming events once answered. A press
-scrolls the part to the top of the detail's body; it unmounts nothing. Manage, the trash and Evidence missing get no
+scrolls the part to the top of the detail's body without unmounting it. Manage, the trash and Missing evidence get no
 bar.
 
 Records is a closed `<details>` (`data-memory-page-records`) whose summary counts events, threads and the counterparts
@@ -207,19 +210,20 @@ first, and selecting another page closes it. While the naming read is pending th
 failed, the part holds `data-memory-page-events-failure` outside any fold; an answer with no events and no threads
 leaves the part out.
 
-### The Evidence missing tab
+### The Missing evidence tab
 
-The panel lists Evidence missing when health counts flagged sections or the tab is selected. Without health, a notice
-marks counts unknown and the page count still controls listing ([size limit](#limitations)). `PagesTab` filters its tree
-by `unsupportedPages` and owns selection and section display. Its list keeps contents order with plain group labels, no
-folding and no order select, since the move to the next flagged page walks the contents' pages. Its automatic first
-selection and its move to the next flagged page leave the narrow `pane` as it is. Accepted contents update the count
-through `onContents` without a second request.
+The panel lists Missing evidence when health counts flagged sections or the tab is selected. Without health, it lists
+the tab with a page count even at zero, unless `unsupportedPagesUnavailable` forces a return to Pages
+([size limit](#limitations)). `PagesTab` filters its tree by `unsupportedPages` and owns selection and section display.
+Its list keeps contents order with plain group labels, no folding and no order select, since the move to the next
+flagged page walks the contents' pages. Its automatic first selection and its move to the next flagged page leave the
+narrow `pane` as it is. Accepted contents update the count through `beginContentsRead` without a second request.
 
-Keep sends `sectionKeep` with `preserve` checked by default. `keepAll` chains answer revisions. `sectionReverts` offers
-a [revert](records.md#the-revert-route) when the heading's latest standing entry is a revertable writer change whose
-event was retracted or deleted and the section remains flagged. See
-[retraction and edits](lifecycle.md#retraction-and-edits).
+Keep all on page (`keepAll`) sends `entryKeep`, `sectionKeep`, then `relationshipKeep` edits for flagged items. It
+passes the tab's `preserve` choice (default on), chaining answer revisions until a refusal or completion. Individual
+entry keeps use the checkbox in `MemoryEntryList`. For flagged sections and relationships, `sectionReverts` and
+`relationshipReverts` offer a [revert](records.md#the-revert-route) for the latest standing writer change when its event
+was retracted or deleted and the change is revertible. See [retraction and edits](lifecycle.md#retraction-and-edits).
 
 ### The Facts tab
 
@@ -233,16 +237,19 @@ open. A row (`data-memory-fact-person`, `""` for All) sets `pageFilter`; a chose
 All. Below `sm` the shell uses `narrow="detail"` and the bar's select (`data-memory-fact-person-select`) takes the
 list's place with the same entries.
 
-The bar pinned above the facts holds the filter (defaulting to `"asymmetric"` via `isAsymmetricMemoryFact`), the view
-toggle (`data-memory-fact-view` switching between List and read-only `MemoryFactMatrix.svelte` `data-memory-fact-matrix`
-with `data-memory-fact-matrix-scope`), the search and Add; the filter counts the chosen page's facts. Choosing a page in
-List groups rows by `data-memory-fact-role-group` (`knows`, `believes`, `unaware`, `about`); under All with no chosen
-page the facts show as secrets, then common facts (`data-memory-fact-group`), each by `updatedAt`. `shown` cuts and
-`reveal` indexes this rendered order (switching to List and widening to `"all"` when needed). A row's head
-(`data-memory-fact-toggle`, `aria-expanded`) holds the whole text and asymmetry chips (knowers, misbelievers,
-`data-memory-fact-unaware-subject`, and `data-memory-fact-unaware-stage` from `scene.participants`); a secret row has a
-coloured left edge. Only the open row (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the
-edit form.
+The pinned bar holds the filter (default `"asymmetric"` via `isAsymmetricMemoryFact`), the List and Matrix switch
+(`data-memory-fact-view`), search and Add. Filter counts use the chosen page's facts. Choosing a page in List groups
+rows by `data-memory-fact-role-group` (`knows`, `believes`, `unaware`, `about`); under All with no chosen page the facts
+show as secrets, then common facts (`data-memory-fact-group`), each by `updatedAt`. `shown` cuts and `reveal` indexes
+this rendered order (switching to List and widening to `"all"` when needed). A row's head (`data-memory-fact-toggle`,
+`aria-expanded`) holds the whole text and asymmetry chips (knowers, misbelievers, `data-memory-fact-unaware-subject`,
+and `data-memory-fact-unaware-stage` from `sceneParticipants`). A secret row has a coloured left edge. Only the open row
+(`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the edit form.
+
+When contents lists a scene, `FactsTab` requests `sceneParticipants` with the fact bodies at that revision. The
+read-only `MemoryFactMatrix.svelte` (`data-memory-fact-matrix`) uses the filtered facts. Its Relevant scope
+(`data-memory-fact-matrix-scope`) puts on-stage characters first, then other referenced characters, falling back to all
+characters when neither group has members. Selecting a fact returns to List.
 
 The evidence review status button opens the list with the Missing evidence filter selected. It clears the person and
 search filters so the list covers the same facts as the chat-wide count, even from the matrix.
@@ -253,11 +260,15 @@ Pages serializes revision-bound [edits](records.md#the-edit-route). `sendChange`
 recovery. A [new page](pages.md#a-persons-page) uses the contents revision even with no open page. Accepted edits
 advance it before rereads. Read-only keeps the draft and disables Save until a reread checks its base.
 
-An open fact edit lives in its row: when the row closes or leaves the rendered list, FactsTab calls
-`editDraft.preserve()` and clears `editing`, as a second press on Edit does, and Edit restores the draft while
-`fieldsOf(fact)` is unchanged. A reread that finds the edited fact changed still preserves it as a conflict with
-`text.changed`. After a confirmed fact edit the tab updates that record and rereads contents for the panel counts. It
-reloads fact bodies and scene participants if the revision moved or the edit was unconfirmed.
+The panel guards tab switches, close, `open` and `jump` with `draftScope.leave()` when dirty. Recheck chat identity and
+mount after the wait. See [editor drafts](../ui-theming.md#editor-drafts).
+
+`FactsTab.svelte` handles `factAdd`, `factEdit`, `factLock`, `factSuppress`, `factKeep`, `factRelease` and `factDelete`.
+When an edited row closes or leaves the list, FactsTab calls `editDraft.preserve()` and clears `editing`, as a second
+press on Edit does, and Edit restores the draft while `fieldsOf(fact)` is unchanged. A reread that finds the edited fact
+changed still preserves it as a conflict with `text.changed`. After a confirmed fact edit the tab updates that record
+and rereads contents for the panel counts. It reloads fact bodies and scene participants if the revision moved or the
+edit was unconfirmed.
 
 Timeline uses the coverage revision for text changes and repairs. Covered requests have a 30 s bound after sign-in
 through the response body. A timed-out edit rereads before enabling controls because it may have committed.
@@ -279,11 +290,11 @@ with the adoption choice among the status rows, and any other kind with the rest
 
 `LogTab` pages newest-first summaries. Pages and expansions name the first page's revision and `logGeneration`
 ([read routes](records.md#the-read-routes)), and a `changed` refusal of either restarts at cursor 0. Expansion caches
-the display detail until refresh. First-page totals survive pagination. Otherwise `memoryRunSummaryView` totals loaded
-runs. Ratios use input/output tokens and available totals by kind and stage. Recording, flush, chapter/review and issue
-filters cover loaded rows. Issues include failures, warnings and failed stages. The `ROWS_PER_WINDOW` mount window and
-filter drop expanded details when changed. JSON export reads the whole Log, including stored
-[retry prompts](writer.md#a-writer-run).
+the display detail within the current `ROWS_PER_WINDOW` window until refresh or filter change. First-page totals survive
+pagination. Otherwise `memoryRunSummaryView` totals loaded runs. Ratios use input/output tokens and available totals by
+kind and stage. Filters cover loaded rows. The “Chapters and reviews” filter includes chapters, thread reviews and
+standalone `compact` runs from previews and rebuilds. “Failures and warnings” includes failed stages. JSON export reads
+the whole Log, including stored [retry prompts](writer.md#a-writer-run).
 
 Cards show kind, trigger, local start time, resolved model with legacy stage fallback, and stage chips. Deferred
 receipts and current pending marks distinguish past deferral from waiting work. `RunTokenBreakdown` shows available
@@ -312,31 +323,37 @@ current name, then the saved one, with a localized label for missing custom mode
 
 - A tab component exists only while it is selected and takes `MemoryPanelTabProps`. State that must outlive a tab switch
   belongs to the panel. See the panel's header comment.
-- Pages, Timeline and Threads write through the memory routes, and the panel's `readOnly` disables their controls before
-  the server's write fence decides. [Panel edits](#panel-edits) are revision-bound.
+- Pages, Facts, Held, Timeline and Threads write through the memory routes. The panel's `readOnly` disables controls
+  before the server's write fence decides. [Panel edits](#panel-edits) are revision-bound.
 
 ## Recipes
 
-- Add a new tab's lazy component to `tabLoaders` and its entry to `TABS`; the component takes `MemoryPanelTabProps`.
-  Filter conditional tabs in `tabs`, keeping the selected tab listed.
+- Register a new tab in `tabLoaders`, `TABS` and either `STORY_TAB_VALUES` or `TOOL_TAB_VALUES`. The corresponding
+  `storyTabs` or `toolTabs` filter determines whether it reaches `allTabs`. Keep the selected tab reachable or provide a
+  fallback when its condition changes.
 
 ## Tests
 
-- `StructuredMemoryPanel*.test.ts` mounts the panel and App with fake timers and scripted `authFetch`;
-  `TimelineTab.test.ts` drives the Timeline request bounds.
+- `src/lib/Others/StructuredMemory/tests/panelHarness.ts` supplies chat fixtures, fake timers and scripted `authFetch`
+  to `StructuredMemoryPanel*.test.ts`. Call `expandStatusRows` before testing a hidden row. The browser spec presses
+  `data-memory-status-more`.
+- `TimelineTab.test.ts` drives Timeline request bounds. `structuredMemoryTextSearch.test.ts` checks stale searches.
+  `relationshipGraph.test.ts` checks grouping, filtering and layout. `StructuredMemoryPanel.relationships.test.ts`
+  covers refresh and selection. See `StructuredMemoryPanel.entries.test.ts` and
+  `StructuredMemoryPanel.pageSchemas.test.ts` for page controls.
+  `src/lib/Others/StructuredMemory/StructuredMemoryPanel.pageRelationships.test.ts` exercises Keep and Revert for
+  flagged relationships.
 - `LogTab.test.ts`, `StructuredMemoryPanel.facts.test.ts` and `StructuredMemoryPanel.threads.test.ts` cover the Log,
   Facts and Threads tabs.
 - `StructuredMemoryPanel.pages.test.ts` checks the shell's `data-pane`, the list's folds, counts and orders, the jump
-  bar and the Records fold. It sets and resets `memoryPagesFoldedPreference` and `memoryPagesOrderPreference` itself,
-  since clearing `localStorage` leaves the writables' values. `memoryPageOrder`, `memoryFactPeople` and
+  bar and the Records fold. Reset [device preferences](#state) directly. `memoryPageOrder`, `memoryFactPeople` and
   `rankMemoryStatusRows` have their own cases in `src/ts/process/structuredMemory.test.ts`.
-- A test that reads a status row behind the count calls the harness's `expandStatusRows` first, and the browser spec
-  presses `data-memory-status-more`.
 - `e2e/structuredMemoryUi.spec.ts` checks independent scrolling, pinned headers, page scroll reset, narrow Back
   navigation, the short-viewport fallback and Timeline's container scroll. It checks Read heading size and the jump to
   Facts below the pinned header. At wide and 390 px widths it checks that New page and Add fact reveal and focus the
   first field from the bottom of a long list.
-- Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
+- Use `pnpm --silent test:agent src/lib/Others/StructuredMemory structuredMemory` and the
+  [browser command](read.md#tests).
 
 ## Known Hazards
 
@@ -358,9 +375,9 @@ current name, then the saved one, with a localized label for missing custom mode
   coverage, positions and writer fences. Decision: owner, 2026-12-09, transport-traffic audit.
 - Coverage uploads its gap and leaving rows' text to `/api/tokens/count`. Decision: owner, 2026-12-09, transport-traffic
   audit (a count by message reference is deferred).
-- A tab switch reads `/contents` again; only a read in flight is shared. Memory writes from another device move no chat
-  revision or feed entry, so a kept answer would hide them until a refresh. Decision: Transport Traffic Remediation plan
-  audit (A2), 2026-12-09.
+- A newly mounted tab needing contents reads the chat's memory route again. Only a read in flight is shared. Memory
+  writes from another device move no chat revision or feed entry, so a kept answer would hide them until a refresh.
+  Decision: Transport Traffic Remediation plan audit (A2), 2026-12-09.
 
 ### Gotchas
 

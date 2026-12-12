@@ -2,17 +2,12 @@
 
 ## Scope
 
-- Owns:
-  - the declarative settings registry and its wrappers,
-  - settings navigation and pages,
-  - the Model and Prompt pages, their preset lists and switching, and prompt preset import and export,
-  - the prompt template editor and prompt diff,
-  - language files and switching.
-- Paths: `src/ts/setting/*`, `src/ts/settingsMenu.ts`, `src/lib/Setting/**`, `src/lang/*`,
-  `src/lib/UI/PromptDataItem.svelte`, and `src/lib/Others/PromptDiffModal.svelte`. Check individual settings files with
-  `pnpm docs:owner <path>`.
-- DB defaults and migrations → [persistence](persistence.md#recipes). Prompt item execution →
-  [chat pipeline](chat-pipeline.md#flows). Feature-owned settings pages → [Coupling](#coupling).
+- Owns the settings registry, wrappers, navigation, search and pages, Model and Prompt preset pickers, prompt preset
+  files, template editing and diff, and UI languages.
+- Start in `src/ts/setting/` for registry data, `src/lib/Setting/` for pages and `src/lang/` for copy. For pages owned
+  by another feature, see [Coupling](#coupling) or run `pnpm docs:owner <path>`.
+- See [persistence](persistence.md#recipes) for defaults and migrations and [chat pipeline](chat-pipeline.md#flows) for
+  prompt item execution.
 
 ## Files
 
@@ -23,7 +18,7 @@ Look for contracts in module headers, export comments, and component `<script>` 
 - `src/ts/setting/types.ts`: the schema, `SettingItem`, `SettingContext`, `SettingSection`, `SettingType`,
   `SettingOptions`. `bindKey` and `bindPath`'s first segment are a `SettingsRootKey` of
   `src/ts/storage/settingsViews.svelte.ts`.
-- `src/ts/setting/sections.ts` `itemsById`: a section's items, taken from a leaf array.
+- `itemsById` in `src/ts/setting/sections.ts` builds a section from the leaf array's own item objects.
 - `src/ts/setting/settingRegistry.ts` `settingRegistry` (a `SettingType` to its wrapper) and
   `src/ts/setting/customComponents.ts` (`PagePanels`, `setCustomComponents` and `getCustomComponents`). A page imports
   and provides its own custom panels so even a first jump finds the target row on the next tick.
@@ -32,9 +27,9 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Settings search and jumps
 
-- `src/ts/setting/searchIndex.ts` supplies the full catalog through `getFullSettingsData()` and ranks queries through
-  `searchSettings` (`src/ts/util/koreanSearch.ts` `matchText`, `SETTING_HIT_LIMIT`). See its module header for placement
-  and `SETTING_LOCATIONS`, `settingLocation`, `SettingOpener` and `SettingHit` for destinations.
+- `src/ts/setting/searchIndex.ts` builds the catalog in `getFullSettingsData()`. `searchSettings` ranks localized and
+  English labels above keywords and containing sections using `matchText` in `src/ts/util/koreanSearch.ts`, then applies
+  `SETTING_HIT_LIMIT`. See `SETTING_LOCATIONS`, `settingLocation`, `SettingOpener` and `SettingHit` for destinations.
 - `src/ts/setting/settingJump.svelte.ts`: `openSetting` (the in-app deep link, from a `SettingHit`), `jumpVersion`,
   `currentJump`, `finishJump`, `scrollToSetting`, `scrollToSection`, `SETTING_HIGHLIGHT_MS`, `requestDisplayTab` and
   `takeRequestedDisplayTab`.
@@ -53,9 +48,9 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Renderers and credential links
 
-- `src/lib/Setting/SettingRenderer.svelte` renders individual items (`data-setting-id`).
-  `src/lib/Setting/SettingsSections.svelte` renders groups (`data-settings-section`) and their optional accordions.
-- For item spacing, see `spacingKinds` and the `data-spacing-kind` rule in `SettingRenderer.svelte`.
+- `src/lib/Setting/SettingRenderer.svelte` wraps each visible item with a `data-setting-id` anchor. Its `spacingKinds`
+  and `data-spacing-kind` rule govern row and field margins. `src/lib/Setting/SettingsSections.svelte` skips groups with
+  no visible items and renders the rest as regions or accordions with `data-settings-section`.
 - `src/lib/Setting/Wrappers/Setting*.svelte`: registry controls. See `updateSettingValue` in `src/ts/setting/utils.ts`
   for function-binding writes and [Invariants](#invariants) for normalization and unavailable choices.
 - `src/ts/setting/credentialLinks.ts`: `CREDENTIAL_OWNERS` (a shared credential's one editing place),
@@ -64,16 +59,15 @@ Look for contracts in module headers, export comments, and component `<script>` 
 
 ### Settings navigation
 
-- `src/lib/Setting/Settings.svelte`: `navGroups`, the search field (`language.settingsSearch`), and `runJump`. Its
-  module-script `pages` table maps each menu index to a page imported on first open (`lazyComponent` in
-  `src/ts/gui/lazyComponent.svelte.ts`). The page container, and with it `runJump`, mounts only after that import. The
-  shell imports `searchIndex.ts` on the first nonblank query. Enter during the import opens the first match unless the
-  query changes, the page changes or the input unmounts.
-- `SettingsMenuIndex` selects the page: the named values in `src/ts/settingsMenu.ts` (re-exported by
-  `src/ts/stores.svelte.ts`), the URL slugs in `src/ts/router/routes.ts` ([app-shell](app-shell.md)). Other pages go by
-  number, such as 13, the prompt template editor.
-- `src/lib/Setting/Pages/Model/ModelMenuTabs.svelte`: the Model menu, one sidebar entry over Preset, Connections, and
-  API Keys (Connections in `llm-requests.md`, API Keys in `llm-credentials.md`).
+- `src/lib/Setting/Settings.svelte` owns `navGroups`, search (`language.settingsSearch`) and `runJump`. The `pages`
+  table loads each page on first open with `lazyComponent` in `src/ts/gui/lazyComponent.svelte.ts`. The shell imports
+  `searchIndex.ts` on the first nonblank query. Enter during import opens the first match unless another edit,
+  navigation or unmount cancels it.
+- `SettingsMenuIndex` uses named values from `src/ts/settingsMenu.ts` (re-exported by `src/ts/stores.svelte.ts`) and
+  numbers such as 13 for the prompt template editor. `src/ts/router/routes.ts` owns
+  [URL slugs](app-shell.md#url-routes).
+- `src/lib/Setting/Pages/Model/ModelMenuTabs.svelte` shares one Model sidebar entry across Preset, Connections
+  ([LLM settings](llm-requests.md#settings-pages)) and [API Keys](llm-credentials.md#key-settings-pages).
 
 ### Pages
 
@@ -84,18 +78,17 @@ Pages live in `src/lib/Setting/Pages/`.
 - Declarative: `AccessibilitySettings`, `InteractionSettings`, `AdvancedSettings`, `StorageSettings`, and
   `DeviceLinkSettings` (the header array, then `SettingsSections`), `DisplaySettings` (sectioned per tab),
   `ChatFormatSettings`, and `LanguageSettings` (the UI language only).
-- Interaction › Input holds the send key per platform: `acc.sendWithEnter` binds `sendKeyDesktop` and
-  `interaction.sendKeyMobile` binds `sendKeyMobile`. Both read through `resolveSendKeyMode` in `shared/database.ts`,
-  which falls back to legacy `sendWithEnter`. A desktop edit first materializes an unset `sendKeyMobile` to its current
-  resolved mode, then updates `sendKeyDesktop` and `sendWithEnter` in one batch. See
-  [Composer and drafts](chat-pipeline.md#composer-and-drafts).
+- In Interaction › Input, `acc.sendWithEnter` edits `sendKeyDesktop` and `interaction.sendKeyMobile` edits
+  `sendKeyMobile`. Both use `resolveSendKeyMode` in `shared/database.ts` with legacy `sendWithEnter` fallback. A desktop
+  edit saves an unset mobile mode at its current value before updating the desktop and legacy fields in the same batch.
+  See [composer controls](chat-screen.md#composer-controls).
 - Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
   items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
-- `DeviceLinkSettings` publishes a device name after 300 ms of quiet or on change, page hide or unmount.
-  `Device/DeviceNameInput.svelte` follows newer `clientName` values from other tabs. `Device/RemoteHostControls.svelte`
-  selects the host by name, requests a host reload, and sets the browser's local fallback preference.
+- Under `DeviceLinkSettings`, `Device/DeviceNameInput.svelte` publishes after 300 ms idle or on change, page hide or
+  unmount. A newer `clientName` from another tab replaces a pending edit. `Device/RemoteHostControls.svelte` owns host
+  selection by name, reload and fallback. Turning remote send on with no name picks the sole connected host.
   `Device/HostModeButton.svelte` enters the host lock screen and `Device/HandoffToggles.svelte` edits handoff
-  preferences. See [State](#state).
+  preferences.
 - Display's Notifications section holds `display.notification` (`NotificationToggle`) and then
   `display.completionWaitMaxSeconds`. See [Invariants](#invariants) for commits and
   [plugin sandbox](plugin-sandbox.md#state) for the remote completion hold.
@@ -106,59 +99,50 @@ Pages live in `src/lib/Setting/Pages/`.
 
 #### Model, memory, and page-level settings
 
-- `ModelSettings` and `PromptPresetSettings` combine handwritten preset controls with registry items. See
-  [Model settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
-- `ModelSettings` shows `saveSignatures` for a `geminiThinking` model regardless of streaming. See
-  [LLM requests](llm-requests.md#flows) for signature handling and [Settings pages](llm-requests.md#settings-pages) for
-  the streaming controls shared with Connections.
-- `MemorySettings` combines handwritten memory providers, presets, embedding model and `supaMemoryKey` controls with
-  `memorySettingsData.ts`. Its module header describes the Legacy selector and always-available HypaV3 and Structured
-  Memory blocks. The HypaV3 ratio estimate counts zero template tokens for a missing or null template. During a stream
-  it samples CBS without tracking the changing message and recounts when the stream ends. Search's `supaMemoryBranch`
-  mirrors the SupaMemory branch.
-- The Structured Memory Display block in `MemorySettings.svelte` edits `eventsPerGroup`, `threadReminderTurns`, and
-  `chapterAuto` on the same memory preset as the budget controls. Follow the
-  [writer guide](structured-memory/writer.md#state) for their runtime effects and limits.
-- Its Recording block edits the preset's `stageProfiles`: one connection select per stage, whose first option stores
-  `""`. An id that names no connection stays selected under a deleted label. See
-  [a writer run](structured-memory/writer.md#a-writer-run) for the calls each stage covers.
-- `advancedWriterInput` saves a typed number immediately when `normalizeStructuredMemorySettings` keeps it unchanged.
-  Otherwise it waits for the change event before applying the limits. Switching presets discards unfinished input.
-- The block's advanced writer settings edit `patchBatchEvents` and `patchFlushImportant`. See
-  [deferring page updates](structured-memory/page-updates.md#deferring-page-updates) for when page updates wait.
-- `StructuredMemoryPrompts.svelte` captures the memory preset ID before confirming fine-tuning and fetching defaults.
-  `setStructuredForPreset` resolves that ID again before writing, so a switch preserves the target and a deletion skips
-  the write.
-- `ImageGenerationSettings` (provider controls, `NAIApiKey`, WaveSpeed LoRA rows) and `VoiceSettings` (TTS, Emotion
-  Images): runtime behavior is in [media](media-aux.md).
+- `ModelSettings` and `PromptPresetSettings` mix handwritten controls and registry items. `ModelSettings` shows
+  `saveSignatures` when any slot has `geminiThinking`, regardless of streaming. See
+  [settings pages](llm-requests.md#settings-pages) and [aux selectors](media-aux.md#settings).
+- `MemorySettings.svelte` combines `memorySettingsData.ts` with the Legacy selector, [embedding model](embeddings.md#ui)
+  and `supaMemoryKey`. Search's `supaMemoryBranch` mirrors the SupaMemory gate. HypaV3 and Structured Memory always
+  share the [preset](#state), budget mode and memory maximum. The HypaV3 ratio estimate counts zero tokens for a missing
+  or null template. It samples CBS during streaming and recounts at stream end.
+- Structured Memory's Recording block edits `stageProfiles` by [writer stage](structured-memory/writer.md#a-writer-run).
+  The first option stores `""`. Deleted connections retain their id and show a warning. Display edits `eventsPerGroup`,
+  `threadReminderTurns` and `chapterAuto`. See [writer settings](structured-memory/writer.md#state).
+- `advancedWriterInput` saves numbers immediately if `storedStructuredMemorySettings` keeps them unchanged, otherwise
+  applies limits on change. It discards unfinished input on a preset switch. See
+  [page batching](structured-memory/page-updates.md#deferring-page-updates) for `patchBatchEvents` and
+  `patchFlushImportant`, [rebuild grouping](structured-memory/rebuild.md#the-plan) for `rebuildCompactOlder` and
+  [relationship patches](structured-memory/page-updates.md#relationship-patches) for the separate nullable hard cap.
+- `StructuredMemoryPrompts.svelte` captures the preset ID before confirming fine-tuning and fetching defaults.
+  `setStructuredForPreset` finds that preset again before writing and skips a deleted one.
 
 #### Media, storage, and hotkey pages
 
-- `ImageGenerationSettings.svelte` edits the ComfyUI API workflow as text at
-  `settings.memoryTranslateMedia.comfyConfig.workflow`. `importComfyWorkflow` stores the original JSON text after a
-  syntax check and keeps the current workflow on cancel or a parse error.
+- `ImageGenerationSettings` owns image providers, `NAIApiKey` and WaveSpeed LoRA rows. `VoiceSettings` owns TTS and
+  Emotion Images. See [media](media-aux.md).
+- In `ImageGenerationSettings.svelte`, `importComfyWorkflow` writes the original JSON text to
+  `settings.memoryTranslateMedia.comfyConfig.workflow` only after a syntax check. Cancel and errors leave it intact.
 - The NovelAI Vibe picker validates every model's encoding parameters and saves the version, identifier, thumbnail and
   encodings. A malformed saved file keeps its upload and Delete controls. An absent reference strength displays the
   generation default of 0.5 until edited.
-- After saving the asset, `uploadImage` sets the reference ID and clears any legacy inline bytes in a single
-  `batchRecordWrites` call. A new pick or clear supersedes earlier uploads for its slot. Unmount fences pending commits.
-  See [image generation](media-aux.md#image-generation) for reads.
-- Choosing a WaveSpeed text-to-image model clears the reference mode and image and ignores any pending upload's result.
-  Image-to-image models keep the reference. The picker sorts by display name, using the model ID for a missing name.
-- `StorageSettings` (menu 23): its sections read the page's `Storage/storageController.svelte.ts` (via
-  `Storage/storageContext.ts`), so polling ends with the page.
-- Storage › Data health (`storage.healthPanel`, `Storage/StorageHealth.svelte`) scans and repairs through
-  `src/ts/storage/dataHealthClient.ts` ([client](persistence.md#settings-records)). Repair saves pending changes with
-  `flushResources` first and sends the scanned report's epoch, so a changed resource epoch refuses it. The server
-  snapshots before repairing ([Data health](self-host-server.md#data-health)).
-- Storage › Chat trash renders `storage.chatTrashDays` from `src/ts/setting/storageSettingsData.ts` and writes the `ui`
-  record. The help warns that lowering the value can delete chats at the
-  [next purge](server-resources.md#chat-trash-retention).
-- Storage › Chat history renders the four `ui` settings the [chat history pass](chat-history.md#flows) reads at each
-  run: the switch, the interval, the retention days, and the size cap. The custom item `storage.chatHistoryPanel`
-  follows them: `Storage/StorageChatHistory.svelte` shows the history's status, "Run now", and the chats with captures
-  ([chat history](chat-history.md#files) owns it).
-- The [backup guide](backup-sync-hub.md#upstream-database-export) explains the draft exclusion notice beside Take
+- After saving the asset, `uploadImage` sets the reference ID and clears legacy inline bytes in one `batchRecordWrites`
+  call. A new pick, clear or unmount invalidates previous uploads for the slot. See
+  [image reads](media-aux.md#image-generation).
+- WaveSpeed sorts models by display name or ID if unnamed. Choosing text-to-image clears reference mode and image and
+  ignores pending upload results. Image-to-image keeps the reference. See the component header for LoRA draft conflicts.
+- `StorageSettings` (menu 23) owns polling. Sections share `Storage/storageController.svelte.ts` through
+  `Storage/storageContext.ts`. `Storage/storageUsage.ts` computes usage cards, segments and top owners.
+- Storage › Data health (`storage.healthPanel`, `Storage/StorageHealth.svelte`) uses
+  `src/ts/storage/dataHealthClient.ts`. Repair calls `flushResources` and passes the
+  [scan epoch](persistence.md#settings-records) so a restore invalidates the repair. The server
+  [snapshots first](self-host-server.md#data-health).
+- Storage › Chat trash writes `storage.chatTrashDays` in `src/ts/setting/storageSettingsData.ts` to `ui`. Lowering it
+  can delete chats at the [next purge](server-resources.md#chat-trash-retention).
+- Storage › Chat history groups four `ui` fields (enable, interval, retention, size cap) above
+  `storage.chatHistoryPanel`. [Chat history](chat-history.md#files) owns `Storage/StorageChatHistory.svelte`, its
+  status, Run now and capture list.
+- The [backup guide](backup-sync-hub.md#file-backups-and-snapshots) explains the draft exclusion notice beside Take
   snapshot in `Storage/StorageSnapshots.svelte`.
 - `HotkeySettings` (menu 15): see `activeHotkeys` in `src/ts/hotkey.ts` for the list.
 
@@ -171,9 +155,9 @@ Pages live in `src/lib/Setting/Pages/`.
   `setPrompt`, and `setMinimumLength` describe writes from the two sections. See
   [Prompt insertion](llm-requests.md#request-interception) and [Response checks](llm-requests.md#response-checks) for
   request order and behavior, including Half Streaming and continuations.
-- `PluginSettings`: its per-device controls and withheld banner are in [off here](plugin-sandbox.md#off-on-this-device).
-- Input hooks and Request Rules are handwritten pages. Their titles are searchable through `searchIndex.ts` and their
-  rows have no individual `SettingItem` anchors.
+- Search indexes both page titles. Neither page exposes individual `SettingItem` anchors.
+- For `PluginSettings` per-device controls and the withheld banner see
+  [Off on this device](plugin-sandbox.md#off-on-this-device).
 - `CreditsPage` (menu `CREDITS_SETTINGS_MENU`, route `credits`): project names and links in the component's `groups`,
   descriptions and license in `creditsPage` in `src/lang/en.ts`. Update the component's references and the
   Acknowledgements in `README.md` together.
@@ -184,8 +168,8 @@ Pages live in `src/lib/Setting/Pages/`.
 
 - `src/lib/Setting/botpreset.svelte` (both preset lists). `App.svelte` mounts one list per store (`openPresetList`,
   `openModelPresetList`).
-- `src/ts/storage/presets.svelte.ts`: `importPreset`, `downloadPreset`, and `changeToPreset`. See [Flows](#flows) for
-  picking and the share consumer.
+- `src/ts/storage/presets.svelte.ts` owns `importPreset`, `downloadPreset` and `changeToPreset`. See
+  [preset file limits](persistence.md#settings-records) and [Flows](#flows) for picks and shares.
 - `src/lib/Setting/presetFolders.ts` `presetFolderCatalog` groups either list by `presetFolders` or `modelPresetFolders`
   without changing the list order or the Ctrl+1..9 numbers. The archived view shows no folders. Membership follows
   `shared/itemFolders.ts` ([item folders](characters-modules.md#state)). Fold state is per device
@@ -199,24 +183,25 @@ Pages live in `src/lib/Setting/Pages/`.
 
 ### Prompt editors
 
-- `src/lib/UI/PromptDataItem.svelte` edits one `PromptItem`, preserving/normalizing `text`, narrow `PromptRole`
-  (`"assistant"` to `"bot"`, cache `"all"` or other values to `"system"` via `normalizePlainRole` and `isPlainRole`),
-  and `type2` (`isPlainSpecialType`) across `plain`/`jailbreak`/`cot` type transitions. `PromptSettings` supplies the
-  preset's `promptSettings`. Request Rules supplies a single plain type, `showType2={false}`, `cbs={false}`, and its
-  `extra` rule controls. See the component's `Props` and `popupMode` for how those options affect the editor.
-- `PromptSettings.svelte`'s toolbar expands or collapses every row (also Ctrl+Alt+O) and adds a row of the chosen type
-  from `itemDefaults`, opened. A new `PromptItem` type needs an `itemDefaults` entry, which its `satisfies` check
-  enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset
-  switch. The Template tab checks the template and counts both token totals while visible. The Settings tab skips both,
-  including when opened inline under Others.
+- `src/lib/UI/PromptDataItem.svelte` edits a `PromptItem`. Switching to `plain`, `jailbreak` or `cot` preserves valid
+  `text`, `PromptRole` and `type2` (`isPlainRole`, `isPlainSpecialType`). `normalizePlainRole` maps `"assistant"` to
+  `"bot"` and unknowns such as cache `"all"` to `"system"`. Request Rules supplies only `plain`, `showType2={false}`,
+  `cbs={false}` and its `extra` controls. See `Props` and `popupMode` for literal editing.
+- `PromptSettings.svelte` expands or collapses all rows (Ctrl+Alt+O) and opens each added row. A preset switch clears
+  `openedItemIndices`. The toolbar lists every `itemDefaults` type. The row selector filters `cot` by the preset's
+  `promptSettings.customChainOfThought`. Add types to `itemDefaults` (checked by `satisfies`),
+  `language.promptEditor.types` and the row's `ALL_PROMPT_TYPES` and `typeLabel`.
+- The Template tab runs `templateCheck` and counts both token totals only while visible. The Settings tab skips both,
+  including inline under Others. `PromptPresetSettings.svelte` counts the three legacy prompts separately when visible
+  without a template. Its `trackTokens` tracks CBS changes. See [Limitations](#limitations) for template counts.
 - `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. It tracks both across reorders
   and closes if either disappears. A missing or null template has no cards. `getPromptCards` includes prompt roles,
   Cache items, the Author's Note default and the Chat card's original-role toggle. Card, Raw and Legacy treat a missing
   default as empty and a missing toggle as off. Line and Intraline share word comparisons. Above `MAX_WORD_EDITS`, both
   sides highlight the entire changed line or Legacy block. See [preferences](#state).
-- `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value`, and `onchange`.
-  `PromptSettings` supplies its own definitions and map inside the OOC session toggles accordion, with `oocForcedCount`
-  for the badge. The [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.
+- `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value` and `onchange`.
+  `PromptSettings` supplies the preset's definitions and map inside an accordion with an `oocForcedCount` badge. The
+  [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.
 
 ### Languages
 
@@ -226,18 +211,18 @@ Pages live in `src/lib/Setting/Pages/`.
 
 ## Flows
 
-- A registry edit writes synchronously through its wrapper and the settings view to the owning record. The
+- A registry binding writes synchronously through its wrapper and the settings view to the owning record. The
   [save cycle](resource-sync.md#save-cycle) queues the record write.
-- Search: `searchSettings` → `openSetting` → page keyed by menu and `jumpVersion()`. The page's mount points consume the
-  destination before `Settings.svelte` handles the scroll, highlight or unavailable note in `runJump`. Display takes the
-  requested tab, Prompt reads its submenu, and Connections selects the hit's main-slot profile before the editor mounts.
-  Only available hits open sections or accordions. See [jump entrypoints](#settings-search-and-jumps).
+- `searchSettings` → `openSetting` → page keyed by menu and `jumpVersion()`. After the import, the page consumes the
+  [jump](#settings-search-and-jumps) before `Settings.svelte` runs `runJump`. Display and Prompt select the target tab
+  (legacy GUI stacks all tabs). Connections selects the main-slot profile before mounting its editor.
+- Available item and section hits open their accordion and highlight the row or section after a tick. Unavailable hits
+  navigate and show a note. A missing main profile gives `noMainProfile` for Connections items.
 - `finishJump` clears the pending destination while preserving its page key. A new jump or an unmount invalidates a
   pending scroll. Available page and tab hits only navigate.
-- Pickers pass their explicit target to `pickBinding` in `src/ts/storage/chatBindingPick.ts`. Follow
-  [Chat binding](chat-metadata.md#chat-binding) for the tab and chat targets.
-- When the named chat disappears or enters the Trash, `botpreset.svelte` and `listedPersona.svelte` close. If a pick
-  reaches `pickBinding` first, it refuses an inactive target and leaves both the binding and tab selection alone.
+- `botpreset.svelte` and `listedPersona.svelte` pass the [tab or chat target](chat-metadata.md#chat-binding) to
+  `pickBinding` in `src/ts/storage/chatBindingPick.ts`. Both close if the named chat disappears or enters Trash.
+  `pickBinding` also rejects inactive chats before changing the binding or tab selection.
 - The share receiver in `src/ts/characterCards.ts` consumes a cached preset only after `importPreset` returns its new
   id. See the `importPreset` contract for cancelled and refused files.
 - The preset list and Playground share [SillyTavern prompt conversion](chat-pipeline.md#prompt-and-templates). Both
@@ -247,9 +232,11 @@ Pages live in `src/lib/Setting/Pages/`.
   target before the file chooser. If that chat disappears, the newly imported preset stays in the list and the default
   selection stays put. Delete repairs `selectedId` only when it names the deleted preset.
 - See [backup flows](backup-sync-hub.md#flows) for the Storage page's snapshot wait, refusals and notices.
-- `bootstrap.ts` installs records before applying the UI locale and awaits the locale before and after journal recovery.
-  Its `watchRemoteRecords` reapplies the locale and display settings after a remote `ui` record is installed. A local
-  change uses `lang.uiLanguage`'s `setValue` in `src/ts/setting/languageSettingsData.svelte.ts`.
+- `src/ts/bootstrap.ts` installs records before applying the UI locale and awaits it before and after journal recovery.
+  `watchRemoteRecords` reapplies the locale and display settings on a remote `ui` record.
+- In `src/ts/setting/languageSettingsData.svelte.ts`, `lang.uiLanguage`'s `setValue` writes a local choice and awaits
+  `changeLanguage`. The `translang` action stays local while pending. Completing the export downloads `lang.json` and
+  switches the stored locale to English. A newer picker choice cancels earlier work.
 
 ## State
 
@@ -265,19 +252,21 @@ Pages live in `src/lib/Setting/Pages/`.
 - The device name and handoff controls use browser-local stores. Host commands and handoff share `clientName`. Its
   generated `<browser> · <OS>` default and user-agent migration are documented on `clientName` in
   `src/ts/network/handoff.ts`.
-- `maxContextOverride` / `maxContextOverrideSize` (zero means unset) replace the main profile's `maxContext` for the
-  server request and tab CBS roots; plugin roots and the settings root still expose the profile value.
+- Enabling `maxContextOverride` seeds an unset `maxContextOverrideSize` from the edited main profile.
+  `maxContextOverrideOf` in `shared/sections.ts` applies a positive finite override to tab CBS and the main slot.
+  `resolveRequestModel` in `server/src/llm/request.ts` keeps the profile's `maxContext` for named, sub and auxiliary
+  requests even when they use the same profile. Plugin and settings roots also expose the profile value.
 - `settings.ui.memoMarkdown` is an optional synced boolean with no default. The
   [memo panel](ui-theming.md#dialogs-popovers-and-portals) changes it for all chats.
-- `PromptDiffModal.svelte` saves its view preferences in `settings.ui.promptDiffPrefs`.
+- `PromptDiffModal.svelte` saves view preferences to `settings.ui.promptDiffPrefs` in `handleClose`. Legacy flat text
+  stays local. If a compared preset disappears, the modal closes without saving preferences.
 - `oocToggles` (prompt preset, default `{}`, bare toggle keys) holds the toggle values an OOC question forces; a chat's
   own `oocToggles` replaces it whole. `normalizePreset` checks only that it is an object, and its reader
   (`oocToggleValues` in `shared/ooc.ts`) ignores non-string values. It travels in `.risup` files; the upstream export
   omits it.
-- `changeLanguage` replaces the exported `language` object. Read it at the point of use so module initialization cannot
-  capture stale strings. It is async: English is bundled and the other locales are imported on first use. Only the
-  latest call applies, and a failed import falls back to English. Await it before reading `language` for the new locale,
-  as the `lang.uiLanguage` setter and the `translang` export do.
+- Await `changeLanguage` before reading the new `language` object. Read strings at the point of use. English ships with
+  the app. Other locales load on demand and merge over English. Only the latest request applies. A failed load falls
+  back to English and can be retried.
 - `settingsOpen` and `SettingsMenuIndex` control the page. The picker stores `openPresetList`, `openModelPresetList`,
   and `openPersonaList` hold `false` when closed, `true` for a tab pick, or `{ chatRef }` for a chat binding.
 
@@ -300,21 +289,19 @@ Pages live in `src/lib/Setting/Pages/`.
 
 ## Invariants
 
-- Follow `SettingItem` and `SettingSection` in `src/ts/setting/types.ts` for stable item ids and section ids.
-- A moved item's definition moves to its new page's data file (its leaf array), keeping its id, and leaves its old leaf
-  array, so it disappears from its old page by itself.
-- Build sections with `itemsById` from the leaf arrays in `getFullSettingsData`. See `SettingSection` for which sections
-  collapse. In a collapsible section, `CustomModelsSettings` takes `componentProps: { noAccordion: true }` and
+- Keep `SettingItem` and `SettingSection` ids stable. Move a definition between leaf arrays with its id and update both
+  pages' `itemsById` lists. Each non-header item needs exactly one search destination, even when two pages render it.
+  Chat-format items also appear in `OobaSettings` and always jump to Connections.
+- In a collapsible section, `CustomModelsSettings` takes `componentProps: { noAccordion: true }` and
   `BanCharacterSetSettings` renders the toggles directly.
 - Keep a conditional item with the item its condition reads. A page-wide gate such as `translator` or `translatorType`
   can span sections, including Translation's Behavior and Cache.
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.
 - `SettingCheck` leaves an absent optional field unset on mount, including in collapsed groups. `CheckInput` displays it
   as false until a user edit.
-- `SettingNumber` commits a `clampOnCommit` item as that option's comment in `src/ts/setting/types.ts` describes:
-  `display.completionWaitMaxSeconds` and `storage.chatTrashDays` with `wholeNumber`, and the chat history numbers
-  through the server's normalizer. While typing, non-finite input leaves the record alone. Bounds and defaults come from
-  `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS`, and the `CHAT_HISTORY_*` ranges in `shared/database.ts`.
+- `SettingNumber` with `clampOnCommit` ignores non-finite input while typing and restores the default on empty commit.
+  `display.completionWaitMaxSeconds` and `storage.chatTrashDays` use `wholeNumber`. Chat history uses its shared
+  normalizers. See `COMPLETION_WAIT_MAX_SECONDS`, `CHAT_TRASH_DAYS` and `CHAT_HISTORY_*` in `shared/database.ts`.
 - `SettingSelect.svelte` and `SettingSegmented.svelte` preserve the saved value on mount and when available options
   change. A select shows an unavailable value as disabled. A segmented control with no matching value leaves every
   segment unpressed. Only explicit choices write through `updateSettingValue`.
@@ -333,44 +320,41 @@ Pages live in `src/lib/Setting/Pages/`.
   The live `providers` record omits these compatibility fields.
 - Prompt edits must keep the `PromptItem` discriminated shape and reassign arrays after splicing.
   `normalizePromptTemplate` (`shared/presets.ts`) handles imports.
-- The Prompt page replaces Bias only when every row in the JSON file passes `isBiasEntry` (`shared/presets.ts`). For
-  whole presets, `normalizePreset` keeps valid rows and drops malformed ones on the client and server.
+- The Prompt page imports images and Bias by the preset id captured before the file chooser. Bias import requires every
+  row to pass `isBiasEntry` (`shared/presets.ts`). For whole presets, `normalizePreset` keeps valid rows and drops
+  malformed ones on client and server.
 - Prompt and Request Rules drag previews and drops recheck that the source index still exists in the live list.
   `PromptSettings.svelte` also clears the drag when the edited preset changes.
-- See `SettingSelect.svelte` for option labels and `changeLanguage` in `src/lang/index.ts` for the English fallback.
+- Item and section labels accept dotted keys via `languageText`. Select and segmented option `labelKey` values index
+  `language` directly and need top-level keys.
 - A prompt preset's `archived` (`PROMPT_PRESET_LOCAL_FIELDS`) controls the list view and Ctrl+1..9 numbering. Selection,
   chat bindings and `presetChain` read the whole list.
-- `PromptSettings.svelte` reads a missing `editedPreset.promptTemplate` as an empty list for display, checks and token
-  counts. Its mount leaves the field unset.
+- `PromptSettings.svelte` displays and counts a missing `editedPreset.promptTemplate` as empty without initializing it.
+  Pass the original value to `templateCheck` in `shared/prompt/templateCheck.ts`. A missing template has no warnings,
+  while an explicit `[]` raises missing-entry warnings.
 
 ## Recipes
 
-- Add a settings page: give it a menu index in `src/ts/settingsMenu.ts`, a slug in `SETTINGS_PAGES`, a navigation entry
-  and a `pages` entry in `Settings.svelte`, and a page hit in `searchIndex.ts` (`PAGES`). Register its section arrays
-  for item search with `placeSections` or standalone arrays with `placeItems`. Check the route, page search and
+- For a page, add a menu index in `src/ts/settingsMenu.ts`, a slug in `SETTINGS_PAGES`, entries in `navGroups` and
+  `pages` in `Settings.svelte`, and a page hit in `searchIndex.ts` (`PAGES`). Check routing, search and
   `e2e/settingsPages.spec.ts`.
-- Add a declarative setting:
-  1. Define and default its field using the [persisted field recipe](persistence.md#recipes).
-  2. A `SettingItem` in the page's data file (`src/ts/setting/*Data.ts` or `*Data.svelte.ts`). It takes no margin: the
-     renderer spaces it by its kind ([Renderers](#renderers-and-credential-links)).
-  3. The English key in `src/lang/en.ts`, plus optional locale keys.
-  4. Verify `pnpm check`, loading an old DB, language switching, and settings search.
-- Add a setting to a sectioned page: add the `SettingItem` to the page's leaf array as above, then its id to the
-  section's `itemsById` list (right under the item its condition reads, if any). A new section needs a globally unique
-  section `id` and `en.ts` keys (dotted paths allowed) for its title and any description or badge.
-  `src/ts/setting/settingsPageSections.test.ts` fails on an unplaced or doubled item; a new sectioned page goes into its
-  `PAGES`.
+- For a declarative setting, [define and default its field](persistence.md#recipes). Add a `SettingItem` to the page's
+  leaf array in `src/ts/setting/*Data.ts` or `*Data.svelte.ts` and English keys in `src/lang/en.ts`. Leave spacing to
+  the [renderer](#renderers-and-credential-links). Check `pnpm check`, an old DB, language switching and search.
+- For a sectioned page, place the item's id in `itemsById`, just after any item it depends on. Give a new section a
+  globally unique `id` and English keys for the title and any description or badge. Add new sectioned pages to `PAGES`
+  in `src/ts/setting/settingsPageSections.test.ts`.
+- For a new leaf array, include its items exactly once in `getFullSettingsData` in `searchIndex.ts` and register their
+  destinations with `placeSections` or `placeItems`. Test both with `src/ts/setting/searchIndex.test.ts`.
 - To add a custom setting, add its ID to `PagePanels` in `customComponents.ts` and the page's `setCustomComponents`
   call. Set `type:'custom'`, `componentId` and any `componentProps` on the item.
-- Add a preset field: give it a default in `shared/presets.ts` and use that module's field ownership contract. Edit
+- For a preset field, give it a default in `shared/presets.ts` and use that module's field ownership contract. Edit
   connection and capacity fields on Connections, slot choices in Model, and prompt fields in Prompt. Verify switching,
   hotkeys, and export/import.
-- Add a string: add it to `en.ts`, use it as `language.<path>`, and optionally add partial locale entries. Keep wording
-  and Korean terms aligned with [UX copy and glossary](../ux-copy.md) and edit strings alongside their rendering
-  components rather than bulk-paraphrasing a locale file in isolation.
-- Expose a UI locale using the module header in `src/lang/index.ts`. First-boot browser matching is separate from manual
-  selection. The `translang` picker action has its own export-only `langs` list in
-  `src/ts/setting/languageSettingsData.svelte.ts`.
+- Edit copy with its component. Add strings to `en.ts`, use `language.<path>` and optionally add locale overrides.
+- To expose a locale, update `localeLoaders` in `src/lang/index.ts` and the picker in
+  `src/ts/setting/languageSettingsData.svelte.ts`. Check first-boot matching in `src/ts/bootstrap.ts`
+  (`BROWSER_UI_LANGUAGES`, `BROWSER_UI_LANGUAGE_MAP`) and the separate `translang` export list (`langs`).
 
 ## Tests
 
@@ -391,10 +375,14 @@ Pages live in `src/lib/Setting/Pages/`.
 - `src/ts/storage/tests/settingWrappers.test.ts` mounts the wrappers and `SettingRenderer` over the production
   forwarding layer. See its header for mocks.
 - `src/lib/Setting/Settings.search.test.ts` mounts the real `Settings.svelte` shell and its jump consumers.
-- `src/ts/setting/settingsPageSections.test.ts` `PAGES`: the sectioned-page inventory that the placement check runs
-  over.
+- `src/ts/setting/settingsPageSections.test.ts` checks placement and identity across sectioned pages.
+- `pnpm --silent test:agent src/ts/storage/tests/presetIds.test.ts` covers preset files, round trips and conversion.
+- `src/lang/index.test.ts` controls locale imports. `languageSettingsData.svelte.test.ts` covers picker and export
+  races.
 - `src/lang/triggerDescPlaceholders.test.ts` checks placeholder parity for `TriggerV2List`.
-- `MemorySettings.maxMemoryEstimate.test.ts` checks initial estimates, streaming replies and max context edits.
+- `MemorySettings.maxMemoryEstimate.test.ts` checks streaming and context edits.
+  `MemorySettings.structuredMemory.test.ts` checks the editable settings and preset targeting.
+  `MemorySettings.hypaV3Export.test.ts` covers [screening limits](structured-memory/read.md#reply-screening) on import.
 
 ## Known Hazards
 
@@ -419,13 +407,10 @@ Pages live in `src/lib/Setting/Pages/`.
   connection and capacity fields; model capability gates read `ctx.modelInfo`.
 - Search an item by id before locating its definition. Prefixes such as `acc.`, `adv.`, and `display.` follow the item
   across page moves.
-- Leave per-item margin utilities out. Margins outside the properties governed by `SettingRenderer.svelte` still apply
-  and can add to the gap. See its `data-spacing-kind` rule for precedence and handwritten neighbors.
-- The rule does not reach inside a custom component: one that sits beside a row or a field sets its own margins so its
-  edges read as that neighbour's kind would (Display's `ColorSchemeSelect`, `CustomColorSchemeEditor`,
-  `CustomTextThemeEditor`, and `CustomBackgroundToggle` say which side they supply).
-- For a handwritten parameter after registry controls, follow `first-handwritten-parameter` in
-  `PromptPresetSettings.svelte`. It supplies the gap after a row and uses the existing spacing after a field.
+- Extra margins can add to `SettingRenderer.svelte`'s gaps. Custom components set their own outer margins, as in
+  Display's `ColorSchemeSelect`, `CustomColorSchemeEditor`, `CustomTextThemeEditor` and `CustomBackgroundToggle`. After
+  registry controls, use `first-handwritten-parameter` in `PromptPresetSettings.svelte` to add a gap after a row and
+  reuse a field's bottom margin.
 - The preset list (`botpreset.svelte`) reads each row through its record wrapper. Check the
   [preset reorder measurements](../reports/measurements/client/preset-reorder-2026-10-05.md) before changing that path.
 - `pluginDevelopMode`, `forceProxyAsOpenAI`, `moveInsteadOfCopyOnCMPConvert`, and `personaNote` are persisted `ui`

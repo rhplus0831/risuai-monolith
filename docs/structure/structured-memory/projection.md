@@ -1,11 +1,9 @@
-# Structured Memory HypaV3 Projection: The View, the Seal, the Mirror, Plugin Reads, the Reset
+# Structured Memory HypaV3 Projection
 
 ## Scope
 
-- Owns the HypaV3 compatibility projection of a chat's `structuredMemory` records: the `hypaV3Data` view a reader
-  expects, the seal a tab's read carries, how the tab's mirror holds the value for plugins, the routes a plugin read
-  refreshes it through, the upstream export's unsealed copy, and the reset that hands an adopted chat's field back to
-  the records.
+- Owns the `hypaV3Data` view of `structuredMemory` records, the tab's sealed copy, plugin refresh, upstream export and
+  the reset that returns an adopted chat's field to the projection.
 - See [store](store.md) for storage, [records](records.md) for other routes, [memory](../memory.md) for HypaV3's own
   field, and [lifecycle](lifecycle.md#adopting-hypav3-summaries) for adoption.
 
@@ -40,26 +38,27 @@
 
 ### The HypaV3 projection
 
-Records become `hypaV3Data` through `projectChatMemory` and `projectHypaV3Data`. A tab's `/api/resources` whole read
-seals and overlays the value for the mirror. A plugin read can refresh that held value.
-[Chat-file export](lifecycle.md#chat-files) uses the seal to strip the projection, and
-[upstream export](#the-upstream-export) makes an unsealed copy.
+The projection gives HypaV3 readers one summary per active event. `projectChatMemory` reconciles stored messages and
+orders events by earliest current source. `orderMemoryEvents` puts greeting citations first. HypaV3 reads a leading
+`null` memo as a greeting citation. Projection skips non-object sources, which native snapshots can admit through
+`checkMemoryRow`.
 
-Use `projectChatMemory` for reconciliation and order and `projectHypaV3Data` for summary, importance and metric rules.
-`orderMemoryEvents` sorts a greeting citation ahead of message positions. HypaV3 decodes its leading `null` memo as a
-greeting citation. Projection skips non-object members of a stored event's source list. Native snapshot validation
-admits them through `checkMemoryRow`, so projection cannot rely on the strict chat-file restore shape.
+`projectHypaV3Data` uses event status for inclusion, even for a suppressed active event. See
+[prompt selection](read.md#flows) for separate retrieval rules. `lastMemoryManifest` reads the newest context report
+with an items list. Only verified event items contribute to metrics, and the metrics are absent without a manifest.
 
 ### A tab's read
 
-`server/src/routes/resources.ts` opts its GET and POST whole reads into `memoryProjection`. A budgeted read charges
-stored `memory_events` bytes by the chat's algorithm, including when the chat has real summaries. Whole reads, the
-revision and projection routes, and the rebuild lock resolve each chat's mode with the global Legacy fallback. See
-`sealedMemoryProjection` for eligibility and `overlayMemoryProjection` for the stored-chat fallback on failure.
+`server/src/routes/resources.ts` opts GET and POST whole reads into `memoryProjection`. The stored chat mode and global
+Legacy fallback select the algorithm even when the memory switch is off. Budgeted reads charge Structured Memory chats'
+stored `memory_events` bytes even if real summaries already own the field.
 
-Only `chats` and `chatCollections` are overlaid. A `chatWindows` read, which a bounded chat open makes, and a `chatRows`
-read answer the stored field and charge no event bytes. A windowed chat holds its stored `hypaV3Data` until a whole read
-of it or a plugin read's refresh installs the projection.
+- `chats` and `chatCollections` use `overlayMemoryProjection`. For Structured Memory with event rows and no stored
+  summaries, `sealedMemoryProjection` supplies a sealed value. Even all-retracted events yield a sealed empty list. A
+  failure leaves the stored value in place and logs once per chat incarnation.
+- `chatWindows` and `chatRows` charge no event bytes. When requested, metadata comes from storage. A bounded open can
+  therefore lack a projection until a whole read or plugin refresh. [Chat-file export](lifecycle.md#chat-files) strips
+  the seal and its value. [Upstream export](#the-upstream-export) builds an unsealed copy.
 
 ### The tab's mirror
 
@@ -90,21 +89,23 @@ or chat instance's target when present and otherwise the selected chat. See
 1. `refreshChatProjections` calls the tab client's `readStructuredMemoryRevisions`, then the revisions route calls
    `store.memory.readProjectionRevisions`. One request checks due chats within `MEMORY_REVISION_CHATS_MAX`, without
    reading messages. Unchanged tokens need no projection fetch. A log-only auxiliary append leaves an existing memory
-   revision intact, so it does not invalidate a held projection. [Run storage](store.md#state)
-2. For chats whose token changed, `readStructuredMemoryProjection` calls the projection route, which delegates to
-   `store.memory.readProjection` and `sealedMemoryProjection` using stored messages. Both routes authenticate,
-   rate-limit, and check the epoch.
+   revision intact. [Run storage](store.md#receipts-and-rollups)
+2. A null token removes a held seal. For up to `MEMORY_PROJECTIONS_PER_READ` changed non-null tokens,
+   `readStructuredMemoryProjection` calls `store.memory.readProjection` through the projection route. This checks event
+   bytes before loading stored messages for `sealedMemoryProjection`. Both routes authenticate, rate-limit and check the
+   epoch.
 3. The tab passes answers and the captured `chatProjectionState` to `installChatProjection`. Its comment defines the
-   fence, token ordering, and null-answer handling.
+   owner, object, field and revision checks. A memory token must belong to the same epoch and chat incarnation.
 
-`refreshChatProjections` defines eligibility, joined checks and the recheck window; `rotatingWindow` shares turns across
-caps. `MEMORY_REFRESH_DEADLINE_MS` bounds it (`readWithDeadline`) because a hook's read holds a send. Loaded chats keep
-the held value on failure, refusal or deadline. Another algorithm drops a held seal locally before any request.
+Concurrent reads join checks in flight. `rotatingWindow` shares turns across caps. `MEMORY_REFRESH_DEADLINE_MS` bounds
+the check (`readWithDeadline`) because a hook's read holds a send. Loaded chats keep their value on failure, refusal or
+deadline. The recheck window (`MEMORY_RECHECK_WINDOW_MS`) starts at settlement even on failure. Switching algorithms
+drops a held seal locally before any request.
 
-For unloaded chats, `cachedDetachedChatsForRead` keeps the projection apart from the body. Its comment describes
-per-reuse revision checks and falling back to whole reads. `withDetachedDatabaseChats` defines the assembly fence
-against mode changes and the Legacy fallback captured at flush. `detachedPluginChat` applies the detached body's mode
-before returning any sealed value.
+For unloaded chats, `cachedDetachedChatsForRead` keeps the projection apart from the body. It checks revisions on every
+reuse of a Structured Memory body without an owning HypaV3 value. A failed check or a disappearing seal with unknown
+underlying metadata needs a whole read. `withDetachedDatabaseChats` rechecks the mode and the Legacy fallback captured
+at flush. `detachedPluginChat` applies the detached body's mode before returning a sealed value.
 
 ### The upstream export
 
@@ -130,9 +131,9 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 ## State
 
-- The [records](records.md#state) are authoritative for the projection. A sealed projection is derived for a whole or
-  dedicated read and can live in the tab's mirror or detached plugin cache. `sealHypaV3Data` binds the memory revision
-  inside the digest.
+- The [records](records.md#state) are authoritative for the projection. A sealed value can live in the mirror or
+  detached plugin cache. `sealHypaV3Data` includes the memory revision in the digest. Presence of the seal identifies a
+  projection even if the digest no longer matches.
 - `hypaV3Owned` describes the held field. A nonempty, unsealed summaries array owns it for HypaV3.
 
 ## Coupling
@@ -148,8 +149,8 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 - Whole-chat reads overlay projections only through `/api/resources`. `readChatSource`, a plain `readRefs`, a job's
   scope, a memory task, the HypaV3 baseline, `chatBaseline`, and a checkpoint's capture read stored data.
-- A chat write strips sealed values. A seal identifies the projection and authorizes nothing. Plugin refresh installs
-  only through `installChatProjection`, fenced on pre-await state and without queuing a write.
+- A chat write strips sealed values. A seal authorizes nothing. Plugin refresh installs into the mirror only through
+  `installChatProjection`, fenced on pre-await state and without queuing a write.
 - The server refuses an unsealed `hypaV3Data` set on a Structured Memory chat with events and no stored summaries,
   except during a checkpoint load. An existing chat with no event rows can still receive summaries on the server. The
   tab guard has no event count: an existing held Structured Memory chat with no real summaries retains its held field.
@@ -172,7 +173,8 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 - `shared/structuredMemory.test.ts` drives `projectHypaV3Data` and the seal with plain records; it needs no fakes.
 - `server/src/tests/structuredMemoryRoutes*.test.ts` uses a real app and feed for projection reads and reset.
-- `server/src/tests/memoryStore.test.ts` covers writes and the resource-read budget.
+- `server/src/tests/memoryStore.test.ts` covers writes and the resource-read budget. `memoryStore.history.test.ts`
+  checks greeting citation order.
 - `server/src/tests/upstreamExport.test.ts` covers the unsealed export.
 - `projectionHistory` in `server/src/tests/memoryFixtures.ts` supplies stored evidence and expected chronological
   projection to route and export tests.
@@ -181,7 +183,7 @@ would move the revision and could delete a newer value because a `meta` op can a
   read after the reset; `getDatabaseDetached.test.ts` for full, summary-only, paged and cached reads across mode
   changes; `StructuredMemoryPanel*.test.ts` for the reset control.
 - Focused command:
-  `pnpm --silent test:agent structuredMemory memoryStore.test.ts hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore*.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
+  `pnpm --silent test:agent structuredMemory memoryStore hostApiMemory getDatabaseDetached upstreamExport.test.ts src/ts/storage/tests/chatStore*.test.ts hostApi.test.ts chatMemoryInherit HypaV3Modal.fence`.
   No named projection cases run under `slow` or `e2e`. The chat-store group also holds a `slow` chat-create benchmark.
 - Not tested: the resource whole-read overlay returning the stored chat and warning once when projection throws;
   `duplicateCharacter` dropping a sealed value (`src/ts/characters.test.ts` covers unsealed summaries only).

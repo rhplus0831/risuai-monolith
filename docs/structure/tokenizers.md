@@ -38,13 +38,14 @@
 
 ### Tab token counting
 
-- `src/ts/tokenizer.ts`: `tabTokenScope`, `tokenScopeKey`, `jobTokenScope`, `countTokens`, `countTokensInScope`,
-  `tokenizeAccurate`, `tokenCountInput`, and `ChatTokenizer` for tab counts. See `countTokens` for batching, per-text
-  refusals, and isolated requests for cancellable counts. `countTokensBatchInScope` counts a list under one signal, one
-  request at a time, for the input hooks' translator history (`src/ts/process/inputHooks.ts`). The 1,500-entry tab cache
-  keeps serialized text and scope keys up to 512 UTF-16 units and SHA-256 digests for longer keys.
-- `src/ts/tokenCountField.ts` `createTokenCountField`: the reusable UI count lifecycle. Editor call sites and component
-  behavior are indexed in [UI](ui-theming.md#editor-token-counts).
+- `src/ts/tokenizer.ts` captures `tabTokenScope` or `jobTokenScope` and keys it with `tokenScopeKey`. Use `countTokens`
+  for text, `countTokensInScope` for a captured scope and `ChatTokenizer` for messages. `countTokensBatchInScope` counts
+  translator history for input hooks (`src/ts/process/inputHooks.ts`).
+- `tokenCountInput` captures CBS expansion and scope synchronously. `tokenizeAccurate` expands and counts. Pass reactive
+  inputs to `createTokenCountField` in `src/ts/tokenCountField.ts` because the delayed count runs untracked. See
+  [editor token counts](ui-theming.md#editor-token-counts).
+- `getCharToken` estimates character text and lore for Memory Settings and the developer panel. The panel's
+  `getChatToken` counts only the loaded messages, which can be a [chat window](chat-store.md#selection).
 - `src/lib/Playground/PlaygroundTokenizer.svelte`: the inspector calls `encodeWithTokenizer` in `src/ts/tokenizer.ts`
   with a name from `tokenizerList` and forwards the count field's cancellation signal. The encode route resolves that
   name with `playgroundFamily`.
@@ -53,60 +54,67 @@
 
 - `countTokens` sends a captured main-model scope to `/api/tokens/count`. `requestServer` sends the same scope to
   `/api/llm/request`. The server supplies the stored Google key in `tokenScopeFromTab`. The tab loads no tokenizer.
-- Signal-less batches share a queue across scopes in the tab. At most four chunks run at once, leaving room under the
-  [eight-request server limit](server-generation.md#llm-and-token-routes) for cancellable counts and the playground. A
-  failed chunk rejects only its own entries and releases its slot.
+- Without a signal, tab counts deduplicate text within each scope before dispatch. The queue runs up to four chunks
+  across scopes, leaving room under the [eight-request server limit](server-generation.md#llm-and-token-routes). A
+  failed chunk rejects its own entries and releases its slot. With a signal, a single count owns its request and
+  `countTokensBatchInScope` sends unique misses one chunk at a time. See `tokenCountChunks` for byte and text limits.
 - `createServerContext` in `server/src/app.ts` shares one counter and worker set between routes and jobs. A text longer
   than `LONG_TEXT_UNITS` (131,072 UTF-16 units) uses the long worker. Texts at or below the threshold use the ordinary
   worker. See `workerHost.ts` for each queue, idle retirement, replacement after failure, disposal, and reconstruction
   of worker errors so the count route can recognize text refusals.
-- `createWorkerTokenizers` shares concurrent `count` or `encode` calls with the same family and text as one worker call.
-  Each encode waiter gets its own copy of the ids.
+- `createWorkerTokenizers` shares concurrent calls with the same operation, family and text. A `count` and an `encode`
+  run separately. Each encode waiter gets its own copy of the ids.
 - Both token routes and `jobChatTokenCounter` (prompt assembly and Record now) forward their signals to the counter and
   worker set. A last caller's abort removes queued work before dispatch. For a running local count or encode,
   `createWorkerTokenizers` terminates the long worker or discards the ordinary worker's eventual answer.
   `createTokenCounter` fences cache writes and forwards the shared Google count's signal to its local fallback.
   `countLocal` takes no caller signal.
-- `count` checks its caches in the order its doc comment gives. A persistent hit fills the count LRU, so a same-family
-  model switch reads the disk once. Local count misses return a scalar from the worker. Only explicit `encode` calls use
-  the id cache. Google counts, refusals, aborts, `encode` and `countLocal` leave both local count caches untouched.
-- `createTokenCounter` shares Google work by text and model, including the local fallback after a non-200 response. See
-  its doc comment for last-caller cancellation and the uncached fallback, and `requestGoogleCount` for the `totalTokens`
-  validation and the remote deadline, which excludes queue time and the local fallback.
-- Without a nonblank `llmSecrets.google.accessToken`, Google counts go directly to `gemmaSentencePiece`. The count route
-  marks a batch containing any Google local fallback with `fallback: true`. The tab returns those counts without caching
-  the batch, so the next read can recover when Google succeeds.
+- Local `count` checks the scalar LRU, then SQLite. A disk hit fills the LRU. A miss requests a scalar from the worker
+  and fills both caches. A standalone counter without a disk cache takes the length of the encoded ids. Refusals,
+  aborts, Google counts, `encode` and `countLocal` leave the local count caches untouched.
+- `createTokenCounter` shares Google calls and their non-200 fallback by text and model. Without a nonblank
+  `llmSecrets.google.accessToken`, counts go directly to `gemmaSentencePiece`. Either local fallback marks the entire
+  route response `fallback: true`, so the tab returns the counts without caching that batch. Transport errors, timeouts
+  and invalid `totalTokens` fail the batch. The `requestGoogleCount` deadline excludes queue time and local fallback.
 
 ## State
 
-- `useTokenizerCaching` defaults to `true` in `server/src/data/normalize/providers.ts`. A stored `false` still enables
-  persistent local counts, the server's in-memory count LRU, and the separate Google count cache. The flag gates the
-  tab's count LRU and the server's in-memory id LRU.
-- The server's count LRUs use fixed-size digests of `tokenCountKey` for local counts and of text and model ID for Google
-  counts. Both reserve one entry for the latest miss. During repeated history scans, bounded eviction hints can keep a
-  recently evicted text out of the LRU once per full pass. A faster repeat can admit it again when the history shrinks.
-  Google counts remain process-local. The id LRU is keyed by scope and text and bounded in bytes and entries. See the
-  `tokens.ts` header and `createTokenCounter` for the keys and the limits.
-- `save/data/tokenCounts.sqlite` is disposable derived state shared by jobs and routes. See `createTokenCountCache` for
-  hash-only keys, the row cap, eviction, I/O failures, and why restore and import leave it in place. The count key uses
-  family identity and text, so two model scopes using one family can share a disk entry.
-- The workers load encoders independently, so a family used on both queues takes memory in both workers. See
-  `createWorkerTokenizers` and `LONG_WORKER_IDLE_MS` for their lifetimes.
+`useTokenizerCaching` defaults to `true` in `server/src/data/normalize/providers.ts`. It controls only the tab's count
+cache and the server's encoded ids.
+
+| Cache                                      | Key                                                       |
+| ------------------------------------------ | --------------------------------------------------------- |
+| Tab count LRU (1,500 entries)              | Text and scope, SHA-256 above 512 serialized UTF-16 units |
+| Server `encode` LRU (byte and entry caps)  | Text and scope                                            |
+| Local count LRU and SQLite                 | Digest of `tokenCountKey` (text and family identity)      |
+| Google count LRU (validated HTTP 200 only) | Digest of text and model ID                               |
+
+Family identity includes the count version and, for tiktoken, Node's Unicode version. Both server count LRUs use
+`countCacheForScans` in `tokens.ts`. One slot holds the latest miss. After eviction, the first LRU hit or matching hint
+starts pass tracking so a shorter history can regain its evicted prefix. Hints affect admission only. See
+`createTokenCounter` for limits.
+
+Jobs and routes share `save/data/tokenCounts.sqlite` across model changes, imports and restores. See
+`createTokenCountCache` for eviction, row limits and I/O failures. Workers load encoders independently, so a family used
+on both queues takes memory in both workers. See `createWorkerTokenizers` and `LONG_WORKER_IDLE_MS` for lifetimes.
 
 ## Coupling
 
 - [Server generation](server-generation.md#llm-and-token-routes) owns `server/src/routes/tokens.ts`.
 - [UI](ui-theming.md#editor-token-counts) indexes the token count field's editors.
-- [Chat pipeline](chat-pipeline.md#context-report) owns `shared/contextReport.ts`. `ContextMeter` matches the job's
-  `tokenScope` with `tokenScopeKey(jobTokenScope())` and counts the draft in that scope. Both the meter and the job's
-  `tokenScopeFor` use `pluginTokenizer: "none"`.
+- [Chat pipeline](chat-pipeline.md#context-report) owns `shared/contextReport.ts`. The
+  [context meter](chat-screen.md#context-meter) matches the job's `tokenScope` with `tokenScopeKey(jobTokenScope())` and
+  counts the draft in that scope. Both the meter and the job's `tokenScopeFor` use `pluginTokenizer: "none"`.
+- [Iris](global-api.md#iris) estimates its history with its own model and tokenizer override. Its request carries the
+  main model's tokenizer scope but supplies an empty `bias` and no `biasString`.
 - For changes to the scope sent by `requestServer`, see the [LLM request layer](llm-requests.md#tab-request-layer).
 - [Test harness](test-harness.md#fixtures) covers test fixtures.
 
 ## Invariants
 
 - Preserve the refusal contract in `isTokenizerTextRefusal` and `src/ts/tokenizer.ts` `dispatchCounts`. The worker's
-  error message lets the count route return `null` for just that text, and the tab rejects that entry alone.
+  error message lets the route return `null` for one text. Other entries resolve and can be cached. The caller of
+  `countTokensBatchInScope` sees the whole list reject and later chunks are skipped.
 - Tokenization does not follow a per-call `profileId`: a request's tokenizer scope is the main model's (the tab's
   `context.tokenizer`, a job's `tokenScopeFor`), so token biases and bans of a per-call request use the main model's
   tokenizer (translation sends none). Google supplies only counts. With `googleCloud` selected, `encode` uses the local
@@ -134,8 +142,8 @@
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent src/ts/tokenizer.test.ts src/ts/process/prompt.tokenize.test.ts` for the tab;
-  `pnpm --silent test:agent server/src/tests/{token*,imageTokens}.test.ts` for the server.
+- Focused: `pnpm --silent test:agent src/ts/{tokenizer,tokenCountField}.test.ts src/ts/process/prompt.tokenize.test.ts`
+  for the tab, `pnpm --silent test:agent server/src/tests/{token*,imageTokens}.test.ts` for the server.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{tokenParity,tokenPlainNode}.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)). No tokenizer-focused e2e spec.
 - `tokenWorker.test.ts`: scripted worker ports and fake idle timers control queue and retirement ordering. The real

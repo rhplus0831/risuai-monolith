@@ -2,220 +2,182 @@
 
 ## Scope
 
-For job admission, receipts, owner and viewer sockets, handoff, command jobs, reply streaming or completion Web Push
-holds, start here. This guide also covers the token routes and the registry's connections to request, script,
-translation and memory services.
+Start here for generation jobs, owner and viewer sockets, handoff, command jobs, reply persistence, completion Web Push
+holds and token routes.
 
 - [Chat pipeline](chat-pipeline.md) owns the tab's send lifecycle and prompt semantics. [LLM requests](llm-requests.md)
-  owns adapter behavior and request interception. [Memory](memory.md) and [translation](translation.md) own their jobs.
-- [Network jobs](network-jobs.md) owns the tab's job socket and remote host. The separate
-  [live-update feed](live-update-feed.md) broadcasts progress to every connected tab.
-- [Display transforms](cbs-rendering/transforms.md) owns the server transform service, its routes, result cache and read
-  guards, and the tab client. [Self-host server](self-host-server.md) owns auth and limiters.
-  [Server resources](server-resources.md) owns storage.
+  owns adapters and request interception. [Memory](memory.md) and [translation](translation.md) own their jobs.
+- [Network jobs](network-jobs.md) owns the tab socket and remote host. The separate
+  [live-update feed](live-update-feed.md) broadcasts progress to all connected tabs. For server rendering, see
+  [display transforms](cbs-rendering/transforms.md).
 
 ## Files
 
 ### Runtime modules
 
-- `server/src/jobs/generationJobs.ts` `createGenerationJobs`: the registry. Admission (`create`, `requestFingerprint`,
-  `lookupRequest`, `cancel`), the chat slot (`current`, `stop`), the sockets and handoff (`handleUpgrade`, `attach`,
-  `takeover`), job writes (`writeAsJob`), the job chat (`diffChat`, `hydrateAll`), failures (`markFailure`, `failureOf`,
-  `errorTerminal`), and the clocks (`JOB_MAX_DURATION_MS`, `JOB_ABORT_GRACE_MS`, `OWNER_SILENT_MS`, `OWNER_ABSENT_MS`,
-  `JOB_DONE_GRACE_MS`).
-- `server/src/jobs/channel.ts` `createChannelHub`, `parseGenerationHooks`: every job's questions and callbacks, one lane
-  per client. `server/src/jobs/commandRunner.ts` `createGenerationRunner`, `runCommand`, `finishCommand`: dispatch by
-  kind and command jobs. `server/src/jobs/runSetup.ts` `createRunSetup`, `JobRunState`, `asScript`: one run's script
-  services and budgets; `createDetachedRunSetup` for an extra candidate.
-- `server/src/jobs/{jobScope,chatBinding,loreOverrides,generationLock,cbsHost,chatResult}.ts`: scoped reads
-  (`loadJobScope`), the binding check (`checkChatBinding`), orphaned overrides (`readOrphanedOverrideEntries`), reply
-  locks (`createGenerationLock`), the CBS host (`createJobCbsHost`), trigger chat results (`applyTriggerChat`).
-- `server/src/jobs/effectiveCharacter.ts` `resolveEffectiveCharacter`, `overlayPinnedVersion`: a chat's
-  [effective character](#effective-character).
-- `server/src/prompt/runner.ts` `runPromptJob`, `runPromptSend`, `createJobMemoryHost`;
-  `server/src/prompt/outputMeter.ts` `createOutputMeter` (a streamed reply's token count);
-  `server/src/prompt/assemble.ts` `assemblePrompt`, `AssemblyHost`;
-  `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` (`createCommandExecutor`,
-  `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode`,
-  `stripThoughtsBlock`).
-- `server/src/prompt/memory/structured/{recordJob,testRun,flushJob,chapters,threadReview,compactPreview,rebuild}.ts`:
-  the memory command handlers `createGenerationRunner` dispatches to. The
-  [Structured Memory](structured-memory/README.md) guides own them; `runMemoryFlush` is in
-  [flushing without a window](structured-memory/page-updates.md#flushing-without-a-window).
-- `server/src/data/generationReceipts.ts` `createGenerationReceipts`: the [job receipts](#job-receipts).
-- `server/src/jobs/jobTiming.ts` `createJobTiming`, `meteredDeps`: a job's timed stages
-  ([diagnostics](diagnostics.md#flows)).
-- Runtimes other guides own: `server/src/lua/` and `server/src/scripts/`, the worker-backed script runtime
-  ([scripts and triggers](scripts-triggers.md)); `server/src/llm/` ([LLM requests](llm-requests.md));
-  `server/src/translation/runner.ts` ([translation](translation.md)); `server/src/data/vectorCache.ts`
-  ([embeddings](embeddings.md#embedding-processors)). The job wire contract is `shared/jobs.ts`.
+- `server/src/jobs/generationJobs.ts` (`createGenerationJobs`) owns admission (`create`, `requestFingerprint`,
+  `lookupRequest`, `cancel`), the chat slot (`current`, `stop`), sockets (`handleUpgrade`, `attach`, `takeover`), writes
+  (`writeAsJob`, `diffChat`, `hydrateAll`) and failures (`markFailure`, `failureOf`, `errorTerminal`). See
+  `JOB_MAX_DURATION_MS`, `JOB_ABORT_GRACE_MS`, `OWNER_SILENT_MS`, `OWNER_ABSENT_MS`, `JOB_DONE_GRACE_MS` for clocks.
+- `shared/jobs.ts` defines the wire contract. `server/src/jobs/channel.ts` (`createChannelHub`, `parseGenerationHooks`)
+  handles questions and callbacks. `server/src/jobs/commandRunner.ts` dispatches jobs (`createGenerationRunner`,
+  `runCommand`, `finishCommand`). `server/src/jobs/runSetup.ts` binds script services and budgets (`createRunSetup`,
+  `JobRunState`, `asScript`, `createDetachedRunSetup`).
+- `server/src/jobs/{jobScope,chatBinding,loreOverrides,generationLock,cbsHost,chatResult}.ts` cover scoped reads
+  (`loadJobScope`), binding (`checkChatBinding`), orphaned overrides (`readOrphanedOverrideEntries`), reply locks
+  (`createGenerationLock`), CBS (`createJobCbsHost`) and trigger edits (`applyTriggerChat`).
+- `server/src/jobs/effectiveCharacter.ts` resolves the [effective character](#effective-character)
+  (`resolveEffectiveCharacter`, `overlayPinnedVersion`).
+- `server/src/prompt/runner.ts` runs `runPromptJob`, `runPromptSend` and `createJobMemoryHost`.
+  `server/src/prompt/outputMeter.ts` counts streamed tokens (`createOutputMeter`). `server/src/prompt/assemble.ts`
+  builds the prompt (`assemblePrompt`, `AssemblyHost`).
+- `server/src/prompt/{commands,scripts,triggers,postProcess,thoughts}.ts` supply `createCommandExecutor`,
+  `createScriptProcessor`, `createSharedScriptCache`, `runLuaEdit`, `createTriggerRuntime`, `runEmotionMode` and
+  `stripThoughtsBlock`.
+- `server/src/prompt/memory/structured/{recordJob,testRun,flushJob,chapters,threadReview,compactPreview,rebuild}.ts`
+  handle [Structured Memory commands](structured-memory/README.md), including
+  [`runMemoryFlush`](structured-memory/page-updates.md#flushing-without-a-window).
+- `server/src/data/generationReceipts.ts` stores [receipts](#job-receipts) (`createGenerationReceipts`).
+  `server/src/jobs/jobTiming.ts` captures [timings](diagnostics.md#flows) (`createJobTiming`, `meteredDeps`).
 
 ### Generation routes
 
-`server/src/routes/generations.ts` `registerGenerationRoutes` documents authentication, limiter, `no-store`, and each
-route's body, answer and statuses. Follow the [resource epoch rule](server-resources.md#epoch-and-response-rules) on
-routes that require it.
+`server/src/routes/generations.ts` (`registerGenerationRoutes`) documents JWT, the limiter, `no-store`, route bodies,
+[epoch requirements](server-resources.md#epoch-and-response-rules) and statuses.
 
-- `POST /api/generations` and `POST /api/generations/cancel` handle
-  [generation admission and request identity](#generation-admission).
-- `GET /api/generations/current` and `POST /api/generations/stop` act on the [chat slot](#chat-slot-lookup-and-stop).
+- `POST /api/generations` and `POST /api/generations/cancel` handle [admission and identity](#generation-admission).
+- `GET /api/generations/current` and `POST /api/generations/stop` address the [chat slot](#chat-slot-lookup-and-stop).
   `POST /api/generations/completion-release` releases a [completion hold](#completion-holds).
-- `GET` and `DELETE /api/generations/:id` read status and abort. The `memory-stop` subroute stops the
-  [initial memory run](memory.md#progress-and-the-stop-control). The `drained` subroute (`ChannelDrainedBody`) frees the
-  dispatched lane, including for a former owner who still holds it.
-- The `handoff` and `takeover` subroutes handle [job handoff](#job-handoff).
-- WS upgrade `/api/generations/:id/ws` is outside the HTTP limiter. `handleUpgrade` documents authentication and the
-  `shared/jobs.ts` module header lists the socket capability flags for the `GenerationEvent` stream. See
-  [channels](#generation-channels) and [chat hydration](#job-chat-and-barriers).
+- `GET` and `DELETE /api/generations/:id` read status and abort. POST subroutes handle [handoff](#job-handoff)
+  (`handoff`, `takeover`), [initial memory stop](memory.md#progress-and-the-stop-control) (`memory-stop`) and lane
+  release (`drained` with `ChannelDrainedBody`, even by the former owner holding that lane).
+- `/api/generations/:id/ws` upgrades outside the HTTP limiter. See `handleUpgrade` and `shared/jobs.ts` for
+  `GenerationEvent` capabilities, [channels](#generation-channels) and [chat hydration](#job-chat-and-barriers).
 
 ### Translation and memory routes
 
-JWT + epoch, authenticated limiter; each route's contract is its registration's comment.
+These routes require JWT and epoch and use the authenticated limiter.
 
-- `POST /api/translate/message` (`server/src/routes/translate.ts` `registerTranslateRoutes`): one stored message
-  translated on the server ([translation](translation.md)).
-- `POST /api/memory/tasks` and `DELETE /api/memory/tasks/:characterId/:chatId` (`server/src/routes/memoryTasks.ts`
-  `registerMemoryTaskRoutes`): a manual memory task start and cancel ([memory](memory.md)).
+- `POST /api/translate/message` (`server/src/routes/translate.ts`, `registerTranslateRoutes`) submits a stored message
+  to [translation](translation.md) in `server/src/translation/runner.ts`.
+- `POST /api/memory/tasks` and `DELETE /api/memory/tasks/:characterId/:chatId` (`server/src/routes/memoryTasks.ts`,
+  `registerMemoryTaskRoutes`) start and cancel [memory tasks](memory.md).
 
 ### LLM and token routes
 
-JWT, authenticated limiter.
+Both use JWT and the authenticated limiter.
 
-- `POST /api/llm/request` and `POST /api/llm/request/:id/answer` are the standalone SSE request and its callback answer,
-  owned by [LLM requests](llm-requests.md#server-request-layer). The `registerLlmRoutes` contract in
-  `server/src/routes/llm.ts` gives the epoch, cap and answer rules. Wire shapes are in `shared/llm/request.ts`.
-- `POST /api/tokens/count` and `POST /api/tokens/encode` (`server/src/routes/tokens.ts` `registerTokenRoutes`) count for
-  a `TabTokenScope` and encode for the tab's playground. See `registerTokenRoutes` for caps, the shared in-flight limit
-  (taken after auth and before the body is read) and statuses, and [tokenizers](tokenizers.md#flows) for worker
-  cancellation and shared counts.
+- `POST /api/llm/request` starts a standalone SSE request with an epoch. `POST /api/llm/request/:id/answer` answers a
+  callback. See `registerLlmRoutes` in `server/src/routes/llm.ts`, `shared/llm/request.ts` and the
+  [server request layer](llm-requests.md#server-request-layer).
+- `POST /api/tokens/count` counts for a `TabTokenScope`. `POST /api/tokens/encode` serves the playground. They share
+  eight slots, taken after auth and before body reads, and require no epoch. See `registerTokenRoutes` in
+  `server/src/routes/tokens.ts` for caps and [tokenizers](tokenizers.md#flows) for cancellation and shared counts.
 
 ## Flows
 
 ### Local model refusals
 
 Prompt jobs and manual trigger commands preserve the queue-refusal status from `localModelRefusal` in
-`server/src/prompt/transformers.ts`. Server translations preserve the status of a failed WebLLM request. A refusal the
-memory step recovered from or outlived replaces no later error.
+`server/src/prompt/transformers.ts`. Stored-message translations also preserve local model refusal statuses. After the
+memory step recovers or completes, a later error keeps its own status.
 
 ### Generation admission
 
-- The route's limiter, authentication and body validation run before `create` checks the epoch and looks up `requestId`.
-  See `create` for gate order and synchronous installation, `requestFingerprint` for identity, and `lookupRequest` and
-  `cancel` for replay and cancellation. `replayStatus` strips `terminal.result` from another client's replay.
-- The HTTP parser and registry refuse `kind: "group"`. Admission checks the stored owner independently of the requested
-  kind, so `groupArchived` applies to commands and previews too. Stored statuses and receipts may still carry the group
-  kind.
-- Fresh generation admission refuses a trashed chat with 409 `chatTrashed`. Stored-message translation and manual memory
-  start also refuse it. The trash route's `chatHeld` check includes the registry slot before any message lock exists.
-  See [chat trash](chat-checkpoints.md#chat-trash).
-- The store invalidates the chat's source when trashing it. `app.ts` sends that notice to `createMemoryTasks`'s
-  `invalidate`, which cancels older detached work and discards its retained input.
-- After an unanswered create, the tab accepts a decoded success/replay or a refusal recognized by `registryRefusal` in
-  `src/ts/network/generationJobs.ts`. That includes `requestCancelled`, `requestIdReused`, and 404 with
-  `Chat not found`. `stale` and `chatBindingMismatch` fence only this frozen request. A remote host can still prepare
-  another create under the same id if the caller brought prior uncertainty.
-- Other refusals keep an unanswered attempt uncertain, including `chatBusy`, `chatTrashed`, `groupArchived` and
-  pre-lookup auth, limiter and body-reader errors. The server installs no identity for an ordinary refusal.
-- After the binding check, `create` resolves the chat's [effective character](#effective-character). A pin whose
-  snapshot is gone answers 409 `characterVersionGone { versionId }`; the orphaned-override check then reads the
-  effective character's `globalLore`, so a chat pinned to an older card keeps the overrides of that card. The OOC answer
-  route checks the same way ([OOC question](ooc-session.md#ooc-question)).
+- The HTTP limiter, auth and body checks precede `create`'s epoch check. The route and registry both reject
+  `kind: "group"`. Old statuses and receipts can still carry it. Matching `requestId` and `requestFingerprint` replay
+  the job before ordinary gates, with `terminal.result` removed for other clients by `replayStatus`. See `create` for
+  synchronous installation and `lookupRequest` and `cancel` for identity lifetime.
+- Fresh jobs refuse a trashed chat (`chatTrashed`) or stored group owner (`groupArchived`) with 409, even on commands
+  and previews. Translation and manual memory start also refuse trash. The trash route checks `chatHeld` from slot
+  admission, before message locks. On trash, `app.ts` forwards source invalidation to `createMemoryTasks`'s `invalidate`
+  to cancel and discard old work. See [Chat Trash](chat-checkpoints.md#chat-trash).
+- After the binding check, a missing pinned snapshot returns 409 `characterVersionGone` with `versionId`. Orphaned lore
+  overrides are checked against the [effective character](#effective-character)'s `globalLore`, as on the
+  [OOC answer route](ooc-session.md#answer-route-flow).
+- Ordinary refusals install no identity. For which answers settle a delayed POST, including `stale` and
+  `chatBindingMismatch` with prior uncertainty, see
+  [`registryRefusal`](chat-pipeline.md#create-refusal-and-request-identity) in `src/ts/network/generationJobs.ts`.
 
 ### Effective character
 
-- A chat whose `Chat.characterVersionId` names a `characterVersions` snapshot uses its owner under that snapshot's card
-  (`overlayCharacterVersion` in `shared/characterVersions.ts`): card fields from the snapshot, head-local fields (TTS,
-  Structured Memory settings, the notification text) from the stored record. `overlayPinnedVersion` checks that the
-  owner's `versions` lists the id, the record exists, and its `characterId` is the owner; otherwise it reports the id as
-  missing, and no reader falls back to the head. An unpinned chat and a group owner read the stored record alone.
-- `loadJobScope` and display overlay only the owner's card before request settings take its name. A missing snapshot
-  raises `CharacterVersionGoneError` (409 `characterVersionGone`). `JobScope.characterVersion` tracks its id and
-  revision. `loadJobScope` reuses admission's snapshot only at the same epoch, pin and revision.
-- `refreshCharacter` reads the owner again when its revision, the scope chat's pin, or the snapshot's revision changed,
-  using revision lookups only. A pin change reaches a running job at that refresh, as an owner edit does: objects the
-  runner kept (the send owner, a round's character, request names) stay as loaded. A snapshot found gone mid-job leaves
-  the projection as it was.
-- Readers without a scope (Structured Memory routes and cost previews, the memory tasks' greeting checks,
-  `commitWindow`, the runner's `readSource`, Chat History restore) resolve the same way. With the snapshot gone,
-  Structured Memory routes answer 409 `characterVersionGone` before any memory write, detached tasks skip, and a restore
-  drops the pin. `loadRequestDb` names a chat's selected character from its effective character. The transform,
-  translate, OOC and Structured Memory routes map `CharacterVersionGoneError` to the same 409 body.
-- On a pinned chat no job writes the owner's card: [scripts and triggers](scripts-triggers.md#invariants) and
-  [internal MCP](mcp.md#invariants) refuse card fields, with the stored chat's pin read in the write's own step.
+- `overlayPinnedVersion` uses `Chat.characterVersionId` only for individual characters. The owner must list the id in
+  `versions` and own the `characterVersions` record. `overlayCharacterVersion` in `shared/characterVersions.ts` replaces
+  card fields only, preserving head-local TTS, Structured Memory settings and notification text. Unpinned chats and
+  groups read the head. A missing snapshot never silently substitutes the head.
+- `loadJobScope` and display overlay the owner alone before naming it in request settings. `JobScope.characterVersion`
+  tracks the snapshot id and revision. `refreshCharacter` reloads on a changed owner revision, pin or snapshot revision.
+  A vanished snapshot leaves the current projection intact. Captured objects such as a round's speaker and request names
+  stay as loaded.
+- The runner's `readSource`, detached memory greeting checks, `commitWindow`, Structured Memory routes and cost previews
+  resolve the same card. Detached tasks skip work when the snapshot is missing. Chat History restore drops an
+  unavailable pin. `loadRequestDb` uses the effective name. Transform, translation, OOC and Structured Memory routes map
+  `CharacterVersionGoneError` to 409 `characterVersionGone`.
+- [Scripts](scripts-triggers.md#invariants) and [internal MCP](mcp.md#invariants) check the stored pin in the write step
+  and refuse owner card changes on a pinned chat.
 
 ### Prompt job execution
 
-- `createGenerationRunner` dispatches button, form and manual triggers to `runCommand` and memory commands to their own
-  handlers. See `GenerationCommand` in `shared/jobs.ts`, [chapters](structured-memory/writer.md#the-chapter-call), and
-  [thread review](structured-memory/threads.md#review).
-- Generation admission applies the chat trash check and, except to `memoryRebuild`, the rebuild lock (`rebuildLocks`).
-  Each memory command handler then runs recording admission (`admitRecord` in `recordJob.ts`) and its own checks.
-  `memoryFlush` takes the writer lease and answers `StructuredMemoryFlushResult` in `done.result` without changing chat
-  messages.
-- `runPromptJob` documents the order for a prompt job. `runPromptSend` hands translations and due memory work to
-  detached services after final chat writes and before `runPromptJob` emits `done`. A failed hand-off leaves the job's
-  outcome intact.
-- `runSend` checks the owner at setup and refreshes it before writing delayed input and before prompt assembly. If the
-  owner is archived, it ends with status 409 and code `groupArchived`.
-- `AssemblyHost` supplies the job's services to `assemblePrompt`. See [chat pipeline](chat-pipeline.md) for prompt and
-  lore behavior and [memory](memory.md) for memory algorithms.
-- A chat with `firstMessageDisabled` (`shared/database.ts` `Chat`) sends no greeting. `assemblePrompt` skips the
-  greeting entry, its `editprocess` pass and its memory source, and the runner's `memoryJob.readSource` reports no
-  greeting. The detached memory tasks ([memory](memory.md#memory-writes)) and `memoryChatGreeting` in
-  `shared/structuredMemory.ts` ([Structured Memory](structured-memory/records.md#invariants)) skip it the same way.
-- The final token recheck protects the newest user turn and last history entry through merges and edits. See
-  [protection at the final re-check](memory.md#protection-at-the-final-re-check) for the MCP and interception reserves
-  and the preview distinction. The context report keeps `toolSchemas` and `interceptions` separate from assembled input.
-  See [request interception](llm-requests.md#request-interception) for insertion order.
-- `runPromptJob` documents the `loreOverBudget` terminal and the writes that survive it. The tab owns the
-  [lore stop and retry](chat-pipeline.md#send). `stopOverLoreBudget` and `inputOriginal` stay outside
-  `requestFingerprint`. For the original text stored on the input see [translation](translation.md#send-hand-off).
-- For an OOC question the tab starts a `preview` with `context.oocExchangeId`, part of its identity. After
-  `presetChain`, `runSend` detaches the chat at the stored exchange's anchor, then adds `oocTail` with fresh message ids
-  and applies `oocToggleValues`. `reduceChatOps` in `server/src/jobs/chatOpsReducer.ts` applies preview edits to this
-  copy. The registry hydrates only the stored chat.
-- OOC previews skip the start trigger and omit tools from memory requests. Character and persona writes refuse, while
-  media uses ordinary storage. `risuAccessHost` in `server/src/mcp/internal.ts` also refuses resource writes on a
-  detached scope.
-- A successful OOC result includes `ooc: true` before the tab can request the answer. A missing exchange, missing anchor
-  or legacy memory cursor ahead of the cut yields `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`. See
-  [OOC question](ooc-session.md#ooc-question).
-- The context report carries [quiet thread reminders](structured-memory/threads.md#prompt-visibility-and-quiet-turns)
-  from `structuredMemoryStep` through `memoryManifestFields`. The writer's queued-input check uses
+- `rebuildLocks` exempts `preview`, `previewPrompt` and `memoryRebuild`. For other jobs, a rebuild run blocks admission
+  while the chat selects Structured Memory. See [during a run](structured-memory/rebuild.md#during-a-run).
+- `createGenerationRunner` sends buttons, forms and manual triggers to `runCommand`. Memory handlers start with
+  `admitRecord` in `recordJob.ts`, then apply their own checks. `memoryFlush` takes the writer lease and returns
+  `StructuredMemoryFlushResult` in `done.result` without editing messages. See `GenerationCommand`,
+  [chapters](structured-memory/writer.md#the-chapter-call) and [thread review](structured-memory/threads.md#review).
+- `runPromptJob` documents prompt order, including the `loreOverBudget` terminal and surviving writes. `runSend` checks
+  the owner at setup and refreshes before delayed input and assembly (409 `groupArchived`). `writeOwn` clears nonempty
+  `suggestMessages` in the same commit as an append. `stopOverLoreBudget` and `inputOriginal` stay outside
+  `requestFingerprint`. See [lore retry](chat-pipeline.md#send) and [input translation](translation.md#send-hand-off).
+- `AssemblyHost` connects `assemblePrompt` to job services. `Chat.firstMessageDisabled` skips the greeting and its
+  `editprocess` and memory entry, including `memoryJob.readSource`, [detached tasks](memory.md#memory-writes) and
+  [`memoryChatGreeting`](structured-memory/records.md#invariants) in `shared/structuredMemory.ts`.
+- The [final re-check](memory.md#protection-at-the-final-re-check) protects the latest user turn and last history entry.
+  See [image roles](tokenizers.md#invariants) for system replacements. The report separates `toolSchemas` and
+  [`interceptions`](llm-requests.md#request-interception) from input and carries
+  [quiet reminders](structured-memory/threads.md#prompt-visibility-and-quiet-turns) from `structuredMemoryStep` through
+  `memoryManifestFields`. Queued writer input uses
   [`memorySettingsFingerprint`](structured-memory/writer.md#invariants).
+- `preview` returns messages and context. `previewPrompt` returns the provider body. Ordinary previews can still apply
+  start trigger edits. Both [OOC paths](ooc-session.md#ooc-question) use `preview` with `context.oocExchangeId` (part of
+  job identity). After `presetChain`, `runSend` cuts a detached copy at the anchor, adds `oocTail` with fresh ids and
+  applies `oocToggleValues`. Only the stored chat hydrates.
+- OOC skips the start trigger and memory tools. `reduceChatOps` in `server/src/jobs/chatOpsReducer.ts` applies edits to
+  the copy. The detached scope blocks character and persona writes, and `risuAccessHost` in `server/src/mcp/internal.ts`
+  refuses resource writes. Media uses ordinary storage. Answers require `ooc: true`. Check `oocExchangeGone`,
+  `oocAnchorGone` and `oocMemoryAhead` for a missing exchange, missing anchor or legacy memory cursor beyond the cut.
+- After final writes, `runPromptSend` hands translations and due memory work to detached services before `done`. A
+  failed handoff leaves the outcome intact.
 
 ### Streamed and buffered replies
 
-- `readReply` skips `__` metadata and sends the first raw choice to `createOutputMeter` before punctuation trimming or a
-  continue's prefix. Unchanged trimmed text sends no `chunk`. The registry publishes the meter's estimate on the feed
-  ([generation channels](#generation-channels)).
-- In `runSpeaker` only replies can request Half Streaming (`forceStreaming`). See `runPromptJob` and `readReply` for
-  checkpoints. A quiet reply (`openDeferredRow`) sends no `accepted` for a new row, retaining its estimate. Continue
-  locks an [eligible turn](chat-pipeline.md#send) for output and inlaid errors. An in-place reroll also reuses its
-  locked row.
-- Both save raw text before `editoutput` in case hooks fail. In-place rerolls restore the prior candidate on failure but
-  select an error saved by Inlay Error Response. See [response checks](llm-requests.md#response-checks) for the escape
-  path, full-stream failure and Half Streaming retries. The runner clears the feed estimate before retrying.
-- `captureAlternatives` clones a detached scope before the selected reply's output hooks. Each extra sample then runs
-  `editoutput` alone, one at a time, in `createDetachedRunSetup`: Lua and trigger writes reduce into a private scope
-  copy, metadata never flushes, tab callbacks are refused, and questions answer `null`. A registered plugin `editoutput`
-  hook omits the extra samples with an `alertToast`, because that hook runs in the tab.
-- `writeReplyText` skips unchanged text unless it claims a new chunk. `finalizeWithTimings` stores the context report
-  and timings even on a streamed continue without prior `generationInfo`.
+- `runSpeaker` locks a Continue's [eligible turn](chat-pipeline.md#send) for output and inlaid errors. `continueTurn` in
+  `shared/eligibleHistory.ts` resolves the same target for the lock and variable baseline. A typed Continue can extend
+  its own user input. In-place rerolls also reuse a locked row.
+- `readReply` ignores `__` metadata and meters the first raw choice before punctuation trimming and prefixing. Unchanged
+  text after the first `chunk` consumes no sequence. Only replies can request Half Streaming (`forceStreaming`). Quiet
+  streams keep the [feed estimate](#generation-channels) but send no chunks or checkpoints. `openDeferredRow` waits for
+  the read to end and omits `accepted`. See [response checks](llm-requests.md#response-checks) for retries and
+  full-stream failure.
+- Both paths save raw text before `editoutput`. `writeReplyText` skips unchanged text unless claiming a chunk.
+  `finalizeWithTimings` stores the report and timings even on a streamed Continue without prior `generationInfo`.
+- `captureAlternatives` saves the scope before selected output hooks, or omits extras with an `alertToast` for a tab
+  `editoutput` hook. Extra samples run sequentially in `createDetachedRunSetup` with private chat and metadata edits,
+  refused callbacks and `null` question answers. They run `editoutput`, CBS variable commands and inlay text processing.
+  Only the selected reply generates images.
 
 ### Reroll in place
 
-- `context.rerollMessageId` (`reroll` only; in `requestFingerprint`; `hello` sends `rerollInPlace`): the first round
-  regenerates that reply in place. `runSpeaker` writes the begin group (text cleared, variable restore, `begin` last)
-  and assembles without it (`scopeHistoryChat`). Candidate list changes and eviction wait for the final write.
-- The begin group's `rerollAttempt` journals the original row and attempt-owned variable writes in the
-  `chatRerollAttempts` table (`server/src/data/chatStore.ts`). A payload over `MAX_REROLL_ROLLBACK_BYTES` refuses the
-  begin before the text is cleared. `openChatSchema` restores an interrupted attempt's reply and variables on open.
-- `finalize` commits or rolls back the reply and attempt-owned variables. At forced end the registry calls
-  `prepareRerollRollback` before retiring the token. Later rounds run as after a send.
-- A `reroll` without `rerollMessageId` removes the last turn (`rerollTurnStart`) and restores its variables on the
-  server after admission. It refuses with 409 when the chat moved past `context.chatRevision`, so a refused create
-  deletes nothing.
+- `context.rerollMessageId` is reroll-only, part of `requestFingerprint` and gated in the tab by `hello.rerollInPlace`.
+  In round one, `runSpeaker` clears the reply, restores variables and puts the `begin` lock last in the group.
+  `scopeHistoryChat` hides that row during assembly. Candidate changes and eviction wait for the final write.
+- `rerollAttempt` journals the original row and attempt-owned variable changes in `chatRerollAttempts`
+  (`server/src/data/chatStore.ts`). Over `MAX_REROLL_ROLLBACK_BYTES`, begin fails before clearing text. `openChatSchema`
+  restores interrupted attempts.
+- `finalize` rolls back on failure, abort or no reply. An error saved by Inlay Error Response counts as a reply and
+  becomes selected. At forced end the registry calls `prepareRerollRollback` before retiring the token. Later rounds
+  follow ordinary sends.
+- A reroll without that id removes the last turn (`rerollTurnStart`) and restores variables after admission. It refuses
+  with 409 if the chat advanced past `context.chatRevision`.
 
 ### Chat-slot lookup and stop
 
@@ -225,120 +187,105 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 
 ### Generation channels
 
-`generationJobs.ts` holds the owner clock (`ownerAbsentDeadline`, `removeOwner`, `expireSilentOwners`, `attach`);
-`channel.ts` applies it (`absenceDeadline`, `effectiveDeadline`), and its module header holds the deadline checks.
-
-- The tab negotiates `liveness=1` and echoes the `ping` timestamp in a `pong` before checking the event epoch. See
-  `expireSilentOwners` for when a socket leaves the owner set and the [older-tab rule](#limitations) for sockets without
-  the flag.
-- An owner attach checks deadlines before clearing absence, sends the snapshot, then replays channel work. See
-  `effectiveDeadline` and `handleAttach` in `channel.ts` for the caps and notice order.
-- A job re-sending a failed provider request reports `{ type: "retry" }` (`JobEventInput`); the registry counts the
-  reports since the stage last changed and sends the `retry` event with the count, then `retry: null` after a changed
-  stage's event. The snapshot replays a count only, as it does the stage.
-- `publishProgress` sends a live-update `generation` frame at admission, each stage or retry change and job end. It
-  includes previews, identifies the creator across handoff, and fences on the current epoch. The feed's hello snapshots
-  running jobs for observers and reconnects ([live-update hello](live-update-feed.md#live-update-hello)).
-- Only the feed carries the latest reply's `output` estimate. `accepted`, a transition to `preparing`, and the
-  registry-only `outputReset` (a Half Streaming reply rejected by the response checks) clear it; a `retry` keeps it.
-  `publishOutputProgress` coalesces count-only changes per job at `GENERATION_PROGRESS_INTERVAL_MS`. Other progress
-  publishes immediately with the latest count. A late count cannot reopen an ended job. For the tab's progress store see
-  [live updates](live-updates.md#files).
-
-- `sendSocket` allows one oversized chat or window snapshot on an empty queue. Later frames use the normal limit while
-  it writes. Overflow drops the socket.
-- `provider` callbacks offer `chunks: "append"`: `handleMessage` joins appends for `onChunk`, asks `chunkResync` on gaps
-  and holds success for the final `seq`.
-- Owner absence bounds only questions and callbacks. Background memory tasks, queued `memoryRecord`, rebuild and the
-  memory commands make model requests on a detached channel that refuses all callbacks. No plugin hooks run. The memory
-  task service runs queued work without an owner. Test runs, flush, chapters, thread review and compaction preview use
-  that channel inside their command jobs (`detachedHostDeps` in `testRun.ts`). See
-  [Background memory task](memory.md#background-memory-task) and
-  [Where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
-- A streaming provider request with no callback outstanding, local-network streaming included
-  ([Proxying](self-host-server.md#proxying)), goes on after the socket closes until it completes, its transport fails,
-  the run fails (a failed checkpoint write cancels its reader; a fatal host failure aborts the run), or the job aborts
-  (owner `DELETE`, `stop`, request-id cancel, `JOB_MAX_DURATION_MS`, shutdown, maintenance); the signal reaches its
-  fetch through `runInJob` (`server/src/llm/requests.ts`).
-- On `disconnected`, request hooks (`editinput`, `editprocess`, `replacerbeforeRequest`, `bodyIntercepter`) end the job.
-  A completed reply's hooks skip and the job goes on: `editoutput` and `replacerafterRequest` keep the text (later
-  scripts still run). A skipped image produces no image. See [job callbacks](network-jobs.md#job-callbacks) for tab
-  routing of missed and skipped warnings and `replaySkippedListeners`.
-- The hooks above are the tab's plugin callbacks; the character's and modules' Lua edit hooks run on the server and
-  never wait for the tab for hook execution (`runLuaEdit`, `createScriptProcessor`). The server dispatches plugin
-  callbacks by name. [Job callbacks](network-jobs.md#job-callbacks) explains which plugin instance answers.
+- `generationJobs.ts` owns the clock (`ownerAbsentDeadline`, `removeOwner`, `expireSilentOwners`). A tab negotiates
+  `liveness=1` and echoes `ping` in a `pong` before checking the epoch. See [legacy sockets](#limitations). `attach`
+  checks deadlines before clearing absence and sends the snapshot before `handleAttach` replays pending work.
+- `channel.ts` applies `absenceDeadline` and `effectiveDeadline` to questions and callbacks. One client lane serializes
+  roots across jobs and allows one child. A streaming `provider` callback offers `chunks: "append"`. `handleMessage`
+  joins appends for `onChunk`, requests `chunkResync` on gaps and holds success for the final `seq`.
+- A provider stream without an outstanding callback survives socket loss, including on a
+  [local network](self-host-server.md#proxying). A failed checkpoint cancels its reader. Transport failure, fatal host
+  failure or job abort can end it. Participant `DELETE`, `stop`, request-id cancel, `JOB_MAX_DURATION_MS`, shutdown and
+  maintenance reach fetch through `runInJob` in `server/src/llm/requests.ts`.
+- On `disconnected`, `editinput`, `editprocess`, `replacerbeforeRequest` and `bodyIntercepter` end the job. `editoutput`
+  and `replacerafterRequest` keep the text and later scripts run. A skipped image produces no image. See
+  [job callbacks](network-jobs.md#job-callbacks) for plugin instance routing, warnings and `replaySkippedListeners`. Lua
+  edit hooks run on the server (`runLuaEdit`, `createScriptProcessor`).
+- [Background tasks](memory.md#background-memory-task), queued `memoryRecord` and rebuild use a detached channel that
+  refuses callbacks. Test runs, flush, chapters, thread review and compaction preview use it inside the job
+  (`detachedHostDeps` in `testRun.ts`). In-job [Record now](structured-memory/writer.md#record-now) can use the job
+  channel. See [hook coverage](plugin-sandbox.md#where-plugin-hooks-apply).
+- The registry counts `retry` reports from `JobEventInput`. A stage change sends the stage then `retry: null` to clear
+  an existing count. Attach replays the current stage and count when present. `publishProgress` sends current-epoch
+  `generation` frames at admission, stage or retry change and end, including previews. The
+  [feed hello](live-update-feed.md#live-update-hello) lists running jobs by creator across handoff.
+- Only the feed carries `output`. `accepted`, entry into `preparing` and `outputReset` (rejected Half Streaming reply)
+  clear it. Retry alone keeps it. `publishOutputProgress` coalesces count changes at `GENERATION_PROGRESS_INTERVAL_MS`.
+  Other progress publishes immediately. Late results cannot reopen ended jobs.
+- `sendSocket` permits one oversized chat or window snapshot on an empty queue. Subsequent frames use a separate normal
+  allowance during that write. Overflow drops the socket.
 
 ### Job chat and barriers
 
 - Admission seeds `sentChat` and `workingChat` with checked metadata and row JSON from `readChatSource`. `committed`
   advances `workingChat`. `jobChatEvent` rereads as needed.
-- A socket negotiates its chat view at upgrade, and a `resync` naming one replaces it (`parseChatView`, `socketViews`):
-  `chatView=full` or none takes the job chat whole, `chatView=tail` only as `chatWindow` events. An unknown view at
-  upgrade is legacy and in a `resync` keeps the view; an invalid `tailFromMessageId` or unknown `omitMeta` field is
-  dropped, not refused.
-- `deliverJobChat` keeps each socket's delivered copy in `socketChats` and decides per socket (skip, patch, snapshot).
-  It diffs a broadcast once per distinct baseline and reads each distinct window once. With no generated row open, a
-  broadcast skips a socket that holds the revision. Attach, takeover and `resync` copies go only to the requesting
-  socket. A delivery advances `sentChat` and retires finished generated ids, except a targeted one while another
-  follower is open.
-- A tail socket's baseline stays the whole stored chat at the delivered revision, and `SocketWindowCoverage` records
-  which rows and fields it holds. It takes a `chatPatch` only when `patchFitsCoverage` holds, else its window
-  (`chatWindowEvent`): from its first held row, or the last rows, through the newest, read again from any row the job
-  still streams outside it. For runner hydration, `emitRecords` reads stored records and sends the job chat via
-  `deliverJobChat`.
-- An attach whose `chatRevision` matches the stored revision, with no generated rows, gets no chat frame (a tail socket
-  only when the row it named is in the chat). An ended job, or a `chatRevision` other than `sentChat`'s, gets its
-  snapshot: whole, or a window read with no whole read once the job ended. Otherwise `attachChat` sends a patch from
-  `sentChat`; a tail socket only when it named that revision and a row in it and the patch fits, else its window
-  ([measured](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#wire-bytes)).
-- A `rows=streamed` socket gets a generated row as `streamed: { generationId, seq }` when `chatPatchEvent` proves its
-  raw watermark matches `streaming`, its text matches that checkpoint, and other fields match the base. Owners qualify
-  at once, viewers after their attach snapshot (`replySeeded`). Other sockets get whole rows from the same diff.
-- A `meta=fields` socket gets a `metaFields` delta for representable keys. The job reuses a targeted write's stored
-  delta at its exact base revision and compares metadata for older copies.
-- `hydrateAll` flushes pending job writes before building a callback's receipts, including on replay. With no open
-  socket, `hydrateJobChat` returns the receipt without reading the chat. Otherwise it decides per socket: a
-  `hydration=patch` socket whose copy is of that revision and streaming list (for a tail socket, holding every row still
-  generating) gets nothing, else a patch or its snapshot. A socket without the capability gets its snapshot, whole or a
-  window, on every barrier. `receiptOf` names a `chatWindow` like a patch.
-- Another tracked record goes as a receipt only when every open socket advertised `records=receipt` and took that
-  revision (`sentRecords`); otherwise `hydrateAll` sends it fresh. `emitRecords` skips sockets holding it.
-- The tab flushes local work and retries remembered hydration. If the tab still lacks the job chat's receipt revision,
-  the [callback barrier](chat-store.md#callback-hydration) permits one fenced read even while it streams (a bounded
-  window unless the mirror is complete), with the job's held `streaming` list. The hook waits until the tab holds every
-  receipt or a newer revision.
+- A `chunk` names a `base` sequence, a UTF-16 prefix length to `keep` and replacement text. A missing base calls for
+  `resyncReply`, which can resend the current reply as a full `accepted`. A mismatched chat patch calls for `resync`
+  instead. See [job recovery](network-jobs.md#job-recovery).
+- `parseChatView` and `socketViews` select whole snapshots (legacy or `chatView=full`) or `chatWindow` events
+  (`chatView=tail`). A `resync` can replace the view. Unknown views mean legacy on upgrade, unchanged on resync. Invalid
+  `tailFromMessageId` and unknown `omitMeta` fields are ignored.
+- `deliverJobChat` tracks copies in `socketChats`. A broadcast diffs each distinct baseline once, reads each distinct
+  window once and skips a matching revision and streaming list with no generated rows pending. Attach, takeover and
+  resync target one socket. Delivery advances `sentChat` and retires finished generated ids unless another open follower
+  missed a targeted delivery.
+- A running job tracks a whole baseline even for tail sockets. `SocketWindowCoverage` tells `patchFitsCoverage` whether
+  the projected `chatPatch` fits. Otherwise `chatWindowEvent` reads from the first held row or the tail and can reread
+  from a missing generating row. A bounded reread may have newer rows outside it.
+- For a running job, `attachChat` skips a matching `chatRevision` without generated rows (tail requires a known anchor).
+  It can patch from `sentChat` when revisions match or a whole-chat follower omitted its revision. Otherwise it sends a
+  snapshot. After end, a tail attach reads just a window and skips the frame only for a matching revision, matching
+  first row and no streaming. See
+  [wire measurements](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#wire-bytes).
+- For `rows=streamed`, `chatPatchEvent` can send `streamed: { generationId, seq }` for a raw checkpoint matching the
+  `streaming` watermark and text, with all other fields unchanged. Owners qualify immediately, viewers after
+  `replySeeded`. `meta=fields` enables `metaFields` for representable deltas, reusing a stored delta at its exact base
+  revision and comparing metadata for older copies.
+- `hydrateAll` flushes pending writes even on replay. `hydrateJobChat` needs only a revision without open sockets. With
+  `hydration=patch`, a matching revision and streaming list need no delivery if the window covers all generating rows.
+  Otherwise send a patch or snapshot. Older sockets always get snapshots. `receiptOf` treats a window like a patch.
+- Other tracked records need only receipts when every open socket advertised `records=receipt` and received that
+  revision (`sentRecords`). Otherwise the barrier sends fresh records. `emitRecords` skips current copies and uses
+  `deliverJobChat` for the job chat.
+- The tab flushes, retries remembered hydration and requires every receipt revision or newer. The
+  [callback barrier](chat-store.md#callback-hydration) permits one fenced job chat read with the held `streaming` list,
+  bounded unless the mirror is complete.
 
 ### Job handoff
 
-Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `armOffer`, `noticeAudience`,
-`projectTerminal` (`generationJobs.ts`) and `transferOwner` (`channel.ts`).
-
-- A job keeps its creator (`clientId`: receipts, `owned`, device notices) and gains a current owner (`ownerClientId`:
-  callbacks, lanes). Only owner sockets answer and count for `ownerAttached` (MCP included).
-- Offers go on the live-update feed (`HandoffOffer`). See `armOffer` for absence and targeted offer deadlines. A
-  ticketed attach waits for outstanding deliveries before changing owners. `switchOwner` sends roles and the chat
-  snapshot (whole, or its window) to the new owner before `transferOwner` pumps either lane.
-- `skipped` reaches only the late-replay recipient; `done.missed` lists delivered `chatOutput` callbacks that settled
+- The creator (`clientId`) keeps receipts, `owned` and device notices. Only current owner sockets (`ownerClientId`)
+  answer callbacks, including MCP, and count for `ownerAttached`. See `participantJob`, `noticeAudience` and
+  `projectTerminal`.
+- `armOffer` controls the live-update feed's `HandoffOffer` deadlines. After `takeover`, a ticketed attach waits for
+  outstanding deliveries. `switchOwner` sends roles and the new owner's chat snapshot before `transferOwner` pumps
+  either lane.
+- `skipped` goes only to the late-replay recipient. `done.missed` lists delivered `chatOutput` callbacks that settled
   `disconnected`.
-- `switchOwner` latches `everHandedOff` when the owner changes; it is never cleared (a creator that took the job back
-  keeps it) and moves into the kept outcome, outside the status, whose `handedOff` says who owns the job now.
+- A change of owner latches `everHandedOff` even after the creator takes back the job. Kept outcomes retain it
+  separately from status, whose `handedOff` reflects current ownership.
 
 ### Completion holds
 
-`server/src/push/completionHolds.ts` `createCompletionHolds` documents replacement, expiry and overflow.
-
-- `context.completionHoldMs` stays outside `requestFingerprint`, so retries keep the original hold. `notifyCompletion`
-  can defer [Web Push](network-jobs.md#push-delivery) while sending the tab notice. Its abort guard prevents late holds.
-- The registry calls `onJobEnded` from `finalize`, including forced ends. `app.ts` connects it to the hold's deadline
-  and closes holds before `push.close()` in `beginShutdown`.
-- The release route uses `requestJob` for current-epoch in-memory ownership history. Any authenticated tab may release a
-  hold by the job's admission `requestId` before or after the job ends, provided the job is live or kept and has never
-  changed owner. See `registerGenerationRoutes` for the false cases.
+- `notifyCompletion` sends the tab notice immediately. `context.completionHoldMs` can defer
+  [Web Push](network-jobs.md#push-delivery) and stays outside `requestFingerprint`. The abort check prevents late holds.
+  `stampCompletionRevision` in `shared/notifications.ts` adds the final chat revision only when the notification still
+  fits and names a chat. Earlier delivery during a tail callback has no revision.
+- `finalize` calls `onJobEnded` even at forced end. `app.ts` arms the deadline and closes holds before `push.close()` in
+  `beginShutdown`. See `createCompletionHolds` in `server/src/push/completionHolds.ts` for replacement and overflow.
+- Any authenticated tab can request release with the current epoch and admission `requestId`. `releaseLookup` uses
+  `requestJob` for the live or kept job's ownership history. Disk receipts lack that history. The route returns
+  `released: false` if the history is unavailable, `everHandedOff` is true or there is no hold.
 
 ## State
 
-- `JobScope` in `server/src/jobs/jobScope.ts` defines frozen settings and live overlays for the prompt runner, CBS and
-  Lua. Only display loads extra target sources and tracks revisions for transform keys.
+- `JobScope` in `server/src/jobs/jobScope.ts` freezes settings and overlays live chat and character data for the runner,
+  CBS and Lua. The chat's bound `personaId` supplies both the forwarded persona fields and request persona. The
+  generation route accepts `selectedPersonaId`, but the scope ignores it. Only display loads extra target sources and
+  tracks revisions for transform keys.
+- `loadRunScope` consumes the admission snapshot once. `loadJobScope` rechecks epoch and record revisions, the chat's
+  source generation and the pin before reuse. `refreshChatAfterWrite` adopts the job's stored change at its exact base
+  if still current, falling back to `refreshChat` and preserving pending metadata. Detached copies never adopt stored
+  changes.
 
 ### Job receipts
 
@@ -356,42 +303,41 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 
 - Jobs, chat slots, sockets, handoff offers and tickets, locks and the request-id index are process-local. `startGc`
   collects ended jobs after `JOB_DONE_GRACE_MS` and installs trimmed outcomes. See `keepOutcome` and `expireCancelled`
-  for memory retention and [receipts](#job-receipts) for restart recovery.
-- Epoch changes clear the kept outcomes, request index and cancellation tombstones. An old-epoch ended job stays through
+  for retention and [receipts](#job-receipts) for restart recovery.
+- Epoch changes clear kept outcomes, the request index and cancellation tombstones. An old-epoch ended job stays through
   its grace. The feed's `generationSnapshot` lists only running jobs in the current epoch.
-- The server LRU (`createSharedScriptCache` in `server/src/prompt/scripts.ts`) holds [HypaV3 splits](memory.md#recipes)
-  and pure `editprocess` results. `runScriptTail` checks `sharedScriptKey` after its job cache. Scripts that parse CBS
-  markup, read `@@repeat_back` or emit effects run on a worker each send ([purity](scripts-triggers.md#state)). `app.ts`
-  clears the LRU on maintenance and shutdown.
-- See [Memory state](memory.md#state) for the process-local memory task registry and writer leases.
+- `createStringCache` in `server/src/prompt/stringCache.ts` bounds the separate [inlay caches](chat-pipeline.md#inlays)
+  and the shared script LRU (`createSharedScriptCache`) by bytes. `app.ts` clears both on maintenance and shutdown.
+- The script LRU holds [HypaV3 splits](memory.md#recipes) and pure `editprocess` results. `runScriptTail` checks
+  `sharedScriptKey` after its job cache. Scripts that parse CBS markup, read `@@repeat_back` or emit effects run on a
+  worker each send ([purity](scripts-triggers.md#state)).
+- See [memory state](memory.md#state) for the task registry and writer leases.
 
 ## Coupling
 
-- [Server resources](server-resources.md) owns the job's store and its whole-chat and
-  [window](server-resources.md#read-budget) reads with `streaming`, plus
-  [chat summaries](server-resources.md#chat-summaries) and [chat activity](server-resources.md#chat-activity).
+- [Server resources](server-resources.md) owns [chat reads](server-resources.md#read-budget) with `streaming`,
+  [summaries](server-resources.md#chat-summaries) and [activity](server-resources.md#chat-activity). On `done` for send,
+  Continue and reroll, `app.ts` wires `onChatJobDone` to
+  [automatic checkpoints](server-resources.md#chat-writes-and-checkpoints).
   [Server backups](server-backups.md#maintenance) owns the maintenance gate.
-- [Self-host server](self-host-server.md): [Routes](self-host-server.md#routes),
-  [Rate limits](self-host-server.md#rate-limits), and [Proxying](self-host-server.md#proxying) for the local-network
-  route of a streaming request; its abort rule is in [Generation channels](#generation-channels).
-- [Scripts and triggers](scripts-triggers.md): Lua worker gates, trigger effects and the
-  [refusal](scripts-triggers.md#command-jobs) of a job's requests under `hooks.pluginsWithheld`; [MCP](mcp.md): the MCP
-  registry; [plugins](plugin-sandbox.md): plugin providers. See
-  [where plugin hooks apply](plugin-sandbox.md#where-plugin-hooks-apply).
-- A standalone LLM request with `channelCall` can borrow the target settings and channel of an outstanding job callback
-  through `parentCallback`. Only the current owner qualifies. Callback settlement ends the child request; its fatal
-  callback failure can abort the parent job. See [LLM request routing](llm-requests.md#request-routing).
-- The registry begins and finishes the job timing row. The runner wraps its script, token, and embedding services with
-  `meteredDeps` and changes of job stage advance the timing. See [diagnostics](diagnostics.md#flows) for the history and
-  journal projections.
+- See [self-host routes](self-host-server.md#routes) and [rate limits](self-host-server.md#rate-limits) for HTTP
+  admission and [generation channels](#generation-channels) for local-network stream aborts.
+- [Scripts and triggers](scripts-triggers.md) covers `server/src/lua/`, `server/src/scripts/`, worker gates and
+  [request refusal](scripts-triggers.md#command-jobs) under `hooks.pluginsWithheld`. See [MCP](mcp.md) for the registry,
+  [plugins](plugin-sandbox.md) for providers and [embeddings](embeddings.md#embedding-processors) for
+  `server/src/data/vectorCache.ts`.
+- In `server/src/llm/`, a standalone request with `channelCall` can borrow a pending callback's targets and channel
+  through `parentCallback`. Only the current owner qualifies. Settlement ends the child request. Fatal callback failure
+  can abort the parent job. See [request routing](llm-requests.md#request-routing).
+- The registry starts and finishes each timing row. Stage changes advance timing. `meteredDeps` wraps script, token and
+  embedding services. See [diagnostics](diagnostics.md#flows) for history and journal projections.
 
 ## Invariants
 
 - A job writes only while its admitted epoch and live job token remain valid. Message ownership is checked in the same
   synchronous store transaction as the write. The abort grace allows a final checkpoint before the registry retires the
   token.
-- Credentials for server provider requests are resolved server-side; the record stays
-  [write-only](server-resources.md#invariants).
+- The server resolves provider credentials from [write-only records](server-resources.md#invariants).
 
 ## Recipes
 
@@ -399,30 +345,36 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
   `generationSnapshot`. Update `shared/events.ts` and the [tab progress reader](live-updates.md#files) if the feed
   payload changes. Exercise a reconnecting observer and a quiet stream as well as the owner.
 - Change the job contract across `shared/jobs.ts`, `server/src/jobs/generationJobs.ts`,
-  `server/src/routes/generations.ts`, and `src/ts/network/generationJobs.ts`; hydration belongs to
+  `server/src/routes/generations.ts`, and `src/ts/network/generationJobs.ts`. For hydration, see
   [chat store](chat-store.md).
-- Add a command job: `GenerationCommand` in `shared/jobs.ts`, `parseCommand` in `server/src/routes/generations.ts`, the
-  dispatch in `createGenerationRunner`, and a `ServerJobLabel` in `src/ts/process/serverCommands.ts` for the caller's
-  `runServerJob`.
+- To add a command job, update `GenerationCommand` in `shared/jobs.ts`, `parseCommand` in
+  `server/src/routes/generations.ts`, the dispatch in `createGenerationRunner`, and a `ServerJobLabel` in
+  `src/ts/process/serverCommands.ts` for the caller's `runServerJob`.
 
 ## Tests
 
-The [server harness](self-host-server.md#tests) supplies the authenticated HTTP and WebSocket endpoints. Registry tests
-use a controlled runner and clock, and `outputMeter.test.ts` injects a counter and fake timers. For the opt-in receipt
-measurement and streaming timing checks see the [slow-test table](test-harness.md#slow-test-table).
+- `generationJobsHarness.ts` controls the runner and clock over a temporary store.
+- `jobChannelHarness.ts` records deliveries and hydration with separate clock and timer controls.
+- `promptRunnerHarness.ts` uses the [server harness](self-host-server.md#tests), production workers and bindings, and a
+  fake provider for SSE and JSON. `outputMeter.test.ts` injects a counter and fake timers.
 
-- Browser checks: `util/playwright/checkJobProtocol.mjs`, `checkJobHandoff.mjs`, and `checkServerRestartRaces.mjs`
-  ([test-harness](test-harness.md)); `e2e`: `e2e/multiClientGeneration.spec.ts`, two-client lock.
-- Jobs:
-  `pnpm --silent test:agent server/src/tests/{generationJobs*,generationReceipts,generationDelta*,generationChatBaseline,generations,generationBarrier,generationLock,jobChannel*,promptRunner*,outputMeter,completionHolds,rerollRecovery,jobTiming}.test.ts`.
-- Translation: `pnpm --silent test:agent server/src/tests/translate.test.ts`. Transform tests:
-  [display transforms](cbs-rendering/transforms.md#tests).
-- LLM and tokens: `pnpm --silent test:agent server/src/tests/{llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`.
-- Job modules and CBS: `pnpm --silent test:agent server/src/tests/{jobModules,dynamicAssets,cbs}.test.ts`.
-- Job scope and captured memory connection: `pnpm --silent test:agent server/src/tests/jobScopeCharacters.test.ts`.
-- Other scripts, memory, MCP, and CBS tests: their owner guides.
-- Not tested: `firstMessageDisabled` in the runner's `memoryJob.readSource` and in the memory tasks' `readCurrent`.
-  `assemble.hypaMemory.test.ts` covers the assembly side.
+Run the relevant commands and check the [slow-test table](test-harness.md#slow-test-table) for receipt and streaming
+timing tests.
+
+- Registry, sockets and receipts use
+  `pnpm --silent test:agent server/src/tests/{generation*,jobChannel*,jobTiming,completionHolds,rerollRecovery}.test.ts`.
+- Prompt and delivery use
+  `pnpm --silent test:agent server/src/tests/{promptRunner*,promptTail*,outputMeter,thoughts,jobModules,dynamicAssets,cbs}.test.ts`.
+- Bindings, scope and model selection use
+  `pnpm --silent test:agent server/src/tests/{chatBinding,jobScope*,jobMetadataScope,jobRequestModelPreflight}.test.ts`.
+- Translation, LLM and token routes use
+  `pnpm --silent test:agent server/src/tests/{translate*,llmRoutes,llmRequests*,tokenRoutes,tokens}.test.ts`. See
+  [display transforms](cbs-rendering/transforms.md#tests) and the script, memory, MCP and CBS guides for related tests.
+- [Browser checks](playwright-harness.md#check-and-measurement-scripts) include
+  `util/playwright/{checkJobProtocol,checkJobHandoff,checkServerRestartRaces}.mjs`. `e2e/multiClientGeneration.spec.ts`
+  covers the two-client lock.
+- Not tested: `firstMessageDisabled` in the runner's `memoryJob.readSource` and the memory tasks' `readCurrent`.
+  `assemble.hypaMemory.test.ts` covers assembly.
 
 ## Known Hazards
 

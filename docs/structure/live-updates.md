@@ -43,9 +43,9 @@ Identifiers the flows below name are not repeated here.
   [server upgrade notice](network-jobs.md#server-upgrade-notice); a different-epoch hello halts before it. `build` is
   the served client's build id, absent when the server does not know it
   ([live-update hello](live-update-feed.md#live-update-hello)).
-- A replay that matches the hello digest passes its entries to `reconcileRemote` as hints. A hint whose revision equals
-  the listed one keeps its patch or summary, so it applies without a read. The server retains these payloads only for a
-  while ([feed chat entries](live-update-feed.md#feed-chat-entries)).
+- A replay matching the hello digest can supply patches, summaries and row manifests. `reconcileRemote` keeps hints only
+  at the listed revision. Normal patch and summary checks still apply. See
+  [feed chat entries](live-update-feed.md#feed-chat-entries) for retention.
 - A same-epoch `hello` installs feed locks before `reconcileRemote`. The hello-time listing reaches
   [memory task fences](memory.md#background-memory-task) before the resource adapter. See `reconcile` for both reads'
   shared deadline and the advertised-map overlay.
@@ -53,8 +53,9 @@ Identifiers the flows below name are not repeated here.
   [remote send](network-jobs.md#remote-send) flow owns the HTTP reads woken by `remoteCommand` and `remoteCommandState`.
   `feedConnected` drives the host lock screen as soon as the tab gets that hello, while revision reconciliation may
   still be pending.
-- Each tab waits 250 ms after the last device name edit to register it. A hello or change to worker eligibility or host
-  mode sends the latest name immediately and cancels the pending registration.
+- `registerClient` sends the latest device name after 250 ms of quiet. A hello or change to handoff acceptance, host
+  mode or [withheld plugins](plugin-sandbox.md#off-on-this-device) sends it immediately and cancels the timer.
+  [Handoff registration](network-jobs.md#job-recovery) determines the worker flag.
 - See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress. The hello task
   snapshot and `memoryTask` frames feed the [memory task fences](memory.md#background-memory-task).
 - The opt-in [traffic meter](diagnostics.md#browser) counts registration on send and incoming frame bytes before
@@ -66,8 +67,10 @@ Identifiers the flows below name are not repeated here.
 
 - `noteRemoteChanges` sends `inlays`, `pluginPermissions` and `characterVersions` to owners set by
   `setRemoteResourceOwner`. `reconcileRemote` hands each owner its listed revisions, using the owner's `reconcile` or
-  falling back to `apply` for each listed ref. Mirrored entries take a fitting `applyRemotePatch`
-  (`entryPatch ?? patch`) or wait for `applyRemoteUpdates` to read them through `readRefs` beside writes.
+  falling back to `apply` for each listed ref. It treats missing persisted records and held chats as deletions.
+- Mirrored entries take a fitting `applyRemotePatch` (`entryPatch ?? patch`). The refresh queue retries waiting patches
+  before `applyRemoteUpdates` reads eligible records through `readRefs` alongside writes. See
+  [resource sync](resource-sync.md#invariants) for when unchanged modules and presets can retain their identity.
 - The `characterVersions` owner only invalidates the snapshots the tab has read
   ([character versions](persistence.md#character-versions)): an older or deleted entry is dropped or held as missing,
   reactive readers read it again, and a read that began before the update fills nothing.
@@ -87,9 +90,14 @@ Identifiers the flows below name are not repeated here.
   [summaries and refresh](chat-store.md#summaries-and-refresh) for body and summary admission. `readIdleChats` uses
   `chatRows` for an eligible `rows` manifest, then refreshes the chat through `readChatRefreshes` if
   `finishIdleChatRows` declines the answer.
-- A tail window keeps its first held row within the read budget. A detached window refreshes in place. If its index is
-  past the end of a nonempty chat, the same refresh requests up to 80 tail rows and reuses metadata only at the same
-  revision. A chat without window state or one whose server refuses or omits the window answer is read whole.
+- `readSharedIdleChats` lets a [checkpoint confirmation](chat-checkpoints.md#chat-checkpoints) join a pending feed read
+  that already covers the restored revision. An unknown revision requires a fresh read. Job preflights call
+  `refreshStaleChat` without a checkpoint and issue their own read for an eligible chat.
+- `chatRefreshWindow` anchors a live tail with `tailFromMessageId` and a detached window with `fromMessageId` and a
+  fallback index. `readChatRefreshes` requests a detached window's summary alongside it. A window displaced past the end
+  of a nonempty chat gets up to 80 tail rows under the same deadline, reusing metadata only at the same revision.
+  Complete chats, a 400 on the window request and missing window answers use whole reads. See
+  [composer controls](chat-screen.md#composer-controls) for a send from an older window.
 - `applyRemoteChatPatch` stages row diffs and metadata fields before `installChatPatch`. Feed deltas skip the job path's
   `mergeChatMeta`, and feed patches and successful row reads leave job hydration alone.
 - `noteRemoteChat` can install the `trashedAt` mark of a held chat before its body or summary is eligible to change.
@@ -113,8 +121,8 @@ Identifiers the flows below name are not repeated here.
   `dropFeedLocksOf` for issue-order precedence, the revision fallback, and deletion.
 - Lock readers (`isMessageLocked`, `assertUnlocked`, `lockedChatKeys`), trimming, sidebar status and memory/lore-draft
   fences count feed locks. Refresh, conflict deferral, `acceptRemoteCollection` and deferred reloads use
-  `isChatStreamedHere`, list recovery `isCharacterStreamedHere` (this tab's job locks only), so an observer keeps taking
-  checkpoint patches.
+  `isChatStreamedHere` (this tab's jobs only), so an observer keeps taking checkpoint patches. Of the character list
+  reads, only `hydrate` waits on `isCharacterStreamedHere`.
 - An edit sent before the lock frame can meet a server generating refusal. See
   [generating refusals](resource-sync.md#generating-refusals) and the first-frame [limitation](#limitations).
 
@@ -137,7 +145,7 @@ Identifiers the flows below name are not repeated here.
 
 - `advertised` holds server-announced revisions independently of the tab's installed records. It retains a chat's
   `trashedAt` when supplied. `remoteRecords` holds entries awaiting adoption or a read.
-- `feedLocks` holds the latest adopted message locks from the feed or whole reads after filtering locally retired
+- `feedLocks` holds the latest adopted message locks from the feed, whole reads or window reads after filtering retired
   generations. The job follow owns streamed text. See [locks and streaming](chat-store.md#locks-and-streaming).
 - `runningGenerations` describes current jobs even before they have a message lock. The
   [progress window](ui-theming.md#other-ui) uses each job's server-timestamped output samples for speed and the
@@ -192,8 +200,10 @@ Identifiers the flows below name are not repeated here.
   for individual cases. See [resource sync](resource-sync.md#tests) for the wider adapter's summary-boot coverage.
 - `src/ts/storage/tests/networkDeltaClient.test.ts` (persistence) covers the boot-seeded first connect and replay hints,
   through `seedResources`, `takeBootEventFeedSeed`, and `startEventFeed`, the production boot path.
+- `resourceSyncLive.test.ts` exercises idle and deferred window refreshes. The
+  [checkpoint tests](chat-checkpoints.md#tests) cover a restore past the held window.
 - Not tested: `receive` handing a same-epoch hello's `build` to `noteServerBuild`. `serverUpdateNotice.test.ts`
-  ([network jobs](network-jobs.md#tests)) covers only the comparison.
+  ([network jobs](network-jobs.md#tests)) exercises the notice directly.
 
 ## Known Hazards
 

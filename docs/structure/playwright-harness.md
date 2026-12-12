@@ -18,25 +18,27 @@
 
 ### Browser stack
 
-- Plain `playwright-core` scripts in `util/playwright/` for captures and one-off observations, `@playwright/test` specs
-  in `e2e/` for repeatable checks. `pnpm check` type-checks the specs and harness through `e2e/tsconfig.json`;
-  `playwright.config.ts` and `util/playwright/` are outside its type-checking scope.
-- `playwright.config.ts`: worker, Chrome (`RISU_CHROME`), and stack setup in `util/playwright/globalSetup.mjs`.
-- `e2e/fixtures.ts`: the specs' `test`, `expect`, and `settle`. Call `clearSafeBootAttempts` before the first load in a
-  separately created context. The fixture installs it only on the injected context.
-- `e2e/multiClient.ts`: the reusable two-client harness (`session`, `holdBatch`, `expectState`). `session` also isolates
-  its context and clears safe boot attempts.
+- `pnpm check` uses `e2e/tsconfig.json` for `@playwright/test` specs and helpers in `e2e/`. It skips
+  `playwright.config.ts` and the `playwright-core` scripts in `util/playwright/`.
+- `playwright.config.ts` uses one worker, system Chrome (`RISU_CHROME`, default `/usr/bin/google-chrome`) and
+  `util/playwright/globalSetup.mjs`. Playwright retains traces on failure.
+- `e2e/fixtures.ts` provides `test`, `expect` and `settle`. It installs `clearSafeBootAttempts` only on the injected
+  context. Call it before the first load of any context you create.
+- `e2e/multiClient.ts` provides `session` for one or more clients. It clears safe boot attempts and returns
+  `isolateContext`'s blocked URLs in `Session.blocked`. See [Two-client checks](#two-client-checks) for `holdBatch` and
+  `expectState`.
 - `util/playwright/stack.mjs`: `startStack` and its `restartServer` and `deniedEgress` handles, `isolateContext`,
   `unexpectedEgress`, `openApp`, `openCharacterChat`, `clearSafeBootAttempts`, and `pluginFixtureOp`. See the comments
   on `startStack` and `egressGuard` before overriding `serverEnv.NODE_OPTIONS`.
-- `util/playwright/offline.sh`: prefix a check's command for loopback-only isolation of the stack, browser, and mocks.
+- `util/playwright/offline.sh` uses Linux `unshare` and `ip` for loopback-only isolation of the stack, browser and
+  mocks. `isolateContext` handles browser HTTP and `egressGuard` intercepts server `fetch`. Other transports can still
+  reach the network without the namespace.
 - `util/playwright/modelProfiles.mjs` and `util/playwright/modelProfiles.browser.mjs`: model and chat-binding fixtures
   for a mock provider ([Recipes](#recipes)).
-- The server `fetch` tripwire is `egressGuard` in `util/playwright/stack.mjs`.
 
 ### Check and measurement scripts
 
-None is in the gate; all are in `util/playwright/`.
+Run these `util/playwright/` scripts separately from the gate. Use disposable data when supplying `--base`.
 
 - Against the dev stack: `checkLiveUpdates.mjs`, `checkCredentialTraffic.mjs`, `checkLlmTransport.mjs`,
   `checkStreamingModes.mjs`, `checkServerTransform.mjs`, `checkMcpFixes.mjs`, `checkDurableDrafts.mjs`,
@@ -45,23 +47,26 @@ None is in the gate; all are in `util/playwright/`.
   and `checkChatInstances.mjs` ([chat instances](../reports/measurements/client/chat-instances-2026-11-25.md)).
 - `util/playwright/checkHeadlessHost.mjs` drives the [persistent host](build-test-platforms.md#headless-host) under
   `offline.sh`. The sender uses `?safe=plugins` so only the host runs the plugin.
-- Harness noise in two drivers: `checkJobProtocol.mjs` names a page reload the driver did not start as a failed case's
-  cause (`HARNESS`) and reruns the case once when Vite logged its dependency reload (`RERUN`); `checkServerSend.mjs`
-  prints any open alert's text before each chat open (`ALERT`).
+- On failure, `checkJobProtocol.mjs` reports unexpected main-frame navigations during that attempt (`HARNESS`). It
+  retries once if Vite logged a dependency reload during the failure (`RERUN`). `checkServerSend.mjs` prints open alerts
+  before each chat open (`ALERT`).
 - `measurePluginData.mjs`: dev-stack plugin database and write measurements. Seed the plugin's `dbWrite` grant and
   last-grant time for setter measurements and the handoff fixture. See
   [plugin permissions](plugin-sandbox.md#invariants).
-- `checkRecordsSmoke.mjs`, `checkLazyChatsSmoke.mjs`, and `checkTwoClientSmoke.mjs` require `--base` for a running
-  server. `checkTwoClientSmoke.mjs` also needs `--restart-cmd`. Use a fresh volume for a Docker smoke.
+- `checkRecordsSmoke.mjs`, `checkLazyChatsSmoke.mjs` and `checkTwoClientSmoke.mjs` require `--base` for a running
+  server. The last also needs `--restart-cmd`. Use a fresh Docker volume.
 - `checkServerSend.mjs`, `checkServerButton.mjs`, `checkServerTrigger.mjs`, `checkServerJobMatrix.mjs`, and
   `checkSidebarChatStatus.mjs` start a dev stack by default and accept `--base` and `--password` for a running server.
   Read each header for mock-provider options. `checkServerSend.mjs` skips the DevTool preview against a production
   build.
-- Measurements of a production build in headless Chrome: `measureRecords.mjs`, `measureCharacters.mjs`,
+- Run `pnpm build` before measuring in headless Chrome with `measureRecords.mjs`, `measureCharacters.mjs`,
   `measureChats.mjs`, `measureHeap.mjs` (including duplicate large record strings), `measureBoot.mjs` (also the fixture
-  builder `buildBootFixture`/`seedBootFixture`), and `measureFileSources.mjs`. Boot cache checks include every
-  cached-kind record; characters are cached whole. `measureTransformLua.mjs` runs the server in process;
-  `probeDirectAssets.mjs` probes the direct asset mechanics on its own server, not the app.
+  builder `buildBootFixture`/`seedBootFixture`) and `measureFileSources.mjs`.
+- `measureBoot.mjs` compares every record of `BOOT_CACHED_KINDS` to a plain read. Both it and `checkBootCache.mjs` use
+  `BOOT_RESOURCE_KINDS` for that read, excluding `characterVersions`. See [boot cache](resource-sync.md#boot-cache) and
+  [Gotchas](#gotchas).
+- `measureTransformLua.mjs` runs the server in process. `probeDirectAssets.mjs` probes direct asset mechanics on its own
+  server.
 - `util/playwright/measureRenderWork.mjs`: render work, mount traces, a warm reopen (`return`, which exercises the
   finished-row cache), and screenshot peak memory on the dev stack under `offline.sh`. The screenshot probe opens
   selection before resetting peak memory and starts export with Capture All. See `coverageReader`, `processMemory`, and
@@ -75,16 +80,16 @@ None is in the gate; all are in `util/playwright/`.
 
 ### Browser specs
 
-Use `pnpm --silent test:agent --e2e [<spec>...]` for the affected specs. `e2eSpecArgs` in `util/agentTest.mjs` handles
-named specs, `--all`, `--e2e-since=<rev>`, and the exit-2 list when nothing matches. Playwright flags such as
-`-g <grep>` pass through. The wrapper uses the same cache directory and stderr handling as Vitest, with separate cache
-entries. A failed spec has no isolated rerun because specs share one server store.
-
-- Automatic selection compares the working tree, including untracked files, to `HEAD` or `--e2e-since=<rev>`.
-  `selectSpecs` follows harness imports and file mentions. A script named only in a page import can narrow by the
-  top-level names the spec reads. Name the covering specs when automatic selection misses behavior driven by the UI.
-- The wrapper takes the e2e lock, then waits for the stack ports before Playwright calls `globalSetup`. See
-  `acquireLock` and `waitForE2ePorts` for their separate failure paths. `--no-lock` skips the lock only.
+1. `e2eSpecArgs` in `util/agentTest.mjs` accepts named specs or `--all`. Either replaces automatic selection, even with
+   `--e2e-since=<rev>`. With neither, it compares the working tree, including untracked files, to `HEAD` or the given
+   revision. When nothing matches it lists the specs and exits 2.
+2. `selectSpecs` follows relative imports through `e2e/` and `util/playwright/`. It also matches mentions in the spec
+   itself, including a repository path in a comment, a unique file name or a fixture directory. For a script named only
+   by page imports, `pageImportUses` and `touchedNames` can narrow the set to specs reading affected names.
+3. Check unnamed files and skipped specs against the domain guide. UI actions can cover code the spec never names. For
+   example, run `e2e/perChatSends.spec.ts` for suggestions and `e2e/structuredMemoryUi.spec.ts` for Pages.
+4. On a cache miss, `acquireLock` waits for the e2e lock, then `waitForE2ePorts` checks stack ports before Playwright
+   starts. `--no-lock` skips only the lock. Specs share a server store, so failed specs have no isolated rerun.
 
 ### Two-client checks
 
@@ -95,24 +100,26 @@ entries. A failed spec has no isolated rerun because specs share one server stor
   releases the write and retains the page route as a fallback to the context route. See the `dispose` comment for the
   in-flight routing race.
 - Use `expectState` to check explicit content at the server before comparing the clients' mirrors and order. Close both
-  contexts before `cleanupCharacter`, including on failure, because the server store is shared by all specs in the run.
+  contexts before `cleanupCharacter`, including on failure. Use `restoreRecords` for shared singleton values captured
+  before seeding. See `e2e/multiClient.spec.ts`.
 - `edits` makes mixed record/chat writes share a save cycle. Its trash branch awaits the trash route and the preceding
   save instead of queuing a batch op. For permanent deletion use `deleteChatForever` in `e2e/multiClient.spec.ts`.
 
 ## State
 
 - Lock port 6199, held by listening, covers e2e runs.
-- Stack ports: the e2e stack is fixed at server 6101, Vite 5201 (`util/playwright/globalSetup.mjs`). A check's default
-  ports are in the script.
+- Specs use Vite on 5201. `util/playwright/globalSetup.mjs` exports the server URL on 6101 as `RISU_E2E_SERVER_URL` for
+  direct checks such as `/health` in `e2e/stage5Features.spec.ts`. Standalone checks set their own ports.
 - The stack's working directory is temporary, so its `save/` lives as long as the run.
 
 ## Coupling
 
-- `util/agentTest.mjs` supplies the wrapper. See [Test wrapper](test-harness.md#test-wrapper) for the shared cache and
-  output handling.
-- `settle` reads `resourceSyncIdle` ([resource-sync](resource-sync.md#state)). `checkJobProtocol.mjs` rewrites
-  `OWNER_ABSENT_MS` in `server/src/jobs/generationJobs.ts` by matching its exact declaration
-  ([server-generation](server-generation.md#job-handoff)).
+- `util/agentTest.mjs` shares the [Vitest wrapper](test-harness.md#test-wrapper)'s cache directory and stderr handling
+  with separate entries for Playwright.
+- `settle` waits for `resourceSyncIdle` on two consecutive polls. A halted or stopped adapter also counts as idle.
+  Assert the stored value separately when testing persistence ([resource-sync](resource-sync.md#state)).
+- `checkJobProtocol.mjs` rewrites `OWNER_ABSENT_MS` in `server/src/jobs/generationJobs.ts` by matching its exact
+  declaration ([server-generation](server-generation.md#job-handoff)).
 
 ## Invariants
 
@@ -123,17 +130,24 @@ entries. A failed spec has no isolated rerun because specs share one server stor
 
 ## Recipes
 
-| Need          | Agent command                                                                                            |
-| ------------- | -------------------------------------------------------------------------------------------------------- |
-| Browser specs | `pnpm --silent test:agent --e2e [e2e/<name>.spec.ts]`; selection rules: [Browser specs](#browser-specs). |
+| Need                             | Agent command                                                    |
+| -------------------------------- | ---------------------------------------------------------------- |
+| Uncommitted changes              | `pnpm --silent test:agent --e2e`                                 |
+| Include changes since a revision | `pnpm --silent test:agent --e2e --e2e-since=<rev>`               |
+| Named specs                      | `pnpm --silent test:agent --e2e e2e/<name>.spec.ts [more specs]` |
+| Every spec                       | `pnpm --silent test:agent --e2e --all`                           |
 
-- Point a check at a mock provider: write a model profile and the model preset's slots
-  ([model profiles and slots](llm-requests.md#model-preset-slots)), never `aiModel`, `forceReplaceUrl`, or `maxContext`
-  on a `presets` record, whose normalizer drops them without an error. Use `util/playwright/modelProfiles.mjs`
-  (`modelFixtureOps` for the batch, `promptFixture` for the prompt half) or, in the page, `modelProfiles.browser.mjs`
-  (`applyModelFixtureSettings`).
-- Send from a check: bind its chat ([chat bindings](chat-metadata.md#chat-binding): a chat without a complete binding is
-  not sent). Spread `chatBindingFixture` (`util/playwright/modelProfiles.mjs`) into the seeded chat's `create` op.
+Append `--list` to inspect selection without starting the stack, or `-g <grep>` to filter by title. See
+[Browser specs](#browser-specs) for selection precedence.
+
+- Point [profiles and slots](llm-requests.md#model-preset-slots) at a mock provider via `modelFixtureOps` in
+  `util/playwright/modelProfiles.mjs` or `applyModelFixtureSettings` in `modelProfiles.browser.mjs`. Use `promptFixture`
+  for prompt fields. The `presets` normalizer silently drops `aiModel`, `forceReplaceUrl` and `maxContext`.
+- Sends require a [chat binding](chat-metadata.md#chat-binding). Spread `chatBindingFixture` from
+  `util/playwright/modelProfiles.mjs` into the chat of the `create` op.
+- To seed a non-credential field in `secrets`, copy only the readable fields with `llmSecretSiblings`, as
+  `checkMcpFixes.mjs` and `checkServerJobMatrix.mjs` do. Replaying the masked read in a batch fails the
+  [credential write rules](llm-credentials.md#invariants).
 
 ## Tests
 
@@ -147,6 +161,8 @@ entries. A failed spec has no isolated rerun because specs share one server stor
 
 ### Gotchas
 
+- `checkBootCache.mjs` still expects a legacy `oaiTTSConfig.apiKey` in its fixture and can fail at `keyed.chaId`.
+  Characters now cache whole with TTS credential IDs. See the [issue inbox](../backlog/found-issues.md#test-tooling).
 - Run one browser dev stack per checkout, apart from Vitest. `startStack` stacks and `pnpm dev` share
   `node_modules/.vite` unless `RISU_VITE_CACHE_DIR` is set (`vite.config.ts`; `pnpm dev:agent` sets its own), and
   dependency re-optimization reloads open pages. Keep the checkout unchanged during browser runs, including Markdown.

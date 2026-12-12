@@ -2,11 +2,9 @@
 
 ## Scope
 
-Owns the display transform on both sides: the server's transform service and routes, its result cache, keys and read
-guards, and the tab client with its plugin continuations, failures and retries, settled refresh, tab cache and IndexedDB
-mirror. [Server generation](../server-generation.md) owns the job runtime the transform's setup reuses,
-[scripts and triggers](../scripts-triggers.md) the script stages, and [message rendering](display.md) the browser
-display around the transform.
+Owns tab-requested `editdisplay` and `editprocess` transforms, plugin continuations, retries, settled refresh and result
+caching on both sides. See [message rendering](display.md) for the surrounding browser stages and
+[scripts and triggers](../scripts-triggers.md) for script execution.
 
 ## Files
 
@@ -32,64 +30,68 @@ display around the transform.
 
 ### Transform routes
 
-JWT + epoch, authenticated limiter; each route's contract is its registration's comment.
-
-- `POST /api/transform` and `POST /api/transform/continue` (`server/src/routes/transform.ts` `registerTransformRoutes`;
-  `TransformRequest`, `TransformContinueRequest`, `TransformResponse`): the script transform's two calls, with
-  [confirmations](#transform-confirmations) and source elision on the first. `boundResponse` reuses measured entry JSON
-  for `compressedJsonText`. Compression cuts a 30-message 200 answer to about a ninth of its bytes
-  ([measured](../../reports/measurements/server/transform-response-2026-12-03.md)).
-- A 30-message transform miss spends about 3% of its time in per-target setup and the rest in each target's Lua and
-  script stages, so its targets share only the scope load
-  ([profiled](../../reports/measurements/server/transform-miss-profile-2026-12-03.md)).
+- `server/src/routes/transform.ts` registers `POST /api/transform` and `POST /api/transform/continue`. See
+  `registerTransformRoutes` for authentication, limiter, body cap and epoch checks. Both `TransformRequest` and
+  `TransformContinueRequest` return `TransformResponse`.
+- `boundResponse` reuses measured entry JSON for `compressedJsonText`. Keep serialization and compression inside the
+  server permit. See the [response measurement](../../reports/measurements/server/transform-response-2026-12-03.md).
 
 ## Flows
 
 ### Display transform
 
-- On a cache miss, the server's first call runs Lua `editDisplay` and the `display` trigger. If tab `editdisplay`
-  handlers apply, the tab runs them between calls under the read-only transform context. The server then runs CBS, regex
-  scripts and dynamic assets (`server/src/prompt/transform.ts` `runScriptTail`). The translator's browser `edittrans`
-  pass is described under [Rendered translation](../translation.md#rendered-translation).
-- `captureTransform` uses the chat's [display ids](../chat-metadata.md#chat-binding). It skips the server stage while
-  the chat has no server revision. `Chat.svelte` uses `chatSaveVersion` from `src/ts/storage/chatStore.svelte.ts` to
-  restart the render after the first save.
+- `captureTransform` needs a saved chat and all three [display IDs](../chat-metadata.md#chat-binding). Without them
+  callers skip the server stage. `Chat.svelte` watches `chatSaveVersion` in `src/ts/storage/chatStore.svelte.ts` to
+  render again after the first save. A plugin hook's chat supplies the display IDs even when the hook's own CBS parse
+  uses a different [captured preset](runtime.md#evaluation).
+- On a miss, `server/src/prompt/transform.ts` runs the stages below. With handlers, the tab runs them between calls
+  under the read-only transform context. Each target has its own variable overlay. Writes there are visible to that
+  target's later stages only. See `runScriptTail` in `server/src/prompt/scripts.ts` for the final server stage.
+
+| Mode          | Tab callers                                                                                             | Server before handlers                                              | Server after handlers               |
+| ------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------- |
+| `editdisplay` | `ParseMarkdown` (message or background), [rendered translation](../translation.md#rendered-translation) | Lua `editDisplay` on the source, then the owner's `display` trigger | CBS, regex, eligible dynamic assets |
+| `editprocess` | HypaV3 modal `processRegexScript`, plugin `parseRisuChat` with `processRegex`                           | No script stage                                                     | CBS and regex                       |
+
+- Targets share the scope load, Lua budget and cumulative CBS time. Two-call chunks also share the transcript charge and
+  must fit the snapshot and retained-scope budgets. Both calls cap serialized responses at 4 MiB. See
+  [capacity](../../reports/measurements/server/transform-snapshot-2026-11-09.md) and the
+  [miss profile](../../reports/measurements/server/transform-miss-profile-2026-12-03.md).
 - See the `src/ts/parser/transformClient.ts` header for batching, subscriber cancellation, permit lifetime and the
-  failure toast. See [server confirmations](#transform-confirmations) for the first-call answer.
-- Two-call transform chunks share the transcript charge and must fit the snapshot and retained-scope budgets; both calls
-  also bound aggregate serialized responses to 4 MiB and retain their render permit through JSON serialization and
-  compression. Consult the [capacity measurement](../../reports/measurements/server/transform-snapshot-2026-11-09.md)
-  before changing those budgets.
+  failure toast.
 - `ChatBody` opts into provisional text on stored and plain display paths. `serverProcessScript` requires an exact
   cached `editdisplay` message result and a current capture with no unacknowledged work at capture time. Translation
   inputs and auto-translate probes wait for the answer.
-- A message or background target that sends `knownKey` sends `sourceDigest` in place of its source, under its own kind.
-  A `needSource` answer resends that target, while its capture is still current, with its source in a new first call
-  under the original capture and deadline (the `transformClient.ts` header; the server side is under
-  [confirmations](#transform-confirmations)); a capture no longer current settles `cancelled`. A `text` or `translation`
-  target always sends its source.
 - `Chat.svelte` holds a nonempty locked row until release if `isMessageStreamed` is false. `Chats.svelte` sends
   text-only changes and release to the same mounted `Chat`, so a continue keeps its existing body. See
   `ChatBody.svelte`'s `held` contract for abort, loading and `whenRendered` behavior.
 
 ### Transform confirmations
 
-`partitionKnownResults` and the `createTransformService` header in `server/src/prompt/transform.ts` hold the first-call
-rule. An exact successful hit on the target's `knownKey` answers `same`. A digest-only miss (`sourceDigest` in place of
-`source`) answers `needSource` without a run, and without a load when the `cachedResults` probe sees only such misses.
-`targetKey` hashes the digest as the source hash, so both forms share entries.
+The tab sends `sourceDigest` in place of `source` for a `message` or `background` with `knownKey`. A `text` target
+(including a greeting without a message ID) or `translation` always sends its source. Both source forms share a
+`targetKey`. The first call answers each target once (`partitionKnownResults`, `createTransformService`).
 
-After a resize, a variant that read neither viewport nor browser language answers `same`; one that did answers in full.
-`createTransformCache` in `server/src/prompt/transformCache.ts` holds the result LRU's entry, byte and per-entry limits.
+| Answer       | Meaning and next step                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| `same`       | A successful cache hit matches `knownKey`. Reuse tab text without replaying emotions.            |
+| `results`    | Full answer, including a different cached variant, a fresh run or a failure.                     |
+| `pending`    | Use the snapshot for a continuation with handler outputs, errors or cancellations.               |
+| `needSource` | Digest miss. Resend the source once in a new first call under the original capture and deadline. |
+
+`cachedResults` can answer digest misses without loading a projection when its admission checks pass and every
+source-bearing target hits. The tab starts the upload without waiting for sibling handlers. A stale capture or last
+subscriber departure settles `cancelled`. Continuations return full results for surviving targets.
 
 ### Transform read guards
 
-The `createTransformService` header holds the stable key, the read guard, the confirmation key and the `cachedResults`
-probe. `server/src/prompt/transformCache.ts` holds `DisplayReadTracker`, `buildReadGuard` and the digests that a probe's
-or a load's targets share (`readDigests`).
+The server pairs a stable key with a digest of what the target read. `buildReadGuard` in
+`server/src/prompt/transformCache.ts` uses loaded values even when the target wrote a variable. Only transcript or
+volatile reads depend on the chat revision. Viewport and browser language are checked independently when read. Targets
+in a load or probe share `readDigests`.
 
-- Each target run owns a `DisplayReadTracker`, created in `prepare` and kept in the snapshot, so a two-call target's
-  tracker holds the reads before and after the tab's plugin handlers; the handlers themselves set no flag.
+- `prepare` creates a `DisplayReadTracker` per target. The snapshot retains it across both calls. Tab handlers set no
+  flags, but CBS in their returned text runs under the tracker.
 - Readers that record into the tracker: the CBS host's accessors and its views of the job chat and database
   (`createJobCbsHost`), Lua `messages()`, `lastMessageOf`, `setChatVarChanged` and the image getters
   (`createLuaBindings`, whose `classifiedDisplayBindings` list sends any other binding to `markDisplayFallback`), the
@@ -138,66 +140,51 @@ or a load's targets share (`readDigests`).
 
 ### Caches
 
-- The server result LRU stores text and emotions (`server/src/prompt/transformCache.ts` `createTransformCache`) under a
-  stable key without the chat revision, viewport, browser language, chat variables or global variables. Each entry
-  carries a read guard of what its server stages read ([read guards](#transform-read-guards)), so a remount after a
-  save, a resize or a new message misses only the rows that read the changed input.
-  - The `createTransformService` header in `server/src/prompt/transform.ts` lists the key's inputs (`baseKey`,
-    `targetKey`). `DISPLAY_KIND_CLASSIFICATION` and `isDisplayKeyKind` in `server/src/prompt/displayKinds.ts` pick the
-    setting revisions it holds.
-  - The result probe and scope loader use `DISPLAY_COLLECTIONS` to skip the `statics` usage counters. A send updates
-    those counters without invalidating the cached configuration. Every loaded setting still contributes its revision to
-    the raw configuration cache key.
-  - A probe checks character revisions by id for the owner, stored speakers and requested sources. While the transcript
-    is cached, it reuses the metadata digest and, for unchanged global variables and client environment, the read guard
-    inputs. After transcript eviction it reads `chatMeta` without loading messages.
-  - The loader caches raw characters and pinned versions by epoch, kind, id and revision (128 entries, 8 MiB). Each
-    projection still gets fresh character shells and counts its card data toward the snapshot budget.
-  - `createDisplayScopeLoader` (`cachedKeyInputs`) digests the `ui` settings and only the modules, preset, model preset,
-    model profiles and persona the chat uses, plus whether each bound and sent id exists, so editing a record the chat
-    does not use keeps the key.
-  - A chat pinned to a character version snapshot renders with its
-    [effective character](../server-generation.md#effective-character). The loader reads only that snapshot, by id, and
-    never adds it to the scope's `revisions` (unknown kinds stay in `baseKey`, which the probe's revisions would never
-    match). Instead `ownerIdentity` folds the snapshot id and its record revision into the owner's display identity, in
-    the load and in `cachedResults` before the memo comparison, so head and snapshot renders never share an entry.
-  - A message target's `chatIndex` is its absolute transcript index (the held window's `startIndex` plus the local
-    offset), so loading an older page or the full hydration before a send keeps every row's key. The key hashes the
-    source after the browser pre-pass, which answers index and seeded-pick macros from the same absolute coordinates
-    ([Display](display.md#display)).
-  - The tab's `handlers` value is a fingerprint of its owned display or process hooks
-    ([plugin hook entry points](../plugin-sandbox.md#hook-entry-points)), so it repeats across reloads.
-- The transform service: its result LRU (up to four guarded variants per stable key, each charged its estimated retained
-  bytes), pending two-call snapshots and pins, plus `createDisplayScopeLoader` (raw configuration, transcript and card
-  caches, shared read-only, with a fresh projection per request, bounded memos of scoped key inputs and record digests,
-  and the current global-variable values). Maintenance aborts renders and empties these caches; shutdown aborts renders
-  and clears the loader ([chat pipeline](../chat-pipeline.md)).
-- Tab transform (`parser/transformResults.ts`): its header has the bounds and eviction, the `transformClient.ts` header
-  `knownKey`, `same`, the emotions, and the generation fences.
-  - `serverProcessScript` builds the tab identity and the separate batch and operation keys. See `getTransformResult`
-    for the exact-source check after hashing. `entryDigests` keeps the wire SHA-256 in memory per entry version. A hit
-    refreshes memory and mirror recency. A later `same` promotes the hit again in memory only.
-  - The identity holds the captured message id and absolute transcript index, never the held-array offset.
-    `Chats.svelte` captures both per row (`absoluteChatIndex`) and hands them through `Chat.svelte` and
-    `ChatBody.svelte` to `captureTransform`; other callers derive the index from `chatWindow` when they capture.
-  - Viewport and browser language stay out of the identity but in the batch key and the request, so after a resize the
-    entry still matches and sends its `knownKey` when it is eligible (a simple character, or a key whose emotions the
-    tab applied or confirmed empty), and the server's read guard decides. Provisional text shows only in the tab
-    environment its entry version was last confirmed in (`entryEnvironments`, memory only); a hydrated entry adopts the
-    environment of its first observation, and a handed-off correction (`provisionalOutcome`) applies only in its
-    request's environment.
-  - `resourceClient.ts` clears the entries on a changed epoch (`setResourceEpoch`) and at once on `epochMismatch`;
-    [Script transform client](#script-transform-client) has the other resets (`rerenderMessage`,
-    `resetTransformEffects`).
-  - Message `editdisplay` results with a reload-stable `handlers` value are mirrored in the origin's
-    `risu-transform-results` IndexedDB database, rows keyed by `[epoch, identity]`. The `transformResults.ts` header has
-    its bounds, epoch retention, hydration and failure rules. `setResourceEpoch` starts persistence for the loaded epoch
-    (`setTransformResultsEpoch`); `epochMismatch` or an empty epoch stops it (`stopTransformResultsPersistence`) and
-    leaves the memory LRU.
-  - After a reload the hydrated text shows provisionally and, for `simple` callers, sends `knownKey`; `same` still needs
-    a retained [server cache](#transform-confirmations) hit, an unchanged source and absolute transcript index.
-- `ChatBody`'s `finishedRows` admits a provisional row only after an unchanged, unmixed confirmation (its module header;
-  [Display](display.md#display)).
+The tab and server both key a message by ID and absolute `chatIndex`. `Chats.svelte` passes `absoluteChatIndex` through
+`Chat.svelte` and `ChatBody.svelte` to `captureTransform`. Other callers add the local offset to `chatWindow`'s
+`startIndex`. Paging keeps the key stable. For a row the source hash covers the text after the
+[CBS pre-pass and first asset pass](display.md#display). See [server scope](#server-results-and-scope) for invalidation
+and [tab results](#tab-results-and-indexeddb) for provisional text and epoch changes.
+
+### Server results and scope
+
+- `createTransformCache` bounds text and emotions by count and retained bytes, with up to four
+  [guarded variants](#transform-read-guards) per stable key. The `createTransformService` header lists the `baseKey` and
+  `targetKey` inputs. `noCache` invalidates all variants and prevents older runs from refilling them.
+- The probe and `createDisplayScopeLoader` use `DISPLAY_COLLECTIONS` to skip `statics` usage counters. The raw
+  configuration cache keys every loaded setting by revision. For results, `isDisplayKeyKind` selects whole revisions
+  from `DISPLAY_KIND_CLASSIFICATION`, with global variables checked by the read guard.
+- `keyInputsOf` digests the relevant UI fields, resolved modules, prompt and model presets, main and sub profiles,
+  persona and existence of bound and sent IDs. A scoped revision change can miss `cachedKeyInputs` but still hit the
+  same result after loading.
+- `cachedResults` checks character revisions by ID for the owner, stored speakers and requested sources. A retained
+  transcript allows reuse of its metadata digest and, for unchanged globals and client environment, guard inputs. After
+  eviction the probe reads `chatMeta` without loading messages.
+- For a [pinned card](../server-generation.md#effective-character), both load and probe include the version ID and
+  revision in `ownerIdentity`. Keep the snapshot out of the scope's `revisions` so its key matches the probe.
+- The loader caches raw cards and versions by epoch, kind, ID and revision (128 entries, 8 MiB). Projections use fresh
+  character shells and charge card data toward the snapshot budget. Maintenance aborts renders, drops pending snapshots
+  and clears results and scope caches. Shutdown aborts renders and clears the loader.
+
+### Tab results and IndexedDB
+
+- `serverProcessScript` builds separate identity, batch and operation keys. `getTransformResult` requires an exact
+  source after hashing. `entryDigests` memoizes the wire SHA-256 per entry version. A hit promotes memory and mirror
+  recency. A later `same` promotes it again in memory only.
+- Viewport and browser language enter the batch and request but stay out of the identity. After a resize the server
+  [read guard](#transform-read-guards) decides. The tab sends `knownKey` for `simple` characters or keys whose emotions
+  it applied or confirmed empty. Only full answers apply emotions, and only for non-simple characters.
+- Provisional text requires the last confirmed environment (`entryEnvironments`, memory only). Hydrated text adopts its
+  first observed environment. A handed-off `provisionalOutcome` applies only in its request's environment.
+  [`finishedRows`](display.md#caches) waits for unchanged, unmixed confirmation before storing a provisional row.
+- The origin's `risu-transform-results` mirror stores confirmed message `editdisplay` rows by `[epoch, identity]` with
+  no hooks or reload-stable `handlers`. `handlerSet` fingerprints owned [hooks](../plugin-sandbox.md#hook-entry-points)
+  using script, arguments and order. An unowned handler makes the set document-local.
+- In `src/ts/storage/resourceClient.ts`, changing the epoch calls `setTransformResultsEpoch`, which clears memory and
+  starts asynchronous hydration for a nonempty epoch. Disk can retain four epochs. `epochMismatch` stops persistence
+  before clearing memory. See `transformResults.ts` for eviction, hydration races and memory-only fallback.
+- `rerenderMessage` drops this message's entries, including unhydrated rows in the active epoch. `resetTransformEffects`
+  keeps confirmed text on GUI reset but clears emotion tracking. Both fence pending answers.
 
 ## Coupling
 
@@ -208,7 +195,6 @@ or a load's targets share (`readDigests`).
 - Plugin argument writers bump the generation in `src/ts/plugins/pluginArgumentRevision.ts`
   ([plugin-sandbox invariants](../plugin-sandbox.md#invariants)). `handlersAreCurrent` in `transformClient.ts` compares
   it and the handler fingerprint with the batch's capture.
-
 - [Scripts and triggers](../scripts-triggers.md) owns script execution.
   [Server generation](../server-generation.md#runtime-modules) owns the job runtime the server transform reuses
   (`createRunSetup`, `JobScope`). [Message rendering](display.md#display) owns the surrounding display, translation and
@@ -239,18 +225,19 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   `pnpm --silent test:agent server/src/tests/{transform,transformService*,transformBudget,dynamicAssets}.test.ts`.
 - Tab client:
   `pnpm --silent test:agent src/ts/parser/tests/{transformClient*,transformResults,displayTransformRecovery.svelte}.test.ts`.
-- `src/ts/parser/tests/transformClient.test.ts` fakes requests and time with the mocks and setup of
-  `transformClientHarness.ts`, which `transformClient.reload.test.ts` (owned handler identities and the IndexedDB round
-  trip across reloads) shares. It controls binding retry by changing the chat's unacknowledged-work state and render
-  locking through `transformReactive.svelte.ts`. `transformClient.handlerFence.test.ts` changes plugin arguments between
-  the two calls.
+- `server/src/tests/transformServiceHarness.ts` uses a temporary resource store, counts Lua calls and holds regex
+  workers until release. See `transformService.identity.test.ts` for probes and `transformService.sourceDigest.test.ts`
+  for message and background confirmations, response budgets and compression.
+- `src/ts/parser/tests/transformClientHarness.ts` fakes requests and time for `transformClient.test.ts` and
+  `transformClient.reload.test.ts`. It controls binding retry through unacknowledged work and locking through
+  `transformReactive.svelte.ts`. `transformClient.handlerFence.test.ts` changes plugin arguments between calls.
 - `src/ts/parser/tests/transformResults.test.ts` runs the IndexedDB mirror on `fake-indexeddb`.
 - `src/lib/ChatScreens/Chat.settledRender.svelte.test.ts` holds transform replies to drive cache confirmation, chat
   acknowledgement and whole-reply lock transitions.
 - `e2e`: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts e2e/transformGolden.spec.ts`. The golden spec
   compares final browser HTML against `server/src/tests/fixtures/baseline/markdown.json`.
-- Not tested: direct cache-key variation for context preset/persona ids, greeting index and background target kind.
-  Binding refusals and the greeting's retry after a save have separate coverage.
+- Not tested: changing only the context preset/persona IDs or greeting index in a cache key. Binding refusals and the
+  greeting's retry after a save have separate coverage.
 
 See [message rendering](display.md#tests) for the tab parser command and media coverage.
 
@@ -301,11 +288,9 @@ See [message rendering](display.md#tests) for the tab parser command and media c
   a random/clock/plugin row can be refilled with different text under the same key, and `same` can still confirm the
   tab's older text: the key names inputs, not output. Decision: owner, 2026-11-10 (known-issues review): upstream
   re-evaluates these on every render too.
-- The transform result mirror in IndexedDB keeps a deleted message's text until the budget evicts it or the epoch
-  changes; only a Re-render deletes a message's rows. A full answer another tab received before this tab's Re-render can
-  still be written after it and return on a later reload (the Re-render generation is per tab); another Re-render
-  recovers. Decision: Transform Cache Stability plan, slice 5 (2026-12-03): a cross-tab generation would need a shared
-  clock or tombstones for a rare stale display.
+- The IndexedDB mirror can retain deleted text across epoch changes until eviction. Re-render removes a message's rows
+  in the active epoch, but another tab can still write an older answer after it. Re-render again to recover. A cross-tab
+  generation would require a shared clock or tombstones. Decision: Transform Cache Stability plan, slice 5 (2026-12-03).
 - Resize and rotation do not re-render rows; the new viewport takes effect on the next remount. Decision: owner,
   2026-11-10 (known-issues review): the next remount is enough.
 - A transform entry hydrated from IndexedDB does not record the viewport or language it was rendered in: after a reload

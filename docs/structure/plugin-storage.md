@@ -12,47 +12,55 @@
 
 ## Files
 
-- `src/ts/storage/pluginStorageStore.svelte.ts`: the only runtime writer of `pluginCustomStorage` (module header).
-  `src/ts/plugins/pluginSafeClass.ts`: `isJsonValue`, `SafeLocalStorage`, `SafeLocalPluginStorage`.
+- `src/ts/storage/pluginStorageStore.svelte.ts` owns the `pluginCustomStorage` mutations. Its header maps namespaces,
+  arbitrary string keys and the key cache. `src/ts/plugins/pluginSafeClass.ts` defines `isJsonValue`, `SafeLocalStorage`
+  and `SafeLocalPluginStorage`.
+- `src/ts/plugins/apiV3/v3.svelte.ts` routes calls in `makeRisuaiAPIV3`. See `_getPluginStorageEntry`,
+  `_setPluginStorage`, `_clearPluginStorage` and `applyPluginKey`.
+- `src/lib/Setting/Pages/PluginDataSettings.svelte` uses `pluginStorageInventory` for inspection, deletion and
+  assignment of legacy keys.
 
 ## Flows
 
-- A plugin's removal and its "Also delete its stored data" option follow [uninstall](plugin-sandbox.md#uninstall).
+- Writes resolve when queued. The record store copies plain values (`adoptPluginStorageValue`) and the save adapter
+  [merges concurrent writes by key](resource-sync.md#record-merge). `onStorageDiscarded` reports the listener's own lost
+  keys, legacy and shared local plugin keys. Custom losses set a flag without exposing names.
+- `getDatabase` attaches the non-enumerable `PLUGIN_STORAGE_REVISION` to results that include `pluginCustomStorage`.
+  `src/ts/plugins/apiV3/factory.ts` carries it separately over RPC on the result and on the first argument to
+  `setDatabase` or `setDatabaseLite`. Spreading the result into a new object loses the revision.
+- `applyPluginDatabase` replaces custom keys before applying individual keys. A replacement removes omitted custom keys
+  and retains omitted reserved namespaces. `replacePluginCustomStorage` and `setPluginCustomValue` require the current
+  revision to create, change or delete a namespace. Each successful write updates the call's observed revision.
+  Unversioned calls stay unversioned. Refused storage keys appear in the optional write result's conflicts.
+- The Plugin data page lists a reserved name under Custom when it holds a scalar or `null`. `deletePluginCustomValues`
+  rechecks after confirmation, preserving any name that now holds a dictionary or list. For "Also delete its stored
+  data", see [uninstall](plugin-sandbox.md#uninstall).
 
 ## State
 
 ### Plugin storage
 
-- `db.pluginCustomStorage` is the shared `pluginStorage` record. The `pluginStorageStore.svelte.ts` header maps the
-  owned, legacy and custom namespaces and their write rules. For keys held only in an instance's memory, see
+- `db.pluginCustomStorage` is the shared `pluginStorage` record. A plugin normally reads its own keys, falling back to
+  unclaimed legacy values until it clears storage. For keys held only in memory, see
   [instance state](plugin-chat-instances.md#state).
-- Writes resolve when queued. The record store copies plain values (`adoptPluginStorageValue`) and the save adapter
-  [merges concurrent writes by key](resource-sync.md#record-merge). `onStorageDiscarded` reports each listener's own
-  lost keys and legacy keys.
-- `setItem` and `removeItem` check only explicitly supplied expectation options; omitted options keep per-key
-  last-writer-wins behavior, even after a read or write. `getItemWithVersion` returns the value, version and revision
-  for an explicit expectation (`readOwnedPluginStorageItem`). Mismatches reject with `MutationValidationError`.
-  `clear(expectedRevision)` checks the shared storage revision only when supplied; plain `clear()` is unconditional.
-- `getDatabase` attaches the storage revision as non-enumerable `PLUGIN_STORAGE_REVISION`. `factory.ts` carries it
-  outside the serialized value, on `getDatabase` results and the first argument of `setDatabase` and `setDatabaseLite`.
-- `applyPluginDatabase` applies `pluginCustomStorage` before individual custom keys. Each successful storage write
-  advances the call's observed revision to cover its own changes. A call without a revision stays unversioned. Creating,
-  updating or deleting a reserved namespace requires the current revision, even through an individual custom key
-  (`replacePluginCustomStorage`, `setPluginCustomValue`). Refused storage keys appear in the optional write result's
-  conflicts.
-- The Plugin data page lists a reserved name under Custom when it holds a scalar or `null`. `deletePluginCustomValues`
-  checks the classification again after confirmation, preserving any reserved name that now holds a dictionary or list.
+- `getItemWithVersion` returns a value, key version and revision (`readOwnedPluginStorageItem`). `setItem` and
+  `removeItem` check each supplied expectation. `expectedValue` compares JSON, `expectedVersion` also distinguishes
+  missing, legacy and owned values, and `expectedRevision` covers the whole record in this tab
+  (`pluginStorageRevision`). Mismatches reject with `MutationValidationError`.
+- Instance-local keys have a separate revision. `clear(expectedRevision)` always checks the shared revision if supplied,
+  then clears the plugin's persisted storage and this instance's local values. Plain `clear()` is unconditional.
 - `getLocalPluginStorage()` uses `SafeLocalPluginStorage`. The boot migration in `browserLocalImport.ts` brings its
   legacy browser-local values into the shared record.
-- String-key rules and the owner key cache (`pluginStorageRevision`): `pluginStorageStore.svelte.ts` module header; the
-  save adapter [preserves `__proto__`](resource-sync.md#invariants).
 - `safeLocalStorage` (`SafeLocalStorage`) stays device-local (`localStorage` `safe_plugin_*`).
 
 ## Coupling
 
-- The host functions behind these APIs, `onStorageDiscarded` and `PLUGIN_STORAGE_REVISION` are listed under
-  [host API](plugin-sandbox.md#host-api). The plugin's `name` keys its owned namespace
-  ([plugin sandbox invariants](plugin-sandbox.md#invariants)).
+- The [host API](plugin-sandbox.md#host-api) uses the plugin's `name` for its owned namespace
+  ([plugin sandbox invariants](plugin-sandbox.md#invariants)). See [database writes](plugin-data-access.md#writes) for
+  the consent and validation order.
+- `shared/pluginStorage.ts` defines `PLUGIN_STORAGE_DICTIONARIES`. Both `resourceSync.svelte.ts` and
+  `server/src/data/kinds.ts` use this list for per-entry patches. The save adapter
+  [preserves `__proto__`](resource-sync.md#invariants).
 
 ## Invariants
 

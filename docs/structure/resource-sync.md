@@ -2,232 +2,187 @@
 
 ## Scope
 
-- Owns the boot load and boot cache, the save adapter, conflicts and merges, credential writes, the tab side of the
-  atomic plugin uninstall, and the resource transport.
-- Not here: [the live-update client, feed locks, and the restore halt](live-updates.md),
-  [the chat module](chat-store.md), [the journal and recovery](draft-recovery.md), [records and shapes](persistence.md),
-  [the server](server-resources.md).
+- Owns boot data and caching, save cycles, conflict recovery, credential writes, direct character changes, atomic plugin
+  removal and transport in the tab.
+- Related guides cover [live updates, locks and the restore halt](live-updates.md), [chat work](chat-store.md),
+  [journal recovery](draft-recovery.md), [records](persistence.md) and [server storage](server-resources.md).
 - A `Decision:` plan name resolves through [the archive](../archived-plan/README.md).
 
 ## Files
 
-- `src/ts/storage/resourceSync.svelte.ts`: save and refresh adapter; `startResourceSync`, `runCycle`, `cycle`,
-  `runRefresh`, `collectOperations`, `planBatches`, `recoverFromConflict`, `mergeConcurrentChange`, `inDoubt`, `saving`,
-  `heldRecordRevision`, `flushResources`, `watchRecoverySave`, `captureCharacterTrash`, `trashCharacter`,
-  `uninstallPluginWithStorage`, `takeBootEventFeedSeed`, `stopResourceSync`.
-- `src/ts/storage/resourceClient.ts`: resource and backup transport; `readBoot`, `readKinds`, `readRefs`,
-  `setResourceEpoch`, `getResourceEpoch`, `epochMismatch`, `applyBatchText`, `sendSecretRequest`,
-  `changeCharacterTrash`, `uninstallPluginAtomic`, `requestAllowanceMs`, `ResourceRequestError`,
-  `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
-- `src/ts/storage/bootCache.ts`: boot cache and answer validation; `loadBootSnapshot`, `prepareBootRequest`,
-  `expandBootAnswer`, `BootCacheStore`, `indexedDbBootCacheStore`, `scheduleBootCacheCommit`.
-- `src/ts/storage/recordMerge.ts`: pure record merge policy; `mergeSectionFields`, `mergeCharacterFields`,
-  `mergeItemCollection`, `mergeSelectedItems`, `SECTION_MERGE_GROUPS`, `CHARACTER_MERGE_GROUPS`,
-  `COLLECTION_MERGE_POLICIES`.
-- `src/ts/storage/readDeadline.ts`: caller-selected read bounds; `readWithDeadline`.
-- `src/ts/storage/resourceFlushWait.ts`: caller-side save wait bound; `waitForResourceFlush`.
-- `src/ts/bootstrap.ts`: boot ordering and handoff; `loadData`. The rest belongs to [app-shell](app-shell.md).
-- `src/ts/storage/records.svelte.ts`: live record wrappers and cache stamps; `characterFieldStamp`, `itemFieldStamp`,
-  `adoptCharacterValue`, `adoptItemValue`. Owned by [persistence](persistence.md).
-- `src/ts/storage/chatStore.svelte.ts`: chat/order work and acknowledgement policy; `takeChatWork`, `ackChatWork`,
-  `requeueChatWork`, `recoverChatConflicts`, `dropLockedEdits`, `applyRemoteCollection`, `unloadPendingChatWork`,
-  `settleUnloadWork`, `assembleChats`, `orderChats`. Owned by [chat-store](chat-store.md).
+- `src/ts/storage/resourceSync.svelte.ts` owns the adapter from `startResourceSync` to `stopResourceSync`. Start with
+  `runCycle` for saves, `runRefresh` for reads, `recoverFromConflict` for batch conflicts and `flushResources` for
+  callers.
+- `src/ts/storage/resourceClient.ts` handles resources and backups, the loaded epoch (`setResourceEpoch`,
+  `getResourceEpoch`, `epochMismatch`), read continuation (`readRefs`) and write deadlines (`requestAllowanceMs`).
+- `src/boot.ts` starts the read. `src/ts/bootstrap.ts` installs it in `loadData`. For startup see
+  [app-shell](app-shell.md).
+- `src/ts/storage/bootCache.ts` implements `loadBootSnapshot`, answer validation and the `BootCacheStore` interface
+  (`indexedDbBootCacheStore`).
+- `src/ts/storage/recordMerge.ts` sets `SECTION_MERGE_GROUPS`, `CHARACTER_MERGE_GROUPS` and `COLLECTION_MERGE_POLICIES`
+  for `mergeSectionFields`, `mergeCharacterFields`, `mergeItemCollection` and `mergeSelectedItems`.
+- `src/ts/storage/readDeadline.ts` bounds reads. `src/ts/storage/resourceFlushWait.ts` bounds a caller's save wait.
+  `src/ts/storage/utf8ByteLength.ts` measures payloads for batching, deadlines and keepalive.
+- `src/ts/storage/records.svelte.ts` owns [record wrappers](persistence.md#record-wrappers), including
+  `characterFieldStamp`, `itemFieldStamp`, `adoptCharacterValue` and `adoptItemValue`.
+- `src/ts/storage/chatStore.svelte.ts` owns [chat and order work](chat-store.md), including `assembleChats`,
+  `orderChats`, `takeChatWork`, `ackChatWork` and `recoverChatConflicts`.
 
 ## Flows
 
 ### Boot load
 
-`loadData` in `src/ts/bootstrap.ts` seeds the server baselines for records, chats, inlays and plugin permissions before
-installing the [boot snapshot](#boot-cache). A missing section, settings collection or `presets` record fails
-installation. The server owns their defaults.
-
-The `loadData` contract gives the startup order, including first-boot defaults before
-[journal recovery](draft-recovery.md#boot-recovery) and saving before the browser-local import, feed and plugins. See
-`watchRemoteRecords` for the remote adoption handoff under [Coupling](#coupling).
-
-In `src/boot.ts`, `readBoot` and its fallback `readKinds` request chat summaries, orders and `BOOT_RESOURCE_KINDS`
-(`shared/resources.ts`). Only `characterVersions` is excluded. Its snapshots load by id. `seedResources` also keeps the
-boot revision listing and `cursor`. `startEventFeed` takes them once through `takeBootEventFeedSeed`, so the first
-connect advertises the boot revisions instead of reading a full listing. That listing has no snapshot rows, so while any
-snapshot is stored the first connect's digest misses and the feed reads the full listing once. `expandBootAnswer`
-carries the cursor through a cache-assisted boot. The feed imports `resourceSync.svelte.ts`, never the reverse, to avoid
-a circular import.
+1. `readBoot` and its fallback `readKinds` request chat summaries, orders and `BOOT_RESOURCE_KINDS`
+   (`shared/resources.ts`). Only `characterVersions` is excluded. Snapshots load by id.
+2. `loadData` seeds records, chats, inlays and plugin permissions before `installBootRecords`. `seedResources` retains
+   boot revisions and `cursor`, including through `expandBootAnswer`. Missing sections, settings collections or
+   `presets` fail installation. The server owns defaults. First-boot overrides precede
+   [journal recovery](draft-recovery.md#boot-recovery). Saving starts before browser-local import, feed and plugins.
+3. `startEventFeed` takes the listing and cursor once via `takeBootEventFeedSeed`. Keep the import from the feed to the
+   adapter one-way. Snapshots absent from this seed can force a full listing at
+   [first connect](live-updates.md#feed-connection).
 
 ### Boot cache
 
-- `bootCache.ts` `loadBootSnapshot` combines IndexedDB and `resourceClient.ts`'s `readBoot` for installation; its module
-  header holds cache claims, validation, fallback and write fences.
-- See `BOOT_CACHE_ELIGIBILITY` in `shared/resources.ts` for the server projection veto. Characters are cached whole: TTS
-  bindings hold credential ids, never keys. Secrets embedded in other cached content can remain.
-- The `@chatCollection` claim (`chatCollectionClaim`) requires matching `chatSummaryFormat`: bump shared
-  `CHAT_SUMMARY_FORMAT` when the server summary projection changes.
-- `prepareBootRequest` and `expandBootAnswer` use the same `isValidResourceId` predicate as the server's boot route.
-- `seedResources` reuses the expanded answer's captured record texts as the mirrored baselines, joining item texts in
-  server order. It keeps only revisions for external owners such as inlays and plugin permissions.
-- `loadData` schedules `scheduleBootCacheCommit` after installation and router start. The cache outlives the tab. A new
-  epoch needs no clear. Independently written servers behind one origin need distinct epochs.
+- Server projection vetoes caching regardless of `BOOT_CACHE_ELIGIBILITY` in `shared/resources.ts`. Whole characters
+  carry TTS credential ids. Free-form content can still contain secrets.
+- `prepareBootRequest` and `expandBootAnswer` share `isValidResourceId` with the server. A cached `@chatCollection`
+  (`chatCollectionClaim`) requires matching `chatSummaryFormat`. Bump `CHAT_SUMMARY_FORMAT` for summary projection
+  changes.
+- `seedResources` reuses captured texts (items in server order). After router start, `scheduleBootCacheCommit` writes
+  only server data. `loadBootSnapshot` starts a generation-checked clear before fallback for unreadable contents or an
+  unusable answer. Read timeouts and failed requests keep the cache. A new epoch needs no clear. Independent servers
+  behind one origin need distinct epochs.
 
 ### Dirty marking
 
-- Local settings writes in `records.svelte.ts` mark the adapter immediately. Character own-field writes at any depth,
-  selected or not, do too (`setCharacterWriteListener`); `chats`, `chatPage`, `reloadKeys` are outside the record.
-  Membership changes go only through `characterStore`, and chat work wakes the adapter through its listener.
-- The write-only kinds (`llmSecrets`, `secrets`) project readable siblings; credential values take the
-  [separate queue](#credential-writes).
+`startResourceSync` marks initial collections and characters for comparison. Settings and character writes at any depth
+mark immediately (`setRecordWriteListener`, `setCharacterWriteListener`), regardless of selection. `chats`, `chatPage`
+and `reloadKeys` are outside the character record. Use `characterStore` for membership. Chat work has its own listener
+and credential values a [separate queue](#credential-writes).
 
 ### Save cycle
 
-- See `runCycle` and `cycle` for scheduling, dirty generations and baseline acknowledgement. The cycle applies ready
-  feed patches before collecting records and `takeChatWork`. A batch answer updates the resource baseline and reaches
-  the chat module through `ackChatWork`.
-- Batches and credential writes share `requestAllowanceMs` in `resourceClient.ts`. See `cycle` and `batchAttempts` for
-  how the adapter extends the allowance for the same record base, chat group id or reorder sequence. Credential attempts
-  track their own queue id.
-- `runRefresh` owns the independent queue that reads deferred chats and lists through `resourceClient.ts`, applies feed
-  records, and refreshes idle summaries and chats through the chat module. See its contract for wakeups and backoff. The
-  write cycle can still wait for conflict readback or a credential revision reread.
+- `runCycle` serializes saves. `cycle` applies ready feed patches before collecting records and `takeChatWork`.
+  Acknowledgement saves the sent baseline and calls `ackChatWork`. Later marks stay dirty.
+- `batchAttempts` tracks deadline aborts by record base, chat group id or reorder sequence. The largest count extends
+  `requestAllowanceMs` for the batch. Credentials track queue ids.
+- `runRefresh` independently applies feed records and reads lists, deferred chats and idle summaries and chats. Conflict
+  readback and credential revision rereads can still block a save.
 
 ### Read deadlines
 
-- See `deadlineRead` for the adapter's bound across `readRefs` continuations and the adoption fence on owner
-  replacement. Record and chat conflict readbacks start at 20 s. Each consecutive readback timeout doubles the next
-  allowance up to 160 s. A successful save cycle resets it. Independent refresh reads keep their 20 s bound.
-  `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
-- Reads outside the adapter pick their own bound with `readWithDeadline` in `readDeadline.ts`, for example 120 s per
-  boot read after the shared sign-in check finishes (including any password prompt), the
-  [browser-local import](persistence.md#browser-local-import)'s verification reads and the
-  [plugin-permission refresh](plugin-sandbox.md#permission-list). Chat loads have [their own](chat-store.md#limitations)
-  bound. Some callers that need a save first, such as the browser-local import, bound their wait with
-  `waitForResourceFlush` while the shared save continues.
+- `deadlineRead` allows 20 s across `readRefs` rounds. Consecutive conflict read timeouts double the next conflict
+  allowance up to 160 s. A successful save cycle resets it. Owner replacement blocks adoption. `watchForRestore` allows
+  5 s.
+- A [checkpoint](chat-checkpoints.md#restore-floor) confirmation that starts its own read gets the
+  [chat load deadline](chat-store.md#limitations). `readSharedIdleChats` can join a feed read that already knew the
+  restore revision. Job preflight uses a fresh `refreshStaleChat` check.
+- External callers pick a bound via `readWithDeadline`, including
+  [browser-local import](persistence.md#browser-local-import), [plugin permissions](plugin-sandbox.md#permission-list)
+  and boot (120 s per read after sign-in and any password prompt).
 
 ### Serialization
 
-- `characterProjection`, `cachedItemProjection`, and `projectCollection` use the
-  [record wrapper stamps](persistence.md#record-wrappers). Serialization must succeed before the wrapper commits cache
-  taint. The wrapper detaches record state assigned to its local `reloadKeys` field. `canonicalCharacter` repairs a
-  character projection before saving.
-- `savedProjection` and `shareSavedText` let field caches and the journal reuse equal saved strings.
+`characterProjection` and `cachedItemProjection` reuse character, module and preset field text by identity and
+[wrapper stamp](persistence.md#record-wrappers). See `projectCollection` for other records, `canonicalCharacter` for
+repairs and `savedProjection` / `shareSavedText` for string sharing with the journal. Wrappers detach record state
+assigned to `reloadKeys`. Preserve the cache checks in `adoptItemValue` and `adoptCharacterValue` when changing
+wrappers.
 
 ### Batch composition
 
-- `planBatches` sends records, whole `takeChatWork` groups, then reorders through `POST /api/resources/batch`. Each
-  request is one server transaction. See `splitBatches` for packing and `MAX_BATCH_BYTES` for the hard limit. A new
-  character travels with or before its chats. `rebaseChatOrders` uses earlier batches' membership acknowledgements
-  before later reorders dispatch.
-- `batchBody` gives the opt-in [traffic meter](diagnostics.md#browser) the record boundary in the serialized request so
-  it counts record and chat work separately.
-- See `collectOperations` for the `chaId` membership diff and [chat reconciliation](chat-store.md#character-lifecycle)
-  when a character is removed and re-added. The server refuses duplicate resource targets and chat changes beside their
-  parent's delete.
-- Above 5,000 unsent chat ops, the chat module holds a resend prefix under the batch id and a suffix under a fresh id;
-  neither sends that cycle. `takeChatWork` withholds the prefix until
-  [split confirmation](draft-recovery.md#split-confirmation); the suffix follows its acknowledgement.
-- A same-id character recreation queues no chat deletes. Replacement chats save first and `listRefresh` returns the
-  chats the server retained. Only a legacy journaled chat delete takes the delete-before-recreate path in
-  `takeChatWork`. A `useTrash` refusal drops the queued recreate and restores the kept chat through
-  [conflict readback](#chat-and-order-conflicts).
-- An acknowledged order naming unknown chats keeps its old revision and queues `listRefresh`. The read enters
-  `applyRemoteCollection` with `keepPendingOrder`, even during generation; `holdOrders` holds a queued reorder until it
-  can use the new revision with new chats after its own. A missing kept chat with a held revision instead discards and
-  reports the reorder with the notice.
-- A chat result with `stale: true` keeps its base and queues idle rebase: the idle read takes the server copy without
-  discard/notice, while a busy chat keeps the mark.
+- `planBatches` packs records, whole chat groups, then reorders. Each `POST /api/resources/batch` is one transaction.
+  New characters travel with or before their chats. See `splitBatches` and `MAX_BATCH_BYTES`.
+- `batchBody` reuses the planned text and UTF-8 sizes except orders rebased by `rebaseChatOrders` after earlier
+  membership acknowledgements. It supplies `applyBatchText` with the byte count and the
+  [traffic meter](diagnostics.md#browser) with the record boundary.
+- Above 5,000 unsent ops for one chat, `takeChatWork` holds a prefix under the original group id until
+  [split confirmation](draft-recovery.md#split-confirmation). The suffix follows acknowledgement under a fresh id.
+- `collectOperations` compares membership by `chaId`. The server refuses duplicate targets and chat changes beside a
+  parent delete. [Same-id recreation](chat-store.md#character-lifecycle) saves replacement chats without deleting old
+  ones, then `listRefresh` restores retained chats. Only legacy journaled deletes precede chat recreation.
+- An order acknowledgement naming unknown chats keeps the old revision and queues `listRefresh`. `holdOrders` delays the
+  reorder until `applyRemoteCollection` with `keepPendingOrder` rebases it, appending new chats even during generation.
+  A missing kept chat with a held revision discards the reorder with notice.
+- `stale: true` keeps a chat's base and queues silent rebase. Busy chats keep the mark until idle.
 
 ### Record patches
 
-- See `updateOperation` and `recordPatchText` for patch admission, including the size comparison with a whole-record
-  write. Shared forms, validation and application live in `shared/recordPatch.ts`. The server refuses `llmSecrets`
-  patches even to readable sibling fields.
-- See `applyRemotePatch` for feed patch admission. A `pluginStorage` entry patch can splice held text only on a clean
-  mirror (`applyPluginStorageEntryPatch`, `patchRawPluginStorage`). Character field patches can apply raw through
-  `applyCharacterPatch`. `patchedRecord` reconstructs detached records for the whole-record path.
+- `updateOperation` sends the patch from `recordPatchText` only if smaller. `shared/recordPatch.ts` defines the wire
+  forms. The server rejects patches to projected kinds, even readable siblings of `llmSecrets` or `secrets`.
+- `applyRemotePatch` can splice `pluginStorage` on a clean mirror (`applyPluginStorageEntryPatch`,
+  `patchRawPluginStorage`) or apply raw character fields (`applyCharacterPatch`). `patchedRecord` reconstructs detached
+  data for conflicts and whole-record adoption.
 
 ### Lost answers
 
-- After dispatch, a deadline, network failure, 5xx, or unreadable success body can leave the write in doubt. A failure
-  marked `notSent` creates no new doubt and preserves doubt from earlier attempts. The adapter still clears conservative
-  journal dispatch marks for work it knows was unsent.
-- `requeueChatWork({ lost: true })` replays exactly the sent chat group, alone with `retry`, before newer work. Newer
-  work, even an empty newer sequence, uses another id, so the replay's answer cannot settle it. Failed pagehide requests
-  take the same path through `settleUnloadWork`.
-- A definitely unapplied group merged in front of newer work keeps that group's id. A rolled-back unanswered resend
-  remains a resend; a named 409 clears doubt. Expired live groups discard with the notice and no fresh identity; expired
-  recovered groups quarantine for explicit Retry/Discard.
-- A lost chat create replays and is recognized by an exact conflict-read match unless expired. Collection membership
-  acknowledges nothing. Reorders wait behind in-doubt creates/deletes for the acknowledgement's order revision or
-  `listRefresh`, also after a confirmed-absent delete; failed refresh keeps the hold.
-- `noteInDoubt`, `resendInDoubt` and `adoptInDoubt` bridge a lost write to feed and job adoption. See the contract on
-  `inDoubt` for the replay order and readback that can advance the saved base while keeping the local mirror.
-- A record delete is collected again while the record is persisted, locally absent and eligible. A same-id re-add stops
-  that retry.
+- A deadline, network failure, 5xx or unreadable success after dispatch can leave a write in doubt. `notSent` preserves
+  prior doubt without adding any. Known unsent work loses its conservative journal dispatch marks.
+- `requeueChatWork` with `lost: true` replays the exact group with `retry`, also after failed pagehide requests
+  (`settleUnloadWork`). Even an empty newer sequence gets its own id. A definitely unapplied group merged ahead of newer
+  work keeps its id. Rollback preserves resend status until a named conflict clears doubt.
+- An exact conflict-read match can confirm a lost create unless expired. Membership alone proves nothing. Reorders wait
+  behind uncertain creates and deletes for the acknowledged order revision or a successful `listRefresh`, including
+  after a confirmed-absent delete. See [expiry](#limitations).
+- `noteInDoubt`, `resendInDoubt` and `adoptInDoubt` replay records before newer edits. See `inDoubt` for advancing the
+  saved base without replacing the local mirror. Eligible record deletes retry while persisted and locally absent.
 
 ### Refusals and quarantine
 
-- The adapter routes an indexed `chats[i]` 400 to `quarantineChat` and requeues the rest. An indexed `ops[i]` refusal
-  quarantines the record after the response. The client size check runs before dependent chat work is taken.
-- See `quarantineRecord` and `cycle` for automatic retry suppression and alerts. After an unindexed 400/413 on a batch
-  with several units, `planBatches` puts each sendable unit in its own request. The next quarantine from a 400/413
-  answer ends isolation. A pre-dispatch size quarantine or a refusal no individual unit reproduces leaves it active.
-- A quarantined character create is excluded from `creating`: its chats wait and membership stays unacknowledged, while
-  other work saves. `quarantineRecord` clears that record's `inDoubt` entry. Quarantine alone schedules no idle cycle.
-- A refused order keeps its intent until sendable ids change or Retry. While `isOrderQuarantined` holds it, it is
-  outside flush obligations, in `refused`, and still protects page close.
-- Chat refusal retention and release: `quarantineChat`, `releaseChatRefusal`, and `retryRefusedChat` in
-  `chatStore.svelte.ts`.
-- A chat group above the batch cap is quarantined before dispatch. Each edit or Retry that still exceeds the cap shows
-  the quarantine notice again; unchanged quarantined work is not retried automatically.
-- See the contracts on `refusedItems`, `retryRefused` and `discardRefused` for the refusal inventory, admission and read
-  fences.
+- An indexed `chats[i]` 400 goes to `quarantineChat` and requeues the rest. An indexed `ops[i]` 400/413 goes to
+  `quarantineRecord`, clearing that key's `inDoubt`. Unindexed 400/413 on several units makes `planBatches` isolate each
+  until a response quarantines one. A local size check or a refusal no unit reproduces leaves isolation active.
+- `refusalText` reuses confirmed collection equality only for the same dirty generation and record identity. Characters
+  and dynamic JSON need fresh comparisons. Quarantine alone wakes no save.
+- Size checks precede dependent chat work. A quarantined character create stays out of `creating`, holding its chats and
+  membership acknowledgement. Oversized chat groups alert again on each edit or Retry still over the cap.
+- `isOrderQuarantined` holds a refused reorder until sendable ids change or Retry. It still protects page close. See
+  `releaseChatRefusal` and `retryRefusedChat` in `chatStore.svelte.ts` for chat groups.
+- Pass an opaque `refusedItems` key to `retryRefused` or `discardRefused`. Check the latter's read fences before
+  changing the inventory.
 
 ### Conflicts
 
-- A 409 enters `recoverFromConflict`. The server copy can come from a fitting feed patch, exact-revision job hydration
-  or a `readRefs` readback. See `recoverFromConflict` for lost-reply recognition, merge and the reload notice. Whole
-  acceptance [drafts](draft-recovery.md#conflict-capture) eligible local intent and returns to home if it removes the
-  selected character.
-- Conflict read-back is a write dependency under `deadlineRead`; queued `hydrate` lists run in the independent refresh
-  queue. Acceptance is immediate even during generation: the job refreshes records at barriers and server locks guard
-  messages. Only `hydrate` list reads wait on this tab's `isCharacterStreamedHere`.
-- An adopted create queues `listRefresh` with `keepPendingOrder`, allowing chat work in one flush. A same-id create lost
-  to another writer calls `forgetCharacter` with `capture`, reporting the loss on the character only, then reads the
-  server list through `hydrate`.
+- A batch 409 enters `recoverFromConflict`. `recoverConflictedWork` checks a matching feed patch, exact-revision job
+  hydration or `readRefs` for a lost reply or merge. Taking the server copy triggers a reload notice,
+  [drafts](draft-recovery.md#conflict-capture) eligible local intent and returns home if the selected character went
+  away.
+- Accept records even during generation. Jobs refresh at barriers and locks guard messages. Only `hydrate` list reads
+  wait on `isCharacterStreamedHere`.
+- An adopted create queues `listRefresh` with `keepPendingOrder`, allowing one flush. Losing a same-id create calls
+  `forgetCharacter` with `capture`, reports only the character and queues `hydrate`.
 
 ### Record merge
 
-- `mergeConcurrentChange` uses `recordMerge.ts`'s three-way field/tuple/item policy. `adoptMergedBase` notifies
-  `onRemoteRecordApplied` when the merge adopts a remote value. See its contract for the rebase and echo rule.
-- Modules and the folder collections (`moduleFolders`, `personaFolders`, `presetFolders`, `modelPresetFolders`,
-  `pluginFolders`) use item ids. A fresh addition merges with independent remote changes. Each folder is one conflict
-  unit, including its name and all membership. Concurrent moves of one item into separate folders can retain both
-  memberships. `folderOfItem` in `shared/itemFolders.ts` resolves this by folder order. Differing edits to the same
-  folder take [whole-record acceptance](#conflicts).
-- See `mergePluginStorage` and `mergePluginNamespace` for reserved dictionary and whole-key merge rules.
-  `onPluginStorageDiscarded` hears replaced keys after acceptance settles the record.
-- `statics` counts are best effort: server counts plus local increments (`benignChanges`). Write-only sibling rules live
-  on `adoptSecretSiblings`, shared by save conflicts, credential replies and live updates: `llmSecrets` siblings are one
-  body, `secrets` merges three sibling-only projections by top-level field. Masked status always comes from the server,
-  on the conflict shortcuts too.
-- `customModels` and `modules` normalizers do not guarantee `itemIds`: merge admission checks all inputs.
+- `mergeConcurrentChange` uses the field, tuple or item policy in `recordMerge.ts`. `adoptMergedBase` signals
+  `onRemoteRecordApplied` for adopted remote values. Check `itemIds` on all inputs, even normalized `customModels` and
+  `modules`.
+- Modules and folders (`moduleFolders`, `personaFolders`, `presetFolders`, `modelPresetFolders`, `pluginFolders`) merge
+  by id, including independent additions. One folder's name and membership conflict as a unit. Differing edits to it
+  take the [server record](#conflicts). Moves into separate folders can retain both memberships. `folderOfItem` in
+  `shared/itemFolders.ts` resolves by folder order.
+- `mergePluginStorage` and `mergePluginNamespace` distinguish whole keys from reserved dictionaries.
+  `onPluginStorageDiscarded` reports replaced keys after settlement. `benignChanges` adds local `statics` increments to
+  server counts on a best-effort basis.
+- `adoptSecretSiblings` serves conflicts, credential replies and live updates. `llmSecrets` siblings are one body.
+  `secrets` merges by top-level field. Only the server supplies masked status, including on conflict shortcuts.
 
 ### Chat and order conflicts
 
 - A chat conflict can read the whole chat through `readRefs` in the write cycle. `recoverChatConflicts` handles
-  [per-group recovery](chat-store.md#by-id-ops) and the [restore floor](chat-checkpoints.md#restore-floor). An order
-  conflict queues a summary-list read in the refresh queue.
-- `useTrash` and `chatTrashed` take the standard conflict path through readback, recovery of eligible work, and a reload
-  notice. They skip missing-anchor repair and the shortcut for a create whose answer was lost. A `useTrash` refusal also
-  reads the character's list again, which returns the chat the server kept to its server position. User trash actions
-  use the [direct client](chat-checkpoints.md#chat-trash).
-- A conflicted reorder keeps its sent vector until the `hydrate` list read. A failed or deferred read settles nothing.
-  See [By-id ops](chat-store.md#by-id-ops) for how a matching older attempt preserves a newer reorder and when that read
-  also holds membership writes. Discard reports use `chats/<chaId>` with the reload notice.
-- See `readCharacter` for list adoption fences; only a `hydrate` reads the character record beside its list. A list
-  reports work of missing chats as `chats/<chaId>/<chatId>`; idle ones go silently. If the parent disappeared, `hydrate`
-  checks its held revision and `chatOwnerToken` before removal. `hydrateCharacters` leaves an absent local character's
-  `listRefresh` waiting for re-add or confirmed deletion.
-- A chat streamed into by this tab defers reload until its locks release (`isChatDeferred`); the deferred reload follows
-  chat-store's discard rules. It reads a held tail window as a window
-  ([summaries and refresh](chat-store.md#summaries-and-refresh)).
+  [per-group recovery](chat-store.md#by-id-ops) and the [restore floor](chat-checkpoints.md#restore-floor).
+- `useTrash` and `chatTrashed` take readback, draft recovery and notice without anchor repair or lost-create
+  recognition. `useTrash` also drops queued recreation and rereads the list for server position. User actions use the
+  [direct client](chat-checkpoints.md#chat-trash).
+- A conflicting reorder keeps its sent vector until a successful `hydrate` list read. See
+  [By-id ops](chat-store.md#by-id-ops) for later reorders and membership holds. Discards report `chats/<chaId>` for
+  orders and `chats/<chaId>/<chatId>` for missing chats with work. Idle removals are silent.
+- Only `hydrate` reads the character beside its list. Parent removal checks the held revision and `chatOwnerToken`. See
+  `readCharacter` for write fences. Settlement wakes waiting list reads. `hydrateCharacters` parks an absent local
+  character's `listRefresh` until re-add or confirmed deletion.
+- `isChatDeferred` postpones reload until local streaming locks release. Like idle refresh, `readDeferredChat` uses
+  `readChatRefreshes` for [live tails and detached windows](chat-store.md#summaries-and-refresh).
 
 ### Generating refusals
 
@@ -238,98 +193,84 @@ a circular import.
 
 ### Record hydration
 
-Server job records enter the adapter's `applyHydration`; read its comment for admission and deferred adoption. A record
-of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. Chats enter the chat module's
-[`hydrateChat`](chat-store.md#job-hydration); job patches use `applyPatchHydration` / `hydrateChatPatch`.
+`applyHydration` handles whole job records. Owners registered through `setRemoteResourceOwner` receive an `apply`
+notification. [Job chats](chat-store.md#job-hydration) enter `hydrateChat`. Patches use `applyPatchHydration` /
+`hydrateChatPatch` and windows use `applyWindowHydration` / `hydrateChatWindow`.
 
 ### Chat Trash sync
 
-- `eventFeed.ts` and `resourceSync.svelte.ts` pass through the
-  [feed's trash mark](live-update-feed.md#feed-chat-entries), including from the full revision listing on reconnect.
-  Cursor replay carries the mark only while the server retains the entry's payload
-  ([feed chat entries](live-update-feed.md#feed-chat-entries)); otherwise the
-  [chat store](chat-store.md#summaries-and-refresh) handles readback.
+`eventFeed.ts` and the adapter pass through the [trash mark](live-update-feed.md#feed-chat-entries) from live updates
+and reconnect listings. Cursor replay needs a retained payload to carry it. Otherwise the
+[chat store](chat-store.md#summaries-and-refresh) handles readback.
+
+### Direct writes
+
+Character trash, character version changes and plugin uninstall each make one attempt under `requestAllowanceMs`.
+[Chat Trash](chat-checkpoints.md#chat-trash) has a separate client. These three adapter operations flush first and
+recheck their targets before dispatch. `characterTrashWrite` or `pluginUninstallWrite` holds `runCycle`,
+`flushResources` and feed or job adoption of the affected records. Local edits queue, `pagehide` skips chat sends and
+deferred hydrations replay on release.
 
 ### Character trash
 
-- Trash, restore and permanent delete are not record writes. `trashCharacter`, `restoreCharacter` and
-  `deleteCharacterForever` send one `POST /api/character-trash/{trash,restore,delete}` through `resourceClient.ts`'s
-  `changeCharacterTrash` with the captured epoch and character revision. The server stamps `trashTime` and expires the
-  trash; the client never prunes by its own clock. Callers: `removeChar` and `restoreChar` in `src/ts/characters.ts`.
-- `captureCharacterTrash` flushes, reads the character back and freezes its epoch, revision and `trashTime`. A permanent
-  delete captures before its confirmation dialogs. `assertCharacterTrashCapture` rechecks the capture before dispatch,
-  including unadopted feed or job revisions and unsaved local edits.
-- The request is one attempt under `requestAllowanceMs`, never retried. While it runs, `characterTrashWrite` holds
-  `runCycle`, `flushResources`, pagehide chat sends, and feed or job adoption of that character; edits stay queued. A
-  failed or lost answer reads the character back (`refreshCharacterTrash`); a failed read stays in
-  `characterTrashReadbacks` for the refresh queue.
-- A 200 goes through `adoptCharacterTrashRecord`: it adopts the server's `trashTime`, merges later local edits or keeps
-  conflicting work as recovery drafts, and repairs the order ([order repair](persistence.md#character-order-repair)). A
-  409 `generating` shows `characterGenerating`; other refusals show the changed notice. The
-  [server side](server-resources.md#character-trash-store-side) owns the refusals and the purge.
-- `canonicalCharacter` resets a local `trashTime` to the held server value before saving, so a record write never
-  changes trash state. A batch delete of a trashed character conflicts with `reason: "useCharacterTrash"`;
-  `recoverConflictedWork` reads it back with the reload notice. A created character that carries a valid `trashTime`,
-  such as an import, is read back after its batch for the server-stamped fields.
+- `removeChar` and `restoreChar` in `src/ts/characters.ts` use `trashCharacter`, `restoreCharacter` and
+  `deleteCharacterForever`. `changeCharacterTrash` sends a [direct](#direct-writes)
+  `POST /api/character-trash/{trash,restore,delete}`. Only the [server](server-resources.md#character-trash-store-side)
+  timestamps and expires trash.
+- `captureCharacterTrash` rereads and freezes epoch, revision and `trashTime` before permanent-delete confirmation.
+  `assertCharacterTrashCapture` also checks unsaved edits and pending feed/job revisions.
+- On success `adoptCharacterTrashRecord` takes the server mark, merges later edits or captures conflict drafts and
+  [repairs order](persistence.md#character-order-repair). A 409 shows `characterGenerating` for `generating` or the
+  changed notice otherwise. Failure triggers `refreshCharacterTrash`, retried through `characterTrashReadbacks`.
+- `canonicalCharacter` restores the held mark on ordinary writes. Creates with valid `trashTime` need readback for
+  server stamps. Batch deletion of a trashed character gets `reason: "useCharacterTrash"` and readback with notice.
 
 ### Character versions
 
-- `mergeCharacterVersions`, `activateCharacterVersion` and `deleteCharacterVersion`
-  (`src/ts/storage/characterVersions.svelte.ts`) send one `POST /api/character-versions/{merge,activate,delete}` through
-  `submitCharacterVersionChange` and `resourceClient.ts`'s `changeCharacterVersions`. Each named character is captured
-  as a trash request captures it (`captureCharacterTrash`), so the request carries stored revisions with no unsaved edit
-  behind them; a merge names its target and its source.
-- The request is one attempt and shares the trash request's fence (`characterTrashWrite`, here for every named
-  character): saves, feed and job adoption of those characters, and pagehide chat sends wait. The captures are rechecked
-  right before dispatch.
-- A 200 or a route refusal (409 with its `error`) resolves; a changed capture, an unsent request, and a lost or
-  unreadable answer reject. After a 200 the changed character is read back and adopted (`adoptCharacterTrashRecord`)
-  before the call resolves, since the feed announces its new revision without a body; any other outcome reads every
-  named character back. The chats' pins arrive as chat updates. The
-  [server side](server-resources.md#character-version-store-side) owns the refusals.
+- `mergeCharacterVersions`, `activateCharacterVersion` and `deleteCharacterVersion` in
+  `src/ts/storage/characterVersions.svelte.ts` use `submitCharacterVersionChange` and `changeCharacterVersions` for a
+  [direct](#direct-writes) `POST /api/character-versions/{merge,activate,delete}`. `captureCharacterTrash` covers each
+  named character, target and source for merge.
+- A 200 or [recognized 409](server-resources.md#character-version-store-side) resolves. A changed capture, unsent
+  request or lost or unreadable answer rejects. After success the adapter tries to reread the changed character.
+  Refusal, uncertainty or changed ownership prompts readback of all named characters unless halted. A failed read can
+  stay queued after the call resolves. Pins arrive as chat updates.
 
 ### Plugin uninstall
 
-- `uninstallPluginWithStorage`, called from `PluginSettings.svelte` ([plugin uninstall](plugin-sandbox.md#uninstall)),
-  removes one plugin and optionally its owned storage. It flushes, waits out the save cycle, then sends one
-  `POST /api/plugins/uninstall` through `uninstallPluginAtomic` on the held `plugins` revision. The
-  [route](self-host-server.md#routes) and [store](server-resources.md#plugin-uninstall-store-side) change both records
-  in one transaction.
-- Before the request and again in `beforeDispatch`, it refuses while `plugins` or `pluginStorage` is unsaved, sending,
-  in doubt, quarantined or behind a newer feed notice or deferred hydration, and when the name no longer matches exactly
-  one entry (`expectedRow`). With no held `plugins` record it returns `false` unsent; the caller then removes the entry
-  through an ordinary save.
-- While the request runs, `pluginUninstallWrite` holds `runCycle`, `flushResources`, pagehide chat sends, and feed or
-  job adoption of both records; edits stay queued. The compact acknowledgement keeps matching unchanged records, applies
-  bounded removal summaries only to the exact base revision, and otherwise reads the canonical resource under the hold.
-  Local edits made meanwhile merge through `mergeConcurrentChange` or become conflict drafts, then held hydrations
-  replay.
-- `uninstallPluginAtomic` bounds its single attempt with `requestAllowanceMs` and throws `ResourceRequestDeadlineError`
-  with `notSent` if it expires.
-- A 409 or failed request reaches the caller; nothing is adopted, and an uncertain failure (neither epoch mismatch, 409,
-  nor `notSent`) queues readback of `plugins` and `pluginStorage` in `remoteRecords` (`readback: true`) for the refresh
-  that follows.
+- [`PluginSettings.svelte`](plugin-sandbox.md#uninstall) calls `uninstallPluginWithStorage`. Via
+  `uninstallPluginAtomic`, a [direct](#direct-writes) `POST /api/plugins/uninstall` removes one plugin and optionally
+  its owned storage in [one transaction](server-resources.md#plugin-uninstall-store-side). With no held `plugins` record
+  it returns `false` unsent and the caller uses an ordinary save.
+- Check the held revision, unique name and `expectedRow` again in `beforeDispatch`. Pending writes, doubt, quarantine or
+  newer feed or hydration notices on either `plugins` or `pluginStorage` block dispatch.
+- Keep unchanged records at the acknowledged revision. Apply removal summaries only on the exact base. Otherwise read
+  back under the hold. Concurrent edits merge through `mergeConcurrentChange` or become conflict drafts.
+- Failures reach the caller. Except on epoch mismatch, 409 or `notSent`, queue both records in `remoteRecords` for
+  refresh (`readback: true`).
 
 ### Credential writes
 
-- After resource batches, `sendSecretOps` sends the captured `llmSecrets.svelte.ts` queue through `resourceClient.ts`'s
-  credential transport: `/api/llm-secrets/*` or `/api/secrets/*` by each op's kind, on that record's revision. A refused
-  `secrets` write is reported as `secrets/main`, which `auxFetch` refuses on. See `cycle` and `sendSecretOps` for owner
-  ordering, cleanup and retry on the held revision. Every attempt uses the [save deadline](#save-cycle). A late original
-  on a stale base conflicts at the server, while retry on a fresh base allows the last writer to the credential path to
-  win.
-- `auxFetch` calls `awaitSecretWrites` before using a stored key. See its contract for the conditions that reject the
-  barrier. The save loop can retry a queued op after the auxiliary call has failed.
+- After resource batches, `sendSecretOps` drains the captured `llmSecrets.svelte.ts` queue through `sendSecretRequest`
+  (`/api/llm-secrets/*` or `/api/secrets/*`). Each attempt uses the held revision and [save deadline](#save-cycle).
+  Cleanup waits for owner deletion. A stale write conflicts, but a retry on a fresh revision can win the credential
+  path.
+- A 400 or 404 drops the op and reports the LLM path or `secrets/main` in `discarded`.
+  [`auxFetch`](network-jobs.md#auxiliary-credentials) checks relevant flush results, then calls `awaitSecretWrites`
+  before using a stored key. A failed auxiliary call leaves retryable writes queued.
 
 ### flushResources
 
-- See the `flushResources` contract for captured obligations, the ten-attempt budget, write-dependency waits,
-  `{ discarded, refused }`, and failure admission. A caller using `waitForResourceFlush` can stop waiting while the
-  shared save continues. See [remote send](network-jobs.md#remote-send).
-- Reroll reply restoration waits on this retry budget before refreshing its chat (`syncRerolledChat`).
-- `generatingNoticeCount` lets callers avoid repeating a generation refusal notice.
-- Send admission, `startMemoryTask` and `requestStoredTranslation` check the target chat and order in the refusal
-  result. `readChatsDetached` also checks character keys. Backup export reports refused changes.
+- `flushResources` captures obligations. Writes, retryable failures and reads that leave a dependency pending share a
+  ten-attempt budget. `discarded` covers losses since the call or `beginMutationScope`. `refused` lists currently held
+  refusals. A quarantined record rejects the flush. Refused chats and orders can appear in a successful result.
+- `waitForResourceFlush` stops a caller's wait after 30 s or cancellation while the shared save continues.
+  `syncRerolledChat` waits for the full retry budget before refreshing. `generatingNoticeCount` prevents duplicate
+  notices.
+- `prepareServerJob` uses `deferStatics` outside command jobs, so usage counts alone can wait for a scheduled save.
+  Another cycle can still save them. See [remote send](network-jobs.md#remote-send).
+- Job admission, `startMemoryTask` and new `requestStoredTranslation` requests check for refused target chats and
+  orders. `readChatsDetached` also checks character keys. Backup export reports refused changes.
 - [Recovery Apply](draft-recovery.md#apply) takes separate proof from `watchRecoverySave` for a record or an order. A
   later edit can settle the flush without saving the draft's value. A locally equal order can still need readback when
   chat membership writes were pending and the batch supplies no matching order.
@@ -346,51 +287,47 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
 
 ### Transport
 
-- `src/ts/storage/resourceClient.ts` owns loaded-epoch checks, `readRefs` continuation and pre-signed unload transport.
-  Mutations carry the loaded epoch; a read of another epoch reaches the adapter's restore halt through the registered
-  listener. Normal requests pass through `authFetch` (`serverAuth.ts`).
-- See `resourceClient.ts`'s `sendWriteJson` for the full-request deadline and `send` for dispatch tracking after auth,
-  signing and mutation admission. `ResourceRequestDeadlineError` has status 0 and preserves the `notSent` flag.
-- `importBackup` reports an unreadable success body as a dispatched status-0 `ResourceRequestError`.
-  `isGatewayFailureStatus` names the proxy statuses that leave a request uncertain. See
-  [restore flows](backup-sync-hub.md#flows) for how `restoreErrorText` reports them.
-- Requests wait for the shared sign-in check; its deadlines are in [persistence access](persistence.md#access).
-- The data health client also reports an epoch mismatch through `epochMismatch`
-  ([settings records](persistence.md#settings-records)).
-- See the `readRefs` contract for completeness, result order and the shared epoch across continuation rounds. A
-  character's record and its collection entries share one round. See
-  [the server read budget](server-resources.md#read-budget).
+- `authFetch` in `serverAuth.ts` checks for abort after [sign-in](persistence.md#access) and signing. `send` records
+  dispatch after mutation admission. `sendWriteJson` bounds the whole save attempt. `ResourceRequestDeadlineError` has
+  status 0 and preserves `notSent` for deadlines before dispatch.
+- Reads answering with a different epoch trigger the [restore halt](live-updates.md#restore-halt), even a 404 with an
+  epoch. The data health client also reports mismatches through `epochMismatch`.
+- `readRefs` reissues entries left [unanswered](server-resources.md#read-budget) and merges rounds in request order. A
+  character and its collections share a round. Rounds share only the epoch and caller deadline.
+- `importBackup` keeps 409 refusals as `ResourceRequestError`. An unreadable success has status 0 after dispatch. See
+  `isGatewayFailureStatus` and [`restoreErrorText`](backup-sync-hub.md#flows) for uncertain outcomes.
 
 ## State
 
-- `persisted` is the tab's held revision and saved JSON for each mirrored record. The live wrappers hold the editable
-  values. `dirty`, `discarded`, `quarantinedRecords` and `inDoubt` track local intent and outcomes in plain maps.
-  `saving`, `unconfirmedSave`, `unloadWarning` and `refusalVersion` are reactive. `unloadWarning.active` keeps the
-  [headless host](build-test-platforms.md#headless-host-startup) busy across debounce, retry and held refusals.
-- See `unconfirmedSave` and `refreshUnconfirmed` for the dispatch timer and doubt carried across cycles. The warning
-  takes account of record, chat, order and credential work. An empty cycle or unrelated success leaves it on while doubt
-  remains.
-- `SavePopupIcon.svelte` shows the warning regardless of `showSavingIcon`. Its tooltip is available by pointer or
-  keyboard focus and asks the user to keep the tab open while saving retries (`resourceSaveUnconfirmed`). The
-  [page-close warning](#unload) follows unsaved or refused work and explicit holds.
+- Live wrappers hold editable values. `persisted` holds each mirrored record's saved JSON and revision.
+  `heldRecordRevision` also consults `externalRevisions`, seeded only at boot. Feed and job notifications go to external
+  owners without advancing this map.
+- `dirty`, `discarded`, `quarantinedRecords` and `inDoubt` track intent and outcomes. `refusalVersion` signals changes
+  to the refusal inventory. `saving` indicates cycle activity. `unloadWarning.active` keeps the
+  [headless host](build-test-platforms.md#headless-host-startup) busy across debounce, retries, refusals and explicit
+  holds.
+- `refreshUnconfirmed` sets `unconfirmedSave` after 15 s unanswered since dispatch or while any record, chat, order or
+  credential remains in doubt. `SavePopupIcon.svelte` shows `resourceSaveUnconfirmed` even with `showSavingIcon` off,
+  with a tooltip on hover or keyboard focus.
 - The [draft journal](draft-recovery.md#journal-writes) shares one serialized queue for record and chat/order deltas.
   `Pending.groupId` is independent of the resend id. See [split confirmation](draft-recovery.md#split-confirmation).
 - The browser harness uses `resourceSyncIdle` to wait for write and refresh activity to settle.
 
 ## Coupling
 
-- The chain is the records and the chat module → `resourceSync.svelte.ts` → `resourceClient.ts` → `authFetch`
-  (`serverAuth.ts`) → `/api/resources`.
-- `bootstrap.ts` registers `watchRemoteRecords` on `onRemoteRecordApplied`; it clears the inlay missing marks
-  (`clearMissingInlayCache`), queues [character order repair](persistence.md#character-order-repair) and reapplies
-  remote UI settings.
+- Records and chat work → `resourceSync.svelte.ts` → `resourceClient.ts` → `authFetch` → `/api/resources`.
+- `watchRemoteRecords` in `bootstrap.ts` registers `onRemoteRecordApplied` for `clearMissingInlayCache`,
+  [character order repair](persistence.md#character-order-repair) and remote UI changes. Chat updates also clear missing
+  inlay markers.
 - File export, Storage's Take snapshot action and the data health repair (`StorageHealth.svelte`) call `flushResources`
   before their server request. Snapshot restore replaces the live epoch. See [backup and sync](backup-sync-hub.md) and
   [restore halt](live-updates.md#restore-halt).
 - `setRemoteResourceOwner` routes inlays, plugin permissions and character version snapshots out of the mirror. See
   `refreshPluginPermissions` for its revision guard, `getMeta` in `src/ts/process/files/inlays.ts` for cache
   invalidation and read retry, and `noteRemoteCharacterVersion` in `src/ts/storage/characterVersions.svelte.ts`.
-- `setResourceEpoch` starts and `epochMismatch` stops the persistence of the tab's transform results; see
+- [Job callbacks](network-jobs.md#job-callbacks) check non-chat receipts through `heldRecordRevision`.
+  `sectionHasPendingChanges` guards UI settings during detached chat reads for `chatOutput`.
+- `setResourceEpoch` starts and `epochMismatch` stops persistence for the tab's
   [transform caches](cbs-rendering/transforms.md#caches).
 
 ## Invariants
@@ -399,45 +336,54 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
   local edit. Advance the saved baseline with the adoption so key-order differences do not cause an echo write.
   `applyCollectionPatch` reuses unedited modules and presets only for a clean, cacheable list without an order change.
   Reorders install fresh data so retained wrappers follow the same paths as a whole read.
-- Every mutation carries the loaded epoch; after a restore every write is refused until the page reloads.
-- `pluginStorage` serializes straight from the proxy: `$state.snapshot` drops an own `__proto__` key.
+- Every mutation carries the loaded epoch. A restore halts writes until reload.
+- Serialize `pluginStorage` and credential maps from the proxy. `$state.snapshot` drops an own `__proto__` key.
 - A remote `plugins` list applied through `applyToMirror` or `acceptRemote` calls `notePluginArgumentListChange`, so
   `transformClient.ts` drops a transform batch started under the old arguments
   ([plugin invariants](plugin-sandbox.md#invariants)).
 
 ## Recipes
 
-- Adding a setting or resource → [persistence](persistence.md#recipes).
+- To add a setting or resource, follow [persistence](persistence.md#recipes). Check its [merge unit](#record-merge),
+  [patch eligibility](#record-patches) and [boot cache policy](#boot-cache).
+- When adding a save barrier, choose the [flush scope and wait](#flushresources), then handle rejected saves and both
+  result lists before reading the server's copy.
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent src/ts/storage/tests/resourceSync*.test.ts`. `slow`: a long-chat case in
-  `src/ts/storage/tests/resourceSyncHydration.test.ts`. Browser coverage lives in `e2e/multiClient.spec.ts`,
-  `e2e/multiClientGeneration.spec.ts` and `e2e/lazyChats.spec.ts`. See [live updates](live-updates.md#tests) for feed
-  checks.
-- `resourceSyncChats.test.ts` covers batching and flush admission. `resourceSyncChats.conflicts.test.ts` and
-  `resourceSyncChats.retries.test.ts` cover conflict isolation and lost-answer replay. `resourceSyncHydration.test.ts`
-  covers record and chat patch adoption and readback. `resourceSyncHydration.generation.test.ts` covers streamed
-  replies, locks and generating refusals. `resourceSync.test.ts` covers [character trash](#character-trash).
-  `resourceSyncAuxiliarySecrets.test.ts` covers the `secrets` credential queue and its conflicts.
-- `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` drives the real adapter over `storeBackedServer.ts` with a
-  stubbed `/api/plugins/uninstall` answer: a 409 keeps the local list, a retry adopts the server's. Not tested: the
-  `pluginUninstallWrite` hold of feed and job adoption and the merge of an edit made during the request.
-- Boot-cache suites: see [app-shell](app-shell.md#tests).
-- Transport and pure merge:
-  `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`.
-- Auth and save warning coverage: `src/ts/storage/tests/serverAuth.test.ts` and `src/lib/Others/SavePopupIcon.test.ts`.
-- `src/ts/storage/tests/resourceSyncScheduling.test.ts` controls `hasIdleRefresh` and the refresh timers.
-- `src/ts/storage/tests/fakeResourceServer.ts`: an in-memory `authFetch` fake of the resource and
-  `/api/character-trash/*` routes with batch, lost-answer, failure, and ordering hooks;
-  `src/ts/storage/tests/serverKinds.ts` and `materialize(fake)` keep its record set aligned with the server.
-- `src/ts/storage/tests/storeBackedServer.ts`: an `authFetch` stand-in over the real store (SQLite in memory);
-  `streamingForChat` selects whole-read lock lists, with no locks by default to model an older server.
-- For summary boot, see `src/ts/storage/tests/resourceSyncLazyChats.test.ts`,
-  `src/ts/storage/tests/resourceSyncAbsentSingleton.test.ts` and the summary-mode fixture in
-  `src/ts/storage/tests/resourceSyncFeedPatches.test.ts`. For loaded chats, `mutationStoresHarness.ts` and other
-  fixtures use `StoreBackedServer.readAllWithChats` to request `chats=1` from the test server.
-- `util/playwright/measureHeap.mjs` checks for retained duplicate large record texts.
+### Focused checks
+
+- Run `pnpm --silent test:agent src/ts/storage/tests/resourceSync*.test.ts`. The long-chat case in
+  `src/ts/storage/tests/resourceSyncHydration.test.ts` is tagged `slow`.
+- For transport and merge run
+  `pnpm --silent test:agent src/ts/storage/tests/resourceClient.test.ts src/ts/storage/tests/recordMerge.test.ts`. See
+  [app-shell](app-shell.md#tests) for boot-cache suites and [live updates](live-updates.md#tests) for feed checks.
+- `resourceSyncChats.test.ts` covers batching and flush admission, `resourceSyncChats.conflicts.test.ts` isolation,
+  `resourceSyncChats.retries.test.ts` replay and `resourceSyncRefresh.test.ts` list reads alongside writes.
+  `resourceSyncHydration.test.ts` covers record and chat patch adoption. `resourceSyncHydration.generation.test.ts`
+  covers streaming locks and refusals.
+- `resourceSync.test.ts` covers character trash and refused records. `resourceSyncModuleCache.test.ts` covers module and
+  preset field text reuse. `resourceSyncAuxiliarySecrets.test.ts` covers the `secrets` queue.
+- `resourceSyncBatchDeadlines.test.ts` covers conflict read allowances, lost uninstall answers, compact acknowledgements
+  and edits during readback. `src/lib/Setting/Pages/PluginSettings.uninstall.test.ts` drives 409 and retry with a
+  stubbed route. The `pluginUninstallWrite` hold on feed and job adoption remains untested.
+- `src/ts/storage/tests/serverAuth.test.ts` and `src/lib/Others/SavePopupIcon.test.ts` cover auth and save warnings.
+- Browser specs include `e2e/multiClient.spec.ts`, `e2e/multiClientGeneration.spec.ts` and `e2e/lazyChats.spec.ts`.
+  `util/playwright/measureHeap.mjs` checks for likely duplicate large record texts.
+
+### Fixtures
+
+- `src/ts/storage/tests/fakeResourceServer.ts` fakes `authFetch` for resources and `/api/character-trash/*` with hooks
+  for failures, lost answers and request ordering.
+- `src/ts/storage/tests/serverKinds.ts` fills missing server records through `materialize(fake)`.
+- `src/ts/storage/tests/storeBackedServer.ts` uses the real SQLite store in memory. `streamingForChat` can supply
+  whole-read lock lists. By default they are absent as on an older server.
+- `mutationStoresHarness.ts` loads all chats through the test-only `StoreBackedServer.readAllWithChats` (`chats=1`). For
+  summary boot see `resourceSyncLazyChats.test.ts`, `resourceSyncAbsentSingleton.test.ts` and
+  `resourceSyncFeedPatches.test.ts`.
+- `resourceSyncChatsHarness.ts` boots with generation locking, captures boot batches and isolates unload listeners.
+- `resourceSyncHydrationHarness.ts` drives job patches and chunks with controllable animation frames.
+- `resourceSyncScheduling.test.ts` controls `hasIdleRefresh` and refresh timers.
 
 ## Known Hazards
 
@@ -447,10 +393,9 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
   deletes are refused and reread. A legacy delete replaces queued work, so readback restores the last saved chat and
   loses the unsaved message and metadata edits with its drafts. Boot replay of a legacy journaled delete also recovers
   the chat and clears its drafts. Decision: owner, 2026-11-22 (the user intended to delete the chat).
-- A lost group is recognized only within its chat's newest 100 groups: a live resend past them answers
-  `reason: "expired"` and takes conflict recovery, a recovered one durable refusal quarantine. A resend skips page
-  unload (`unloadPendingChatWork`). Decision: Durable Drafts Out of scope, D2 (f), archive; the recovered case is
-  Durable Drafts' archive entry.
+- A chat remembers its newest 100 groups (`MAX_CHAT_GROUP_IDS`). On `reason: "expired"` a live resend takes conflict
+  recovery without a fresh identity. A recovered one enters durable quarantine for Retry or Discard. Resends skip page
+  unload (`unloadPendingChatWork`). Decision: Durable Drafts Out of scope, D2 (f) and archive entry.
 - A live resend of a lost chat create can recreate a chat another writer deleted; boot instead drafts it. Decision:
   Durable Drafts D2 (d), Out of scope, archive.
 - A same-item or both-reordered `togglePresets` conflict takes the whole server list, so a local addition can vanish
@@ -469,11 +414,11 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
   credential writes).
 - Keepalive has no prefix send and no records: an ineligible batch, or a record edit no cycle saved before a close,
   waits for normal saving or the journal's next boot. Decision: Durable Drafts D7, archive.
-- Some saves still travel whole: `loreBook` and `globalscript` are collections without item ids, so an edit of one entry
-  saves the whole list, and a create carries its whole record. Measure before changing (the asset-scale slice 3c numbers
-  are the baseline). A one-byte edit of a large text field uploads the field whole, and other tabs read the record
-  again. Decision: Audit Findings and Performance Leftovers, archive; Found Issues Clearance (owner, 2026-11-09);
-  transport-traffic audit (owner, 2026-12-09: text-splice patches, item ids and compressed uploads deferred).
+- Creates carry whole records. `loreBook` and `globalscript` lack item ids, so one edit saves the list. A one-byte text
+  edit uploads the field whole. Oversized [feed patches](live-update-feed.md#publication-budget) force a reread. Measure
+  against asset-scale slice 3c before changing. Decision: Audit Findings and Performance Leftovers, archive, Found
+  Issues Clearance (owner, 2026-11-09) and transport-traffic audit (owner, 2026-12-09, text-splice patches, item ids and
+  compressed uploads deferred).
 - A page restored from the back-forward cache may leave chat work in flight indefinitely if its keepalive answer never
   arrives. `flushResources` waits at most 20 s for it. Requeuing in the tab would let the original arrive after newer
   work. (Bounded Resource Writes D8, 2026-11-24)
@@ -492,9 +437,9 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
   shorten the debounce while typing. The [measurement](../reports/measurements/client/projection-bindings-2026-10-04.md)
   at `2f658598` shows the debounce cadence. Decision: owner, 2026-11-10 (known-issues review): coalescing waits for a
   measurement that shows them.
-- A boot request claims at most `MAX_BOOT_CLAIMS` (5,000) cached records, hashes and chat collections (`bootCache.ts`);
-  in a larger library the rest, a large module among them, download whole on every boot. Decision: owner, 2026-12-09,
-  transport-traffic audit (claim priority deferred).
+- `prepareBootRequest` admits records, then chat collections, then item hashes within `MAX_BOOT_CLAIMS` (5,000) and
+  `MAX_BOOT_BODY_BYTES`. Unclaimed data can download on every boot, including large modules. Decision: owner,
+  2026-12-09, transport-traffic audit (claim priority deferred).
 
 ### Gotchas
 

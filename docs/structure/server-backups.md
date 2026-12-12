@@ -2,112 +2,121 @@
 
 ## Scope
 
-- Owns the server side of snapshots, restore and its validation and install, version-2 archives, upstream `.bin`
-  backups, the module, CharX, and Realm import transfers, the maintenance gate, and their routes.
-- The store a restore replaces, the chat tables, and resource kinds belong to [server resources](server-resources.md);
-  the backup UI, the client's archive reader, and the upstream codec to [backup-sync-hub](backup-sync-hub.md).
-- [Self-host server](self-host-server.md) owns request bodies, limiters, auth, asset storage, and the `save/` map.
+- Server snapshots, restore, native version-2 archives, upstream `.bin` transfers, module, CharX and Realm imports, and
+  the maintenance gate.
+- Follow [server resources](server-resources.md) for live tables and resource kinds,
+  [backup-sync-hub](backup-sync-hub.md) for the UI, archive reader and upstream conversion,
+  [self-host server](self-host-server.md) for auth, request limits and the `save/` map, and
+  [chat history](chat-history.md) for individual captures and the separate history file.
 
 ## Files
 
-Each route's body, answer, statuses, and caps are the comment above its registration; the modules' rules are their
-headers and method comments.
+See each route's registration comment for request bodies, replies, limits and refusal codes.
 
 ### Snapshots and archives
 
-- `server/src/data/snapshots.ts` (`createSnapshotManager`: the timer, `stageCopy`, `withMaintenance`; `MaintenanceGate`)
-  and `server/src/data/archive.ts` (the version-2 archive records).
+- `server/src/data/snapshots.ts` defines `createSnapshotManager`, `stageCopy`, `withMaintenance` and `MaintenanceGate`.
+- `server/src/data/archive.ts` defines the version-2 record framing, `indexArchive` and `copyRecordToFile`.
+- `server/src/app.ts` wires the routes, shared import slots, restore runner, maintenance listeners and shutdown signals.
 
 ### Backup and import internals
 
-- `server/src/data/restore` validates a restore's database in a worker and writes its staged store
-  ([Validation](#validation)); `server/src/data/upstream` reads and writes RisuAI-compatible `.bin` saves in workers
-  (`{import,export}{Runner,Stage,Worker}.ts` here; `risuSave.ts`, the codec, and the converters are
-  [backup-sync-hub](backup-sync-hub.md)'s).
-- `server/src/data/exportScrub/` (`runner.ts` `runExportScrubWorker`, `worker.ts`) scrubs the version-2 export's
-  database copy and selects its assets in a worker ([export and import](#archive-export-and-import)).
-- `server/src/http/spool.ts`, `server/src/http/fileImport.ts` (`serveFileImport`, `serveStagedImport`,
-  `createImportSlot`), `server/src/http/contentAsset.ts`, and `server/src/http/recordStream.ts` handle archive and card
-  file transfer for the routes below.
-- For the content-name rule, see `server/src/http/contentAsset.ts` and `restoreValidated` in
-  `server/src/routes/backups.ts`. File imports claim the key under the storage lock. The restore install runs under the
-  snapshot lock and maintenance gate.
+- `server/src/data/restore/` validates and stages a restore ([validation](#validation)). `server/src/data/upstream/`
+  runs RisuAI-compatible `.bin` transfers (`{import,export}{Runner,Stage,Worker}.ts`). The codec `risuSave.ts` and
+  converters belong to [backup-sync-hub](backup-sync-hub.md).
+- `server/src/data/exportScrub/` (`runner.ts`, `worker.ts`) provides `runExportScrubWorker` for credential removal and
+  [asset selection](#archive-export-and-import).
+- `server/src/http/spool.ts` and `server/src/http/fileImport.ts` manage staging and admission (`serveFileImport`,
+  `serveStagedImport`, `createImportSlot`). `server/src/http/recordStream.ts` streams file records.
+- `server/src/http/contentAsset.ts` handles content-named assets under the storage lock for file imports.
+  `restoreValidated` in `server/src/routes/backups.ts` publishes under the snapshot lock and maintenance gate.
 
 ### Backup routes
 
-`server/src/routes/backups.ts` `registerBackupRoutes`: `checkAuth`, authenticated limiter; the epoch applies to the
-restore and the import only. `GET /api/backups`; `POST /api/backups/snapshot`, `PATCH`/`DELETE /api/backups/:id`;
-`POST /api/backups/:id/restore` ([restore](#snapshots-and-restore); it never reads its body,
-[Limitations](#limitations)); `POST /api/backups/export` and `POST /api/backups/import`
-([export and import](#archive-export-and-import)). See `registerBackupRoutes` and `DEFAULT_MAX_IMPORT_BYTES` for the raw
-upload cap shared with upstream, module and CharX uploads.
+`registerBackupRoutes` in `server/src/routes/backups.ts` mounts routes under `/api/backups` with `checkAuth` and the
+authenticated limiter. Only restore and import require the current resource epoch.
+
+- `GET /api/backups` lists snapshots. `POST /api/backups/snapshot` creates one. `PATCH` and `DELETE /api/backups/:id`
+  edit metadata and remove a snapshot. `POST /api/backups/:id/restore` ignores its body
+  ([restore](#snapshots-and-restore), [limitation](#limitations)).
+- `POST /api/backups/export` and `POST /api/backups/import` transfer a [native archive](#archive-export-and-import).
+  `DEFAULT_MAX_IMPORT_BYTES` (overridden by `RISU_MAX_IMPORT_BYTES`) also caps upstream, module, CharX and
+  [history](chat-history.md#history-file) uploads.
 
 ### Upstream backup routes
 
-`server/src/routes/backupsUpstream.ts` (`registerUpstreamImportRoutes`, `createUpstreamImportStaging`) and
-`server/src/routes/backupsUpstreamExport.ts` (`registerUpstreamExportRoutes`, `createUpstreamExportStaging`):
-`checkAuth`, authenticated limiter. `POST /api/backups/import-upstream/prepare` and `/commit` (+ epoch; NDJSON lines in
-`shared/upstreamBackup.ts`) and `/cancel`; `POST /api/backups/export-upstream/prepare`
-(`shared/upstreamExportReport.ts`) and `/cancel`, `GET /api/backups/export-upstream/download`
-([upstream backups](#upstream-backups)).
+Both use `checkAuth` and the authenticated limiter.
+
+- `server/src/routes/backupsUpstream.ts` (`registerUpstreamImportRoutes`, `createUpstreamImportStaging`) serves
+  `POST /api/backups/import-upstream/prepare` (NDJSON in `shared/upstreamBackup.ts`), `/commit` and `/cancel`. Prepare
+  and commit require the current epoch.
+- `server/src/routes/backupsUpstreamExport.ts` (`registerUpstreamExportRoutes`, `createUpstreamExportStaging`) serves
+  `POST /api/backups/export-upstream/prepare` (`shared/upstreamExportReport.ts`), `POST` to `/cancel` and
+  `GET /api/backups/export-upstream/download`. See [upstream backups](#upstream-backups).
 
 ### File import routes
 
-`server/src/routes/importModule.ts`, `server/src/routes/importCharx.ts`, and `server/src/routes/importRealm.ts`
-(`createRealmStaging`; the PNG card plan of `server/src/routes/importPng.ts`): `checkAuth`, authenticated limiter, no
-epoch; NDJSON answers in `shared/moduleImport.ts`, `shared/charxImport.ts`, and `shared/realmImport.ts`.
-`POST /api/import/module`, `POST /api/import/charx`, and `POST /api/import/realm` with `/commit` and `/cancel` (the
-Realm bodies capped at 4 KiB).
+`server/src/routes/importModule.ts`, `server/src/routes/importCharx.ts` and `server/src/routes/importRealm.ts` use
+`checkAuth` and the authenticated limiter without an epoch. Their NDJSON contracts live in `shared/moduleImport.ts`,
+`shared/charxImport.ts` and `shared/realmImport.ts`. See `POST /api/import/module`, `POST /api/import/charx` and
+`POST /api/import/realm`. Realm also has `/commit` and `/cancel`. Its request bodies are capped at 4 KiB.
+`createRealmStaging` keeps the staged files. `server/src/routes/importPng.ts` plans Realm PNG cards.
 
 ## Flows
 
 ### Snapshots and restore
 
-- `createSnapshotManager`'s comment has the timer, retention, pins, removal, and disk check.
-- Follow `restoreSnapshot` in `server/src/routes/backups.ts` for epoch checks and the queue turn through install. It
-  retains the source through cleanup. `snapshots.stageCopy` links it or falls back to a disk-checked copy.
-- A write admitted before the gate closes commits without moving the epoch, so the restore's check still passes: the
-  write is in the safety snapshot and is replaced by the install, and the tab's next write meets the new epoch (412).
+- `createSnapshotManager` owns scheduling, rotation, pins, removal and disk checks. See [state](#state) for the
+  persistent timer baseline.
+- `restoreSnapshot` in `server/src/routes/backups.ts` rechecks the epoch at its turn in `createRestoreQueue`. A snapshot
+  restore holds its turn through install and cleanup. Native archive imports use the same queue just for database
+  validation, releasing it before maintenance.
+- Restore retains the source through cleanup. `snapshots.stageCopy` links it or makes a disk-checked copy. Validation
+  runs while writes are open. The safety snapshot includes writes committed before the gate closes. Installation
+  replaces them and the tab's next old-epoch write gets 412.
 
 ### Archive export and import
 
-- See the version-2 route comments in `server/src/routes/backups.ts` for manifest checks, the restore queue and install.
-  Export reserves copy/output capacity in `server/src/http/stagingBudget.ts` until stream cleanup and scrubs the copy
-  with `runExportScrubWorker` (disconnect or shutdown terminates and awaits the worker before staging removal): it
-  deletes `llmSecrets` and blanks `secrets` credential leaves, keeping readable fields. Server snapshots keep both
-  records.
-- During a version-2 download, shutdown or disconnect makes `iteratorStream` error the response so the
-  [client](backup-sync-hub.md#files) aborts the partial file. Cleanup waits for any pending read, even if the client
-  stops pulling without cancelling the stream.
-- For a full export, `exportScrub/worker.ts` scans `chats`, `messages`, and any `chatRerollAttempts.payload` rows so
-  `manifest.missing` and archived assets cover referenced files.
-- Snapshots and v2 archives copy every resource row and chat, so they keep `characterVersions` snapshots and
-  `Chat.characterVersionId`. The full export maps each row through `collectAssetReferences`, which reads a snapshot's
-  `card` as a character, so a file only a snapshot names is archived.
-- The export accepts an optional boolean `partial`. The [client](backup-sync-hub.md#flows) sends `true` for the
-  categories in `selectPartialBackupAssets`, including image generation references. Omitting it or sending `false`
-  requests a full export. Other values return 400.
+- A native archive starts with `manifest.json` followed by `resources.sqlite` and asset records. The import's
+  `planImport` checks the first record against `MAX_MANIFEST_BYTES`, the version, unique record names and exact
+  agreement between listed and stored assets. See `server/src/data/archive.ts` for record limits.
+- Native export reserves copy and output space in the [shared staging pool](self-host-server.md#staging-capacity)
+  (`server/src/http/stagingBudget.ts`) through stream cleanup. `runExportScrubWorker` deletes `llmSecrets`, blanks
+  credential leaves of `secrets`, retains readable fields, and rewrites the copy with `VACUUM INTO`. Server snapshots
+  keep both records. Both formats retain `characterVersions` snapshots and `Chat.characterVersionId`.
+- Omitted or false `partial` exports all stored asset keys plus references found by `exportScrub/worker.ts`.
+  `collectAssetReferences` includes snapshot `card` fields. The worker also scans `chatMetadata.meta`, `messages.data`
+  and any `chatRerollAttempts.payload`. Unavailable files go in `manifest.missing`.
+- With `partial: true` the [client](backup-sync-hub.md#flows) requests the categories in `selectPartialBackupAssets`
+  (`shared/backups.ts`), including image generation references. The database copy stays complete.
+- A non-boolean `partial` or more than 100,000 partial keys (`MAX_PARTIAL_ASSETS`) returns 400. The partial cap runs
+  before the general 413 check at `MAX_ARCHIVE_RECORDS - 2` keys, reserving two records for the manifest and database.
+  Either mode returns 413 for a database larger than `MAX_ARCHIVE_RECORD_BYTES`.
+- A disconnect or shutdown stops the scrub worker and awaits its exit. During a native download `iteratorStream` errors
+  the response so the client aborts the partial file. Finalization waits for pending reads even when the client stops
+  pulling without cancelling.
 - An archive can supply mismatching bytes for a missing content-named asset. `restoreValidated` links the file and
   records the failed verification. Repair of an existing asset requires matching bytes. The importer hashes content
   while copying each named asset and reuses the digest only when the staged file's identity, size, mtime and ctime still
   match at install. Preflight retains at most `MAX_ARCHIVE_RECORDS` verification results through cache eviction until
   the import ends. Install still checks each target's current file identity. Writes and removals invalidate retained
   results.
-- Both exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow it to named
-  assets after selection, and release it during finalization. Upstream keeps the hold across prepare, staging and
-  download. The [asset mark](assets.md#asset-mark) treats these holds as roots.
+- Native and upstream exports acquire a shared sweep hold under `snapshots.exclusive` before copying the store, narrow
+  it to named assets after selection, and release it during finalization. Upstream keeps the hold across prepare,
+  staging and download. The [asset mark](assets.md#asset-mark) treats these holds as roots.
 
 ### Validation
 
-`server/src/data/restore/stageValidatedSnapshot.ts` `stageValidatedSnapshot` uses `writeValidatedStore` as the staging
-entrypoint for the row walk. Restore validates checkpoint rows and stages their pages as it reads them. Upstream export
-uses the same walk through `readSnapshotFile`, which only counts checkpoints. Before `integrity_check`, the walk
-verifies the header and checks all tables, including skipped ones. It refuses generated columns, table checks and
-virtual tables. Partial and expression indexes must match the store's definitions, including the earlier unversioned
-memory writer indexes. Plain column indexes can vary. The walk pre-converts legacy character TTS keys with the startup
-converter before normalizing any rows, staging the changed characters and credential records and creating missing
-credential singletons. The source file stays unchanged. `server/src/data/restore/validateRunner.ts` defines worker and
-in-process selection, `restore.runner`, `RISU_RESTORE_HEAP_MB` and how failures are reported.
+- `server/src/data/restore/stageValidatedSnapshot.ts` calls `writeValidatedStore` from `stageValidatedSnapshot`. In
+  `server/src/app.ts` the default resource kinds use a worker, custom `resourceKinds` run in process, and
+  `restore.runner` overrides either. See `server/src/data/restore/validateRunner.ts` for `RISU_RESTORE_HEAP_MB` and
+  error handling.
+- `walkSnapshotFile` checks the header and all tables, even skipped ones, before `integrity_check`. It refuses generated
+  columns, table checks and virtual tables. Partial and expression indexes must match the store's definitions, including
+  earlier unversioned memory writer indexes. Plain column indexes can vary.
+- The walk converts legacy character TTS keys before normalization. It stages converted records and any missing
+  credential singletons without changing the source. Restore validates checkpoint rows and stages their pages.
+  [Upstream export](#upstream-backups) uses the same walk through `readSnapshotFile` with a count-only checkpoint sink.
 
 ### Install
 
@@ -125,8 +134,9 @@ variables and interrupted message text before install so restored chats start se
 chat. A missing trash column means all chats are active. `copyStagedChats` remaps metadata by chat seq, restores a
 character's most recently trashed chat if all were trashed and restamps remaining trash at one install time. Character
 trash marks restart at the restore time too
-([character trash store side](server-resources.md#character-trash-store-side)). Chapter rows are checked as their own
-optional group and installed by `copyStagedMemory` ([memory tables](structured-memory/store.md#memory-tables)).
+([character trash store side](server-resources.md#character-trash-store-side)). Facts and chapters have separate
+optional tables. `copyStagedMemory` installs both through the chat sequence map
+([memory tables](structured-memory/store.md#memory-tables)).
 
 ### Shutdown during a restore
 
@@ -137,39 +147,49 @@ for cancellation checks and staging cleanup.
 
 ### Upstream backups
 
-- Follow `createUpstreamImportStaging` and `createUpstreamExportStaging` for token lifetimes and limits.
-  `RISU_MAX_UPSTREAM_DB_BYTES` in `importRunner.ts` caps the decoded database.
-- Export prepare returns 409 with `UPSTREAM_EXPORT_TOO_MANY_STAGED` as its error text when waiting exports and running
-  prepares fill all four slots. If another prepare leaves too little of the shared worker heap budget, the 409 has code
-  `UPSTREAM_EXPORT_PREPARATION_BUSY` and asks the user to retry when the other backup finishes preparing.
-- Import prepare checks the disk reserve before spooling a declared upload and extracts only assets to add or repair.
-  Commit rechecks the targets under maintenance. If a kept file needs replacement, it checks space for the extra copy
-  and extracts it from the upload. A 507 at this point can follow publication of earlier assets.
-- Import prepare batches writes in a disposable build store with `synchronous=NORMAL` before `stageValidatedSnapshot`
-  (`importStage.ts`). For archived groups and their order, see [archived groups](characters-modules.md#archived-groups).
-- Import reports changes for review; the commit's recheck, its 412 and `409 changedSinceReview`, and when the import is
-  handed back are the comment above the commit route.
-- Commit verifies the stage and checks install space while writes stay open. A 507 preflight refusal returns the stage
-  to the waiting set with a fresh TTL. The tab cancels any stage left after a definite failed commit.
-- Export validates all resource rows and retains only characters and singletons for projection. It skips checkpoint
-  tables, so upstream saves hold no named checkpoint history. The report counts them as `checkpoints` under `excluded`.
-  The flat save uses the eligible chats' memory projections and reports the count of omitted pages and threads. A failed
-  memory walk leaves the rest exportable ([projection](structured-memory/projection.md#the-hypav3-projection)).
-- The projection of the saved database, including the omitted settings, trash filtering and `lastInteraction`, is
-  [Upstream database export](backup-sync-hub.md#upstream-database-export)'s (`exportDatabase.ts`).
+- `createUpstreamImportStaging` and `createUpstreamExportStaging` own token lifetimes. A waiting stage holds its files
+  outside the import slot. Expiry or cancellation removes a waiting stage. Commit or download takes ownership of the
+  files.
+- Import prepare checks disk reserve for a declared upload, then plans the archive and extracts only assets to add or
+  repair. `RISU_MAX_UPSTREAM_DB_BYTES` overrides the decoded database cap in `importRunner.ts`. `importStage.ts` batches
+  writes in a disposable store with `synchronous=NORMAL` before `stageValidatedSnapshot`. See
+  [archived groups](characters-modules.md#archived-groups) for group records and order.
+- Import commit uses `staleCommit` to check the tab and prepared epochs (412) and compare writes since review with
+  `acceptWrites` (409 `changedSinceReview`). It checks at admission, then after verifying the stage and disk space,
+  immediately before queuing maintenance. Under the lock it checks the epoch again. The safety snapshot covers
+  intervening writes, including job aborts.
+- Commit rechecks asset targets under maintenance. A kept file that now needs replacement requires a fresh space check
+  and extraction. A 507 can follow publication of earlier assets. A 507 or a 409/412 on the pre-maintenance recheck
+  returns the taken stage with a fresh TTL while staging stays open. See the [client](backup-sync-hub.md#flows) for
+  confirmation, retry and cancellation.
+- Export prepare has two 409 responses. When waiting exports and running prepares fill all four slots, `error` is
+  `UPSTREAM_EXPORT_TOO_MANY_STAGED`. When concurrent prepares would exceed the worker heap budget, `code` is
+  `UPSTREAM_EXPORT_PREPARATION_BUSY` and `error` asks the user to retry. The client reads only `error` from the body
+  (`exportRefusal` in `src/ts/drive/upstreamBackupClient.ts`).
+- `readSnapshotFile` validates resource rows before retaining only characters and singletons. It counts checkpoints as
+  `checkpoints` under `excluded`. The flat save uses eligible chats' memory projections and reports omitted page and
+  thread counts. A failed memory walk leaves the rest exportable
+  ([projection](structured-memory/projection.md#the-upstream-export)).
+- `exportStage.ts` drops the in-memory snapshot after projection and streams the encoded save to staging. Download sends
+  assets by basename before `database.risudat`. Follow
+  [upstream database export](backup-sync-hub.md#upstream-database-export) for omitted settings and trash filtering.
+- `upstreamCharacters` in `server/src/data/upstream/exportDatabase.ts` raises a numeric `lastInteraction` to the newest
+  exported chat's `lastDate` if later, keeping active characters out of upstream cold storage. An absent field stays
+  absent.
 
 ### File imports
 
-`serveFileImport` spools module, CharX and Realm input and prepares the plan before NDJSON starts. The CharX upload
-decodes entries as it publishes assets, so a later failure can leave files for the [asset mark](assets.md#asset-mark).
-The same scan finds assets left unreferenced by a failed archive install. Realm prepares its card before publishing any
-assets. File imports publish assets under storage admission, and the tab writes the records separately. Follow
-`registerCharxImportRoutes` and `charxLines` for the distinct upload and decoded-asset disk checks.
-
-Follow `registerModuleImportRoutes` for the final asset claims. They renew the leases before the tab writes the module
-record. The tab requests `x-risu-module-result: asset-keys` and applies the returned keys in record order after checking
-the full asset count. The server still returns the whole filled module by default, and the tab accepts that answer from
-older servers.
+- `serveFileImport` spools module, CharX and Realm input and checks the plan before NDJSON starts. File imports publish
+  assets under storage admission. The tab writes the records separately. A failure after publication can leave files for
+  the [asset mark](assets.md#asset-mark).
+- `registerCharxImportRoutes` checks declared upload space before spooling. `charxLines` decodes entries as it publishes
+  assets, charging decoded bytes and tracking allocated blocks between disk probes.
+- Realm prepare returns a JSON card directly. For CharX or PNG it returns a token before publishing assets.
+  `serveStagedImport` takes the file for commit only after slot and maintenance checks.
+- `registerModuleImportRoutes` renews asset leases before sending the result. With `x-risu-module-result: asset-keys`
+  the reply gives `assetCount` for the full list and `assetKeys` just for supplied records. `copyStoredKeys` in
+  `src/ts/process/modules.ts` verifies the count and patches keys in order, keeping metadata-only entries. Older servers
+  and requests without the header use the whole module.
 
 ### Maintenance
 
@@ -189,10 +209,13 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   `createSnapshotManager` for retention. `scheduler.json` there holds the periodic tick's baseline (the epoch and
   `durableWriteCount`), so writes made before a restart still get a periodic snapshot. Asset bytes stay in `assets/`,
   and the [asset ledger](assets.md#asset-mark) indexes each snapshot's references.
-- Not in a snapshot, a version-2 archive, or an upstream export, and left as they are by a restore and an archive
-  import: the side databases under `save/data/`, the [chat history](chat-history.md#state) file among them. A restore
-  gives every chat a new key, so the next chat history pass examines every chat; what changed after its last pass is in
-  the restore's safety snapshot only. The history travels as a [file of its own](chat-history.md#history-file).
+- Snapshots and archives exclude the side databases under `save/data/`. Restore leaves
+  [chat history](chat-history.md#state) intact. A new epoch changes every chat's examination key for the next enabled
+  pass. The safety snapshot covers recent writes absent from history. History travels as a
+  [file of its own](chat-history.md#history-file).
+- On maintenance exit, `server/src/app.ts` synchronizes epoch-bound state. A changed epoch invalidates the
+  [vector cache](embeddings.md#state), removes old [generation receipts](server-generation.md#job-receipts) and closes
+  [MCP clients](mcp.md#state).
 - Process memory: the snapshot lock, the maintenance gate, the restore queue, the backup import slot (the version-2
   import and the upstream prepare and commit), the import slot the module, CharX, and Realm imports share, the staged
   Realm imports (`realmStaging`), and the prepared upstream imports (`upstreamStaging`) and exports
@@ -207,9 +230,9 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 - [Server generation](server-generation.md#process-memory): jobs and memory tasks stop for maintenance, as do
   [display transforms](cbs-rendering/transforms.md#caches).
 - [backup-sync-hub](backup-sync-hub.md) holds the client side.
-- [Chat history](chat-history.md#coupling): the maintenance gate and the epoch stop its pass; its routes are outside the
-  gate. Adding its file to the version-2 archive would make a backup unreadable by an earlier build, whose importer
-  rejects a record name it does not know.
+- [Chat history](chat-history.md#coupling) pauses its pass for maintenance. History reads stay available. Restoring a
+  capture creates a live chat and checks maintenance and the epoch. Adding the history file to the native archive would
+  break older builds whose importer rejects unknown record names.
 
 ## Invariants
 
@@ -217,9 +240,9 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   safety snapshot and asset publication precede the atomic resource replacement, so later failure can leave published
   assets. Keep the commit boundary in `replaceAll`: the epoch event and token invalidation follow a successful SQL
   commit.
-- A restore installs only a staged file this process wrote: exclusive, closed before it is reported, owned by its route
-  until the install, and verified against the report. No row is checked on the serving thread for a restore, and
-  `replaceAll` parses none; every check lives in the one walk (`walkSnapshotFile`), whatever its sink.
+- Install only the exclusively created staged file, closed before reporting and verified against that report. Keep row
+  validation in `walkSnapshotFile`. The production worker does it before maintenance. `replaceAll` checks file identity
+  and layout and copies rows in SQL without running their normalizers again.
 
 ## Recipes
 
@@ -235,18 +258,24 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 [Shell tests](self-host-server.md#tests) describe the in-process fixture. Run worker and other timed checks through the
 [slow-test table](test-harness.md#slow-test-table).
 
-- `restore.runner` replaces what stages a restore, and `upstreamImport.runner` runs an upstream prepare in process.
-- `server/src/tests/stagedRestore.ts` provides `readSnapshot` for inspecting all resource kinds with the export reader
-  and `stageSnapshot` for full restore validation, including checkpoint contents.
+- `restore.runner` overrides the restore staging runner, and `upstreamImport.runner` can run a prepare in process.
+- `server/src/tests/stagedRestore.ts` provides `readSnapshot` for inspecting all resource kinds with the export reader,
+  `stageSnapshot` for full validation including checkpoint contents, `installSnapshot` for stage and install and
+  `withFailingInstallCopy` for rollback after a late SQL failure.
 - `backups.snapshots.test.ts` covers snapshot controls, restore and maintenance. `backups.chats.test.ts` covers chat,
   checkpoint and memory round trips. Both share the server setup in `server/src/tests/backupsHarness.ts`.
 - In `backups.test.ts`, export admission is `snapshots.exclusive`; staged-directory visibility alone does not prove it
-  has entered the queue.
+  has entered the queue. `server/src/tests/serverPerfH1.test.ts` checks the precomputed rebuild count and the concurrent
+  upstream export budget.
 - Snapshots, archives, and imports:
   `pnpm --silent test:agent server/src/tests/backups*.test.ts server/src/tests/{snapshots,restoreStage,importModule,importCharx,importRealm}.test.ts server/src/tests/upstream`.
-- Worker coverage for `restoreWorker.test.ts`, `upstreamImportWorker.test.ts` and `upstreamExportWorker.test.ts` is
-  entirely slow. The slow-test table also lists the native archive and CharX cap cases and the upstream conversion
-  volume case.
+- `server/src/tests/exportRunnerMock.ts` supplies `createExportRunnerMock` for upstream export route and worker tests.
+  It retains the real runner exports unless the case overrides them.
+- `restoreWorker.test.ts`, `upstreamImportWorker.test.ts` and `upstreamExportWorker.test.ts` are entirely slow. For
+  those workers and the native archive, CharX, PNG and conversion limits, run
+  `pnpm --silent test:agent --tags-filter=slow server/src/tests/{restoreWorker,upstreamImportWorker,upstreamExportWorker,backups,importCharx,importPngCaps,upstreamImportCharacters}.test.ts`.
+- `pnpm --silent test:agent --e2e e2e/backupRoundTrip.spec.ts` downloads a native archive through Settings and checks
+  restored settings, a character, a chat and a changed epoch.
 - Not tested: `upstream/importRunner.ts` `runUpstreamImportWorker` rejecting a clean worker exit without a result.
   `routes/backupsUpstream.ts` `registerUpstreamImportRoutes` committing while a generation job runs and observing that
   job end through maintenance is also untested; the route tests observe a maintenance listener only.
@@ -280,15 +309,16 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
   Server Byte Budgets D5, archive).
 - Upstream import and export use only default kinds. Decision: `data/upstream/importStage.ts` and `exportStage.ts`
   headers.
-- Upstream export holds its records and projected database in memory and streams the encoded save to its staging file
-  (`writeUpstreamDatabase`). An asset of 4 GiB or more cannot fit an archive record (`server/src/data/archive.ts`) and
-  is reported as missing. Decision: Upstream .bin Compatibility S7, archive.
+- Upstream export holds selected rows and the database projection in memory during conversion. `writeUpstreamDatabase`
+  streams the encoded save to staging. Assets of 4 GiB or more exceed the archive record limit and are reported as
+  missing (`server/src/data/archive.ts`, Upstream .bin Compatibility S7, archive).
 - A version-2 export (`server/src/routes/backups.ts`) opens a custom-key asset while it streams without
   `claimAssetKey`'s lock, so a custom-key write (`server/src/routes/storage.ts`) during the export can pair the
   archive's database copy with later bytes; content-hash keys cannot change. Decision: Found Issues Clearance Q5 (owner,
   2026-11-09): custom keys are mutable by contract, and holding the lock across a stream would block the writer.
-- `POST /api/backups/export` streams its archive uncompressed; only the chat history download negotiates compression. At
-  zstd level 1 a transcript-heavy native archive would shrink by about 80%, a media-heavy one by about 6%
+- `POST /api/backups/export` streams uncompressed. Only [capture downloads](chat-history.md#routes-and-client) among
+  these backup transfers negotiate compression. At zstd level 1 a transcript-heavy native archive would shrink by about
+  80%, a media-heavy one by about 6%
   ([transport audit](../reports/audits/codebase/transport-traffic-audit-2026-12-09.md)). Decision: owner, 2026-12-09,
   transport-traffic audit.
 

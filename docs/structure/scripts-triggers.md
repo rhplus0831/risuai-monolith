@@ -60,6 +60,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   (`disabled: "allBefore"`), `assemblePrompt` processes the greeting with `editprocess` before `start`. If the trigger
   returns a result, assembly rereads history before `editprocess` runs on those messages. The send tail runs
   `editoutput` before `output`.
+- `createScriptProcessor` runs Lua edits (except for `editprocess`), the owner's plugin hook, then `runScriptTail`.
+  Assembly gives `editprocess` the source index including disabled rows and, where available, the message id. `@@inject`
+  uses the id captured before hooks await and skips a missing or generation-locked row.
 - `runOnCopy` returns null when neither the character nor its modules have triggers. If none of the registered triggers
   match the stage (`triggerSelected`), it keeps the unchanged result so `start` still refreshes history. It skips the
   chat diff and copies the fallback chat only on read. A supplied system prompt still goes through token counting.
@@ -124,8 +127,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   primitive host boundary.
 - `generateImage` forwards `orientation`, a nonempty `name`, and the NovelAI per-character `characters` and `use_coords`
   options through `generateImageMain`. The prelude marks an encode failure or JSON over `MAX_IMAGE_OPTIONS_JSON_BYTES`.
-- `parseLuaImageOptions` in `shared/naiImageOptions.ts` returns an `Error:` string for an invalid option before
-  dispatch. The prelude drops a non-string `name`, and an invalid position axis falls back to automatic placement.
+- `generateImageMain` needs low-level access. It returns the `Error:` string from a failed `parseLuaImageOptions` result
+  (`shared/naiImageOptions.ts`) before dispatch, including when the name exceeds `MAX_LUA_INLAY_NAME_LENGTH`. The
+  prelude drops a non-string `name`, and an invalid position axis falls back to automatic placement.
 - For `generateImage`, the owning tab generates and stores the named inlay, then returns its id for the Lua
   `{{inlay::id}}` result. See `CallbackPayloads.generateImage` in `shared/jobs.ts` and [media](media-aux.md#flows) for
   the image request.
@@ -137,7 +141,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   size of lore slot substitutions before expansion. In `v2ModifyLorebookByIndex`, `{{slot}}` inserts the stored name,
   key or content literally. The order slot keeps zero and defaults to 100 only for a missing order. Exceeding a limit
   throws `TriggerEffectLimitError` and preserves earlier writes.
-- `runOnCopy` snapshots the live chat as a detached baseline. `triggerChatCopy` gives the trigger its own chat object
+- For a selected run, `runOnCopy` snapshots a detached baseline. `triggerChatCopy` gives the trigger its own chat object
   and message list. Native effects and Lua setters replace changed rows and nested metadata so `applyTriggerChat` can
   skip shared values and compare only replacements. A new message id applies only to its occurrence in the write.
 - When no character or module effect passes display selection and the allowlist, a render keeps its text without copying
@@ -152,6 +156,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   one revision-checked write. A row, field or `CHAT_META_MERGE_KEYS` entry changes only while its stored value still
   matches the baseline, so other writers' edits survive; its comment has the reorder rule. A metadata flush can advance
   the revision and cause a trigger's reorder to be dropped while its other changes apply.
+- In `v2Command`, each unquoted `|` starts another command. The [composer](chat-pipeline.md#slash-commands-and-search)
+  takes the rest of the line as text for `/send`, `/sendas` and `/comment`.
 - A retired `/multisend` segment consumes the rest of the pipeline. The composer shows a removal notice, and the server
   executor consumes it silently. `v2Command` skips a leading literal token before CBS and the trigger proceeds to its
   next effect. See [Limitations](#limitations) for evaluated operands.
@@ -204,19 +210,30 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 ## Invariants
 
+### Trigger selection and access
+
 - Preserve `customscript.type` and the serialized trigger discriminators and block layout documented on `triggerscript`
-  in `shared/triggers.ts`. Legacy `conditions` with entries suppress runtime execution (`triggerSelected`).
+  in `shared/triggers.ts`. Nonempty legacy `conditions` exclude the trigger in `triggerSelected`. The separate
+  `runLuaEdit` and `runLuaInteractionTrigger` loops check for a leading `triggerlua` effect directly.
 - Keep the editor and runtime on `displayAllowList` and `requestAllowList` from `shared/triggers.ts`. See
   `checkSupported` and `effectRunsIn`.
-- Low-level effects are filtered in the UI and checked at runtime via `trigger.lowLevelAccess`, derived from the owning
-  character or module rather than the stored trigger's claim. Lua edit hooks always run with `lowLevelAccess:false`.
+- Enforce low-level access in the UI and at runtime. Derive `trigger.lowLevelAccess` from the owning character or
+  module. Lua edit hooks always run with `lowLevelAccess:false`. For Lua `request`, `declareBuiltins` returns `nil`
+  without a grant, before the worker pool calls `serverLuaRequest`.
 - `v2Command` must pass the initiating trigger's grant and nesting depth to the server's `processMultiCommand`. Without
   the owner's grant, `/speak` preserves the pipe and skips provider work. Later commands still run.
-- `v2SetPersonaDesc` requires that grant to write the effective shared persona and belongs in the editor's Low Level
-  palette; `v2GetPersonaDesc` stays in Data.
+- `v2SetPersonaDesc` (Low Level) needs that grant to write the effective shared persona. `v2GetPersonaDesc` (Data) reads
+  the prompt frozen at job setup, even after a setter.
 - Without the owner's grant, Lua `getTokens`, `v2Tokenize`, `/test_lorebook`, and trigger-added system-prompt slots use
   the model's local counting fallback without changing settings. Mixed or unknown slot provenance stays local across
   nested runs.
+- `v2RunTrigger` and `/trigger` share `MAX_TRIGGER_DEPTH` of ten nested calls after the initial run, including with
+  low-level access. Skip deeper calls and continue siblings and later commands. `MAX_TRIGGER_EFFECTS` allows 100,000
+  effects per job. The `createTriggerRuntime` loop checks cancellation and yields after 50 ms for aborts and pending
+  I/O.
+
+### Editor identity and block structure
+
 - Trigger mode changes and V2 imports capture the editor owner and backing-list identity before waiting, cancelling on
   owner/list replacement or editor destruction.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
@@ -224,64 +241,60 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `isRunTriggerTarget` requires nonblank names for `v2RunTrigger` Save and dispatch and for `/trigger` after pipe and
   CBS expansion. Names match exactly. Save requires nonblank indexes and accepts zero, variable names and CBS
   expressions.
-- Regex deletion captures owner and row identity before confirmation and resolves that row again before removal;
-  `RegexList.svelte` imports call `importRegex([])`, abort on cancel or changed owner/`recordValueIdentity`, and append
-  to the current list.
-- `TriggerV2List.svelte` blocks `deleteEffect` and `copyEffect` on `v2EndIndent` and `v2Header` (and `copyEffect` on
-  `v2Else`), rejects standalone structural markers at `clipboard.value[0]` in `pasteEffect` while allowing valid effect
-  pastes onto `v2EndIndent`, and clamps `selectedEffectIndex` to `-1` when the effect list becomes empty. Paste and
-  palette insert on `v2Else` preserve its pairing with the If by inserting first in the Else body.
-- `regexScriptCacheKey` shares `parseFlagActions` with execution. It expands the input pattern when `ableFlag` is on and
-  an action is `cbs`, including comma-separated blocks such as `<cbs,no_end_nl>`. Its `onPattern` passes the same
-  expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`). The
-  job-local key is one JSON tuple (text, mode, chat, message index, and per script its pattern, replacement, flag,
-  enabled flag and literally-empty source), so no field can run into the next.
-- `v2RunTrigger` and `/trigger` share `MAX_TRIGGER_DEPTH` of ten nested calls after the initial run, including with
-  low-level access. A deeper call is skipped. Siblings and later commands still run. The job's `MAX_TRIGGER_EFFECTS`
-  limit of 100,000 covers all runs. The effect loop in `createTriggerRuntime` fences cancellation and yields after 50 ms
-  so aborts and pending I/O can run.
-- Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
-  `fullChatMessages` in `server/src/lua/bindings.ts` to retain stored metadata when matching rows. Before matching, a
-  role other than `user` becomes `char` and missing data becomes empty text, as for `addChat`. A positional match
-  requires equal role and text. Unmatched input rows get fresh ids, and omitted rows are removed.
-- Each live Lua run reads the chat through one view captured at its start (`withChatReadView`, entered by `runLua`).
-  Indexes resolve against that view plus the run's own accepted writes. Indexed setters refuse with a warning when the
-  target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat`
-  (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view.
-- Queued variable and note setters update the view's stored baseline immediately. They leave the visible message list
-  alone. The flush advances the view's revision only across the job's own write, never an external edit. When the stored
-  field delta exactly matches the queued primitive values, the job scope reuses its updated metadata.
-- A live Lua read view shares the scope's message lists, rows and nested metadata. Replace these on edits to preserve
-  the view across awaits. Frozen display runs read the target's fixed transcript directly.
-- A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
-  index or the whole working copy.
-- While the job's chat is pinned to a character version snapshot, `patchCharacter` in `server/src/lua/bindings.ts`
-  writes no card field (`CARD_SNAPSHOT_FIELDS`) and no lore entry of the chat's owner. It reads the stored chat's pin
-  inside the write and its retry, because another tab can pin the chat while a script awaits. A Lua setter then writes
-  nothing, and a trigger effect warns and skips. Chat-local writes (`localLore`, `scriptstate`, chat variables) stay
-  allowed. Getters read the pinned card ([effective character](server-generation.md#effective-character)).
-- A lore effect writes one `globalLore` entry through `applyGlobalLoreChange` inside each revision-checked write, so
-  another writer's edit to a different entry survives the run. An entry with an `id` takes each set field only while it
-  holds its read value or the new one, and a removal needs the whole entry unchanged. A legacy entry without one needs
-  an unchanged value at its index. Outside display mode the trigger's copy takes the change only after the write is
-  accepted.
-- The v2 editor renders `formatEffectDisplay` output with `{@html}`. Preserve its escape of stored values and fallback
-  type names and its numeric indent coercion. Language description templates supply the trusted markup.
-- Preserve the worker's access gate for Lua `request`. `declareBuiltins` returns Lua `nil` when the key lacks low-level
-  access, before the worker pool calls `serverLuaRequest` on the main thread.
-- Lua values cross a typed store boundary. `server/src/lua/bindings.ts` (`createLuaBindings`) and
-  `server/src/tests/luaBindings.test.ts` own each getter's missing-character and access results, setter value types, and
-  conversion of non-finite numbers. Trigger variable serialization and lore insert order are in
-  `server/src/prompt/triggers.ts`.
+- Recheck the owner and regex row identity after deletion confirmation. `RegexList.svelte` appends the result of
+  `importRegex([])` to the current list unless cancelled, destroyed or the owner or list's `recordValueIdentity`
+  changed.
+- `TriggerV2List.svelte` blocks delete and copy on `v2EndIndent` and `v2Header`, and copy on `v2Else`. `pasteEffect`
+  rejects a structural marker at `clipboard.value[0]` but allows valid pastes onto `v2EndIndent`. Paste and palette
+  insert on `v2Else` insert first in its body to preserve the If pairing. With no effects left, `selectedEffectIndex`
+  resets to `-1`.
+- The editor renders `formatEffectDisplay` with `{@html}`. Preserve escaping of stored values and fallback type names
+  and numeric indent coercion. Language description templates supply the trusted markup.
+
+### Regex cache keys
+
+- `regexScriptCacheKey` shares `parseFlagActions` with execution. With `ableFlag`, expand `cbs` patterns even in
+  `<cbs,no_end_nl>` and pass them through `onPattern` to `sharedScriptKey` for `editprocess`. Keep the job key a JSON
+  tuple of text, mode, chat, message index and each script's pattern, replacement, flag, enabled and empty-source bits.
+
+### Chat read views and writes
+
+- Lua getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
+  `fullChatMessages` in `server/src/lua/bindings.ts`. As in `addChat`, non-user roles become `char` and missing data
+  becomes empty text. Reuse each stored row's metadata at most once, matching by `id`, then `chatId`, then equal role
+  and text at the same position. Unmatched input rows get fresh ids. Omitted visible rows are removed.
+- `runLua` enters `withChatReadView` for live runs. Indexes follow the initial view plus accepted writes. Indexed
+  setters warn and refuse changed fields. Insertions require a surviving anchor. Live `setFullChatMain` requires a view
+  matching the stored chat and revision.
+- Queued variables and notes update the stored baseline immediately, leaving visible messages alone. Only the job's own
+  flush advances the view revision. An exact match to the queued primitive values lets the scope reuse its updated
+  metadata.
+- Replace shared message lists, rows and nested metadata on edits to preserve live views across awaits. Frozen displays
+  read the fixed transcript directly.
 - While reroll history hides the carrier, Lua getters and indexed setters share that view. Setters write by message id,
-  and insertions beside the carrier anchor as trigger insertions do. Live `setFullChat` keeps the hidden carrier after
-  its nearest surviving predecessor. The server slash commands `/comment`, `/cut` and `/del` resolve "last" and indexes
-  through the required `CommandHost.historyMessages` view, which excludes the hidden carrier.
+  and insertions beside the carrier anchor as trigger insertions do. Live `setFullChat` keeps the carrier after its
+  nearest surviving predecessor. Server `/comment`, indexed or ranged `/cut` and `/del` use
+  `CommandHost.historyMessages`, which excludes the carrier. An explicit `/cut` id addresses the stored chat.
+- Lua values cross a typed store boundary. `createLuaBindings` and `server/src/tests/luaBindings.test.ts` own missing
+  characters, access results, setter types and non-finite numbers. See `server/src/prompt/triggers.ts` for trigger
+  variable serialization and lore insert order.
+
+### Character and lore writes
+
+- A trigger effect or Lua function patches one field of the run's character by id. Avoid replacing the whole copy.
+- `patchCharacter` checks the stored chat pin inside each write and retry. A pin blocks the owner's card
+  (`CARD_SNAPSHOT_FIELDS`) and lore edits. Lua setters write nothing and trigger effects warn and skip. Chat-local
+  `localLore`, `scriptstate` and variables stay writable. Getters read the
+  [effective character](server-generation.md#effective-character).
+- `applyGlobalLoreChange` patches one `globalLore` entry per revision-checked write. By unique `id`, each set field must
+  hold its read or new value. Removal requires an unchanged entry. Legacy entries must match at their index. Outside
+  display mode the trigger copy follows only accepted writes.
 - Lua and native lore lookup differ. See `getLoreBooksMain` and `upsertLocalLoreBookMain` in
   `server/src/lua/bindings.ts` for merged reads and chat-local writes.
-- Character and lore effects warn and skip missing targets. See `applyGlobalLoreChange` for stale or duplicate entries
-  and `v2SetLorebookActivation` for invalid indexes. A character patch refused by the store ends the job through the
-  `LuaJobFatalError` latch.
+- A refused `patchCharacter` warns in `writeCharacter` and `writeLore`. An earlier `applyGlobalLoreChange` conflict on
+  the copy, including a duplicate target id, skips the edit silently. `v2SetLorebookActivation` warns on an invalid
+  index, while `v2ModifyLorebookByIndex` and `v2DeleteLorebookByIndex` skip it silently. A character patch refused by
+  the store ends the job through the `LuaJobFatalError` latch.
 
 ## Recipes
 
@@ -307,9 +320,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `server/src/tests/luaBindings.test.ts` (the name contract). A display run treats a binding missing from
   `classifiedDisplayBindings` as reading everything; list it there once its reads are tracked or keyed
   ([transform read guards](cbs-rendering/transforms.md#transform-read-guards)).
-- Change a slash command: check `processMultiCommand` for the composer and `createCommandExecutor` for `v2Command`.
-  Update the `/?` help of each executor whose command set changes. For `/trigger`, follow [Command jobs](#command-jobs)
-  and the server's nested path in `runSetup.ts`.
+- For a slash command, check `commandNames` and `processMultiCommand` for the composer and `createCommandExecutor` for
+  `v2Command`. Update `englishSlashCommandHelp` in `shared/slashCommands.ts` for each executor's `/?` help. For
+  `/trigger`, follow [Command jobs](#command-jobs) and the server's nested path in `runSetup.ts`.
 
 ## Tests
 
@@ -330,8 +343,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `shared/naiImageOptions.test.ts` the option validation, and `server/src/tests/luaBindings.test.ts` the bindings and
   the `created` stamps of `writeInlay`.
 - For the editors and tab dispatch run
-  `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands*}.test.ts src/lib/ChatScreens/Chat.test.ts`.
-  The rendered display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
+  `pnpm --silent test:agent src/lib/SideBars/Scripts src/ts/process/{command,serverCommands*}.test.ts src/lib/ChatScreens/Chat{,.interactions.svelte}.test.ts`.
+  `TriggerV2List.test.ts` exercises block insertion, clipboard guards and stale edits.
+  `Chat.interactions.svelte.test.ts` submits buttons, manual triggers and forms after selection changes. The rendered
+  display integration runs in `e2e/transformGolden.spec.ts` and `e2e/serverTransform.spec.ts`.
 - `src/ts/process/tests/serverCommandsHarness.ts` supplies the shared chat fixture and job transport stubs to the split
   tab suites.
 - The withheld-plugin refusal: `server/src/tests/luaBindings.test.ts` (Lua and `v2RunLLM` results, the create body's
@@ -339,7 +354,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   refused; preview body, detached memory, completions and embeddings made).
 - Some worker, Lua, trigger and prompt cases are slow. Use `pnpm --silent test:agent --all <file>` for an affected file
   and see the [slow-test table](test-harness.md#slow-test-table) for membership.
-- Not tested: most v2 block-editor interactions, the chat row's trigger-id owner token, and following a command job
+- Not tested: v2 drag-and-drop between nested blocks, the chat row's trigger-id owner token, and following a command job
   after `runPinnedServerJob`'s `onStart` callback throws.
 
 ## Known Hazards

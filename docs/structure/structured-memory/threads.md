@@ -38,10 +38,10 @@ is on stage. Preview and the context meter show that reason through `MemoryManif
 considers threads on hold so a recording can advance or close them. The thread state label is “On hold,” including moves
 rendered by `MemoryEventFacts` in Timeline and Log.
 
-`quietThreads` places unretracted events at their latest readable source present in the send's entries, including a
-stored greeting citation when the greeting entry is present. Stale and suppressed events can anchor a mention even when
-retrieval leaves them out. See `quietThreads` and `namedThreads` for unresolved states, anchor selection, and
-thread-change validation.
+`quietThreads` places unretracted events at their latest readable source in the send, including a cited greeting when
+present. Stale and suppressed events can anchor a mention. For `open`, `progress` and `partial` threads with reminders
+enabled, it counts recorded turns after the latest of `openedBy`, a mention (`namedThreads`) or `reminder.from`. A
+malformed thread-change block supplies no mentions.
 
 `structuredMemoryStep` counts quiet turns after the final selection and any gap recording. It passes the same stored
 records and send entries, and the `recordedMessages` set it gives `writerState`. `sendManifest` and
@@ -53,16 +53,17 @@ records and send entries, and the `recordedMessages` set it gives `writerState`.
 chat's memory is off, uses another algorithm, or has reminders turned off. A detached window (`hasNewer`) hides the
 list, closes the popover and cancels its record read. Returning to the tail refreshes the records for the current list.
 
-`noteMemoryThreadEdit` suppresses a successfully edited id at once. After an accepted record read, the standing list
-also drops ids whose thread is missing, on hold, ended, or set to `"never"`, or whose `reminder.from` is at or after the
-report carrier in the held transcript. These observations are per chat and expire on a report in a later message. A
-report that replaces one in the same message or a switch to an earlier saved candidate keeps them.
+`noteMemoryThreadEdit` suppresses a successfully changed state or reminder at once. After an accepted record read, the
+standing list also drops ids whose thread is missing, on hold, ended, or set to `"never"`, or whose `reminder.from` is
+at or after the report carrier in the held transcript. These observations are per chat and expire on a report in a later
+message. A replacement report in the same message keeps them. If the anchor disappears, `laterReport` recognizes earlier
+saved candidates by the bounded set of report ids captured by `quietAnchor` (`QUIET_REPORT_LOOKBACK`).
 
-`readMemoryQuietThreads` reads the report's first 20 named ids in one by-id `readThreads` request
-([`/threads?ids=`](records.md#the-read-routes)) when the selected chat's report names threads. The answer carries the
-revision and rebuild status for action gating. The chip and popover share one request per chat and report carrier, and
-the kept records are the requested ids the current report still lists. `watchChatVisibility` owns background reads. The
-playground waits for the transcript to be visible. Opening the popover reads again.
+`readMemoryQuietThreads` asks `readThreads` for the report's named ids (up to 20) via
+[`/threads?ids=`](records.md#the-read-routes). Byte-bounded rounds share a revision. The answer includes rebuild status
+for action gating. The chip and popover share an in-flight read per chat and report carrier, keeping only requested ids
+the current report still lists. `watchChatVisibility` reads on opening or returning to the tail, panel close and the
+health page-return interval. The playground waits for the transcript to be visible. Opening the popover reads again.
 
 The latest applicable read returns its records and revision. A later report or leaving the chat aborts it, and a read
 that settles after another chat opens is superseded. Observations are kept for at most `QUIET_CHAT_LIMIT` chats, never
@@ -74,15 +75,15 @@ edits made while it was in flight.
 
 See the `ThreadsTab.svelte` component contract and `filtered` for filter order, search, and row reads. “Needs a look”
 uses the standing count and falls back to Unresolved when the list empties. The panel's tab label instead uses the
-unresolved count from contents. `onContents` updates it after a tab read or accepted edit.
+unresolved count from contents. Reads publish through `beginContentsRead` and accepted edits through `onContents`.
 
 A Log link sends a thread-id focus. After contents arrives, the tab chooses the matching state group, clears its search,
 and reveals and opens the requested row, including ended threads and rows past the initial display limit.
 
-Both the tab and the popover take the last `eligibleHistory` message's valid id for a state edit's `reminder.from` and
-for Still going. A chat without a valid id can send the state alone. The tab's `edit` owns optimistic updates and
-rollback. See [the edit route](records.md#the-edit-route) for the returned revision, no-op rule, reminder values, and
-server fences.
+The tab takes the last `eligibleHistory` message's valid id for a state edit's `reminder.from` and for Still going. The
+popover applies the same cutoff by scanning the held tail backwards. Without a valid id either can send the state alone.
+`applyThreadEdit` preserves `"never"` across a state change with `from`. See [the edit route](records.md#the-edit-route)
+for revision, no-op and fence rules.
 
 The tab follows the panel's [whole-transcript gate](panel.md#the-memory-panel) (`transcriptComplete`), because a
 windowed chat's held messages are not the transcript. Until it holds, the tab lists no quiet threads and withholds focus
@@ -90,9 +91,9 @@ targets, review, add, state edits and the reminder buttons Still going, On and N
 title carries no anchor.
 
 Rename on an expanded thread sends `title` alone through the same `edit`. Its input is an editor draft keyed by thread
-id (`renameDraft`). A duplicate title keeps the form open, restores the saved title and shows a localized error. Other
-refusals preserve the typed title. A title-only edit neither answers a proposal nor calls `noteMemoryThreadEdit`, since
-renaming does not answer a reminder.
+id (`renameDraft`). A duplicate title keeps the form open, shows a localized error and restores the starting title if
+the submitted draft is still current. Other refusals preserve the typed title. A title-only edit leaves proposals and
+reminders intact.
 
 The tab's `addThread` sends `threadAdd` with the same `reminder.from`, because a thread a person adds has no opening
 event to count quiet turns from. Its form offers the chat's character pages as `who`. `addedThread` in
@@ -108,9 +109,10 @@ popover is open the chip stays mounted, even if the read empties the list. See `
 `MemoryThreadReminder.svelte` for placement and focus.
 
 The popover uses the revision from its accepted read and offers actions only for still-standing rows with records. A new
-standing id needs a read. `controlsOff` covers reads, edits, read failures, local sends, known generation holds, and the
-memory task fence. The server's [edit fence](records.md#the-edit-route) also checks for a stopped rebuild. A successful
-edit adopts the returned revision and acknowledges the id. A refusal triggers a reread.
+standing id needs a read. `controlsOff` covers reads, edits, read failures, local sends, known generation holds, the
+memory task fence and any rebuild, including a stopped one. A rebuild can change without moving the live revision, so
+the open popover refreshes when a task ends or its fence drops. A successful edit adopts the returned revision and
+acknowledges the id. A refusal triggers a reread.
 
 Open memory panel queues the Threads variant of `MemoryPanelTarget` with `view: "quiet"` for that chat before mounting.
 Ask for suggestions adds `review: true` and requires an enabled action and a loaded row. `takeMemoryPanelTarget` hands
@@ -119,32 +121,35 @@ review target once, using still-unresolved ids from the standing list.
 
 ### Review
 
-The tab's `reviewIds` takes unresolved threads matching the current filter and title search, quietest first. The press
-reserves the chat across the flush, job start, and follow, with no confirmation. The chat job holds the send slot and
-the panel is read-only while it runs. The press handles busy and lost results, including retained terminals without a
-payload, through `memoryThreadReviewView`.
+The tab's `reviewIds` selects unresolved threads matching the filter and title search, quietest first, including matches
+beyond the visible row limit. The press reserves the chat across the flush, job start, and follow, with no confirmation.
+The chat job holds the send slot and the panel is read-only while it runs. The press handles busy and lost results,
+including retained terminals without a payload, through `memoryThreadReviewView`.
 
 For `{ type: "memoryThreadReview", threadIds }`, the server validates 1 to `STRUCTURED_MEMORY_LIMITS.promptThreads`
 resource ids before deduplicating them. The [generation admission](../server-generation.md#prompt-job-execution) checks
-apply, including the rebuild lock. `runMemoryThreadReview` uses `admitRecord` and refuses a Plugin memory model, a
-request trigger that needs the tab, or a queued or running memory task. It skips unknown and non-unresolved ids and
-makes a detached `memory` call only when threads remain. The guard checks cancellation, writability, epoch, and chat
-source generation around the call before delivering a result.
+apply, including the rebuild lock. `runMemoryThreadReview` uses `admitRecord` and refuses a queued or running memory
+task. `jobMemoryBlockingReason(scope, ["review"])` checks both the base memory connection and `stageProfiles.review` for
+Plugin models, plus request triggers needing the tab. Only unresolved ids reach the detached `memory` call. The review
+profile overrides the base connection when set. The guard checks cancellation, writability, epoch and chat source
+generation around the call.
 
 The code-owned frame takes preset instructions and the language resolved by `writerLanguage`. It reuses `readEvents` and
 `placedEvents` in `server/src/prompt/memory/structured/chapters.ts`: review uses the chapter order, while the quiet-turn
 count uses each event's latest source. See `threadRows`, `threadReviewSlots`, and `assembleThreadReviewPrompt` for
 references, bounds, and the answer shape.
 
-`readReviews` filters the model's answer before the job puts `StructuredMemoryThreadReviewResult` in `done.result`. The
-tab's `memoryThreadReviewView` validates the payload as a whole. When eligible threads remain, the server attempts one
-settled `threadReview` append with trigger `manual`, stage usage, and counts of accepted verdicts or a bounded, redacted
-error. The append leaves an existing memory revision unchanged, so the review preserves the revision for accepting a
-proposal. Writer health and pause use [writer runs](records.md#run-fields).
+`readReviews` considers only the first response row for each sent id, even if its verdict is invalid. The job puts
+`StructuredMemoryThreadReviewResult` in `done.result`. The tab's `memoryThreadReviewView` validates the payload as a
+whole. When eligible threads remain, the server attempts one settled `threadReview` append with trigger `manual`, stage
+usage, and counts of accepted verdicts or a bounded, redacted error. The append leaves an existing memory revision
+unchanged, so the review preserves the revision for accepting a proposal. Writer health and pause use
+[writer runs](records.md#run-fields).
 
 Only Done and Cancel proposals surface in the tab. Accept uses the ordinary state edit and Dismiss drops that row.
-Proposals disappear on edit, when a reread finds the thread absent or no longer unresolved, or when the mounted tab or
-chat changes. A new review replaces proposals for the ids it sent.
+Starting a state or reminder edit removes its proposal even if the edit fails. Rereading drops proposals for missing,
+on-hold or ended threads. A new review result replaces proposals for the ids it sent. Leaving the tab or chat clears
+them.
 
 ## State
 
@@ -192,27 +197,22 @@ chat changes. A new review replaces proposals for the ids it sent.
 - Focused tab checks
   `pnpm --silent test:agent chatStatus StructuredMemoryPanel MemoryThreadReminder DefaultChatScreen.controls ContextMeter`.
 - `quietThreads.test.ts` supplies explicit transcript positions, event records, and recorded ids to the pure counter.
-- `threadReview.test.ts` uses the Structured Memory story fixture and its real temporary store to seed a chat and
-  records.
-- The review harness fakes the job's model request to control the answer.
-- Its fake emitter captures the job result.
-- `chatStatus.test.ts` scripts the thread and health route replies and holds responses to control read ordering.
-- Its fake clock controls when a page return qualifies for a refresh.
-- `StructuredMemoryPanel*.test.ts` mounts the real panel with scripted memory route responses.
-- Its job follower stub supplies review results.
-- `MemoryThreadReminder.svelte.test.ts` scripts the thread read and edit transport.
-- Its trigger rectangle stub supplies layout for the popover in happy-dom.
-- Browser checks: `e2e/structuredMemoryUi.spec.ts` covers rename and duplicate-title rollback.
-  `e2e/structuredMemoryLog.spec.ts` covers opening an ended thread and accepting a review proposal from a mock model.
-  Not tested: real phone layout or real memory-model judgments.
+- `threadReview.test.ts` seeds a chat in the story fixture's temporary store, scripts the model and captures job
+  results.
+- `chatStatus.test.ts` holds thread and health replies for ordering and times page returns with a fake clock.
+- `StructuredMemoryPanel.threads.test.ts` mounts the panel with scripted route responses and a stub job follower.
+- `MemoryThreadReminder.svelte.test.ts` scripts reads and edits and stubs the trigger rectangle in happy-dom.
+- `pnpm --silent test:agent --e2e e2e/structuredMemoryUi.spec.ts e2e/structuredMemoryLog.spec.ts` covers rename,
+  duplicate-title rollback, opening an ended thread and accepting a proposal from a mock model. Not tested: real phone
+  layout or real memory-model judgments.
 
 ## Known Hazards
 
 ### Limitations
 
-- A regular rebuild discards answers and renames on threads with `openedBy`. Threads it retains without `openedBy` carry
-  their answers, and a fresh rebuild removes all old threads. Rebuilt threads can be due on the next reply. Decision:
-  rebuild retention.
+- A regular rebuild seeds answers and renames for threads without `openedBy` and those named by retained entries'
+  `targetThreadId`. Fresh rebuilds remove all old threads. Rebuilt threads can be due on the next reply. See
+  [rebuild retention](rebuild.md#what-a-rebuild-keeps).
 - Quiet turns reflect the last report. A record change from another device can remove a reminder on the next applicable
   read. A later report can recompute the count and add entries. Decision: report-backed reminders.
 - Activity the writer omits can still leave a thread quiet. Still going adds a new anchor, as does a writer mention that

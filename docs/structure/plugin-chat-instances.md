@@ -35,11 +35,13 @@
 ### Creation and binding
 
 - `runPinnedServerJob` asks for chat instances before `prepareServerJob` when instances are wanted, the signal is active
-  and the binding is complete. It captures the binding ids before waiting so the preflight keeps the original scope. A
-  tab relaying a send runs its preflight without starting instances. The host runs the local creation path.
-- `ensureChatInstances` shares an in-flight start with other sends for that chat. See its JSDoc for eligibility and
-  waiting, and `chatInstanceReady` for the hook count. Stop ends the caller's wait and passes an aborted signal to
-  preflight. The instance's startup and deadline continue for other sends.
+  and the binding is complete. It preserves an explicit `options.identity` or captures the binding ids before waiting.
+  This includes command jobs and previews. A [relay](network-jobs.md#remote-send) leaves startup to the host.
+- `ensureChatInstances` shares an in-flight start for that chat. Stop aborts the caller's wait and preflight. Startup
+  and the deadline continue for other callers. `chatInstanceReady` requires successful startup and matching counts for
+  each hook kind the main instance currently owns. A previously ready instance can fall behind.
+- A wanted instance is one reason `jobNeedsFullHistory` requests whole chat data in `loadJobTarget` and `jobChatView`.
+  See [job recovery](network-jobs.md#job-recovery) for socket views.
 - `runPinnedServerJob` records the binding before `onStart` and the follow. It binds a newly created job or an owned,
   running replay returned by a create whose request entered without prior uncertainty. A foreign, ended or cancelled
   replay and a busy chat's followed job get no new binding. `bindChatInstances` rechecks that each candidate is alive
@@ -59,10 +61,13 @@
 
 ### Lifetime
 
-- `startChatInstance` lists an instance's deadlines and disposal causes. See `ChatPluginInstance` for what it runs,
-  `takeChatInstancePlace` for capacity, `failChatInstance` for the per-load refusal after a failed start, and
-  `disposeChatInstance` for teardown. A binding protects an instance from idle and capacity disposal, and at capacity a
-  new chat uses the main instance when no instance can be evicted.
+- `startChatInstance` runs the loaded main instance's executable script with a new `ChatPluginInstance` record and hook
+  sets. Reusing the script digest across reloads still creates fresh instances.
+- `takeChatInstancePlace` counts starting instances and excludes retiring ones. It evicts the least recently used idle
+  instance with no bindings or waiters, falling back to main if none qualifies. A binding also prevents idle expiry.
+- On startup failure or readiness timeout, `failChatInstance` prevents new starts for this plugin until reload and
+  disposes unbound siblings. Bound siblings serve their jobs through the last release. See `disposeChatInstance` for
+  teardown.
 - Chat or character removal reaches the instance through `onChatRemoved`. A trash mark hides a chat from the active view
   and the next selection-dependent call checks that membership. Reload disposes chat instances with the main instance. A
   later send can start them again.
@@ -78,7 +83,8 @@
 - The owner token is the character's. Replacing a chat in place under the same id within that lifetime escapes
   detection. `fixedTargetContext` uses the per-field fallback in `chatDisplayIds` and carries no job callback parent.
 - `PluginInstanceRole` describes the no-UI and silent-permission profile. `SandboxHost.run` with `modals: false` omits
-  `allow-modals`. See `silentPluginPermission` for answer precedence, reset handling and grants due for reconfirmation.
+  `allow-modals`. See `silentPluginPermission` for answer precedence, reset handling and grants due for reconfirmation,
+  and `silentPluginFetchPermission` for per-host consent.
 - `declinePluginInstalls` handles `installPlugin` and plugin entries passed to the full database setter. See
   [data access](plugin-data-access.md#invariants) for the other keys. The chat role's `loadPlugins` is a no-op.
 - Each instance owns its read tokens (`readOwner` in `makeRisuaiAPIV3`), so a token from the main instance cannot
@@ -93,14 +99,15 @@
 - Settings owns the persisted options. See `pluginInstanceLocalKeys` for normalization and `upsertPlugin` for the
   carry-over on replacement. The storage API reads the resulting key list at instance start, even with the chat-instance
   toggle off.
-- Listed keys live in each loaded instance's memory, including the main instance's. They start absent and hide any saved
-  value with the same key. See `instanceVisibleKeys` and `_setPluginStorage` for enumeration and writes.
-  `getItemWithVersion` and write expectations on a listed key check that instance's value and its own revision
-  (`localStorageEntry`), never the shared revision that `clear(expectedRevision)` takes. This list applies only to
-  `pluginStorage`. `getLocalPluginStorage` and `safeLocalStorage` keep their ordinary scopes.
-- `pluginStorage.clear()` clears this instance's private values and the plugin's persisted storage, including any hidden
-  values for listed keys. Other loaded instances keep their private values. The plugin data page and uninstall act on
-  persisted data.
+- Listed `pluginStorage` keys start absent in each instance, including main, and hide any saved value of that name. See
+  `instanceVisibleKeys` and `_setPluginStorage` for enumeration and writes. `getLocalPluginStorage` and
+  `safeLocalStorage` keep their ordinary scopes.
+- On a listed key, `getItemWithVersion` and write expectations use `localStorageEntry`. The version reflects one key.
+  The revision (`instanceStorageRevision`) advances on set or removal of **any** listed key in this instance and on
+  successful clear.
+- `pluginStorage.clear(expectedRevision)` checks the **shared** revision first. Success clears this instance's private
+  values and the plugin's persisted storage, including hidden values for listed keys. Other instances keep their private
+  values. Plugin Data and uninstall act on persisted data.
 - The page holds `chatPluginInstances`, `jobChatBindings` and `jobHookBindings` in memory. See `ChatInstanceLife` for
   state per instance. Bindings and instance-local values stay on their originating page.
 
@@ -139,21 +146,23 @@
 
 ## Tests
 
-- Focused:
-  `pnpm --silent test:agent src/ts/plugins src/ts/network/jobChannel.test.ts src/ts/process/serverCommands*.test.ts src/ts/network/remoteSend.test.ts shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/lib/Setting/Pages/PluginSettings.instances.test.ts`.
+- `pnpm --silent test:agent src/ts/plugins src/ts/network/jobChannel*.test.ts src/ts/process/serverCommands*.test.ts src/ts/network/remoteSend.test.ts shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/lib/Setting/Pages/PluginSettings.instances.test.ts`
+- `jobChannel.callbacks.test.ts` exercises bound hook routing and late listener replay.
 - `slow`: none. The browser probe is outside the e2e gate.
 - `src/ts/plugins/apiV3/tests/controlledSandbox.ts` controls startup and idle state in `chatInstances.test.ts`.
 - `src/ts/process/tests/jobChatInstanceSource.ts` records ensure, bind and release through the job seam for
   `serverCommands*.test.ts` and `remoteSend.test.ts`.
 - `util/playwright/checkChatInstances.mjs` runs a fixture plugin in Chrome. See the
   [browser probe and measurements](../reports/measurements/client/chat-instances-2026-11-25.md).
-- Not tested: an installed third-party plugin bundle in a chat instance and timer throttling of a hidden chat instance.
+- `pluginStorage.test.ts` compares private values and enumeration in main and chat instances. Not tested are explicit
+  write expectations on listed keys, an installed third-party bundle in a chat instance and hidden-instance timer
+  throttling.
 
 ## Known Hazards
 
 ### Limitations
 
-Decision for each: Plugin Chat Instances (owner, 2026-11-25), [archive](../archived-plan/README.md), unless named.
+These follow the owner's Plugin Chat Instances decisions of 2026-11-25 in the [archive](../archived-plan/README.md).
 
 - A job taken over by a different owner or resumed after reload uses that page's main instances. A plugin that needs
   request state captured on the previous owner can produce nothing for such a job.

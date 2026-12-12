@@ -2,80 +2,76 @@
 
 ## Scope
 
-- Owns the chat module and write protocol, chat field and editor drafts, memos, the trash mark and active lists, and the
-  tab's view of server jobs (locks, stream buffer, and hydration).
-- Trash and checkpoint requests, their dialog and the client side of the restore floor are in
-  [chat checkpoints](chat-checkpoints.md).
-- For save loop and conflicts, see [resource sync](resource-sync.md#save-cycle). For the feed, see
-  [live updates](live-updates.md#chat-live-updates). For the journal and drafts, see
-  [draft recovery](draft-recovery.md#chat-journal). Record ownership is in [persistence](persistence.md#state), the
-  stored chat fields in [chat metadata](chat-metadata.md#state), server chat writes in
-  [server resources](server-resources.md#chat-writes-and-checkpoints), and send in
-  [chat pipeline](chat-pipeline.md#send).
-- Plan names resolve through [the archive](../archived-plan/README.md).
+- Owns tab chat loading, writes, drafts, memos, active lists, trash marks, job locks, streaming and hydration.
+- See [chat checkpoints](chat-checkpoints.md) for trash and checkpoint requests,
+  [resource sync](resource-sync.md#save-cycle) for saves and conflicts,
+  [live updates](live-updates.md#chat-live-updates) for the feed and [draft recovery](draft-recovery.md#chat-journal)
+  for the journal.
+- See [persistence](persistence.md#state) for record ownership, [chat metadata](chat-metadata.md#state) for fields,
+  [server resources](server-resources.md#chat-writes-and-checkpoints) for server writes and
+  [chat pipeline](chat-pipeline.md#send) for sends. Plan names resolve through
+  [the archive](../archived-plan/README.md).
 
 ## Files
 
-Module headers and export comments hold the contracts; these lists give lookup identifiers.
-
-- `src/ts/storage/chatStore.svelte.ts` owns membership, summaries, loaded chats, queued writes, refusals, and generation
-  locks. Start with `chatEntry` for summary metadata, `findChat` for a loaded chat, `ensureChatWindowLoaded` to open it,
-  `ensureChatTailLoaded` for a send's live tail or `ensureFullChatLoaded` for its whole history
-  ([selection](#selection)), and `chatMemberPage` for a page of active ids. See the module header and the reader
-  comments.
-- Write through the by-id or metadata operations below. For a bulk edit start at `captureChatBaseline` and
-  `applyChatResult`. For synchronization start at `takeChatWork`, `ackChatWork`, `requeueChatWork` and
-  `recoverChatConflicts`. The module header groups the other readers, writers and job boundaries.
-- `src/ts/storage/chatEdits.ts` provides the synchronous copy editor `editChatSync` and the direct metadata helper
-  `setCurrentChatMeta`. For detached reads, see `readChatsDetached` for export and `readChatRefsDetached` for
-  [plugin reads](plugin-data-access.md#files). Their comments describe the save and restore-halt fences.
+- `src/ts/storage/chatStore.svelte.ts` owns the mirror and write queue. Start with `chatEntry` for list metadata,
+  `chatMemberPage` for active ids, `findChat` for held data and [Selection](#selection) for loaders.
+- Bulk edits use `captureChatBaseline` and `applyChatResult`. The save loop uses `takeChatWork`, `ackChatWork`,
+  `requeueChatWork` and `recoverChatConflicts`.
+- `src/ts/storage/chatEdits.ts` provides `editChatSync` for synchronous copy edits, `setCurrentChatMeta` for direct
+  metadata writes, `readChatsDetached` for exports and `readChatRefsDetached` for
+  [plugins](plugin-data-access.md#files). See their comments for save and restore-halt fences.
 - `src/ts/chatMemos.ts` provides `listChatMemos`, `chatMemoSourceLine` and [memo writers](#map-merges). See
   [the memo panel](ui-theming.md#files).
 - `src/ts/storage/chatFieldDraft.svelte.ts` (`createChatFieldDraft`, `loreWriteFenced`),
   `src/ts/storage/{localLoreDraft.svelte,loreOverridesDraft.svelte}.ts`: the editing copies of a selected chat's array
   fields and their send fence.
 - `src/ts/storage/messageEditorDrafts.svelte.ts` holds [message editor drafts](#message-editor-drafts).
-- `src/ts/network/jobChannel.ts`: `rememberHydration`, `rememberJobStreaming`, `endJobChannel`, and the callback barrier
-  (its module header); chat installation stays in `chatStore.svelte.ts`.
+- `src/ts/network/jobChannel.ts` owns `rememberHydration`, `rememberJobStreaming`, `endJobChannel` and the callback
+  barrier. The chat store installs the data.
 
 ### Character lifecycle
 
-- `adoptCharacter`, `installCharacterChats`, `settleCharacterDelete`, `ackCharacterDelete`, `forgetCharacter`,
-  `forgetCharacterChats`: each comment states what it queues, settles, keeps, or retires (`parkedResends`,
-  `retireCharacterGroups`). `characterStore.svelte.ts` calls them around its add, replace, and delete.
+- For `characterStore.svelte.ts` add, replace and delete, follow `adoptCharacter`, `installCharacterChats`,
+  `settleCharacterDelete`, `ackCharacterDelete`, `forgetCharacter` and `forgetCharacterChats`. See
+  `retireCharacterGroups` for in-flight writes and `parkedResends` for lost answers.
 
 ## Flows
 
-Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.ts` is its entrypoint's comment.
-
 ### Chat writes
 
-- The [save loop](resource-sync.md#save-cycle) takes queued ops through `takeChatWork`. Its comment describes the order
-  of creates, exact resends and later work. Preserve generation fences in `coalesce` and the
-  [journal's before values](draft-recovery.md#chat-journal).
-- `setMessageText` sends a small edit of a long text as `patchText`, and `setChatMeta` sends an id-keyed `localLore` or
-  `loreOverrides` change as `patchLore`, when that is smaller. `patchText` replaces a span only in the exact text its
-  `baseLength` and `baseHash` name; `patchLore` names entries by `id` (an override's `entry.id`) and conflicts on a
-  stored entry it omits. Consecutive edits to the same entries can fold when order and required stored ids stay the
-  same.
-- The journal stores the whole-value op (`journalForm`). An unanswered compact resend is journaled as refused work for
-  explicit recovery, since an unconditional replay could overwrite text or bring back lore another writer removed.
-- `chatWorkBody` requests `omitUnchangedMessageIds` for create and replace groups. A rename always returns every id by
-  position, including on replay, so `adoptMessageIds` can update the mirror and queued edits.
-- `validateChatInput` checks every imported chat before writes. `prepareMessages` assigns missing, invalid and duplicate
-  ids. Whole-chat writers share [metadata checks](chat-metadata.md#files) with the server. `applyChatResult` validates
-  the changes left after conflict resolution before editing the mirror. See
-  [import results](characters-modules.md#import-results).
+- Follow `takeChatWork` for create, exact resend and later op ordering in the [save loop](resource-sync.md#save-cycle).
+  Preserve generation fences in `coalesce` and [journal before values](draft-recovery.md#chat-journal).
+- `setMessageText` can use `patchText` for a small edit to a long message. It requires the exact `baseLength` and
+  `baseHash`. `setChatMeta` can compact `localLore` or `loreOverrides` to `patchLore` by `id` (an override's
+  `entry.id`). An unaccounted stored entry conflicts. Consecutive edits to the same entries can fold if order and
+  required stored ids agree.
+- The journal keeps whole values (`journalForm`). It records unanswered compact resends as refused work for explicit
+  recovery, since unconditional replay could overwrite text or revive removed lore.
+- `chatWorkBody` requests `omitUnchangedMessageIds` on creates and replacements. A message id repair returns all ids by
+  position, even on replay, so `adoptMessageIds` can update the mirror and queued edits.
+- [Imports](characters-modules.md#import-results) call `validateChatInput` before writing. `prepareMessages` repairs
+  missing, invalid or duplicate ids and drops invalid translations. Whole-chat writers share
+  [metadata checks](chat-metadata.md#files) with the server. `applyChatResult` validates surviving changes before
+  writing.
+- Quarantine blocks full reads of partial chats. An edit or Retry replays retained ops (`releaseChatRefusal`). A `gone`
+  conflict keeps those layers without a `createSnapshot` (`captureChatConflict`). `refusedChatOperations` exports
+  partial, unloaded or recovered intent with `completeChatSnapshot: false`.
+- Before a mirror edit, `planChatRefusalRelease` fails with `chatGenerating` if released work would touch a locked
+  message or replace a generating chat.
 
 ### By-id ops
 
 - By-id reads and writes share the `MessagePositions.positionOf` index (`src/ts/storage/messagePositions.ts`) with
   translation and the transcript through `heldMessageById` and `messagePositionOf`. `appendMessage` extends the index
   for tail inserts and drops it for inserts that shift existing rows. Both paths notify readers of cached misses.
-- Which ops apply on a stale revision and which need the current one is the `ChatOp` contract in `shared/chats.ts`,
-  enforced by the server ([chat writes](server-resources.md#chat-writes-and-checkpoints)) and the
-  [restore floor](chat-checkpoints.md#restore-floor). A `remove` may carry `retract`,
-  [a person's yes](structured-memory/lifecycle.md#retraction-and-edits).
+- `ChatOp` in `shared/chats.ts` defines which operations accept stale revisions. See
+  [server checks](server-resources.md#chat-writes-and-checkpoints) and the
+  [restore floor](chat-checkpoints.md#restore-floor). Use `patchMessage` for field edits. A stale `setMessage` can
+  overwrite another writer's fields.
+- In Structured Memory chats, `removeMessages` returns before the deletion decision. Commands and recovered drafts use
+  `removeMessagesUnasked`. A `remove` can carry `retract` only with
+  [consent](structured-memory/lifecycle.md#retraction-and-edits).
 - `setText` and `patchText` carry the `TextEditExpectation` they were edited from: base length and hash, selected
   candidate id and `candidatesRevision`. `setMessageText` takes them from the mirror unless an editor passes its draft's
   `textExpectation`. A stored row that differs conflicts the group, so the edit reaches
@@ -85,43 +81,33 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   idle read cannot replace the mirror with a copy that lacks that edit. A message edit answered as `missing` becomes a
   recovery draft via the conflict listener. See [conflict recovery](resource-sync.md#chat-and-order-conflicts) for
   readback, including a gone append anchor.
-- `requeueChatWork` keeps a lost reorder's sent vector and sequence in memory for conflict readback. A read matching the
-  conflicting vector settles it quietly. If the read matches an older lost vector, the newer reorder stays queued
-  without a discard notice and resends on the learned revision with a vector rebuilt from current membership. With no
-  newer reorder, a read matching neither the sent nor a kept vector takes the `markOrderDiscarded` path.
-- `waitsForLostOrderRead` holds a character's chat creates and deletes behind that read (`takeChatWork`'s comment).
-  `hasChatWorkInDoubt` feeds the [unconfirmed save warning](resource-sync.md#state) for unresolved groups and reorders
-  outside quarantine.
+- `requeueChatWork` remembers a lost reorder's vector and sequence. On conflict, `acceptRemoteCollection` quietly
+  settles an exact match. A match to an older attempt leaves the newer reorder queued for the learned revision and
+  current membership. A mismatch with every attempt discards the conflicting reorder (`markOrderDiscarded`).
+- `waitsForLostOrderRead` holds creates and deletes behind this read. `hasChatWorkInDoubt` feeds the
+  [unconfirmed save warning](resource-sync.md#state) for unresolved groups and reorders outside quarantine.
 - `adoptCandidateRows` installs compatible server corrections in the mirror and clears superseded snapshots from unsent
   ops. An incompatible receipt or a refused `selectCandidate` marks the chat stale for readback.
 - `captureRecoveryChatWrites` keeps Apply's writes identifiable through coalescing and resends. `ackChatWork` uses
   `refusedMeta` from the current group's receipt so [Recovery Apply](draft-recovery.md#apply) can retry only the
   outstanding edits. `settleRecoveryWrites` records a `missing` target or ignored translation on the receipt, so Apply
   keeps it as skipped work in the draft's retry record (`journalRecovery.ts`).
-- An idle re-base can refresh a send still building its prompt without a lock: its baseline protects changes made
-  meanwhile ([chat pipeline](chat-pipeline.md)).
 
 ### Map merges
 
-- For `CHAT_META_MERGE_KEYS`, use `mergeChatMeta`'s entry protocol. `applyChatResult` emits the same merges from its
-  diff, and `setChatVar` and `setChatVarOf` use it for one `scriptstate` entry.
-- The server validates `toolCalls` and `oocLog` when normalizing chat metadata. It stores the resulting map as a whole
-  without eviction. It refuses an `oocLog` merge past its limit, so the writer prunes first.
-- `src/ts/ooc/oocSession.svelte.ts` owns interactive `oocLog` writes: a new exchange alone, within the
-  [size slack](ooc-session.md#gotchas); the answer as the whole exchange again with the prune removals in one merge; and
-  deletions as removals. It checks each entry with `oocExchangeError` before the merge, since a refused merge refuses
-  the chat's queued work. `oocSegment` is a plain field (`setChatMeta`).
-- The answer's merge carries `ifOocUnanswered`: the server skips it when the stored exchange is gone or already answered
-  (`oocAnswerRefusals`), so the first stored answer wins, and the losing tab rereads with a notice.
-- Memo actions in `MemoPanel.svelte` use `src/ts/chatMemos.ts` to merge by card id. The tab checks individual entries
-  before queuing; the server checks the [combined map](server-resources.md#chat-writes-and-checkpoints). While a window
-  omits memos, the panel disables writes and the writers return `missing` in `ChatMemoWriteResult`, even if the previous
-  revision's cards remain visible. See `saveChatMemo` for recreating a removed card.
-- Two `meta` conditions never coalesce with other ops. `setChatMemoPinned` sends `memoPins`, which changes only the flag
-  of a memo still stored. `setChatMeta`'s `expectFolderId` unsets only the folder the caller saw, for folder deletion in
-  `SideChatList.svelte`.
-- The memo panel reads the current preview and role from `chatMemoSourceLine` and uses the role to name the speaker. A
-  missing source is shown as gone and leaves the card intact.
+- Use `mergeChatMeta` for entries in `CHAT_META_MERGE_KEYS`. `applyChatResult` also emits merges, as do `setChatVar` and
+  `setChatVarOf` for `scriptstate`. The server validates `toolCalls` and `oocLog` without evicting entries.
+- `src/ts/ooc/oocSession.svelte.ts` writes `oocSegment` via `setChatMeta`. It adds a question within the
+  [size slack](ooc-session.md#gotchas), merges the answered exchange with prune removals and removes deleted exchanges.
+  `oocExchangeError` checks each entry first because a refused merge blocks the chat's queued work.
+- `ifOocUnanswered` makes the first stored answer win. The server skips a missing or answered exchange
+  (`oocAnswerRefusals`), and the losing tab rereads with a notice.
+- `MemoPanel.svelte` merges cards by id via `src/ts/chatMemos.ts`. The tab checks each entry and the server checks the
+  [combined map](server-resources.md#chat-writes-and-checkpoints). Omitted memos disable writes (`missing` in
+  `ChatMemoWriteResult`) even with old cards visible. See `saveChatMemo` for recreation.
+- The panel uses `chatMemoSourceLine` for the preview and speaker role. A missing source leaves the card intact.
+- Keep conditional `meta` ops separate. `setChatMemoPinned` sends `memoPins` for flags on surviving cards only.
+  `SideChatList.svelte` passes `expectFolderId` to `setChatMeta` to clear only the folder seen before deletion.
 
 ### Stored translations
 
@@ -133,50 +119,38 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Selection
 
-- Interactive selection uses `ensureChatWindowLoaded`: `chatWindows` on the resource read route returns a byte-bounded
-  tail, total count, absolute start, and older/newer flags. `loadChatWindow` pages adjacent slices or replaces the slice
-  around a message id. It and `ensureChatTailLoaded` send the held body revision (`metaIfNotRevision`): an answer at it
-  omits and keeps the held metadata; one omitting it at another revision is refused (the tail reads again).
-- `chatWindow` describes the held slice: `message` then holds only the rows from `startIndex`. `chatCoordinates` gives
-  the optimistic transcript's coordinates (its comment). `ensureFullChatLoaded` (also the legacy `ensureChatLoaded`) and
-  `loadChats` give plugins, exports and whole-chat writers the complete history. `loadChats` and its readiness check
-  `chatsLoaded` cover only active chats. A whole-chat write or `captureChatBaseline` throws on a windowed chat
-  (`assertCompleteChat`, `sendChat`). Decoded read payloads transfer ownership to the store; unchanged rows retain their
-  identity.
-- Ordinary consumers keep the window: `withRequestChat`, every `requestServer` target (a `cbs` parse hydrates at
-  `parseInLoadedChat`), and the send preflight and job follow (`loadJobTarget` in `serverCommands.ts`). The last two
-  hydrate in full when a tab plugin could run during the job: a plugin getter or `chatOutput` cannot complete a window
-  later, since `canRefreshChat` refuses a copy while `isChatStreamedHere`.
-- A send from a detached older window installs the bounded live tail through `ensureChatTailLoaded`
-  ([chat screen](chat-screen.md#composer-controls)).
-- `readDetachedChatRows` reads a `chatWindows` slice without metadata (`omitAllMeta`) and installs no rows, revision or
-  locks. Suggestions (last 10 rows) and input hooks (`collectTranslatorHistory`'s rule) use held rows when the held tail
-  suffices, else page it from the server tail at one revision, restarting when it moves, and fall back to
-  `ensureFullChatLoaded`.
-- A partial window takes a patch only when every removed row is held and each anchor is held or inserted earlier in the
-  patch (`localWindowPatch`). A checked feed patch that removes the entire held tail while older messages survive
-  retires the removed rows' drafts and requests the surviving tail before advancing the revision.
-- Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat
-  snapshot: an edit or Retry replays the retained ops (`releaseChatRefusal`), and a `gone` capture keeps op layers
-  without a `createSnapshot` (`captureChatConflict`).
-- Writers run `planChatRefusalRelease` before their first mirror write; it refuses with `chatGenerating` when a released
-  op targets a locked message or a snapshot would cover a generating chat. `refusedChatOperations` gives the
-  refused-data banner a JSON of the retained intent, marked as not a complete chat, for a partial, unloaded or recovered
-  chat.
-- Initial windows omit `memos` and `oocLog`. Counts come from `chatMetaCount`; panels hydrate named fields through
-  `ensureChatMetaLoaded` before editing. Omitted fields cannot be submitted as empty replacements. Reads retain pins and
-  check revisions, owner lifetimes and local work before installation. `installRead` commits `noteWindow` atomically
-  before `changed`.
-- Memo and bookmark previews load named rows with `loadChatMessageRows`. A checked patch keeps untouched detached rows
-  and confirmed misses. `isChatMessageMissing` checks the complete transcript or bounded misses from named reads. After
-  a job replaces the window at a new revision, only `heldMessageById`'s preview mode can show prior rows from the same
-  chat while their new read settles.
-- `selectChat` and `loadSelectionPreference` own selection persistence; `selectedChatLoad` drives loading/error/retry
-  ([chat screen](chat-screen.md#chat-screen)). `selectedChatId` and `selectChat` keep the selection on active members
-  (their comments). A trash update that affects the open chat closes it with a notice and runs `syncSelection`.
-- `selectChat` resolves numeric indices against full membership. Convert active-list positions to ids first, as the
-  [plugin index accessors](plugin-data-access.md#gotchas) do with `chatMemberPage`.
-- Opening a chat also requires a selectable owner. See [archived groups](characters-modules.md#archived-groups).
+- `selectChat` selects an active member immediately. Numeric indices address full membership, so convert active
+  positions to ids with `chatMemberPage` first ([plugins](plugin-data-access.md#gotchas)). See
+  [archived groups](characters-modules.md#archived-groups) for owner eligibility.
+- `loadSelectionPreference` reads saved choices at boot. `selectedChatId` falls back to an active member. Trashing the
+  open chat closes it with a notice and runs `syncSelection`. `selectedChatLoad` drives
+  [loading, error and retry](chat-screen.md#chat-screen).
+- `ensureChatWindowLoaded` opens an unloaded member with a byte-bounded `chatWindows` tail. For a loaded chat,
+  `chatWindow` reports missing rows or omitted metadata. Check `chatCoordinates(ref)?.partial` for missing rows alone.
+  `message` starts at `startIndex`, and the total includes optimistic structural edits.
+- Initial windows omit `memos` and `oocLog`. Use `chatMetaCount` for counts and `ensureChatMetaLoaded` before editing.
+  Writers reject edits of omitted maps. `installRead` takes ownership of decoded data and records `noteWindow` before
+  `changed`. `ownChatRead` reuses unchanged rows on replacement.
+- `loadChatWindow` replaces a slice or joins adjacent rows at the same body revision. It and `ensureChatTailLoaded` send
+  `metaIfNotRevision` for the held body, which can lag a trash mark. Only an answer at that revision may omit all
+  metadata. The tail loader retries an overtaken read.
+- For whole-history edits, plugins and exports, call `ensureFullChatLoaded` (legacy `ensureChatLoaded`). `loadChats` and
+  `chatsLoaded` cover all active members including metadata. A window fails `assertCompleteChat` in
+  `captureChatBaseline` and `replaceChat`. `sendChat` rejects incomplete snapshots and `applyChatResult` reports a
+  `target` conflict if the mirror has become a window.
+- `withRequestChat` and `requestServer` use windows. A `cbs` callback loads its target in full at `parseInLoadedChat`.
+  Send preflight and job follow use `loadJobTarget` in `serverCommands.ts`. They load in full when a plugin could run
+  because `canRefreshChat` blocks later full reads during `isChatStreamedHere`, including for getters and `chatOutput`.
+- `readDetachedChatRows` requests `omitAllMeta` and installs no rows, revision or locks. For an empty send from an older
+  window, `sendTail` peeks one row. A send passing the checks installs the bounded tail with `ensureChatTailLoaded`
+  ([composer](chat-screen.md#composer-controls)).
+- Suggestions (last ten rows), input hooks (`collectTranslatorHistory` rules) and RisuAccess `historyPage` prefer held
+  rows. They page detached rows at one revision when needed and can fall back to a full load. Suggestions and input
+  hooks restart on revision changes. The [context meter](chat-screen.md#context-meter) uses `readChatHistoryDigest` for
+  a revision check without paging.
+- Memo and bookmark previews use `loadChatMessageRows`. A checked patch retains untouched detached rows and confirmed
+  misses. `isChatMessageMissing` requires a complete transcript or a cached miss at this revision. After job
+  replacement, only `heldMessageById` in preview mode shows prior rows from the same chat while revalidating.
 
 ### Summaries and refresh
 
@@ -186,23 +160,25 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   tracks only that field, for the readers of a chat's [effective character](persistence.md#character-versions).
   `pinnedActiveChatIds` reads only active membership and pin flags for the
   [health badge](structured-memory/read.md#the-health-badge).
-- A live update reaches `noteRemoteChat` ([chat live updates](live-updates.md#chat-live-updates)); its comment gives
-  what a loaded chat, an unloaded member and a new chat take. The idle refresh does not load an unloaded member.
-- The idle and deferred refreshes (`readChatRefreshes` in `resourceSync.svelte.ts`) read each held window as a window
-  with its omitted metadata (`chatRefreshWindow`, [server reads](server-resources.md#read-budget)): a live tail from its
-  first held row through the newest, a detached older window in place with its named summary beside it. Complete chats
-  are read whole, and so is every chat when a server without `chatWindows` answers 400. `windowRefreshCopy` decides what
-  `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` install.
-- If a cut or checkpoint leaves a detached window past the end of a nonempty chat, the refresh requests its bounded tail
-  once under the same deadline. The original window and revision checks still apply.
-- Whole copies the feed, deferred, job or conflict paths install over a tail window keep it from a surviving first held
-  row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded` completes.
-- The refresh queue in `resourceSync.svelte.ts` reads summary lists for live list updates, for characters a recovery
-  inserted or refreshed (`hydrate`: what the server's list has no room for is discarded with the notice), for characters
-  an acknowledgement showed another writer's chats of (`listRefresh`, keeping a queued reorder), and for idle stale or
-  noticed unloaded chats (`idleSummaryRefreshes`, `settleSummaryRefresh`).
-- `refreshIdleSummaries` reads those idle chats by name (`chatSummaries` entries, `applyNamedChatSummary`) and falls
-  back to the list for an uncertain member or a server that refuses the named read.
+- [Live updates](live-updates.md#chat-live-updates) reach `noteRemoteChat`. A partial window takes a patch only if every
+  removal and anchor fits (`localWindowPatch`). Earlier inserts can supply anchors. A checked feed patch removing the
+  entire held tail retires its drafts and requests surviving older rows before advancing the revision.
+- `readIdleChats` in `resourceSync.svelte.ts` tries named `chatRows` for an eligible manifest. A miss uses
+  `readChatRefreshes` under the same deadline. Job preflight issues its own idle read, while
+  [checkpoint confirmation](chat-checkpoints.md#chat-checkpoints) can join a current feed read.
+- Idle and deferred reads use `chatRefreshWindow` and preserve `omitMeta`. Live tails use `tailFromMessageId`. Detached
+  windows use `fromMessageId` with `startIndex` fallback and a named summary. A cut past the end of a nonempty chat gets
+  one bounded tail retry. Complete chats, missing window answers and HTTP 400 on window reads use
+  [whole reads](server-resources.md#read-budget).
+- `windowRefreshCopy` guards `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` against navigation
+  (`sameSliceView`) and lost metadata. Only idle reads at the held body revision can keep a map hydrated meanwhile.
+  Whole feed, deferred, job and conflict copies preserve a surviving tail anchor (`projectChatTail`). `loadChat` on a
+  loaded member bypasses that projection for explicit full reads.
+- Idle refresh leaves unloaded members unloaded. `refreshIdleSummaries` uses `chatSummaries` (`applyNamedChatSummary`)
+  and falls back to lists for uncertain membership or refused named reads. See `idleSummaryRefreshes` and
+  `settleSummaryRefresh` for notice handling.
+- List reads also cover feed membership, recovery (`hydrate`, discarding excess work with notice) and acknowledgements
+  revealing another writer's chats (`listRefresh`, preserving queued reorders).
 - `installChatTrashState` takes the mark from summaries, whole reads, [sync updates](resource-sync.md#chat-trash-sync),
   and [trash route](chat-checkpoints.md#chat-trash) answers. It ignores older deliveries and requests readback for a
   newer bare revision when needed. `readChatsDetached` and `readChatRefsDetached` carry the mark beside the data so chat
@@ -224,6 +200,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Locks and streaming
 
+- `isChatGenerating` includes locks from the feed and this tab's job socket. Only the latter (`isChatStreamedHere`)
+  block idle reads that could overwrite streamed text. The mirror can refresh while a send is still preparing its
+  prompt. See [send](chat-pipeline.md#send) for job admission.
 - `retireGeneration` releases the generation's feed lock before the feed's own release can arrive on its separate
   socket. [Feed lock installation](live-updates.md#feed-locks) excludes retired generations from every delivery. The tab
   keeps retired ids for the session because even a delayed read can name one. It stores canonical UUIDs as 128-bit
@@ -235,41 +214,41 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Deferral
 
-- A conflict on a chat this tab's job streams into is deferred until the job's locks release (`deferredReloads`,
-  `finishDeferredReload`); `reloadDeferredChats` in `resourceSync.svelte.ts` shows the notice only when a chat was
-  replaced or removed. A group refused for a generating message is not deferred:
-  [generating refusals](resource-sync.md#generating-refusals), `JOB_RETRY_MS`.
+- A conflict requiring replacement during a local stream waits for the job's locks and in-flight work to clear
+  (`deferredReloads`, `finishDeferredReload`). `reloadDeferredChats` in `resourceSync.svelte.ts` reports discarded work.
+  `recoverChatConflicts` handles [generating refusals](resource-sync.md#generating-refusals) (`JOB_RETRY_MS`) and
+  eligible gone-anchor repairs before considering deferral.
 
 ### Job chunks
 
 - Generation updates and hydration share the [by-id index](#by-id-ops). `applyGenerationEvent` describes the separate
   reply-chunk and [chat patch](#job-hydration) recovery paths. `requestReplyResync` holds one `resyncReply` at a time
   until an `accepted` frame or the follow's end.
-- `runServerJob` (`process/serverCommands.ts`) saves and reads a chat it knows is behind (`refreshStaleChat`, true once
-  `isChatBehind` is false) before creating a job, once more when a change or notice arrived meanwhile; a chat still
-  behind goes as it is and the server refuses its old revision ([chat pipeline](chat-pipeline.md)).
+- `runServerJob` calls `prepareServerJob` in `process/serverCommands.ts`. It flushes and calls `refreshStaleChat` up to
+  twice while `isChatBehind`. The server can still refuse an old revision ([send](chat-pipeline.md#send)).
 
 ### Job hydration
 
-- A windowed or unloaded job chat is sent as `chatWindow` events ([job recovery](network-jobs.md#job-recovery)).
-- A job chat's whole `resource` event reaches `hydrateChat` via `applyHydration`, a `chatWindow` reaches
-  `hydrateChatWindow` via `applyWindowHydration`, and a `chatPatch` reaches `hydrateChatPatch`
-  (`network/generationJobs.ts`). Their comments and `resolveJobChatPatch` give the `streamed` and `mismatch` rules; a
-  `mismatch` keeps revision and watermark. Then `requestResync` in `generationJobs.ts` may ask again, with the view the
-  mirror holds then, when the chat is stale and the local hold is clear. The next copy for the job chat clears the
-  request.
-- A `chatWindow` installs into a loaded chat or a pinned unloaded one (`hasChatPin`, a follower that never loaded it)
-  and never replaces a complete chat. A whole job copy over a tail window installs from the first held row on when that
-  row survives (`projectChatTail`), keeping the held window's omitted metadata. The job's remembered hydration is the
-  copy as sent.
-- On `busy` or a whole copy refused for local work, the job socket's `resyncAfterLocalWork` coordinates a resync with
-  `flushResources` and `chatHydrationHold`. See that function's contract and `MAX_RESYNC_WAIT_MS` for retry bounds.
+- `jobChatView` requests whole copies for a complete mirror or plugin-capable job, otherwise a tail.
+  `attachChatRevision` withholds a tail revision for a detached or unloaded chat so it receives a window
+  ([job recovery](network-jobs.md#job-recovery)).
+- In `network/generationJobs.ts`, `applyGenerationEvent` routes `resource` through `applyHydration` to `hydrateChat`,
+  `chatWindow` through `applyWindowHydration` to `hydrateChatWindow`, and `chatPatch` through `applyPatchHydration` to
+  `hydrateChatPatch`. See `resolveJobChatPatch` for `streamed` rows. The callback barrier remembers copies as sent and
+  only the streaming list for patches.
+- A partial copy cannot replace a complete chat. Only a pinned unloaded member (`hasChatPin`) installs rows from a
+  `chatWindow` event. Other unloaded members take revision and summary. A whole job copy over a tail preserves its
+  surviving anchor and omitted fields.
+- A `mismatch` keeps revision and watermark. `requestResync` asks once per outstanding request with the current view
+  when stale and unblocked. The next job chat copy clears it. On `busy` or refused whole copies, `resyncAfterLocalWork`
+  coordinates `flushResources` and `chatHydrationHold` up to `MAX_RESYNC_WAIT_MS`.
 
 ### Callback hydration
 
-- See `jobChannel.ts`'s module header and `readChatForReceipt` for the socket receipt's flush, remembered replay and
-  fenced read through `prepareChatHydrationRefresh`: whole for a complete mirror, else a bounded window, and whole as
-  the last fallback.
+- The `jobChannel.ts` barrier flushes, replays remembered copies and batches missing non-job records and chats.
+  `readChatForReceipt` uses `prepareChatHydrationRefresh` for a fenced read. Only the job chat with a window or no held
+  body requests a bounded window. A missing streaming row gets a second window anchored there. A row still missing or a
+  window mismatch can trigger a whole read.
 
 ### Server memory writes
 
@@ -301,37 +280,34 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ### Last chatted
 
-- See `characterLastChattedAt` for how loaded rows, detached older windows and summaries derive activity from active
-  chats. A detached older window keeps the server summary's tail time (`lastMessageTime`), and plugin copies
-  (`withChatsCopy`) and eviction use it too, not the last held older row.
-- `lastMessagePreview` follows the same sources in `chatSummaryList`: the last held row, a detached window's server
-  preview, or the summary. A loaded chat derives it from its rows at read time with the server's
-  `formatChatMessagePreview` (`shared/chats.ts`), so a local write changes it at once and the saved summary agrees
-  ([server side](server-resources.md#chat-summaries)). Both are summary fields of `ChatEntryMeta` that `ChatListEntry`
-  omits.
-- `loadChatWindow` reads the named summary beside the window. When the answer carries `chatSummaries`, a detached window
-  installs only at the summary's revision. When it omits them, a same-revision page keeps the held activity and preview,
-  and another revision leaves both unknown.
-- `applyPluginCharacter` preserves frozen `lastInteraction` for same-character setters; imports and new characters keep
-  their input.
+- `characterLastChattedAt` and `chatSummaryList` use active chats. Loaded chats supply the last row's time and
+  `formatChatMessagePreview` (`shared/chats.ts`). Unloaded chats supply summaries. Detached windows use the
+  [server summary](server-resources.md#chat-summaries) for both, including on eviction. See `lastMessageTime` and
+  `lastMessagePreview`. `ChatListEntry` omits these activity fields of `ChatEntryMeta`.
+- `loadChatWindow` accepts a detached window only with a matching revision when `chatSummaries` is returned. Without
+  summaries, a same-revision page retains activity and preview. A new revision leaves them unknown.
+- Plugin copies (`withChatsCopy`) derive `lastInteraction` from activity. `applyPluginCharacter` keeps the stored value
+  for same-character setters. Imports and new characters keep their input.
 
 ### Pins and eviction
 
-- See `pinChat`, `pinChats` and `trimLoadedChats` for the pin lifetime and eviction rules. Save cycles in
-  `resourceSync.svelte.ts` and selection changes schedule trimming alongside the chat module's load and release paths.
+- Hold `pinChat` or `pinChats` across awaits and release in `finally`. Pins prevent eviction. Navigation can still
+  replace the slice and character replacement changes `chatOwnerToken`. Before taking a whole snapshot, recheck the
+  owner, `findChat` and `chatWindow`, as `exportChat` in `src/ts/characters.ts` does.
+- `trimLoadedChats` evicts the oldest idle candidates above `MAX_LOADED_CHATS`. Save cycles in `resourceSync.svelte.ts`,
+  selection changes, loads and releases schedule trimming. The background pass can trim noticed chats before a refresh.
 
 ### Message editor drafts
 
-- `messageEditorDrafts.svelte.ts` keeps editor text across remounts, eviction, and partial window shifts
-  (`!chatCoordinates(ref)?.partial`). An open message or stored-translation editor warns if its base changed and keeps
-  its draft until saved, discarded, deleted or reloaded; message drafts record `textExpectation` for
-  [the save](#by-id-ops).
-- Its owner token, `onChatRemoved`, and `onMessagesRemoved` (authoritative `ids` from `applyRemoval`/`installChatPatch`,
-  full-to-tail `survivingIds` from `applyChatHydration`/`applyRemoteChat`) drop drafts only when the character is
-  replaced or the chat or message is actually deleted.
-- [Message editors](chat-transcript.md#message-editors) describes how the transcript, bookmarks, and translation and
-  partial editors share this store. In the store, start at `messageEditorReplyKey`, `openCachedTranslationDraft`, or
-  `openPartialEditorDraft` for reply identity. The [composer journal](draft-recovery.md#composer-api) is separate.
+- `messageEditorDrafts.svelte.ts` keeps tab drafts through remounts, eviction and partial window shifts. Only a complete
+  transcript (`chatCoordinates` with `partial: false`) proves a missing row deleted. A changed base warns the message or
+  stored-translation editor. Message drafts capture `textExpectation` for [save](#by-id-ops).
+- Owner changes and `onChatRemoved` clear affected drafts. `onMessagesRemoved` takes explicit `ids` from `applyRemoval`
+  or `installChatPatch`, or `survivingIds` from whole copies projected to tails by `applyChatHydration` or
+  `applyRemoteChat`.
+- For [editor](chat-transcript.md#message-editors) reply identity, see `messageEditorReplyKey`,
+  `openCachedTranslationDraft` and `openPartialEditorDraft`. The latter two share `MAX_INACTIVE_DRAFTS` per message. The
+  [composer journal](draft-recovery.md#composer-api) is separate.
 
 ## Coupling
 
@@ -341,10 +317,9 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - `Chat.svelte` renders rows again on `chatSaveVersion`. `transformClient.ts` uses `chatInstallVersion` and
   `chatHasUnackedWork` for server transform admission, and `settledRender.svelte.ts` uses `chatHasUnackedWork` and
   `isChatGenerating` to wait for a settled render. See [CBS rendering](cbs-rendering/README.md).
-- `MainMenu.svelte` and `GridCatalog.svelte` build the recent chats list from `chatSummaryList` through
-  `collectRecentChats` in `src/lib/UI/recentChatsProjection.ts`
-  ([UI](ui-theming.md#character-catalog-and-recent-chats)). It reads only held chats and summaries, so a change to
-  either source changes the list.
+- [Recent chats](ui-theming.md#character-catalog-and-recent-chats) use `collectRecentChats` in
+  `src/lib/UI/recentChatsProjection.ts`. `MainMenu.svelte` requests `chatSummaryList` in `live` mode so visible rows and
+  searches read streaming previews without re-sorting. `GridCatalog.svelte` uses snapshot previews.
 - [Chat history](chat-history.md#routes-and-client): `newChatFromCapture` asks the server to restore a capture as a
   fresh chat, and every tab receives it through the live updates as another writer's create. Nothing replaces an
   existing chat from a capture.
@@ -372,22 +347,29 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 
 ## Recipes
 
-- A new chat writer follows [Invariants](#invariants); other recipes are in [chat metadata](chat-metadata.md#recipes)
-  and [persistence](persistence.md#recipes).
+- For a new writer, choose the narrowest [operation](#invariants), check [window coverage](#selection) and
+  [locks](#locks-and-streaming), then test its receipt and conflict paths. For new fields, see
+  [chat metadata](chat-metadata.md#recipes) and [persistence](persistence.md#recipes).
 
 ## Tests
 
-- Focused: `pnpm --silent test:agent chatStore resourceSyncChats resourceSyncRecreation chatMemos`. Checkpoint and trash
-  tests are in [chat checkpoints](chat-checkpoints.md#tests).
-- Loading and editor drafts:
-  `pnpm --silent test:agent chatLazyLoading chatWindowClient resourceSyncLazyChats loreOverridesDraft.fence Chat.draft.test.ts`.
-  Server text expectations and windows are in the [server resource tests](server-resources.md#tests). The
-  [memory tests](memory.md#tests) cover the local lore fence.
+- Run
+  `pnpm --silent test:agent chatStore resourceSyncChats resourceSyncRecreation chatMemos chatLock.svelte networkDeltaClient`.
+  Checkpoint and trash tests are in [chat checkpoints](chat-checkpoints.md#tests).
+- For windows and refreshes run
+  `pnpm --silent test:agent chatLazyLoading chatWindowClient resourceSyncLazyChats resourceSyncLive`. Server text
+  expectations and windows are in the [server resource tests](server-resources.md#tests).
+- For editor drafts run `pnpm --silent test:agent localLoreDraft.fence loreOverridesDraft.fence Chat.draft.test.ts`. See
+  also the [memory tests](memory.md#tests).
 - `src/ts/storage/tests/chatStoreHarness.ts` boots the split chat-store suites with real stores and
   [`StoreBackedServer`](resource-sync.md#tests). The `resourceSyncChats*.test.ts` suites use the same server fixture.
 - `src/ts/storage/tests/editChat.ts` holds the test-only async copy editor `editChat`: pin, full load, baseline,
   `applyChatResult`.
 - `src/ts/storage/tests/chatStoreMock.ts` provides the empty store for UI tests through `createChatStoreMock`.
+- In the same directory, `chatWindowFixture.ts` serves indexed slices and whole reads. Use the real store fixture for
+  anchored refreshes.
+- `observeMessagePositions.ts` counts index builds and lookups in the current module graph.
+- `expectNoChatWork.ts` checks for unsaved work, deferred reloads and idle refreshes without taking them.
 - Slow: `pnpm --silent test:agent --tags-filter=slow src/ts/storage/tests/chatStore*.test.ts resourceSyncHydration`. See
   the [slow-test table](test-harness.md#slow-test-table).
 - `e2e`: `e2e/lazyChats.spec.ts`, lazy loading; `e2e/multiClient.spec.ts`, two clients;
@@ -419,31 +401,25 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   lost create and the summary-list read leaves no order to learn; that refresh ends. Decision: as above.
 - A stored chat row without `fmIndex` is not backfilled: a summary reads `-1`, a whole read can omit it. Decision:
   metatron-only formats are owed no migration ([compatibility rule](persistence.md#invariants)).
-- A callback can fail as `barrier` while the job channel dispatcher loads (`onChannel`): a job's chat event moves
-  `jobMetadata` at once and `rememberJobStreaming` waits on the socket-ordered chain, so a callback from that chain can
-  find metadata newer than its list and is refused. The send ends with its job error (no hook ran; the job's writes
-  stay; a resend works). Decision: a barrier that cannot prove its `streaming` list current fails rather than install an
-  older read that could retire live generations (`jobChannel.ts` `recoverJobChat`).
-- A character this client never persisted (`takeChatWork`'s absent-character sweep, `dropCharacterWork(id, false)`)
-  keeps its parked resends (`parkedResends`) until a same-id re-add, which replays one harmless resend first, or the
-  next boot: no deletion acknowledgement or `forgetCharacter` comes for it. The leak is bounded to that session's
-  resend-bearing chats, whose payloads can be whole chat snapshots. Decision: Found Issues Decisions (owner,
-  2026-11-08).
+- While `onChannel` loads, a chat event can advance `jobMetadata` ahead of the queued `rememberJobStreaming`. A callback
+  seeing an older list fails as `barrier`. The send fails before the hook, leaving job writes intact. Resending works.
+  Decision: `recoverJobChat` in `jobChannel.ts` refuses a stale list that could retire live generations.
+- `takeChatWork` sweeps never-persisted characters via `dropCharacterWork(id, false)`. Without a deletion
+  acknowledgement or `forgetCharacter`, `parkedResends` can retain whole chat snapshots until reboot or a same-id re-add
+  that replays a harmless resend first. Decision: Found Issues Decisions (owner, 2026-11-08).
 - Reroll, unReroll, screenshots, slash commands, the input-hook fallback, 409 recovery (`recoverChatConflicts`) and
-  plugin-capable job follows read the chat whole, and it stays complete until evicted. A live-tail refresh past 2000
-  rows or the read budget installs the newest bounded tail. Decision: Windowed Chat Completion (Limitations).
+  plugin-capable job follows can read whole chats. Recovery can still [retain a tail](#summaries-and-refresh). A
+  live-tail refresh past 2000 rows or the byte budget installs the newest bounded tail. Decision: Windowed Chat
+  Completion (Limitations).
 - The own-save echo of an unloaded chat's list field can ask for a summary-list read. Decision: Found Issues Decisions
   (owner, 2026-11-08).
-- A followed job's generation that never got a `serverGenerations` entry keeps its feed lock past the job's terminal
-  until the feed catches up: its early job copy was refused for local work (an edit, a background plugin's
-  `setChatToIndex`), or the job socket attached after the reply ended. A send or command attempted at that end is
-  refused with `chatGenerating`. A fix would have the terminal name the job's generations. Decision: owner, 2026-11-13
-  (rare, no data lost; reproduced in `/home/codex/review-reports/feed-lock-retire-2026-11-13`).
-- The chat settings panels that patch chat metadata through `setChatMeta`, `setCurrentChatMeta` or `mergeChatMeta`
-  (author's note, bindings, memory and translation preferences, chat variables, memos, rename, folder moves and the
-  like) stay editable while a reply generates, unlike the chat lorebook and the messages. The server does not lock
-  metadata ops for a job, and a change made then does not reach the running reply. Decision: owner, 2026-11-21
-  (found-issues review): a single-field patch needs no lock.
+- A generation missing from `serverGenerations` can keep its feed lock past the followed job's end. Local work may have
+  blocked the first copy, or the socket attached after the reply ended. Sends and commands see `chatGenerating` until
+  the feed catches up. Decision: owner, 2026-11-13 (rare, no data loss,
+  `/home/codex/review-reports/feed-lock-retire-2026-11-13`).
+- The server permits metadata patches during generation. Changes to notes, bindings, preferences, variables, memos,
+  names and folders via `setChatMeta`, `setCurrentChatMeta` or `mergeChatMeta` do not reach the running reply. Chat lore
+  and the generating row have separate fences. Decision: owner, 2026-11-21 (single-field patches).
 
 ### Gotchas
 

@@ -22,9 +22,10 @@
   `trashStats`, `pruneTrash`.
 - `server/src/routes/structuredMemory.ts`: page-tool and import HTTP boundary; `registerStructuredMemoryRoutes` and its
   `page-tools`, `trash/prune`, and `import` contracts.
-- `src/lib/Others/StructuredMemory/PagesTab.svelte`: page-tool controls and lore export; `runTool`, `createPage`,
-  `pruneTrash`, `exportToLore` and `importPackage`. Its section compaction controls are in
-  [page updates](page-updates.md#files).
+- `src/lib/Others/StructuredMemory/PagesTab.svelte` owns the page-tool controls and lore export. Start at `runTool`,
+  `createPage`, `pruneTrash`, `exportToLore` and `importPackage`. See
+  [compaction preview](page-updates.md#compaction-preview) and [the panel](panel.md#pages-timeline-and-threads) for
+  `MemoryEntryList.svelte`.
 - `src/ts/process/structuredMemory.svelte.ts`: tab's tool and package client; `structuredMemoryPageTool`,
   `pruneStructuredMemoryTrash`, `packageFiles`, `importStructuredMemoryPackage`, and `buildStructuredMemoryPackage`.
 
@@ -33,11 +34,11 @@
 ### The page tools route
 
 `runTool` calls `structuredMemoryPageTool` through `POST STRUCTURED_MEMORY_PATH/:characterId/:chatId/page-tools`. The
-route calls `applyPageTool`, checks the flagged pages with `flagUnsupportedSections`, and writes one change set at the
-tab's revision. The tab selects the answered page and rereads contents. Admission follows
-[the edit route](records.md#the-edit-route). The server's `fenced` also refuses a trashed chat with 409 `fenced`. The
-panel makes the controls read-only during a known send, job, task, or rebuild. See [Panel edits](panel.md#panel-edits)
-for draft handling as the fence lifts.
+route calls `applyPageTool`, checks restored pages and merge targets with `flagUnsupportedSections`, and writes one
+change set at the tab's revision. The tab selects the returned page (none after purge) and rereads contents. Admission
+follows [the edit route](records.md#the-edit-route). The server's `fenced` also refuses a trashed chat with 409
+`fenced`. The panel makes the controls read-only during a known send, job, task, or rebuild. See
+[Panel edits](panel.md#panel-edits) for draft handling as the fence lifts.
 
 ### A person's page
 
@@ -57,11 +58,11 @@ provenance is treated.
 
 ### Rename and aliases
 
-`renamedPage` and `aliasedPage` define title and alias admission. Alias editing replaces the list, so it can remove
-names. A merge can leave more aliases than the editor admits. See `renamedPage` for when rename accepts an over-cap
-list. A changed title or alias list sets `namedByUser` without adding a history entry. `closeOverrunNaming` closes a
-naming form whose base the reread changed and keeps its text as a conflicted draft. See
-[What a rebuild keeps](rebuild.md#what-a-rebuild-keeps) for the mark's effect.
+`aliasedPage` replaces the alias list. `renamedPage` removes aliases matching the new title and adds the old title only
+if its `nameKey` (trimmed and lowercased) differs from the new key and no alias retains it. An over-cap list left by a
+merge can stay the same size or shrink on rename. A changed title or alias list sets `namedByUser` without adding a
+history entry. `closeOverrunNaming` closes a naming form whose base the reread changed and keeps its text as a
+conflicted draft. See [What a rebuild keeps](rebuild.md#what-a-rebuild-keeps) for the mark's effect.
 
 ### The trash
 
@@ -79,25 +80,29 @@ own.
 
 ### What a merge or split does to history
 
-`mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
-`revertChange` for refusals. `withHistory` uses [per-target pruning](records.md#state) so the newest blocker for each
-target outlives the changes it blocks.
+`mergedPages` trashes the source and keeps the target. Restoring the source leaves the merge in place. `mergedPages` and
+`splitPages` leave history entries that block earlier reverts by heading, entry id or relationship id. See
+`revertChange` for [refusals](records.md#the-revert-route) and `withHistory` for [per-target pruning](records.md#state).
 
 `remappedEvent` rewrites live page references on merge, including pending targets. Its comment describes which reason
-wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` `subjectPageId` and `holders`, and
-`mergedPages` remaps `scene.placePageId` when merging the linked location. Historical runs and the
-`MemoryEvent.speakerId` restored from legacy group chats keep their original references.
+wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` `subjectPageId` and `holders`.
+`mergedPages` redirects thread participants, scene attendance, `scene.placePageId` and its history
+(`placePageIdBefore`). Historical runs and the `MemoryEvent.speakerId` restored from legacy group chats keep their
+original references.
 
 A merge matches each source section against the first original target section with that heading. Entries match by slot
-and label. Relationships match by target. Both join the first matching row, including rows moved earlier. A distinct
-addition past `sectionsPerPage`, `entriesPerPage` or `relationshipsPerPage` stops the merge before the write.
+and label. Relationships match by target. Both join the first matching row, including rows moved earlier. If either
+character already uses structured relationships, `convertLegacyRelationshipsSection` converts the other's legacy
+standings first. An addition past `sectionsPerPage`, `entriesPerPage` or `relationshipsPerPage` stops the merge before
+the write.
 
 Entry merges preserve evidence and marks and leave `entryId`/`entryBefore` history. Page links to the source remap on
 every live page. Self-links on the target clear. The merge also updates `entryBefore.targetPageId` snapshots on the
 target and other live pages so a later revert cannot reconnect an entry to the trashed source. On linked pages it
-redirects `relationshipBefore` snapshots too, including deleted standings. A branch restores the earlier standing
-against the surviving page. For older merges, `redirectedHistory` in `inherit.ts` follows a merge marker only when the
-same relationship's next snapshot or live row identifies its new target without a gap.
+redirects `relationshipBefore` snapshots too, including deleted standings. Merge markers keep their original target for
+the history view. A branch restores the earlier standing against the surviving page. For older merges,
+`redirectedHistory` in `inherit.ts` follows a merge marker only when the same relationship's next snapshot or live row
+identifies its new target without a gap.
 
 Entries and relationships follow the same conflict rules, including relationships on other pages that now point to the
 same target. A sole locked or user-corrected side wins a text conflict and retains its lock setting. If both or neither
@@ -110,8 +115,9 @@ or a link is absent. A moved relationship or entry keeps its id unless the desti
 moved row and its merge history use a new id, so both rows remain independently editable after restoring and merging a
 source again.
 
-Split can move all entries of any typed page's entry slot and must leave at least one section, relationship group, or
-entry slot on the original page. The editor exposes these slots alongside prose headings.
+`splittableHeadings` includes prose headings, whole entry slots and the whole `relationships` group. Split must leave at
+least one of these on the original page. Events still name that page. The new page inherits its type, context mode and
+grade along with the selected content and aliases.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats
@@ -130,12 +136,14 @@ the memory fence.
    and `importStructuredMemoryPackage`. `packageFiles` owns the tab's ZIP filter and declared Markdown size cap. The
    client sends Markdown to `POST STRUCTURED_MEMORY_PATH/:characterId/:chatId/import`, where the server applies its
    configured `restoreBodyBytes` to the JSON request, including escaping and file paths.
-2. `parseMemoryPackage` owns the grammar, per-record validation, and refusal list. The route returns that list in
-   `StructuredMemoryImportAnswer`. It reads `facts.md` (`MEMORY_PACKAGE_VERSION` 3) while accepting older v1/v2 packages
-   without `facts.md`. The parser admits pages as live and uses `parseRestoredRecords` in `restore.ts`.
-3. Parsing, epoch, fence, maintenance and empty-target checks, and the write at the tab's revision share one synchronous
-   step. A chat with any rows or a pending `chatAdoptionHold`, or files with no admitted records, gets
-   `imported: false`. The route header explains why add-only import is refused.
+2. `parseMemoryPackage` owns the grammar and checks each record through `parseRestoredRecords` in `restore.ts`. Pages
+   import live with empty history. The reader accepts `facts.md` (`MEMORY_PACKAGE_VERSION` 3) and older v1/v2 packages
+   without it. If `threads.md` is absent or unreadable, a readable timeline drops thread closes and transitions and
+   reports `missingThreads`.
+3. Parsing, epoch, fence, maintenance and empty-target checks, and the write share one synchronous step. `holdsRows`
+   checks pages, trash, events, threads, runs and facts. A nonempty target, a pending `chatAdoptionHold` or an empty set
+   of admitted records returns `imported: false`. Otherwise the route writes the admitted records together at the tab's
+   revision. `StructuredMemoryImportAnswer` includes individual refusals even after a successful write.
 
 [Package export](records.md#the-markdown-package) owns the one-revision read and the sparse timeline defaults.
 `renderMemoryTimeline` applies those defaults to the exported copy before the importer checks the event.
@@ -144,10 +152,10 @@ the memory fence.
 
 - The record holds the authoritative `trashedAt` and true type. `recordRow` derives the SQL type column, which `listing`
   uses to separate live and trashed pages without reading the bodies.
-- The tab holds a tool's form state per selected page, and the import report until another chat. The section, add,
-  relationship edit/add, rename, alias, split and new-page forms register as
+- The tab holds a tool's form state per selected page, and the import report until another chat. The section, entry,
+  relationship, fact-add, rename, alias, split and new-page forms register as
   [editor drafts](../ui-theming.md#editor-drafts), so `select` asks before leaving a changed form and a chat change
-  keeps its text. Split allows moving `relationships` as a whole entry when structured relationships are present.
+  keeps its text.
 
 ## Coupling
 
@@ -174,15 +182,15 @@ the memory fence.
   and logs it leaves as written, including what happens when the source is restored, and refuses merges in either
   direction with `MemoryPageToolRefusal("invalid")` when a locked legacy section collides with a slot holding structured
   entries.
-- Purge, merge, and split capture the chat before confirmation and carry it through `runTool`/`sendChange`; navigation
-  never redirects the request to another chat.
+- Purge, merge and split capture the chat before confirmation and carry it through `runTool` and `sendChange`. Merge and
+  split also capture the source page and revision before the prompt.
 
 ## Recipes
 
 - A new page tool: add it to `StructuredMemoryPageTool`, `parseMemoryPageTool`, `pageToolIds`, and `applyPageTool`, and
   give the tab a control that calls `runTool`.
-- A new field holding a page id: classify it as a live reference or a historical one. Extend `remappedEvent` for live
-  event references and the other branches of `mergedPages` for live page or thread references.
+- For a new page id field, decide which live references and rewind snapshots must follow a merge. Check `remappedEvent`,
+  `remapFactsOnMerge`, `mergedPages` and [branch inheritance](lifecycle.md#copies-and-branches).
 - A new package file: render it, read it in `parseMemoryPackage`, bump `MEMORY_PACKAGE_VERSION`, and keep the older
   version importing.
 
@@ -193,7 +201,9 @@ the memory fence.
 - `structured/importPackage.test.ts` reads `server/src/tests/fixtures/memoryPackage.json`, literal rendered files with
   bodies that hold the grammar's own delimiters. It loads `src/ts/process/tests/structuredMemoryPackage.ts` by computed
   path to round-trip files from the client ZIP builder. `src/ts/process/structuredMemory.test.ts` checks that the ZIP
-  matches the fixture and reads files back through `parseMemoryPackage`. `structured/pages.test.ts` covers page tools.
+  matches the fixture and reads files back through `parseMemoryPackage`.
+- `structured/pages.test.ts` covers page tools. `structured/entries.test.ts` and `structured/pageSchemas.test.ts` check
+  merge collisions, links and protected legacy slots.
 - `structured/rebuild.test.ts` and `structured/inherit.test.ts` drive a `reshaped` page through a seed and a branch.
 - `memoryStore.history.test.ts` and `restoreStage.test.ts` drive trash through a checkpoint, a snapshot, and a swap.
 - `memoryStore.test.ts` drives `pruneTrash` and its refusals; `structuredMemoryRoutes.pages.test.ts` drives `trashBytes`
@@ -201,8 +211,10 @@ the memory fence.
 - `src/ts/process/structuredMemory.test.ts` drives the client with `authFetch` scripted, and
   `StructuredMemoryPanel*.test.ts` the controls, with `activateLore` proving the exported entry stays inactive.
 - Focused command:
-  `pnpm --silent test:agent structuredMemory StructuredMemoryPanel.pageTools memoryStore restoreStage structured/pages.test.ts structured/importPackage.test.ts structured/rebuild.test.ts structured/inherit.test.ts`.
-  No matching page-tool or package tests are tagged `slow` or run under `e2e`.
+  `pnpm --silent test:agent structuredMemory StructuredMemoryPanel.pageTools memoryStore restoreStage structured/pages.test.ts structured/entries.test.ts structured/pageSchemas.test.ts structured/importPackage.test.ts structured/rebuild.test.ts structured/inherit.test.ts`.
+  No page-tool or package tests are tagged `slow`.
+- `pnpm --silent test:agent --e2e e2e/structuredMemoryUi.spec.ts` checks Page Trash counts, bytes, confirmation,
+  age-based pruning and emptying.
 - Not tested: real file picking and the zip dialog in a browser.
 
 ## Known Hazards
@@ -216,9 +228,8 @@ Decisions: Structured Memory slice 7d, archive, unless an entry names another.
   types, hides the row. A write there sets the column to the true type and keeps `trashedAt`; after rolling forward that
   page reads as live until a tool writes it, and its detail shows Restore.
 - A receipt keeps the title of its time, so after a rename an older receipt names the old title.
-- Section and relationship edits support explicit addition (including missing standard prose slots on typed pages and
-  free headings on `note`) and non-scene deletion (`sectionDelete`). Reverting a writer-created change still removes
-  only that change through [the revert route](records.md#the-revert-route).
+- Reverting a writer-created change removes only that change. Use [the edit route](records.md#the-edit-route) for
+  explicit additions and deletions.
 - A created page's whole-page `create` entry has no heading, so a rebuild, which keeps the history of marked headings,
   drops it.
 - An older build's rebuild does not read `namedByUser`, so a renamed page with nothing else of a person's on it is

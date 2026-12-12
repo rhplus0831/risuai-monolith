@@ -2,53 +2,34 @@
 
 ## Scope
 
-- Owns:
-  - the chat screen around the transcript: `ChatScreen` and `DefaultChatScreen` layout and the transcript window,
-  - the composers and their Stop, busy and send-key controls,
-  - the context meter,
-  - message jumps and chat navigation,
-  - the greeting row's screen controls,
-  - screenshot export.
-- Paths:
-  - `src/lib/ChatScreens/{ChatScreen,DefaultChatScreen,ClosedChatScreen,ContextMeter,RemoteSendMarker,InputHookPicker,HandoffControls}.svelte`
-  - `src/lib/ChatScreens/{messageJump,chatNav,composerPlaceholder,screenshotSelection,screenshotCapture,screenshotExport}.ts`
-  - `shared/greetings.ts`
-  - Use `pnpm docs:owner <path>` for individual files.
-- Not here:
-  - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
-  - The sidebar, dialogs and layers, editor drafts, GUI primitives, the character catalog and theme →
-    [UI components and theming](ui-theming.md#scope).
-  - The send path → `chat-pipeline.md`.
-  - Chat selection and the held window → [chat store](chat-store.md#selection).
+This guide covers chat layout, the mounted transcript window, composers, Stop and busy states, the context meter,
+message jumps, navigation, greeting controls and screenshot export.
+
+- For row rendering, scrolling and message editors see [chat transcript](chat-transcript.md#scope).
+- For the sidebar, dialogs, editor drafts and themes see [UI components and theming](ui-theming.md#scope).
+- Follow a submitted send in [chat pipeline](chat-pipeline.md#send) and the held window in
+  [chat store](chat-store.md#selection).
 
 ## Files
 
-Look for component contracts in their `<script>` headers and module contracts in file headers or export comments.
-
 ### Chat screen
 
-- `src/lib/ChatScreens/ChatScreen.svelte`: chat layout, custom background, and popup stacking context
-  ([portals](ui-theming.md#dialogs-popovers-and-portals)).
+- `src/lib/ChatScreens/ChatScreen.svelte` selects the layout from the theme and the
+  [effective character](characters-modules.md#character-versions), applies the custom background and isolates the chat's
+  stacking context under [popups](ui-theming.md#dialogs-popovers-and-portals).
 - `src/lib/ChatScreens/DefaultChatScreen.svelte`: home/playground/closed-chat selection, composers and menus, and the
-  transcript window (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
+  [transcript window](#transcript-window) (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
   `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards.
-- `pageHistory` grows the mounted window inside the held slice first. Past its edge it pages the next older or newer
-  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). Each request batches whole scroll steps
-  up to 80 rows or one larger step (at most 2000 rows), subject to the server byte budget. Only one step is revealed at
-  a time. A null `windowEnd` means the last held row. `hasNewerMessages` also checks the slice's newer flag when the
-  screen remounts.
-- Full hydration of a historical slice preserves its mounted end by message id before the row diff. Revealing an
-  existing tail must not unmount a row whose Remove subsequent action is awaiting that load; a new append still returns
-  the window to the tail.
-- `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
-  button.
+- Until the selected chat loads, the screen shows loading or `selectedLoad.error` with `retrySelectedChatLoad`.
+- `src/lib/ChatScreens/ClosedChatScreen.svelte` reopens the last selected chat.
 - `src/lib/ChatScreens/messageJump.ts`: `runMessageJump`. See [Message jumps](#message-jumps).
   `src/lib/ChatScreens/chatNav.ts`: the visible-row lookup, step targets and turn number of
   [Chat navigation](#chat-navigation).
 - `src/lib/ChatScreens/screenshotSelection.ts`: row keys, ranges, and `screenshotSelectionWindow`. See
   [Screenshot export](#screenshot-export) for its callers.
 - `src/lib/ChatScreens/screenshotCapture.ts` (`prepareScreenshotCapture`) prepares fonts and captures rows.
-  `src/lib/ChatScreens/screenshotExport.ts` plans canvas pages and composes downloads.
+  `src/lib/ChatScreens/screenshotExport.ts` plans canvas pages and composes downloads. Vite resolves the image library's
+  resource cache to `src/ts/process/files/htmlToImageDataUrl.ts` ([asset sources](assets.md#asset-sources)).
 - `src/lib/ChatScreens/composerPlaceholder.ts`: main placeholder. `DefaultChatScreen.svelte` owns the Main, Translation,
   and Draft textareas. `createComposer` in `src/ts/process/composerDrafts.svelte.ts` owns text and files.
   `src/ts/process/inputTranslation.svelte.ts` owns translation and key routing. See `bindingIncomplete` for the
@@ -70,6 +51,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   meter is off.
 - The popover's `loreBudgetWarnOff` toggle also controls the chat's lore budget send stop
   ([chat pipeline](chat-pipeline.md#send)). Its memory switch shares `setChatMemoryEnabled` with the sidebar.
+- Opening the popover on a Structured Memory report reads titles with `readStructuredMemoryContents`
+  (`omitWriter: true`). The meter and Preview share
+  [MemoryManifest](structured-memory/read.md#page-selection-and-slot-reports).
 
 ## Flows
 
@@ -79,7 +63,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   triggers (`v2GetFirstMessage`), regex `repeatBack`, the HTML export, branch view and HypaV3 modal
   (`src/ts/characters.ts`, `src/ts/gui/branches.ts`, `src/lib/Others/HypaV3Modal/utils.ts`) resolve it through
   `shared/greetings.ts`. The screen uses `greetingText` for the row and `greetingIndex`, `nextGreetingIndex`, and
-  `previousGreetingIndex` for navigation.
+  `previousGreetingIndex` for navigation. On a pinned chat the arrows require the resolved snapshot, even while the
+  screen displays the main card as a fallback.
 - The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
   `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
   ([server generation](server-generation.md#prompt-job-execution)).
@@ -87,6 +72,21 @@ Look for component contracts in their `<script>` headers and module contracts in
   `DefaultChatScreen` remembers the pin and displayed character together. Dismissing the main card's fallback notes
   while a snapshot loads or is unavailable leaves the notes visible when the snapshot arrives or the user switches to an
   unpinned chat.
+
+### Transcript window
+
+- `loadPages` counts messages to render. The initial size and scroll step come from `shared/chatLoadPages.ts`. A null
+  `windowEnd` means the last **held** row. `hasNewerMessages` also checks `chatWindow(ref)?.hasNewer` so the
+  latest-message button works after a remount in an older slice.
+- `pageHistory` reveals one step inside the held slice first. At its edge, `loadChatWindow` requests older or newer rows
+  in whole steps up to 80 rows or one larger step (at most 2000 rows), subject to the server byte budget.
+  `navigationGeneration` discards a late read after a jump or screen change.
+- `Chats` reports `revealing` and `holding` to the screen. Opening suppresses scroll paging, and held rows block older
+  paging. On a nonempty chat, `holdGreeting` keeps the greeting and creator notes out of layout during either wait
+  except for jumps and screenshots. See [transcript flows](chat-transcript.md#flows).
+- `observedTranscript` preserves the reader's end by message id when a refresh, job copy or full load replaces a
+  detached slice. A full load must keep a row mounted while its Remove subsequent action awaits that load. A new append
+  on the live tail clears `windowEnd`.
 
 ### Composer controls
 
@@ -102,28 +102,30 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Restoring a journaled send checks its user message id through `loadChatMessageRows` and `heldMessageById`. An
   unavailable read keeps the draft and retry id. Attachment previews share the bounded `getInlayObjectUrl` cache and
   leave missing files removable.
-- A send from a detached older window (`chatWindow(...).hasNewer`) goes through `sendTail` after a checked flush. Its
-  `peek` reads only the last stored row for an empty Send, so a refusal, a declined _says nothing_ or a Draft hook
-  leaves the reader's window. Its `install` puts the bounded live tail in place (`ensureChatTailLoaded`,
-  [selection](chat-store.md#selection)) just before a send consumes its input, and the transcript follows it
-  (`followSendTail`). `sendMain`, `sendDraftMessage` and `sendChatMain` give the order and the rechecks on that tail.
-- When a refresh or job copy replaces a detached window's rows, `observedTranscript` keeps the reader's end on its
-  message by id.
-- Empty Send rechecks the same submission after the placeholder prompt or a change in the tail. Text, commands and
-  attachments added during the wait belong to the next send.
+- From a detached window (`chatWindow(...).hasNewer`), `sendTail` checks the flush. For empty Send its `peek` reads only
+  the last stored row. An early refusal, a declined _says nothing_ or a Draft hook leaves the window in place. Before
+  consuming input, `install` loads the [bounded tail](chat-store.md#selection) with `ensureChatTailLoaded` and
+  `followSendTail` follows it. See `sendMain`, `sendDraftMessage` and `sendChatMain` for rechecks.
+- After the placeholder prompt or a change in whether the tail calls for the placeholder, empty Send rechecks the same
+  submission. Text, commands and attachments added during the wait belong to the next send.
 - Send Draft captures the main, Draft and translation fields and the ordered attachment list before loading a pinned
   character version or installing the tail. Each wait rechecks `displayGeneration`. Closing and reopening the same chat
   cancels the pending send. Only fields that still match the captured values clear on submission.
-- Empty Continue targets the latest eligible reply (`continueTurn` in `shared/eligibleHistory.ts`). It skips comments
-  including branch links and disabled rows, stops at a history reset and stays unavailable after a user turn.
+- The side menu's `canContinue` requires a live tail with at least two held rows. Empty Continue targets the latest
+  eligible reply in that tail (`continueTurn` in `shared/eligibleHistory.ts`). It skips comments including branch links
+  and disabled rows, stops at a history reset and stays unavailable after a user turn. With input or files the menu
+  checks the physical last row and the job continues the new input.
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
   Draft Enter opens setup only when `draftSendDisabled` is false.
-- The main, Draft and translation key handlers take `resolveSendKeyMode(settings.ui, isMobileDevice())` from
-  `shared/database.ts`. `isMobileDevice` also counts a coarse pointer, so a touch screen uses the mobile send key. The
-  handlers belong to `src/ts/process/inputTranslation.svelte.ts`
-  ([chat pipeline](chat-pipeline.md#composer-and-drafts)).
+- All three boxes use `handleComposerKeydown` with `resolveSendKeyMode` from `shared/database.ts`. `isMobileDevice`
+  selects the mobile shortcut for a mobile platform or a coarse primary pointer, regardless of viewport width. See
+  [composer shortcuts and translation](chat-pipeline.md#composer-and-drafts).
+- Send from the main or translation box uses `sendTranslated`. Like `sendContinue`, it goes through `submitTranslated`
+  and waits for pending reverse translation. Before `sendMain`, the callback rechecks the display, owner, binding,
+  character version, hook, Draft text, files and Continue eligibility. A suggestion's immediate send uses `send`
+  directly. The Draft shortcut and button call `sendDraftMessage`.
 
 ### Message jumps
 
@@ -145,9 +147,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   and clears `windowEnd`.
 - Prev, Next and Turn address positions in the whole chat (`totalMessages` from `chatWindow`). A target outside the held
   slice loads a slice of at most 200 rows around it through `loadChatWindow`. Turn asks through `alertInput`.
-- `navAnchor` records the row the last move reached, so the next step continues from it. A scroll of 2 px or more, a
-  changed slice, or a failed move clears it, and steps fall back to the row nearest the viewport's top
-  (`findVisibleMessageIndex` reads the rows' `data-chat-index`).
+- `navAnchor` records the row the last move reached. The next step reuses it only for the same chat and owner, slice
+  start and size, visible index and less than 2 px of scroll. Otherwise `findVisibleMessageIndex` reads
+  `data-chat-index` on the visible row nearest the viewport's top.
 
 ### Screenshot export
 
@@ -167,11 +169,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ## State
 
-- The context meter reads the newest valid `generationInfo.context` (`shared/contextReport.ts`), with a fallback to
-  legacy counts; a window that cannot prove the newest report shows it as not loaded
-  ([chat pipeline](chat-pipeline.md#gotchas)). The occupied share includes the report's separate `toolSchemas` and
-  `interceptions` costs. `estimateBasis` does not track edits to Request Rules, so the meter shows their cost once a new
-  report arrives.
+- The context meter reads the newest valid `generationInfo.context` (`shared/contextReport.ts`) on a live tail. Only a
+  complete chat can fall back to legacy counts. A detached window or partial tail without a report shows “not loaded”.
+  The occupied share includes the report's separate `toolSchemas` and `interceptions` costs. `estimateBasis` does not
+  track edits to Request Rules, so the meter shows their cost once a new report arrives.
 - A draft on a partial tail needs the digest of history before the last reply. Unless the held rows contain an
   `allBefore` cutoff, `readChatHistoryDigest` requests it at the held revision through
   [chatRows](server-resources.md#read-budget). The meter reuses the answer as the draft changes and hides the estimate
@@ -211,24 +212,22 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Focused: `pnpm --silent test:agent src/lib/ChatScreens`, plus
   `src/ts/{messageSearch,chatLoadPages,screenshotCaptureCache}.test.ts` for the logic outside that folder.
 - `slow`: none in this guide's paths.
-- `e2e` for the chat screen: `e2e/chatBinding.spec.ts` (incomplete-binding mark, composer placeholder and readonly
-  state, setup dialog), `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (per-chat Stop and stages),
-  `e2e/refusedData.spec.ts` (refused chat badge and banner export), `e2e/multiClientGeneration.spec.ts` (Continue before
-  a branch link, including the streamed reply in a second tab).
+- Browser tests include `e2e/chatBinding.spec.ts` (incomplete binding, placeholder, read-only composer and setup),
+  `e2e/openChat.spec.ts` (closed chat), `e2e/perChatSends.spec.ts` (Stop and stages), `e2e/refusedData.spec.ts` (refusal
+  badge and export) and `e2e/multiClientGeneration.spec.ts` (Continue before a branch link across tabs).
+- `e2e/welcomeAndChatSettings.spec.ts` covers Enter and the translation box. `e2e/transformAndWindowedSeam.spec.ts`
+  covers detached Send and the unloaded report. `e2e/structuredMemoryUi.spec.ts` checks the meter's manifest.
 - `src/lib/ChatScreens/tests/contextMeterHarness.ts` mounts the meter for the three `ContextMeter*.svelte.test.ts`
-  suites, installs fake timers, and stubs the chip's rectangle (happy-dom has no layout). Each suite mocks `authFetch`
-  for the count route: each count is one request the test answers when it chooses, so fake timers and deferred answers
-  drive the debounce and the races.
+  suites, installs fake timers and stubs the chip's rectangle (happy-dom has no layout). The lookahead suite defers
+  `authFetch` answers for count and history checks. The memory suite controls title reads.
 - `DefaultChatScreen.controls.test.ts` and `DefaultChatScreen.foreignProgress.test.ts` mock the screen's children. The
   controls and `DefaultChatScreen.drafts.test.ts` suites cover sends from a detached window. `tests/ChatsStub.svelte`
   supplies the transcript's follow, reveal, and hold interfaces.
 - `screenshotExport.test.ts` fakes canvases (happy-dom has no 2D context), counting sizes, draws, and releases.
 - `DefaultChatScreen.screenshot.test.ts` uses `tests/ChatsStub.svelte` to supply newest-first `.risu-chat` rows and
   mocks the export plan and capture.
-- `DefaultChatScreen.controls.test.ts` covers a requested jump from a partial window, including read failures and a
-  missing target. `messageJump.test.ts` drives the helper.
-- `DefaultChatScreen.controls.test.ts` mounts `CreatorQuote` to check dismissal on the main card and on pinned chats
-  with loading, failed, missing and loaded snapshots.
+- The controls suite mounts `CreatorQuote` for the main card and pinned snapshots and checks jumps from a partial
+  window, including read failures and a missing target. `messageJump.test.ts` drives the helper.
 - Not tested in the browser: screenshot failure and cancellation scroll restoration, the notice for partial downloads,
   and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
   clearing on cancellation before any downloads.
@@ -243,8 +242,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   SVG, and decoded-image garbage that the browser reclaims lazily. Per-page releases do not bound this peak; reducing
   copied custom properties needs pixel comparisons. Decision: measured miss recorded 2026-11-09
   ([audit](../reports/measurements/client/screenshot-memory-2026-11-09.md)).
-- From a detached older window the side menu's Continue stays disabled (`canContinue`), and reroll, unReroll,
-  screenshots and slash commands load the whole chat. Decision: Windowed Chat Completion (Limitations).
+- In a detached window Continue stays disabled (`canContinue`). Reroll, `unReroll`, screenshots and recognized
+  [slash commands](chat-pipeline.md#slash-commands-and-search) except the retired `/multisend` load the whole chat.
+  Decision: Windowed Chat Completion (Limitations).
 
 ### Gotchas
 

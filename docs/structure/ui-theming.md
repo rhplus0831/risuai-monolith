@@ -2,30 +2,15 @@
 
 ## Scope
 
-- Owns:
-  - the sidebar,
-  - the character catalog's sort, favorites and row menu, and the recent chats list,
-  - per-device folder fold state,
-  - the reusable GUI primitives,
-  - popups and portals,
-  - theme colors and CSS tokens,
-  - GUI sizing, tooltip, and longpress actions,
-  - chat branches.
-- Paths:
-  - `src/lib/ChatScreens/`, `src/lib/SideBars/`, `src/lib/Others/`, and `src/lib/UI/` have UI and feature-specific
-    owners. Use `pnpm docs:owner <path>` for individual files.
-  - `src/lib/Mobile/*`
-  - `src/lib/Playground/PlaygroundMenu.svelte`
-  - `src/styles.css`
-  - `src/ts/gui/*`, except `codearea/`
-- Not here:
-  - [The chat screen](chat-screen.md#scope): layout, composers, the context meter, message jumps, chat navigation and
-    screenshot export.
-  - [Transcript rows, scrolling, the message row and its editors](chat-transcript.md#scope).
-  - Screen selection in `App.svelte` → `app-shell.md`.
-  - Settings pages → `settings-i18n.md`.
-  - Markdown/HTML rendering internals → [message rendering](cbs-rendering/display.md).
-  - The send path → `chat-pipeline.md`.
+This guide covers the sidebar, character catalog, recent chats, folder folding, branches, automatic suggestions,
+dialogs, editor drafts, GUI primitives, gestures, sizing and themes. See `src/ts/gui/`, `src/styles.css`,
+`src/lib/Mobile/` and `src/lib/Playground/PlaygroundMenu.svelte`. Use `pnpm docs:owner <path>` within the shared
+`src/lib/{ChatScreens,SideBars,Others,UI}/` directories.
+
+- See [app shell](app-shell.md) for screen selection and Escape order and [settings](settings-i18n.md) for pages.
+- Follow [chat screen](chat-screen.md) for layout, composers, the context meter and navigation,
+  [transcript](chat-transcript.md) for rows, scrolling and message editors, [rendering](cbs-rendering/display.md) for
+  Markdown and HTML, and [chat pipeline](chat-pipeline.md) for sends.
 
 ## Files
 
@@ -60,9 +45,11 @@ Look for component contracts in their `<script>` headers and module contracts in
   chat's `streamingEntry` to clear before counting held messages so it sends no growing reply prefixes to the tokenizer.
 - `src/lib/SideBars/Toggles.svelte` owns per-chat prompt toggles. Its select and text controls fill the remaining row
   width and wrap below long labels.
-- `src/ts/gui/branches.ts` (`getChatBranches`): the character's active chats as a greeting and message tree. The sidebar
-  opens the view in `src/lib/Others/AlertComp.svelte`, which pins the chats before loading and releases them when the
-  view closes.
+- `src/ts/gui/branches.ts` builds a greeting and message tree with `getChatBranches`. The sidebar opens it in
+  `src/lib/Others/AlertComp.svelte`, which pins the character's chats until close. `branchesReady` waits for all active
+  chats to be loaded in full. `chatInstallVersion` and each chat's
+  [effective greeting](persistence.md#character-versions) trigger rebuilds on stored changes and snapshot arrival
+  without rebuilding on each stream chunk.
 
 ### Dialogs, popovers, and portals
 
@@ -78,11 +65,9 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/ts/gui/dialogLayers.ts`: `topBindingLayer` names the topmost open popup editor, picker, or chat dialog, and
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.
-- `src/ts/gui/backdropDismiss.ts`: `{@attach backdropDismiss(close)}` on a backdrop closes the dialog only when the
-  press began and ended on the backdrop itself. Dragging a text selection out of the panel sends the click to the
-  backdrop as the common ancestor of press and release. With pointer capture, even a touch released inside the panel can
-  send both `pointerup` and `click` to the backdrop, so the helper checks `elementFromPoint` at release. A backdrop that
-  is a sibling under the panel, as in `InputHookPicker`, needs no helper.
+- On a backdrop containing the panel, use `{@attach backdropDismiss(close)}` from `src/ts/gui/backdropDismiss.ts`. It
+  requires both press and release on the backdrop, checking `elementFromPoint` under pointer capture so dragging a text
+  selection out of the panel keeps it open. A sibling backdrop like `InputHookPicker`'s needs no helper.
 - `dialogLayerZ` holds the layer values. `PopupEditor`, `AlertComp` (through `alertLayerZIndex`) and
   `UnsavedEditorDrafts` read it; other components own their z-index classes, and the terminal notice is a modal dialog
   in the top layer. `alertLayerZIndex` lifts an alert above an open popup editor unless that alert is the editor's
@@ -119,6 +104,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `startPopupEditorSession` returns a handle whose `closed` settles with a `PopupResult` reason: `accept`, `invalidate`,
   `unmount`, or `supersede`. Only an accepted, writable result may write back (`canApplyPopupEditorResult`). Each
   session registers an [editor draft](#editor-drafts), so other closes keep changed text.
+- `PopupEditor` imports `src/lib/Others/MonacoEditor.svelte` only when the device chooses Monaco. Keep
+  `editContext: false` for the textarea input and [global hotkeys](app-shell.md#hotkeys-and-observers). Language and
+  theme are set at mount. The editor follows the session's `readonly` through `readOnly`, so a lock can change while the
+  popup stays open. CBS runs in the popup preview. Monaco has no CBS language support.
 - HypaV3 modal/progress UI is chat-specific; its data and task fences belong to [memory](memory.md).
 
 ### Editor drafts
@@ -136,15 +125,18 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ### GUI primitives
 
-- `src/lib/UI/GUI/SelectInput.svelte` (`risu-select`), `src/lib/UI/GUI/SliderInput.svelte`,
-  `src/lib/UI/GUI/OptionalInput.svelte`, `src/lib/UI/GUI/SegmentedControl.svelte`,
-  `src/lib/UI/GUI/TextAreaResizable.svelte`: each one's rules are its header.
+- `src/lib/UI/GUI/SelectInput.svelte` (`risu-select`) reads a missing value as null to avoid selecting and saving the
+  first option on mount. `src/lib/UI/GUI/CheckInput.svelte` reads a missing value as false without writing it. A user
+  change writes and notifies once.
+- See the component headers for `src/lib/UI/GUI/SliderInput.svelte`, `src/lib/UI/GUI/OptionalInput.svelte`,
+  `src/lib/UI/GUI/SegmentedControl.svelte` and `src/lib/UI/GUI/TextAreaResizable.svelte`.
+- `src/lib/UI/GUI/SecretInput.svelte` shows [credential status](llm-credentials.md#credentials) and drops the
+  replacement draft when the kind or path changes. `src/lib/UI/GUI/TextInput.svelte`'s `secret` prop marks even a
+  visible field with `data-plugin-secret`.
 - `src/lib/UI/GUI/Alert.svelte`: inline status box with an `actions` snippet. Its header has the color and `role` rules.
   Dialogs stay with `src/ts/alert.ts`.
 - `src/lib/UI/GUI/NumberInput.svelte`: see `editing` and `seen` for the binding rules when a setter refuses an entry.
   Adopting a distinct outside value resets the displayed draft and its comparison baseline.
-- `src/lib/UI/GUI/CheckInput.svelte` reads an absent value as false without writing through its setter on mount; user
-  changes still write and notify once per change.
 - `src/lib/UI/GUI/MultiLangDisplay.svelte` skips blank translations. A new value or UI language resets the choice to the
   UI language, English, the free text (`xx`), or the first available translation, in that order.
 - `src/lib/UI/GUI/MultiLangInput.svelte` commits to `value` only on user text input, resyncs on `value` and
@@ -194,20 +186,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
 - `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
   [unconfirmed-save warning](resource-sync.md#state).
-- `src/lib/ChatScreens/Suggestion.svelte` records each chat's prompt inputs (last ten rows, character and persona names,
-  bound prompt and submodel) across remounts when it sees a `localSends` reservation begin. Without that record it
-  clears suggestions at the start. At the end, unchanged inputs cost no write or request. Changed inputs clear any
-  remaining list and request suggestions.
-- The [server runner](server-generation.md#prompt-job-execution) clears stored suggestions in the same write that
-  appends the input or reply, even if the sending tab closes. A tab observing the job through the
-  [generation badge](chat-pipeline.md#state) waits for completion and any pending chat refresh before requesting
-  suggestions. A request interrupted by that job is queued for the same chat.
-- Both suggestion prompt formats omit paired `<Thoughts>` blocks while retaining the original rows for comparison.
-  `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries change, the
-  strip translates the options separately. Each button sends the original text.
-- A suggestion answer survives a stored translation or memory save when the prompt inputs and stored list still match.
-  For a detached tail, a revision change requires a fresh [row read](chat-store.md#selection). Switching chats cancels
-  the request and queues it for the same owner across remounts. Returning to an empty list consumes the request once.
+- `src/lib/ChatScreens/Suggestion.svelte` owns the [automatic suggestions](#automatic-suggestions) strip.
 
 ### Character catalog and recent chats
 
@@ -232,12 +211,12 @@ Look for component contracts in their `<script>` headers and module contracts in
   [character versions](characters-modules.md#character-versions).
 - `src/lib/UI/recentChatsProjection.ts` (`collectRecentChats`) projects chat summaries (`chatSummaryList`) and never
   loads a conversation. It skips trashed characters and chats, archived groups, the playground, and chats without a
-  positive `lastMessageAt`, and sorts newest first. The preview is the summary's `lastMessagePreview`
-  ([last chatted](chat-store.md#last-chatted)).
+  positive `lastMessageAt`, and sorts newest first. The catalog takes a snapshot of `lastMessagePreview`.
+  [Home](app-shell.md#home-screen) uses `chatSummaryList(chaId, "live")` so streamed text updates the visible rows and
+  search without sorting the list again. See [last chatted](chat-store.md#last-chatted).
 - `src/lib/UI/RecentChatsList.svelte` filters the projected rows once (`filterRecentChats`) for its own search box or
   the caller's `searchQuery` before applying the collapsed limit. Rows open through `openPinnedChat`. Callers pass
-  status maps built with `src/lib/SideBars/chatStatus.ts`. Home ([app shell](app-shell.md#home-screen)) and the
-  catalog's Recent tab mount it.
+  status maps built with `src/lib/SideBars/chatStatus.ts`.
 
 ### Theme
 
@@ -256,11 +235,13 @@ Look for component contracts in their `<script>` headers and module contracts in
 
 ### Sidebar actions
 
-- Row buttons stop click propagation to the row's open handler. `chatOptions` selects a copied chat without opening it.
-  It pins the source while loading it. A full copy loads the entire chat for `createInheritingChat`. A settings-only
-  copy reads [settings](chat-metadata.md#chat-fields) from the [chat window](chat-store.md#selection) and passes them to
-  `createChat`, which clones them.
-- Chat history opens for the captured row only if it is still active after the options dialog.
+- Row buttons stop click propagation to the row's open handler. `chatOptions` captures the row before the dialog and
+  rechecks active membership before opening settings, checkpoints or history. Both copy actions pin the source while
+  loading and select the copy without opening it.
+- A full copy loads the entire chat for `createInheritingChat`. A settings-only copy reads
+  [settings](chat-metadata.md#chat-fields) from the [chat window](chat-store.md#selection) with
+  `ensureChatWindowLoaded`. `chatSettingsCopy` picks the fields for `createChat`, which clones them. Both copies omit
+  the sidebar pin (`pinned`) and keep the source's card selection (`characterVersionId`).
 - Restore acts without confirmation. Delete forever and Empty trash ask once. `emptyTrash` captures refs and
   [trash tokens](chat-checkpoints.md#chat-trash) before asking, for the entire character's trash regardless of filter.
   It reports a combined failure list. Both confirmations warn that earlier history captures can remain. Folder deletion
@@ -268,14 +249,32 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `ChatCheckpointsDialog.svelte` closes with a notice when its chat is trashed. Its Save, Load, Rename and Delete
   actions recheck the captured chat after their prompt (`stillHere`); one that stops there reads no list (`act`).
 
+### Automatic suggestions
+
+- On a `localSends` reservation, `Suggestion.svelte` snapshots `suggestionInputs` across remounts when possible. These
+  are the last ten rows, the effective character and persona names, binding IDs, prompt and submodel. Without a snapshot
+  it clears stored suggestions on load or at the start. At the end, changed or unreadable inputs or a stale chat clear
+  the list. An unchanged, nonempty list costs no write or request.
+- The [server runner](server-generation.md#prompt-job-execution) clears stored suggestions in the same write that
+  appends the input or reply, even if the sending tab closes. A tab observing the job through the
+  [generation badge](chat-pipeline.md#state) waits for completion and any pending chat refresh before requesting
+  suggestions. A request interrupted by that job or a chat switch queues once for the same owner across remounts.
+- `requestSuggestions` pins the chat through the answer. When `heldTail` lacks rows, it tries a
+  [detached read](chat-store.md#selection) before a full load. A translation or memory save can advance the revision
+  without invalidating the inputs or stored list. Verifying an answer after a revision change re-reads a detached tail
+  and never forces a full load.
+- Both prompt formats omit paired `<Thoughts>` blocks while retaining the original rows for comparison.
+  `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries change, the
+  strip translates options separately. The send button uses the original text.
+
 ### Display settings
 
 - Theme: a remote `ui` record (`watchRemoteRecords`), an applied `ui` recovery draft (`applyRecoveryDraft`), and a
   plugin database write of a `ui` field (`applyPluginKey`) call `applyDisplaySettings`; the display settings and the
   plugin theme APIs call the applier they change. Every color-scheme writer also calls `updateTextThemeAndCSS`, whose
   font colors follow the scheme's `type`.
-- `updateGuisize` applies Height Mode at boot, on local changes to `adv.heightMode` and on display refreshes. Normal
-  clears the inline `--risu-height-size` so the stylesheet controls the page height.
+- `updateGuisize` applies `settings.ui.heightMode` at boot, on edits to the `adv.heightMode` control in Display settings
+  and on display refreshes. Normal clears the inline `--risu-height-size` so the stylesheet sets the height.
 
 ## State
 
@@ -337,11 +336,10 @@ Look for component contracts in their `<script>` headers and module contracts in
     [literal CBS values and owner-authored styles](cbs-rendering/display.md#invariants). Ordinary prompt CBS keeps raw
     values. `renderGuiHtmlPart` whitelists tags and keeps link targets starting with `https`.
   - Preserve [safe boot's CSS switch](app-shell.md#safe-boot) for `CustomCSSStore` and the `customHTML` row theme.
-- For new lists that can change while an input has focus, key rows by entry and bind through guarded getter/setters;
-  never bind `list[i]` in an unkeyed `#each`. Chrome fires `change` on a focused, edited control while removing it, and
-  an index binding then resolves the new row at that index. Existing `CharConfig` and `ModuleMenu` index-addressed name
-  rows release focus on owner or outside row replacement; `LoreBookList` guards keyed rows by live-list membership. See
-  [characters and modules](lorebook-editor.md#lorebook-rows-and-writers).
+- Key editable lists by entry and bind through guarded getters and setters. Chrome fires `change` when removing a
+  focused, edited control. Binding `list[i]` in an unkeyed `#each` can then write to the new row at that index.
+  `CharConfig` and `ModuleMenu` [release name focus](characters-modules.md#asset-list-rows) on owner or outside row
+  replacement. `LoreBookList` [checks live-list membership](lorebook-editor.md#lorebook-rows-and-writers).
 - Runes and legacy stores are mixed: `$state`/`$derived`/`$props`/`$bindable`/snippets alongside `writable` stores,
   `.subscribe`, `createEventDispatcher`, and `on:save`. Match the local component.
 - Primitive prop convention: an `interface Props`, destructured with `$props()`, `$bindable()` for mutable values,
@@ -356,10 +354,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Add a popup or portal: follow the nearest pattern in [Dialogs, popovers, and portals](#dialogs-popovers-and-portals).
   Use the caller's state for a local popover or a shared store when the trigger and app-mounted host need one. Clean up
   mounts and listeners.
-- Add a palette color: add a root variable and `@theme` token in `src/styles.css`, then update `ColorScheme` in
-  `shared/settings.ts`, `defaultColorScheme` in `shared/colorScheme.ts`, the presets and the applier in
-  `src/ts/gui/colorscheme.ts`, and the custom editor and import validator. A fixed shade needs only the root variable
-  and `@theme` token.
+- For a palette color, add a root variable and `@theme` token in `src/styles.css`, then update `ColorScheme` in
+  `shared/settings.ts`, `defaultColorScheme` in `shared/colorScheme.ts`, the presets, `importColorScheme` and the
+  applier in `src/ts/gui/colorscheme.ts`, and `src/lib/Setting/Pages/Display/CustomColorSchemeEditor.svelte`. A fixed
+  shade needs only the root variable and `@theme` token.
 
 ## Tests
 
@@ -368,13 +366,19 @@ Look for component contracts in their `<script>` headers and module contracts in
   plus `src/ts/{tokenCountField,stores.popupEditorSession}.test.ts` for the logic outside those folders
   (`src/lib/UI/GUI/MultiLangInput.test.ts` covers `MultiLangInput` resyncing, tab pruning, and `+` filtering).
 - `slow`: none in this guide's paths.
-- `e2e` for the sidebar and settings: `e2e/personaBinding.spec.ts` (binding panel and Chat Settings dialog),
-  `e2e/readersCharacters.spec.ts` (sidebar folder menu stays addressed while the order changes),
-  `e2e/welcomeAndChatSettings.spec.ts` (catalog and home icons, chat screen settings).
+- Run browser specs by path with `pnpm --silent test:agent --e2e <spec>`. `e2e/personaBinding.spec.ts` covers the
+  binding panel and Chat Settings dialog, `e2e/readersCharacters.spec.ts` covers sidebar folders and character
+  selection, and `e2e/welcomeAndChatSettings.spec.ts` covers icons and chat settings.
+- `e2e/stage5Features.spec.ts` exercises folder persistence, catalog sort and favorites, menu duplication and Recent
+  Chats preview, status, search and navigation. `e2e/chatHistoryAndTrash.spec.ts` covers restoring a trashed chat.
+- `e2e/perChatSends.spec.ts` checks suggestions in concurrent chats. `e2e/oocSession.spec.ts` covers OOC streaming,
+  switching chats and Stop. `e2e/transformAndWindowedSeam.spec.ts` covers unloaded OOC and DevTool data.
 - `e2e` for layers: `e2e/popupEditorLayers.spec.ts` (popup editor and alert stacking, Escape ownership, a press dragged
   out over the backdrop). `backdropDismiss.test.ts` covers the helper; tests press with `press` from
   `src/ts/tests/pointerPress.ts`.
 - `installFlatDatabase.ts` ([persistence](persistence.md#tests)) gives most component tests their records.
+- `src/lib/Others/MonacoEditor.test.ts` stubs Monaco and its workers to check the editor options.
+  `src/lib/Others/PopupEditor.backdrop.test.ts` drives presses across the editor boundary.
 - `OocPanel.test.ts` mocks the OOC module and stands in for `ChatBody` with `tests/OocChatBodyStub.svelte`.
   `OocBookmarkLayers.svelte` mounts bookmarks and OOC together for Escape priority.
 - `GenerationProgressWindow.test.ts` drives the window from the real progress store with fake `Date` and intervals, and
@@ -383,11 +387,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   `LazyCharImageFixture.svelte` awaits the image as real consumers do. `ChatStyleProviderFixture.svelte`
   (`src/lib/ChatScreens/tests/`) provides the `ChatStyleRegistry` the chat screen would.
 - Browser script: `util/playwright/checkSidebarChatStatus.mjs` covers the status badges.
-- Not tested: sidebar rail rendering and mobile catalog clicks have component tests. Responsive interaction with the
-  whole sidebar and catalog still needs a browser check.
-- Not tested in the browser: the OOC panel's wide and narrow layout and a real streamed answer's display scripts.
-- Not tested in the browser: the character row menu's placement and keys, and the recent chats list.
-  `GridCatalog.test.ts` and `RecentChatsList.test.ts` cover them in happy-dom.
+- Not tested in the browser: responsive interaction across the sidebar and catalog, the character row menu's placement
+  and keyboard navigation, the OOC panel's wide and narrow layouts, and display scripts on a streamed OOC answer.
+  `GridCatalog.test.ts` covers Escape and row actions and `RecentChatsList.test.ts` covers expansion in happy-dom.
 - Not tested automatically: lost-follow recovery. Switch away from a running chat, stop the server until reattach
   attempts fail, confirm its recovery badges, then restart the server and reopen the chat.
 

@@ -4,9 +4,9 @@
 
 - Owns the transcript below `DefaultChatScreen.svelte`: the keyed rows and their mount hold, the reader lock, scroll
   anchors, the message row and its body, and the message editors.
-- For the chat screen, composers, message jumps, screenshots, popups, and the sidebar, see
-  [UI and theming](chat-screen.md#chat-screen). See [CBS rendering](cbs-rendering/display.md#display) for parsing and
-  styles, [chat store](chat-store.md#chat-writes) for writes, and [chat pipeline](chat-pipeline.md#flows) for sends.
+- See [chat screen](chat-screen.md#scope) for composers, jumps and screenshots, [UI and theming](ui-theming.md#scope)
+  for popups and the sidebar, [CBS rendering](cbs-rendering/display.md#display) for parsing and styles,
+  [chat store](chat-store.md#chat-writes) for writes and [chat pipeline](chat-pipeline.md#flows) for sends.
 
 ## Files
 
@@ -44,9 +44,9 @@
   ([CBS caches](cbs-rendering/display.md#caches)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
   and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
-- `src/lib/ChatScreens/messageCopy.ts`: `copyMessage` starts the clipboard write in the row click. It supplies promised
-  data for Markdown, images and any pending raw-stream history read. Copy skips failed images. Cancel stops preparation.
-  After ten seconds the copy uses escaped text for HTML if the message text is ready.
+- `src/lib/ChatScreens/messageCopy.ts` starts a rich clipboard write on click (`copyMessage`). The item waits for
+  raw-stream history, Markdown and images. Failed images drop out. Cancel stops preparation. At ten seconds the HTML
+  falls back to escaped text if ready, otherwise the copy fails. Browsers without rich copy use `writeText`.
 - `src/lib/ChatScreens/messageSelection.ts`: `trackMessageSelection` and `takeMessageSelection` retain selected body
   text through the message actions popup.
 
@@ -65,23 +65,34 @@
 
 - Rows: `DefaultChatScreen` → `Chats` → `Chat` → `ChatBody`. The tree above it and the first greeting's row (`idx: -1`)
   are under [chat screen flows](chat-screen.md#flows).
-- `Chats` mounts the `loadPages` rows that end at `windowEnd`, or at the newest row when it is null.
-  [UI chat screen](chat-screen.md#chat-screen) sets both for paging and message jumps.
-- An opening mounts the newest rows first (`firstStage`), estimating the viewport with up to `ROW_BATCH_SIZE` messages
-  (six). After these render or after 3 s, `startDeferredArming` mounts up to six older rows from `mountBatch` per
-  animation frame, nearest the view first. A render wait, the reader's first wheel, touch move or press, a capture, and
-  a diff that changes the shown rows arm the remaining relevant rows at once (`armDeferredRowsNow`). A replacement
-  opening or teardown discards them unmounted (`cancelDeferredRows`).
-- Several batches can finish together. After the opening reveal, `scheduleRelease` also limits normal layout to six
-  ready held rows per frame. The scroll gate stays through the last batch's layout commit. Scrolling pauses the next
-  batch until the reader stops. See the
+- The [screen](chat-screen.md#transcript-window) supplies `loadPages` and `windowEnd`. By default `Chats` counts
+  backward from that end or the last held row. A fold takes precedence and includes the fold row plus up to `loadPages`
+  preceding rows.
+
+### Opening and scrolling
+
+- `updateChatBody` treats a nonempty window with all new keys as an opening. It estimates a viewport of up to six newest
+  rows (`firstStage`). Once those render or after 3 s, `startDeferredArming` schedules up to `ROW_BATCH_SIZE` older rows
+  from `mountBatch` per frame, nearest the view first. A replacement opening or teardown discards unmounted rows
+  (`cancelDeferredRows`).
+- In parallel, `startReveal` blocks scroll input and `advanceReveal` shows the rendered prefix newest first, waiting for
+  in-view images. At 1.2 s the mask lifts even if the newest row is pending. Its anchor stays protected until first
+  render. The mount timer is independent.
+- After reveal, `scheduleRelease` lays out up to six ready held rows per frame. The scroll gate stays through the last
+  batch's layout commit. Reader scrolling pauses the next batch. See the
   [warm switch measurements](../reports/measurements/client/warm-chat-switch-2026-12-12.md).
-- `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting the bodies' render.
-  Screenshot capture awaits every mounted row. A message jump passes its index and awaits only that row's body. See
-  [screenshot export](chat-screen.md#screenshot-export) for the screen's window and capture flags.
+- Wheel, touch move, pointer down or a diff that changes the set of shown rows arms the remaining relevant rows
+  immediately (`armDeferredRowsNow`). Capture, `suspendTrim` and `Chats.whenRendered` also end the reveal and lay out
+  held rows. [Screenshots](chat-screen.md#screenshot-export) await every mounted body. A
+  [jump](chat-screen.md#message-jumps) awaits only its target body.
+- `trimWindow` asks `onTrim` to shrink an oversized window on an append at the bottom. Keep `CHAT_ROW_CAP` rows or the
+  visible rows plus one scroll step, whichever is larger. An editor in a row that would be dropped blocks it.
 - `Chats` owns anchors and reply-stream following. `DefaultChatScreen` uses `followsLatest` for swiped rerolls. A
-  notification's `openRoute` sets `ShowLatestMessageStore` even for an already-open chat. The screen then calls
-  `scrollToLatestMessage`. See [router](app-shell.md#router).
+  notification's [openRoute](app-shell.md#router) sets `ShowLatestMessageStore` even for an open chat. The screen goes
+  through `scrollToBottom` if newer rows are hidden, otherwise through `scrollToLatestMessage`.
+
+### Row actions
+
 - The memo action in `Chat` checks that the row belongs to the open chat, consumes the last usable selection for its
   `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
   selection by character, chat, and message because branches can share message IDs.
@@ -94,10 +105,12 @@
 - Disable Message and Cut Messages for AI patch the held row by ID. During a local reply stream, bookmark previews use
   their held rows and leave the window in place. An expanded bookmark outside the window shows plain text until its
   position is known, so CBS and row actions always have a valid message index.
-- Branching pins and loads the full source before copying through the target message. If this tab is streaming into a
-  window, the branch uses a detached read so the source keeps its live text. It refuses unsaved changes or an older
-  copy. SupaMemory and legacy HypaMemory resume at a message ID. The branch keeps only cursors through the cut,
-  including the greeting and chat-start markers. The source chat keeps its original summaries.
+- Branching pins and loads the full source before copying through the target message. A local stream in a window uses a
+  detached read so the source keeps its live text. It refuses unsaved changes or an older copy.
+- The branch keeps memos and the character version pin (`characterVersionId`), drops `pinned`, `oocLog` and
+  `oocSegment`, and appends a disabled branch marker. `trimBranchMemory` keeps SupaMemory and legacy HypaMemory cursors
+  through the cut, including greeting and chat-start markers, leaving the source summaries intact. See
+  [createInheritingChat](structured-memory/lifecycle.md#copies-and-branches) for receipt removal and record transfer.
 - The branch marker opens its active source at the cut. `openBranchSource` loads a window around that message if
   necessary, rechecks the selection after each read, and folds only the opened source with the cut in view.
 - While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls
@@ -144,6 +157,10 @@
   chat and message or the captured translation target.
 - [Chat navigation](chat-screen.md#chat-navigation): `findVisibleMessageIndex` in `chatNav.ts` reads each row's
   `data-chat-index`, which `Chat.svelte` sets, with `-1` for the greeting.
+- `handleButtonTriggerWithin` and `handleFormTriggerWithin` dispatch [command jobs](scripts-triggers.md#command-jobs) to
+  the captured chat. Only started or replayed jobs trigger a row reload, preserving input after a refusal.
+- For the `lastMemory` line see `memoryBoundary` in `Chat.svelte`. The row's `memoryReceipt` snippet mounts
+  [MemoryReceiptLine](structured-memory/read.md#receipts) for eligible Structured Memory replies.
 
 ## Invariants
 
@@ -172,11 +189,13 @@
 ## Tests
 
 - Focused: `pnpm --silent test:agent src/lib/ChatScreens`. No transcript tests are in the slow tier.
-- Browser spec: `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts` covers the row render lifecycle, including
-  whole replies held through the generation tail.
-- `Chats.rows*.svelte.test.ts` use `src/lib/ChatScreens/tests/chatsRowsHarness.ts`, which controls intersections, row
-  sizes and animation frames with observer doubles, and `chatsRowsFixtures.svelte.ts`, which stubs `Chat` and the
-  stores. `Chats.wholeReplyHold.test.ts` drives the generation lock and release with the job-event fixtures.
+- `pnpm --silent test:agent --e2e e2e/serverTransform.spec.ts` covers rendering and whole replies held through the
+  generation tail. `e2e/transformAndWindowedSeam.spec.ts` exercises prepend, resize and suffix deletion after a jump.
+- `src/lib/ChatScreens/tests/chatsRowsHarness.ts` supplies a reverse scroller and mock intersections.
+  `chatsRowsFixtures.svelte.ts` stubs `Chat` and the stores. The opening and scroll suites drive animation frames with
+  fake timers. The scroll suite supplies its own resize observer.
+- `Chats.wholeReplyHold.test.ts` drives lock and release with job-event fixtures. `Chat.interactions.svelte.test.ts`
+  exercises row commands, streaming bookmarks and removal of a whole held tail.
 - `ChatBody.svelte.test.ts` settles mocked `ParseMarkdown` promises by text. Use `Chat.draft.test.ts` and `Chat.test.ts`
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
   `Chat.controls.test.ts` covers the windowed display pre-pass, `finishedRows` admission, clipboard timing and
