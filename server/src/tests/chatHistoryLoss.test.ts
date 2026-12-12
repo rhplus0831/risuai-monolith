@@ -11,9 +11,23 @@ import { createChatHistoryStore, type ChatHistoryStore } from "../data/chatHisto
 import { createChatTrashPurge } from "../data/chatTrashPurge.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, ResourceBatchConflictError, type ResourceStore } from "../data/resourceStore.ts";
+import { diskWithFree } from "./assetSweepFixtures.ts";
 import { captureMemoryRows, readCapture } from "./chatHistoryFixtures.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
 import { createResourceTestClient } from "./testSupport.ts";
+
+// The server's synchronous loss hook checks the database directory independently of timed passes.
+const freeBytes = vi.hoisted(() => new Map<string, number>());
+vi.mock("node:fs", async (importOriginal) => {
+    const fs = await importOriginal<typeof import("node:fs")>();
+    return {
+        ...fs,
+        statfsSync(dir: string) {
+            const free = freeBytes.get(dir);
+            return free === undefined ? fs.statfsSync(dir) : diskWithFree(free);
+        },
+    };
+});
 
 const NOW = Date.UTC(2026, 0, 1);
 const DAY = 86_400_000;
@@ -101,6 +115,7 @@ function fixture(unavailable?: "closed" | "unopenable") {
     const log = vi.fn();
     loss = createChatLossCapture({
         history,
+        admit: () => true,
         enabled: () => (store.get(ui, "main")!.data as Record<string, unknown>).chatHistoryEnabled !== false,
         log,
     });
@@ -132,6 +147,7 @@ it.each([
     "hourly trash purge",
     "character deletion through applyChanges",
     "character deletion through ResourceStore.delete",
+    "character deletion through Character Trash",
 ] as const)("captures committed content and changed structured memory before %s", async (operation) => {
     const { store, history, loss, beforeLoss } = fixture();
     expect(history.examine("c", "k", "timed").outcome).toBe("captured");
@@ -173,8 +189,18 @@ it.each([
         const baseRevision = store.get(characters, "c")!.revision;
         if (operation === "character deletion through applyChanges") {
             store.applyChanges({ ops: [{ kind: characters, id: "c", baseRevision, delete: true }] });
-        } else {
+        } else if (operation === "character deletion through ResourceStore.delete") {
             store.delete(characters, "c", baseRevision);
+        } else {
+            const change = (action: "trash" | "delete", revision: string) =>
+                store.changeCharacterTrash(action, { characterId: "c", revision }, store.epoch(), () => false);
+            const trashed = change("trash", baseRevision);
+            if ("error" in trashed) throw new Error(trashed.error);
+            expect(readChat(store).data).toEqual(chat());
+            expect(readChat(store, "spare").data).toEqual(chat("spare"));
+            expect(captures(history)).toEqual([original]);
+            expect(captures(history, "spare")).toEqual([]);
+            expect(change("delete", trashed.revision)).toMatchObject({ deleted: true });
         }
         expect(store.get(characters, "c")).toBeNull();
         expect(readChat(store).data).toBeNull();
@@ -302,11 +328,21 @@ async function answer<T>(response: Response): Promise<T> {
     return JSON.parse(text) as T;
 }
 
-async function serverFixture() {
+async function serverFixture(free = Number.MAX_SAFE_INTEGER) {
     const client = await createResourceTestClient({
-        chatHistoryPass: { freeSpace: async () => {}, databaseBytes: async () => 4096, yieldTurn: async () => {} },
+        chatHistoryPass: {
+            useWorker: false,
+            freeSpace: async () => {},
+            databaseBytes: async () => 4096,
+            yieldTurn: async () => {},
+        },
     });
-    onTestFinished(() => client.close());
+    const dir = path.join(client.savePath, "data");
+    freeBytes.set(dir, free);
+    onTestFinished(() => {
+        freeBytes.delete(dir);
+        return client.close();
+    });
     await answer(
         await client.json("/api/resources/batch", {
             ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c" } }],
@@ -339,6 +375,18 @@ async function serverFixture() {
         },
     };
 }
+
+it("skips a capture on a full disk even when a timed pass has headroom", async () => {
+    const server = await serverFixture(0);
+    await server.setEnabled(true);
+    await server.edit("k", [{ op: "replace", chat: replacement() }]);
+    expect((await server.read("k")).data).toEqual(replacement());
+    expect(captures(server.context.chatHistory)).toEqual([]);
+    expect(await server.context.chatHistoryPass.run()).toMatchObject({
+        outcome: "ran",
+        result: { captured: 2, hookErrors: 0, shortage: false },
+    });
+});
 
 it("uses the server UI setting to capture multi-message removals only while enabled", async () => {
     const server = await serverFixture();
