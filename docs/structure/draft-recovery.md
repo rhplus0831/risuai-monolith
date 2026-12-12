@@ -180,6 +180,8 @@
 - A translation the server ignores and a by-id edit whose target it answers `missing` go to Apply's skipped content
   (`settleRecoveryWrites`). `ackChatWork` leaves their preservation to Apply, so they do not also generate a conflict
   draft.
+- Memo pin changes use the [targeted memo write](chat-store.md#map-merges) to preserve concurrent edits. Apply reports
+  missing memo ids and keeps their flags as skipped work. If no write is possible, it keeps the original draft.
 - `recoveryApplyAttempts` keeps the save answer for this page across the dialog's bounded wait. A repeat Apply checks it
   without issuing fresh edits or asking for confirmation. Once a partial answer settles, a fresh Apply sends only the
   durable remainder, including after reload.

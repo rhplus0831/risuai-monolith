@@ -289,6 +289,55 @@ async function stageChatDraft(current: Awaited<ReturnType<typeof boot>>, ops: Ch
     return draft;
 }
 
+describe("Apply of memo pins", () => {
+    const memo = { text: "Original", createdAt: 1, updatedAt: 1 };
+
+    it("recovers pin and unpin flags after boot without replacing a concurrent memo edit", async () => {
+        seedChats();
+        const memos = { a: memo, b: { ...memo, pinned: true } };
+        remoteChat([{ op: "meta", merge: { memos } }]);
+        const op = { op: "meta", memoPins: { a: true, b: false } } satisfies ChatOp;
+        const { page } = await stageBootWrite({
+            scope: "chat",
+            target: "c\0chat",
+            layers: {
+                pending: { baseRevision: server.chat("c", "chat")!.revision, groupId: "pin-edit", ops: [{ op }] },
+            },
+        });
+        await boot(page);
+        await flush();
+        expect(chatGroups()).toEqual([]);
+        const [draft] = await page.journal.listDrafts();
+        const newer = { ...memo, text: "Newer", updatedAt: 2 };
+        server.beforeNextBatch = () => {
+            remoteChat([{ op: "meta", merge: { memos: { a: newer } } }]);
+        };
+        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+        expect(await applyRecoveryDraft(draft)).toEqual({ skipped: [] });
+        expect(chatGroups().flatMap((group) => group.ops)).toEqual([op]);
+        expect(server.chat("c", "chat")!.data.memos).toEqual({ a: { ...newer, pinned: true }, b: memo });
+        expect(await page.journal.listDrafts()).toEqual([]);
+    });
+
+    it("reports and keeps only the flags for missing memos", async () => {
+        seedChats();
+        remoteChat([{ op: "meta", merge: { memos: { a: memo } } }]);
+        const current = await boot();
+        await flush();
+        const draft = await stageChatDraft(current, [{ op: "meta", memoPins: { a: true, gone: false } }]);
+        const { applyRecoveryDraft } = await import("./storage/journalRecovery");
+        const skipped = ["memoPins: gone"];
+        expect(await applyRecoveryDraft(draft)).toEqual({ skipped, kept: true });
+        expect(server.chat("c", "chat")!.data.memos).toEqual({ a: { ...memo, pinned: true } });
+        const [remaining] = await current.journal.listDrafts();
+        expect(remaining.scope === "chat" && remaining.layers.pending?.value.ops).toEqual([
+            { op: { op: "meta", memoPins: { gone: false } } },
+        ]);
+        expect(await applyRecoveryDraft(remaining)).toEqual({ skipped, kept: true, applied: false });
+        expect(await current.journal.listDrafts()).toEqual([remaining]);
+    });
+});
+
 describe("Apply after an intervening memory job", () => {
     const recoveredSummary = "Memory from the draft";
     const jobSummary = "Memory from the job";

@@ -8,7 +8,7 @@ import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS } from "../../../shared/
 import type { Chat, Message } from "../../../shared/database.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
 import { isMessageTranslation, dropInvalidTranslation } from "../../../shared/translation/messageTranslation.ts";
-import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
+import { isValidResourceId, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { COLLECTION_KIND, COLLECTION_SELECTION_FIELDS, SECTION_KIND } from "../../../shared/sections.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import {
@@ -311,6 +311,18 @@ function validRecoveryOp(value: unknown, chatId: string): value is ChatOp {
             }
             const merge = value.merge ?? {};
             const mergeUnset = value.mergeUnset ?? {};
+            if (value.memoPins !== undefined)
+                return (
+                    isPlainObject(value.memoPins) &&
+                    Object.entries(value.memoPins).every(
+                        ([id, flag]) => isValidResourceId(id) && typeof flag === "boolean",
+                    ) &&
+                    !fields.length &&
+                    isPlainObject(merge) &&
+                    !Object.keys(merge).length &&
+                    isPlainObject(mergeUnset) &&
+                    !Object.keys(mergeUnset).length
+                );
             return (
                 !fields.some((field) => CHAT_META_FORBIDDEN_KEYS.includes(field)) &&
                 isPlainObject(merge) &&
@@ -869,8 +881,8 @@ export function recoveryDraftDetails(entry: DraftEntry): {
  * Returns skipped strings for reporting and narrowed ops for content that did not land, so the
  * caller can keep that content after saving. A conflicting whole-chat replacement is retained;
  * control/create/delete skips and absent removals are report-only, as are appends whose exact
- * content is already present. Metadata uses
- * the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
+ * content is already present. Memo pins target current cards and keep missing ids for review.
+ * Metadata uses the recovery source, without plugin notices. The last meta naming hypaV3Data wins, including
  * an unset; only a final refused unsealed value is returned for the caller to preserve as a draft.
  */
 function applyChatOps(
@@ -926,6 +938,19 @@ function applyChatOps(
             if (missing.length > 0) skipped.push(`${op.op}: ${missing.join(", ")}`);
             if (ids.length > 0) removeMessagesUnasked(ref, ids, op.retract ? { retract: true } : {});
         } else if (op.op === "meta") {
+            if (op.memoPins !== undefined) {
+                if (!validRecoveryOp(op, ref.chatId)) throw new Error(language.recoveryDrafts.invalid);
+                const memos = findChat(ref)!.memos ?? {};
+                const pins = Object.entries(op.memoPins);
+                const found = pins.filter(([id]) => Object.hasOwn(memos, id));
+                const missing = pins.filter(([id]) => !Object.hasOwn(memos, id));
+                if (found.length) mergeChatMeta(ref, "memos", {}, [], undefined, "recovery", Object.fromEntries(found));
+                if (missing.length) {
+                    skipped.push(`memoPins: ${missing.map(([id]) => id).join(", ")}`);
+                    skippedOps.push({ op: "meta", memoPins: Object.fromEntries(missing) });
+                }
+                continue;
+            }
             try {
                 const refused = setChatMeta(ref, op.set ?? {}, op.unset ?? [], "recovery");
                 if (namesHypaV3Data(op)) refusedHypaV3Data = refused;
@@ -1287,9 +1312,11 @@ async function writeRecoveryDraft(
                     skipped = retry.skipped.concat(skipped);
                     skippedOps = retry.skippedOps.concat(skippedOps);
                 }
-                // No write can resolve a whole-chat conflict against an existing chat. Keep the
-                // original snapshot and its identity available for Export or Discard.
-                if (writes.length === 0 && skippedOps.some((op) => op.op === "replace"))
+                // Keep the source when there is no write for a whole-chat conflict or missing memos.
+                if (
+                    writes.length === 0 &&
+                    skippedOps.some((op) => op.op === "replace" || (op.op === "meta" && op.memoPins))
+                )
                     return { skipped, kept: true, applied: false };
                 if (refusedHypaV3Data !== undefined && !snapshot && onlyHypaV3Data(ops)) {
                     return { skipped, memoryKept: "kept" };
