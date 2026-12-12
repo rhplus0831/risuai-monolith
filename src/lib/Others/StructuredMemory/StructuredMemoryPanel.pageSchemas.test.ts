@@ -26,12 +26,7 @@ import {
     typePageField,
 } from "./tests/panelHarness";
 
-const io = vi.hoisted(() => ({
-    selectSingleFileHandle: vi.fn<typeof import("src/ts/util").selectSingleFileHandle>(),
-    runServerJob: vi.fn<typeof import("src/ts/process/serverCommands").runServerJob>(),
-    authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
-    downloadFile: vi.fn<typeof import("src/ts/globalApi.svelte").downloadFile>(),
-}));
+const io = await vi.hoisted(async () => (await import("./tests/panelMocks")).createPanelIo());
 vi.mock("src/ts/util", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/util")>()),
     selectSingleFileHandle: io.selectSingleFileHandle,

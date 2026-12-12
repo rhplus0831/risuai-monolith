@@ -22,12 +22,7 @@ import {
     target,
 } from "./tests/panelHarness";
 
-const io = vi.hoisted(() => ({
-    selectSingleFileHandle: vi.fn<typeof import("src/ts/util").selectSingleFileHandle>(),
-    runServerJob: vi.fn<typeof import("src/ts/process/serverCommands").runServerJob>(),
-    authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
-    downloadFile: vi.fn<typeof import("src/ts/globalApi.svelte").downloadFile>(),
-}));
+const io = await vi.hoisted(async () => (await import("./tests/panelMocks")).createPanelIo());
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: io.authFetch }),
 );

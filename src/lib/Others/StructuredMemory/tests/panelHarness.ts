@@ -24,13 +24,8 @@ import {
     type MemoryRun,
 } from "../../../../../shared/structuredMemory.ts";
 import StructuredMemoryPanel from "../StructuredMemoryPanel.svelte";
+import type { PanelIo } from "./panelMocks";
 
-type PanelIo = {
-    selectSingleFileHandle: ReturnType<typeof vi.fn<typeof import("src/ts/util").selectSingleFileHandle>>;
-    runServerJob: ReturnType<typeof vi.fn<typeof import("src/ts/process/serverCommands").runServerJob>>;
-    authFetch: ReturnType<typeof vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>>;
-    downloadFile: ReturnType<typeof vi.fn<typeof import("src/ts/globalApi.svelte").downloadFile>>;
-};
 let io: PanelIo;
 
 export const ref = { chaId: "c", chatId: "k" };
@@ -553,6 +548,7 @@ function preparePanel() {
         if (url.includes("/cost?")) return Response.json({ calls: 1, messages: 2, estimatedTokens: 1700 });
         throw new Error(`Unexpected request: ${url}`);
     });
+    io.selectSingleFileHandle.mockReset();
     io.runServerJob.mockReset();
     vi.mocked(alertConfirm).mockReset();
     vi.mocked(alertError).mockClear();
