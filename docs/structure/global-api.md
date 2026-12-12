@@ -51,7 +51,8 @@
   individual dialog handle, and `alertWait`, `alertToast`, and `alertClear` for status ownership. See the helper
   comments for each answer shape.
 - `src/lib/Others/AlertComp.svelte` renders and answers the visible alert. Its header owns dismissals and keyboard
-  handling. See `restoreDialogFocus` for focus across the queue and `loadTranslatedTrace` for stale-trace guards.
+  handling. See `restoreDialogFocus` for focus across the queue. Opening error details loads the source-map translator
+  on demand. See `loadTranslatedTrace` for stale-trace guards.
 - `src/lib/Others/AlertToast.svelte`: bottom-right toast. See `TOAST_DURATION_MS` and `release` for timing and `click`
   for selection-aware dismissal.
 

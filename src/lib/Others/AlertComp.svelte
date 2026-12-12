@@ -70,7 +70,6 @@
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { getChatBranches } from "src/ts/gui/branches";
     import { type Chat } from "src/ts/storage/database.svelte";
-    import { translateStackTrace } from "../../ts/sourcemap";
     import { getDetailedOSLabel, getFallbackOSLabel, getRisuEnvironmentLabel } from "src/ts/platform";
     import versionData from "../../../version.json";
     import { buildId } from "src/ts/buildInfo";
@@ -249,18 +248,6 @@
         target?.focus();
     });
 
-    $effect(() => {
-        if (
-            $alertStore.type === "error" &&
-            $alertStore.stackTrace &&
-            !translatedStackTrace &&
-            !stackTraceTranslationFailed &&
-            !isTranslating
-        ) {
-            void loadTranslatedTrace();
-        }
-    });
-
     const branchCharacter = $derived($alertStore.type === "branches" ? ($alertStore.chaId ?? null) : null);
     const branchEntries = $derived(branchCharacter === null ? [] : activeChatList(branchCharacter));
     const branchesReady = $derived.by(() => {
@@ -303,12 +290,19 @@
             : (findChat({ chaId: branchCharacter, chatId })?.message[y - 1]?.data ?? "");
     }
 
+    function toggleErrorDetails() {
+        showDetails = !showDetails;
+        if (showDetails) void loadTranslatedTrace();
+    }
+
     async function loadTranslatedTrace() {
         if (isTranslating || translatedStackTrace || stackTraceTranslationFailed || !$alertStore.stackTrace) return;
         const run = ++traceRun;
         const stackTrace = $alertStore.stackTrace;
         isTranslating = true;
         try {
+            const { translateStackTrace } = await import("../../ts/sourcemap");
+            if (run !== traceRun) return;
             const result = await translateStackTrace(stackTrace);
             if (run !== traceRun) return;
             if (result.didTranslate) {
@@ -400,7 +394,7 @@
 
                 {#if $alertStore.type === "error" && $alertStore.stackTrace}
                     <div class="mt-4">
-                        <Button styled="outlined" size="sm" onclick={() => (showDetails = !showDetails)}>
+                        <Button styled="outlined" size="sm" onclick={toggleErrorDetails}>
                             {showDetails ? language.hideErrorDetails : language.showErrorDetails}
                             {#if showDetails}
                                 <XIcon class="inline ml-2" />

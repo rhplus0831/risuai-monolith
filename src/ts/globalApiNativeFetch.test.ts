@@ -307,6 +307,22 @@ describe.each(["plain fetch", "userscript", "/proxy2"] as const)("globalFetch vi
         return route === "/proxy2" ? JSON.parse(decodeURIComponent(headers["risu-header"])) : headers;
     };
 
+    it.each([200, 422])("returns raw bytes for HTTP %i without serializing them in the log", async (status) => {
+        const bytes = Uint8Array.from({ length: 1024 }, (_, i) => i % 256);
+        const transport = route === "userscript" ? userScript : fetchStub;
+        transport.mockResolvedValueOnce(new Response(bytes, { status }));
+        const stringify = vi.spyOn(JSON, "stringify");
+        const result = await globalFetch(url, { method: "GET", rawResponse: true, chatId: "chat" });
+        const binaryWrites = stringify.mock.calls.filter(([data]) => data instanceof Uint8Array).length;
+        stringify.mockRestore();
+        const ok = status === 200;
+        expect(result).toMatchObject({ status, ok, data: bytes });
+        const [log] = getFetchLogs();
+        expect(log).toMatchObject({ status, success: ok, url, chatId: "chat" });
+        expect(binaryWrites).toBe(0);
+        expect(log.response).toBe(JSON.stringify("Uint8Array Response"));
+    });
+
     it("sends a GET with only the caller's headers and gives a POST the JSON content type", async () => {
         // A JSON content type on a cross-origin GET would need a CORS preflight that a plugin's update host may refuse.
         await globalFetch(url, { method: "GET", headers: { Range: "bytes=0-512" }, rawResponse: true });

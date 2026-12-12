@@ -719,6 +719,13 @@ describe("alert dialog focus and keyboard answers", () => {
 });
 
 describe("stack trace translation ownership", () => {
+    async function toggleDetails(label: string) {
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click();
+        flushSync();
+        await vi.dynamicImportSettled();
+        flushSync();
+    }
+
     it.each(["translated", "unavailable", "rejected"] as const)(
         "keeps an earlier error's %s trace result out of a later error across a wait status",
         async (outcome) => {
@@ -732,6 +739,9 @@ describe("stack trace translation ownership", () => {
             );
             const first = open({ type: "error", msg: "Error A", stackTrace: "raw trace A" });
             await showAlert();
+            await vi.dynamicImportSettled();
+            expect(pending).toHaveLength(0);
+            await toggleDetails(language.showErrorDetails);
             expect(pending.map(({ trace }) => trace)).toEqual(["raw trace A"]);
             first.cancel();
             alertStore.set({ type: "wait", msg: "Waiting between errors" });
@@ -740,11 +750,11 @@ describe("stack trace translation ownership", () => {
             await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
             open({ type: "error", msg: "Error B", stackTrace: "raw trace B" });
             flushSync();
+            expect(pending).toHaveLength(1);
+            await toggleDetails(language.showErrorDetails);
+            await toggleDetails(language.hideErrorDetails);
+            await toggleDetails(language.showErrorDetails);
             expect(pending.map(({ trace }) => trace)).toEqual(["raw trace A", "raw trace B"]);
-            [...target.querySelectorAll("button")]
-                .find((button) => button.textContent?.trim() === language.showErrorDetails)!
-                .click();
-            flushSync();
             const details = () => target.querySelector("pre")!.textContent!;
             expect(details()).toContain(language.translating);
 

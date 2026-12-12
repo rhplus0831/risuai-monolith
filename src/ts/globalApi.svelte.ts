@@ -972,7 +972,7 @@ export async function globalFetch(url: string, arg: GlobalFetchArgs = {}): Promi
 }
 
 /**
- * Adds a fetch log entry in the global fetch log.
+ * Logs raw responses as a fixed marker so serializing and redacting the log never walks the bytes.
  *
  * @param {any} response - The response data.
  * @param {boolean} success - Indicates if the fetch was successful.
@@ -980,6 +980,7 @@ export async function globalFetch(url: string, arg: GlobalFetchArgs = {}): Promi
  * @param {GlobalFetchArgs} arg - The arguments for the fetch request.
  */
 function addFetchLogInGlobalFetch(response: any, success: boolean, url: string, arg: GlobalFetchArgs, status?: number) {
+    if (response instanceof Uint8Array) response = "Uint8Array Response";
     try {
         writeFetchLog({
             body: JSON.stringify(arg.body, null, 2),
@@ -1111,7 +1112,7 @@ async function fetchWithProxy(url: string, arg: GlobalFetchArgs): Promise<Global
 
         if (arg.rawResponse) {
             const data = new Uint8Array(await response.arrayBuffer());
-            addFetchLogInGlobalFetch("Uint8Array Response", isSuccess, url, arg, response.status);
+            addFetchLogInGlobalFetch(data, isSuccess, url, arg, response.status);
             return { ok: isSuccess, data, headers: Object.fromEntries(response.headers), status: response.status };
         }
 
