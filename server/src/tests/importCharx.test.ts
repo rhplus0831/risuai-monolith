@@ -20,11 +20,11 @@ import { excludedBeforeReading, readCentralDirectory } from "../../../shared/cha
 import { encodeRPack } from "../../../shared/rpack.ts";
 import { planCharxFile } from "../routes/importCharx.ts";
 import { diskNeeded } from "./assetSweepFixtures.ts";
-import { createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { createFileImportHarness, deferred, lines, refused, unreadBody } from "./fileImportHarness.ts";
 
 const route = "/api/import/charx";
-const servers: ResourceTestClient[] = [];
-const responses: Response[] = [];
+const { server, track, cancelResponses, closeServers } = createFileImportHarness();
 const card = '{"spec":"chara_card_v3","data":{"name":"캐릭터 🎵"}}';
 const bytes = (text: string) => Buffer.from(text);
 const keyOf = (data: Uint8Array) => `assets/${createHash("sha256").update(data).digest("hex")}.png`;
@@ -35,17 +35,12 @@ const assetFiles = (s: ResourceTestClient) => (existsSync(assetDir(s)) ? readdir
 const emptyResult = { card, moduleData: null, assets: {}, excluded: [] };
 
 afterEach(async () => {
-    await Promise.all(responses.splice(0).map((res) => res.body?.cancel().catch(() => {})));
+    await cancelResponses();
     vi.restoreAllMocks();
     syncBuiltinESMExports();
-    await Promise.all(servers.splice(0).map((s) => s.close()));
+    await closeServers();
 });
 
-async function server(options: Parameters<typeof createResourceTestClient>[0] = {}) {
-    const s = await createResourceTestClient(options);
-    servers.push(s);
-    return s;
-}
 function archive(entries: Record<string, Uint8Array> = {}) {
     return Buffer.from(zipSync({ ...entries, "card.json": bytes(card) }, { level: 0 }));
 }
@@ -93,48 +88,16 @@ function edit(zip: Buffer, name: string, change: (zip: Buffer, entry: ReturnType
 }
 async function post(s: ResourceTestClient, body?: RequestInit["body"], extra: RequestInit = {}, url = route) {
     const res = await s.request(url, { method: "POST", body, duplex: "half", ...extra } as RequestInit, null);
-    responses.push(res);
-    return res;
+    return track(res);
 }
-async function lines(res: Response): Promise<any[]> {
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("application/x-ndjson");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const text = await res.text();
-    expect(text.endsWith("\n")).toBe(true);
-    return text
-        .slice(0, -1)
-        .split("\n")
-        .map((line) => JSON.parse(line));
-}
-async function refused(res: Response, status: number, error: string) {
-    expect(res.status).toBe(status);
-    expect(await res.json()).toEqual({ error });
-    if (status === 503) expect(res.headers.get("retry-after")).toBe("5");
+async function importedAssetKeys(s: ResourceTestClient, zip: Buffer) {
+    const result = (await lines(await post(s, zip))).at(-1);
+    return result!.assets as Record<string, string>;
 }
 async function recovered(s: ResourceTestClient) {
     expect(staged(s)).toEqual([]);
     expect(await lines(await post(s, archive()))).toEqual([emptyResult]);
     expect(staged(s)).toEqual([]);
-}
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
-}
-function unreadBody() {
-    let reads = 0;
-    const body = new ReadableStream<Uint8Array>(
-        {
-            pull(c) {
-                reads++;
-                c.enqueue(bytes("x"));
-                c.close();
-            },
-        },
-        { highWaterMark: 0 },
-    );
-    return { body, reads: () => reads };
 }
 function firstAssetClock(s: ResourceTestClient) {
     vi.spyOn(performance, "now").mockImplementation(() => (assetFiles(s).length ? 200 : 0));
@@ -206,10 +169,10 @@ describe("POST /api/import/charx", () => {
     it("stores a descriptor entry whose decoded size equals the entry limit", async () => {
         const payload = Buffer.alloc(1024, 0x41);
         const s = await server({ routeLimits: { charxEntryBytes: payload.length } });
-        const result = (await lines(await post(s, descriptorArchive({ "exact.bin": payload })))).at(-1);
+        const assets = await importedAssetKeys(s, descriptorArchive({ "exact.bin": payload }));
 
-        expect(result.assets["exact.bin"]).toBe(keyOf(payload));
-        expect(readFileSync(path.join(s.savePath, result.assets["exact.bin"]))).toEqual(payload);
+        expect(assets["exact.bin"]).toBe(keyOf(payload));
+        expect(readFileSync(path.join(s.savePath, assets["exact.bin"]))).toEqual(payload);
     });
 
     it("keeps asset names with leading ../ distinct from their basenames", async () => {
@@ -217,23 +180,23 @@ describe("POST /api/import/charx", () => {
         const parent = bytes("parent asset");
         const local = bytes("local asset");
         const entries = { "../sample.bin": parent, "sample.bin": local };
-        const result = (await lines(await post(s, archive(entries)))).at(-1);
+        const assets = await importedAssetKeys(s, archive(entries));
 
-        expect(result.assets).toEqual({ "../sample.bin": keyOf(parent), "sample.bin": keyOf(local) });
+        expect(assets).toEqual({ "../sample.bin": keyOf(parent), "sample.bin": keyOf(local) });
         expect(assetFiles(s)).toEqual([keyOf(parent), keyOf(local)].map((key) => path.basename(key)).sort());
         for (const [name, payload] of Object.entries(entries)) {
-            expect(readFileSync(path.join(s.savePath, result.assets[name]))).toEqual(payload);
+            expect(readFileSync(path.join(s.savePath, assets[name]))).toEqual(payload);
         }
     });
 
     it("returns a streaming ZIP member named __proto__ as an own asset key", async () => {
         const s = await server();
         const payload = bytes("prototype-named ZIP member");
-        const result = (await lines(await post(s, descriptorArchive({ ["__proto__"]: payload })))).at(-1);
+        const assets = await importedAssetKeys(s, descriptorArchive({ ["__proto__"]: payload }));
 
-        expect(Object.hasOwn(result.assets, "__proto__")).toBe(true);
-        expect(result.assets["__proto__"]).toBe(keyOf(payload));
-        expect(readFileSync(path.join(s.savePath, result.assets["__proto__"]))).toEqual(payload);
+        expect(Object.hasOwn(assets, "__proto__")).toBe(true);
+        expect(assets["__proto__"]).toBe(keyOf(payload));
+        expect(readFileSync(path.join(s.savePath, assets["__proto__"]))).toEqual(payload);
     });
 
     it.each([false, true])(

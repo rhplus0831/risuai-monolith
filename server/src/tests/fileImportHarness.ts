@@ -1,0 +1,68 @@
+import { expect } from "vitest";
+import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
+
+/** Each suite cancels pending streams before restoring its own mocks and closing its clients. */
+export function createFileImportHarness() {
+    const servers: ResourceTestClient[] = [];
+    const responses: Response[] = [];
+
+    return {
+        async server(options: Parameters<typeof createResourceTestClient>[0] = {}) {
+            const client = await createResourceTestClient(options);
+            servers.push(client);
+            return client;
+        },
+        track(response: Response) {
+            responses.push(response);
+            return response;
+        },
+        async cancelResponses() {
+            // An assertion can leave an import generator suspended at a progress line.
+            await Promise.all(responses.splice(0).map((res) => res.body?.cancel().catch(() => {})));
+        },
+        async closeServers() {
+            await Promise.all(servers.splice(0).map((s) => s.close()));
+        },
+    };
+}
+
+/** Check the wire format independently of the tab's decoder, including the last delimiter. */
+export async function lines(res: Response): Promise<Record<string, unknown>[]> {
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/x-ndjson");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const text = await res.text();
+    expect(text.endsWith("\n")).toBe(true);
+    return text
+        .slice(0, -1)
+        .split("\n")
+        .map((line) => JSON.parse(line));
+}
+
+export async function refused(res: Response, status: number, error: string) {
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual({ error });
+    if (status === 503) expect(res.headers.get("retry-after")).toBe("5");
+}
+
+export function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => (resolve = done));
+    return { promise, resolve };
+}
+
+/** Count pulls only when the route actually starts reading the upload. */
+export function unreadBody(chunk: Uint8Array = Buffer.from("x")) {
+    let reads = 0;
+    const body = new ReadableStream<Uint8Array>(
+        {
+            pull(c) {
+                reads++;
+                c.enqueue(chunk);
+                c.close();
+            },
+        },
+        { highWaterMark: 0 },
+    );
+    return { body, reads: () => reads };
+}

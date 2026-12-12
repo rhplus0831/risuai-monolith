@@ -19,13 +19,8 @@ import {
 } from "../../../shared/realmImport.ts";
 import { MAX_PNG_CHUNKS, MAX_PNG_TEXT_CHUNK_BYTES, PngFileError, planPngFile } from "../routes/importPng.ts";
 import type { RealmStagingTimer } from "../routes/importRealm.ts";
-import {
-    allowListenerOrigin,
-    allowTestLoopbackOrigin,
-    createResourceTestClient,
-    type ResourceTestClient,
-    waitFor,
-} from "./testSupport.ts";
+import { allowListenerOrigin, allowTestLoopbackOrigin, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { createFileImportHarness, deferred, lines, refused, unreadBody } from "./fileImportHarness.ts";
 
 /**
  * The Realm import's prepare (`POST /api/import/realm`), commit, and cancel over a local stand-in for Realm (`startRealm`: one HTTP server answering
@@ -35,9 +30,8 @@ import {
  */
 
 const route = REALM_IMPORT_PATH;
-const servers: ResourceTestClient[] = [];
+const { server: openServer, track, cancelResponses, closeServers } = createFileImportHarness();
 const realms: Realm[] = [];
-const responses: Response[] = [];
 const bytes = (text: string) => Buffer.from(text, "utf-8");
 const keyOf = (data: Uint8Array) => `assets/${createHash("sha256").update(data).digest("hex")}.png`;
 const tmpDir = (s: ResourceTestClient) => path.join(s.savePath, ".tmp");
@@ -154,16 +148,14 @@ function archive(entries: Record<string, Uint8Array> = {}) {
 }
 
 afterEach(async () => {
-    await Promise.all(responses.splice(0).map((res) => res.body?.cancel().catch(() => {})));
+    await cancelResponses();
     vi.restoreAllMocks();
-    await Promise.all(servers.splice(0).map((s) => s.close()));
+    await closeServers();
     for (const realm of realms.splice(0)) realm.close();
 });
 
-async function server(realm: Realm, options: Parameters<typeof createResourceTestClient>[0] = {}) {
-    const s = await createResourceTestClient({ realm: { downloadOrigin: realm.url }, ...options });
-    servers.push(s);
-    return s;
+function server(realm: Realm, options: Parameters<typeof openServer>[0] = {}) {
+    return openServer({ realm: { downloadOrigin: realm.url }, ...options });
 }
 async function post(s: ResourceTestClient, body: unknown, init: RequestInit = {}, url = route) {
     const res = await s.request(
@@ -176,8 +168,7 @@ async function post(s: ResourceTestClient, body: unknown, init: RequestInit = {}
         },
         null,
     );
-    responses.push(res);
-    return res;
+    return track(res);
 }
 /** The prepare request. */
 const download = (s: ResourceTestClient, id: string, init: RequestInit = {}) => post(s, { id }, init);
@@ -188,8 +179,7 @@ const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A CharX upload (`POST /api/import/charx`), which shares the import slot. */
 async function charxUpload(s: ResourceTestClient, body: Uint8Array) {
     const res = await s.request("/api/import/charx", { method: "POST", body }, null);
-    responses.push(res);
-    return res;
+    return track(res);
 }
 /** A prepare that stages: its one line (with a token), nothing written, the file staged. */
 async function prepare(s: ResourceTestClient, id: string, init: RequestInit = {}): Promise<any> {
@@ -206,22 +196,6 @@ async function prepare(s: ResourceTestClient, id: string, init: RequestInit = {}
 async function realmImport(s: ResourceTestClient, id: string) {
     const prepared = await prepare(s, id);
     return { prepared, committed: await lines(await commitRequest(s, prepared.token)) };
-}
-async function lines(res: Response): Promise<any[]> {
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("application/x-ndjson");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const text = await res.text();
-    expect(text.endsWith("\n")).toBe(true);
-    return text
-        .slice(0, -1)
-        .split("\n")
-        .map((line) => JSON.parse(line));
-}
-async function refused(res: Response, status: number, error: string) {
-    expect(res.status).toBe(status);
-    expect(await res.json()).toEqual({ error });
-    if (status === 503) expect(res.headers.get("retry-after")).toBe("5");
 }
 /** The slot and the staging are free again: the next download stages and commits. */
 async function recovered(s: ResourceTestClient) {
@@ -260,25 +234,6 @@ function heldExpiry() {
         fire: () => run(scheduled.filter((entry) => !entry.cleared)),
         fireAll: () => run([...scheduled]),
     };
-}
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
-}
-function unreadBody() {
-    let reads = 0;
-    const body = new ReadableStream<Uint8Array>(
-        {
-            pull(c) {
-                reads++;
-                c.enqueue(bytes("x"));
-                c.close();
-            },
-        },
-        { highWaterMark: 0 },
-    );
-    return { body, reads: () => reads };
 }
 /** The first asset's progress line is sent at once, so the lines pause there until the answer is read. */
 function firstAssetClock(s: ResourceTestClient) {
@@ -594,7 +549,7 @@ describe("POST /api/import/realm", () => {
                 duplex: "half",
                 headers: { ...headers, "content-type": "application/json", "content-length": String(oversized.length) },
             } as RequestInit);
-            responses.push(res);
+            track(res);
             expect(res.status).toBe(400);
             expect(input.reads()).toBe(0);
         }
@@ -846,8 +801,7 @@ describe("the staged Realm import (commit and cancel)", () => {
     const withAsset = (name: string) => archive({ [`assets/${name}.png`]: bytes(`asset of ${name}`) });
 
     it("commits a PNG asset indexed by __proto__ as an own key", async () => {
-        const s = await createResourceTestClient();
-        servers.push(s);
+        const s = await openServer();
         const asset = bytes("prototype-named PNG asset");
         const image = png(
             ihdr,
@@ -860,7 +814,7 @@ describe("the staged Realm import (commit and cancel)", () => {
         );
 
         const { committed } = await realmImport(s, "prototype-key");
-        const { assets } = committed.at(-1);
+        const assets = committed.at(-1)!.assets as Record<string, string>;
         expect(Object.hasOwn(assets, "__proto__")).toBe(true);
         expect(assets["__proto__"]).toBe(keyOf(asset));
         expect(stored(s, assets["__proto__"])).toEqual(asset);
@@ -1056,7 +1010,7 @@ describe("the staged Realm import (commit and cancel)", () => {
                     duplex: "half",
                     headers: { ...headers, "content-type": "application/json" },
                 } as RequestInit);
-                responses.push(res);
+                track(res);
                 expect(res.status).toBe(400);
                 expect(input.reads()).toBe(0);
             }

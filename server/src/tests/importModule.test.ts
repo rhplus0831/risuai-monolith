@@ -9,25 +9,24 @@ import { serve } from "@hono/node-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readModuleFileHeader } from "../../../shared/moduleImport.ts";
 import { encodeRPack } from "../../../shared/rpack.ts";
-import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { allowListenerOrigin, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import {
+    createFileImportHarness,
+    deferred,
+    lines,
+    refused,
+    unreadBody as unreadImportBody,
+} from "./fileImportHarness.ts";
 
 const route = "/api/import/module";
-const servers: ResourceTestClient[] = [];
-const responses: Response[] = [];
+const { server, track, cancelResponses, closeServers } = createFileImportHarness();
 
 afterEach(async () => {
-    // Also release a suspended generator if an assertion (or a mutation) failed.
-    await Promise.all(responses.splice(0).map((res) => res.body?.cancel().catch(() => {})));
+    await cancelResponses();
     vi.restoreAllMocks();
     vi.useRealTimers();
-    await Promise.all(servers.splice(0).map((s) => s.close()));
+    await closeServers();
 });
-
-async function server(options: Parameters<typeof createResourceTestClient>[0] = {}) {
-    const s = await createResourceTestClient(options);
-    servers.push(s);
-    return s;
-}
 
 function u32(value: number) {
     const bytes = Buffer.alloc(4);
@@ -76,24 +75,7 @@ function spooledFile(s: ResourceTestClient) {
 
 async function post(s: ResourceTestClient, body?: RequestInit["body"], extra: RequestInit = {}) {
     const res = await s.request(route, { method: "POST", body, duplex: "half", ...extra } as RequestInit, null);
-    responses.push(res);
-    return res;
-}
-async function lines(res: Response): Promise<Record<string, unknown>[]> {
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("application/x-ndjson");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const text = await res.text();
-    expect(text.endsWith("\n")).toBe(true);
-    return text
-        .slice(0, -1)
-        .split("\n")
-        .map((line) => JSON.parse(line));
-}
-async function refused(res: Response, status: number, error: string) {
-    expect(res.status).toBe(status);
-    expect(await res.json()).toEqual({ error });
-    if (status === 503) expect(res.headers.get("retry-after")).toBe("5");
+    return track(res);
 }
 async function recovered(s: ResourceTestClient) {
     expect(staged(s)).toEqual([]);
@@ -102,11 +84,7 @@ async function recovered(s: ResourceTestClient) {
     ]);
     expect(staged(s)).toEqual([]);
 }
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((done) => (resolve = done));
-    return { promise, resolve };
-}
+const unreadBody = () => unreadImportBody(Buffer.from([111]));
 function controlledBody() {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>(
@@ -118,20 +96,6 @@ function controlledBody() {
         { highWaterMark: 0 },
     );
     return { body, controller };
-}
-function unreadBody() {
-    let reads = 0;
-    const body = new ReadableStream<Uint8Array>(
-        {
-            pull(c) {
-                reads++;
-                c.enqueue(Buffer.from([111]));
-                c.close();
-            },
-        },
-        { highWaterMark: 0 },
-    );
-    return { body, reads: () => reads };
 }
 
 // Hold the response at its first progress line using backpressure. The clock is
@@ -465,8 +429,7 @@ describe("POST /api/import/module", () => {
                         disconnected = true;
                     });
                     const res = await s.app.fetch(req, env);
-                    responses.push(res);
-                    return res;
+                    return track(res);
                 },
                 port: 0,
                 hostname: "127.0.0.1",
