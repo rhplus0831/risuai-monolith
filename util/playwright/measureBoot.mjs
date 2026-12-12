@@ -550,8 +550,11 @@ async function measureBoot() {
         let epoch = null;
         let boot = null;
         let plainEncoding = null;
+        // Resource Timing only reports completed requests. Count starts too, including a
+        // redundant listing still in flight when the resumed tab otherwise appears idle.
+        let revisionRequests = 0;
         let socketNumber = 0;
-        const hellos = [];
+        let feed;
         const network = async (throttled = true) => {
             if (THROTTLE_MBPS > 0)
                 await cdp.send("Network.emulateNetworkConditions", {
@@ -569,16 +572,24 @@ async function measureBoot() {
             await network(throttled);
             page.on("pageerror", (error) => pageErrors.push(String(error).slice(0, 300)));
             page.on("websocket", (socket) => {
-                const number = ++socketNumber;
+                if (new URL(socket.url()).pathname !== "/api/events/ws") return;
+                const current = { number: ++socketNumber, registered: false, hello: null };
+                feed = current;
                 socket.on("framereceived", ({ payload }) => {
-                    try {
-                        if (JSON.parse(payload.toString()).type === "hello")
-                            hellos.push({ socket: number, bytes: Buffer.byteLength(payload), time: Date.now() });
-                    } catch {}
+                    if (JSON.parse(payload.toString()).type === "hello")
+                        current.hello = { socket: current.number, bytes: Buffer.byteLength(payload), time: Date.now() };
+                });
+                socket.on("framesent", ({ payload }) => {
+                    if (JSON.parse(payload.toString()).type === "register") current.registered = true;
+                });
+                socket.on("close", () => {
+                    if (feed === current) feed = null;
                 });
             });
             page.on("request", (request) => {
+                if (request.isNavigationRequest() && request.frame() === target.mainFrame()) feed = null;
                 const url = new URL(request.url());
+                if (url.pathname === "/api/resources/revisions") revisionRequests++;
                 if (url.protocol.startsWith("http") && !LOCAL_HOSTS.has(url.hostname)) external.push(url.href);
                 const headers = request.headers();
                 if (headers["risu-auth"]) auth = headers["risu-auth"];
@@ -1220,29 +1231,26 @@ async function measureBoot() {
                 await homeOnReload();
                 await bootOnce("selfEdit");
             }
+        // The tab registers on a same-epoch feed hello. A matching boot digest needs no revision read.
+        const waitForFeed = async (previousSocket = 0) => {
+            for (const until = Date.now() + 30000; Date.now() < until;) {
+                if (feed?.number > previousSocket && feed.hello && feed.registered) return feed.hello;
+                await page.waitForTimeout(50);
+            }
+            throw new Error("No feed hello and registration on the current document");
+        };
         if (SCENARIOS.includes("resume"))
             for (let run = 0; run < RUNS; run++) {
+                await waitForFeed();
                 await idle();
-                // At least one hello and its listing have reconciled before starting the hidden interval.
-                await page.waitForFunction(() =>
-                    performance
-                        .getEntriesByType("resource")
-                        .some(
-                            (entry) =>
-                                new URL(entry.name).pathname === "/api/resources/revisions" && entry.responseEnd > 0,
-                        ),
-                );
-                const previousSocket = socketNumber;
                 await page.evaluate(() => window.__setVisibility("hidden"));
                 console.log(`resume ${run}: hidden for 31 s`);
                 await page.waitForTimeout(31000);
+                const previousSocket = socketNumber;
+                const before = revisionRequests;
                 const start = await page.evaluate(() => performance.now());
                 await page.evaluate(() => window.__setVisibility("visible"));
-                for (
-                    const until = Date.now() + 30000;
-                    Date.now() < until && !hellos.some((hello) => hello.socket > previousSocket);
-                )
-                    await page.waitForTimeout(50);
+                const hello = await waitForFeed(previousSocket);
                 await idle();
                 const reads = await page.evaluate(
                     (start) =>
@@ -1259,15 +1267,20 @@ async function measureBoot() {
                     start,
                 );
                 const listings = reads.filter((entry) => entry.path === "/api/resources/revisions");
-                const hello = hellos.find((entry) => entry.socket > previousSocket);
-                check(`resume ${run}: new socket hello and no revision listing`, !!hello && listings.length === 0, {
-                    hello,
-                    reads,
-                });
+                const started = revisionRequests - before;
+                check(
+                    `resume ${run}: new socket hello and no revision listing`,
+                    started === 0 && listings.length === 0,
+                    {
+                        started,
+                        hello,
+                        reads,
+                    },
+                );
                 const sample = {
                     transfer: listings.reduce((sum, entry) => sum + entry.transfer, 0),
                     decoded: listings.reduce((sum, entry) => sum + entry.decoded, 0),
-                    hello: hello?.bytes ?? 0,
+                    hello: hello.bytes,
                     apiTransfer: reads.reduce((sum, entry) => sum + entry.transfer, 0),
                     apiDecoded: reads.reduce((sum, entry) => sum + entry.decoded, 0),
                 };
@@ -1278,18 +1291,11 @@ async function measureBoot() {
             }
         if (SCENARIOS.includes("resumeAway"))
             for (let run = 0; run < RUNS; run++) {
+                await waitForFeed();
                 await idle();
-                await page.waitForFunction(() =>
-                    performance
-                        .getEntriesByType("resource")
-                        .some(
-                            (entry) =>
-                                new URL(entry.name).pathname === "/api/resources/revisions" && entry.responseEnd > 0,
-                        ),
-                );
                 const character = characters[1 + (run % (characters.length - 1))];
-                const previousSocket = socketNumber;
                 // The window covers the whole hidden interval: a reconcile read while hidden counts too.
+                const before = revisionRequests;
                 const start = await page.evaluate(() => performance.now());
                 await page.evaluate(() => window.__setVisibility("hidden"));
                 // The feed stays connected while hidden (the socket is replaced only on the resume), so
@@ -1317,16 +1323,13 @@ async function measureBoot() {
                 console.log(`resumeAway ${run}: hidden for 31 s`);
                 await page.waitForTimeout(31000);
                 await page.evaluate(() => window.__dropSocketFrames(false));
+                const previousSocket = socketNumber;
                 const visibleAt = await page.evaluate(() => {
                     const now = performance.now();
                     window.__setVisibility("visible");
                     return now;
                 });
-                for (
-                    const until = Date.now() + 30000;
-                    Date.now() < until && !hellos.some((hello) => hello.socket > previousSocket);
-                )
-                    await page.waitForTimeout(50);
+                const hello = await waitForFeed(previousSocket);
                 // The reconcile read starts after the hello is processed, later than `idle()` may return:
                 // wait for one to finish (a missing one fails the check below after this bound).
                 await page
@@ -1355,6 +1358,7 @@ async function measureBoot() {
                             .map((entry) => ({
                                 path: new URL(entry.name).pathname,
                                 since: new URL(entry.name).searchParams.has("since"),
+                                startTime: entry.startTime,
                                 responseEnd: entry.responseEnd,
                                 transfer: entry.transferSize,
                                 decoded: entry.decodedBodySize,
@@ -1364,11 +1368,12 @@ async function measureBoot() {
                 const reconcileReads = reads.filter((entry) => entry.path === "/api/resources/revisions");
                 const listings = reconcileReads.filter((entry) => !entry.since);
                 const sinceReads = reconcileReads.filter((entry) => entry.since);
-                const hello = hellos.find((entry) => entry.socket > previousSocket);
+                const started = revisionRequests - before;
                 check(
                     `resumeAway ${run}: new socket hello and exactly one replay or revision listing`,
-                    !!hello && reconcileReads.length === 1 && reconcileReads[0].responseEnd >= visibleAt,
+                    started === 1 && reconcileReads.length === 1 && reconcileReads[0].startTime >= visibleAt,
                     {
+                        started,
                         hello,
                         reads,
                     },
@@ -1397,7 +1402,7 @@ async function measureBoot() {
                     sinceTransfer: sinceReads.reduce((sum, entry) => sum + entry.transfer, 0),
                     sinceDecoded: sinceReads.reduce((sum, entry) => sum + entry.decoded, 0),
                     reconnectTime: reconcileReads.length === 1 ? reconcileReads[0].responseEnd - visibleAt : null,
-                    hello: hello?.bytes ?? 0,
+                    hello: hello.bytes,
                     apiTransfer: reads.reduce((sum, entry) => sum + entry.transfer, 0),
                     apiDecoded: reads.reduce((sum, entry) => sum + entry.decoded, 0),
                 };
