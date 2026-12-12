@@ -30,7 +30,7 @@ let collector: Collector;
 let originalFetch: typeof fetch;
 let storageDescriptor: PropertyDescriptor | undefined;
 let visibilityDescriptor: PropertyDescriptor | undefined;
-const detach: (() => void)[] = [];
+const pageCleanups: (() => void)[] = [];
 
 /** Track just the listeners registered during startup, leaving the page's own handlers in place. */
 function startCollector() {
@@ -43,16 +43,17 @@ function startCollector() {
     } finally {
         for (const { target, added } of listeners) {
             for (const [type, handler, options] of added.mock.calls) {
-                detach.push(() => target.removeEventListener(type, handler, options));
+                pageCleanups.push(() => target.removeEventListener(type, handler, options));
             }
             added.mockRestore();
         }
     }
 }
 
-function leavePage() {
-    for (const remove of detach.splice(0)) remove();
-    // Flush before changing globals or timers so the previous ring cannot overwrite the next one.
+async function leavePage() {
+    for (const cleanup of pageCleanups.splice(0)) cleanup();
+    // A released registration can schedule another write. Let its callbacks finish before the final flush.
+    await flush();
     collector.flushClientDiagnostics();
     globalThis.fetch = originalFetch;
     if (storageDescriptor) Object.defineProperty(globalThis, "sessionStorage", storageDescriptor);
@@ -61,7 +62,7 @@ function leavePage() {
 }
 
 async function reloadPage({ keepMirror = false } = {}) {
-    leavePage();
+    await leavePage();
     if (!keepMirror) sessionStorage.clear();
     vi.resetModules();
     collector = await import("./collector");
@@ -76,8 +77,8 @@ beforeEach(async () => {
     collector = await import("./collector");
 });
 
-afterEach(() => {
-    leavePage();
+afterEach(async () => {
+    await leavePage();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -1031,6 +1032,12 @@ describe("this browser's notification state", () => {
         Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
         return container;
     }
+    function holdRegistration() {
+        let answer!: (registration: unknown) => void;
+        containerWith(new Promise<unknown>((resolve) => (answer = resolve)));
+        pageCleanups.push(() => answer(undefined));
+        return answer;
+    }
     const pushManager = (subscription: unknown) => ({
         pushManager: { getSubscription: vi.fn(async () => subscription) },
     });
@@ -1104,9 +1111,7 @@ describe("this browser's notification state", () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         vi.setSystemTime(AT);
         vi.stubGlobal("Notification", { permission: "granted" });
-        let answer!: (registration: unknown) => void;
-        const container = containerWith(undefined);
-        container.getRegistration.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+        const answer = holdRegistration();
         startCollector();
         await vi.advanceTimersByTimeAsync(1999);
         expect(ofKind("push")).toEqual([]);
@@ -1123,7 +1128,7 @@ describe("this browser's notification state", () => {
 
         // A lookup that answers in time leaves no wait behind: only the mirror's pending write remains.
         await reloadPage();
-        container.getRegistration.mockResolvedValue(pushManager({}));
+        containerWith(pushManager({}));
         startCollector();
         await vi.advanceTimersByTimeAsync(0);
         expect(projected(collector.clientDiagnosticEvents().filter((event) => event.kind === "push"))).toEqual([
