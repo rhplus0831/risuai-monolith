@@ -267,7 +267,7 @@ export async function importPreset(
         pr.promptTemplate = stPrompts;
         pr.temperature = (pre.temperature ?? 0.8) * 100;
         pr.frequencyPenalty = (pre.frequency_penalty ?? 0.7) * 100;
-        pr.PresensePenalty = pre.presence_penalty * 0.7 * 100;
+        pr.PresensePenalty = pre.presence_penalty * 100;
         pr.top_p = pre.top_p ?? 1;
 
         pr.name = "Imported ST Preset";

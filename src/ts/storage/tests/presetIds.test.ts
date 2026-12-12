@@ -771,24 +771,33 @@ describe("importPreset through addPreset", () => {
         },
     );
 
-    it("an ST preset without presence_penalty gets the field's default, not NaN, and is selected nowhere", async () => {
-        bootWith();
-        const selected = selection.presetId;
-        const st = {
-            prompt_order: [{ order: [{ identifier: "main", enabled: true }] }],
-            prompts: [{ identifier: "main", content: "hello", role: "system" }],
-        };
-        await importPreset({ name: "st.json", data: new TextEncoder().encode(JSON.stringify(st)) });
-        expect(settings.presets).toHaveLength(2);
-        const imported = settings.presets[1];
-        expect(imported.id).toMatch(UUID_V4);
-        expect(imported.PresensePenalty).toBe(PRESET_DEFAULTS.PresensePenalty);
-        expect(Number.isFinite(imported.PresensePenalty)).toBe(true);
-        expect(imported.name).toBe("Imported ST Preset");
-        expect(imported.promptTemplate).toEqual([{ type: "plain", type2: "main", text: "hello", role: "system" }]);
-        expect(selection.presetId).toBe(selected);
-        expect(selectedPresetIndex()).toBe(0);
-    });
+    it.each([
+        [1, 100],
+        [-0.5, -50],
+        [0, 0],
+        [undefined, PRESET_DEFAULTS.PresensePenalty],
+    ])(
+        "an ST preset scales presence_penalty %s to %s or defaults it when absent, leaving selection alone",
+        async (presence_penalty, expected) => {
+            bootWith();
+            const selected = selection.presetId;
+            const st = {
+                presence_penalty,
+                prompt_order: [{ order: [{ identifier: "main", enabled: true }] }],
+                prompts: [{ identifier: "main", content: "hello", role: "system" }],
+            };
+            await importPreset({ name: "st.json", data: new TextEncoder().encode(JSON.stringify(st)) });
+            expect(settings.presets).toHaveLength(2);
+            const imported = settings.presets[1];
+            expect(imported.id).toMatch(UUID_V4);
+            expect(imported.PresensePenalty).toBe(expected);
+            expect(Number.isFinite(imported.PresensePenalty)).toBe(true);
+            expect(imported.name).toBe("Imported ST Preset");
+            expect(imported.promptTemplate).toEqual([{ type: "plain", type2: "main", text: "hello", role: "system" }]);
+            expect(selection.presetId).toBe(selected);
+            expect(selectedPresetIndex()).toBe(0);
+        },
+    );
 
     it("an NAI preset with omitted optional parameters gets the NAI defaults", async () => {
         bootWith();
