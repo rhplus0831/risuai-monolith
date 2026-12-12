@@ -27,7 +27,6 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 
 const requests = vi.hoisted(() => [] as { input_type: string; input: string[] | string }[]);
 const cacheRead = vi.hoisted(() => vi.fn(async () => null));
-const sends = vi.hoisted(() => [] as boolean[]);
 const getDocument = vi.hoisted(() => vi.fn());
 vi.mock("pdfjs-dist", () => ({ GlobalWorkerOptions: {}, getDocument }));
 vi.mock("pdfjs-dist/build/pdf.worker?worker&url", () => ({ default: "pdf.worker.js" }));
@@ -62,15 +61,13 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 vi.mock("localforage", () => ({
     default: { createInstance: () => ({ getItem: cacheRead, setItem: async () => {}, length: async () => 0 }) },
 }));
-// The send pipeline is a stand-in: the PO run's `sendChat` answers `sends` in order (true: the entry
-// was sent; false: the send did not run); the TXT and XML branches never reach it.
-vi.mock("src/ts/process/index.svelte", () => ({ sendChat: vi.fn(async () => sends.shift() ?? true) }));
+// PO entries reach the real chat store. Each test controls whether the send runs and appends a reply.
+vi.mock("src/ts/process/index.svelte", () => ({ sendChat: vi.fn<typeof sendChat>(async () => true) }));
 
 beforeEach(() => {
     requests.length = 0;
     cacheRead.mockClear();
-    sends.length = 0;
-    vi.mocked(sendChat).mockClear();
+    vi.mocked(sendChat).mockReset();
     vi.mocked(downloadFile).mockClear();
     vi.mocked(alertError).mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -123,7 +120,7 @@ describe("postChatFile", () => {
         expect(alertError).toHaveBeenCalledExactlyOnceWith(language.textAttachmentLimit(128, 200));
     });
 
-    it("counts nonempty lines across files and keeps the seven best matches per accepted file", async () => {
+    it("counts nonempty lines across files and caps each accepted excerpt at seven lines", async () => {
         const lines = Array.from({ length: 199 }, (_, i) => `line ${i}`);
         const results = await pick([
             new File([lines.join("\r\n\r\n")], "first.txt"),
@@ -182,13 +179,18 @@ describe("postChatFile", () => {
         expect(alertError).not.toHaveBeenCalled();
     });
 
-    it("embeds a text file's lines before it searches them", async () => {
-        const [result] = await pick([new File(["alpha line\nbeta"], "notes.txt")]);
-        expect(requests.map((request) => request.input_type)).toEqual(["document", "query"]);
+    it("embeds the TXT lines before the query and attaches the seven highest-scoring lines in order", async () => {
+        // With the fake [1, text.length] embeddings a nonempty query ranks longer lines first.
+        const lines = ["a", "pear", "go", "elephant", "winter", "pineapple", "sun", "ocean", "orchard"];
+        const [result] = await pick([new File([lines.join("\n")], "notes.txt")]);
+        expect(requests.map(({ input_type, input }) => [input_type, input])).toEqual([
+            ["document", lines],
+            ["query", "find a line"],
+        ]);
         expect(result.type).toBe("text");
-        const text = Buffer.from((result as { data: string }).data, "base64").toString();
-        expect(text).toContain("alpha line");
-        expect(text).toContain("beta");
+        expect(Buffer.from((result as { data: string }).data, "base64").toString()).toBe(
+            "<File>\n\npineapple\nelephant\norchard\nwinter\nocean\npear\nsun\n</File>\n",
+        );
     });
 
     it("embeds an XML file's node texts before it searches them", async () => {
@@ -372,7 +374,9 @@ describe("postChatFile with inlays", () => {
 // send does not run (it used to read the last message of a send that never ran).
 describe("postChatFile with a PO file", () => {
     const ref = { chaId: "c", chatId: "k" };
-    const po = new TextEncoder().encode('msgid "hello"\nmsgstr ""\n\nmsgid "world"\nmsgstr ""\n\n');
+    const poEntries = (...sources: string[]) =>
+        new TextEncoder().encode(sources.map((text) => `msgid "${text}"\nmsgstr ""\n\n`).join(""));
+    const po = poEntries("hello", "world");
     const texts = () => findChat(ref)!.message.map((message) => message.data);
 
     beforeEach(() => {
@@ -426,7 +430,7 @@ describe("postChatFile with a PO file", () => {
         const emptyChat = (id: string) => ({ id, name: id, note: "", localLore: [], message: [] });
         chatStore.createChat("c", emptyChat("other"));
         addCharacter({ chaId: "d", name: "D", chats: [emptyChat("k")] });
-        const files = ["hello", "world"].map((text) => new File([`msgid "${text}"\nmsgstr ""\n\n`], `${text}.po`));
+        const files = ["hello", "world"].map((text) => new File([poEntries(text)], `${text}.po`));
         const originalPin = chatStore.pinChat;
         const releases: ReturnType<typeof vi.fn>[] = [];
         vi.spyOn(chatStore, "pinChat").mockImplementation((target) => {
@@ -657,10 +661,15 @@ describe("postChatFile with a PO file", () => {
 
     it("stops at an entry whose send did not run, appending nothing more and downloading nothing", async () => {
         const { postChatFile } = await import("../multisend");
-        sends.push(true, false);
-        await postChatFile({ name: "lines.po", data: po });
+        vi.mocked(sendChat)
+            .mockImplementationOnce(async () => {
+                appendMessage(ref, { role: "char", data: "bonjour" });
+                return true;
+            })
+            .mockResolvedValueOnce(false);
+        await postChatFile({ name: "lines.po", data: poEntries("hello", "world", "never sent") });
         expect(sendChat).toHaveBeenCalledTimes(2);
-        expect(texts()).toEqual(["hello", "world"]);
+        expect(texts()).toEqual(["hello", "bonjour", "world"]);
         expect(downloadFile).not.toHaveBeenCalled();
     });
 
