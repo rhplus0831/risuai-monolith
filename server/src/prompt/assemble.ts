@@ -320,7 +320,6 @@ export type AssembledPrompt =
           biases: [string, number][];
           generationInfo: MessageGenerationInfo;
           promptInfo: MessagePresetInfo;
-          maxContextTokens: number;
           /** The indexes in `formated` of the entries that held an item's tag, when Structured Memory read. */
           memoryBlock?: number[];
           /**
@@ -2816,7 +2815,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         biases,
         generationInfo,
         promptInfo,
-        maxContextTokens,
         ...(memoryBlock ? { memoryBlock } : {}),
         ...(memoryTask ? { memoryTask } : {}),
         ...(memoryVectorWarm ? { memoryVectorWarm } : {}),
