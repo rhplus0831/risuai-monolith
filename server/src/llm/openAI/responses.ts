@@ -338,7 +338,7 @@ function sanitizeResponsesContinuationItem(item: any): ResponseItem | null {
 }
 
 function toExternalResponsesBody(body: Record<string, any>): Record<string, any> {
-    const { __lastOutput: _internalLastOutput, ...requestBody } = body;
+    const requestBody = { ...body };
     if (!Array.isArray(requestBody.input)) return requestBody;
     // A tool follow-up only appends to input. Keep this send's list independent and share the immutable payloads.
     if (requestBody.store === false) {

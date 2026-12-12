@@ -684,6 +684,7 @@ describe("OpenAI Responses API helpers", () => {
         db.additionalParams = [
             ["header::X-Test", "ok"],
             ["metadata.source", "risu"],
+            ["__lastOutput", "proxy-option"],
         ];
 
         const result = await requestOpenAIResponseAPI(
@@ -702,6 +703,7 @@ describe("OpenAI Responses API helpers", () => {
         expect(preview.headers.Authorization).toBe("Bearer ");
         expect(preview.headers["X-Test"]).toBe("ok");
         expect(preview.body.metadata.source).toBe("risu");
+        expect(preview.body.__lastOutput).toBe("proxy-option");
     });
 
     it("isolates later input appends without deep-copying Responses bodies", () => {
@@ -720,7 +722,7 @@ describe("OpenAI Responses API helpers", () => {
         }
     });
 
-    it("strips internal state and unencrypted reasoning while keeping self-contained encrypted reasoning", () => {
+    it("strips server call IDs and unencrypted reasoning while keeping self-contained encrypted reasoning", () => {
         const body: any = {
             model: "gpt-5",
             store: false,
@@ -747,7 +749,6 @@ describe("OpenAI Responses API helpers", () => {
                     status: "completed",
                 },
             ],
-            __lastOutput: [{ type: "function_call", call_id: "call_1" }],
         };
         const external = __testResponsesAPI.toExternalResponsesBody(body);
 
@@ -833,6 +834,7 @@ describe("OpenAI Responses API helpers", () => {
         const firstBody = transport.fetchBuffered.mock.calls[0][1].body;
         expect(firstBody.include).toEqual(["web_search_call.action.sources", "reasoning.encrypted_content"]);
         const followupBody = transport.fetchBuffered.mock.calls[1][1].body;
+        expect(followupBody).not.toHaveProperty("__lastOutput");
         const followupInputJSON = JSON.stringify(followupBody.input);
         expect(followupInputJSON).not.toContain("rs_unbacked");
         expect(followupInputJSON).not.toContain("fc_allowed_server_id");
@@ -965,6 +967,7 @@ describe("OpenAI Responses API helpers", () => {
         expect(JSON.stringify(chunks)).not.toContain("opaque-stream");
         expect(transport.fetchStream).toHaveBeenCalledTimes(2);
         const followupBody = JSON.parse(transport.fetchStream.mock.calls[1][1].body as string);
+        expect(followupBody).not.toHaveProperty("__lastOutput");
         expect(JSON.stringify(followupBody.input)).not.toContain("rs_stream_ignored");
         expect(followupBody.input.slice(-4)).toEqual([
             {
