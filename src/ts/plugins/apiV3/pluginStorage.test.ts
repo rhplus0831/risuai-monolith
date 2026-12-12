@@ -391,12 +391,19 @@ describe("v3 instance-local plugin storage", () => {
         expect(await chat._keysPluginStorage()).toEqual(["before", "after"]);
 
         const observed = await main._getPluginStorageEntry("private-first");
+        const sibling = await main._getPluginStorageEntry("private-second");
+        const sharedBefore = await main._getPluginStorageEntry("after");
         await chat._setPluginStorage("private-first", "chat value");
+        const chatEntry = await chat._getPluginStorageEntry("private-first");
         await chat._setPluginStorage("after", 3);
         expect(await main._getPluginStorageEntry("private-first")).toEqual(observed);
         expect(await main._getPluginStorage("after")).toBe(3);
+        const sharedAfter = await main._getPluginStorageEntry("after");
 
-        await main._setPluginStorage("private-first", "new main value", { expectedRevision: observed.revision });
+        await main._setPluginStorage("private-first", { text: "updated" }, { expectedRevision: observed.revision });
+        await expect(
+            main._setPluginStorage("private-first", "stale", { expectedValue: observed.value }),
+        ).rejects.toBeInstanceOf(MutationValidationError);
         await expect(
             main._setPluginStorage("private-first", "stale", { expectedVersion: observed.version }),
         ).rejects.toBeInstanceOf(MutationValidationError);
@@ -404,20 +411,36 @@ describe("v3 instance-local plugin storage", () => {
             main._removePluginStorage("private-first", { expectedRevision: observed.revision }),
         ).rejects.toBeInstanceOf(MutationValidationError);
         const current = await main._getPluginStorageEntry("private-first");
-        expect(current.value).toBe("new main value");
-        await main._removePluginStorage("private-first", { expectedVersion: current.version });
+        expect(current.value).toEqual({ text: "updated" });
+        await main._removePluginStorage("private-first", {
+            expectedVersion: current.version,
+            expectedValue: { text: "updated" },
+        });
         expect(await main._getPluginStorage("private-first")).toBeNull();
         expect(await main._keysPluginStorage()).toEqual(["before", "after", "private-second"]);
         expect(stored()!._ownedPluginStorage[`${name}\u0000private-first`]).toBe("previously shared");
 
-        await main._clearPluginStorage();
+        // Editing a sibling changes the instance revision while this key keeps its version.
+        const retained = await main._getPluginStorageEntry("private-second");
+        expect(retained.version).toBe(sibling.version);
+        expect(retained.revision).not.toBe(sibling.revision);
+
+        await expect(main._clearPluginStorage(sharedBefore.revision)).rejects.toBeInstanceOf(MutationValidationError);
+        expect(await main._getPluginStorageEntry("private-second")).toEqual(retained);
+        expect(await main._getPluginStorageEntry("after")).toEqual(sharedAfter);
+
+        await main._clearPluginStorage(sharedAfter.revision);
         expect(await main._getPluginStorage("private-second")).toBeNull();
         expect(await main._keysPluginStorage()).toEqual([]);
         expect(await chat._keysPluginStorage()).toEqual(["private-first"]);
         expect(await chat._getPluginStorage("private-first")).toBe("chat value");
+        expect(await chat._getPluginStorageEntry("private-first")).toEqual(chatEntry);
         for (const key of Object.keys(sharedValues)) {
             expect(stored()!._ownedPluginStorage[key]).toBeUndefined();
         }
+
+        await chat._clearPluginStorage();
+        expect(await chat._getPluginStorage("private-first")).toBeNull();
     });
 
     it("shares Asset Maid's known guard key when the user's list omits it", async () => {
