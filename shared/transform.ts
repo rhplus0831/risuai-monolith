@@ -116,8 +116,8 @@ export type TransformResult =
           ok: false;
           error: string;
           /**
-           * The target is expected to fail again until its source, context, or stored data changes (a
-           * text or scope over a limit on its own): the tab does not retry it on its own.
+           * A refusal specific to this target (such as its text, scope, trigger effects or one CBS
+           * template exceeding a limit). The tab skips automatic retry rounds for it.
            */
           permanent?: true;
       };

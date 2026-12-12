@@ -101,8 +101,10 @@ or a load's targets share (`readDigests`).
 ### Display transform failures
 
 - A failed `editdisplay` answer records a `transformFailed` diagnostics notice. A current capture with a message id
-  registers a retryable failure with `displayTransformRecovery.svelte.ts`. See `sendChunk`, `ownChangeSaved` and the
+  registers transient failures with `displayTransformRecovery.svelte.ts`. See `sendChunk`, `ownChangeSaved` and the
   `transformClient.ts` header for splitting, permanent failures and the binding retry after a local save.
+- A single CBS template's work or time limit and a target's trigger effect limit stop automatic retries. A user can
+  still re-render the row. The request's shared CBS time and Lua budget remain retryable.
 - When a continuation receives a splittable refusal, `sendChunk` releases its original snapshot and permit before
   sending both halves through the first call again, within the same deadline.
 - A plugin argument or handler change before a continuation's dispatch cancels its texts and resends them with fresh

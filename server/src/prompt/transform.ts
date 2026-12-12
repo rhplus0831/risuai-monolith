@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { CbsLimitError } from "../../../shared/cbs/limits.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import type { character, Chat, groupChat } from "../../../shared/database.ts";
 import { type GenerationContext, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
@@ -259,9 +260,9 @@ function boundResponse(response: TransformResponse): TransformResponse {
  * next trigger; the display trigger: the text kept); an abort, a spent limit, a latched host
  * failure, a worker failure, or a refused write fails the target (`{ ok: false }`, nothing cached).
  * A text after the stages before the plugin handlers is bounded as the second call's texts are.
- * A target over its own text limit, or a single-target request over the snapshot or retained
- * scope budget, fails `permanent`, so the tab does not retry it; a limit the request's other targets or
- * the global reservation reached does not.
+ * A target exceeding its own text, trigger or single-template CBS limit fails `permanent`, as does
+ * a single-target request over the snapshot or retained scope budget. The tab may retry limits
+ * shared with other targets or requests.
  * A kept snapshot is charged its request-owned projection plus each target's setup, copied
  * containers, texts, changed variables and default-variable map allowance, up to 8 MiB. Shared raw
  * entries are charged once while pinned, alongside snapshots and in-progress reservations against
@@ -873,11 +874,17 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             throw life.controller.signal.reason ?? error;
         }
         stillValid(life);
+        // Each target has its own effect count. CBS templates share the request's total time.
+        const limit = error instanceof LuaJobFatalError ? error.cause : error;
+        const permanent =
+            limit instanceof TransformLimitError ||
+            limit instanceof TriggerEffectLimitError ||
+            (limit instanceof CbsLimitError && limit.reason !== "total");
         return {
             id,
             ok: false,
             error: errorText(error),
-            ...(error instanceof TransformLimitError ? { permanent: true } : {}),
+            ...(permanent ? { permanent: true } : {}),
         };
     };
 

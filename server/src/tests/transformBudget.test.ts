@@ -2,12 +2,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TransformRequest } from "../../../shared/transform.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
-import type { GenerationRunnerDeps } from "../jobs/runSetup.ts";
+import * as cbsHost from "../jobs/cbsHost.ts";
+import * as runSetup from "../jobs/runSetup.ts";
 import { createTransformService } from "../prompt/transform.ts";
+import { MAX_TRIGGER_EFFECTS } from "../prompt/triggers.ts";
 import { createLuaBudget, type LuaBudget, type LuaTask } from "../scripts/workerPool.ts";
 
 // A render's aggregate Lua budget (`server/src/prompt/transform.ts`): one per request from the
@@ -19,7 +21,7 @@ import { createLuaBudget, type LuaBudget, type LuaTask } from "../scripts/worker
 const BUDGET_MS = 7654;
 
 /** A store with one character `a` (one Lua trigger, run as its `editDisplay` handler) and its chat `k`, over a recording pool. */
-function harness() {
+function harness(displayTrigger = false) {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-transform-budget-"));
     const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
     const store = createResourceStore({ file: path.join(dir, "resources.sqlite"), kinds });
@@ -36,6 +38,16 @@ function harness() {
             customscript: [],
             triggerscript: [
                 { comment: "lua", type: "start", conditions: [], effect: [{ type: "triggerlua", code: "hook" }] },
+                ...(displayTrigger
+                    ? [
+                          {
+                              comment: "display",
+                              type: "display",
+                              conditions: [],
+                              effect: [{ type: "v2GetDisplayState", indent: 0, outputVar: "d" }],
+                          },
+                      ]
+                    : []),
             ],
         },
         null,
@@ -78,7 +90,7 @@ function harness() {
         tokens: {},
         llm: {},
         scriptWorkers,
-    } as unknown as GenerationRunnerDeps;
+    } as unknown as runSetup.GenerationRunnerDeps;
     const context = { characterId: "a", chatId: "k", presetId, modelPresetId, personaId, selectedPersonaId: personaId };
     const request = (ids: string[], extra: Partial<TransformRequest> = {}): TransformRequest => ({
         clientId: "tab",
@@ -100,10 +112,81 @@ function harness() {
 }
 
 let current: ReturnType<typeof harness> | null = null;
-const open = () => (current = harness());
+const open = (displayTrigger = false) => (current = harness(displayTrigger));
 afterEach(() => {
+    vi.restoreAllMocks();
     current?.dispose();
     current = null;
+});
+
+describe("display target limits", () => {
+    it("stops automatic retries when one template runs out of work and still answers its neighbor", async () => {
+        vi.spyOn(cbsHost, "serverCbsLimits").mockReturnValue({ maxWork: 16, maxMs: 100, now: () => 0 });
+        const h = open();
+        const service = createTransformService(h.deps);
+        const { results } = await service.transform(
+            h.request(["longer than sixteen steps", "q"]),
+            new AbortController().signal,
+        );
+        expect(results).toMatchObject([
+            { ok: false, permanent: true, error: "CBS limit reached: one template took more than 16 steps (A)" },
+            { id: "q", ok: true },
+        ]);
+        await service.close();
+    });
+
+    it.each([
+        { templateMs: 1, jobMs: 100, permanent: true, message: "one template took more than 1 ms" },
+        { templateMs: 100, jobMs: 1, permanent: false, message: "the templates took more than 1 ms in all" },
+    ])(
+        "distinguishes a template's own time ($templateMs ms) from shared time ($jobMs ms) after handlers",
+        async ({ templateMs, jobMs, permanent, message }) => {
+            let clock = 0;
+            vi.spyOn(cbsHost, "serverCbsLimits").mockImplementation((usage) => ({
+                maxWork: 100,
+                maxMs: templateMs,
+                total: { usage, maxMs: jobMs },
+                now: () => (clock += 2),
+            }));
+            const h = open();
+            const service = createTransformService(h.deps);
+            const signal = new AbortController().signal;
+            const first = await service.transform(h.request(["p"], { handlers: "h" }), signal);
+            const { results } = await service.resume(
+                {
+                    clientId: "tab",
+                    snapshotId: first.snapshotId!,
+                    texts: [{ id: "p", text: "{{char}}" }],
+                },
+                signal,
+            );
+            expect(results).toEqual([
+                {
+                    id: "p",
+                    ok: false,
+                    error: `CBS limit reached: ${message} (A)`,
+                    ...(permanent ? { permanent: true } : {}),
+                },
+            ]);
+            await service.close();
+        },
+    );
+
+    it("stops automatic retries when the target spends its own display trigger effects", async () => {
+        const create = runSetup.createJobRunState;
+        vi.spyOn(runSetup, "createJobRunState").mockImplementationOnce((...args) => ({
+            ...create(...args),
+            effects: { count: MAX_TRIGGER_EFFECTS },
+        }));
+        const h = open(true);
+        const service = createTransformService(h.deps);
+        const { results } = await service.transform(h.request(["p", "q"]), new AbortController().signal);
+        expect(results).toMatchObject([
+            { id: "p", ok: false, permanent: true, error: expect.stringContaining("trigger effects") },
+            { id: "q", ok: true },
+        ]);
+        await service.close();
+    });
 });
 
 describe("a render's Lua budget", () => {

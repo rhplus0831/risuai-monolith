@@ -100,8 +100,8 @@ import { createCbsEvaluator } from "../../../shared/cbs/evaluator.ts";
  * checks the latch after every run and ends the job with it.
  */
 export class LuaJobFatalError extends Error {
-    constructor(message: string) {
-        super(message);
+    constructor(message: string, options?: ErrorOptions) {
+        super(message, options);
         this.name = "LuaJobFatalError";
     }
 }
@@ -709,7 +709,8 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             } catch (error) {
                 if (error instanceof CbsLimitError) {
                     const name = engineCharacter()?.name;
-                    throw latch(new LuaJobFatalError(name ? `${error.message} (${name})` : error.message));
+                    const message = name ? `${error.message} (${name})` : error.message;
+                    throw latch(new LuaJobFatalError(message, { cause: error }));
                 }
                 throw error;
             }
