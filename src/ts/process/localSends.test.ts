@@ -127,14 +127,15 @@ describe("the local send registry", () => {
         release();
     });
 
-    // Last in the file: a throwing store subscriber leaves `svelte/store`'s shared notification
-    // queue unfinished, so no later store notification in this process reaches its subscribers.
     it("leaves nothing held when a subscriber throws at the begin, so the chat can begin again", () => {
         const { beginLocalSend, isLocalSend } = registry;
         const error = new Error("subscriber failed");
         let throwOnce = true;
-        registry.localSends.subscribe((sends) => {
-            if (throwOnce && sends.size > 0) {
+        // The invalidator sees the held entry before Svelte queues the notification. Throwing in
+        // the queued callback would strand every later store notification in this worker.
+        const published = vi.fn();
+        const unsubscribe = registry.localSends.subscribe(published, () => {
+            if (throwOnce && isLocalSend(chatA)) {
                 throwOnce = false;
                 throw error;
             }
@@ -143,7 +144,11 @@ describe("the local send registry", () => {
         expect(() => beginLocalSend(chatA)).toThrow(error);
         expect(isLocalSend(chatA)).toBe(false);
         expect(entries()).toEqual([]);
+
+        published.mockClear();
         expect(beginLocalSend(chatA)).not.toBeNull();
         expect(isLocalSend(chatA)).toBe(true);
+        expect(published).toHaveBeenLastCalledWith(new Map([[keyOf(chatA), chatA]]));
+        unsubscribe();
     });
 });
