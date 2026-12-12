@@ -536,6 +536,35 @@ describe("chat checkpoints over the server store", () => {
         expect(checkpointRequests("load")).toHaveLength(1);
     });
 
+    it("requires fresh consent when the card loses another entry and keeps the chat revision that was confirmed", async () => {
+        const entries = ["West", "East"].map((comment) => ({ ...savedStory.localLore[0], id: comment, comment }));
+        const setCard = (globalLore: typeof entries) =>
+            server.resources.set("characters", ref.chaId, { chaId: ref.chaId, globalLore });
+        setCard(entries);
+        tab.chat.setChatMeta(ref, { loreOverrides: entries.map((entry) => ({ entry, off: false })) });
+        const checkpoint = await checkpointThenChange();
+        tab.chat.setChatMeta(ref, { loreOverrides: [] });
+        await tab.sync.flushResources();
+        setCard([entries[0]]);
+        const load = tab.checkpoints.loadCheckpoint;
+        const first = await load(ref, checkpoint.id);
+        expect(first).toMatchObject({ status: "orphaned", names: ["East"] });
+        if (first.status !== "orphaned") throw new Error("Expected a warning");
+        setCard([]);
+        const second = await load(ref, checkpoint.id, first.confirmation);
+        expect(second).toMatchObject({ status: "orphaned", names: ["West", "East"] });
+        if (second.status !== "orphaned") throw new Error("Expected a new warning");
+        expect(texts()).toEqual(["Past the fork"]);
+        tab.chat.setMessageText(ref, "reply", "Changed during confirmation");
+        expect(await load(ref, checkpoint.id, second.confirmation)).toEqual({ status: "error", reason: "conflict" });
+        expect(texts()).toEqual(["Changed during confirmation"]);
+        const third = await load(ref, checkpoint.id);
+        if (third.status !== "orphaned") throw new Error("Expected a warning");
+        expect(await load(ref, checkpoint.id, third.confirmation)).toMatchObject({ status: "loaded" });
+        expect(texts()).toEqual(["At the fork"]);
+        expect(tab.chat.findChat(ref)!.loreOverrides).toEqual([]);
+    });
+
     it("reports a committed load and displays a newer remote edit after the held answer", async () => {
         const checkpoint = await checkpointThenChange();
         const held = server.holdLoad("answer");

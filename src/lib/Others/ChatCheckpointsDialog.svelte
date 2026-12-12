@@ -36,8 +36,8 @@
      * The checkpoint dialog of one chat (`chatCheckpointsDialog`, `src/ts/checkpoints/chatCheckpoints.svelte.ts`).
      * An action captures the chat ref and the selected row, with its revision, before its prompt and checks
      * afterward that the chat is still listed; one action runs at a time and the list and policy are read again
-     * after each one that answered or threw. A cancelled prompt, or a chat gone by the end of its prompt, sent
-     * nothing and reads nothing. The dialog closes itself once the chat's entry is gone, but not while a load
+     * after each one that answered or threw. A cancelled prompt, or a chat gone by the end of its prompt, skips
+     * the refresh. The dialog closes itself once the chat's entry is gone, but not while a load
      * holds `checkpointLoadBusy` (from before its flush until its refresh ends).
      */
 
@@ -85,7 +85,9 @@
         }
     }
 
-    function report(result: CheckpointResult | CheckpointLoadResult) {
+    type ActionResult = CheckpointResult | Exclude<CheckpointLoadResult, { status: "orphaned" }>;
+
+    function report(result: ActionResult) {
         switch (result.status) {
             case "ok":
                 return;
@@ -140,10 +142,10 @@
 
     /**
      * Runs one action and reads the list and policy again after any result or exception. An action that
-     * resolves to `null` gave up before sending (its prompt was cancelled or the chat left meanwhile), so
+     * resolves to `null` stopped at a prompt (cancelled or the chat left meanwhile), so
      * the server holds nothing new to read.
      */
-    async function act(action: () => Promise<CheckpointResult | CheckpointLoadResult | null>) {
+    async function act(action: () => Promise<ActionResult | null>) {
         if (disabled || !entry) return;
         pending = true;
         let abandoned = false;
@@ -191,7 +193,14 @@
                 if (!(await alertConfirm(language.chatCheckpoints.loadChangedConfirm(row.name))) || !stillHere(ref))
                     return null;
             }
-            return await loadCheckpoint(ref, row.id);
+            let result = await loadCheckpoint(ref, row.id);
+            while (result.status === "orphaned") {
+                if (!stillHere(ref)) return null;
+                const skip = await alertConfirm(language.chatCheckpoints.skipOverridesConfirm(result.names));
+                if (!skip || !stillHere(ref)) return null;
+                result = await loadCheckpoint(ref, row.id, result.confirmation);
+            }
+            return result;
         });
     }
 

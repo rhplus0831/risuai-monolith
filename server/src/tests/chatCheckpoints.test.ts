@@ -618,6 +618,12 @@ describe("chat checkpoints", () => {
     it("loads saved lore overrides and removes current overrides when the checkpoint had none", () => {
         const { store } = fileStore();
         seed(store);
+        store.put(
+            characters,
+            "c",
+            { chaId: "c", globalLore: [{ id: "owner-gate" }] },
+            store.revisionOf(characters, "c"),
+        );
         const absent = save(store, "Without overrides");
         edit(store, [{ op: "meta", set: { loreOverrides: captured.loreOverrides } }]);
         const saved = save(store, "With overrides");
@@ -1159,6 +1165,37 @@ it("restores a captured version pin by owner-list membership, including a listed
     edit(store, [{ op: "meta", set: { characterVersionId: "another-version" } }]);
     expect(loadCheckpoint(store, pinned.id).status).toBe(200);
     expect(read()).not.toHaveProperty("characterVersionId");
+});
+
+it("checks saved overrides against the current card after the captured pin leaves the owner's list", () => {
+    const { store } = fileStore();
+    seed(store);
+    const version = { id: "v1", label: "Original", characterVersion: "1", createdAt: 1 };
+    store.put(characters, "c", { chaId: "c", versions: [version] }, store.revisionOf(characters, "c"));
+    store.put(
+        kinds.get("characterVersions")!,
+        "v1",
+        {
+            ...version,
+            characterId: "c",
+            card: { globalLore: [{ id: "owner-gate" }] },
+        },
+        null,
+    );
+    edit(store, [{ op: "meta", set: { characterVersionId: "v1", loreOverrides: captured.loreOverrides } }]);
+    const saved = save(store);
+    edit(store, [{ op: "meta", unset: ["characterVersionId", "loreOverrides"] }]);
+    store.put(characters, "c", { chaId: "c", versions: [] }, store.revisionOf(characters, "c"));
+    expect(loadCheckpoint(store, saved.id)).toMatchObject({
+        status: 409,
+        body: { error: "chatLoreOverrideOrphaned", entries: [{ id: "owner-gate", name: "Owner gate" }] },
+    });
+    expect(store.checkpoints.readFloor("c", "k")).toBeNull();
+    store.put(characters, "c", { chaId: "c", globalLore: [{ id: "owner-gate" }] }, store.revisionOf(characters, "c"));
+    expect(loadCheckpoint(store, saved.id).status).toBe(200);
+    const restored = store.chatMeta("c", "k")!.data;
+    expect(restored).not.toHaveProperty("characterVersionId");
+    expect(restored.loreOverrides).toEqual(captured.loreOverrides);
 });
 
 it("varies the checkpoint list on Accept-Encoding while preserving missing-chat errors", async ({ onTestFinished }) => {

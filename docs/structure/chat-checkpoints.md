@@ -49,6 +49,11 @@
   `heldChatRevision` changes while `loadConfirm` is open. Their client requests recheck the lock in `prepare`.
 - The server protects a repeat restore by checking `chatBaseRevision` in `server/src/data/checkpointService.ts`'s
   `load`.
+- `cardForLoad` checks the captured pin against the owner's version list. An unlisted pin drops to the current card. If
+  the resulting card lacks an entry a saved override names, load returns 409 `chatLoreOverrideOrphaned` before writing.
+  The dialog lists those entries and asks whether to omit their overrides from the restored chat. A confirmed retry
+  keeps the original chat revision and sends a `pruneToken` for that checkpoint and those entries. A different set of
+  missing entries requires fresh consent.
 
 ### Restore floor
 

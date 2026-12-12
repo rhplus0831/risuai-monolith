@@ -2575,6 +2575,8 @@ export const languageEnglish = {
             `Load checkpoint “${name}”?\n\nMessages, variables, chat lorebook, memory, and author's note will revert to this point (a safety checkpoint of your current state is saved first).\n\nChat name, folder, presets, persona, toggles, translation settings, and modules stay unchanged.`,
         loadChangedConfirm: (name: string) =>
             `This chat changed while the confirmation was open.\n\nStill load checkpoint “${name}”? (A safety checkpoint of the latest state will be saved first.)`,
+        skipOverridesConfirm: (names: string[]) =>
+            `The character version this checkpoint would use is missing these lorebook entries.\n\n${names.join("\n")}\n\nLoad without their overrides?`,
         deleteConfirm: (name: string) => `Delete checkpoint “${name}”?\n\nThis cannot be undone.`,
         loaded: "Checkpoint loaded.",
         refreshPending:

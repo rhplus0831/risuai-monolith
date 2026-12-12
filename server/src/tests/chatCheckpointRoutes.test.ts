@@ -75,6 +75,31 @@ async function load(s: ResourceTestClient, id: string, chatBaseRevision?: string
     return s.json(`${path}/load`, { ...ref, id, chatBaseRevision: chatBaseRevision ?? (await read(s)).revision });
 }
 
+async function bindChat(s: ResourceTestClient) {
+    const bound: Record<string, string> = {};
+    for (const [kind, field] of [
+        ["presets", "presetId"],
+        ["modelPresets", "modelPresetId"],
+        ["personas", "personaId"],
+    ]) {
+        bound[field] = (await answer(await s.get(kind, "main"), 200)).data[0].id;
+    }
+    await answer(
+        await edit(s, [
+            {
+                op: "meta",
+                set: {
+                    promptPresetId: bound.presetId,
+                    modelPresetId: bound.modelPresetId,
+                    bindedPersona: bound.personaId,
+                },
+            },
+        ]),
+        200,
+    );
+    return bound;
+}
+
 function storeFixture() {
     const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
     const feed = createChangeFeed();
@@ -420,6 +445,75 @@ describe("chat checkpoint routes", () => {
         expect((await read(s)).data).toMatchObject({ note: "fresh", message: [m("a", "fresh"), m("b", "B", "char")] });
     });
 
+    it.each(["pinPrevious", "followLatest"])(
+        "checks the checkpoint's card after a %s merge and skips only confirmed missing overrides",
+        async (existingChatsMode) => {
+            const s = await server({ generationRunner: async () => {} });
+            const bound = await bindChat(s);
+            const entries = [{ id: "shared" }, { id: "lost", comment: "Old gate" }];
+            const overrides = entries.map((entry, index) => ({ entry, off: index === 0 }));
+            const card = async (id: string, globalLore: typeof entries) => {
+                const baseRevision = (await answer(await s.get("characters", id), 200)).revision;
+                return (
+                    await answer(await s.put("characters", id, { baseRevision, data: { chaId: id, globalLore } }), 200)
+                ).revision;
+            };
+            const targetRevision = await card(ref.characterId, entries);
+            const sourceRevision = await card("other", [entries[0]]);
+            await answer(await edit(s, [{ op: "meta", set: { loreOverrides: overrides } }]), 200);
+            const saved = await save(s);
+            await answer(await edit(s, [{ op: "setText", id: "a", text: "After save" }]), 200);
+            await answer(
+                await s.json("/api/character-versions/merge", {
+                    targetChaId: ref.characterId,
+                    sourceChaId: "other",
+                    targetRevision,
+                    sourceRevision,
+                    snapshotLabel: "Previous",
+                    existingChatsMode,
+                    pruneOrphanedLoreOverrides: true,
+                }),
+                200,
+            );
+            const before = await read(s);
+            const refused = await answer(await load(s, saved.id), 409);
+            expect(refused).toEqual({
+                error: "chatLoreOverrideOrphaned",
+                entries: [{ id: "lost", name: "Old gate" }],
+                pruneToken: expect.any(String),
+            });
+            expect(await read(s)).toEqual(before);
+            expect(await list(s)).toEqual([saved]);
+
+            const loaded = await answer(
+                await s.json(`${path}/load`, {
+                    ...ref,
+                    id: saved.id,
+                    chatBaseRevision: before.revision,
+                    pruneToken: refused.pruneToken,
+                }),
+                200,
+            );
+            const restored = await read(s);
+            expect(restored.data).not.toHaveProperty("characterVersionId");
+            expect(restored.data.loreOverrides).toEqual([overrides[0]]);
+            expect(restored.data.message).toEqual(initial.message);
+            await answer(
+                await s.json("/api/generations", {
+                    kind: "send",
+                    clientId: "tab",
+                    context: { ...ref, ...bound, chatRevision: restored.revision, input: "" },
+                }),
+                200,
+            );
+            await s.context.generationJobs.drain();
+            // Loading never changes the saved copy. The safety checkpoint may use the old card.
+            expect(await answer(await load(s, saved.id), 409)).toMatchObject({ entries: refused.entries });
+            await answer(await load(s, loaded.safety.id), 200);
+            expect((await read(s)).data).toEqual(before.data);
+        },
+    );
+
     it("refuses save and load for every admitted job kind and for a message lock without a chat slot", async () => {
         let entered = deferred<RunningJob>();
         let release = deferred();
@@ -429,27 +523,7 @@ describe("chat checkpoint routes", () => {
                 await release.promise;
             },
         });
-        const bound: Record<string, string> = {};
-        for (const [kind, field] of [
-            ["presets", "presetId"],
-            ["modelPresets", "modelPresetId"],
-            ["personas", "personaId"],
-        ]) {
-            bound[field] = (await answer(await s.get(kind, "main"), 200)).data[0].id;
-        }
-        await answer(
-            await edit(s, [
-                {
-                    op: "meta",
-                    set: {
-                        promptPresetId: bound.presetId,
-                        modelPresetId: bound.modelPresetId,
-                        bindedPersona: bound.personaId,
-                    },
-                },
-            ]),
-            200,
-        );
+        const bound = await bindChat(s);
         const checkpoint = await save(s);
         const lockedRef = { ...ref, chatId: "locked" };
         await answer(

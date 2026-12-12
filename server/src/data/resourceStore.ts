@@ -2929,6 +2929,21 @@ export function createResourceStore(options: {
                 assertOpen();
                 return checkpointTables.compose(...args);
             },
+            /** An unlisted pin falls back to the head. A listed pin stays even if its record is gone. */
+            cardForLoad(
+                characterId: string,
+                versionId?: string,
+            ): { versionId?: string; card?: Pick<character, "globalLore"> } {
+                const owner = store.readCharacter(characterId);
+                if (!owner || owner.type === "group") return {};
+                if (!versionId || !Array.isArray(owner.versions) || !owner.versions.some((v) => v?.id === versionId)) {
+                    return { card: owner };
+                }
+                const pinned = overlayPinnedVersion(store, kinds.get(RESOURCE_KIND.characterVersions), owner, {
+                    characterVersionId: versionId,
+                });
+                return { versionId, card: pinned.character };
+            },
             readMemory(...args: Parameters<typeof checkpointTables.readMemory>) {
                 assertOpen();
                 return checkpointTables.readMemory(...args);

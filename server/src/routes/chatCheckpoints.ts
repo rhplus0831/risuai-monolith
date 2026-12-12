@@ -82,8 +82,9 @@ export function registerChatCheckpointRoutes(
          * save adds { name } → { epoch, checkpoint }, 409 reason: "generating";
          * rename adds { id, baseRevision, name } → { epoch, checkpoint }, 409 with current revision;
          * delete adds { id, baseRevision } → { epoch, ok: true }, 409 with current revision;
-         * load adds { id, chatBaseRevision } → { epoch, chatRevision, safety }, atomic replacement,
-         * 409 with current revision or reason: "generating" (`data/checkpointService.ts` load).
+         * load adds { id, chatBaseRevision, pruneToken? } → { epoch, chatRevision, safety }, atomic replacement,
+         * 409 with current revision, reason: "generating", or chatLoreOverrideOrphaned with entries and
+         * a token to confirm omitting them (`data/checkpointService.ts` load).
          */
         app.post(`${CHAT_CHECKPOINTS_PATH}/${path}`, limiter, authenticated, limitBody, mutationHandler(method));
     }

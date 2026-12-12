@@ -180,7 +180,8 @@ The tab derives [last-chatted ordering](chat-store.md#last-chatted) from chats w
   projection is patched from its stored row. Other groups parse and rewrite the whole metadata.
 - [Own chat changes](live-update-feed.md#own-chat-changes) and [feed entries](live-update-feed.md#feed-chat-entries)
   stay out of the HTTP results.
-- Checkpoint load (`checkpointService.ts` `load`) holds the summary-writer lease across the replacement and
+- Checkpoint load (`checkpointService.ts` `load`) checks for [orphaned overrides](chat-checkpoints.md#chat-checkpoints)
+  before taking the summary-writer lease across replacement and
   [memory restore](structured-memory/lifecycle.md#a-checkpoint). Follow its comment for the safety checkpoint, restore
   floor and commit-time invalidation.
 - `generationJobs.ts` calls `onChatJobDone` after terminal `done` for chat generation. `checkpointService.ts` `autoSave`

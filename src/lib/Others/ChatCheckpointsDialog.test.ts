@@ -440,6 +440,25 @@ describe("checkpoints of a trashed chat", () => {
 });
 
 describe("checkpoint load confirmation recheck", () => {
+    it.each([true, false])("lists missing lore entries and retries only with consent (%s)", async (consent) => {
+        const confirmation = { chatBaseRevision: "revision", pruneToken: "missing-entries" };
+        mocks.load.mockResolvedValueOnce({ status: "orphaned", names: ["Old gate"], confirmation });
+        mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(consent);
+        await render();
+        select(rows[1]);
+        button(labels.load).click();
+        await settle();
+        expect(mocks.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Old gate"));
+        expect(mocks.load).toHaveBeenCalledTimes(consent ? 2 : 1);
+        if (consent) {
+            expect(mocks.load).toHaveBeenLastCalledWith(ref, rows[1].id, confirmation);
+            expect(mocks.normal).toHaveBeenCalledWith(labels.loaded);
+        } else {
+            expect(mocks.normal).not.toHaveBeenCalled();
+        }
+        expect(mocks.error).not.toHaveBeenCalled();
+    });
+
     it("asks a second confirmation when the held chat revision changes while loadConfirm is open", async () => {
         const { acceptRemoteChat, assembleChats, seedChats } = await import("src/ts/storage/chatStore.svelte");
         const rev1 = "00000000-0000-4000-8000-000000000000:1:1";

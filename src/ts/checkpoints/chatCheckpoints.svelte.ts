@@ -27,12 +27,15 @@ import { prepare, request, type Answer } from "./chatRequest";
  *   again. A `GenerationBlockedError` is `generating` with `noticeShown` when `generatingNoticeCount()`
  *   moved (the caller must not show `chatGenerating` twice); any other flush failure is `saveFailed`.
  * - `saveCheckpoint` checks `busy` only at entry. `loadCheckpoint` refuses `busy` while
- *   `checkpointLoadBusy`, holds that guard through preparation and refresh, takes `heldChatRevision(ref)`
- *   after preparation (`null`: `unsaved`), and sends one `POST .../load` with it as `chatBaseRevision`.
+ *   `checkpointLoadBusy`, holds that guard through preparation and refresh, and sends one `POST .../load`.
+ *   `chatBaseRevision` is `heldChatRevision(ref)` after preparation (`null`: `unsaved`) or the confirmed
+ *   attempt's original base.
  *   On 200 it re-reads through `loadChat(ref)`: `loaded` needs the refresh not to throw, a well-formed
  *   `chatRevision`, and a held revision equal or newer. Every other 200, including a body timeout,
- *   is `refresh-pending`. A 409 `generating` returns without a refresh. A 409 with `reason: chatTrashed`
- *   or a string `error`, and a null or string `revision`, re-reads and returns `conflict`.
+ *   is `refresh-pending`. A 409 `generating` or `chatLoreOverrideOrphaned` returns without a refresh.
+ *   Only the latter offers a retry with the same chat base and the token for the named entries.
+ *   A 409 with `reason: chatTrashed` or a string `error`, and a null or string `revision`, re-reads
+ *   and returns `conflict`.
  *   400/404/413 return `invalid`/`missing`/`tooLarge`. A malformed 409, a network failure after dispatch,
  *   a 5xx, or any other answer re-reads and returns `unknown`. A failed refresh leaves the outcome intact.
  * - Rename, delete, and `writeCheckpointPolicy` skip the preparation. Rename and delete send the row's
@@ -69,9 +72,11 @@ export type CheckpointFailure = {
 export type CheckpointResult<T = object> = ({ status: "ok" } & T) | CheckpointFailure;
 export type CheckpointPolicyResult =
     { status: "available"; policy: CheckpointPolicy | null } | { status: "unavailable" };
+type LoreConfirmation = { chatBaseRevision: string; pruneToken: string };
 export type CheckpointLoadResult =
     | { status: "loaded"; chatRevision: string; safety: CheckpointSummary | null }
     | { status: "refresh-pending"; chatRevision: string | null; safety: CheckpointSummary | null }
+    | { status: "orphaned"; names: string[]; confirmation: LoreConfirmation }
     | { status: "unknown" }
     | CheckpointFailure;
 
@@ -221,17 +226,21 @@ async function refresh(ref: ChatRef): Promise<boolean> {
 }
 
 /** One load attempt only. A lost answer is reconciled by a read, never by resending the load. */
-export async function loadCheckpoint(ref: ChatRef, id: string): Promise<CheckpointLoadResult> {
+export async function loadCheckpoint(
+    ref: ChatRef,
+    id: string,
+    confirmation?: LoreConfirmation,
+): Promise<CheckpointLoadResult> {
     if (get(loading)) return { status: "not-sent", reason: "busy" };
     loading.set(true);
     try {
         const refused = await prepare(ref);
         if (refused) return refused;
-        const chatBaseRevision = heldChatRevision(ref);
+        const chatBaseRevision = confirmation?.chatBaseRevision ?? heldChatRevision(ref);
         if (chatBaseRevision === null) return { status: "not-sent", reason: "unsaved" };
         const answer = await request(
             `${path}/load`,
-            { ...address(ref), id, chatBaseRevision },
+            { ...address(ref), id, chatBaseRevision, pruneToken: confirmation?.pruneToken },
             {
                 ...checkpointDeadline,
                 beforeDispatch: () => requireActive(ref),
@@ -249,6 +258,29 @@ export async function loadCheckpoint(ref: ChatRef, id: string): Promise<Checkpoi
                     : { status: "refresh-pending", chatRevision, safety };
             }
             if (answer.status === 409 && answer.body?.reason === "generating") return failure(answer);
+            if (answer.status === 409 && answer.body?.error === "chatLoreOverrideOrphaned") {
+                const { entries, pruneToken } = answer.body;
+                if (
+                    typeof pruneToken === "string" &&
+                    pruneToken &&
+                    Array.isArray(entries) &&
+                    entries.length > 0 &&
+                    entries.every(
+                        (entry) =>
+                            isPlainObject(entry) &&
+                            typeof entry.id === "string" &&
+                            entry.id &&
+                            typeof entry.name === "string" &&
+                            entry.name,
+                    )
+                ) {
+                    return {
+                        status: "orphaned",
+                        names: entries.map((entry) => entry.name),
+                        confirmation: { chatBaseRevision, pruneToken },
+                    };
+                }
+            }
             if (
                 answer.status === 409 &&
                 (answer.body?.reason === "chatTrashed" || typeof answer.body?.error === "string") &&

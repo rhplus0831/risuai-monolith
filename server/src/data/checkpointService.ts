@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { SAFETY_KEEP, type CheckpointPolicy, type CheckpointSummary } from "../../../shared/chatCheckpoints.ts";
+import type { Chat } from "../../../shared/database.ts";
+import { orphanedOverrideEntries, type OrphanedOverrideEntry } from "../../../shared/lore/overrides.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { MemoryTasks } from "../prompt/memory/memoryTasks.ts";
+import { assertLoreOverrides } from "./chats.ts";
 import {
     isValidResourceId,
     ResourceBatchConflictError,
@@ -21,6 +24,7 @@ type CheckpointError =
           body:
               | { reason: "generating" }
               | { reason: "chatTrashed"; revision: string | null }
+              | { error: "chatLoreOverrideOrphaned"; entries: OrphanedOverrideEntry[]; pruneToken: string }
               | { error: string; revision: string | null };
       }
     | { status: 412; body: { error: "EpochMismatch"; epoch: string } };
@@ -122,6 +126,36 @@ export function createCheckpointService({
             ]);
         }
         return state?.revision ?? null;
+    }
+
+    /** Reconcile only the detached chat. A missing listed snapshot stays pinned with its overrides intact. */
+    function reconcileCard(
+        characterId: string,
+        chat: Chat,
+        checkpointId: string,
+        chatBaseRevision: string,
+        confirmed: string | undefined,
+    ): CheckpointError | null {
+        if (chat.characterVersionId === undefined && chat.loreOverrides === undefined) return null;
+        const { card, versionId } = store.checkpoints.cardForLoad(characterId, chat.characterVersionId);
+        if (versionId === undefined) delete chat.characterVersionId;
+        if (!card || chat.loreOverrides === undefined) return null;
+        assertLoreOverrides(chat.loreOverrides);
+        const entries = orphanedOverrideEntries(card.globalLore ?? [], chat.loreOverrides);
+        if (!entries.length) return null;
+
+        // The card may change without a chat revision. Bind consent to the exact missing
+        // entries and keep the retry within the route's 16 KiB limit.
+        const ids = entries.map((entry) => entry.id);
+        const pruneToken = createHash("sha256")
+            .update(JSON.stringify([checkpointId, chatBaseRevision, ids]))
+            .digest("hex");
+        if (confirmed !== pruneToken) {
+            return { status: 409, body: { error: "chatLoreOverrideOrphaned", entries, pruneToken } };
+        }
+        const missing = new Set(ids);
+        chat.loreOverrides = chat.loreOverrides.filter(({ entry }) => !missing.has(entry.id!));
+        return null;
     }
 
     return {
@@ -305,17 +339,19 @@ export function createCheckpointService({
         },
 
         /**
-         * { characterId, chatId, id, chatBaseRevision }, with epoch → { epoch, chatRevision, safety }.
+         * { characterId, chatId, id, chatBaseRevision, pruneToken? }, with epoch → { epoch, chatRevision, safety }.
          * Refuses generation/rebuild locks with 409 reason: "generating" and a stale chat base with
          * 409 carrying the current revision. A captured `characterVersionId` the owner's `versions`
-         * does not list is left out of the loaded chat. Safety capture, replacement, captured-memory
+         * does not list is left out of the loaded chat. Orphaned overrides require confirmation
+         * with the token from a 409. Safety capture, replacement, captured-memory
          * restore, floor and policy baseline updates, and safety pruning share one transaction. The
          * summary writer lease is held through it; only committed replacement invalidates retained
          * task input.
          */
         load(request: CheckpointRequest) {
             return respond(() => {
-                const body = parseRequest(request.body, [...chatFields, "id", "chatBaseRevision"]);
+                const body = parseRequest(request.body, [...chatFields, "id", "chatBaseRevision", "pruneToken"]);
+                const confirmed = "pruneToken" in body ? idField(body, "pruneToken") : undefined;
                 const characterId = idField(body, "characterId");
                 const chatId = idField(body, "chatId");
                 const id = idField(body, "id");
@@ -334,18 +370,8 @@ export function createCheckpointService({
                 if (current !== chatBaseRevision) {
                     throw new ResourceConflictError(current);
                 }
-                // A captured pin comes back only while its owner still lists that snapshot; otherwise
-                // the chat follows the owner's current card instead of naming a card that is gone.
-                if (composed.characterVersionId !== undefined) {
-                    const owner = store.readCharacter(characterId);
-                    const versions = owner && owner.type !== "group" ? owner.versions : undefined;
-                    if (
-                        !Array.isArray(versions) ||
-                        !versions.some((version) => version?.id === composed.characterVersionId)
-                    ) {
-                        delete composed.characterVersionId;
-                    }
-                }
+                const refusal = reconcileCard(characterId, composed, id, chatBaseRevision, confirmed);
+                if (refusal) return refusal;
                 const lease = memoryTasks?.acquireSummaryWriter({ chaId: characterId, chatId }, "checkpoint-load");
                 try {
                     const saved: { safety?: CheckpointSummary } = {};
