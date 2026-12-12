@@ -53,8 +53,8 @@
   Character and module writers use `namedEntryIndex` in `shared/mcp/risuaccess/entries.ts` to refuse ambiguous display
   names before asking for consent. They check the current list again before writing a lorebook entry, regex script or
   character asset.
-- `src/ts/process/mcp/risuaccess/`: the tab's side. `tabRisuAccessHostFor(chatRef)` (which character and history a
-  request's call names), `tabRisuAccessHost` (no request: the Playground), `RisuAccessClient`.
+- `src/ts/process/mcp/risuaccess/`: the tab's side. `tabRisuAccessHostFor(chatRef, signal?)` (which character and
+  history a request's call names), `tabRisuAccessHost` (no request: the Playground), `RisuAccessClient`.
 
 ### Server job tools
 
@@ -95,7 +95,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 
 - A server job's `mcpList` and `mcpTool` callbacks take their clients directly from `readyTabClient` or the current
   `registeredCustomPluginMCPs` registration. `readyTabClient` shares `internal:fs` and `internal:googlesearch` instances
-  with the tab registry. See `runHook` in `src/ts/network/jobChannel.ts` and the plugin's
+  with the tab registry. The registry publishes each client only after its handshake succeeds, so a cancelled picker or
+  prompt can be retried. See `runHook` in `src/ts/network/jobChannel.ts` and the plugin's
   [hook context](plugin-sandbox.md#hook-entry-points).
 - See [generation channels](server-generation.md#generation-channels) and
   [job owner presence](plugin-sandbox.md#job-owner-presence) for which tab can answer a tool callback and its deadline.
@@ -184,6 +185,7 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   in a subdirectory. Content hashing reopens those same paths.
 - In a tab, `internal:aiaccess` passes the caller's signal to `runLLM`. Child requests share `McpRequestState` with
   their parent. They refuse a second `runLLM` while the first is active. Separate requests can run concurrently.
+  Aborting a tab request closes its RisuAccess confirmation and stops any pending character or module write.
 - GraphMem keys entries by exact name. `writeMemory` replaces the summary and connections (empty if omitted). Both hosts
   read the last entry for a repeated name in older graphs, in the first occurrence's position. Reads leave storage
   alone. The next write saves one entry per name.

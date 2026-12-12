@@ -268,6 +268,43 @@ describe("callMCPTool and internal:risuai", () => {
             ? mcp.callMCPTool("risu-get-chat-history", { id }, undefined)
             : mcp.callMCPTool("risu-get-chat-history", { id }, chatRef, capturePluginContext(chatRef));
 
+    it.each(["pending", "just accepted"])(
+        "stops a %s consent without writing when the request aborts",
+        async (state) => {
+            const { alertStore } = await import("src/ts/stores.svelte");
+            const { createAlertQueue } = await import("src/ts/alertQueue");
+            const { findCharacter } = await import("src/ts/storage/characterStore.svelte");
+            const queue = createAlertQueue({ type: "none", msg: "" });
+            const open = vi.spyOn(alertStore, "open");
+            const opened = new Promise<void>((resolve) => {
+                open.mockImplementationOnce((data) => {
+                    resolve();
+                    return queue.open(data);
+                });
+            });
+            const controller = new AbortController();
+            const call = mcp.callMCPTool(
+                "risu-set-character-info",
+                { id: "", data: { name: "Changed" } },
+                A1,
+                undefined,
+                controller.signal,
+            );
+            try {
+                await opened;
+                expect(queue.dialogVisible()).toBe(true);
+                if (state === "just accepted") queue.answerConfirm(true);
+                controller.abort(new Error("request stopped"));
+                expect(queue.hasDialogs()).toBe(false);
+                await expect(call).rejects.toBe(controller.signal.reason);
+                expect(findCharacter("a")?.name).toBe("A");
+            } finally {
+                queue.visibleHandle()?.cancel();
+                open.mockRestore();
+            }
+        },
+    );
+
     it("resolves an empty id to the request chat's character and its history to the request's chat while B is selected", async () => {
         expect(history(await chatHistory("", A1))).toEqual(["A: a1 second", "User: a1 first"]);
         // The same character named explicitly (by id, by name): still the request's chat.

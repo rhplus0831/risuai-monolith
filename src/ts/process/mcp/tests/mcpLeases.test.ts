@@ -82,6 +82,13 @@ vi.mock("src/ts/process/mcp/filesystemclient", async () => {
         },
     };
 });
+vi.mock("src/ts/process/mcp/googlesearchclient", () => ({
+    GoogleSearchClient: class extends fakes.FakeClient {
+        constructor() {
+            super("internal:googlesearch");
+        }
+    },
+}));
 vi.mock("src/ts/process/mcp/pluginmcp", () => ({ registeredCustomPluginMCPs: new Map() }));
 vi.mock("src/ts/process/modules", () => ({
     getModuleMcps: (chatRef?: { chaId: string; chatId: string }) => [
@@ -289,4 +296,14 @@ it("does not start a directory picker if cancelled while the tab client is dynam
         release();
         fakes.directoryImport = undefined;
     }
+});
+
+it.each(["internal:fs", "internal:googlesearch"])("retries %s after the first handshake fails", async (url) => {
+    urls.set("ambient", [url]);
+    vi.spyOn(fakes.FakeClient.prototype, "checkHandshake").mockRejectedValueOnce(new Error("cancelled"));
+    await expect(mcp.getMCPTools()).rejects.toThrow("cancelled");
+    expect(mcp.MCPs[url]).toBeUndefined();
+    expect(await mcp.getMCPTools()).toMatchObject([{ mcpURL: url }]);
+    // The mock rejects the first attempt. Only the retry increments the client's count.
+    expect(fakes.byUrl(url)).toMatchObject([{ handshakes: 1 }]);
 });

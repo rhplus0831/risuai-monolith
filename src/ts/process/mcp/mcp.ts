@@ -165,10 +165,9 @@ async function syncMCPs(
                 switch (mcp) {
                     case "internal:fs":
                     case "internal:googlesearch": {
-                        // Registered before its handshake, as every internal client is.
-                        MCPs[mcp] = await tabClient(mcp);
+                        // A cancelled picker or prompt must leave the next discovery free to retry.
+                        MCPs[mcp] = await readyTabClient(mcp, signal);
                         keep(mcp);
-                        await readyTabClient(mcp, signal);
                         continue;
                     }
                     case "internal:risuai": {

@@ -1,6 +1,6 @@
 import { settings } from "../../../storage/settingsViews.svelte";
 import { language } from "src/lang";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, openAlertDialog } from "src/ts/alert";
 import { findCharacter, updateCharacter, characterList } from "src/ts/storage/characterStore.svelte";
 import { findModule, setModuleEnabled, updateModule } from "src/ts/storage/collectionStore.svelte";
 import {
@@ -40,7 +40,7 @@ function written(write: () => boolean): RisuAccessWrite {
  * `src/ts/process/mcp/risuaccess/client.ts`; failures retain the tab's behavior: a character with
  * no selected chat reads as an empty history when its history is resolved through that selection.
  */
-export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined): RisuAccessHost {
+export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal?: AbortSignal): RisuAccessHost {
     /**
      * `found` as a tool reads it: the request chat's character under the card that chat uses now,
      * any other character as stored. The host is synchronous, so a pinned chat's snapshot comes
@@ -68,6 +68,7 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined): RisuA
             return chatId === null ? [] : ((await ensureChatLoaded({ chaId: char.chaId, chatId }))?.message ?? []);
         },
         updateCharacter: (chaId, patch) => {
+            signal?.throwIfAborted();
             // The chat's pin as it is now, in the same synchronous step as the write: a tool's consent
             // prompt can stay open while the chat is pinned. A patch with a fixed field goes on to
             // the write's own refusal, as the server's validation precedes its pin check.
@@ -92,14 +93,27 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined): RisuA
         enabledModules: () => settings.enabledModules || [],
         findModule,
         updateModule: (id, patch, enabled) => {
+            signal?.throwIfAborted();
             const result = written(() => updateModule(id, patch));
             if (result.ok && enabled !== undefined) {
                 setModuleEnabled(id, enabled);
             }
             return result;
         },
-        confirm: (tool, action) =>
-            alertConfirm(language.mcpAccessPrompt.replace("{{tool}}", tool).replace("{{action}}", action)),
+        confirm: async (tool, action) => {
+            const prompt = language.mcpAccessPrompt.replace("{{tool}}", tool).replace("{{action}}", action);
+            if (!signal) return alertConfirm(prompt);
+            signal.throwIfAborted();
+            const { value, dialog } = openAlertDialog(() => alertConfirm(prompt));
+            const cancel = () => dialog?.cancel();
+            signal.addEventListener("abort", cancel, { once: true });
+            if (signal.aborted) cancel();
+            try {
+                return await value;
+            } finally {
+                signal.removeEventListener("abort", cancel);
+            }
+        },
     };
 }
 
