@@ -95,8 +95,9 @@ await Risuai.addProvider("MyProvider", async (args, abortSignal) => {
 total text limit is 4,194,304 UTF-16 code units for both streamed and buffered replies.
 
 `options.tokenizer` supplies a tokenizer name to legacy plugin token counting. The optional
-`tokenizerFunc` is retained for compatibility. Counts that select the legacy `custom` tokenizer use
-`cl100k_base` without invoking the callback. The host also accepts an `options.model` descriptor and uses its
+`tokenizerFunc` is accepted for compatibility. The iframe omits it when sending the provider options to
+the host. Counts that select the legacy `custom` tokenizer use `cl100k_base` without invoking the callback.
+The host also accepts an `options.model` descriptor and uses its
 `name`, `shortName`, `fullName`, `internalID`, `flags`, `parameters`, and `tokenizer` fields when supplied.
 
 ## Model Requests and Chat Sends

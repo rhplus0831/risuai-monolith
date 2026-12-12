@@ -338,6 +338,27 @@ describe("the guest bridge's callback lifetime", () => {
 });
 
 describe("the guest bridge's data copies", () => {
+    it("registers the provider without sending its unused legacy tokenizer callback", async () => {
+        const guest = await startGuest();
+        const addProvider = vi.fn();
+        const host = connectHost(guest, { addProvider });
+        const tokenizerFunc = vi.fn(() => [1]);
+        const options = Object.freeze({ tokenizer: "custom", tokenizerFunc, model: { name: "Example" } });
+        const provider = vi.fn(async () => ({ success: true, content: "hello" }));
+        try {
+            await guest.risuai.addProvider("example", provider, options);
+            const [name, registered, forwarded] = addProvider.mock.calls[0];
+            expect(name).toBe("example");
+            expect(forwarded).toStrictEqual({ tokenizer: "custom", model: options.model });
+            expect(options.tokenizerFunc).toBe(tokenizerFunc);
+            await expect(registered({ mode: "v3" })).resolves.toEqual({ success: true, content: "hello" });
+            expect(provider).toHaveBeenCalledWith({ mode: "v3" });
+            expect(tokenizerFunc).not.toHaveBeenCalled();
+        } finally {
+            host.terminate();
+        }
+    });
+
     it("passes remote callback arguments as proxies whose host method calls resolve", async () => {
         const guest = await startGuest();
         const registering = guest.risuai.createMutationObserver(async (records: { length(): Promise<number> }) =>

@@ -472,4 +472,5 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   and text match.
 - `SafeMutationObserver` wraps a non-element mutation target's parent element in `SafeElement`; parentless records are
   omitted without dropping the other records in the batch.
-- For `tokenizerFunc` and the server's fallback for `custom`, see [tokenizer limitations](tokenizers.md#limitations).
+- `addProvider` accepts the legacy `tokenizerFunc` option. The guest bridge omits it before `postMessage` because nested
+  functions cannot be cloned. For the `custom` fallback see [tokenizer limitations](tokenizers.md#limitations).

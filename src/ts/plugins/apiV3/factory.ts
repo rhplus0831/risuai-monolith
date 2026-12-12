@@ -358,6 +358,12 @@ await (async function() {
             const revision = type === 'CALL_ROOT' &&
                 (payload.method === 'setDatabase' || payload.method === 'setDatabaseLite') &&
                 payload.args?.[0]?.[storageRevisionKey];
+            // postMessage cannot clone the legacy nested callback. Token counting uses the tokenizer name.
+            const provider = type === 'CALL_ROOT' && payload.method === 'addProvider' && payload.args?.[2];
+            if (provider && Object.hasOwn(provider, 'tokenizerFunc')) {
+                const { tokenizerFunc, ...options } = provider;
+                payload.args[2] = options;
+            }
             if (payload.args) {
                 payload.args = payload.args.map(serializeArg);
             }
