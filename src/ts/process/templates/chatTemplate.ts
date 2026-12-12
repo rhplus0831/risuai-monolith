@@ -4,7 +4,7 @@ import type { ModelProfile } from "../../../../shared/database.ts";
 import { presetFieldValue } from "../../../../shared/presets.ts";
 import type { OpenAIChat } from "../index.svelte";
 import { getUserName } from "src/ts/util";
-export { chatTemplates, templateEffect } from "../../../../shared/prompt/chatTemplateMetadata.ts";
+export { chatTemplates } from "../../../../shared/prompt/chatTemplateMetadata.ts";
 
 type TemplateRenderer = typeof import("../../../../shared/prompt/chatTemplate.ts").renderChatTemplate;
 let renderTemplate: TemplateRenderer | undefined;
@@ -21,7 +21,7 @@ function loadRenderer() {
 }
 
 /**
- * Tab adapter for `shared/prompt/chatTemplate.ts`, re-exporting its built-in templates and effects.
+ * Tab adapter for `shared/prompt/chatTemplate.ts`, re-exporting its built-in templates.
  * Explicit request profile and names override the active main profile and selected names; null
  * profile uses preset defaults. Missing template selection throws, and shared Jinja errors propagate.
  * The first render loads Jinja. Server rendering uses its own adapter in `server/src/llm/chatTemplate.ts`.

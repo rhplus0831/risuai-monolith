@@ -41,7 +41,6 @@ vi.mock("src/ts/parser/parser.svelte", async () => {
 });
 vi.mock("src/ts/process/transformers", () => ({ runTransformers: vi.fn() }));
 vi.mock("src/ts/process/templates/chatTemplate", () => ({ applyChatTemplate: vi.fn() }));
-vi.mock("src/ts/process/stringlize", () => ({ unstringlizeChat: vi.fn() }));
 vi.mock("src/ts/model/modellist", async () => {
     const types = await import("src/ts/model/types");
     return {
@@ -66,7 +65,6 @@ import { normalizeModelPreset, normalizeModelProfile } from "../../../../../shar
 import { reformater, requestChatData, requestChatDataMain } from "../request";
 import { applyChatTemplate } from "src/ts/process/templates/chatTemplate";
 import { runTransformers } from "src/ts/process/transformers";
-import { unstringlizeChat } from "src/ts/process/stringlize";
 import type { ModelProfile } from "../../../../../shared/database";
 
 const MODEL_PRESET_GONE = "The model preset this request runs with no longer exists";
@@ -521,7 +519,6 @@ describe("reverse proxy routing", () => {
         });
         vi.mocked(applyChatTemplate).mockReturnValue("local prompt");
         const generate = vi.mocked(runTransformers).mockClear().mockResolvedValue({ generated_text: "local answer" });
-        vi.mocked(unstringlizeChat).mockReturnValue("local answer");
 
         await requestChatDataMain(argOf(), "model");
         await requestChatDataMain(argOf({ temperature: 0 }), "model");
@@ -544,8 +541,7 @@ describe("reverse proxy routing", () => {
             tokenizer: 0,
         }));
         vi.mocked(applyChatTemplate).mockReturnValue("local prompt");
-        vi.mocked(runTransformers).mockResolvedValue({ generated_text: "local answer" });
-        vi.mocked(unstringlizeChat).mockReturnValue("local answer");
+        vi.mocked(runTransformers).mockResolvedValue({ generated_text: "local answer\nU： next turn" });
         stubs.requestServer.mockResolvedValue({ type: "success", result: "server answer" });
 
         for (const format of [

@@ -42,14 +42,12 @@ reports and prompt editing.
   the template strings and effects (`chatTemplates`, `templateEffect`) without importing Jinja. Llama2, Gemma and
   Mistral fold adjacent turns of the same role and insert an empty user turn before a leading assistant. Llama2
   preserves a leading system block. Other system messages reaching these templates join user turns in place.
-- `src/ts/process/templates/chatTemplate.ts`: the tab's instruct-template adapter (`applyChatTemplate`). It loads Jinja
-  on the first render.
-- `shared/presetTemplates.ts`: built-in preset data and prompt strings (`prebuiltPresets`, `prebuiltNAIpresets`,
-  `PresetTemplate`), re-exported by `src/ts/process/templates/templates.ts`.
+- `src/ts/process/templates/chatTemplate.ts`: `applyChatTemplate` loads Jinja on first render.
+- `shared/presetTemplates.ts`: built-in presets and prompt strings. The tab re-exports `prebuiltPresets` from
+  `src/ts/process/templates/templates.ts`.
 - `shared/prompt/templateCheck.ts` owns prompt-template warnings. The client re-exports `templateCheck` from
   `src/ts/process/templates/templateCheck.ts`.
-- `src/ts/process/stringlize.ts`: serializers for other backends and stop strings (`stringlizeChat`, `unstringlizeChat`,
-  `getStopStrings`).
+- `src/ts/process/stringlize.ts`: `unstringlizeChat` trims WebLLM output at system and speaker markers.
 
 ### Lore
 
@@ -211,8 +209,7 @@ reports and prompt editing.
 - `sendChat` documents its tab admission. `sendChatOnServer` refuses an archived group owner. A trashed chat is still a
   list member: the server refuses trash and archived groups after request replay lookup and before reserving a slot
   ([generation admission](server-generation.md#generation-admission)).
-- `sendChatOnServer` increments `statics.messages` before preflight. Sends leave usage counts for the scheduled save
-  unless another pending edit already needs a batch. Commands still wait for every pending write.
+- Sends count `statics.messages` immediately and can save counts in the next batch. Commands wait for all writes.
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
   refresh that fails to take can trigger one more flush and refresh. A tail window stays windowed through the preflight
   (a detached older window is refreshed whole) and the follow unless a tab plugin could run during the job

@@ -19,8 +19,8 @@ import { hostMode, prepareHostCompletionHold } from "../network/remoteHost";
  * without a usable preview result. This module neither assembles prompts nor calls providers.
  */
 
-/** Re-exports the shared prompt message and media shapes. */
-export type { OpenAIChat, MultiModal } from "../../../shared/openai.ts";
+/** Re-exports the shared prompt message type. */
+export type { OpenAIChat } from "../../../shared/openai.ts";
 
 type SendChatArg = ServerSendArg & {
     /**
