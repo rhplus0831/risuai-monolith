@@ -2109,7 +2109,7 @@ export function createChatTables(
             position: number;
             data: string;
         }[];
-    const selectRecentMessages = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC");
+    const selectRecentHistory = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC");
     const selectNamedPositions = db.prepare(
         "SELECT m.id, m.position FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value ORDER BY m.position",
     );
@@ -4188,7 +4188,7 @@ export function createChatTables(
             const messages: Message[] = [];
             let reset = false;
             if (chat && limit > 0) {
-                for (const row of selectRecentMessages.iterate(chat.seq)) {
+                for (const row of selectRecentHistory.iterate(chat.seq)) {
                     const message = readMessage(row.data as string);
                     if (message.disabled === "allBefore") {
                         reset = true;
