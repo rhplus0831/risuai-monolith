@@ -120,11 +120,12 @@ export type RequestModel = {
  * exchange (`TransportOptions.record`, redacted at the call; also after `finish`, for a body the
  * request ended while it was read), and `finish`'s `detail.error` (a redacted text, for an end other
  * than a success) and `detail.providerCode` (an `error` end's provider error code, read from its last
- * exchange: `providerCodeOf`). Without `exchange`, the transport captures nothing, and no provider
- * code is read.
+ * exchange: `providerCodeOf`). Returning a summary sink from `begin` replaces `prompt` and
+ * `exchange` for just that request. It gets only status and sizes. With neither exchange sink,
+ * the transport captures nothing and no provider code is read.
  */
 export type RequestObserver = {
-    begin(request: RequestBegin): void;
+    begin(request: RequestBegin): void | { summarize(status: number | undefined, detail: ExchangeDetail): void };
     prompt?(requestId: string, text: string): void;
     describe?(requestId: string, model: RequestModel): void;
     firstByte(requestId: string, at: number): void;
@@ -482,6 +483,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         firstByte(at?: number): void;
         /** The transport's `record`: none without an observer that takes exchanges. */
         exchange: ((entry: FetchLogEntry, detail: ExchangeDetail) => void) | undefined;
+        /** A summary observer only receives status and byte counts. */
+        summarize: TransportOptions["summarize"];
         /** The transport's pending stream captures, flushed before the end is reported. */
         captures: Set<() => void>;
         /** The prompt (`formated`), serialized and redacted with `redactor`. */
@@ -505,32 +508,38 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     /** Reports one admitted request to the observer (`RequestObserver`). */
     function track(request: Omit<RequestBegin, "startedAt">): Tracker {
         const observer = options.observer;
-        const report = (call: (observer: RequestObserver) => void) => {
+        function report<T>(call: (observer: RequestObserver) => T): T | undefined {
             if (!observer) {
                 return;
             }
             try {
-                call(observer);
+                return call(observer);
             } catch (error) {
                 console.error("[LLM] request observer:", errorText(error));
             }
-        };
+        }
         let firstByteSeen = false;
         let status: RequestEndStatus | null = null;
         let error: string | undefined;
         let finished = false;
         const captures = new Set<() => void>();
-        /** The last exchange's answer (one reference, replaced by each exchange), and its parsed code. */
-        let lastResponse: string | null = null;
-        let parsedCode: { code: string | null } | null = null;
+        // A summary needs the last response only if the request fails. Redact before parsing
+        // the code: even a syntactically valid provider code can contain a stored credential.
+        let lastResponse: (() => string) | null = null;
+        let parsedCode: string | null = null;
         const providerCode = () => {
-            if (lastResponse === null) {
-                return null;
+            if (lastResponse) {
+                try {
+                    parsedCode = providerCodeOf(lastResponse());
+                } catch {
+                    // A deferred capture is best effort, just like a full history write.
+                    console.warn("[LLM] Could not read the provider error code.");
+                }
+                lastResponse = null;
             }
-            parsedCode ??= { code: providerCodeOf(lastResponse) };
-            return parsedCode.code;
+            return parsedCode;
         };
-        report((o) => o.begin({ ...request, startedAt: now() }));
+        const summary = report((o) => o.begin({ ...request, startedAt: now() })?.summarize);
         const firstByte = (at?: number) => {
             if (firstByteSeen || finished) {
                 return;
@@ -543,18 +552,29 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             onFirstByte: observer ? () => firstByte() : undefined,
             hook: observer ? { mark: firstByte, now } : undefined,
             firstByte,
-            exchange: observer?.exchange
-                ? (entry, detail) => {
-                      if (!finished) {
-                          lastResponse = typeof entry.response === "string" ? entry.response : null;
-                          parsedCode = null;
+            exchange:
+                observer?.exchange && !summary
+                    ? (entry, detail) => {
+                          if (!finished) {
+                              const response = entry.response;
+                              lastResponse = typeof response === "string" ? () => response : null;
+                              parsedCode = null;
+                          }
+                          report((o) => o.exchange?.(request.requestId, entry, detail));
                       }
-                      report((o) => o.exchange?.(request.requestId, entry, detail));
+                    : undefined,
+            summarize: summary
+                ? (status, detail, response) => {
+                      if (!finished) {
+                          lastResponse = response;
+                          parsedCode = null;
+                          report(() => summary(status, detail));
+                      }
                   }
                 : undefined,
             captures,
             prompt(formated, redactor) {
-                if (!observer?.prompt || formated === undefined) {
+                if (summary || !observer?.prompt || formated === undefined) {
                     return;
                 }
                 let text: string | undefined;
@@ -591,6 +611,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 const end = { status: status ?? fallback, completedAt: now() };
                 const text = status !== null ? error : end.status === "success" ? undefined : fallbackError;
                 const code = end.status === "error" ? providerCode() : null;
+                lastResponse = null;
                 report((o) =>
                     o.finish(
                         request.requestId,
@@ -625,8 +646,8 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         /** The request's redactor as it is now (a Vertex token joins it when acquired). */
         redactor: () => Redactor;
         extraModels: (modelId: string) => LLMModel[];
-        /** A log entry, its header line already redacted. */
-        log: (entry: FetchLogEntry) => void;
+        /** A tab log entry, its header line already redacted. */
+        log?: (entry: FetchLogEntry) => void;
         /** The request's tracker: the first byte, the exchanges, the model. */
         tracker: Tracker;
         alertError: (text: string) => void;
@@ -649,56 +670,50 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         const modelInfo = requestModelLookup(db, p.extraModels);
         const tokenizeNum = (text: string) => options.tokens.encode(text, p.tokenScope);
         const tokenizerKey = tokenizerIdentityKey(p.tokenScope);
-        const { tracker } = p;
-        const exchange = tracker.exchange;
-        const transportOptions: TransportOptions = {
+        const { tracker, log } = p;
+        const { exchange, summarize } = tracker;
+        const transport = createTransport({
             signal: p.controller.signal,
-            log: (entry: FetchLogEntry) => p.log({ ...entry, header: redactHeaderText(entry.header) }),
+            // Distinguish local/network failures from an HTTP 400 even without a tab log.
+            localFailureStatus: 0,
+            log: log && ((entry) => log({ ...entry, header: redactHeaderText(entry.header) })),
             intercept: p.intercept,
             redact: (text) => p.redactor().text(text),
-            ...(tracker.onFirstByte ? { onFirstByte: tracker.onFirstByte } : {}),
-            // The history's copy, redacted now: the redactor as it is at the write (a Vertex token
-            // acquired mid-request is in it).
-            ...(exchange
-                ? {
-                      record: (entry: FetchLogEntry, detail: ExchangeDetail) => {
-                          const redactor = p.redactor();
-                          const redacted = redactLogEntry(
-                              { ...entry, header: redactHeaderText(entry.header) },
-                              redactor,
-                          ) as FetchLogEntry;
-                          if (detail.cuts?.response !== undefined && typeof redacted.response === "string") {
-                              // A body cut at the capture bound may end inside a credential.
-                              redacted.response = redactor.trimPartial(redacted.response);
-                          }
-                          exchange(redacted, detail);
-                      },
-                      captures: tracker.captures,
-                  }
-                : {}),
+            onFirstByte: tracker.onFirstByte,
+            captures: tracker.captures,
+            // Use the redactor at the write (including a Vertex token acquired mid-request).
+            record:
+                exchange &&
+                ((entry, detail) => {
+                    const redactor = p.redactor();
+                    const redacted = redactLogEntry(
+                        { ...entry, header: redactHeaderText(entry.header) },
+                        redactor,
+                    ) as FetchLogEntry;
+                    if (detail.cuts?.response !== undefined && typeof redacted.response === "string") {
+                        // A body cut at the capture bound may end inside a credential.
+                        redacted.response = redactor.trimPartial(redacted.response);
+                    }
+                    exchange(redacted, detail);
+                }),
+            summarize:
+                summarize &&
+                ((status, detail, response) => {
+                    summarize(status, detail, () => {
+                        const redactor = p.redactor();
+                        const text = redactor.text(response());
+                        return detail.cuts?.response === undefined ? text : redactor.trimPartial(text);
+                    });
+                }),
             fetchImpl: options.fetchImpl,
-        };
-        const transport = createTransport(transportOptions);
-        const fetchBuffered: RequestContext["transport"]["fetchBuffered"] = async (url, arg) => {
-            let receivedBody = false;
-            const result = await createTransport({
-                ...transportOptions,
-                log: (entry) => {
-                    receivedBody = true;
-                    transportOptions.log(entry);
-                },
-            }).fetchBuffered(url, arg);
-            // The legacy transport uses 400 for local/network failures too. Only a read provider
-            // body emits its buffered log; preserve that distinction without inspecting error prose.
-            return receivedBody ? result : { ...result, status: 0 };
-        };
+        });
         return {
             db,
             selectedCharacterName: p.loaded.selectedCharacterName,
             speakerName: p.loaded.speakerName,
             userName: p.loaded.userName,
             signal: p.controller.signal,
-            transport: { ...transport, fetchBuffered },
+            transport,
             ...(p.reportRetry ? { reportRetry: p.reportRetry } : {}),
             ...(tracker.hook ? { firstByte: tracker.hook } : {}),
             describe: (model) => {
@@ -852,8 +867,6 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             controller,
             redactor: () => redactor,
             extraModels: () => [],
-            // A job's request has no tab log list: its exchanges go to the history (`tracker`).
-            log: () => {},
             tracker,
             alertError: (text) => spec.alertError(redactor.text(text)),
             parseCbs: async (text, chatRef) => spec.parseCbs(text, chatRef),

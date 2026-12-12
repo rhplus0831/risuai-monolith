@@ -102,8 +102,10 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 ## Flows
 
 - `createHistoryObserver` gives each admitted `start`/`runInJob` attempt its own history row, including retries under
-  the same job ID. Its `finish` updates history before recording the content-free `request` event. Tab requests also
-  emit their separate `log` events. See [tab log state](network-jobs.md#state) for the popup and plugin views.
+  the same job ID. With capture off, `begin` returns a sink for HTTP status and sizes. The request skips prompt and
+  exchange writes and reads the last response for a provider code only on failure, after redaction. `finish` updates
+  history before recording the content-free `request` event. Tab requests also emit their separate `log` events. See
+  [tab log state](network-jobs.md#state) for the popup and plugin views.
 - The registry writes a `running` history row before it starts the runner. `createGenerationRunner` in
   `server/src/jobs/commandRunner.ts` wraps the runner's script, token, and embedding services with `meteredDeps`. The
   registry records stage changes and finalizes timing before writing the job row and journaling the terminal event.

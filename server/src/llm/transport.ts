@@ -7,7 +7,9 @@
  * failure carrying it), `fetchStream` returns the `Response` and throws on a network error.
  *
  * Log entries are built as the client builds them (`addFetchLog` and `addFetchLogInGlobalFetch`)
- * and handed to `log`, which redacts them before they leave the server.
+ * and handed to the tab's `log`, which redacts them before they leave the server. A buffered
+ * request's send-time snapshot serves both the tab and history. A summary alone needs neither
+ * the request text nor the headers; it keeps access to the answer for an error's provider code.
  *
  * `record` is the request history's sink: every exchange once, with the bytes sent and received
  * before any redaction or cut. A buffered fetch is recorded when its answer is read or it fails; a
@@ -116,7 +118,9 @@ export type Transport = {
 export type TransportOptions = {
     /** The request's own signal: every generation fetch is aborted with it. */
     signal: AbortSignal;
-    log: (entry: FetchLogEntry) => void;
+    log?: (entry: FetchLogEntry) => void;
+    /** Status when no provider body was read. Defaults to the legacy 400. */
+    localFailureStatus?: number;
     /** `bodyIntercepter` (a job callback), or none: the body is sent as it is. */
     intercept?: (body: unknown, type: string) => Promise<unknown>;
     /** Removes the request's credentials from a text the server logs or returns. */
@@ -127,8 +131,10 @@ export type TransportOptions = {
      * the first.
      */
     onFirstByte?: () => void;
-    /** The request history's sink (see above); without it nothing is captured or wrapped. */
+    /** The request history's sink (see above). Without either sink nothing is captured or wrapped. */
     record?: (entry: FetchLogEntry, detail: ExchangeDetail) => void;
+    /** Alternative to `record`: the request layer reads the response only for failure attribution. */
+    summarize?: (status: number | undefined, detail: ExchangeDetail, response: () => string) => void;
     /** The request's pending stream captures: the request flushes them before it reports its end. */
     captures?: Set<() => void>;
     fetchImpl?: typeof fetch;
@@ -319,6 +325,21 @@ function stringify(value: unknown): string {
     return JSON.stringify(value, null, 2);
 }
 
+/** The tab and history share a rendering. A summary needs it only on failure. */
+function bufferedText(value: unknown): () => string {
+    let text: string | undefined;
+    return () => {
+        if (text === undefined) {
+            try {
+                text = stringify(value);
+            } catch {
+                text = String(value);
+            }
+        }
+        return text;
+    };
+}
+
 function utf8Bytes(value: unknown): number {
     return typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0;
 }
@@ -329,13 +350,23 @@ export function createTransport(options: TransportOptions): Transport {
     const logError = (error: unknown) =>
         console.error("[LLM]", redact(error instanceof Error ? error.message : String(error)));
 
-    /** Hands `entry` to the history's sink; a failure there is logged, never thrown. */
-    function record(entry: FetchLogEntry, detail: ExchangeDetail) {
-        if (!options.record) {
-            return;
-        }
+    const localFailureStatus = options.localFailureStatus ?? 400;
+    const needsEntry = !!(options.log || options.record);
+
+    /** A failure of either history sink is logged, never thrown. */
+    function record(
+        entry: FetchLogEntry | null,
+        status: number | undefined,
+        success: boolean,
+        response: () => string,
+        detail: ExchangeDetail,
+    ) {
         try {
-            options.record(entry, detail);
+            if (options.record && entry) {
+                options.record({ ...entry, status, success, response: response() }, detail);
+            } else {
+                options.summarize?.(status, detail, response);
+            }
         } catch (error) {
             logError(error);
         }
@@ -360,17 +391,17 @@ export function createTransport(options: TransportOptions): Transport {
      * `captures`, when the request ends first (with what is known by then: the status, if the
      * headers came). A streamed body's capture takes it over (`handOver`) once the headers came.
      */
-    function attempt(entry: FetchLogEntry, requestBytes: number) {
-        let open = !!options.record;
+    function attempt(entry: FetchLogEntry | null, requestBytes: number) {
+        let open = !!(options.record || options.summarize);
         let status: number | undefined;
-        const flush = () => settle({ response: "The request ended before its answer was read", success: false }, null);
-        function settle(patch: Partial<FetchLogEntry>, responseBytes: number | null) {
+        const flush = () => settle(() => "The request ended before its answer was read", false, null);
+        function settle(response: () => string, success: boolean, responseBytes: number | null) {
             if (!open) {
                 return;
             }
             open = false;
             options.captures?.delete(flush);
-            record({ ...entry, status, ...patch }, { requestBytes, responseBytes });
+            record(entry, status, success, response, { requestBytes, responseBytes });
         }
         if (open) {
             options.captures?.add(flush);
@@ -394,40 +425,16 @@ export function createTransport(options: TransportOptions): Transport {
 
     /** An adapter's own entry: the tab's log and the history alike. */
     function addLog(arg: LogInput): number {
+        if (!needsEntry && !options.summarize) return 0;
+        // Adapter entries count the logged texts themselves, even for summaries.
         const entry = logEntry(arg);
-        options.log(entry);
-        record(entry, { requestBytes: utf8Bytes(entry.body), responseBytes: utf8Bytes(entry.response) });
+        options.log?.(entry);
+        const { response } = entry;
+        record(entry, entry.status, entry.success, () => response, {
+            requestBytes: utf8Bytes(entry.body),
+            responseBytes: utf8Bytes(response),
+        });
         return 0;
-    }
-
-    // `addFetchLogInGlobalFetch`.
-    function logBuffered(
-        response: unknown,
-        success: boolean,
-        url: string,
-        arg: BufferedFetchArgs,
-        status: number | undefined,
-        exchange: ReturnType<typeof attempt>,
-        responseBytes: number,
-    ) {
-        let text: string;
-        try {
-            text = stringify(response);
-        } catch {
-            text = `${response}`;
-        }
-        const entry: FetchLogEntry = {
-            body: stringify(arg.body),
-            header: stringify(arg.headers ?? {}),
-            response: text,
-            success,
-            date: new Date().toLocaleTimeString(),
-            url,
-            chatId: arg.chatId,
-            status,
-        };
-        options.log(entry);
-        exchange.settle({ response: entry.response, success, status }, responseBytes);
     }
 
     async function fetchBuffered(url: string, arg: BufferedFetchArgs = {}): Promise<BufferedFetchResult> {
@@ -435,7 +442,7 @@ export function createTransport(options: TransportOptions): Transport {
         let exchange: ReturnType<typeof attempt> | null = null;
         try {
             if (arg.abortSignal?.aborted || options.signal.aborted) {
-                return { ok: false, data: "aborted", headers: {}, status: 400 };
+                return { ok: false, data: "aborted", headers: {}, status: localFailureStatus };
             }
             new URL(url);
             if (arg.interceptor && options.intercept) {
@@ -444,7 +451,7 @@ export function createTransport(options: TransportOptions): Transport {
                 } catch (error) {
                     logError(error);
                     if (options.signal.aborted) {
-                        return { ok: false, data: "aborted", headers: {}, status: 400 };
+                        return { ok: false, data: "aborted", headers: {}, status: localFailureStatus };
                     }
                 }
             }
@@ -458,18 +465,18 @@ export function createTransport(options: TransportOptions): Transport {
                 const method = arg.method ?? "POST";
                 const sent: string | undefined =
                     method === "GET" ? undefined : isForm ? arg.body.toString() : JSON.stringify(arg.body);
-                const call = attempt(
-                    {
-                        body: stringify(arg.body),
-                        header: stringify(arg.headers ?? {}),
-                        response: "",
-                        success: false,
-                        date: new Date().toLocaleTimeString(),
-                        url,
-                        chatId: arg.chatId,
-                    },
-                    utf8Bytes(sent),
-                );
+                const entry = needsEntry
+                    ? {
+                          body: stringify(arg.body),
+                          header: stringify(arg.headers ?? {}),
+                          response: "",
+                          success: false,
+                          date: new Date().toLocaleTimeString(),
+                          url,
+                          chatId: arg.chatId,
+                      }
+                    : null;
+                const call = attempt(entry, utf8Bytes(sent));
                 exchange = call;
                 const response = await fetchImpl(url, {
                     body: sent,
@@ -482,22 +489,36 @@ export function createTransport(options: TransportOptions): Transport {
                 const answer = options.onFirstByte ? watchFirstByte(response, options.onFirstByte) : response;
                 const isSuccess = response.ok && response.status >= 200 && response.status < 300;
                 const responseHeaders = Object.fromEntries(response.headers);
+                // `addFetchLogInGlobalFetch`. The tab dates the reply, history dates the send.
+                const logBuffered = (value: unknown, success: boolean, responseBytes: number) => {
+                    const render = bufferedText(value);
+                    if (entry) {
+                        options.log?.({
+                            ...entry,
+                            response: render(),
+                            success,
+                            status: response.status,
+                            date: new Date().toLocaleTimeString(),
+                        });
+                    }
+                    call.settle(render, success, responseBytes);
+                };
                 if (arg.rawResponse) {
                     const data = new Uint8Array(await answer.arrayBuffer());
-                    logBuffered("Uint8Array Response", isSuccess, url, arg, response.status, call, data.byteLength);
+                    logBuffered("Uint8Array Response", isSuccess, data.byteLength);
                     return { ok: isSuccess, data, headers: responseHeaders, status: response.status };
                 }
                 const text = await answer.text();
                 const received = utf8Bytes(text);
                 try {
                     const data = JSON.parse(text);
-                    logBuffered(data, isSuccess, url, arg, response.status, call, received);
+                    logBuffered(data, isSuccess, received);
                     return { ok: isSuccess, data, headers: responseHeaders, status: response.status };
                 } catch {
                     const errorMsg = text.startsWith("<!DOCTYPE")
                         ? "Responded HTML. Is your URL, API key, and password correct?"
                         : text;
-                    logBuffered(text, false, url, arg, response.status, call, received);
+                    logBuffered(text, false, received);
                     return { ok: false, data: errorMsg, headers: responseHeaders, status: response.status };
                 }
             } finally {
@@ -508,8 +529,8 @@ export function createTransport(options: TransportOptions): Transport {
             const data =
                 isAbort(error) || options.signal.aborted ? `${error}` : `${unreachable(url, error, redact).message}`;
             // Sent, but no answer was read: the history keeps the attempt (the tab's log never had it).
-            exchange?.settle({ response: data, success: false }, null);
-            return { ok: false, data, headers: {}, status: 400 };
+            exchange?.settle(() => data, false, null);
+            return { ok: false, data, headers: {}, status: localFailureStatus };
         }
     }
 
@@ -548,22 +569,23 @@ export function createTransport(options: TransportOptions): Transport {
             : timeoutSignal([arg.signal, options.signal], arg.requestTimeoutMs);
         const logged = arg.logFetch ?? !arg.cleanup;
         // The tab's entry, before the fetch; the history records the exchange once it is known.
-        const pending = logged
-            ? logEntry({
-                  body: new TextDecoder().decode(realBody),
-                  headers: arg.headers,
-                  response: "Streamed Fetch",
-                  success: true,
-                  url,
-                  resType: "stream",
-                  chatId: arg.chatId,
-              })
-            : null;
+        const pending =
+            logged && needsEntry
+                ? logEntry({
+                      body: new TextDecoder().decode(realBody),
+                      headers: arg.headers,
+                      response: "Streamed Fetch",
+                      success: true,
+                      url,
+                      resType: "stream",
+                      chatId: arg.chatId,
+                  })
+                : null;
         if (pending) {
-            options.log(pending);
+            options.log?.(pending);
         }
         const requestBytes = realBody?.byteLength ?? 0;
-        const exchange = pending ? attempt(pending, requestBytes) : null;
+        const exchange = logged ? attempt(pending, requestBytes) : null;
         let response: Response;
         try {
             response = await fetchImpl(url, {
@@ -574,30 +596,25 @@ export function createTransport(options: TransportOptions): Transport {
             });
         } catch (error) {
             const thrown = isAbort(error) || timeout.signal.aborted ? error : unreachable(url, error, redact);
-            exchange?.settle(
-                { response: thrown instanceof Error ? thrown.message : String(thrown), success: false },
-                null,
-            );
+            exchange?.settle(() => (thrown instanceof Error ? thrown.message : String(thrown)), false, null);
             throw thrown;
         } finally {
             timeout.cleanup();
         }
         let out = response;
         // The request may have ended while the headers came: then the entry is already recorded.
-        if (pending && exchange?.handOver()) {
+        if (exchange?.handOver()) {
             const answered = response;
             out = teeBody(
                 answered,
                 STREAM_CAPTURE_BYTES,
                 (kept, total) =>
                     record(
-                        {
-                            ...pending,
-                            // A cut body may end inside a character: its incomplete bytes are left out.
-                            response: new TextDecoder().decode(kept, { stream: total > kept.byteLength }),
-                            success: answered.ok,
-                            status: answered.status,
-                        },
+                        pending,
+                        answered.status,
+                        answered.ok,
+                        // A cut body may end inside a character: its incomplete bytes are left out.
+                        () => new TextDecoder().decode(kept, { stream: total > kept.byteLength }),
                         {
                             ...(total > kept.byteLength ? { cuts: { response: total } } : {}),
                             requestBytes,

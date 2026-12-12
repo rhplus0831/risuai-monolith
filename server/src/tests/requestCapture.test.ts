@@ -614,6 +614,16 @@ describe("the transport's history sink (record, captures, teeBody)", () => {
         expect(captures.size).toBe(0);
     });
 
+    it("formats one request snapshot for both the tab and history", async () => {
+        const rendered = vi.fn(() => ({ text: "hello" }));
+        const { t, records, logs } = transport(() => json({ ok: true }));
+        await t.fetchBuffered(URL_, { body: { toJSON: rendered } });
+        expect(records[0].entry.body).toBe(JSON.stringify({ text: "hello" }, null, 2));
+        expect(logs[0].body).toBe(records[0].entry.body);
+        // Once on the wire, once for both logs.
+        expect(rendered).toHaveBeenCalledTimes(2);
+    });
+
     it("a buffered fetch records its answer (JSON or not) with its sizes and status, and a failure after sending with no response bytes", async () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
         const answers = [json({ ok: 1 }), new Response("plain text", { status: 502 })];
@@ -1053,6 +1063,64 @@ describe("a request's row (over the request layer)", () => {
         await registry.dispose();
     });
 
+    it("a summary-only job sends the prompt without formatting or submitting content to history", async () => {
+        const records = makeRecords();
+        const { registry, calls, history } = harness(records, () => chat("héllo"), { content: false });
+        const prompt = [{ role: "user", content: "question" }];
+        const spec = jobSpec(records, { formated: prompt });
+        const setPrompt = vi.spyOn(history, "setPrompt");
+        const exchange = vi.spyOn(history, "exchange");
+        const stringify = vi.spyOn(JSON, "stringify");
+        const result = await registry.runInJob(spec);
+        const writes = {
+            prompt: stringify.mock.calls.filter(([value]) => value === prompt).length,
+            body: stringify.mock.calls.filter(([value, , space]) => space && value?.messages).length,
+            setPrompt: setPrompt.mock.calls.length,
+            exchange: exchange.mock.calls.length,
+        };
+        stringify.mockRestore();
+        await registry.dispose();
+        expect(result).toMatchObject({ type: "success", result: "héllo" });
+        expect(JSON.parse(calls[0].body).messages).toEqual(prompt);
+        expect(newest(history)).toMatchObject({
+            content: false,
+            prompt: null,
+            exchanges: null,
+            httpStatus: 200,
+            requestBytes: utf8(calls[0].body),
+            responseBytes: utf8(await chat("héllo").text()),
+        });
+        expect(writes).toEqual({ prompt: 0, body: 0, setPrompt: 0, exchange: 0 });
+    });
+
+    it.each([
+        ["server_overloaded", "server_overloaded"],
+        [SECRET, null],
+    ])("a summary reads a failed stream's code only after redaction (case %#)", async (code, expected) => {
+        const records = makeRecords({ providers: { useStreaming: true } });
+        const frames = [frame("hi"), JSON.stringify({ error: { message: "Overloaded", code } })];
+        const { registry, calls, history } = harness(records, () => sse(frames), { content: false });
+        const exchange = vi.spyOn(history, "exchange");
+        const open = await registry.runInJob(jobSpec(records, { streaming: true }));
+        if (open.type !== "streaming") throw new Error("expected a stream");
+        const reader = open.result.getReader();
+        const drain = async () => {
+            while (!(await reader.read()).done) {}
+        };
+        await expect(drain()).rejects.toMatchObject({ providerCode: expected });
+        await registry.dispose();
+        expect(newest(history)).toMatchObject({
+            status: "error",
+            exchanges: null,
+            httpStatus: 200,
+            providerCode: expected,
+            error: expect.stringContaining("Overloaded"),
+            requestBytes: utf8(calls[0].body),
+            responseBytes: utf8(sseText(frames)),
+        });
+        expect(exchange).not.toHaveBeenCalled();
+    });
+
     it("with content off the row is a summary with the totals (and a failure's provider code, read from the exchange the store does not keep); a request refused before its settings load ends as an error with no prompt", async () => {
         const off = harness(
             makeRecords(),
@@ -1062,7 +1130,15 @@ describe("a request's row (over the request layer)", () => {
                     : json({ error: { message: "Overloaded, try later", type: "overloaded_error" } }, 529),
             { content: false },
         );
-        const { id } = await run(off.registry, body());
+        const { id, events } = await run(off.registry, body());
+        expect(events.find((event) => event.type === "log")).toMatchObject({
+            entry: {
+                header: expect.stringContaining("[redacted]"),
+                body: expect.stringContaining("hi"),
+                response: expect.stringContaining("x"),
+            },
+        });
+        expect(JSON.stringify(events)).not.toContain(SECRET);
         expect(off.history.get(id)).toMatchObject({
             content: false,
             prompt: null,

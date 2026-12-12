@@ -77,7 +77,8 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   provider calls outside generation logs; its header owns the warm-call limits. A warm call ends at the last marked
   block when that shape can still end in a valid request (`truncateWarmPayload`). The same file holds the marker readers
   every Claude-shaped body uses: `cacheSlots` (prefix order), `getClaudeCacheControls`, `limitCacheControls`.
-- `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture.
+- `server/src/llm/transport.ts` `createTransport`: provider HTTP, body interception, and exchange capture. Buffered
+  calls format the request once for the tab log and history together, skipping that work for summary-only jobs.
   `server/src/llm/providerFetch.ts` `providerFetch` is the default fetch and the local Ollama client's fetch. See
   `PROVIDER_RESPONSE_TIMEOUT_MS` for header and body idle deadlines on long generations.
 - `server/src/llm/openAI/shared.ts`: `getOpenAIRequestKey` and `getLocalNetworkRequestOptions`.
