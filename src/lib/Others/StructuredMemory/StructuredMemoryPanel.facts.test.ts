@@ -654,11 +654,7 @@ it("clears facts-only chats on Start over instead of skipping /clear", async () 
         if (url === "/api/memory/structured/c/k/clear") return Response.json({ cleared: true });
         throw new Error(`Unexpected url: ${url}`);
     });
-    await pressMemoryRebuild(
-        { chaId: "c", chats: [], chatPage: 0, name: "C", type: "character" } as never,
-        ref,
-        "fresh",
-    );
+    await pressMemoryRebuild(ref, "fresh");
     expect(io.authFetch.mock.calls.some(([url]) => url === "/api/memory/structured/c/k/clear")).toBe(true);
 });
 

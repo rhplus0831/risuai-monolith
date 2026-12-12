@@ -13,7 +13,6 @@
         revertStructuredMemoryChange,
         type MemoryReceiptChange,
     } from "src/ts/process/structuredMemory.svelte";
-    import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { chatWindow, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import MemoryLinkButton from "../Others/StructuredMemory/MemoryLinkButton.svelte";
@@ -49,11 +48,9 @@
         idx: number;
         /** A generation job owns the message. */
         locked: boolean;
-        /** The chat's owner, a character or a group. */
-        owner: AnyClientCharacter;
     }
 
-    let { chatRef, messageId, idx, locked, owner }: Props = $props();
+    let { chatRef, messageId, idx, locked }: Props = $props();
 
     let expanded = $state(false);
     let contents = $state.raw<StructuredMemoryContents | null>(null);
@@ -137,7 +134,7 @@
         }
         pressing = true;
         try {
-            await pressMemoryRecord(owner, chatRef, view.action === "resume" ? undefined : messageId);
+            await pressMemoryRecord(chatRef, view.action === "resume" ? undefined : messageId);
         } finally {
             pressing = false;
         }

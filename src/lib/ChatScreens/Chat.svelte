@@ -1,10 +1,5 @@
 <script module lang="ts">
-    import {
-        characterList,
-        selectedCharacter,
-        findCharacter,
-        type AnyClientCharacter,
-    } from "src/ts/storage/characterStore.svelte";
+    import { characterList, selectedCharacter, findCharacter } from "src/ts/storage/characterStore.svelte";
     import type { Chat as ChatRecord } from "../../../shared/database.ts";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -1843,7 +1838,7 @@
         }
 
         const reloadKey = reloadChatKey(messageId, idx);
-        const { outcome } = await runServerJob(currentChar, ref, {
+        const { outcome } = await runServerJob(ref, {
             kind: "command",
             command: { type: "form", key, values },
             label: "button",
@@ -2048,7 +2043,7 @@
 {#snippet memoryReceipt()}
     {@const owner = displayedChat ? findCharacter(displayedChat.chaId) : undefined}
     {#if chatMemoryAlgorithm(chatMemorySettings(), displayedChat ? chatEntry(displayedChat) : undefined) === STRUCTURED_MEMORY_ALGORITHM && role === "char" && idx >= 0 && messageId !== undefined && displayedChat && !disabled && owner && chatMemoryEnabled(chatEntry(displayedChat), owner, chatMemorySettings())}
-        <MemoryReceiptLine chatRef={displayedChat} {messageId} {idx} {locked} owner={owner as AnyClientCharacter} />
+        <MemoryReceiptLine chatRef={displayedChat} {messageId} {idx} {locked} />
     {/if}
 {/snippet}
 

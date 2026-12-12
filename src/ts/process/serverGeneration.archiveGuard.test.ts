@@ -82,7 +82,7 @@ describe("sendChatOnServer and prepareServerJob archive guards", () => {
         const load = deferred<boolean>();
         stubs.load.mockReturnValueOnce(load.promise);
 
-        const pending = commands.runServerJob(owners.current as any, ref, {
+        const pending = commands.runServerJob(ref, {
             kind: "send",
             label: "send",
             context: { input: "hello", userMessageId: "u1" },

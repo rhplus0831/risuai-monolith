@@ -72,7 +72,7 @@
             if (!sameChat()) return;
             await refreshed();
             if (result.outcome === "ok" && kind === "rerecord" && through && owner && sameChat() && !readOnly) {
-                await pressMemoryRecord(owner, ref, "messageId" in through ? through.messageId : undefined);
+                await pressMemoryRecord(ref, "messageId" in through ? through.messageId : undefined);
                 if (sameChat()) await refreshed();
             }
         } finally {

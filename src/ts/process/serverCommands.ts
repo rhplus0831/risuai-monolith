@@ -1182,7 +1182,6 @@ export type ServerJobRequest = {
  * a boot resume keep their original error reporting.
  */
 export async function runServerJob(
-    char: AnyClientCharacter,
     ref: ChatRef | null,
     request: ServerJobRequest,
     options: ServerJobOptions = {},
@@ -1192,7 +1191,7 @@ export async function runServerJob(
     }
     const release = pinChat(ref);
     try {
-        return await runPinnedServerJob(char, ref, request, options);
+        return await runPinnedServerJob(ref, request, options);
     } finally {
         release();
     }
@@ -1376,7 +1375,6 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
 
 /** Runs the pinned job and installs caller-owned error reporting only on a new, own-job follow. */
 async function runPinnedServerJob(
-    char: AnyClientCharacter,
     ref: ChatRef,
     request: ServerJobRequest,
     options: ServerJobOptions,
@@ -1623,7 +1621,6 @@ async function runServerCommand(
         return "refused";
     }
     const { outcome } = await runServerJob(
-        char,
         ref,
         {
             kind: "command",

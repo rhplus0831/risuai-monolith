@@ -2273,7 +2273,6 @@ it.each([false, true])(
         await settle();
         expect(io.runServerJob).toHaveBeenCalledTimes(1);
         expect(io.runServerJob.mock.calls[0]).toMatchObject([
-            expect.anything(),
             ref,
             {
                 kind: "command",
@@ -2287,7 +2286,7 @@ it.each([false, true])(
         ]);
         if (!corrected) {
             expect(alertConfirm).not.toHaveBeenCalledWith(language.structuredMemory.pages.compact.confirm);
-            expect(io.runServerJob.mock.calls[0][2].command).not.toHaveProperty("allowUserCorrected");
+            expect(io.runServerJob.mock.calls[0][1].command).not.toHaveProperty("allowUserCorrected");
         }
         const comparison = query("[data-memory-compact-comparison]")!;
         expect(comparison.querySelector("[data-memory-compact-before]")?.textContent).toBe("Original memory");

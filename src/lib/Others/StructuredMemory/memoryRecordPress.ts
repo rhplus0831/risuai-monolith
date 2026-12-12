@@ -14,7 +14,6 @@ import {
     readStructuredMemoryContents,
     readStructuredMemoryCost,
 } from "src/ts/process/structuredMemory.svelte";
-import type { AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { chatEntry, type ChatRef } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatHypaV3Preset } from "../../../../shared/chatMemory.ts";
@@ -51,7 +50,7 @@ function recordTurns(ref: ChatRef): 1 | 2 {
  * `messageId`, or, with none, resuming on everything open, and the toast that says how the press went.
  * More than one window asks first, with what it would cost, and so does a preview that could not be read.
  */
-export async function pressMemoryRecord(owner: AnyClientCharacter, chatRef: ChatRef, messageId?: string) {
+export async function pressMemoryRecord(chatRef: ChatRef, messageId?: string) {
     const text = language.structuredMemory.receipt;
     const cost = await readStructuredMemoryCost(chatRef, {
         mode: "record",
@@ -67,7 +66,7 @@ export async function pressMemoryRecord(owner: AnyClientCharacter, chatRef: Chat
     if (question !== null && !(await alertConfirm(question))) {
         return;
     }
-    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+    const { outcome, terminal } = await runServerJob(chatRef, {
         kind: "command",
         command: { type: "memoryRecord", ...(messageId === undefined ? {} : { messageId }) },
         label: "memoryRecord",
@@ -81,9 +80,9 @@ export async function pressMemoryRecord(owner: AnyClientCharacter, chatRef: Chat
 }
 
 /** Applies waiting page updates and reports the result; the transport owns refusal and error alerts. */
-export async function pressMemoryFlush(owner: AnyClientCharacter, chatRef: ChatRef): Promise<void> {
+export async function pressMemoryFlush(chatRef: ChatRef): Promise<void> {
     const text = language.structuredMemory.flush;
-    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+    const { outcome, terminal } = await runServerJob(chatRef, {
         kind: "command",
         command: { type: "memoryFlush" },
         label: "memoryFlush",
@@ -103,11 +102,8 @@ export async function pressMemoryFlush(owner: AnyClientCharacter, chatRef: ChatR
  * error (the transport's own alerts), or its terminal carried no result of the test's shape, which a
  * retained terminal, stripped of its payload, does (its own toast).
  */
-export async function pressMemoryTest(
-    owner: AnyClientCharacter,
-    chatRef: ChatRef,
-): Promise<MemoryTestResultView | null> {
-    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+export async function pressMemoryTest(chatRef: ChatRef): Promise<MemoryTestResultView | null> {
+    const { outcome, terminal } = await runServerJob(chatRef, {
         kind: "command",
         command: { type: "memoryTest" },
         label: "memoryTest",
@@ -128,7 +124,6 @@ export async function pressMemoryTest(
 
 /** Makes a costed batch of synopses or remakes one chapter. The tab rechecks its target before dispatch. */
 export async function pressMemoryChapters(
-    owner: AnyClientCharacter,
     chatRef: ChatRef,
     remake?: string,
     beforeSend: () => boolean = () => true,
@@ -153,7 +148,7 @@ export async function pressMemoryChapters(
         command = { type: "memoryChapters", remake };
     }
     if (!beforeSend()) return;
-    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+    const { outcome, terminal } = await runServerJob(chatRef, {
         kind: "command",
         command,
         label: "memoryChapters",
@@ -169,7 +164,7 @@ export async function pressMemoryChapters(
 }
 
 /** Reserves the chat through flush, job creation and follow. A review has no confirmation or write. */
-export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef: ChatRef, threadIds: string[]) {
+export async function pressMemoryThreadReview(chatRef: ChatRef, threadIds: string[]) {
     const text = language.structuredMemory.threads;
     const release = beginLocalSend(chatRef);
     if (!release) {
@@ -177,7 +172,7 @@ export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef
         return null;
     }
     try {
-        const { outcome, terminal } = await runServerJob(owner, chatRef, {
+        const { outcome, terminal } = await runServerJob(chatRef, {
             kind: "command",
             command: { type: "memoryThreadReview", threadIds },
             label: "memoryThreadReview",
@@ -197,7 +192,6 @@ export async function pressMemoryThreadReview(owner: AnyClientCharacter, chatRef
 
 /** Reserves the chat for a read-only preview. Only a received, validated result can be applied. */
 export async function pressMemoryCompactPreview(
-    owner: AnyClientCharacter,
     chatRef: ChatRef,
     target: Omit<Extract<GenerationCommand, { type: "memoryCompactPreview" }>, "type">,
 ) {
@@ -208,7 +202,7 @@ export async function pressMemoryCompactPreview(
         return null;
     }
     try {
-        const { outcome, terminal } = await runServerJob(owner, chatRef, {
+        const { outcome, terminal } = await runServerJob(chatRef, {
             kind: "command",
             command: { type: "memoryCompactPreview", ...target },
             label: "memoryCompactPreview",
@@ -228,12 +222,11 @@ export async function pressMemoryCompactPreview(
 
 /** Runs a `memoryRebuild` command and says how it went. The server starts or refuses it: this only asks. */
 async function runRebuildCommand(
-    owner: AnyClientCharacter,
     chatRef: ChatRef,
     command: Extract<GenerationCommand, { type: "memoryRebuild" }>,
     started: string,
 ) {
-    const { outcome, terminal } = await runServerJob(owner, chatRef, {
+    const { outcome, terminal } = await runServerJob(chatRef, {
         kind: "command",
         command,
         label: "memoryRebuild",
@@ -284,11 +277,7 @@ async function pressMemoryClear(chatRef: ChatRef) {
  * alongside calls add their upper bound to the backfill cost. An unreadable preview asks with an unknown cost.
  * Recent windows hold one turn under the `everyTurn` cadence and two under any other; older turns may group.
  */
-export async function pressMemoryRebuild(
-    owner: AnyClientCharacter,
-    chatRef: ChatRef,
-    mode: StructuredMemoryRebuildMode,
-) {
+export async function pressMemoryRebuild(chatRef: ChatRef, mode: StructuredMemoryRebuildMode) {
     const text = language.structuredMemory.rebuild;
     const s = writerSettings(chatRef);
     const turns = s.cadence === "everyTurn" ? 1 : 2;
@@ -318,16 +307,12 @@ export async function pressMemoryRebuild(
                 ? text.confirmBackfillFolds(folds)
                 : text.confirmBackfill(costText);
     if (await alertConfirm(question)) {
-        await runRebuildCommand(owner, chatRef, { type: "memoryRebuild", mode, turns }, text.started[mode]);
+        await runRebuildCommand(chatRef, { type: "memoryRebuild", mode, turns }, text.started[mode]);
     }
 }
 
 /** A press of Resume on a stopped run, which takes the settings as they stand now; `mode` is the run's, for the toast. */
-export function pressMemoryRebuildResume(
-    owner: AnyClientCharacter,
-    chatRef: ChatRef,
-    mode: StructuredMemoryRebuildMode,
-) {
+export function pressMemoryRebuildResume(chatRef: ChatRef, mode: StructuredMemoryRebuildMode) {
     const command = { type: "memoryRebuild", resume: true } as const;
-    return runRebuildCommand(owner, chatRef, command, language.structuredMemory.rebuild.resumed[mode]);
+    return runRebuildCommand(chatRef, command, language.structuredMemory.rebuild.resumed[mode]);
 }

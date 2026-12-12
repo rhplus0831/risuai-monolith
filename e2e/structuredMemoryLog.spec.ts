@@ -228,9 +228,8 @@ async function runMemory(page: Page, command: LogCommand) {
             const { runServerJob } = await import("/src/ts/process/serverCommands.ts");
             const owner = selectedCharacter();
             if (owner?.chaId !== ref.chaId) throw new Error("The seeded character did not load");
-            const reports: NonNullable<Parameters<typeof runServerJob>[3]["reports"]> = [];
+            const reports: NonNullable<Parameters<typeof runServerJob>[2]["reports"]> = [];
             const result = await runServerJob(
-                owner,
                 ref,
                 {
                     kind: "command",

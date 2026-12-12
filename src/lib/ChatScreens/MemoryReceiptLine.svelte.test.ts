@@ -20,7 +20,6 @@ import { alertConfirm, alertToast } from "src/ts/alert";
 import { language } from "src/lang";
 import { runServerJob } from "src/ts/process/serverCommands";
 import { resetMemoryTasks, noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
-import { findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { forgetCharacter, noteRemoteStreaming, patchMessage } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
@@ -85,7 +84,6 @@ function render(messageId = "a2", idx = 1) {
         messageId,
         idx,
         locked: false,
-        owner: findCharacter("c")! as AnyClientCharacter,
     });
     mounted.push(mount(MemoryReceiptLine, { target, props }));
     flushSync();
@@ -230,7 +228,7 @@ it("records the newest message or resumes the chat through a job, and disables r
     const props = render();
     button("Record now").click();
     await settled();
-    expect(runServerJob).toHaveBeenLastCalledWith(findCharacter("c"), ref, {
+    expect(runServerJob).toHaveBeenLastCalledWith(ref, {
         kind: "command",
         command: { type: "memoryRecord", messageId: "a2" },
         label: "memoryRecord",
@@ -255,7 +253,7 @@ it("records the newest message or resumes the chat through a job, and disables r
     expect(target.textContent).toContain(language.structuredMemory.receipt.paused);
     button("Resume").click();
     await settled();
-    expect(runServerJob).toHaveBeenLastCalledWith(findCharacter("c"), ref, {
+    expect(runServerJob).toHaveBeenLastCalledWith(ref, {
         kind: "command",
         command: { type: "memoryRecord" },
         label: "memoryRecord",
@@ -292,7 +290,7 @@ it("records one-call work immediately and asks before multiple calls or an unrea
     confirm.mockResolvedValue(true);
     await press();
     expect(runServerJob).toHaveBeenCalledTimes(2);
-    expect(runServerJob).toHaveBeenLastCalledWith(findCharacter("c"), ref, {
+    expect(runServerJob).toHaveBeenLastCalledWith(ref, {
         kind: "command",
         command: { type: "memoryRecord", messageId: "a2" },
         label: "memoryRecord",

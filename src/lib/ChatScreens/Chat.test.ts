@@ -426,7 +426,7 @@ describe("chat row form submissions", () => {
         await tick();
         flushSync();
         expect(runServerJob).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(runServerJob).mock.calls[0][2]).toMatchObject({
+        expect(vi.mocked(runServerJob).mock.calls[0][1]).toMatchObject({
             kind: "command",
             command: {
                 type: "form",
@@ -467,7 +467,6 @@ describe("chat row form submissions", () => {
 
     it("submits string values once to the chat captured before a pending job and a chat switch", async () => {
         const { ref } = boot("form-source");
-        const character = selectedCharacter();
         const second = createChat("c", {
             ...findChat(ref)!,
             id: "form-other",
@@ -484,8 +483,7 @@ describe("chat row form submissions", () => {
         submit(form);
         // The call must already exist before the selection changes or an awaited task runs.
         expect(runServerJob).toHaveBeenCalledTimes(1);
-        const [target, capturedRef, request] = vi.mocked(runServerJob).mock.calls[0];
-        expect(target).toBe(character);
+        const [capturedRef, request] = vi.mocked(runServerJob).mock.calls[0];
         expect(capturedRef).toEqual(ref);
         expect(request.kind).toBe("command");
         expect(request.command).toEqual({

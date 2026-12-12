@@ -532,10 +532,7 @@
     function makeChapters(remake?: string) {
         // Both a batch and a remake go through record admission, which refuses a chat with memory off.
         if (!owner || !memoryOn) return;
-        const character = owner;
-        return runChapterAction((ref, beforeSend) =>
-            pressMemoryChapters(character, ref, remake, () => memoryOn && beforeSend()),
-        );
+        return runChapterAction((ref, beforeSend) => pressMemoryChapters(ref, remake, () => memoryOn && beforeSend()));
     }
 
     function removeChapter({ id, title }: MemoryChapter) {
@@ -738,7 +735,6 @@
         return repairing(async () => {
             const ref = chatRef;
             const target = memoryRerecordTarget(event.sources, messages, event.greeting, greetingAvailable);
-            const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
             if (target === null || !owner) {
                 return;
             }
@@ -747,7 +743,7 @@
                 transcriptComplete &&
                 sameChat(ref)
             ) {
-                await pressMemoryRecord(owner, ref, "messageId" in target ? target.messageId : undefined);
+                await pressMemoryRecord(ref, "messageId" in target ? target.messageId : undefined);
             }
         });
     }

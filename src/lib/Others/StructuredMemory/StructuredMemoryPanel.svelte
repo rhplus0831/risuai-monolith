@@ -67,7 +67,7 @@
         type MemoryStatusRow,
         type StructuredMemoryResult,
     } from "src/ts/process/structuredMemory.svelte";
-    import { characterList, findCharacter, type AnyClientCharacter } from "src/ts/storage/characterStore.svelte";
+    import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         chatInstallVersion,
         chatOwnerToken,
@@ -566,17 +566,14 @@
         return rankMemoryStatusRows(applying);
     });
 
-    const findOwner = (ref: ChatRef | null) => characterList().find((entry) => entry?.chaId === ref?.chaId);
-
     async function pressWriter() {
         const ref = chatRef;
-        const owner = findOwner(ref);
-        if (!ref || !owner || pressing || !transcript.complete) {
+        if (!ref || !findCharacter(ref.chaId) || pressing || !transcript.complete) {
             return;
         }
         pressing = true;
         try {
-            await pressMemoryRecord(owner, ref, writerAction === "resume" ? undefined : newestReply);
+            await pressMemoryRecord(ref, writerAction === "resume" ? undefined : newestReply);
         } finally {
             pressing = false;
         }
@@ -657,15 +654,14 @@
     }
 
     /** One command press, followed by a contents read to show its page changes or rebuild run. */
-    async function pressRun(run: (owner: AnyClientCharacter, ref: ChatRef) => Promise<void>) {
+    async function pressRun(run: (ref: ChatRef) => Promise<void>) {
         const ref = chatRef;
-        const owner = findOwner(ref);
-        if (!ref || !owner || pressing) {
+        if (!ref || !findCharacter(ref.chaId) || pressing) {
             return;
         }
         pressing = true;
         try {
-            await run(owner, ref);
+            await run(ref);
             refresh += 1;
         } finally {
             pressing = false;
@@ -673,7 +669,7 @@
     }
 
     function pressRebuild(mode: StructuredMemoryRebuildMode) {
-        return pressRun((owner, ref) => pressMemoryRebuild(owner, ref, mode));
+        return pressRun((ref) => pressMemoryRebuild(ref, mode));
     }
 
     /** Ends the run's task: the run stays, stopped, and the task's end reads the contents. */
@@ -1003,8 +999,7 @@
                                     size="sm"
                                     styled="outlined"
                                     disabled={pressing}
-                                    onclick={() =>
-                                        pressRun((owner, ref) => pressMemoryRebuildResume(owner, ref, rebuild.mode))}
+                                    onclick={() => pressRun((ref) => pressMemoryRebuildResume(ref, rebuild.mode))}
                                 >
                                     <span data-memory-rebuild-resume>{rebuildText.resume}</span>
                                 </Button>

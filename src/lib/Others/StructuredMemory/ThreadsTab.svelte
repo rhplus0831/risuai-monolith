@@ -22,7 +22,7 @@
         readStructuredMemoryRecord,
         type MemoryPanelTabProps,
     } from "src/ts/process/structuredMemory.svelte";
-    import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
@@ -248,12 +248,11 @@
             return;
         }
         const ref = chatRef;
-        const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
-        if (!owner) return;
+        if (!findCharacter(ref.chaId)) return;
         reviewing = true;
         noSuggestions = false;
         try {
-            const reviews = await pressMemoryThreadReview(owner, ref, threadIds);
+            const reviews = await pressMemoryThreadReview(ref, threadIds);
             if (!mounted || !sameChat(ref) || reviews === null) return;
             const sent = new Set(threadIds);
             for (const id of sent) proposals.delete(id);

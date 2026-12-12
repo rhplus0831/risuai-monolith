@@ -569,10 +569,8 @@ describe("command jobs waiting for a save response", () => {
         const controller = new AbortController();
         const actualReports: SendReport[] = [];
         const settled = vi.fn();
-        const char = { chaId: "c", type: "character" } as never;
         const command = commands
             .runServerJob(
-                char,
                 ref,
                 { kind: "command", label: "button", command: { type: "button", data: "go" } },
                 { signal: controller.signal, reports: actualReports },

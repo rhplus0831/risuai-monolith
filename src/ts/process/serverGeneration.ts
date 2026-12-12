@@ -127,17 +127,13 @@ export async function sendChatOnServer(arg: ServerSendArg): Promise<ServerSendRe
     }
     const release = pinChat(ref);
     try {
-        return await sendPinned(arg, ref, char);
+        return await sendPinned(arg, ref);
     } finally {
         release();
     }
 }
 
-async function sendPinned(
-    arg: ServerSendArg,
-    ref: ChatRef,
-    char: NonNullable<ReturnType<typeof characterList>[number]>,
-): Promise<ServerSendResult> {
+async function sendPinned(arg: ServerSendArg, ref: ChatRef): Promise<ServerSendResult> {
     incrementStatic("messages");
 
     const kind: GenerationKind = arg.preview
@@ -152,7 +148,6 @@ async function sendPinned(
     const input = kind === "preview" || kind === "previewPrompt" || kind === "reroll" ? "" : (arg.input ?? "");
     const { outcome, terminal, blockedChats, requestUncertain, reconciled, loreStopFollow, reportShownElsewhere } =
         await runServerJob(
-            char,
             ref,
             {
                 kind,

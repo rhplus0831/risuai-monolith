@@ -71,8 +71,8 @@ const done = (extra: Partial<Extract<GenerationTerminalEvent, { type: "done" }>>
 });
 const started = (terminal: unknown) =>
     stubs.run.mockResolvedValueOnce({ outcome: "started", terminal, requestUncertain: terminal === "lost" });
-const lastRequest = () => stubs.run.mock.calls.at(-1)![2] as { kind: string; context: Record<string, unknown> };
-const lastOptions = () => stubs.run.mock.calls.at(-1)![3] as Record<string, unknown>;
+const lastRequest = () => stubs.run.mock.calls.at(-1)![1] as { kind: string; context: Record<string, unknown> };
+const lastOptions = () => stubs.run.mock.calls.at(-1)![2] as Record<string, unknown>;
 
 beforeEach(async () => {
     vi.resetModules();
@@ -199,8 +199,7 @@ describe("sendChatOnServer", () => {
             result: undefined,
             chatRevision: "e:1:2",
         });
-        const [char, target, request, options] = stubs.run.mock.calls[0];
-        expect(char).toBe(stubs.db.characters[1]);
+        const [target, request, options] = stubs.run.mock.calls[0];
         expect(target).toEqual(ref);
         expect(request).toEqual({ kind: "send", label: "send", context: { input: "hi", userMessageId: "u1" } });
         expect(options).toEqual({ signal: undefined });
@@ -262,7 +261,7 @@ describe("sendChatOnServer", () => {
         stubs.currentChatRef.mockReturnValue(ref);
         started(done());
         await send({ input: "" });
-        expect(stubs.run.mock.calls[0][1]).toEqual(ref);
+        expect(stubs.run.mock.calls[0][0]).toEqual(ref);
 
         stubs.currentChatRef.mockReturnValue(null);
         const definite = { ok: false, outcome: "refused", settled: true, refusal: "definite", requestUncertain: false };

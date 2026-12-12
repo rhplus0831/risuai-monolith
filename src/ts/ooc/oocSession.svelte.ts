@@ -435,7 +435,6 @@ async function answerQuestion(
             if (signal.aborted) return problem(state, "stopped", "failed", id);
             if (!held()) return problem(state, "chatGone", "failed", id);
             const { outcome, terminal } = await runServerJob(
-                characterList().find((char) => char.chaId === ref.chaId)!,
                 ref,
                 { kind: "preview", label: "send", context: { oocExchangeId: id }, callerErrorCodes },
                 { signal },

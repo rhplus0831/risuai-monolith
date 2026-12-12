@@ -3,7 +3,6 @@ import { flushSync, unmount } from "svelte";
 import { expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
 import { language } from "src/lang";
-import { characterList } from "src/ts/storage/characterStore.svelte";
 import {
     findChat,
     loadChat,
@@ -667,15 +666,11 @@ it("confirms a fold-only backfill without a model cost and starts it only on yes
     confirm.mockResolvedValue(true);
     press('[data-memory-rebuild-action="backfill"]');
     await settle();
-    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
-        characterList().find(({ chaId }) => chaId === "c"),
-        ref,
-        {
-            kind: "command",
-            command: { type: "memoryRebuild", mode: "backfill", turns: 1 },
-            label: "memoryRebuild",
-        },
-    );
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(ref, {
+        kind: "command",
+        command: { type: "memoryRebuild", mode: "backfill", turns: 1 },
+        label: "memoryRebuild",
+    });
     expect(alertToast).not.toHaveBeenCalledWith(text.nothing);
 });
 
@@ -760,15 +755,11 @@ it("offers a language rebuild without starting it and confirms rebuild, start ov
         confirm.mockResolvedValue(true);
         press(`[data-memory-rebuild-action="${mode}"]`);
         await settle();
-        expect(io.runServerJob).toHaveBeenLastCalledWith(
-            characterList().find(({ chaId }) => chaId === "c"),
-            ref,
-            {
-                kind: "command",
-                command: { type: "memoryRebuild", mode, turns: 1 },
-                label: "memoryRebuild",
-            },
-        );
+        expect(io.runServerJob).toHaveBeenLastCalledWith(ref, {
+            kind: "command",
+            command: { type: "memoryRebuild", mode, turns: 1 },
+            label: "memoryRebuild",
+        });
         expect(alertToast).toHaveBeenLastCalledWith(text.started[mode]);
     }
     state.adoption.adoptable = 1;
@@ -967,15 +958,11 @@ it("shows run progress and pause or resumable controls and always permits abando
     state.rebuild = { ...state.rebuild, mode: "rebuild" };
     press("[data-memory-rebuild-resume]");
     await settle();
-    expect(io.runServerJob).toHaveBeenLastCalledWith(
-        characterList().find(({ chaId }) => chaId === "c"),
-        ref,
-        {
-            kind: "command",
-            command: { type: "memoryRebuild", resume: true },
-            label: "memoryRebuild",
-        },
-    );
+    expect(io.runServerJob).toHaveBeenLastCalledWith(ref, {
+        kind: "command",
+        command: { type: "memoryRebuild", resume: true },
+        label: "memoryRebuild",
+    });
     noteMemoryTaskFrame({
         type: "memoryTask",
         epoch,
@@ -1233,15 +1220,11 @@ it("applies waiting updates once per press, reports every result count, and rere
     await open();
     press("[data-memory-pending-patches-action]");
     await settle();
-    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
-        characterList().find(({ chaId }) => chaId === "c"),
-        ref,
-        {
-            kind: "command",
-            command: { type: "memoryFlush" },
-            label: "memoryFlush",
-        },
-    );
+    expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(ref, {
+        kind: "command",
+        command: { type: "memoryFlush" },
+        label: "memoryFlush",
+    });
     const button = query("[data-memory-pending-patches-action]")!.closest("button")!;
     expect(button.disabled).toBe(true);
     button.click();

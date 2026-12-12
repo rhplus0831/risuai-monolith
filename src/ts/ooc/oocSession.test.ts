@@ -180,7 +180,7 @@ function acknowledge() {
 describe("OOC questions", () => {
     it("stores the question before preview and saves a buffered answer from the isolated model request", async () => {
         const end = deferred<ServerJobResult>();
-        io.job.mockImplementationOnce(async (_character, target, request) => {
+        io.job.mockImplementationOnce(async (target, request) => {
             expect(target).toEqual(ref);
             expect(onlyExchange()).toEqual({
                 id: request.context!.oocExchangeId,
@@ -197,7 +197,7 @@ describe("OOC questions", () => {
         const id = onlyExchange().id;
         expect(stored().oocSegment).toEqual({ id: expect.any(String), anchorMessageId: "newest" });
         expect(m.ooc.readOocState(ref)).toMatchObject({ busy: true, streamingText: "", error: null });
-        expect(io.job.mock.calls[0][2]).toEqual({
+        expect(io.job.mock.calls[0][1]).toEqual({
             kind: "preview",
             label: "send",
             context: { oocExchangeId: id },
@@ -218,7 +218,7 @@ describe("OOC questions", () => {
                 useStreaming: true,
             }),
             "model",
-            io.job.mock.calls[0][3]!.signal,
+            io.job.mock.calls[0][2]!.signal,
         );
         expect(io.request.mock.calls[0][2]).toBeInstanceOf(AbortSignal);
         expect(onlyExchange().answer).toBe("Buffered answer");
@@ -435,7 +435,7 @@ describe("OOC questions", () => {
         io.job.mockReturnValueOnce(end.promise);
         const run = m.ooc.askOoc(ref, "Question");
         await settle();
-        const signal = io.job.mock.calls[0][3]!.signal!;
+        const signal = io.job.mock.calls[0][2]!.signal!;
         expect(signal.aborted).toBe(false);
         m.ooc.stopOoc(ref);
         expect(signal.aborted).toBe(true);
@@ -665,7 +665,7 @@ describe("OOC questions", () => {
         });
         expect(await m.ooc.retryOoc(ref, "retry")).toMatchObject({ status: "failed" });
         expect(await m.ooc.retryOoc(ref, "retry")).toEqual({ status: "done", exchangeId: "retry" });
-        expect(io.job.mock.calls.map(([, , request]) => request.context)).toEqual([
+        expect(io.job.mock.calls.map(([, request]) => request.context)).toEqual([
             { oocExchangeId: "retry" },
             { oocExchangeId: "retry" },
         ]);
@@ -970,7 +970,6 @@ describe("server OOC transport", () => {
                 reason === "a route-missing 404" ? ["/api/ooc/answer"] : [],
             );
             expect(io.job).toHaveBeenCalledExactlyOnceWith(
-                expect.anything(),
                 ref,
                 expect.objectContaining({ kind: "preview", context: { oocExchangeId: onlyExchange().id } }),
                 expect.anything(),
@@ -1252,7 +1251,7 @@ describe("OOC auxiliary plugin admission", () => {
                     expect(io.request).not.toHaveBeenCalled();
                 } else {
                     expect(io.job).toHaveBeenCalledOnce();
-                    expect(io.job.mock.calls[0][2].kind).toBe("preview");
+                    expect(io.job.mock.calls[0][1].kind).toBe("preview");
                     expect(io.request).toHaveBeenCalledOnce();
                     expect(io.authFetch).not.toHaveBeenCalled();
                 }

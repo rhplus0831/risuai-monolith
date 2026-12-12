@@ -1098,7 +1098,7 @@ describe("handoff lifecycles", () => {
             stubs.stale.mockReturnValue(false);
             stubs.create.mockResolvedValue({ outcome: "created", jobId: `create-${enabled}` });
             const ready = attached();
-            const run = commands.runServerJob({ chaId: "c", type: "character" } as never, ref, {
+            const run = commands.runServerJob(ref, {
                 kind: "send",
                 label: "send",
             });
@@ -1167,7 +1167,7 @@ describe("job history admission", () => {
                 created.resolve();
                 return { outcome: "created", jobId: "window-job" };
             });
-            const run = commands.runServerJob({ chaId: "c", type: "character" } as never, ref, {
+            const run = commands.runServerJob(ref, {
                 kind: "send",
                 label: "send",
             });

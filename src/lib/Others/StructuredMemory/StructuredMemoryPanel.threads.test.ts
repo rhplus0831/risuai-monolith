@@ -5,7 +5,6 @@ import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
-import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selectChat, patchMessage } from "src/ts/storage/chatStore.svelte";
 import { chatStatusKey, noteMemoryThreadEdit } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -112,7 +111,6 @@ function reportQuiet(quietThreads: { id: string; turns: number }[]) {
 }
 function expectReview(ids: string[]) {
     expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
-        characterList()[0],
         ref,
         expect.objectContaining({
             kind: "command",
@@ -368,7 +366,7 @@ it("reviews up to forty matching unresolved threads, quietest first even beyond 
     press(reviewLabel);
     await settle();
     expect(io.runServerJob).toHaveBeenCalledTimes(1);
-    const command = io.runServerJob.mock.calls[0][2].command;
+    const command = io.runServerJob.mock.calls[0][1].command;
     expect(command?.type).toBe("memoryThreadReview");
     if (command?.type !== "memoryThreadReview") throw new Error("Missing thread review");
     expect(command.threadIds.slice(0, 2)).toEqual(["t0", "t1"]);

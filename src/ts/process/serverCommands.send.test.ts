@@ -233,9 +233,9 @@ describe("runServerJob", () => {
     const char = { chaId: "c", type: "character" } as never;
     const send = (
         context: Record<string, unknown>,
-        options: Parameters<Module["runServerJob"]>[3] = {},
+        options: Parameters<Module["runServerJob"]>[2] = {},
         kind = "send" as const,
-    ) => commands.runServerJob(char, ref, { kind, label: "send", context }, options);
+    ) => commands.runServerJob(ref, { kind, label: "send", context }, options);
 
     it.each([
         { name: "job error", terminal: failed, expected: [{ kind: "error", text: "boom" }] },
@@ -411,7 +411,7 @@ describe("runServerJob", () => {
         reason: "failed",
     };
     const oocPreview = () =>
-        commands.runServerJob(char, ref, {
+        commands.runServerJob(ref, {
             kind: "preview",
             label: "send",
             context: { oocExchangeId: "exchange" },
@@ -615,7 +615,6 @@ describe("runServerJob", () => {
         const onStart = vi.fn();
         try {
             const run = commands.runServerJob(
-                char,
                 ref,
                 {
                     kind: "send",
@@ -732,7 +731,7 @@ describe("runServerJob", () => {
                 });
                 stubs.create.mockReset().mockResolvedValue({ outcome: "created", jobId: `job-${item.kind}` });
                 stubs.follows.length = 0;
-                const run = commands.runServerJob({ chaId: healthy.chaId, type: "character" } as never, healthy, {
+                const run = commands.runServerJob(healthy, {
                     kind: "send",
                     label: "send",
                     context: { input: "hi" },
@@ -1194,7 +1193,6 @@ describe("runServerJob", () => {
 });
 
 describe("chat instance bindings", () => {
-    const char = { chaId: "c", type: "character" } as never;
     const request = { kind: "send", label: "send", requestId: "request" } as const;
 
     it("waits before the flush and sends the persona and presets captured before the wait", async () => {
@@ -1203,7 +1201,7 @@ describe("chat instance bindings", () => {
         source.ensure.mockReturnValue({ wait: gate.promise, bind: source.bind });
         stubs.entry.mockReturnValue({ ...BOUND, bindedPersona: "bound" });
         stubs.create.mockResolvedValue({ outcome: "created", jobId: "j" });
-        const run = commands.runServerJob(char, ref, request);
+        const run = commands.runServerJob(ref, request);
         await drainContinuations();
         expect(source.ensure.mock.calls.map(([target]) => target)).toEqual([ref]);
         expect(stubs.flush).not.toHaveBeenCalled();
@@ -1228,14 +1226,14 @@ describe("chat instance bindings", () => {
             wait: new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true })),
         }));
         const stopped = vi.fn();
-        void commands.runServerJob(char, ref, request, { signal: stop.signal }).then(stopped);
+        void commands.runServerJob(ref, request, { signal: stop.signal }).then(stopped);
         expect(source.ensure).toHaveBeenCalledOnce();
         stop.abort();
         await drainContinuations();
         expect(stopped).toHaveBeenCalledWith(expect.objectContaining({ outcome: "refused" }));
         expect(stubs.flush).not.toHaveBeenCalled();
         stubs.flush.mockResolvedValueOnce({ discarded: ["write"], refused: [] });
-        expect(await commands.runServerJob(char, ref, request)).toMatchObject({ outcome: "refused" });
+        expect(await commands.runServerJob(ref, request)).toMatchObject({ outcome: "refused" });
         expect(stubs.create).not.toHaveBeenCalled();
         expect(source.bind).not.toHaveBeenCalled();
     });
@@ -1247,7 +1245,7 @@ describe("chat instance bindings", () => {
         stubs.held.mockReturnValue(`${EPOCH}:1:2`);
         const replay = deferred();
         stubs.replay.mockReturnValueOnce(replay.promise);
-        const run = commands.runServerJob(char, ref, request);
+        const run = commands.runServerJob(ref, request);
         await whenAttached(1);
         expect(source.jobs.has("j")).toBe(true);
         follows()[0].open();
@@ -1277,7 +1275,7 @@ describe("chat instance bindings", () => {
             [{ ...replay, cancelled: true }, false],
         ] as const) {
             stubs.create.mockResolvedValueOnce(answer);
-            const run = commands.runServerJob(char, ref, { ...request, requestUncertain: uncertain });
+            const run = commands.runServerJob(ref, { ...request, requestUncertain: uncertain });
             await drainContinuations();
             if (answer.owned) endWith(follows().at(-1)!, done);
             expect((await run).outcome).toBe(answer.owned ? "replayed" : "refused");

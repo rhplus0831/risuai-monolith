@@ -172,7 +172,6 @@ it("tests only an open chat, reports followed and lost results, and renders the 
     run().click();
     await settle();
     expect(runServerJob).toHaveBeenLastCalledWith(
-        expect.objectContaining({ chaId: "c" }),
         { chaId: "c", chatId: "k" },
         { kind: "command", command: { type: "memoryTest" }, label: "memoryTest" },
     );

@@ -599,7 +599,6 @@ describe("chat message interactions", () => {
             expect.anything(),
         );
         expect(runServerJob).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ chaId: ref.chaId }),
             ref,
             expect.objectContaining({ command: { type: "form", key: "survey", values: { answer: "my answer" } } }),
         );

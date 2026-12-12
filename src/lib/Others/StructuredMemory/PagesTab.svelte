@@ -62,7 +62,7 @@
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { pluginHooks } from "src/ts/plugins/pluginHooks";
     import { chatDisplayIds } from "src/ts/storage/chatBinding.svelte";
-    import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { selectSingleFileHandle } from "src/ts/util";
@@ -1559,8 +1559,7 @@
         const pageId = copy.data.id;
         const revision = copy.revision;
         const selection = previewSelection;
-        const owner = characterList().find((entry) => entry?.chaId === ref.chaId);
-        if (!owner) return;
+        if (!findCharacter(ref.chaId)) return;
         const allowUserCorrected = section.userCorrected === true;
         const prompt = allowUserCorrected
             ? compactText.confirm
@@ -1583,7 +1582,7 @@
                 sending
             )
                 return;
-            const result = await pressMemoryCompactPreview(owner, ref, {
+            const result = await pressMemoryCompactPreview(ref, {
                 pageId,
                 heading: section.heading,
                 ...(allowUserCorrected ? { allowUserCorrected: true } : {}),

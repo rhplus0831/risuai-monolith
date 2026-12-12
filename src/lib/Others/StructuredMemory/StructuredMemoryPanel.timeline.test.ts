@@ -156,7 +156,6 @@ function chapter(id: string, ...members: (Pick<MemoryEvent, "id"> & Partial<Memo
 
 function expectChapterCommand(fields: { remake: string } | { limit: number }) {
     expect(io.runServerJob).toHaveBeenCalledExactlyOnceWith(
-        characterList()[0],
         ref,
         expect.objectContaining({
             kind: "command",
@@ -1595,7 +1594,7 @@ it("marks before pressing rerecord, retries a marked event, and disables it when
     state.revision = "marked-revision";
     marked.resolve(Response.json({ revision: state.revision, kind: "events", data: state.event }));
     await settle();
-    expect(io.runServerJob.mock.calls[0][2]).toMatchObject({
+    expect(io.runServerJob.mock.calls[0][1]).toMatchObject({
         kind: "command",
         command: { type: "memoryRecord", messageId: "a0" },
     });

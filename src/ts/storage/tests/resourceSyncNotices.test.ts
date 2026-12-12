@@ -357,7 +357,7 @@ describe("a send while another tab's job holds the chat", () => {
         // in the group is the pending work the job blocks.
         chat.setMessageText(refK, "b", "edited");
         chat.setMessageText(refK, "a", "mine");
-        const first = await commands.runServerJob(character(), refK, {
+        const first = await commands.runServerJob(refK, {
             kind: "send",
             label: "send",
             context: { input: "x" },
@@ -368,7 +368,7 @@ describe("a send while another tab's job holds the chat", () => {
         expect(alerts.error).not.toHaveBeenCalled();
         // The work is blocked now and the flush refuses at once: the send shows the notice itself,
         // never the wrapped save error.
-        const second = await commands.runServerJob(character(), refK, {
+        const second = await commands.runServerJob(refK, {
             kind: "send",
             label: "send",
             context: { input: "x" },
@@ -377,8 +377,8 @@ describe("a send while another tab's job holds the chat", () => {
         expect(alerts.error.mock.calls).toEqual([["generating"]]);
         // Two sends sharing one refused flush: each explicit send gets its notice.
         const [c1, c2] = await Promise.all([
-            commands.runServerJob(character(), refK, { kind: "send", label: "send", context: { input: "x" } } as any),
-            commands.runServerJob(character(), refK, { kind: "send", label: "send", context: { input: "x" } } as any),
+            commands.runServerJob(refK, { kind: "send", label: "send", context: { input: "x" } } as any),
+            commands.runServerJob(refK, { kind: "send", label: "send", context: { input: "x" } } as any),
         ]);
         expect([c1.outcome, c2.outcome]).toEqual(["refused", "refused"]);
         expect(alerts.error).toHaveBeenCalledTimes(3);
@@ -397,7 +397,7 @@ describe("a send on a clean tab", () => {
         // The store-backed server has no job route: the create fails after the flush, which is the
         // request this case is about.
         const result = await commands
-            .runServerJob(character(), refK, { kind: "send", label: "send", context: { input: "x" } } as any)
+            .runServerJob(refK, { kind: "send", label: "send", context: { input: "x" } } as any)
             .catch(() => null);
         expect(result?.outcome).not.toBe("started");
         expect(fake.requests.filter((r) => r.method === "POST" && r.path === "/api/generations")).toHaveLength(1);

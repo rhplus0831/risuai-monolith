@@ -825,8 +825,8 @@ it("runs Preview only on its button and keeps the job's memory block and manifes
     click("[data-memory-preview-run]");
     await settle();
     expect(io.runServerJob).toHaveBeenCalledTimes(1);
-    expect(io.runServerJob.mock.calls[0][1]).toEqual(ref);
-    expect(io.runServerJob.mock.calls[0][2]).toMatchObject({ kind: "preview", context: { input: "" } });
+    expect(io.runServerJob.mock.calls[0][0]).toEqual(ref);
+    expect(io.runServerJob.mock.calls[0][1]).toMatchObject({ kind: "preview", context: { input: "" } });
     expect(query("[data-memory-panel-read-only]")).not.toBeNull();
     const messages = [
         { role: "system", content: "<b>A promise</b>" },
@@ -1160,7 +1160,6 @@ it("derives the writer line from current state and dispatches record and resume 
     press("[data-memory-writer-action]");
     await settle();
     expect(io.runServerJob.mock.calls[0]).toEqual([
-        owner,
         ref,
         {
             kind: "command",
@@ -1184,7 +1183,6 @@ it("derives the writer line from current state and dispatches record and resume 
     press("[data-memory-writer-action]");
     await settle();
     expect(io.runServerJob.mock.calls[1]).toEqual([
-        owner,
         ref,
         {
             kind: "command",

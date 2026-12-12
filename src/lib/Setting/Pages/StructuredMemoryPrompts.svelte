@@ -133,7 +133,7 @@
         }
         testing = true;
         try {
-            const answered = await pressMemoryTest(owner, ref);
+            const answered = await pressMemoryTest(ref);
             if (answered) {
                 result = answered;
                 contents = null;
