@@ -46,6 +46,66 @@ describe("trigger value limits", () => {
         ]);
     });
 
+    it("joins local array elements after replacing one element without changing the array", async () => {
+        const edit = (index: number) =>
+            out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(index), ...v("X") });
+        const h = harness({
+            limits,
+            chat: { scriptstate: { $rows: '[["A","B","C","D"]]' } },
+            triggers: [
+                trig([
+                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                    out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
+                    edit(1),
+                    edit(6),
+                    edit(-1),
+                ]),
+            ],
+        });
+        await h.run();
+        expect(h.varWrites).toEqual([
+            ["text", "AXCD"],
+            ["text", "ABCDX"],
+            ["text", "ABCD"],
+        ]);
+    });
+
+    it("preserves join conversions for nulls and nested elements from a dictionary", async () => {
+        const h = harness({
+            limits,
+            triggers: [
+                trig([
+                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                    out("v2GetDictVar", "row", {
+                        var: '{"a":[null,123,["a","b"],false]}',
+                        varType: "value",
+                        key: "a",
+                        keyType: "value",
+                    }),
+                    out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(1), ...v("X") }),
+                ]),
+            ],
+        });
+        await h.run();
+        expect(h.varWrites).toEqual([["text", "Xa,bfalse"]]);
+    });
+
+    it("limits character edits on an extracted array before saving the joined text", async () => {
+        const h = harness({
+            limits,
+            chat: { scriptstate: { $rows: '[[null,"A","B"]]' } },
+            triggers: [
+                trig([
+                    ef("v2DeclareLocalVar", { var: "row", ...v("") }),
+                    out("v2GetArrayVar", "row", { var: "rows", ...at(0) }),
+                    out("v2SetCharAt", "text", { source: "row", sourceType: "var", ...at(0), ...v(full) }),
+                ]),
+            ],
+        });
+        await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
+        expect(h.varWrites).toEqual([]);
+    });
+
     it("rejects a character index past the text limit without writing the output", async () => {
         const h = harness({ limits, triggers: [trig([editChar(limits.valueChars)])] });
         await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);

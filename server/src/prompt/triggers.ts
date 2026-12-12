@@ -339,10 +339,25 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
     }
 
     // Index by code point. Past the end, append without materializing the gap as an array.
-    function setCharAt(source: string, at: number, value: string): string {
+    function setCharAt(source: string | unknown[], at: number, value: string): string {
         checkText(source.length);
-        if (!Number.isInteger(at) || at < 0) return source;
-        checkText(at + 1);
+        const valid = Number.isInteger(at) && at >= 0;
+        if (valid) checkText(at + 1);
+        if (Array.isArray(source)) {
+            // JSON extraction can put an array in a local. Its elements occupy one position each,
+            // and join("") treats null as empty and stringifies nested arrays with commas.
+            checkItems(source.length);
+            let text = "";
+            const append = (element: unknown) => {
+                const part = String(element ?? "");
+                checkText(text.length + part.length);
+                text += part;
+            };
+            for (let i = 0; i < source.length; i++) append(i === at ? value : source[i]);
+            if (valid && at >= source.length) append(value);
+            return text;
+        }
+        if (!valid) return source;
         let offset = 0;
         for (const char of source) {
             if (at-- === 0) {
