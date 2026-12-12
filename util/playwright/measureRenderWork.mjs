@@ -7,9 +7,10 @@
 // plus one plain greeting (reported separately). Assistant messages repeat exactly one sheet
 // (a leading webfont @import, one font-family rule, 500 selector rules) and 12 short JS fences.
 // Their prose uses RenderWorkFixture (KaTeX_Main-Regular.woff2 resolved from the installed katex).
-// The mock provider serves the imported CSS and font locally with CORS; fixtureRequests records
-// both request counts. Every message and the greeting has a fresh scenario nonce, outside
-// the sheet. One chat is seeded per batch, below the API's 100 MiB body cap even at 600 messages.
+// A browser route serves the approved HTTPS stylesheet and font locally with CORS. fixtureRequests records
+// both request counts. Settled chats with assistant rows require a loaded face. Every message and the
+// greeting has a fresh scenario nonce outside the sheet. One chat is seeded per batch, below the API's
+// 100 MiB body cap even at 600 messages.
 // The translation target language is en (an empty language disables a chat's auto-translate).
 // Translation uses the rendered target, not stored message translations. Both formatting flags
 // keep their defaults (false): markParsing takes ParseMarkdown(pretranslate), translateHTML,
@@ -73,7 +74,7 @@
 // RENDER_HEAP_SNAPSHOT=<file> (optional post-export CDP snapshot; {rows} expands to the row count,
 // or .<rows> is appended for multiple ROWS to avoid overwriting); path/bytes/timing are in JSON.
 // RENDER_TRACE_DIR=<directory> (default: kept temp directory, printed); DEBUG=1 (stack to stderr).
-// RISU_CHROME is honored by stack.mjs. Viewport 1280x800, headless; one dev stack at a time.
+// SERVER_PORT=6266, VITE_PORT=5366. RISU_CHROME is honored by stack.mjs. Viewport 1280x800, headless.
 // Usage: ROWS=30 util/playwright/offline.sh node util/playwright/measureRenderWork.mjs
 import http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
@@ -131,6 +132,7 @@ const QUIET_MS = 1500;
 const SETTLE_TIMEOUT_MS = 600_000;
 const PREFIX = "Translated: ";
 const FONT_FAMILY = "RenderWorkFixture";
+const FONT_HOST = "fonts.render-work.invalid";
 const FONT_CSS_PATH = "/render-fixture/font.css";
 const FONT_PATH = "/render-fixture/font.woff2";
 const FONT_SOURCE = "katex/dist/fonts/KaTeX_Main-Regular.woff2";
@@ -919,21 +921,6 @@ try {
     const font = await readFile(createRequire(path.join(repoRoot, "package.json")).resolve(FONT_SOURCE));
     provider = http.createServer(async (req, res) => {
         try {
-            const pathname = new URL(req.url, "http://127.0.0.1").pathname;
-            if (pathname === FONT_CSS_PATH || pathname === FONT_PATH) {
-                const css = pathname === FONT_CSS_PATH;
-                report.fixtureRequests[css ? "fontCss" : "font"]++;
-                res.writeHead(200, {
-                    "content-type": css ? "text/css" : "font/woff2",
-                    "access-control-allow-origin": "*",
-                });
-                res.end(
-                    css
-                        ? `@font-face{font-family:"${FONT_FAMILY}";src:url("${FONT_PATH}") format("woff2");font-weight:400;font-style:normal}`
-                        : font,
-                );
-                return;
-            }
             const parts = [];
             for await (const part of req) parts.push(part);
             const body = JSON.parse(Buffer.concat(parts).toString() || "{}");
@@ -954,7 +941,7 @@ try {
     await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
     const providerOrigin = `http://127.0.0.1:${provider.address().port}`;
     const providerUrl = `${providerOrigin}/v1/chat/completions`;
-    const fontCssUrl = `${providerOrigin}${FONT_CSS_PATH}`;
+    const fontCssUrl = `https://${FONT_HOST}${FONT_CSS_PATH}`;
     // Rendered translation runs Markdown's quote styling over inline CSS; keep these values unquoted.
     const fixtureSheet = `@import url(${fontCssUrl});.fixture-font{font-family:${FONT_FAMILY},serif}${SHEET}`;
     report.configuration.sheetBytes = Buffer.byteLength(fixtureSheet);
@@ -962,8 +949,8 @@ try {
     let stackOutput = "";
     const start = () =>
         startStack({
-            serverPort: 6266,
-            vitePort: 5366,
+            serverPort: Number(process.env.SERVER_PORT ?? 6266),
+            vitePort: Number(process.env.VITE_PORT ?? 5366),
             log: (output) => {
                 stackOutput = (stackOutput + output).slice(-40_000);
                 if (process.env.DEBUG) process.stderr.write(output);
@@ -989,6 +976,23 @@ try {
         const context = await browser.newContext({ viewport: report.configuration.viewport, acceptDownloads: true });
         const blocked = await isolateContext(context);
         allBlocked.push(blocked);
+        // Register after isolateContext so only these two HTTPS requests bypass the egress block.
+        const fixtureRequests = { fontCss: 0, font: 0 };
+        for (const [url, key, contentType, body] of [
+            [
+                fontCssUrl,
+                "fontCss",
+                "text/css",
+                `@font-face{font-family:"${FONT_FAMILY}";src:url("${FONT_PATH}") format("woff2");font-weight:400;font-style:normal}`,
+            ],
+            [`https://${FONT_HOST}${FONT_PATH}`, "font", "font/woff2", font],
+        ]) {
+            await context.route(url, async (route) => {
+                await route.fulfill({ contentType, headers: { "access-control-allow-origin": "*" }, body });
+                fixtureRequests[key]++;
+                report.fixtureRequests[key]++;
+            });
+        }
         await clearSafeBootAttempts(context);
         const page = await context.newPage();
         if (returnProbe) {
@@ -1021,7 +1025,7 @@ try {
         const state = watch(page);
         allPageErrors.push(state.pageErrors);
         await openApp(page, stack.baseURL);
-        return { context, page, state, cdp };
+        return { context, page, state, cdp, fixtureRequests };
     };
     const bootstrap = await newPage();
     const api = async (pathname, body) => {
@@ -1136,7 +1140,7 @@ try {
                 kind: "ui",
                 id: "main",
                 baseRevision: records.ui.revision,
-                data: { ...records.ui.data, didFirstSetup: true },
+                data: { ...records.ui.data, didFirstSetup: true, allowedCssImportHosts: [FONT_HOST] },
             },
             { kind: "characters", id: renderId, baseRevision: null, data: render },
             { kind: "characters", id: awayId, baseRevision: null, data: away },
@@ -1184,6 +1188,9 @@ try {
             const nonce = `${scenario}-${n}-${randomUUID()}`;
             const chatId = randomUUID();
             const ui = await api("/api/resources/ui/main");
+            if (!ui.data.allowedCssImportHosts?.includes(FONT_HOST)) {
+                throw new Error(`Render fixture needs ${FONT_HOST} in ui.allowedCssImportHosts`);
+            }
             const storedRender = await api(`/api/resources/characters/${renderId}`);
             const message = Array.from({ length: n }, (_, i) => ({
                 role: i % 2 === 0 ? "user" : "char",
@@ -1240,8 +1247,17 @@ try {
                 page,
                 state,
                 cdp: coverageCdp,
+                fixtureRequests,
             } = await newPage({ coverageEnabled: usesCoverage, returnProbe: scenario === "return" });
-            const result = { rows: n, scenario, nonce, chatId, seedBytes, coverageEnabled: usesCoverage };
+            const result = {
+                rows: n,
+                scenario,
+                nonce,
+                chatId,
+                seedBytes,
+                coverageEnabled: usesCoverage,
+                fixtureRequests,
+            };
             report.results.push(result);
             try {
                 // Import once before measured work; Vite can reload on its first dependency optimization.
@@ -1544,6 +1560,20 @@ try {
                             path.join(report.traceDirectory, `profile-${n}.json.gz`),
                             rendererPid,
                         );
+                    // The switch probes leave mid-render. A one-message chat contains only user prose.
+                    if (n > 1 && result.settled.status === "settled") {
+                        const loaded = await page.evaluate(async (family) => {
+                            await document.fonts.ready;
+                            return [...document.fonts].some(
+                                (face) => face.family === family && face.status === "loaded",
+                            );
+                        }, FONT_FAMILY);
+                        if (!loaded || !fixtureRequests.fontCss || !fixtureRequests.font) {
+                            throw new Error(
+                                `${scenario} ${n}: ${FONT_FAMILY} failed to load ${JSON.stringify(fixtureRequests)}`,
+                            );
+                        }
+                    }
                     if (scenario === "screenshot")
                         result.export = await screenshot(page, cdp, browserCdp, rendererPid, SCREENSHOT_TIMEOUT_MS, n);
                 }

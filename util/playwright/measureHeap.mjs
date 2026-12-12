@@ -309,7 +309,7 @@ try {
                     kind: "ui",
                     id: "main",
                     baseRevision: ui.revision,
-                    data: { ...ui.data, didFirstSetup: true, useLegacyGUI: true },
+                    data: { ...ui.data, didFirstSetup: true, useLegacyGUI: true, allowedCssImportHosts: [FONT_HOST] },
                 },
                 { kind: "modules", id: "main", baseRevision: modules?.revision ?? null, data: moduleList },
                 {
@@ -325,6 +325,10 @@ try {
         }),
     });
     check("seed: stored", seeded.status === 200, seeded.status === 200 ? undefined : seeded);
+
+    if (!(await single("ui"))?.data?.allowedCssImportHosts?.includes(FONT_HOST)) {
+        throw new Error(`Heap fixture needs ${FONT_HOST} in ui.allowedCssImportHosts`);
+    }
 
     // How long the page's main thread stays busy after an action (a measurement, printed).
     const busy = async (what) => {
