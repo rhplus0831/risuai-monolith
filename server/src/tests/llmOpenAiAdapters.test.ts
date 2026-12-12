@@ -155,6 +155,7 @@ describe("GPT-5 Chat sampling normalization", () => {
             { model: "gpt-5", reasoningEffort: -1, expectedEffort: "minimal", keepsSampling: false },
             { model: "gpt-5.2", reasoningEffort: 2, expectedEffort: "high", keepsSampling: false },
             { model: "gpt-5.2", reasoningEffort: -1, expectedEffort: "none", keepsSampling: true },
+            { model: "gpt-5.4-pro", reasoningEffort: -1, expectedEffort: "medium", keepsSampling: false },
             { model: "gpt-5-chat-latest", reasoningEffort: 2, expectedEffort: undefined, keepsSampling: true },
         ] as const;
 

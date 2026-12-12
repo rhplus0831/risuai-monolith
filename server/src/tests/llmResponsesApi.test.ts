@@ -308,8 +308,8 @@ describe("OpenAI Responses API helpers", () => {
         expect(body.reasoning).toEqual({ effort: "none", summary: "auto" });
     });
 
-    it("maps Responses reasoning low to medium for min-medium models", async () => {
-        db.reasoningEffort = 0;
+    it.each([-1, 0])("raises Responses reasoning effort %i to the model's medium minimum", async (effort) => {
+        db.reasoningEffort = effort;
 
         const body = await __testResponsesAPI.buildResponsesBody(
             baseArg({
@@ -321,6 +321,7 @@ describe("OpenAI Responses API helpers", () => {
         );
 
         expect(body.reasoning).toEqual({ effort: "medium", summary: "auto" });
+        expect(db.reasoningEffort).toBe(effort);
     });
 
     it("maps Responses reasoning effort xhigh when the model supports it", async () => {

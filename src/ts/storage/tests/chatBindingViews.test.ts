@@ -477,6 +477,20 @@ describe("the selected chat changes", () => {
 });
 
 describe("applyParameters", () => {
+    it("applies a model's reasoning minimum without changing the saved effort for other models", async () => {
+        const { views } = await boot();
+        const { applyParameters } = await import("../../process/request/shared");
+        views.activePreset.reasonEffort = -1;
+
+        expect(
+            applyParameters({}, ["reasoning_effort", "reasoning_effort_min_medium"], {}, { modelId: "gpt-5.4-pro" }),
+        ).toEqual({ reasoning_effort: "medium" });
+        expect(views.activePreset.reasonEffort).toBe(-1);
+        expect(applyParameters({}, ["reasoning_effort"], {}, { modelId: "gpt-5" })).toEqual({
+            reasoning_effort: "minimal",
+        });
+    });
+
     it("reads the captured scope's preset, not the views, and without a scope the views (the selected chat's); a gone scope preset throws", async () => {
         const { records, views, open } = await boot();
         const { applyParameters } = await import("../../process/request/shared");

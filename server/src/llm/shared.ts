@@ -3,6 +3,7 @@ import { parseAdditionalParamJsonValue } from "./additionalParams.ts";
 import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
+import { resolveReasoningEffort } from "../../../shared/llm/thinkingResolver.ts";
 import type { ModelModeExtended, RequestArgs } from "../../../shared/llm/request.ts";
 import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
 import type { StreamFetchArgs, Transport } from "./transport.ts";
@@ -305,38 +306,6 @@ export function applyParameters(
     },
     db: RequestDb,
 ): Record<string, any> {
-    const reasoningDisabledEffort = parameters.includes("reasoning_effort_none") ? "none" : "minimal";
-    const reasoningMinEffort = parameters.includes("reasoning_effort_min_medium") ? "medium" : "low";
-    const supportsXHighReasoning = parameters.includes("reasoning_effort_xhigh");
-
-    function getEffort(
-        effort: number,
-        disabledEffort: "minimal" | "none" = "minimal",
-        supportsXHigh = false,
-        minEffort: "low" | "medium" = "low",
-    ) {
-        switch (effort) {
-            case -1: {
-                return disabledEffort;
-            }
-            case 0: {
-                return minEffort;
-            }
-            case 1: {
-                return "medium";
-            }
-            case 2: {
-                return "high";
-            }
-            case 3: {
-                return supportsXHigh ? "xhigh" : "high";
-            }
-            default: {
-                return "medium";
-            }
-        }
-    }
-
     function getVerbosity(verbosity: number) {
         return ["low", "medium", "high"][verbosity] ?? "medium";
     }
@@ -375,12 +344,7 @@ export function applyParameters(
                 break;
             }
             case "reasoning_effort": {
-                value = getEffort(
-                    db.reasoningEffort,
-                    reasoningDisabledEffort,
-                    supportsXHighReasoning,
-                    reasoningMinEffort,
-                );
+                value = resolveReasoningEffort(parameters, db.reasoningEffort);
                 break;
             }
             case "verbosity": {
