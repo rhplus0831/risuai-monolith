@@ -1293,6 +1293,38 @@ describe("work that waits", () => {
 });
 
 describe("the reconcile after a `hello`", () => {
+    it("checks the character list once and validates a position hint per listed chat", async () => {
+        const ids = Array.from({ length: 8 }, (_, i) => `extra-${i}`);
+        const { fake, sync } = await boot({
+            prepare(fake) {
+                fake.store.applyChanges({
+                    ops: ids.map((id) => ({
+                        kind: characterKind(fake),
+                        id,
+                        baseRevision: null,
+                        data: { chaId: id, name: id },
+                    })),
+                    chats: ids.map((id) => create(id, "chat")),
+                });
+            },
+        });
+        const records = await import("../records.svelte");
+        const characters = records.characterData();
+        const listing = fake.store.listRevisions();
+        let visits = 0;
+        vi.spyOn(records, "characterData").mockReturnValue(
+            new Proxy(characters, {
+                get(list, key) {
+                    if (typeof key === "string" && /^\d+$/.test(key)) visits++;
+                    return Reflect.get(list, key);
+                },
+            }),
+        );
+        sync.reconcileRemote(listing);
+        expect(visits).toBeLessThanOrEqual(characters.length + listing.chats.length);
+        expect(fake.requests).toHaveLength(0);
+    });
+
     it("reads every record that differs, drops a removed one, and reads nothing when nothing differs", async () => {
         const { fake, sync, live, settings, character, chatIds, texts } = await boot();
         live.paused = true;

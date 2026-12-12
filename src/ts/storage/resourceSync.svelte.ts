@@ -5505,8 +5505,17 @@ export function noteRemoteChanges(changes: ChangeSet) {
         });
         woke = true;
     }
+    // A hello can list every chat and order. Index this delivery after applying its records,
+    // and pass the position to the chat store, which still checks the id at that position.
+    const indices =
+        changes.chats.length + changes.chatOrders.length > 1
+            ? new Map(characterData().map((character, index) => [character.chaId, index]))
+            : null;
+    const position = (id: string) =>
+        indices ? (indices.get(id) ?? -1) : characterData().findIndex((entry) => entry.chaId === id);
     for (const chat of changes.chats) {
-        if (!findMirrorCharacter(chat.characterId)) {
+        const index = position(chat.characterId);
+        if (index === -1) {
             if (chat.revision !== null && awaitsInsertion(chat.characterId)) {
                 noteRemoteCollection(chat.characterId);
                 woke = true;
@@ -5522,6 +5531,7 @@ export function noteRemoteChanges(changes: ChangeSet) {
             change,
             { summary, summaryBase, trashedAt: chat.trashedAt },
             chat.rows,
+            index,
         );
         if (outcome === "collection") {
             noteRemoteCollection(chat.characterId);
@@ -5533,7 +5543,7 @@ export function noteRemoteChanges(changes: ChangeSet) {
             // A deleted character's order goes with it.
             continue;
         }
-        if (!findMirrorCharacter(order.characterId)) {
+        if (position(order.characterId) === -1) {
             if (awaitsInsertion(order.characterId)) {
                 noteRemoteCollection(order.characterId);
                 woke = true;

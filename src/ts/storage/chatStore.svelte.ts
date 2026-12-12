@@ -8842,9 +8842,10 @@ export function noteRemoteChat(
     patch?: ChatPatchBody | ChatDeltaBody | ChatRowDeltaBody,
     known?: { summary?: ChatSummary; summaryBase?: string; trashedAt?: number | null },
     rows?: ChatRowsManifest,
+    characterIndexHint?: number,
 ): "noticed" | "collection" | "ignored" {
     const key = keyOf(ref.chaId, ref.chatId);
-    if (!findCharacter(ref.chaId)) {
+    if (!findCharacter(ref.chaId, characterIndexHint)) {
         return "ignored";
     }
     const heldRevision = chatRevisions.get(key);
