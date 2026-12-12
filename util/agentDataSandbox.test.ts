@@ -1,5 +1,5 @@
 // @vitest-environment node
-import {
+import fs, {
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -13,7 +13,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseAgentDataSandboxMode, prepareAgentDataSandbox } from "./agentDataSandbox.mjs";
 
 const roots: string[] = [];
@@ -116,6 +116,51 @@ describe("prepareAgentDataSandbox", () => {
         await prepareAgentDataSandbox({ sourceDir: source, sandboxDir: sandbox, mode: "clone" });
         expect(existsSync(path.join(sandbox, "marker"))).toBe(false);
         expect(existsSync(path.join(sandbox, "data", "resources.sqlite"))).toBe(true);
+        expect(readdirSync(root).sort()).toEqual(["save", "save-agent"]);
+    });
+
+    it("restores the old sandbox when the replacement cannot be moved into place", async () => {
+        const root = tempRoot();
+        const sourceDir = path.join(root, "save");
+        const sandboxDir = path.join(root, "save-agent");
+        const marker = path.join(sandboxDir, "marker");
+        write(marker, "previous session");
+        write(path.join(sourceDir, "assets", "a.png"), "new asset");
+
+        // Let the old directory move aside and the rollback run on disk. Fail only the first move into place.
+        const { renameSync } = fs;
+        const failure = new Error("cannot install replacement");
+        let refuseInstall = true;
+        const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (refuseInstall && to === sandboxDir) {
+                refuseInstall = false;
+                throw failure;
+            }
+            renameSync(from, to);
+        });
+        try {
+            await expect(prepareAgentDataSandbox({ sourceDir, sandboxDir, mode: "clone" })).rejects.toBe(failure);
+        } finally {
+            rename.mockRestore();
+        }
+
+        expect(readFileSync(marker, "utf8")).toBe("previous session");
+        expect(readdirSync(root).sort()).toEqual(["save", "save-agent"]);
+    });
+
+    it("discards a partial clone when a source database cannot be backed up", async () => {
+        const root = tempRoot();
+        const { source, db } = makeSource(root);
+        db.close();
+        write(path.join(source, "data", "vectors.sqlite"), "invalid SQLite data".repeat(100));
+        const sandboxDir = path.join(root, "save-agent");
+        write(path.join(sandboxDir, "marker"), "previous session");
+
+        await expect(prepareAgentDataSandbox({ sourceDir: source, sandboxDir, mode: "clone" })).rejects.toThrow(
+            /not a database/i,
+        );
+
+        expect(readFileSync(path.join(sandboxDir, "marker"), "utf8")).toBe("previous session");
         expect(readdirSync(root).sort()).toEqual(["save", "save-agent"]);
     });
 

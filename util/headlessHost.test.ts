@@ -418,12 +418,18 @@ it("skips repeating automatic reload for the same build, but reloads for a newer
     expect(click).toHaveBeenCalledTimes(3);
 });
 
-it("does not click server update reload while plugins are off", async () => {
+it("does not reload for a server update on a settled idle page with plugins off", async () => {
     const host = runHost({ pluginsOff: true });
     await vi.advanceTimersByTimeAsync(0);
+    // Two crashes delay the next plugins-off restart to 20 s, past the 11 s settle window.
+    for (const delay of [5_000, 10_000]) {
+        host.currentPage().emit("crash");
+        await vi.advanceTimersByTimeAsync(delay);
+    }
     const page = host.currentPage();
     const click = page.setServerUpdate("build-2");
 
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(host.currentPage()).toBe(page);
     expect(click).not.toHaveBeenCalled();
 });
