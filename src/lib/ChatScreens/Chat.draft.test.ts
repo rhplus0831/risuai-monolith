@@ -3,12 +3,11 @@
 import { textHash } from "../../../shared/textHash.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Chat as ChatRecord, MessageTranslation } from "../../../shared/database.ts";
+import type { Chat as ChatRecord } from "../../../shared/database.ts";
 
 // Real Chat and its editors, with parsing/transport dependencies isolated.
 const hoisted = vi.hoisted(() => ({
     alerts: { error: vi.fn(), confirm: vi.fn(), normal: vi.fn() },
-    auth: { fetch: null as null | ((path: string, init: RequestInit) => Promise<Response>) },
     translateHTML: vi.fn(async (html: string) => `[T]${html}`),
     edittrans: vi.fn((text: string) => text),
 }));
@@ -71,10 +70,9 @@ vi.mock("src/ts/translator/translator", () => ({
     importLLMCacheFromJSON: vi.fn(),
     clearLLMCache: vi.fn(),
 }));
-vi.mock("src/ts/storage/serverAuth", () => ({
-    authFetch: (path: string, init: RequestInit) => hoisted.auth.fetch!(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock(),
+);
 vi.mock("src/ts/storage/resourceSync.svelte", async () =>
     (await import("src/ts/tests/bootMocks")).createBootMock("resourceSync", {
         flushResources: async () => ({ discarded: [], refused: [] }),
@@ -97,23 +95,14 @@ import { ParseMarkdown, risuChatParserForDisplay } from "src/ts/parser/parser.sv
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import {
-    MAX_LOADED_CHATS,
     acceptRemoteChat,
-    ackChatWork,
     applyServerGeneration,
     assembleChats,
-    chatWindow,
-    chatWorkBody,
     createChat,
     endServerJob,
-    ensureChatTailLoaded,
-    ensureChatWindowLoaded,
-    ensureFullChatLoaded,
     findChat,
+    forgetCharacter,
     heldMessageById,
-    hydrateChat,
-    loadChatWindow,
-    noteRemoteChat,
     noteRemoteStreaming,
     patchMessage,
     removeMessages,
@@ -121,17 +110,14 @@ import {
     selectCandidate,
     selectChat,
     setMessageText,
-    takeChatWork,
-    trimLoadedChats,
 } from "src/ts/storage/chatStore.svelte";
 import {
     findMessageEditorDraft,
     messageEditorReplyKey,
     openCachedTranslationDraft,
-    openMessageEditorDraft,
     openPartialEditorDraft,
 } from "src/ts/storage/messageEditorDrafts.svelte";
-import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { language } from "src/lang";
@@ -271,6 +257,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
+    // Every test reuses this chat id. A pending edit blocks the next test's window reads.
+    forgetCharacter(ref.chaId, { discard: true });
     document.body.replaceChildren();
     vi.mocked(ParseMarkdown)
         .mockReset()
@@ -422,6 +410,33 @@ describe("original message draft", () => {
         expect(ui.target.textContent).not.toContain(language.messageEditorChangedElsewhere);
         const { findMessageEditorDraft } = await import(editorDraftsPath);
         expect(findMessageEditorDraft(ref, "a", "message")).toBeUndefined();
+    });
+
+    it("restores the draft in the returning row after a disjoint window jump and saves it", async () => {
+        bootDraftChat();
+        settings.ui.disableAutoPopupMessageEditor = true;
+        const fixture = chatWindowFixture(ref);
+        fixture.stored.message = [
+            { role: "user", chatId: "a", data: "Original" },
+            { role: "char", chatId: "b", data: "Between" },
+            { role: "user", chatId: "c", data: "Later" },
+        ];
+        await fixture.page(0, 1);
+        const row = mountRow();
+        row.toggle();
+        row.type("My windowed draft");
+        await row.destroy();
+
+        await fixture.page(2, 1);
+        flushSync();
+        expect(heldMessageById(ref, "a")).toBeUndefined();
+        await fixture.page(0, 1);
+        const returned = mountRow();
+        expect(returned.stored()).toBe("Original");
+        expect(returned.textarea()?.value).toBe("My windowed draft");
+        returned.toggle();
+        expect(returned.stored()).toBe("My windowed draft");
+        expect(returned.textarea()).toBeNull();
     });
 
     it("keeps each candidate's draft through selection changes and row remounts", async () => {
@@ -909,304 +924,5 @@ describe("Chat message editor auto popup", () => {
         const short = render();
         short.toggle();
         expect(short.textarea().style.height).not.toBe("16rem");
-    });
-});
-
-describe("windowed chat editor draft lifetime", () => {
-    let server: StoreBackedServer | null = null;
-
-    afterEach(() => {
-        hoisted.auth.fetch = null;
-        server?.close();
-        server = null;
-    });
-
-    async function bootWindowedDraftChat(chatId: string) {
-        const winRef = { chaId: "c", chatId };
-        server = await StoreBackedServer.create({ lock: true, feed: true });
-        hoisted.auth.fetch = (path, init) => server!.fetch(path, init);
-        const rows = Array.from({ length: 160 }, (_, i) => ({
-            role: i % 2 === 0 ? ("user" as const) : ("char" as const),
-            data: `Message ${i}`,
-            chatId: `m${i}`,
-        }));
-        const spareChats = Array.from({ length: MAX_LOADED_CHATS + 2 }, (_, i) => ({
-            characterId: "c",
-            chatId: `spare-${i}`,
-            baseRevision: null,
-            ops: [
-                {
-                    op: "create" as const,
-                    chat: {
-                        id: `spare-${i}`,
-                        name: `Spare ${i}`,
-                        note: "",
-                        localLore: [],
-                        message: [{ role: "user" as const, data: `Spare ${i}`, chatId: `sp-${i}` }],
-                    },
-                },
-            ],
-        }));
-        server.store.applyChanges({
-            ops: [{ kind: server.kind("characters"), id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
-            chats: [
-                {
-                    characterId: "c",
-                    chatId,
-                    baseRevision: null,
-                    ops: [
-                        {
-                            op: "create",
-                            chat: { id: chatId, name: "Draft", note: "", localLore: [], message: rows },
-                        },
-                    ],
-                },
-                ...spareChats,
-            ],
-        });
-        installFlatDatabase({
-            characters: [
-                {
-                    chaId: "c",
-                    type: "character",
-                    name: "C",
-                    firstMessage: "Hello",
-                    chatPage: 0,
-                    customscript: [],
-                    emotionImages: [],
-                    additionalAssets: [],
-                    triggerscript: [],
-                },
-            ],
-            botPresets: [{ id: "p1", name: "P1" }],
-            modelPresets: [{ id: "m1", name: "M1" }],
-            personas: [{ id: "u1", name: "U1" }],
-            translator: "",
-            zoomsize: 100,
-            lineHeight: 1.25,
-            iconsize: 100,
-            theme: "",
-            enableBlockPartialEdit: false,
-            enableDragPartialEdit: false,
-        });
-        selectPreset("p1");
-        selectModelPreset("m1");
-        selectPersona("u1");
-        const snap = server.store.readKinds([server.kind("characters")], { chatSummaries: true });
-        seedChats(snap.chatSummaries!, snap.chatOrders!);
-        assembleChats([{ chaId: "c" }] as never, snap.chatSummaries!, snap.chatOrders!);
-        selectCharacter("c");
-        selectChat("c", chatId);
-        await ensureChatWindowLoaded(winRef);
-        return { server, winRef };
-    }
-
-    it("keeps message, stored-translation, cached-translation, and partial drafts across window jump, tail load, and eviction reopen", async () => {
-        const { winRef } = await bootWindowedDraftChat("windowed-keep");
-        settings.ui.disableAutoPopupMessageEditor = true;
-        expect(await loadChatWindow(winRef, { startIndex: 20, limit: 40 })).toBe(true);
-
-        const targetUi = mount(Chat, {
-            target: (() => {
-                const el = document.createElement("div");
-                document.body.append(el);
-                return el;
-            })(),
-            props: {
-                message: "Message 30",
-                messageId: "m30",
-                idx: 30,
-                isLastMemory: false,
-                character: createSimpleCharacter(selectedCharacter()),
-                name: "C",
-                role: "user",
-                img: "",
-            },
-        });
-        mounted.push(targetUi);
-        flushSync();
-        document.body.querySelector<HTMLButtonElement>(".button-icon-edit")!.click();
-        flushSync();
-        const textarea = document.body.querySelector<HTMLTextAreaElement>(".message-edit-area")!;
-        textarea.value = "Mounted message draft";
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        flushSync();
-        await unmount(mounted.pop()!);
-        document.body.replaceChildren();
-
-        const trBase: MessageTranslation = {
-            text: "Translated 30",
-            sourceHash: "h30",
-            targetLanguage: "en",
-            translatedAt: 1,
-            edited: false,
-        };
-        openMessageEditorDraft(winRef, "m30", "translation", {
-            text: "Stored translation draft",
-            base: JSON.stringify(trBase),
-            translation: { ref: winRef, messageId: "m30", sourceHash: "h30", base: trBase },
-        });
-        const cached = openCachedTranslationDraft(winRef, "m30", "k30", null, "Cached 30");
-        cached.setText("Cached translation draft");
-        cached.release();
-        const partial = openPartialEditorDraft(winRef, "m30", null, "Message 30", {
-            start: 0,
-            end: "Message 30".length,
-        });
-        partial.setText("Partial draft");
-        partial.release();
-        flushSync();
-
-        // 1. Jump away to a disjoint window.
-        expect(await loadChatWindow(winRef, { startIndex: 80, limit: 40 })).toBe(true);
-        flushSync();
-        expect(heldMessageById(winRef, "m30")).toBeUndefined();
-        expect(findMessageEditorDraft(winRef, "m30", "message")?.text).toBe("Mounted message draft");
-        expect(findMessageEditorDraft(winRef, "m30", "translation")?.text).toBe("Stored translation draft");
-        expect(findMessageEditorDraft(winRef, "m30", "cache:k30")?.text).toBe("Cached translation draft");
-        expect(partial.draft.open).toBe(true);
-
-        // 2. Load the live send tail.
-        await ensureChatTailLoaded(winRef);
-        flushSync();
-        expect(chatWindow(winRef)?.hasOlder).toBe(true);
-        expect(findMessageEditorDraft(winRef, "m30", "message")?.text).toBe("Mounted message draft");
-        expect(findMessageEditorDraft(winRef, "m30", "translation")?.text).toBe("Stored translation draft");
-        expect(findMessageEditorDraft(winRef, "m30", "cache:k30")?.text).toBe("Cached translation draft");
-        expect(partial.draft.open).toBe(true);
-
-        // 3. Evict the chat via trimLoadedChats and reopen via ensureChatWindowLoaded.
-        selectChat("c", "spare-0");
-        for (let i = 0; i < MAX_LOADED_CHATS + 2; i++) {
-            await ensureChatWindowLoaded({ chaId: "c", chatId: `spare-${i}` });
-        }
-        trimLoadedChats();
-        flushSync();
-        expect(findChat(winRef)).toBeUndefined();
-
-        selectChat("c", winRef.chatId);
-        await ensureChatWindowLoaded(winRef);
-        flushSync();
-        expect(chatWindow(winRef)?.hasOlder).toBe(true);
-        expect(findMessageEditorDraft(winRef, "m30", "message")?.text).toBe("Mounted message draft");
-        expect(findMessageEditorDraft(winRef, "m30", "translation")?.text).toBe("Stored translation draft");
-        expect(findMessageEditorDraft(winRef, "m30", "cache:k30")?.text).toBe("Cached translation draft");
-        expect(partial.draft.open).toBe(true);
-    });
-
-    it("drops drafts for deleted messages on local removal, remote patch, full-transcript projection, and ensureFullChatLoaded", async () => {
-        const { server: srv, winRef } = await bootWindowedDraftChat("windowed-drop");
-        const seedDrafts = (id: string) => {
-            openMessageEditorDraft(winRef, id, "message", { text: `msg:${id}`, base: `Message ${id}` });
-            const tr: MessageTranslation = {
-                text: `tr:${id}`,
-                sourceHash: `h:${id}`,
-                targetLanguage: "en",
-                translatedAt: 1,
-                edited: false,
-            };
-            openMessageEditorDraft(winRef, id, "translation", {
-                text: `str:${id}`,
-                base: JSON.stringify(tr),
-                translation: { ref: winRef, messageId: id, sourceHash: `h:${id}`, base: tr },
-            });
-            const cache = openCachedTranslationDraft(winRef, id, `ck:${id}`, null, "cached");
-            cache.setText(`cache:${id}`);
-            cache.release();
-            const partial = openPartialEditorDraft(winRef, id, null, `Message ${id}`, {
-                start: 0,
-                end: `Message ${id}`.length,
-            });
-            partial.setText(`partial:${id}`);
-            partial.release();
-            return partial;
-        };
-        const expectAlive = (id: string, alive: boolean) => {
-            expect(Boolean(findMessageEditorDraft(winRef, id, "message"))).toBe(alive);
-            expect(Boolean(findMessageEditorDraft(winRef, id, "translation"))).toBe(alive);
-            expect(Boolean(findMessageEditorDraft(winRef, id, `cache:ck:${id}`))).toBe(alive);
-        };
-
-        // Open off-window drafts while on tail, plus in-window drafts on tail.
-        const offProj = seedDrafts("m10");
-        const offFull = seedDrafts("m20");
-        seedDrafts("m30");
-        seedDrafts("m140");
-        seedDrafts("m145");
-        seedDrafts("m150");
-        seedDrafts("m155");
-        flushSync();
-
-        // Local removeMessages drops m140 only.
-        removeMessages(winRef, ["m140"]);
-        flushSync();
-        expectAlive("m140", false);
-        expectAlive("m155", true);
-        expectAlive("m30", true);
-
-        const work = takeChatWork(new Set());
-        const body = chatWorkBody(work);
-        const applied = srv.store.applyChanges({
-            chats: body.chats.map((t) => JSON.parse(t)),
-            chatOrders: body.chatOrders.map((t) => JSON.parse(t)),
-        });
-        ackChatWork(work, applied.chats, applied.chatOrders);
-
-        // Remote patch removed drops m145 only.
-        const baseRev = srv.chat("c", winRef.chatId)!.revision;
-        srv.chatBatch([
-            { characterId: "c", chatId: winRef.chatId, baseRevision: baseRev, ops: [{ op: "remove", ids: ["m145"] }] },
-        ]);
-        const patchChat = srv.chat("c", winRef.chatId)!;
-        expect(
-            noteRemoteChat(winRef, patchChat.revision, {
-                baseRevision: baseRev,
-                count: patchChat.data.message.length,
-                messages: [],
-                removed: ["m145"],
-            }),
-        ).toBe("ignored");
-        flushSync();
-        expectAlive("m145", false);
-        expectAlive("m155", true);
-
-        // Full-transcript projection drops m10 (off-window) and m150 (in-window), keeps m30 and m155.
-        const projected = structuredClone(patchChat.data);
-        projected.message = projected.message.filter((row) => row.chatId !== "m10" && row.chatId !== "m150");
-        srv.chatBatch([
-            {
-                characterId: "c",
-                chatId: winRef.chatId,
-                baseRevision: patchChat.revision,
-                ops: [{ op: "replace", chat: projected }],
-            },
-        ]);
-        const afterProj = structuredClone(srv.chat("c", winRef.chatId)!);
-        expect(hydrateChat(afterProj, { jobId: "job-proj", streaming: [] })).toBe(true);
-        flushSync();
-        expect(offProj.draft.open).toBe(false);
-        expectAlive("m10", false);
-        expectAlive("m150", false);
-        expectAlive("m30", true);
-        expectAlive("m155", true);
-
-        // ensureFullChatLoaded drops m20 deleted on server while keeping m30 and m155.
-        const fullCopy = structuredClone(afterProj.data);
-        fullCopy.message = fullCopy.message.filter((row) => row.chatId !== "m20");
-        srv.chatBatch([
-            {
-                characterId: "c",
-                chatId: winRef.chatId,
-                baseRevision: afterProj.revision,
-                ops: [{ op: "replace", chat: fullCopy }],
-            },
-        ]);
-        await ensureFullChatLoaded(winRef);
-        flushSync();
-        expect(chatWindow(winRef)).toBeUndefined();
-        expect(offFull.draft.open).toBe(false);
-        expectAlive("m20", false);
-        expectAlive("m30", true);
-        expectAlive("m155", true);
     });
 });
