@@ -16,6 +16,7 @@ import {
     click,
     open,
     query,
+    reads,
     sentEdits,
     settle,
     setupStructuredMemoryPanel,
@@ -163,8 +164,6 @@ function serveEntryPages() {
         unsupportedPages: pages[0].entries?.some((e) => e.unsupported) ? ["alice"] : [],
     });
 
-    const baseContents = contents();
-    expect(baseContents).toBeTruthy();
     io.authFetch.mockImplementation(async (url, init) => {
         if (url === "/api/memory/structured/c/k") return Response.json(contents());
         if (url === "/api/memory/structured/c/k/records/pages/alice")
@@ -240,10 +239,11 @@ function serveEntryPages() {
         }
         return Response.json({});
     });
+    return () => rev;
 }
 
 it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates, highlights search hits, and deletes entries", async () => {
-    serveEntryPages();
+    const currentRevision = serveEntryPages();
     await open();
     await chooseTab("pages");
     click('[data-memory-page="alice"]');
@@ -291,7 +291,7 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
         targetThreadId: null,
     });
 
-    // Lock, Keep, Release, and Delete existing entry
+    // Lock, Keep and Release the existing entry.
     click('[data-memory-entry-id="ent-1"] [data-memory-entry-lock]');
     await settle();
     click('[data-memory-entry-id="ent-1"] [data-memory-entry-keep]');
@@ -319,10 +319,11 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
         targetPageId: "harbor",
     });
 
-    // Navigate via thread link on another tab click or delete
+    const revision = currentRevision();
     click('[data-memory-entry-id="ent-1"] [data-memory-entry-delete]');
     await settle();
-    expect(sentEdits().map(({ edit }) => edit.kind)).toEqual([
+    const edits = sentEdits();
+    expect(edits.map(({ edit }) => edit.kind)).toEqual([
         "entryEdit",
         "entryLock",
         "entryKeep",
@@ -331,6 +332,15 @@ it("renders, creates, warns at 500 chars, edits links, toggles flags, navigates,
         "entryDelete",
     ]);
 
-    // Switch back to Threads tab action check via tab if needed
+    const [path, request] = reads("edits").at(-1)!;
+    expect(path).toBe("/api/memory/structured/c/k/edits");
+    expect(request?.method).toBe("POST");
+    expect(edits.at(-1)).toEqual({
+        revision,
+        edit: { kind: "entryDelete", pageId: "alice", entryId: "ent-1" },
+    });
+    expect(query('[data-memory-entry-id="ent-1"]')).toBeNull();
+    expect(query('[data-memory-entry-slot="goals"] [data-memory-entry-id]')?.textContent).toContain("Beacon");
+
     await chooseTab("threads");
 });

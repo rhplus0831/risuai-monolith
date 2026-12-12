@@ -15,11 +15,13 @@ import {
 import {
     changeSelect,
     choosePageView,
+    chooseTab,
     click,
     deferred,
     open,
     press,
     query,
+    reads,
     ref,
     sentEdits,
     settle,
@@ -309,12 +311,15 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
         }
         if (url === "/api/memory/structured/c/k/revert") {
             const body = JSON.parse(String(init?.body));
+            const page = state.pages.find(({ id }) => id === body.pageId);
+            const change = page?.history.find(({ id }) => id === body.historyId);
+            if (!page || !change?.relationshipId || body.revision !== state.revision) {
+                return Response.json({ reason: "changed" }, { status: 409 });
+            }
             state.revision = nextRev();
-            state.pages[0].relationships = state.pages[0].relationships!.filter((r) => r.id !== "rel-npc");
-            state.pages[0].history = state.pages[0].history.map((entry) =>
-                entry.id === body.historyId ? { ...entry, revertedBy: "user" } : entry,
-            );
-            return Response.json({ revision: state.revision, data: state.pages[0], reverted: true, laterEvents: 0 });
+            page.relationships = page.relationships!.filter(({ id }) => id !== change.relationshipId);
+            change.revertedBy = "user";
+            return Response.json({ revision: state.revision, data: page, reverted: true, laterEvents: 0 });
         }
         return baseFetch(url, init, options);
     });
@@ -640,8 +645,8 @@ it("manages per-target relationships, warns cleanly at 500+ chars without blocki
     ).toBe(true);
 });
 
-it("resolves unsupported relationships via Keep and Revert in the Unsupported tab", async () => {
-    serveCharacterRelationships();
+async function openUnsupportedRelationship() {
+    const state = serveCharacterRelationships();
     await open();
     click("[data-memory-panel-tools]");
     await settle();
@@ -652,13 +657,47 @@ it("resolves unsupported relationships via Keep and Revert in the Unsupported ta
     await settle();
     expect(query('[data-memory-panel="unsupported"]')).not.toBeNull();
 
-    const npcRow = query('[data-memory-relationship-row="rel-npc"]')!;
-    expect(npcRow).not.toBeNull();
-    expect(npcRow.querySelector("[data-memory-relationship-revert]")).not.toBeNull();
+    expect(query('[data-memory-relationship-row="rel-npc"]')?.textContent).toContain("Dockmaster");
+    return state;
+}
 
-    click("[data-memory-keep-all]");
+it("keeps the unsupported Dockmaster relationship with Keep All", async () => {
+    await openUnsupportedRelationship();
+    press("[data-memory-keep-all]");
     await settle();
-    expect(sentEdits().map((req) => req.edit.kind)).toContain("relationshipKeep");
+    expect(sentEdits()).toEqual([
+        {
+            revision: "rev-1",
+            edit: { kind: "relationshipKeep", pageId: "alice", relationshipId: "rel-npc", preserve: true },
+        },
+    ]);
+    expect(query('[data-memory-relationship-row="rel-npc"]')).toBeNull();
+});
+
+it("reverts Dockmaster's unsupported history entry at the latest page revision and keeps Bob's standing", async () => {
+    const state = await openUnsupportedRelationship();
+    // Another change landed after the tab opened. Revert reads the page again.
+    state.revision = "before-revert";
+    press('[data-memory-relationship-row="rel-npc"] [data-memory-relationship-revert]');
+    await settle();
+    const requests = reads("revert");
+    expect(requests).toHaveLength(1);
+    const [[url, init]] = requests;
+    expect(url).toBe("/api/memory/structured/c/k/revert");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+        revision: "before-revert",
+        pageId: "alice",
+        historyId: "hist-npc-1",
+    });
+    expect(query('[data-memory-relationship-row="rel-npc"]')).toBeNull();
+
+    await chooseTab("pages");
+    click('[data-memory-page="alice"]');
+    await settle();
+    await choosePageView("manage");
+    expect(query('[data-memory-relationship-row="rel-npc"]')).toBeNull();
+    expect(query('[data-memory-relationship-row="rel-bob"]')?.textContent).toContain("Trusted sparring partner");
 });
 
 it("supports adding missing character slots, deleting non-scene sections, and managing scene location links", async () => {
