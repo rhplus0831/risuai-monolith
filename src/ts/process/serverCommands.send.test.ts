@@ -350,15 +350,19 @@ describe("runServerJob", () => {
         ] as const) {
             stubs.alertJobError.mockClear();
             const reports: SendReport[] = [];
-            const prior = commands.followJobToEnd("j", ref, undefined, { loreStopCaller });
+            stubs.create.mockResolvedValueOnce({ outcome: "created", jobId: "j" });
+            const prior = send({ stopOverLoreBudget: loreStopCaller });
             await whenAttached(follows().length + 1);
             stubs.create.mockResolvedValueOnce({ outcome: "replayed", jobId: "j", owned: true, status });
             const run = send({}, { reports });
             await drainContinuations();
             endWith(follows().at(-1)!, terminal);
-            await prior;
+            const owner = await prior;
+            expect(owner).toMatchObject({ outcome: "started", terminal });
+            expect(owner.loreStopFollow === true).toBe(loreStopCaller);
             const result = await run;
             expect(result).toMatchObject({ outcome: "replayed", terminal });
+            expect(result).not.toHaveProperty("loreStopFollow");
             if (shown) {
                 expect(result).toHaveProperty("reportShownElsewhere", true);
                 expect(stubs.alertJobError).toHaveBeenCalledExactlyOnceWith("j", failed);
@@ -433,7 +437,7 @@ describe("runServerJob", () => {
                 context: { oocExchangeId: "exchange" },
             });
             endWith(follows()[0], oocEnd);
-            expect(await run).toMatchObject({ outcome, terminal: oocEnd, callerErrorFollow: true });
+            expect(await run).toEqual({ outcome, terminal: oocEnd, requestUncertain: false });
             expect(stubs.alertJobError).not.toHaveBeenCalled();
             expect(stubs.alertError).not.toHaveBeenCalled();
         },
@@ -460,8 +464,7 @@ describe("runServerJob", () => {
         endWith(follows()[0], oocEnd);
         expect(await earlier).toEqual(oocEnd);
         const result = await run;
-        expect(result).toMatchObject({ outcome: "started", terminal: oocEnd });
-        expect(result).not.toHaveProperty("callerErrorFollow");
+        expect(result).toMatchObject({ outcome: "started", terminal: oocEnd, reportShownElsewhere: true });
         expect(stubs.alertJobError).toHaveBeenCalledExactlyOnceWith("j", oocEnd);
     });
 
@@ -472,8 +475,7 @@ describe("runServerJob", () => {
         await whenAttached(1);
         endWith(follows()[0], oocEnd);
         const result = await run;
-        expect(result).toMatchObject({ outcome: "followed", terminal: oocEnd });
-        expect(result).not.toHaveProperty("callerErrorFollow");
+        expect(result).toMatchObject({ outcome: "followed", terminal: oocEnd, reportShownElsewhere: true });
         expect(stubs.alertJobError).toHaveBeenCalledExactlyOnceWith("j", oocEnd);
     });
 
@@ -643,6 +645,20 @@ describe("runServerJob", () => {
             transport.releaseGenerationJob("j");
             vi.useRealTimers();
         }
+    });
+
+    it("settles a replay without a terminal only after a successful chat read and no running job", async () => {
+        for (const current of [false, true]) {
+            stubs.create.mockResolvedValueOnce({ outcome: "replayed", jobId: "j", owned: true, status: null });
+            stubs.refresh.mockResolvedValueOnce(true).mockResolvedValueOnce(current);
+            expect(await send({})).toEqual({ outcome: "replayed", terminal: null, requestUncertain: !current });
+            expect(stubs.refresh).toHaveBeenCalledTimes(2);
+            stubs.refresh.mockClear();
+        }
+        stubs.create.mockResolvedValueOnce({ outcome: "replayed", jobId: "j", owned: false, status, cancelled: true });
+        expect(await send({})).toEqual({ outcome: "replayed", terminal: null, requestUncertain: true });
+        expect(stubs.refresh).toHaveBeenCalledTimes(2);
+        expect(follows()).toHaveLength(0);
     });
 
     it("returns an owned replay terminal even when subsequent chat reads fail, and refuses a foreign running replay", async () => {

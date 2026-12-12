@@ -11,24 +11,14 @@ import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
 // tab touches no character record and uploads none before the job), and the result mapping (`refused`
 // and `followed` are a definite refusal, `unknown` an ambiguous one, an error or lost terminal
 // neither; `settled` unless the create got no answer or the follow was lost; `requestUncertain`
-// while this send's own request has no known end; a `replayed` job is this send's own, its chat
-// read's success passed on as `reconciled`; `done` is ok unless `stopped`; a preview's `result` comes back).
+// while this send's own request has no known end, including a replay with a failed chat read.
+// A `done` is ok unless `stopped`. A preview's `result` comes back.
 
 const EPOCH = "11111111-2222-4333-8444-555555555555";
 const ref = { chaId: "c", chatId: "k" };
 
 const stubs = vi.hoisted(() => ({
-    run: vi.fn<
-        (...args: unknown[]) => Promise<{
-            outcome: string;
-            terminal: unknown;
-            blockedChats?: unknown;
-            requestUncertain?: boolean;
-            reconciled?: boolean;
-            loreStopFollow?: boolean;
-            reportShownElsewhere?: true;
-        }>
-    >(),
+    run: vi.fn<typeof import("./serverCommands").runServerJob>(),
     findChat: vi.fn<() => unknown>(),
     /** The membership (`chatEntry`): a chat may be listed without being loaded. */
     members: new Set<string>(),
@@ -39,8 +29,7 @@ const stubs = vi.hoisted(() => ({
 
 vi.mock("./serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock({
-        // The stub answers loosely typed outcomes the mapping cases need.
-        runServerJob: stubs.run as unknown as typeof import("./serverCommands").runServerJob,
+        runServerJob: stubs.run,
     }),
 );
 vi.mock("../storage/chatStore.svelte", async () =>
@@ -69,10 +58,10 @@ const done = (extra: Partial<Extract<GenerationTerminalEvent, { type: "done" }>>
     revision: "e:1:2",
     ...extra,
 });
-const started = (terminal: unknown) =>
+const started = (terminal: GenerationTerminalEvent | "lost") =>
     stubs.run.mockResolvedValueOnce({ outcome: "started", terminal, requestUncertain: terminal === "lost" });
-const lastRequest = () => stubs.run.mock.calls.at(-1)![1] as { kind: string; context: Record<string, unknown> };
-const lastOptions = () => stubs.run.mock.calls.at(-1)![2] as Record<string, unknown>;
+const lastRequest = () => stubs.run.mock.calls.at(-1)![1];
+const lastOptions = () => stubs.run.mock.calls.at(-1)![2]!;
 
 beforeEach(async () => {
     vi.resetModules();
@@ -120,7 +109,7 @@ describe("sendChatOnServer", () => {
     });
 
     it("returns the displayed-elsewhere mark for a joined job without inventing it for other ends", async () => {
-        for (const outcome of ["started", "replayed", "followed"]) {
+        for (const outcome of ["started", "replayed", "followed"] as const) {
             for (const shown of [false, true]) {
                 stubs.run.mockResolvedValueOnce({
                     outcome,
@@ -166,7 +155,7 @@ describe("sendChatOnServer", () => {
         ]) {
             stubs.run.mockResolvedValueOnce({
                 outcome: "started",
-                terminal: valid ? terminal : { ...terminal, lore: { budget: "invalid" } },
+                terminal: valid ? terminal : { ...terminal, lore: { ...loreBudgetStopFixture, budget: -1 } },
                 ...(marked ? { loreStopFollow: true } : {}),
             });
             const result = await send({ target: ref, input: "hello", userMessageId: "u1", stopOverLoreBudget: true });
@@ -225,12 +214,12 @@ describe("sendChatOnServer", () => {
         started(done());
         await send({ target: ref, continue: true, continueMessageId: "m9", input: "" });
         expect(lastRequest()).toMatchObject({ kind: "continue", context: { input: "", continueMessageId: "m9" } });
-        expect("userMessageId" in lastRequest().context).toBe(false);
+        expect(lastRequest().context).not.toHaveProperty("userMessageId");
 
         started(done());
         await send({ target: ref, continue: true, input: "more", userMessageId: "u2" });
         expect(lastRequest()).toMatchObject({ kind: "continue", context: { input: "more", userMessageId: "u2" } });
-        expect("continueMessageId" in lastRequest().context).toBe(false);
+        expect(lastRequest().context).not.toHaveProperty("continueMessageId");
 
         const target = { chaId: "g", chatId: "k" };
         for (const requestUncertain of [false, true]) {
@@ -350,8 +339,7 @@ describe("sendChatOnServer", () => {
             settled: false,
             requestUncertain: true,
         });
-        // A replay is this send's own job: its terminal maps as a started one's does, and a replay settled
-        // from a chat read passes on whether that read succeeded.
+        // An owned replay maps like a started job. Without a terminal, request uncertainty decides settlement.
         stubs.run.mockResolvedValueOnce({ outcome: "replayed", terminal: done(), requestUncertain: false });
         expect(await send({ target: ref })).toEqual({
             ok: true,
@@ -363,7 +351,6 @@ describe("sendChatOnServer", () => {
         stubs.run.mockResolvedValueOnce({
             outcome: "replayed",
             terminal: null,
-            reconciled: true,
             requestUncertain: false,
         });
         expect(await send({ target: ref })).toEqual({
@@ -371,12 +358,10 @@ describe("sendChatOnServer", () => {
             outcome: "replayed",
             settled: true,
             requestUncertain: false,
-            reconciled: true,
         });
         stubs.run.mockResolvedValueOnce({
             outcome: "replayed",
             terminal: null,
-            reconciled: false,
             requestUncertain: true,
         });
         expect(await send({ target: ref })).toEqual({
@@ -384,7 +369,6 @@ describe("sendChatOnServer", () => {
             outcome: "replayed",
             settled: false,
             requestUncertain: true,
-            reconciled: false,
         });
         started(done({ stopped: true, messageId: "r1" }));
         expect(await send({ target: ref })).toEqual({

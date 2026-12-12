@@ -75,8 +75,6 @@ export type ServerSendResult = {
     settled: boolean;
     /** This action still lacks a known outcome, so an unlanded draft must retain its request id. */
     requestUncertain?: boolean;
-    /** Whether the chat read for a replay without a usable owner terminal succeeded. */
-    reconciled?: boolean;
     /** A successful send's terminal chat revision, for reconciliation by a remote sender. */
     chatRevision?: string;
     result?: unknown;
@@ -146,7 +144,7 @@ async function sendPinned(arg: ServerSendArg, ref: ChatRef): Promise<ServerSendR
               ? "continue"
               : "send";
     const input = kind === "preview" || kind === "previewPrompt" || kind === "reroll" ? "" : (arg.input ?? "");
-    const { outcome, terminal, blockedChats, requestUncertain, reconciled, loreStopFollow, reportShownElsewhere } =
+    const { outcome, terminal, blockedChats, requestUncertain, loreStopFollow, reportShownElsewhere } =
         await runServerJob(
             ref,
             {
@@ -222,7 +220,6 @@ async function sendPinned(arg: ServerSendArg, ref: ChatRef): Promise<ServerSendR
             outcome,
             settled: terminal !== "lost" && !requestUncertain,
             requestUncertain: terminal === "lost" || requestUncertain === true,
-            ...(reconciled !== undefined ? { reconciled } : {}),
             ...(reportShownElsewhere ? { reportShownElsewhere } : {}),
             ...(loreStop ? { loreStop } : {}),
         };

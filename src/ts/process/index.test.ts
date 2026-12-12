@@ -285,13 +285,12 @@ describe("sendChat owns its chat's send entry", () => {
             outcome: "started",
             requestUncertain: true,
         });
-        // A replay settled from a chat read passes on whether that read succeeded.
+        // The replay stays uncertain when its recovery read fails.
         stubs.serverSend.mockResolvedValueOnce({
             ok: false,
             outcome: "replayed",
             settled: false,
             requestUncertain: true,
-            reconciled: false,
         });
         expect(await sendChat(-1, { target: chatA, onServerRefused, onEnd })).toBe(false);
         expect(onServerRefused).toHaveBeenCalledTimes(2);
@@ -300,7 +299,6 @@ describe("sendChat owns its chat's send entry", () => {
             blockedChats: [],
             outcome: "replayed",
             requestUncertain: true,
-            reconciled: false,
         });
     });
 

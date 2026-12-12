@@ -238,6 +238,8 @@ send asks another browser to start the send and provide those callbacks.
   `readRecoveringChat` when the feed is current and the loaded, idle chat holds that revision or a newer one of the same
   incarnation through the tail. A missing revision, an older host, a pending change, Stop or an uncertain or failed
   result keeps the recovery read.
+- The host forwards `sendChat.onEnd`'s `outcome` in `RemoteSendResult`. A missing or unrecognized value leaves the send
+  uncertain, even if the relay says `done`.
 - With a host result, the sender groups fresh notices in one toast. On failure it returns `loreStop` to the caller or
   shows fresh errors. It uses the "shown on the host" line only when the host flags it and sends no errors. Reports are
   deduplicated within the command. A failed result and failed read keep the request uncertain.

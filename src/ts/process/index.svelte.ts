@@ -40,7 +40,6 @@ type SendChatArg = ServerSendArg & {
         blockedChats: readonly ChatRef[];
         outcome: ServerSendResult["outcome"];
         requestUncertain: boolean;
-        reconciled?: boolean;
         chatRevision?: string;
         loreStop?: ServerSendResult["loreStop"];
         reportShownElsewhere?: true;
@@ -154,7 +153,6 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
             blockedChats,
             outcome,
             requestUncertain,
-            reconciled,
             chatRevision,
             loreStop,
             reportShownElsewhere,
@@ -168,7 +166,6 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
             blockedChats: blockedChats ?? [],
             outcome,
             requestUncertain: requestUncertain ?? !settled,
-            ...(reconciled !== undefined ? { reconciled } : {}),
             ...(chatRevision ? { chatRevision } : {}),
             ...(loreStop ? { loreStop } : {}),
             ...(reportShownElsewhere ? { reportShownElsewhere } : {}),

@@ -423,7 +423,6 @@ describe("remote host sends", () => {
                 settled,
                 outcome: "refused" as const,
                 requestUncertain: !settled,
-                reconciled: settled,
                 blockedChats: [target],
             };
             stubs.send.mockImplementation(async (_index, arg) => {

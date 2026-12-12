@@ -854,6 +854,17 @@ it("shows successful done notices together and awaits the chat read without maki
         }
 });
 
+it("keeps a done reply with a missing or unrecognized host outcome uncertain without a local retry", async () => {
+    remote.remoteSendFallback.set(true);
+    for (const outcome of [undefined, "unsupported"]) {
+        clearCalls();
+        postAnswer = () => Response.json({ ...state("done"), result: { ...success, outcome } });
+        await ended(start(), false, endUncertain, true);
+        expect(stubs.local).not.toHaveBeenCalled();
+        expect(stubs.read).not.toHaveBeenCalled();
+    }
+});
+
 it("passes a definite refusal inside done to the screen without falling back", async () => {
     for (const fallback of [false, true]) {
         clearCalls();
@@ -865,11 +876,10 @@ it("passes a definite refusal inside done to the screen without falling back", a
                     ...noJob,
                     requestUncertain: false,
                     blockedChats: [target],
-                    reconciled: true,
                     reports: [{ kind: "error", text: "Write refused" }],
                 }),
             );
-        await ended(start(), false, { ...endRefused, blockedChats: [target], reconciled: true }, false);
+        await ended(start(), false, { ...endRefused, blockedChats: [target] }, false);
         expect(stubs.read).toHaveBeenCalledExactlyOnceWith(target);
         expect(stubs.error).toHaveBeenCalledExactlyOnceWith("Write refused");
         expect(stubs.local).not.toHaveBeenCalled();

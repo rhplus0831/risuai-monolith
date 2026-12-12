@@ -97,9 +97,9 @@ export type RemoteSendResult = {
     ok: boolean;
     refusal?: "definite" | "ambiguous";
     settled: boolean;
+    /** Senders treat a missing or unrecognized outcome as an uncertain delivery. */
     outcome: "started" | "replayed" | "followed" | "refused" | "unknown";
     requestUncertain: boolean;
-    reconciled?: boolean;
     /** Successful job's terminal chat revision. Older hosts omit it. */
     chatRevision?: string;
     blockedChats: { chaId: string; chatId: string }[];

@@ -354,19 +354,16 @@ export async function stopChatJob(ref: ChatRef): Promise<void> {
  * worker is listed in followedJobs only as owner. Plugin holds bridge ticket delivery through the
  * first attach; status lines clear on role loss/end. A worker never saves the job for boot resume.
  *
- * `loreStopCaller` marks the lifecycle this call creates: its caller shows a lore budget stop
- * (`jobLoreStop`) itself, so the end report raises no alert for one. A lifecycle that already exists
- * keeps what it was created with, so a caller that needs the mark checks `following` before calling.
- * `callerErrorCodes` similarly assigns coded errors to that caller. Existing lifecycles keep their
- * original codes; resumed jobs without a waiting caller use the ordinary global alerts.
+ * Follows started here use ordinary alerts. Only a waiting job caller can take over error reporting
+ * when it starts its own follow through `runServerJob`.
  */
 export function followJobToEnd(
     jobId: string,
     ref?: ChatRef,
     initialStatus?: GenerationStatus,
-    options: { ticket?: string; loreStopCaller?: boolean; callerErrorCodes?: readonly GenerationErrorCode[] } = {},
+    { ticket }: { ticket?: string } = {},
 ): Promise<GenerationTerminalEvent | "lost"> {
-    return followLifecycle(jobId, ref, initialStatus, options).promise;
+    return followLifecycle(jobId, ref, initialStatus, { ticket }).promise;
 }
 
 /** Retains reporting evidence for joined callers even after the lifecycle leaves `following`. */
@@ -1178,8 +1175,7 @@ export type ServerJobRequest = {
  * created (a failed load runs nothing). A flush refused for a generation gives the chats it waited on
  * (`blockedChats`); a create refused for another tab's job gives the target.
  * `callerErrorCodes` suppresses matching error alerts only when this call creates its own job's
- * follow lifecycle. `callerErrorFollow` reports that ownership; an existing or busy-job follow and
- * a boot resume keep their original error reporting.
+ * follow lifecycle. Existing follows, busy jobs and boot resumes keep their original reporting.
  */
 export async function runServerJob(
     ref: ChatRef | null,
@@ -1200,8 +1196,6 @@ export async function runServerJob(
 /** The admission and terminal, including which error reports this call's follow took over. */
 export type ServerJobResult = {
     requestUncertain?: boolean;
-    /** A replay with no usable owner terminal was reconciled against the chat. */
-    reconciled?: boolean;
     outcome: ServerCommandOutcome;
     terminal: GenerationTerminalEvent | "lost" | null;
     blockedChats?: readonly ChatRef[];
@@ -1210,8 +1204,6 @@ export type ServerJobResult = {
      * stop in `terminal` (`jobLoreStop`) raised no alert and is the caller's to show.
      */
     loreStopFollow?: boolean;
-    /** This call installed its nonempty `callerErrorCodes`; matching terminal errors raised no alert. */
-    callerErrorFollow?: true;
     /** Another lifecycle actually submitted this job's error for display. */
     reportShownElsewhere?: true;
 };
@@ -1463,7 +1455,7 @@ async function runPinnedServerJob(
                 const reconciled = await recoverJobChat(ref, jobId, "outcome");
                 // An abort acknowledgement does not mean a foreign job has stopped writing yet.
                 const requestUncertain = !reconciled || created.status?.state === "running";
-                return { outcome, terminal: null, reconciled, requestUncertain };
+                return { outcome, terminal: null, requestUncertain };
             }
             initialStatus = created.status;
         }
@@ -1586,11 +1578,9 @@ async function runPinnedServerJob(
         // (a lifecycle removes itself before its promise resolves).
         const ownFollow = outcome !== "followed" && !following.has(jobId);
         const loreStopFollow = request.context?.stopOverLoreBudget === true && ownFollow;
-        const callerErrorFollow = !!request.callerErrorCodes?.length && ownFollow;
         const lifecycle = followLifecycle(jobId, ref, initialStatus, {
             loreStopCaller: loreStopFollow,
-            ...(ownFollow ? { reports: options.reports } : {}),
-            ...(callerErrorFollow ? { callerErrorCodes: request.callerErrorCodes } : {}),
+            ...(ownFollow ? { reports: options.reports, callerErrorCodes: request.callerErrorCodes } : {}),
         });
         followed = true;
         const terminal = await lifecycle.promise;
@@ -1600,7 +1590,6 @@ async function runPinnedServerJob(
             ...(!ownFollow && lifecycle.errorShown ? { reportShownElsewhere: true as const } : {}),
             requestUncertain: outcome !== "followed" && terminal === "lost",
             ...(loreStopFollow ? { loreStopFollow: true } : {}),
-            ...(callerErrorFollow ? { callerErrorFollow: true } : {}),
         };
     } finally {
         options.signal?.removeEventListener("abort", onAbort);
