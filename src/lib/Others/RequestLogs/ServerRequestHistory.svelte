@@ -117,6 +117,8 @@
     }
 
     function cacheDetail(id: string, record: RequestHistoryRecord, fingerprint: string) {
+        // Skip the JSON and UTF-8 copies when the stored row alone is already over budget.
+        if (record.bytes > DETAIL_CACHE_MAX_BYTES) return;
         const bytes = new TextEncoder().encode(JSON.stringify(record)).byteLength;
         if (bytes > DETAIL_CACHE_MAX_BYTES) return;
         const now = Date.now();

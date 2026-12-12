@@ -5,22 +5,25 @@ if (!hljs.getLanguage("json")) {
     hljs.registerLanguage("json", json);
 }
 
-/** Text longer than this is shown plain: highlighting a multi-megabyte body stalls the tab. */
-const HIGHLIGHT_LIMIT = 256 * 1024;
+/** Each expanded request can contain dozens of multi-megabyte fields. Render one page per field. */
+export const LOG_FIELD_PAGE_SIZE = 16 * 1024;
 
-function escapeHtml(text: string): string {
-    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** Move both sides of a page boundary together if it would split a surrogate pair. */
+export function logFieldPage(text: string, page: number): string {
+    const boundary = (offset: number) => {
+        const code = text.charCodeAt(offset);
+        return code >= 0xdc00 && code <= 0xdfff && offset > 0 ? offset - 1 : offset;
+    };
+    return text.slice(boundary(page * LOG_FIELD_PAGE_SIZE), boundary((page + 1) * LOG_FIELD_PAGE_SIZE));
 }
 
-/** HTML for a request log field: JSON-highlighted when it is short enough, else escaped text. */
-export function highlightJson(code: string): string {
-    if (code.length > HIGHLIGHT_LIMIT) {
-        return escapeHtml(code);
-    }
+/** Highlight a single-page field, or return null to render plain text through Svelte. */
+export function highlightJson(code: string): string | null {
+    if (code.length > LOG_FIELD_PAGE_SIZE) return null;
     try {
         return hljs.highlight(code, { language: "json" }).value;
     } catch {
-        return escapeHtml(code);
+        return null;
     }
 }
 

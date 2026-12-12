@@ -169,6 +169,9 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `ServerRequestHistory.svelte` keeps up to 8 ended request details, 4 MiB in all, for 60 s after each is read
   (`detailCache`). A changed summary, Delete all, or unmount drops them; a share drops the shared rows' details. A
   filter change keeps them and does not reread the shares. Collapsing a row or unmount aborts its detail read in flight.
+- `LogField.svelte` shows large fields in both request log tabs one plain-text page at a time (`LOG_FIELD_PAGE_SIZE` in
+  `requestLogView.ts`). Copy uses the entire stored field. A server row already over the cache byte budget skips the
+  additional JSON serialization used to measure cache entries.
 - Browser storage contracts are in `src/ts/diagnostics/collector.ts` and `src/ts/diagnostics/workerRecords.ts`;
   `public/sw.js` writes the push records that reports read. The browser log keeps its switch in `localStorage` and its
   entries in its own IndexedDB database (`browserLog.ts`); reports never read it. The debug output switch is a

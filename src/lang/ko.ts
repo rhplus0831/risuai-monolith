@@ -4609,6 +4609,9 @@ export const languageKorean = {
     pluginUpdateFoundInstallIt: "새 플러그인 업데이트가 있습니다. 지금 설치할까요?",
     noRequestLogs: "기록된 요청 로그가 없습니다.",
     requestLogCopyFailed: "복사하지 못했습니다",
+    requestLogCopyAll: "항목 전체 복사",
+    requestLogPrevious: "이전 부분",
+    requestLogNext: "다음 부분",
     requestHistoryServerTab: "서버 기록",
     requestHistoryJobsTab: "작업",
     requestHistoryJobs: {

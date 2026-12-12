@@ -2,12 +2,13 @@
     import { CheckIcon, CopyIcon, XIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import type { RequestHistoryFieldCut } from "../../../../shared/requestHistory.ts";
-    import { copyText, formatBytes, highlightJson } from "./requestLogView";
+    import Button from "../../UI/GUI/Button.svelte";
+    import { copyText, formatBytes, highlightJson, LOG_FIELD_PAGE_SIZE, logFieldPage } from "./requestLogView";
 
     /**
      * A labeled request-log field with a copy action for the supplied text and, when cut, its stored
-     * and original byte counts. JSON highlighting uses `src/lib/Others/RequestLogs/requestLogView.ts`'s
-     * escaped-text fallback for large or unhighlightable fields; plain fields use Svelte text escaping.
+     * and original byte counts. Large fields show one plain-text page at a time. Copy always uses
+     * the complete supplied field, including pages outside the DOM.
      */
 
     interface Props {
@@ -21,7 +22,12 @@
         cut?: RequestHistoryFieldCut | null;
     }
 
-    let { label, text, highlight = true, sizeClass = "", cut = null }: Props = $props();
+    let { label, text = "", highlight = true, sizeClass = "", cut = null }: Props = $props();
+
+    const html = $derived(highlight ? highlightJson(text) : null);
+    const pages = $derived(Math.max(1, Math.ceil(text.length / LOG_FIELD_PAGE_SIZE)));
+    let selectedPage = $state(0);
+    const page = $derived(Math.min(selectedPage, pages - 1));
 
     let copyState = $state<"copied" | "failed" | null>(null);
     let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,7 +48,7 @@
 </script>
 
 <div>
-    <div class="flex items-center justify-between mb-2 gap-2">
+    <div class="flex flex-wrap items-center justify-between mb-2 gap-2">
         <span class="text-textcolor text-sm font-semibold">
             {label}
             {#if cut}
@@ -53,6 +59,17 @@
                 </span>
             {/if}
         </span>
+        {#if pages > 1}
+            <div class="flex items-center gap-2 text-xs text-textcolor2">
+                <Button size="sm" disabled={page === 0} onclick={() => (selectedPage = page - 1)}>
+                    {language.requestLogPrevious}
+                </Button>
+                <span aria-live="polite">{page + 1} / {pages}</span>
+                <Button size="sm" disabled={page === pages - 1} onclick={() => (selectedPage = page + 1)}>
+                    {language.requestLogNext}
+                </Button>
+            </div>
+        {/if}
         <div class="flex items-center gap-2">
             <button
                 class="p-1 rounded hover:bg-bgcolor transition-colors {copyState === 'copied'
@@ -61,7 +78,11 @@
                       ? 'text-danger-500'
                       : 'text-textcolor2 hover:text-textcolor'}"
                 onclick={copy}
-                title={copyState === "failed" ? language.requestLogCopyFailed : language.copy}
+                title={copyState === "failed"
+                    ? language.requestLogCopyFailed
+                    : pages > 1
+                      ? language.requestLogCopyAll
+                      : language.copy}
             >
                 {#if copyState === "copied"}
                     <CheckIcon size={14} />
@@ -76,10 +97,12 @@
             {/if}
         </div>
     </div>
-    {#if highlight}
-        <pre class="request-log-code hljs {sizeClass}">{@html highlightJson(text)}</pre>
+    {#if html !== null}
+        <pre class="request-log-code hljs {sizeClass}">{@html html}</pre>
     {:else}
-        <pre class="request-log-code hljs text-sm {sizeClass}">{text}</pre>
+        {#key page}
+            <pre class="request-log-code hljs text-sm {sizeClass}">{logFieldPage(text, page)}</pre>
+        {/key}
     {/if}
 </div>
 

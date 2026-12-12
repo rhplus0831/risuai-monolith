@@ -518,6 +518,17 @@ describe("ServerRequestHistory: abandoned reads and filter reuse", () => {
 });
 
 describe("ServerRequestHistory: terminal detail LRU cache", () => {
+    it("skips cache serialization when the server row already exceeds the byte budget", async () => {
+        const row = summary(REQ(1), null, { bytes: 5 * 1024 * 1024 });
+        const toJSON = vi.fn(() => record(row));
+        const detail = { ...record(row), toJSON };
+        deps.readRequestHistory.mockResolvedValue(detail);
+        const view = await openCustom([row]);
+        await view.toggleById(row.id);
+        expect(view.text()).toContain(row.id);
+        expect(toJSON).not.toHaveBeenCalled();
+    });
+
     function openCustom(rows: RequestHistorySummary[]) {
         deps.listRequestHistory.mockResolvedValue({ items: rows, next: null });
         const toggleById = async (id: string) => {
@@ -603,7 +614,7 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
         deps.readRequestHistory.mockImplementation(async (id) => {
             const base = record(rows.find((r) => r.id === id)!);
             if (id === REQ(3) || id === REQ(4)) return { ...base, prompt: bigBody };
-            if (id === REQ(10)) return { ...base, prompt: hugeBody };
+            if (id === REQ(10)) return { ...base, prompt: hugeBody, bytes: hugeBody.length };
             return base;
         });
         await view.toggleById(REQ(3));
@@ -618,6 +629,7 @@ describe("ServerRequestHistory: terminal detail LRU cache", () => {
 
         // Loading oversized REQ(10) (>4 MiB) must NOT evict REQ(4), and REQ(10) itself is not cached.
         await view.toggleById(REQ(10));
+        expect(target.querySelector("pre")!.textContent).toHaveLength(16 * 1024);
         await view.toggleById(REQ(10));
         expect(deps.readRequestHistory).toHaveBeenCalledTimes(1);
 

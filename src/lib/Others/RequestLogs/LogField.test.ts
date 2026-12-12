@@ -38,6 +38,34 @@ function open() {
 }
 
 describe("LogField copy feedback", () => {
+    it.each([true, false])(
+        "pages large fields as plain text and copies the full field (highlight %s)",
+        async (highlight) => {
+            const prefix = "a".repeat(16 * 1024 - 1);
+            const text = prefix + "🙂<last>&";
+            mounted.push(mount(LogField, { target, props: { label: "Body", text, highlight } }));
+            flushSync();
+            const visible = () => target.querySelector("pre")!.textContent!;
+            const first = visible();
+            expect(first.length).toBeLessThanOrEqual(16 * 1024);
+            expect(first).toBe(prefix);
+            const button = (name: string) =>
+                [...target.querySelectorAll("button")].find((item) => item.textContent?.trim() === name)!;
+            expect(button(language.requestLogPrevious).disabled).toBe(true);
+            button(language.requestLogNext).click();
+            flushSync();
+            expect(visible()).toBe("🙂<last>&");
+            expect(button(language.requestLogNext).disabled).toBe(true);
+            deps.copyText.mockResolvedValueOnce(true);
+            target.querySelector(".lucide-copy")!.closest("button")!.click();
+            await advance();
+            expect(deps.copyText).toHaveBeenCalledExactlyOnceWith(text);
+            button(language.requestLogPrevious).click();
+            flushSync();
+            expect(visible()).toBe(first);
+        },
+    );
+
     it("shows localized failure text and title without a copied check when copying resolves false, then clears after 1.5 seconds", async () => {
         deps.copyText.mockResolvedValueOnce(false);
         const button = open();
