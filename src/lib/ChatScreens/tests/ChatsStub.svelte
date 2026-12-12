@@ -9,7 +9,7 @@
         readProps: (() => ChatsProps) | null;
         setHolding: ((holding: boolean) => void) | null;
         setRevealing?: ((revealing: boolean) => void) | null;
-        /** Renders a `.risu-chat` row per message, as `Chat.svelte` does, whose inner control reports its clicks. */
+        /** Mounts the transcript window with a clickable control per row. */
         rows?: {
             clicked: (index: number) => void;
             /** A row form's submit reached the row. */
@@ -52,8 +52,16 @@
     }
 
     const rows = control.rows;
-    // Newest first in the DOM, as the reversed transcript renders.
-    const shown = $derived(props.messages.map((message, index) => ({ message, index })).reverse());
+    // Newest first in the DOM. Indexes address the held messages, including the unmounted prefix.
+    const shown = $derived.by(() => {
+        const last = props.messages.length - 1;
+        const end = Math.min(props.windowEnd ?? last, last);
+        const start = Math.max(0, end + 1 - props.loadPages);
+        return props.messages
+            .slice(start, end + 1)
+            .map((message, offset) => ({ message, index: start + offset }))
+            .reverse();
+    });
 </script>
 
 <!-- The transcript's reply controls invoke the callbacks supplied by the real screen. -->

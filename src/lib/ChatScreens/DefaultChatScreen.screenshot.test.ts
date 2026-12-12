@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { createFakeLockManager } from "src/ts/storage/tests/fakeLockManager";
 import type { ChatsControl } from "./tests/ChatsStub.svelte";
 
@@ -87,7 +88,7 @@ for (const child of [
     vi.doMock(child, () => ({ default: () => {} }));
 
 import { language } from "src/lang";
-import { appendMessage, selectChat } from "src/ts/storage/chatStore.svelte";
+import { appendMessage, forgetCharacter, selectChat } from "src/ts/storage/chatStore.svelte";
 import { pageDraftJournal } from "src/ts/storage/draftJournal";
 import { seedResources } from "src/ts/storage/resourceSync.svelte";
 import { selectCharacter, selection } from "src/ts/storage/selection.svelte";
@@ -116,10 +117,14 @@ async function until(check: () => boolean) {
     expect(check()).toBe(true);
 }
 
-function deferred() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((settle) => (resolve = settle));
-    return { promise, resolve };
+function holdRows() {
+    const started = deferred();
+    const finish = deferred();
+    io.rendered = () => {
+        started.resolve();
+        return finish.promise;
+    };
+    return { started: started.promise, release: finish.resolve };
 }
 
 const chat = (id: string, count: number) => ({
@@ -169,6 +174,7 @@ beforeEach(async () => {
         theme: "classic",
         // A window smaller than the chat, so a selected capture has to grow it.
         chatLoadInitialPages: 2,
+        chatLoadAdditionalPages: 1,
     });
     seedResources({ epoch: "11111111-2222-4333-8444-555555555555", kinds: {} });
     selectCharacter("c");
@@ -189,6 +195,8 @@ afterEach(async () => {
     if (component) await unmount(component);
     // The journal owns an IndexedDB connection beyond the component's lifetime.
     await settle(pageDraftJournal().close());
+    // Queued appends would block the next fixture's window reads under the same chat IDs.
+    forgetCharacter("c");
     target?.remove();
     document.head.querySelectorAll("style").forEach((style) => {
         if (style.textContent?.includes(".screenshot-selecting")) style.remove();
@@ -211,6 +219,20 @@ const barButton = (label: string) =>
     [...(bar()?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === label);
 const row = (index: number) => target.querySelector(`.risu-chat[data-chat-index="${index}"] .row-control`);
 const scroller = () => target.querySelector<HTMLElement>(".default-chat-screen");
+function pageOlder() {
+    const element = scroller()!;
+    Object.defineProperties(element, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 400 },
+    });
+    element.scrollTop = -550;
+    element.dispatchEvent(new Event("scroll"));
+    flushSync();
+}
+function appendReply() {
+    appendMessage({ chaId: "c", chatId: "k" }, { role: "char", chatId: "k-new", data: "New reply" });
+    flushSync();
+}
 function openSelection() {
     click(target.querySelector("svg.lucide-menu")?.closest("button"));
     const item = [...target.querySelectorAll("span")].find((node) => node.textContent === language.screenshot);
@@ -239,31 +261,32 @@ it("opens selection mode from the menu without capturing, and toggles rows witho
     expect(io.compose).not.toHaveBeenCalled();
     expect(barButton(language.screenshotCaptureSelected)?.disabled).toBe(true);
 
-    click(row(1));
+    click(row(2));
     expect(io.rowClicks).toEqual([]);
     expect(bar()?.textContent).toContain(language.screenshotSelectedCount(1));
     expect(barButton(language.screenshotCaptureSelected)?.disabled).toBe(false);
-    expect(row(1)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBe("true");
+    expect(row(2)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBe("true");
     const injectedStyles = [...document.head.querySelectorAll("style")].filter((style) =>
-        style.textContent?.includes('[data-chat-id="k-1"]'),
+        style.textContent?.includes('[data-chat-id="k-2"]'),
     );
     expect(injectedStyles).toEqual([]);
 
-    click(row(1));
+    click(row(2));
     expect(bar()?.textContent).toContain(language.screenshotSelectedCount(0));
-    expect(row(1)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBeUndefined();
+    expect(row(2)?.closest<HTMLElement>(".risu-chat")?.dataset.screenshotSelected).toBeUndefined();
 
     click(barButton(language.cancel));
     expect(bar()).toBeNull();
     expect(scroller()?.classList.contains("screenshot-selecting")).toBe(false);
-    click(row(1));
-    expect(io.rowClicks).toEqual([1]);
+    click(row(2));
+    expect(io.rowClicks).toEqual([2]);
 });
 
 it("selects the rows between the last plain click and a Shift click, or a tap in range mode", () => {
     openSelection();
-    click(row(0));
-    click(row(2), { shiftKey: true });
+    pageOlder();
+    click(row(1));
+    click(row(3), { shiftKey: true });
     expect(bar()?.textContent).toContain(language.screenshotSelectedCount(3));
 
     click(barButton(language.cancel));
@@ -281,10 +304,13 @@ it("captures only the selected rows in a bounded capture window, then restores t
         composing.resolve();
         return finish.promise;
     });
+    pageOlder();
     const before = io.readProps!().loadPages;
     openSelection();
-    click(row(0));
-    click(row(2));
+    click(row(1));
+    click(row(3));
+    appendReply();
+    expect(row(1)).toBeNull();
 
     click(barButton(language.screenshotCaptureSelected));
     expect(bar()).toBeNull();
@@ -292,7 +318,8 @@ it("captures only the selected rows in a bounded capture window, then restores t
     await composing.promise;
     expect(io.compose).toHaveBeenCalledOnce();
     // Newest first, in DOM order.
-    expect(io.plan).toHaveBeenCalledWith(["k-2", "k-0"]);
+    expect(io.plan).toHaveBeenCalledWith(["k-3", "k-1"]);
+    expect(row(0)).toBeNull();
     expect(io.readProps!().capture).toBe(true);
     expect(io.readProps!().loadPages).toBe(4);
 
@@ -305,6 +332,7 @@ it("captures only the selected rows in a bounded capture window, then restores t
     expect(io.alertNormal).toHaveBeenCalledExactlyOnceWith(language.screenshotSaved);
     expect(io.readProps!().capture).toBe(false);
     expect(io.readProps!().loadPages).toBe(before);
+    expect(row(1)).toBeNull();
 });
 
 it("restores a detached window by its last message after capturing the fully loaded chat", async () => {
@@ -345,8 +373,8 @@ it("restores a detached window by its last message after capturing the fully loa
     click(barButton(language.screenshotCaptureAll));
     await until(() => io.alertNormal.mock.calls.length > 0 && !io.readProps!().capture);
     expect(io.plan).toHaveBeenCalledWith(["k-3", "k-2", "k-1", "k-0"]);
-    const props = io.readProps!();
-    expect(props.messages[props.windowEnd ?? props.messages.length - 1].chatId).toBe("k-2");
+    expect(row(2)?.textContent).toBe("k message 2");
+    expect(row(3)).toBeNull();
     expect(scroller()!.scrollTop).toBe(-73);
 });
 
@@ -368,7 +396,7 @@ it("shows translated screenshot progress and errors", async () => {
 
 it("captures every row from the bar's Capture all", async () => {
     openSelection();
-    click(row(0));
+    click(row(2));
     click(barButton(language.screenshotCaptureAll));
     await until(() => io.compose.mock.calls.length === 1);
     expect(io.plan).toHaveBeenCalledWith(["k-3", "k-2", "k-1", "k-0"]);
@@ -376,7 +404,7 @@ it("captures every row from the bar's Capture all", async () => {
 
 it("ends selection mode when the reader opens another chat", async () => {
     openSelection();
-    click(row(0));
+    click(row(2));
     selectChat("c", "other");
     await until(() => target.querySelector('.risu-chat[data-chat-id="other-0"]') !== null);
     expect(bar()).toBeNull();
@@ -392,7 +420,8 @@ it("clears its own wait without an error when the wait's Cancel stops the captur
     );
     const before = io.readProps!().loadPages;
     openSelection();
-    click(row(0));
+    click(row(2));
+    appendReply();
     click(barButton(language.screenshotCaptureSelected));
     await until(() => io.compose.mock.calls.length === 1);
 
@@ -409,14 +438,13 @@ it("clears its own wait without an error when the wait's Cancel stops the captur
 });
 
 it("captures nothing of the next chat when the reader leaves the chat while its rows render", async () => {
-    const paint = deferred();
-    io.rendered = () => paint.promise;
+    const paint = holdRows();
     openSelection();
     click(barButton(language.screenshotCaptureAll));
-    await until(() => io.alertWait.mock.calls.length > 0);
+    await paint.started;
     selectChat("c", "other");
     await until(() => target.querySelector('.risu-chat[data-chat-id="other-0"]') !== null);
-    paint.resolve();
+    paint.release();
     await until(() => io.alertClear.mock.calls.length === 1);
     expect(io.compose).not.toHaveBeenCalled();
     expect(io.plan).not.toHaveBeenCalled();
@@ -426,20 +454,16 @@ it("captures nothing of the next chat when the reader leaves the chat while its 
 });
 
 it("grows a selected capture's window when a reply is appended while its rows render", async () => {
-    const paint = deferred();
-    io.rendered = () => paint.promise;
+    const paint = holdRows();
     openSelection();
-    click(row(0));
+    click(row(2));
     click(barButton(language.screenshotCaptureSelected));
-    await until(() => io.alertWait.mock.calls.length > 0);
-    // k-0 is the oldest of four: the window must reach it from the end.
-    expect(io.readProps!().loadPages).toBe(4);
-    appendMessage({ chaId: "c", chatId: "k" }, { role: "char", chatId: "k-new", data: "New reply" });
-    flushSync();
-    expect(io.readProps!().loadPages).toBe(5);
-    paint.resolve();
+    await paint.started;
+    // Appending would evict the oldest mounted row, k-2, from a two-row window.
+    appendReply();
+    paint.release();
     await until(() => io.compose.mock.calls.length === 1);
-    expect(io.plan).toHaveBeenCalledWith(["k-0"]);
+    expect(io.plan).toHaveBeenCalledWith(["k-2"]);
 });
 
 it("settles a cancel while font preparation is still pending", async () => {
@@ -459,42 +483,41 @@ it("settles a cancel while font preparation is still pending", async () => {
 
 it("keeps a focused row form from submitting in selection mode", () => {
     openSelection();
-    const form = target.querySelector<HTMLFormElement>('.risu-chat[data-chat-index="1"] .row-form')!;
+    const form = target.querySelector<HTMLFormElement>('.risu-chat[data-chat-index="2"] .row-form')!;
     form.requestSubmit();
     flushSync();
     expect(io.rowSubmits).toEqual([]);
     click(barButton(language.cancel));
     form.requestSubmit();
-    expect(io.rowSubmits).toEqual([1]);
+    expect(io.rowSubmits).toEqual([2]);
 });
 
 it("opens no selection and starts no second capture while a screenshot runs", async () => {
-    const paint = deferred();
-    io.rendered = () => paint.promise;
+    const paint = holdRows();
     openSelection();
     click(barButton(language.screenshotCaptureAll));
-    await until(() => io.alertWait.mock.calls.length > 0);
+    await paint.started;
     openSelection();
     expect(bar()).toBeNull();
-    paint.resolve();
+    paint.release();
     await until(() => io.compose.mock.calls.length === 1);
     await until(() => io.alertNormal.mock.calls.length === 1);
     expect(io.compose).toHaveBeenCalledOnce();
 });
 
 it("leaves the next chat's window alone when a selected capture is aborted by opening it", async () => {
-    const paint = deferred();
-    io.rendered = () => paint.promise;
+    const paint = holdRows();
     openSelection();
-    click(row(0));
+    click(row(2));
     click(barButton(language.screenshotCaptureSelected));
-    await until(() => io.alertWait.mock.calls.length > 0);
+    await paint.started;
     selectChat("c", "branch");
     await until(() => target.querySelector('.risu-chat[data-chat-index="7"]') !== null);
     await until(() => io.alertClear.mock.calls.length === 1);
-    // k-0 is also branch's oldest row; growing for it would mount all eight.
+    // The branch reuses k-2, but only its two newest rows should be mounted.
+    expect(row(2)).toBeNull();
     expect(io.readProps!().loadPages).toBe(2);
-    paint.resolve();
+    paint.release();
 });
 
 it("keeps asset fetches signed until a canceled capture's font preparation settles", async () => {
@@ -531,14 +554,13 @@ it("stops signing asset fetches a minute after a cancel when font preparation ne
 });
 
 it("captures nothing when the screen is destroyed while its rows render", async () => {
-    const paint = deferred();
-    io.rendered = () => paint.promise;
+    const paint = holdRows();
     openSelection();
     click(barButton(language.screenshotCaptureAll));
-    await until(() => io.alertWait.mock.calls.length > 0);
+    await paint.started;
     await unmount(component);
     component = undefined!;
-    paint.resolve();
+    paint.release();
     await until(() => io.alertClear.mock.calls.length === 1);
     expect(io.plan).not.toHaveBeenCalled();
     expect(io.compose).not.toHaveBeenCalled();
