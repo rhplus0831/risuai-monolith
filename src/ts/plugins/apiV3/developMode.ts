@@ -100,9 +100,9 @@ export function databaseAccessRecorderScript(pluginName: string): string {
 })();`;
 }
 
-export async function hotReloadPluginFiles() {
-    const observerSupported = !("FileSystemObserver" in window);
+const watchedFiles = new Set<FileSystemFileHandle>();
 
+export async function hotReloadPluginFiles() {
     if (!("showOpenFilePicker" in window)) {
         alertError(
             "Your browser does not support the File System Access API, which is required for hot-reloading plugin files.",
@@ -127,6 +127,18 @@ export async function hotReloadPluginFiles() {
         return;
     }
 
+    if (!fileHandle || watchedFiles.has(fileHandle)) return;
+    // Publish this pick before comparing handles so concurrent picks see it. Different directories
+    // can have files with the same name, and repeated picks can return different handles.
+    const earlier = [...watchedFiles];
+    watchedFiles.add(fileHandle);
+    for (const other of earlier) {
+        if (await other.isSameEntry?.(fileHandle).catch(() => false)) {
+            watchedFiles.delete(fileHandle);
+            return;
+        }
+    }
+
     let lastModified = 0;
     const callback = async () => {
         try {
@@ -147,8 +159,12 @@ export async function hotReloadPluginFiles() {
         }
     };
 
-    while (true) {
-        await callback();
-        await sleep(500);
+    try {
+        while (true) {
+            await callback();
+            await sleep(500);
+        }
+    } finally {
+        watchedFiles.delete(fileHandle);
     }
 }
