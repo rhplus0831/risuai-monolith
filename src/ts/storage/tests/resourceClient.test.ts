@@ -49,6 +49,7 @@ describe("requests", () => {
         fake.set("root", "main", { a: 1 });
         client.setResourceEpoch("epoch-1");
         await client.readKinds(["root"]);
+        expect(calls[0].path).toBe("/api/resources?kinds=root");
         await client.readRefs([{ kind: "root", id: "main" }]);
         await client.getResource("root", "main");
         expect(calls.map(header)).toEqual([null, null, null]);
@@ -70,7 +71,8 @@ describe("requests", () => {
                 : fake.fetch(path, init),
         );
         server.current = { fetch: transport };
-        await client.readKinds(["root"], { signal });
+        await client.readKinds(["root", "characters"], { chatSummaries: true, signal });
+        expect(calls[0].path).toBe("/api/resources?kinds=root,characters&chatSummaries=1");
         await client.readRefs([{ kind: "root", id: "main" }], {
             chats: [{ characterId: "c", id: "k" }],
             chatCollections: ["c"],

@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_FEED_PATCH_BYTES, RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { MAX_FEED_PATCH_BYTES } from "../../../../shared/resources.ts";
 import { settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
@@ -58,7 +58,6 @@ vi.mock("../../process/modules", () => ({
 vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
-const KINDS = Object.values(RESOURCE_KIND);
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 /** A JSON value's text with every object's keys sorted (array order kept): equal texts, equal values. */
 const canonicalJson = (value: unknown): string => {
@@ -122,7 +121,7 @@ async function boot(prepare?: (fake: StoreBackedServer) => void) {
     const { settings } = await import("../settingsViews.svelte");
     const selectionModule = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

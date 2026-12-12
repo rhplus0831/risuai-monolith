@@ -2,7 +2,6 @@ import { tick } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
-import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -62,14 +61,12 @@ vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: stri
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
 type Sync = typeof import("../resourceSync.svelte");
-type Client = typeof import("../resourceClient");
 type ChatModule = typeof import("../chatStore.svelte");
 type Bootstrap = typeof import("../../bootstrap");
 type CharacterStore = typeof import("../characterStore.svelte");
 type Selection = typeof import("../selection.svelte");
 type Transport = typeof import("../../network/generationJobs");
 
-const KINDS = Object.values(RESOURCE_KIND);
 const m = (id: string | undefined, data: string, role: "user" | "char" = "user") => ({ role, data, chatId: id }) as any;
 const refK = { chaId: "c", chatId: "k" };
 const B = { characterId: "c", chatId: "k", messageId: "b" };
@@ -121,7 +118,6 @@ async function boot() {
     });
     server.current = fake;
 
-    const client: Client = await import("../resourceClient");
     const sync: Sync = await import("../resourceSync.svelte");
     const chat: ChatModule = await import("../chatStore.svelte");
     const transport: Transport = await import("../../network/generationJobs");
@@ -129,7 +125,7 @@ async function boot() {
     const { characterList }: CharacterStore = await import("../characterStore.svelte");
     const selection: Selection = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     // Installed as `loadData` installs it (the records).

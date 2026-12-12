@@ -127,10 +127,9 @@ async function boot({
     const selectionModule: SelectionModule = await import("./storage/selection.svelte");
     vi.spyOn(await import("./util"), "selectMultipleFileHandles").mockImplementation(() => picker.current());
 
-    const snapshot = await client.readKinds(
-        Object.values(RESOURCE_KIND),
-        summaries ? { chatSummaries: true } : { chats: true },
-    );
+    const snapshot = summaries
+        ? await client.readKinds(Object.values(RESOURCE_KIND), { chatSummaries: true })
+        : await fake.readAllWithChats();
     sync.seedResources(snapshot);
     const chat = await import("./storage/chatStore.svelte");
     chat.seedChats(snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);

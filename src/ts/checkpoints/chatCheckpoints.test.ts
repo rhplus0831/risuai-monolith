@@ -84,7 +84,9 @@ async function bootTab(options: { summaries?: boolean } = {}) {
     const selection = await import("../storage/selection.svelte");
     const checkpoints = await import("./chatCheckpoints.svelte");
     const { language } = await import("src/lang");
-    const snapshot = await client.readKinds(KINDS, options.summaries ? { chatSummaries: true } : { chats: true });
+    const snapshot = options.summaries
+        ? await client.readKinds(KINDS, { chatSummaries: true })
+        : await server.resources.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats((options.summaries ? snapshot.chatSummaries : snapshot.chats) ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

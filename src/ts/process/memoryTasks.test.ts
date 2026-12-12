@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { MEMORY_TASKS_PATH, type MemoryTaskEntry } from "../../../shared/events.ts";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { revisionDigest, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
-import { KINDS, SAVE_DEBOUNCE_MS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { SAVE_DEBOUNCE_MS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { FakeSocket } from "../network/tests/eventSocket";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
@@ -158,7 +158,7 @@ async function boot(feed = false) {
     const selection = await import("../storage/selection.svelte");
     const tasks: Tasks = await import("./memoryTasks.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

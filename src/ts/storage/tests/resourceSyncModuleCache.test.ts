@@ -91,9 +91,9 @@ async function boot(presets: unknown[] = [{ id: "pa", name: "p1" }]) {
     const { settings } = await import("../settingsViews.svelte");
     const selectionModule = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await client.readKinds(KINDS, { chatSummaries: true });
     sync.seedResources(snapshot);
-    chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
+    chat.seedChats(snapshot.chatSummaries ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);
     selectionModule.selectCharacter(null);
     chat.initializeChats();

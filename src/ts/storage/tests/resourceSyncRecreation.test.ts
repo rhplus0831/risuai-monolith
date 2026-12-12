@@ -1,6 +1,5 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { settleFlush } from "./flushRetry";
 import { recoverOldDelete, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
@@ -46,13 +45,11 @@ vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: stri
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
 type Sync = typeof import("../resourceSync.svelte");
-type Client = typeof import("../resourceClient");
 type ChatModule = typeof import("../chatStore.svelte");
 type Bootstrap = typeof import("../../bootstrap");
 type CharacterStore = typeof import("../characterStore.svelte");
 type Selection = typeof import("../selection.svelte");
 
-const KINDS = Object.values(RESOURCE_KIND);
 const m = (id: string, data: string) => ({ role: "user", data, chatId: id }) as any;
 const chatOf = (id: string, text: string) =>
     ({ id, name: id.toUpperCase(), note: "", localLore: [], message: [m(`${id}-message`, text)] }) as any;
@@ -99,14 +96,13 @@ async function boot(fake?: StoreBackedServer) {
     }
     server.current = fake;
 
-    const client: Client = await import("../resourceClient");
     const sync: Sync = await import("../resourceSync.svelte");
     const chat: ChatModule = await import("../chatStore.svelte");
     const bootstrap: Bootstrap = await import("../../bootstrap");
     const characterStore: CharacterStore = await import("../characterStore.svelte");
     const selection: Selection = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

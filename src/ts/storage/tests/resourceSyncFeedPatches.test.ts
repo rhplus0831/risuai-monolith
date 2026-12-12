@@ -130,7 +130,9 @@ async function boot(
     const records = await import("../records.svelte");
     const characters = await import("../characterStore.svelte");
 
-    const snapshot = await client.readKinds(KINDS, options.summaries ? { chatSummaries: true } : { chats: true });
+    const snapshot = options.summaries
+        ? await client.readKinds(KINDS, { chatSummaries: true })
+        : await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chatModule.seedChats(
         (options.summaries ? snapshot.chatSummaries : snapshot.chats) ?? [],

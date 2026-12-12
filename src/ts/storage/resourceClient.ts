@@ -270,17 +270,12 @@ async function sendJson<T>(path: string, init: ResourceRequestInit = {}, dispatc
 
 const jsonHeaders = { "content-type": "application/json" };
 
-/**
- * Every record of `kinds`; with `chats`, also every chat and chat order (the boot read); with
- * `chatSummaries` (not together with `chats`), every chat's summary and chat order instead.
- */
+/** Every record of each requested kind. The boot fallback also requests chat summaries and orders. */
 export async function readKinds(
     kinds: readonly string[],
-    options: { chats?: boolean; chatSummaries?: boolean; signal?: AbortSignal } = {},
+    options: { chatSummaries?: boolean; signal?: AbortSignal } = {},
 ): Promise<ResourceReadKindsResult> {
-    const query =
-        `kinds=${kinds.map(encodeURIComponent).join(",")}` +
-        `${options.chats ? "&chats=1" : ""}${options.chatSummaries ? "&chatSummaries=1" : ""}`;
+    const query = `kinds=${kinds.map(encodeURIComponent).join(",")}${options.chatSummaries ? "&chatSummaries=1" : ""}`;
     return checkedEpoch(await sendJson<ResourceReadKindsResult>(`/api/resources?${query}`, { signal: options.signal }));
 }
 

@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { KINDS, bootMutations, m, plain, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, m, plain, refK, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // The character records under the real boot (`installBootRecords`), the real save loop, and the
@@ -289,13 +289,12 @@ describe("boot order repair and server-owned retention", () => {
     async function bootOn(fake: StoreBackedServer, beforeStart: (modules: any) => void = () => {}) {
         vi.resetModules();
         server.current = fake;
-        const client = await import("../resourceClient");
         const sync = await import("../resourceSync.svelte");
         const chat = await import("../chatStore.svelte");
         const bootstrap = await import("../../bootstrap");
         const characterStore = await import("../characterStore.svelte");
         const selectionModule = await import("../selection.svelte");
-        const snapshot = await client.readKinds(KINDS, { chats: true });
+        const snapshot = await fake.readAllWithChats();
         sync.seedResources(snapshot);
         chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
         bootstrap.installBootRecords(snapshot);

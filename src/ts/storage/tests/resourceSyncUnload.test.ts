@@ -194,7 +194,7 @@ describe("a late unload answer after the chat's character or work is gone", () =
         const characterStore: CharacterStore = await import("../characterStore.svelte");
         const selection: Selection = await import("../selection.svelte");
 
-        const snapshot = await client.readKinds(Object.values(RESOURCE_KIND), { chats: true });
+        const snapshot = await fake.readAllWithChats();
         sync.seedResources(snapshot);
         chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
         bootstrap.installBootRecords(snapshot);

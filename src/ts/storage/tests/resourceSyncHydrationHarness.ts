@@ -2,7 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { Chat } from "../../../../shared/database.ts";
 import type { GenerationEvent } from "../../../../shared/jobs.ts";
-import { KINDS, m, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { m, refK, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
 export type HydrationServer = Pick<StoreBackedServer, "fetch" | "close">;
@@ -101,7 +101,6 @@ async function boot(server: ServerHolder) {
     });
     server.current = fake;
 
-    const client = await import("../resourceClient");
     const sync = await import("../resourceSync.svelte");
     const chat = await import("../chatStore.svelte");
     const transport = await import("../../network/generationJobs");
@@ -110,7 +109,7 @@ async function boot(server: ServerHolder) {
     const { characterList } = await import("../characterStore.svelte");
     const selection = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

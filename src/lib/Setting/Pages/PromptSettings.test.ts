@@ -9,7 +9,6 @@ import * as templates from "src/ts/process/templates/templateCheck";
 import type { PromptItem } from "src/ts/process/prompt";
 import { initializeChats, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
-import { readKinds } from "src/ts/storage/resourceClient";
 import {
     flushResources,
     noteRemoteChanges,
@@ -20,7 +19,6 @@ import {
 import { selectCharacter, selectPreset } from "src/ts/storage/selection.svelte";
 import { activeMainProfile, activePreset, editedPreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { KINDS } from "src/ts/storage/tests/mutationStoresHarness";
 import { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import type { botPreset } from "../../../../shared/database.ts";
 import { PRESET_DEFAULTS } from "../../../../shared/presets.ts";
@@ -406,7 +404,7 @@ it("reorders within a preset and discards a drag when its source preset is delet
                 },
             ],
         });
-        const snapshot = await readKinds(KINDS, { chats: true });
+        const snapshot = await server.readAllWithChats();
         seedResources(snapshot);
         seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
         installBootRecords(snapshot);

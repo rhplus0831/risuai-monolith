@@ -45,9 +45,9 @@ The `loadData` contract gives the startup order, including first-boot defaults b
 [journal recovery](draft-recovery.md#boot-recovery) and saving before the browser-local import, feed and plugins. See
 `watchRemoteRecords` for the remote adoption handoff under [Coupling](#coupling).
 
-Both reads in `src/boot.ts` (the cache-assisted request and the fallback) name `BOOT_RESOURCE_KINDS` in
-`shared/resources.ts`: every kind except `characterVersions`, whose snapshots are read by id. `seedResources` also keeps
-the boot revision listing and `cursor`. `startEventFeed` takes them once through `takeBootEventFeedSeed`, so the first
+In `src/boot.ts`, `readBoot` and its fallback `readKinds` request chat summaries, orders and `BOOT_RESOURCE_KINDS`
+(`shared/resources.ts`). Only `characterVersions` is excluded. Its snapshots load by id. `seedResources` also keeps the
+boot revision listing and `cursor`. `startEventFeed` takes them once through `takeBootEventFeedSeed`, so the first
 connect advertises the boot revisions instead of reading a full listing. That listing has no snapshot rows, so while any
 snapshot is stored the first connect's digest misses and the feed reads the full listing once. `expandBootAnswer`
 carries the cursor through a cache-assisted boot. The feed imports `resourceSync.svelte.ts`, never the reverse, to avoid
@@ -435,8 +435,8 @@ of a kind `setRemoteResourceOwner` routes goes to that owner's `apply` instead. 
   `streamingForChat` selects whole-read lock lists, with no locks by default to model an older server.
 - For summary boot, see `src/ts/storage/tests/resourceSyncLazyChats.test.ts`,
   `src/ts/storage/tests/resourceSyncAbsentSingleton.test.ts` and the summary-mode fixture in
-  `src/ts/storage/tests/resourceSyncFeedPatches.test.ts`. Most adapter fixtures seed whole chats, including
-  `src/ts/storage/tests/mutationStoresHarness.ts`.
+  `src/ts/storage/tests/resourceSyncFeedPatches.test.ts`. For loaded chats, `mutationStoresHarness.ts` and other
+  fixtures use `StoreBackedServer.readAllWithChats` to request `chats=1` from the test server.
 - `util/playwright/measureHeap.mjs` checks for retained duplicate large record texts.
 
 ## Known Hazards

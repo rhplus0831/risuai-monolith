@@ -4,11 +4,7 @@ import { tick } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { secretPathKey } from "../../../../shared/llmSecrets.ts";
-import {
-    RESOURCE_KIND,
-    type ResourceChangesSince,
-    type ResourceRevisionListing,
-} from "../../../../shared/resources.ts";
+import { type ResourceChangesSince, type ResourceRevisionListing } from "../../../../shared/resources.ts";
 import { recoverOldDelete, warmMutationGraph } from "./mutationStoresHarness";
 import { characterTrashTransport } from "./fakeResourceServer";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
@@ -76,7 +72,6 @@ type CharacterStore = typeof import("../characterStore.svelte");
 type Selection = typeof import("../selection.svelte");
 type Secrets = typeof import("../llmSecrets.svelte");
 
-const KINDS = Object.values(RESOURCE_KIND);
 const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
 const m = (id: string, data: string, role: "user" | "char" = "user") => ({ role, data, chatId: id }) as any;
 const chat = (id: string, messages: any[] = []) =>
@@ -136,7 +131,7 @@ async function boot(options: { secret?: boolean; prepare?: (fake: StoreBackedSer
     const selection: Selection = await import("../selection.svelte");
     const secrets: Secrets = await import("../llmSecrets.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chatModule.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);

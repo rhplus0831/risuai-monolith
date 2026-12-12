@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
-import { KINDS, m, warmMutationGraph } from "./mutationStoresHarness";
+import { m, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
 type ServerHolder = { current: StoreBackedServer | null };
@@ -101,7 +101,7 @@ async function boot(server: ServerHolder, prepare?: (server: StoreBackedServer) 
     const { characterList }: CharacterStore = await import("../characterStore.svelte");
     const selection: Selection = await import("../selection.svelte");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     // `installBootRecords` also assembles the chats into the chat module.

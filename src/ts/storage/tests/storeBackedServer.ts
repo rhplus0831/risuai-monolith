@@ -42,6 +42,8 @@ import { STRUCTURED_MEMORY_PATH, type SealedHypaV3Data } from "../../../../share
 import {
     type ChangeSet,
     RESOURCE_EPOCH_HEADER,
+    RESOURCE_KIND,
+    type ResourceReadKindsResult,
     type ResourceReadEntries,
     type ResourceReadRefsResult,
     type ResourceRevisionListing,
@@ -315,6 +317,14 @@ export class StoreBackedServer {
 
     record(kind: string, id: string) {
         return this.store.get(this.kind(kind), id);
+    }
+
+    /** Seed tests that start with all chats loaded, including the route's projections and lock lists. */
+    async readAllWithChats(): Promise<ResourceReadKindsResult> {
+        const kinds = Object.values(RESOURCE_KIND).map(encodeURIComponent).join(",");
+        const response = await this.fetch(`/api/resources?kinds=${kinds}&chats=1`);
+        if (!response.ok) throw new Error(`Failed to load fixture chats (${response.status})`);
+        return response.json();
     }
 
     /** A chat as stored (null when it does not exist). */
@@ -662,7 +672,6 @@ export class StoreBackedServer {
         }
         if (url.pathname === "/api/resources" && method === "GET") {
             const names = (url.searchParams.get("kinds") ?? "").split(",").filter((name) => name !== "");
-            // The boot read's two forms (the real route's query parameters): whole chats, or their summaries.
             const read = this.store.readKinds(
                 names.map((name) => this.kind(name)),
                 {

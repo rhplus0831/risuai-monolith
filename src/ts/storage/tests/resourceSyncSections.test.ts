@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
 import { carriesSecretPath, isWriteOnlyKind, maskSecrets, type SecretPath } from "../../../../shared/llmSecrets.ts";
 import { newPersonaId } from "../../../../shared/presets.ts";
-import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { RESOURCE_KIND, type ResourceReadKindsResult } from "../../../../shared/resources.ts";
 import { COLLECTION_KIND, PERSONA_ROOT_KEYS, SECTION_FIELDS, SECTION_KIND } from "../../../../shared/sections.ts";
 import { createTranslatorPreset } from "../../../../shared/translatorPresets.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
@@ -12,7 +12,7 @@ import { materialize, serverNormalizer } from "./serverKinds";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // The client mirrors of the five sections and the twelve settings collections (there is no residual
-// `root` record). Every boot here runs the real `loadData` sequence for the data: `readKinds`,
+// `root` record). Each boot installs a snapshot in the order `loadData` uses, starting with
 // `seedResources`, the real `installBootRecords` (the records and the selection, no whole-database
 // aggregate), then the adapter's boot compare pass. The convergence rule is the central contract:
 // for every kind, `normalize(project(install(normalized)))` equals `normalized` as text, so an
@@ -120,14 +120,14 @@ async function fresh<S extends Server>(fake: S) {
  * and the selection, at home), start, and let the boot compare pass run. `bootBatches` is what that
  * pass sent.
  */
-async function boot<S extends Server>(fake: S, options: { chats?: boolean } = {}) {
+async function boot<S extends Server>(fake: S, snapshot?: ResourceReadKindsResult) {
     const modules = await fresh(fake);
     const { client, sync, bootstrap } = modules;
-    const snapshot = await client.readKinds(Object.values(RESOURCE_KIND), options);
+    snapshot ??= await client.readKinds(Object.values(RESOURCE_KIND));
     sync.seedResources(snapshot);
-    if (options.chats) {
+    if (snapshot.chats) {
         const chat = await import("../chatStore.svelte");
-        chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
+        chat.seedChats(snapshot.chats, snapshot.chatOrders ?? []);
     }
     bootstrap.installBootRecords(snapshot);
     fake.requests.length = 0;
@@ -615,9 +615,9 @@ describe("toggle preset records", () => {
                 })),
             });
             const revision = store.record("togglePresets", "main")!.revision;
-            const first = await boot(store, { chats: true });
+            const first = await boot(store, await store.readAllWithChats());
             const firstChat = await import("../chatStore.svelte");
-            const second = await boot(store, { chats: true });
+            const second = await boot(store, await store.readAllWithChats());
             const secondChat = await import("../chatStore.svelte");
             expect(first.sync.heldRecordRevision("togglePresets", "main")).toBe(revision);
             expect(second.sync.heldRecordRevision("togglePresets", "main")).toBe(revision);

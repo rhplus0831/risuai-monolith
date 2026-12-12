@@ -128,7 +128,6 @@ export async function bootMutations(install: (server: StoreBackedServer) => void
     });
 
     const stores = await import("../../stores.svelte");
-    const client = await import("../resourceClient");
     const sync = await import("../resourceSync.svelte");
     const chat = await import("../chatStore.svelte");
     const bootstrap = await import("../../bootstrap");
@@ -141,7 +140,7 @@ export async function bootMutations(install: (server: StoreBackedServer) => void
     const selectionModule = await import("../selection.svelte");
     const validation = await import("../mutationValidation");
 
-    const snapshot = await client.readKinds(KINDS, { chats: true });
+    const snapshot = await fake.readAllWithChats();
     sync.seedResources(snapshot);
     chat.seedChats(snapshot.chats ?? [], snapshot.chatOrders ?? []);
     bootstrap.installBootRecords(snapshot);
