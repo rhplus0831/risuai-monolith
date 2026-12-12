@@ -1,8 +1,8 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
-import { expect, test, type BrowserContext, type Page, type Route } from "./fixtures";
+import { expect, test, type BrowserContext, type Page } from "./fixtures";
 import { chatBindingFixture, modelFixtureOps, promptFixture } from "../util/playwright/modelProfiles.mjs";
-import { openApp } from "../util/playwright/stack.mjs";
+import { isolateContext, openApp } from "../util/playwright/stack.mjs";
 import type { TransformResponse } from "../shared/transform.ts";
 
 // The server script transform (the only script path since browser generation was removed), in the
@@ -18,7 +18,7 @@ import type { TransformResponse } from "../shared/transform.ts";
 // - switching back to a chat shows its unchanged rows' confirmed text before the answer, which
 //   confirms them in `same` without downloading their text;
 // - a render answered after a chat switch does not land in the new chat, whose rows render with
-//   their own chat's variables (the same message ids in both chats).
+//   their own chat's variables, even for a shared message id and source.
 // The provider is a local mock; no public service is contacted.
 
 let provider: http.Server;
@@ -68,6 +68,7 @@ interface Session {
 }
 
 async function session(context: BrowserContext, baseURL: string): Promise<Session> {
+    await isolateContext(context);
     const page = await context.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
@@ -545,8 +546,10 @@ test("a render answered after a chat switch does not land in the new chat, which
     const s = await session(context, baseURL!);
     const chatA = randomUUID();
     const chatB = randomUUID();
-    // The same texts in both chats, other message ids; the chat variable differs.
-    const messagesB = messages.map((m) => ({ ...m, chatId: `b-${m.chatId}` }));
+    // The variable-bearing row has the same id, source and position. Distinct sibling ids
+    // still let us tell which transcript is mounted.
+    const index = messages.findIndex((m) => m.chatId === "m-c2");
+    const messagesB = messages.map((m, i) => (i === index ? m : { ...m, chatId: `b-${m.chatId}` }));
     const chaId = await seed(s, [
         { id: chatA, scriptstate: { $w: "from-A" }, message: messages },
         { id: chatB, scriptstate: { $w: "from-B" }, message: messagesB },
@@ -554,39 +557,76 @@ test("a render answered after a chat switch does not land in the new chat, which
     const { page } = s;
     await expect(row(page, "m-c2")).toContainText("W=from-A");
 
-    // Hold every transform answer, render a row of A again, and switch to B while it waits.
-    const held: Route[] = [];
-    let release = false;
-    await page.route("**/api/transform", (route) => {
-        if (release) return route.fallback();
-        held.push(route);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const held: TransformResponse["results"] = [];
+    await page.route("**/api/transform", async (route) => {
+        const request = route.request().postDataJSON() as TransformPost["body"];
+        const target = request.targets?.find((t) => t.messageId === "m-c2");
+        if (request.context?.chatId !== chatA || !target) return route.fallback();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        const body: TransformResponse = await response.json();
+        held.push(...body.results.filter(({ id }) => id === target.id));
+        await gate;
+        await route.fulfill({ response });
     });
     const from = s.posts.length;
-    await page.evaluate(async () => {
-        const { ReloadChatPointer } = await import("/src/ts/stores.svelte.ts");
-        ReloadChatPointer.update((v: Record<string, number>) => ({ ...v, "m:m-rnd": (v["m:m-rnd"] ?? 0) + 1 }));
-    });
-    await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
-    await selectChat(page, chaId, chatB);
-    await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
-    await page.waitForTimeout(500);
-    release = true;
-    for (const route of held) {
-        await route.continue();
+    try {
+        // Unmounting a row aborts its own render. An independent Markdown render stays
+        // subscribed to A's answer across the switch, so we can verify its actual delivery.
+        const preview = () =>
+            page.evaluate(
+                async ({ chaId, source, index }) => {
+                    const { ParseMarkdown } = await import("/src/ts/parser/parser.svelte.ts");
+                    return ParseMarkdown(source, chaId, "normal", index);
+                },
+                { chaId, source: `Preview ${messages[index].data}`, index },
+            );
+        const late = preview();
+        await expect
+            .poll(() => held, { timeout: 10_000 })
+            .toEqual([expect.objectContaining({ ok: true, text: expect.stringContaining("W=from-A") })]);
+        await selectChat(page, chaId, chatB);
+        await expect(row(page, "b-m-c3")).toContainText("HELLO c3", { timeout: 15_000 });
+        const shared = row(page, "m-c2").locator(".chattext");
+        await expect(shared).toContainText("W=from-B", { timeout: 15_000 });
+        const leaked = await shared.evaluateHandle((body) => {
+            let seen = false;
+            const observer = new MutationObserver(() => {
+                if (body.textContent?.includes("W=from-A")) seen = true;
+            });
+            observer.observe(body, { subtree: true, childList: true, characterData: true });
+            return () => {
+                observer.disconnect();
+                return seen;
+            };
+        });
+        release();
+        expect(await late).toContain("W=from-A");
+        // B's first preview must not reuse the answer that just arrived for A.
+        const afterA = s.posts.length;
+        expect(await preview()).toContain("W=from-B");
+        const previewB = s.posts.slice(afterA).flatMap((post) => post.body.targets ?? []);
+        expect(previewB.find((target) => target.messageId === "m-c2")).not.toHaveProperty("knownKey");
+        await expect(shared).toContainText("W=from-B");
+        expect(await leaked.evaluate((stop) => stop())).toBe(false);
+        expect(await page.locator("body").innerText()).not.toContain("from-A");
+    } finally {
+        release();
+        await page.unrouteAll({ behavior: "wait" });
     }
-    await expect(row(page, "b-m-c2")).toContainText("W=from-B", { timeout: 15_000 });
-    await expect(row(page, "b-m-c3")).toContainText("HELLO c3", { timeout: 15_000 });
-    await page.waitForTimeout(1500);
-    expect(await page.locator("body").innerText()).not.toContain("from-A");
 
     const posts = s.posts.slice(from).filter((post) => post.path === "/api/transform");
-    // The first request is A's re-rendered row; every later one is B's.
+    // The first request is A's independent render. B must not offer A's cache key for its cold row.
     expect(posts[0].body.context!.chatId).toBe(chatA);
-    expect(posts[0].body.targets!.map((t) => t.messageId)).toEqual(["m-rnd"]);
+    expect(posts[0].body.targets!.map((t) => t.messageId)).toEqual(["m-c2"]);
     expect(posts.slice(1).every((post) => post.body.context!.chatId === chatB)).toBe(true);
-    expect(
-        new Set(posts.slice(1).flatMap((post) => post.body.targets!.map((t) => t.messageId).filter(Boolean))),
-    ).toEqual(new Set(messagesB.map((m) => m.chatId)));
+    const targetsB = posts.slice(1).flatMap((post) => post.body.targets!);
+    expect(new Set(targetsB.map((target) => target.messageId).filter(Boolean))).toEqual(
+        new Set(messagesB.map((message) => message.chatId)),
+    );
+    expect(targetsB.find((target) => target.messageId === "m-c2")).not.toHaveProperty("knownKey");
     // The screen shows B's messages only, and the stored variables are unchanged.
     const shown = await page
         .locator(".risu-chat")
