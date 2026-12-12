@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createLuaRuntime, type LuaRunHooks } from "../lua/runtime.ts";
+import { createLuaRuntime, LUA_BUDGET_MESSAGE, type LuaRunHooks } from "../lua/runtime.ts";
 
 // The Lua runtime's CPU charge (`server/src/lua/runtime.ts`), in this process on a busy clock the
 // test moves: a run is charged the thread's busy time since its code started
@@ -90,6 +90,39 @@ describe("the charge of a run", () => {
             clock.restore();
         }
     });
+
+    it.each([
+        'function probe() error("request timeout") end',
+        '-- timeout setting\nfunction probe() error("bad value") end',
+        `function probe() error("${LUA_BUDGET_MESSAGE}", 0) end`,
+    ])("keeps timeout text in a handler error separate from CPU exhaustion (%#)", async (code) => {
+        busyClock();
+        const out = await runtime.run(
+            { identity, mode: "probe", cpuMs: LONG_MS, code },
+            { aborted: () => false, log: () => {}, callAsync: async () => null, callSync: () => null },
+        );
+        expect(out.failedAt).toBe("dispatch");
+        expect(out.error).toContain("timeout");
+        expect(out.timedOut).toBeUndefined();
+    });
+
+    it.each(['logMain("again")', "for i = 1, 2000 do end"])(
+        "reports a spent CPU budget at a host call or instruction check (%#)",
+        async (next) => {
+            const clock = busyClock();
+            const out = await runtime.run(
+                { identity, mode: "probe", cpuMs: 10, code: `function probe() logMain("spend") ${next} end` },
+                {
+                    aborted: () => false,
+                    log: () => clock.advance(11),
+                    callAsync: async () => null,
+                    callSync: () => null,
+                },
+            );
+            expect(out).toMatchObject({ failedAt: "dispatch", timedOut: true });
+            expect(out.error).toContain(LUA_BUDGET_MESSAGE);
+        },
+    );
 
     it("charges the busy time since the run started, not the thread's whole", async () => {
         const clock = busyClock();

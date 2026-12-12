@@ -96,7 +96,7 @@ class LuaBudgetError extends Error {
     }
 }
 
-type Budget = { cpuMs: number; startActive: number; excludedMs: number; aborted: () => boolean };
+type Budget = { cpuMs: number; startActive: number; excludedMs: number; aborted: () => boolean; exhausted?: true };
 
 type RunState = {
     volatile: boolean;
@@ -502,8 +502,13 @@ callListenMain = async(function(type, id, value, meta)
 end)
 `;
 
-export function isLuaTimeoutError(error: unknown): boolean {
-    return /timeout/i.test(error instanceof Error ? error.message : String(error));
+/** Track the actual budget check. Lua errors can include arbitrary script text and chunk names. */
+function budgetExceeded(budget: Budget): boolean {
+    if (activeMs() - budget.startActive - budget.excludedMs > budget.cpuMs) {
+        budget.exhausted = true;
+        return true;
+    }
+    return false;
 }
 
 function errorMessage(error: unknown): string {
@@ -583,7 +588,7 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
             if (budget.aborted()) {
                 lua.lua_pushstring(L, "request aborted");
                 lua.lua_error(L);
-            } else if (activeMs() - budget.startActive - budget.excludedMs > budget.cpuMs) {
+            } else if (budgetExceeded(budget)) {
                 lua.lua_pushstring(L, LUA_BUDGET_MESSAGE);
                 lua.lua_error(L);
             }
@@ -738,7 +743,7 @@ export function createLuaRuntime(options: { jsonLua: string; sleepCaps?: SleepCa
             if (hooks.aborted()) {
                 result.aborted = true;
                 result.error = "request aborted";
-            } else if (result.error !== undefined && isLuaTimeoutError(result.error)) {
+            } else if (result.error !== undefined && budget.exhausted) {
                 result.timedOut = true;
             }
             if (result.res !== undefined) {
@@ -848,8 +853,7 @@ function checkpoint(state: RunState): void {
     if (state.hooks.aborted()) {
         throw new LuaAbortError();
     }
-    const budget = state.budget;
-    if (activeMs() - budget.startActive - budget.excludedMs > budget.cpuMs) {
+    if (budgetExceeded(state.budget)) {
         throw new LuaBudgetError();
     }
 }

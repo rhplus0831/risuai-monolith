@@ -74,7 +74,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - The worker observes rejections on promises passed into Lua. A script can discard a helper or catch its error with
   `pcall` around `:await()` without interrupting another coroutine. A rejected handler still reports its own error.
 - When the serialized data and metadata exceed `MAX_TASK_JSON_CHARS`, the pool refuses the task before dispatch.
-  `runLuaEdit` keeps the original content as for other load failures. Pool faults and timeouts still end the run.
+  `runLuaEdit` keeps the original content as for other load failures. Pool faults and timeouts still end the run. The
+  runtime marks `timedOut` on a failed CPU budget check. A handler error that mentions a timeout remains a script error,
+  which the job logs.
 - Extra reply candidates run `editoutput` in a private scope; a registered browser `editoutput` hook omits them
   ([streamed and buffered replies](server-generation.md#streamed-and-buffered-replies)).
 
