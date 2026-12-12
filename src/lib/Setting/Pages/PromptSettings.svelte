@@ -22,8 +22,6 @@
     import { onDestroy, onMount } from "svelte";
     import { defaultAutoSuggestPrompt } from "../../../ts/storage/defaultPrompts";
 
-    let sorted = 0;
-    let warns: string[] = $state([]);
     let tokens = $state(0);
     let extokens = $state(0);
     let draggedIndex = $state(-1);
@@ -125,10 +123,13 @@
         same: (a, b) => !("error" in a) && !("error" in b) && JSON.stringify(a) === JSON.stringify(b),
     });
 
+    const warns = $derived(subMenu === 0 ? templateCheck({ promptTemplate: editedPreset.promptTemplate }) : []);
     $effect.pre(() => {
-        warns = templateCheck({ promptTemplate: editedPreset.promptTemplate });
-    });
-    $effect.pre(() => {
+        if (subMenu !== 0) {
+            consistentTokens.reset();
+            expandedTokens.reset();
+            return;
+        }
         let input: PromptTokenCountInput;
         try {
             input = { items: $state.snapshot(templateItems()), scope: tokenScopeKey() };
@@ -139,29 +140,21 @@
         expandedTokens.update(input);
     });
 
-    function getDisplayTemplate() {
-        return templateItems().map((item, i) => ({
-            item,
-            originalIndex: i,
-            displayIndex: i,
-        }));
-    }
-
-    function getReorderedTemplate() {
-        const items = getDisplayTemplate();
-        if (!dragMatchesPreset || !items[draggedIndex] || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
-            return items;
+    function templateIndices() {
+        const indices = templateItems().map((_, i) => i);
+        if (
+            !dragMatchesPreset ||
+            indices[draggedIndex] === undefined ||
+            dragOverIndex === -1 ||
+            draggedIndex === dragOverIndex
+        ) {
+            return indices;
         }
 
-        const [movedItem] = items.splice(draggedIndex, 1);
-
+        indices.splice(draggedIndex, 1);
         const adjustedDropIndex = draggedIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
-        items.splice(adjustedDropIndex, 0, movedItem);
-
-        return items.map((item, displayIndex) => ({
-            ...item,
-            displayIndex,
-        }));
+        indices.splice(adjustedDropIndex, 0, draggedIndex);
+        return indices;
     }
 
     function handlePromptDrop() {
@@ -254,7 +247,7 @@
         </button>
     </div>
 {/if}
-{#if warns.length > 0 && subMenu === 0}
+{#if warns.length > 0}
     <Alert status="warning" title="Warning" className="mt-4">
         {#each warns as warn}
             <span>{warn}</span>
@@ -290,87 +283,84 @@
         {#if templateItems().length === 0}
             <div class="text-textcolor2">No Format</div>
         {/if}
-        {#key sorted}
-            {#each getReorderedTemplate() as { item: prompt, originalIndex, displayIndex }}
-                <PromptDataItem
-                    bind:promptItem={editedPreset.promptTemplate[originalIndex]}
-                    popupEditorContext={editedPreset.id}
-                    promptSettings={editedPreset.promptSettings}
-                    isDragging={dragMatchesPreset && draggedIndex === originalIndex}
-                    isOpened={openedItemIndices.has(originalIndex)}
-                    bind:draggedIndex
-                    bind:dragOverIndex
-                    bind:openedItemIndices
-                    currentIndex={originalIndex}
-                    {displayIndex}
-                    onDragStart={() => (draggedPresetId = editedPreset.id)}
-                    onDrop={handlePromptDrop}
-                    onRemove={() => {
-                        let templates = editedPreset.promptTemplate;
-                        templates.splice(originalIndex, 1);
-                        editedPreset.promptTemplate = templates;
+        {#each templateIndices() as originalIndex}
+            <PromptDataItem
+                bind:promptItem={editedPreset.promptTemplate[originalIndex]}
+                popupEditorContext={editedPreset.id}
+                promptSettings={editedPreset.promptSettings}
+                isDragging={dragMatchesPreset && draggedIndex === originalIndex}
+                isOpened={openedItemIndices.has(originalIndex)}
+                bind:draggedIndex
+                bind:dragOverIndex
+                bind:openedItemIndices
+                currentIndex={originalIndex}
+                onDragStart={() => (draggedPresetId = editedPreset.id)}
+                onDrop={handlePromptDrop}
+                onRemove={() => {
+                    let templates = editedPreset.promptTemplate;
+                    templates.splice(originalIndex, 1);
+                    editedPreset.promptTemplate = templates;
 
-                        const newOpenedIndices = new Set<number>();
-                        openedItemIndices.forEach((index) => {
-                            if (index === originalIndex) {
-                                return;
-                            } else if (index > originalIndex) {
-                                newOpenedIndices.add(index - 1);
-                            } else {
-                                newOpenedIndices.add(index);
-                            }
-                        });
-                        openedItemIndices = newOpenedIndices;
-
-                        clearDrag();
-                    }}
-                    moveDown={() => {
-                        if (originalIndex === editedPreset.promptTemplate.length - 1) {
+                    const newOpenedIndices = new Set<number>();
+                    openedItemIndices.forEach((index) => {
+                        if (index === originalIndex) {
                             return;
+                        } else if (index > originalIndex) {
+                            newOpenedIndices.add(index - 1);
+                        } else {
+                            newOpenedIndices.add(index);
                         }
-                        let templates = editedPreset.promptTemplate;
-                        let temp = templates[originalIndex];
-                        templates[originalIndex] = templates[originalIndex + 1];
-                        templates[originalIndex + 1] = temp;
-                        editedPreset.promptTemplate = templates;
+                    });
+                    openedItemIndices = newOpenedIndices;
 
-                        const newOpenedIndices = new Set<number>();
-                        openedItemIndices.forEach((index) => {
-                            if (index === originalIndex) {
-                                newOpenedIndices.add(originalIndex + 1);
-                            } else if (index === originalIndex + 1) {
-                                newOpenedIndices.add(originalIndex);
-                            } else {
-                                newOpenedIndices.add(index);
-                            }
-                        });
-                        openedItemIndices = newOpenedIndices;
-                    }}
-                    moveUp={() => {
-                        if (originalIndex === 0) {
-                            return;
+                    clearDrag();
+                }}
+                moveDown={() => {
+                    if (originalIndex === editedPreset.promptTemplate.length - 1) {
+                        return;
+                    }
+                    let templates = editedPreset.promptTemplate;
+                    let temp = templates[originalIndex];
+                    templates[originalIndex] = templates[originalIndex + 1];
+                    templates[originalIndex + 1] = temp;
+                    editedPreset.promptTemplate = templates;
+
+                    const newOpenedIndices = new Set<number>();
+                    openedItemIndices.forEach((index) => {
+                        if (index === originalIndex) {
+                            newOpenedIndices.add(originalIndex + 1);
+                        } else if (index === originalIndex + 1) {
+                            newOpenedIndices.add(originalIndex);
+                        } else {
+                            newOpenedIndices.add(index);
                         }
-                        let templates = editedPreset.promptTemplate;
-                        let temp = templates[originalIndex];
-                        templates[originalIndex] = templates[originalIndex - 1];
-                        templates[originalIndex - 1] = temp;
-                        editedPreset.promptTemplate = templates;
+                    });
+                    openedItemIndices = newOpenedIndices;
+                }}
+                moveUp={() => {
+                    if (originalIndex === 0) {
+                        return;
+                    }
+                    let templates = editedPreset.promptTemplate;
+                    let temp = templates[originalIndex];
+                    templates[originalIndex] = templates[originalIndex - 1];
+                    templates[originalIndex - 1] = temp;
+                    editedPreset.promptTemplate = templates;
 
-                        const newOpenedIndices = new Set<number>();
-                        openedItemIndices.forEach((index) => {
-                            if (index === originalIndex) {
-                                newOpenedIndices.add(originalIndex - 1);
-                            } else if (index === originalIndex - 1) {
-                                newOpenedIndices.add(originalIndex);
-                            } else {
-                                newOpenedIndices.add(index);
-                            }
-                        });
-                        openedItemIndices = newOpenedIndices;
-                    }}
-                />
-            {/each}
-        {/key}
+                    const newOpenedIndices = new Set<number>();
+                    openedItemIndices.forEach((index) => {
+                        if (index === originalIndex) {
+                            newOpenedIndices.add(originalIndex - 1);
+                        } else if (index === originalIndex - 1) {
+                            newOpenedIndices.add(originalIndex);
+                        } else {
+                            newOpenedIndices.add(index);
+                        }
+                    });
+                    openedItemIndices = newOpenedIndices;
+                }}
+            />
+        {/each}
     </div>
 
     <span class="text-textcolor2 text-sm mt-2">{tokens} {language.fixedTokens}</span>

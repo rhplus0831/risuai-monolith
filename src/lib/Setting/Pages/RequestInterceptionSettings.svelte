@@ -163,14 +163,14 @@
 
     /** The rows in display order (the drag preview included), as plain ids: a row never holds an element wrapper. */
     function displayRules() {
-        const items = rules.map((rule, i) => ({ id: rule.id, originalIndex: i, displayIndex: i }));
+        const items = rules.map((rule, originalIndex) => ({ id: rule.id, originalIndex }));
         if (!items[draggedIndex] || dragOverIndex === -1 || draggedIndex === dragOverIndex) {
             return items;
         }
         const [movedItem] = items.splice(draggedIndex, 1);
         const adjustedDropIndex = draggedIndex < dragOverIndex ? dragOverIndex - 1 : dragOverIndex;
         items.splice(adjustedDropIndex, 0, movedItem);
-        return items.map((item, displayIndex) => ({ ...item, displayIndex }));
+        return items;
     }
 
     function handleDrop() {
@@ -241,7 +241,6 @@
                     bind:dragOverIndex
                     bind:openedItemIndices
                     currentIndex={entry.originalIndex}
-                    displayIndex={entry.displayIndex}
                     onDrop={handleDrop}
                     onRemove={() => remove(entry.originalIndex, ruleId)}
                     moveDown={() => move(entry.originalIndex, ruleId, 1)}

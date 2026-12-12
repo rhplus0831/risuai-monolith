@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import * as tokenizer from "src/ts/tokenizer";
 import { activePreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import PromptPresetSettings from "./PromptPresetSettings.svelte";
@@ -18,6 +19,7 @@ afterEach(async () => {
     target?.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
 });
 
@@ -69,6 +71,12 @@ it("counts the three legacy prompt fields when shown and debounces their edited 
     const shownCounts = () => inputs.map((input) => input.parentElement!.nextElementSibling!.textContent.trim());
     expect(shownCounts()).toEqual([11, 23, 37].map((count) => `${count} ${language.tokens}`));
     mocks.authFetch.mockClear();
+
+    const expansions = vi.spyOn(tokenizer, "tokenCountInput");
+    inputs[0].value = "Intermediate main";
+    inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(expansions.mock.calls).toEqual([["Intermediate main"]]);
 
     const edit = (texts: string[]) => {
         inputs.forEach((input, index) => {

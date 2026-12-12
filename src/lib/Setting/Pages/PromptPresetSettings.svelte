@@ -55,8 +55,8 @@
 
     let { goPromptTemplate = () => {} }: Props = $props();
 
-    function tokenField(apply: (count: number) => void) {
-        return createTokenCountField<TokenCountInput>({
+    function trackTokens(key: "mainPrompt" | "jailbreak" | "globalNote", apply: (count: number) => void) {
+        const field = createTokenCountField<TokenCountInput>({
             count: async (input, signal) => {
                 if ("error" in input) throw input.error;
                 return countTokens(input.expanded, undefined, signal);
@@ -64,10 +64,20 @@
             apply,
             same: (a, b) => !("error" in a) && !("error" in b) && a.expanded === b.expanded && a.scope === b.scope,
         });
+        // Each field tracks its own text, CBS dependencies and tokenizer scope.
+        $effect(() => {
+            if ((submenu === 2 || submenu === -1) && !editedPreset.promptTemplate) {
+                field.update(tokenCountInput(editedPreset[key]));
+            } else {
+                field.reset();
+            }
+        });
+        onDestroy(field.dispose);
     }
-    const mainPromptField = tokenField((count) => (mainPromptTokens = count));
-    const jailbreakField = tokenField((count) => (jailbreakTokens = count));
-    const globalNoteField = tokenField((count) => (globalNoteTokens = count));
+
+    trackTokens("mainPrompt", (count) => (mainPromptTokens = count));
+    trackTokens("jailbreak", (count) => (jailbreakTokens = count));
+    trackTokens("globalNote", (count) => (globalNoteTokens = count));
 
     async function importBias() {
         const presetId = editedPreset.id;
@@ -92,24 +102,6 @@
     const jumpTab = currentJump()?.tab;
     let submenu = $state(settings.ui.useLegacyGUI ? -1 : typeof jumpTab === "number" ? jumpTab : 1);
     let modelInfo = $derived(getModelInfoForMode("model", editedScope()));
-
-    $effect(() => {
-        if ((submenu === 2 || submenu === -1) && !editedPreset.promptTemplate) {
-            mainPromptField.update(tokenCountInput(editedPreset.mainPrompt));
-            jailbreakField.update(tokenCountInput(editedPreset.jailbreak));
-            globalNoteField.update(tokenCountInput(editedPreset.globalNote));
-        } else {
-            mainPromptField.reset();
-            jailbreakField.reset();
-            globalNoteField.reset();
-        }
-    });
-
-    onDestroy(() => {
-        mainPromptField.dispose();
-        jailbreakField.dispose();
-        globalNoteField.dispose();
-    });
 </script>
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.prompt}</h2>

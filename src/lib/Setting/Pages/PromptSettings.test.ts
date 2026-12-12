@@ -3,6 +3,9 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { installBootRecords } from "src/ts/bootstrap";
+import { RISU_PROMPT_DRAG_TYPE } from "src/ts/dragTypes";
+import * as prompt from "src/ts/process/prompt";
+import * as templates from "src/ts/process/templates/templateCheck";
 import type { PromptItem } from "src/ts/process/prompt";
 import { initializeChats, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
 import { applyRaw } from "src/ts/storage/records.svelte";
@@ -34,6 +37,7 @@ afterEach(async () => {
     if (component) await unmount(component);
     target?.remove();
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
 });
 
@@ -146,6 +150,7 @@ function startDrag(source: HTMLElement) {
         flushSync();
     };
     dispatch(source, "dragstart");
+    expect([...dataTransfer.types]).toEqual(["text/plain", RISU_PROMPT_DRAG_TYPE]);
     return dispatch;
 }
 
@@ -173,6 +178,36 @@ it("keeps the remaining prompt rows when the server removes the dragged row", ()
 
     expect(promptHandles(page).map((row) => row.querySelector("span")?.textContent)).toEqual(["First prompt"]);
     expect(editedPreset.promptTemplate).toEqual([template[0]]);
+});
+
+it("checks and counts the template only while its tab is visible", () => {
+    vi.useFakeTimers();
+    installFlatDatabase({
+        characters: [],
+        promptSettings: { ...PRESET_DEFAULTS.promptSettings },
+        promptTemplate: [{ type: "plain", type2: "normal", role: "system", text: "Begin." }],
+    });
+    const count = vi.spyOn(prompt, "tokenizePreset").mockResolvedValue(1);
+    const check = vi.spyOn(templates, "templateCheck");
+    const page = render({ subMenu: 1 });
+    const switchTab = (label: string) => {
+        [...page.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)!.click();
+        flushSync();
+    };
+    expect.soft(count).not.toHaveBeenCalled();
+    expect.soft(check).not.toHaveBeenCalled();
+    switchTab(language.template);
+    expect(page.textContent).toContain("No main prompt entry found");
+    expect(count).toHaveBeenCalledTimes(2);
+    expect(check).toHaveBeenCalledTimes(1);
+
+    editedPreset.promptTemplate = [];
+    flushSync();
+    switchTab(language.settings);
+    vi.advanceTimersByTime(400);
+    expect(count).toHaveBeenCalledTimes(2);
+    switchTab(language.template);
+    expect(count).toHaveBeenCalledTimes(4);
 });
 
 it("recounts both displayed totals after changing the main model with the prompt template unchanged", async () => {

@@ -49,7 +49,6 @@
         dragOverIndex?: number;
         openedItemIndices?: Set<number>;
         currentIndex?: number;
-        displayIndex?: number;
         /** The record `promptItem` belongs to; a popup opened on another record is discarded. */
         popupEditorContext?: unknown;
         /** The types the type select offers (default: all); with one, the select and its label are hidden. */
@@ -77,7 +76,6 @@
         dragOverIndex = $bindable(-1),
         openedItemIndices = $bindable(new Set<number>()),
         currentIndex = -1,
-        displayIndex = -1,
         popupEditorContext = undefined,
         allowedTypes = ALL_PROMPT_TYPES,
         promptSettings = undefined,
@@ -224,7 +222,6 @@
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("text/plain", "prompt");
         e.dataTransfer.setData(RISU_PROMPT_DRAG_TYPE, "true");
-        e.dataTransfer.setData("prompt", JSON.stringify(promptItem));
     };
 </script>
 

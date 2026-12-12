@@ -204,7 +204,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - `PromptSettings.svelte`'s toolbar expands or collapses every row (also Ctrl+Alt+O) and adds a row of the chosen type
   from `itemDefaults`, opened. A new `PromptItem` type needs an `itemDefaults` entry, which its `satisfies` check
   enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset
-  switch.
+  switch. The Template tab checks the template and counts both token totals while visible. The Settings tab skips both,
+  including when opened inline under Others.
 - `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. The comparison follows the
   chosen records across reorders and closes if either disappears. An absent or null template contributes zero cards.
   `getPromptCards` includes prompt roles and Cache items. Preferences are in [State](#state).
