@@ -136,7 +136,7 @@ const nanogpt = (
             secrets: { nanogptKey: NANOGPT_KEY },
         },
         formats: { nanogpt: format },
-        arg: prompt(),
+        arg: { ...prompt(), useStreaming: true },
         upstream: () => answer,
     });
 /** Each upstream call's URL, headers, and body model. */
@@ -1671,16 +1671,16 @@ describe("the server provider adapters", () => {
     });
 
     it.each([
-        { setting: "streaming", providers: { useStreaming: true }, useStreaming: true },
-        { setting: "batching", providers: { claudeBatching: true }, useStreaming: false },
+        { setting: "streaming", providers: { useStreaming: true } },
+        { setting: "batching", providers: { claudeBatching: true } },
     ])(
         "Anthropic tools with $setting enabled: buffers both Messages requests and executes the tool",
-        async ({ providers, useStreaming }) => {
+        async ({ providers }) => {
             const toolUse = { type: "tool_use", id: "tool-1", name: "rollDice", input: { sides: 6 } };
             let requests = 0;
             const recorded = await run({
                 settings: { preset: { aiModel: "claude-sonnet-4-5-20250929" }, providers },
-                arg: { ...prompt(), useStreaming },
+                arg: { ...prompt(), useStreaming: true },
                 tools: [ROLL_DICE],
                 toolAnswer: [{ type: "text", text: "4" }],
                 upstream: () =>

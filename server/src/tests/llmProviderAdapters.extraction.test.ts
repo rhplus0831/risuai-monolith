@@ -100,4 +100,23 @@ describe("Extract JSON", () => {
         expect(recorded.chunks).toEqual([{ "0": "Hello" }]);
         expect(recorded.parses).toEqual(["response"]);
     });
+
+    it.each(["model", "memory", "translate", "emotion"] as const)(
+        "keeps a buffered %s request on Claude Messages when batching is enabled",
+        async (mode) => {
+            const recorded = await run({
+                settings: {
+                    preset: { ...preset, aiModel: claude, subModel: claude },
+                    providers: { claudeBatching: true, useStreaming: true },
+                },
+                arg: { ...prompt(), useStreaming: false },
+                mode,
+                upstream: () => json({ content: [{ type: "text", text: answer }] }),
+            });
+            expect(recorded.calls).toMatchObject([
+                { url: "https://api.anthropic.com/v1/messages", body: { stream: false } },
+            ]);
+            expect(recorded.result).toEqual({ type: "success", result: "Hello" });
+        },
+    );
 });

@@ -866,7 +866,7 @@ describe("Anthropic stream lifecycle", () => {
         );
 
         const result = await requestChatDataMain(
-            { formated: [{ role: "user", content: "Hello" }], bias: {}, useStreaming: false },
+            { formated: [{ role: "user", content: "Hello" }], bias: {}, useStreaming: true },
             "model",
             {
                 db,

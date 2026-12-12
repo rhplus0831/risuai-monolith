@@ -1432,7 +1432,7 @@ describe("standalone request budgets", () => {
         });
 
         try {
-            const pending = run(registry, body());
+            const pending = run(registry, body({ useStreaming: true }));
             let settled = false;
             pending.finally(() => {
                 settled = true;

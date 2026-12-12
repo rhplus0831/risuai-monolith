@@ -153,6 +153,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `useStreaming` are on. Adapters can still answer buffered. Half Streaming forces only the job's reply, with Response
   Streaming off. `previewPrompt` and OobaLegacy are excluded. See
   [streamed and buffered replies](server-generation.md#streamed-and-buffered-replies).
+- Claude batches deliver a stream with a single answer. `requestChatDataMain` sets `acceptsStream` from the caller's
+  `useStreaming` or `forceStreaming` before applying the Response Streaming preference. Buffered callers bypass
+  batching.
 
 ### Request interception
 

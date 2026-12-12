@@ -66,6 +66,8 @@ export interface RequestDataArgumentExtended extends RequestArgs {
     ctx: RequestContext;
     tools?: ToolDescriptor[];
     aiModel: string;
+    /** The caller can consume a stream even when the Response Streaming preference is off. */
+    acceptsStream: boolean;
     multiGen?: boolean;
     abortSignal?: AbortSignal | null;
     modelInfo: LLMModel;
@@ -554,6 +556,7 @@ export async function requestChatDataMain(
         ...arg,
         ctx,
         aiModel,
+        acceptsStream: !!(arg.useStreaming || arg.forceStreaming),
         modelInfo: resolved.modelInfo,
         mode: model,
     };

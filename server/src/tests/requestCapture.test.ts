@@ -1493,7 +1493,7 @@ describe("the Anthropic batch's exchanges and first byte", () => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const { registry, calls, history } = harness(records(), respond);
         let settled = false;
-        const pending = run(registry, body()).finally(() => (settled = true));
+        const pending = run(registry, body({ useStreaming: true })).finally(() => (settled = true));
         for (let i = 0; !settled && i < 8; i++) {
             await vi.advanceTimersByTimeAsync(3000);
         }

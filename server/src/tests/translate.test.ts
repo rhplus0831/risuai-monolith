@@ -612,6 +612,26 @@ describe("POST /api/translate/message with the Echo model", () => {
         expect(runner().workingCount()).toBe(0);
     });
 
+    it("stores a buffered Claude translation with Claude Batching enabled", async () => {
+        await seed();
+        const profiles = await single("modelProfiles");
+        profiles.data[0].modelId = "claude-sonnet-4-5-20250929";
+        await write("modelProfiles", profiles.data);
+        await patch("providers", { claudeBatching: true });
+        const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+            if (String(url).endsWith("/batches")) return Response.json({ id: "batch" });
+            return Response.json({ content: [{ type: "text", text: "translated" }] });
+        });
+        try {
+            const result = await translate(req("r"));
+            expect(result.status, JSON.stringify(result.body)).toBe(200);
+            expect((await message("r")).translation?.text).toBe("translated");
+            expect(provider.mock.calls.map(([url]) => String(url))).toEqual(["https://api.anthropic.com/v1/messages"]);
+        } finally {
+            provider.mockRestore();
+        }
+    });
+
     it("answers 502 with the request layer's failure text when the provider request fails", async () => {
         // Nothing listens on port 9: the test wants the refused connection.
         onTestFinished(allowTestLoopbackOrigin("http://127.0.0.1:9"));

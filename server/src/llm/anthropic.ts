@@ -547,7 +547,8 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
         };
     }
 
-    if (db.claudeBatching && !ollamaCloudAnthropic && !nanogpt && !hasTools) {
+    // A batch returns a stream even though the submitted Messages request has no stream field.
+    if (db.claudeBatching && arg.acceptsStream && !ollamaCloudAnthropic && !nanogpt && !hasTools) {
         if (body.stream !== undefined) {
             delete body.stream;
         }
