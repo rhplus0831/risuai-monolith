@@ -2051,11 +2051,14 @@ export function createChatTables(
             "AS characterVersionId FROM chats WHERE seq = ?",
     );
     const searchAnchor = db.prepare("SELECT position FROM messages WHERE chatSeq = ? AND id = ?");
-    // `octet_length` is the stored text's UTF-8 size (`length` on TEXT counts characters).
-    // `substr(text, 1)` preserves LIKE's stop at the first NUL; SQLite's lower folds ASCII only.
+    // Normalize the searchable text just like the query and snippet. The stored JSON still sets the byte charge.
+    db.function("message_search_nfc", { deterministic: true }, (text) =>
+        typeof text === "string" ? text.normalize("NFC") : null,
+    );
+    // `substr(text, 1)` preserves LIKE's stop at the first NUL. SQLite's lower folds ASCII only.
     const searchMessages = db.prepare(
         "SELECT id, position, octet_length(data) AS bytes, " +
-            "CASE WHEN instr(lower(substr(json_extract(data, '$.data'), 1)), lower(?)) > 0 THEN data END AS hit " +
+            "CASE WHEN instr(lower(message_search_nfc(substr(json_extract(data, '$.data'), 1))), lower(?)) > 0 THEN data END AS hit " +
             "FROM messages WHERE chatSeq = ? AND position < ? ORDER BY position DESC LIMIT ?",
     );
     // A budgeted read's charges: stored sizes only, so no row text leaves SQLite for an entry left out.
@@ -4723,7 +4726,7 @@ function sliceWhole(text: string, start: number, end: number): { text: string; s
 }
 
 /**
- * A search hit's snippet: up to 60 code units before the first match of `query` in `text` and 120
+ * A search hit's NFC snippet has up to 60 code units before the first match of the NFC query and 120
  * after it, found with SQLite's ASCII-only case folding (not `toLowerCase`, which folds more
  * than SQLite matched). `matchStart` and `matchLength` are UTF-16 offsets into the snippet. When the
  * match cannot be found again (the text changed meaning between SQLite and JavaScript), returns null.
@@ -4732,6 +4735,7 @@ export function messageSearchSnippet(
     text: string,
     query: string,
 ): { snippet: string; matchStart: number; matchLength: number } | null {
+    text = text.normalize("NFC");
     const index = foldAscii(text).indexOf(foldAscii(query));
     if (index < 0) {
         return null;

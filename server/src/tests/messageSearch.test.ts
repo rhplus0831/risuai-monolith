@@ -382,6 +382,30 @@ describe("POST /api/chats/search hits", () => {
         expect(ko.hits[0].time).toBeUndefined();
     });
 
+    it("matches both Unicode spellings and highlights the first match in the NFC snippet", async () => {
+        const s = await createSearchServer();
+        const text = "😀 한글 Café and café Việt Nam";
+        const messages = [m("nfc", text), m("nfd", text.normalize("NFD"))];
+        const storedBytes = messages.reduce((sum, message) => sum + Buffer.byteLength(JSON.stringify(message)), 0);
+        await s.batch({ ops: [character("c")] });
+        await s.batch({ chats: [createChat("c", "k", messages)] });
+
+        for (const [query, match] of [
+            ["café", "Café"],
+            ["café".normalize("NFD"), "Café"],
+            ["한글".normalize("NFD"), "한글"],
+            ["Viê\u0323t", "Việt"],
+        ]) {
+            const page = await s.page({ query });
+            expect(refs(page)).toEqual(["k/nfd", "k/nfc"]);
+            expect(page.scannedBytes).toBe(storedBytes);
+            for (const hit of page.hits) {
+                expect(hit.snippet).toBe(text);
+                expect(matched(hit)).toBe(match);
+            }
+        }
+    });
+
     it("folds ASCII case only and never splits a surrogate pair at a snippet edge", async () => {
         const s = await createSearchServer();
         const emoji = `${"😀".repeat(40)}xneedley${"😀".repeat(70)}`;

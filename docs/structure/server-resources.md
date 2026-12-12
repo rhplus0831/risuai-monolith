@@ -82,8 +82,8 @@ credential; both answer the masked record. The credential leaves and their resol
 
 `server/src/routes/messageSearch.ts` `registerMessageSearchRoutes` validates `POST /api/chats/search` and encodes its
 cursor (`MessageSearchQuery`, `MessageSearchPage` in `shared/messageSearch.ts`). `resourceStore.ts` `searchMessages`
-owns the scan budget and scope. `chatStore.ts` `searchBatch` uses SQLite's ASCII-only case folding and literal matching.
-Follow the [chat search client](chat-pipeline.md#slash-commands-and-search) for snippet offsets or continuation.
+owns the scan budget and scope. `chatStore.ts` `searchBatch` matches NFC text literally with ASCII-only case folding.
+The [chat search client](chat-pipeline.md#slash-commands-and-search) highlights UTF-16 offsets in NFC snippets.
 
 - Every search scope skips archived groups and trashed chats. Naming a group or a trashed chat returns an empty page.
   The all-chats scope also skips trashed characters and the playground. Pinned-chat hits show the listed snapshot card's

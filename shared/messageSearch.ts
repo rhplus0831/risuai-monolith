@@ -38,7 +38,7 @@ export type MessageSearchQuery = {
 };
 
 /**
- * One matching message. `snippet` is plain text cut around the first match (up to 60 UTF-16 code
+ * One matching message. `snippet` is NFC text cut around the first match (up to 60 UTF-16 code
  * units before it and 120 after it); `matchStart` and `matchLength` are UTF-16 offsets into
  * `snippet`. `chatName` and `characterName` are "" when the record has none.
  */
