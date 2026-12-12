@@ -1049,7 +1049,6 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
     const db = arg.ctx.db;
     const nanogpt = arg.aiModel === "nanogpt";
     const maxTokens = arg.maxTokens;
-    const temperature = arg.temperature;
     const prompt =
         formated
             .filter((m) => m.content?.trim())
@@ -1093,11 +1092,15 @@ export async function requestOpenAILegacyInstruct(arg: RequestDataArgumentExtend
         model: nanogpt ? db.nanogptRequestModel || arg.modelInfo.internalID : "gpt-3.5-turbo-instruct",
         prompt: prompt,
         max_tokens: maxTokens,
-        temperature: temperature,
+        ...applyParameters(
+            {},
+            ["temperature", "presence_penalty", "frequency_penalty"],
+            {},
+            { modelId: arg.aiModel, overrides: arg },
+            db,
+        ),
         top_p: 1,
         stop: ["User:", " User:", "user:", " user:"],
-        presence_penalty: arg.PresensePenalty || db.PresensePenalty / 100,
-        frequency_penalty: arg.frequencyPenalty || db.frequencyPenalty / 100,
     };
 
     let headers: any = {

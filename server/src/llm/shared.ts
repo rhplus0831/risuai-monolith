@@ -3,7 +3,7 @@ import { parseAdditionalParamJsonValue } from "./additionalParams.ts";
 import type { RequestDb } from "./settings.ts";
 
 import type { LLMParameter } from "../../../shared/llm.ts";
-import type { ModelModeExtended } from "../../../shared/llm/request.ts";
+import type { ModelModeExtended, RequestArgs } from "../../../shared/llm/request.ts";
 import { OpenAIModels } from "../../../shared/llm/providers/openai.ts";
 import type { StreamFetchArgs, Transport } from "./transport.ts";
 
@@ -300,6 +300,8 @@ export function applyParameters(
     arg: {
         ignoreTopKIfZero?: boolean;
         modelId: string;
+        /** Only adapters that accept caller overrides pass them. Their values are already in provider units. */
+        overrides?: Pick<RequestArgs, "temperature" | "PresensePenalty" | "frequencyPenalty">;
     },
     db: RequestDb,
 ): Record<string, any> {
@@ -349,7 +351,7 @@ export function applyParameters(
         }
         switch (parameter) {
             case "temperature": {
-                value = db.temperature === -1000 ? -1000 : db.temperature / 100;
+                value = arg.overrides?.temperature ?? (db.temperature === -1000 ? -1000 : db.temperature / 100);
                 break;
             }
             case "top_k": {
@@ -386,11 +388,14 @@ export function applyParameters(
                 break;
             }
             case "frequency_penalty": {
-                value = db.frequencyPenalty === -1000 ? -1000 : db.frequencyPenalty / 100;
+                value =
+                    arg.overrides?.frequencyPenalty ??
+                    (db.frequencyPenalty === -1000 ? -1000 : db.frequencyPenalty / 100);
                 break;
             }
             case "presence_penalty": {
-                value = db.PresensePenalty === -1000 ? -1000 : db.PresensePenalty / 100;
+                value =
+                    arg.overrides?.PresensePenalty ?? (db.PresensePenalty === -1000 ? -1000 : db.PresensePenalty / 100);
                 break;
             }
             case "thinking_tokens": {

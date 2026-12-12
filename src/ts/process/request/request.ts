@@ -786,7 +786,6 @@ export async function requestChatDataMain(
         model,
     ).formated;
     targ.maxTokens = arg.maxTokens ?? (scopedPresetRoot(scope, "maxResponse") as number);
-    targ.temperature = arg.temperature ?? (scopedPresetRoot(scope, "temperature") as number) / 100;
     targ.bias = arg.bias;
     targ.currentChar = arg.currentChar;
     targ.useStreaming = arg.forceStreaming ? true : settings.providers.useStreaming && arg.useStreaming;
@@ -922,6 +921,12 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
 async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
     const formated = arg.formated;
     const aiModel = arg.aiModel;
+    const sampling = applyParameters(
+        {},
+        ["temperature"],
+        {},
+        { modelId: aiModel, overrides: arg, scope: arg.presetScope },
+    );
     // The names of the request's chat, read once now (the selected chat can change during the run):
     // its character and its persona (the captured context's), else the selected ones.
     const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef;
@@ -948,7 +953,6 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
             ? (settings.personas.find((persona) => persona?.id === personaId)?.name ?? "User")
             : getUserName();
     const maxTokens = arg.maxTokens;
-    const temperature = arg.temperature;
     // Resolved internal ids carry proxy request models and custom internal ids; catalogue entries
     // default to hf::: ids. Fall back to the id suffix if unresolved, then strip a leading hf:::.
     const realModel = (arg.modelInfo.internalID || aiModel.split(":::")[1])?.replace(/^hf:::/, "");
@@ -964,7 +968,7 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     }
     const ooba = scopedPresetRoot(arg.presetScope, "ooba") as typeof activePreset.ooba;
     const transformersParams = {
-        temperature: temperature,
+        ...sampling,
         max_new_tokens: maxTokens,
         top_k: ooba.top_k,
         top_p: ooba.top_p,

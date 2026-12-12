@@ -577,7 +577,6 @@ export async function requestChatDataMain(
     const intercepted = applyRequestInterceptions(structuredClone(arg.formated), db.requestInterceptions, model);
     targ.formated = intercepted.formated;
     targ.maxTokens = arg.maxTokens ?? db.maxResponse;
-    targ.temperature = arg.temperature ?? db.temperature / 100;
     targ.bias = arg.bias;
     targ.useStreaming = arg.forceStreaming ? true : db.useStreaming && arg.useStreaming;
     targ.continue = arg.continue ?? false;
@@ -802,7 +801,6 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
     const maxTokens = arg.maxTokens;
-    const temperature = arg.temperature;
     // Resolved internal ids carry proxy request models and custom internal ids; catalogue entries
     // default to hf::: ids. Fall back to the id suffix if unresolved, then strip a leading hf:::.
     const realModel = (arg.modelInfo.internalID || aiModel.split(":::")[1])?.replace(/^hf:::/, "");
@@ -817,7 +815,7 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
         };
     }
     const transformersParams = {
-        temperature: temperature,
+        ...applyParameters({}, ["temperature"], {}, { modelId: aiModel, overrides: arg }, db),
         max_new_tokens: maxTokens,
         top_k: db.ooba.top_k,
         top_p: db.ooba.top_p,
@@ -903,7 +901,6 @@ async function requestNovelAI(arg: RequestDataArgumentExtended): Promise<request
     const formated = arg.formated;
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
-    const temperature = arg.temperature;
     const maxTokens = arg.maxTokens;
     const biasString = arg.biasString;
     const prompt = stringlizeNAIChat(formated, arg.ctx.selectedCharacterName ?? "", arg.continue ?? false, arg.ctx);
@@ -949,7 +946,7 @@ async function requestNovelAI(arg: RequestDataArgumentExtended): Promise<request
 
     const gen = db.NAIsettings;
     const payload = {
-        temperature: temperature,
+        ...applyParameters({}, ["temperature"], {}, { modelId: aiModel, overrides: arg }, db),
         max_length: maxTokens,
         min_length: 1,
         top_k: gen.topK,
@@ -1047,7 +1044,7 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
     bodyTemplate = {
         max_new_tokens: maxTokens,
         do_sample: db.ooba.do_sample,
-        temperature: db.temperature / 100,
+        ...applyParameters({}, ["temperature", "top_p"], { top_p: "topP" }, { modelId: aiModel }, db),
         top_p: db.ooba.top_p,
         typical_p: db.ooba.typical_p,
         repetition_penalty: db.ooba.repetition_penalty,
@@ -1064,7 +1061,6 @@ async function requestOobaLegacy(arg: RequestDataArgumentExtended): Promise<requ
         stopping_strings: stopStrings,
         seed: -1,
         add_bos_token: db.ooba.add_bos_token,
-        topP: db.top_p,
         prompt: prompt,
     };
 
@@ -1214,7 +1210,6 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;
     const maxTokens = arg.maxTokens;
-    const temperature = arg.temperature;
     const prompt = applyChatTemplate(formated, arg.ctx);
     let stopStrings = getStopStrings(arg.ctx, false);
     if (db.localStopStrings) {
@@ -1222,13 +1217,16 @@ async function requestOoba(arg: RequestDataArgumentExtended): Promise<requestDat
     }
     let bodyTemplate: Record<string, any> = {
         prompt: prompt,
-        presence_penalty: arg.PresensePenalty || db.PresensePenalty / 100,
-        frequency_penalty: arg.frequencyPenalty || db.frequencyPenalty / 100,
+        ...applyParameters(
+            {},
+            ["temperature", "presence_penalty", "frequency_penalty", "top_p"],
+            {},
+            { modelId: aiModel, overrides: arg },
+            db,
+        ),
         logit_bias: {},
         max_tokens: maxTokens,
         stop: stopStrings,
-        temperature: temperature,
-        top_p: db.top_p,
     };
 
     let url: URL;
@@ -1400,7 +1398,6 @@ async function requestNovelList(arg: RequestDataArgumentExtended): Promise<reque
     const formated = arg.formated;
     const db = arg.ctx.db;
     const maxTokens = arg.maxTokens;
-    const temperature = arg.temperature;
     const biasString = arg.biasString;
     const aiModel = arg.aiModel;
     const auth_key = arg.key ?? defaultCredentialKey(aiModel, db.novellistAPI);
@@ -1421,7 +1418,7 @@ async function requestNovelList(arg: RequestDataArgumentExtended): Promise<reque
     let send_body: Record<string, any> = {
         text: stringlizeAINChat(formated, arg.ctx.selectedCharacterName ?? "", arg.continue ?? false, arg.ctx),
         length: maxTokens,
-        temperature: temperature,
+        ...applyParameters({}, ["temperature"], {}, { modelId: aiModel, overrides: arg }, db),
         top_p: db.ainconfig.top_p,
         top_k: db.ainconfig.top_k,
         rep_pen: db.ainconfig.rep_pen,
@@ -1788,9 +1785,7 @@ async function requestHorde(arg: RequestDataArgumentExtended): Promise<requestDa
             max_context_length: db.maxContext + 100,
             max_length: maxTokens,
             singleline: false,
-            temperature: db.temperature / 100,
-            top_k: db.top_k,
-            top_p: db.top_p,
+            ...applyParameters({}, ["temperature", "top_k", "top_p"], {}, { modelId: aiModel }, db),
         },
         trusted_workers: false,
         workerslow_workers: true,

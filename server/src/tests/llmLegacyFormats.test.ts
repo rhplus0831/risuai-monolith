@@ -9,7 +9,7 @@ import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import { createLlmRequests, type LlmRequestsOptions, type RequestObserver } from "../llm/requests.ts";
-import { createAdapterRuns, prompt } from "./llmProviderAdaptersHarness.ts";
+import { createAdapterRuns, json as adapterJson, prompt } from "./llmProviderAdaptersHarness.ts";
 import {
     body as requestBody,
     harness as requestHarness,
@@ -424,6 +424,90 @@ describe("Cohere v1 request bodies", () => {
             }
         },
     );
+});
+
+describe("disabled sampling parameters", () => {
+    const disabled = {
+        temperature: -1000,
+        top_p: -1000,
+        top_k: -1000,
+        PresensePenalty: -1000,
+        frequencyPenalty: -1000,
+    };
+    const { run: runAdapter } = createAdapterRuns({ next: 0 });
+    const completion = { choices: [{ text: "ok" }] };
+    const penalties = ["presence_penalty", "frequency_penalty"];
+
+    it.each([
+        { aiModel: "ooba", reply: completion, omit: ["top_p", ...penalties] },
+        { aiModel: "mancer", reply: { results: [{ text: "ok" }] }, omit: ["topP"], keep: { top_p: 0.9 } },
+        { aiModel: "novelai_kayra", reply: { output: "ok" }, omit: [], keep: { top_p: 0.85 } },
+        { aiModel: "novellist", reply: { data: ["ok"] }, omit: [], keep: { top_p: 0.7 } },
+        { aiModel: "reverse_proxy", reply: completion, omit: penalties, keep: { top_p: 1 } },
+    ])(
+        "$aiModel omits disabled sliders and preserves independent provider settings",
+        async ({ aiModel, reply, omit, keep }) => {
+            const { calls } = await runAdapter({
+                settings: { preset: { aiModel, customAPIFormat: LLMFormat.OpenAILegacyInstruct, ...disabled } },
+                arg: prompt(),
+                upstream: () => adapterJson(reply),
+            });
+            expect(calls).toHaveLength(1);
+            const wire = calls[0].body as Record<string, unknown>;
+            const params = aiModel === "novelai_kayra" ? wire.parameters : wire;
+            for (const key of ["temperature", ...omit]) expect(params).not.toHaveProperty(key);
+            if (keep) expect(params).toMatchObject(keep);
+        },
+    );
+
+    it("Horde omits disabled sliders from the nested submission parameters", async () => {
+        const submit = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("refused", { status: 400 }));
+        const { registry } = harness({ aiModel: "horde:::auto", ...disabled }, {}, () => json({}));
+        try {
+            await run(registry, body());
+            expect(submit).toHaveBeenCalledOnce();
+            expect(JSON.parse(submit.mock.calls[0][1]!.body as string).params).toEqual({
+                n: 1,
+                max_context_length: 4100,
+                max_length: 250,
+                singleline: false,
+            });
+        } finally {
+            submit.mockRestore();
+            await registry.dispose();
+        }
+    });
+
+    it.each(["ooba", "reverse_proxy"])(
+        "%s respects explicit zero overrides and later additional parameters",
+        async (aiModel) => {
+            const { calls } = await runAdapter({
+                settings: {
+                    preset: { aiModel, customAPIFormat: LLMFormat.OpenAILegacyInstruct, ...disabled },
+                    providers: { applyAdditionalParamsToAll: true, additionalParams: [["frequency_penalty", "0.25"]] },
+                },
+                arg: { ...prompt(), temperature: 0, PresensePenalty: 0, frequencyPenalty: 0.5 },
+                upstream: () => adapterJson(completion),
+            });
+            expect(calls[0].body).toMatchObject({ temperature: 0, presence_penalty: 0, frequency_penalty: 0.25 });
+        },
+    );
+
+    it("WebLLM omits disabled temperature from local generation options", async () => {
+        const localGeneration = vi.fn(async (_text: string, _model: string, _config: Record<string, unknown>) => "ok");
+        await runAdapter({
+            settings: { preset: { aiModel: "hf:::tiny", ...disabled } },
+            arg: prompt(),
+            localGeneration,
+            upstream: () => {
+                throw new Error("Unexpected upstream call");
+            },
+        });
+        expect(localGeneration).toHaveBeenCalledOnce();
+        const options = localGeneration.mock.calls[0][2];
+        expect(options).not.toHaveProperty("temperature");
+        expect(options).toMatchObject({ top_p: 0.9, top_k: 20 });
+    });
 });
 
 describe("caller output token limits on legacy and native routes", () => {

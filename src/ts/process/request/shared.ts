@@ -2,6 +2,7 @@ import { settings, scopedPresetRoot, type PresetScope, type SettingsRootKey } fr
 import { parseAdditionalParamJsonValue } from "./additionalParams";
 
 import type { LLMParameter } from "../../../../shared/llm.ts";
+import type { RequestArgs } from "../../../../shared/llm/request.ts";
 
 /**
  * Tab-side request parameter selection and mutation for Plugin/WebLLM preparation in
@@ -164,8 +165,8 @@ export function applyAdditionalParameters<T extends Record<string, any>>(
 /**
  * Writes the preset's values of the caller's `parameters` into `data`, for every mode, under their `rename` names. A
  * numeric `-1000` means unset and is left out; reasoning effort and verbosity become named levels first, so they are
- * always written. A preset's stored `seperateParameters` fields are never read. Only the tab's plugin path uses this
- * copy (with a fixed list); the server has its own (`server/src/llm/shared.ts`).
+ * always written. A preset's stored `seperateParameters` fields are never read. The tab uses this copy for Plugin
+ * requests and WebLLM temperature. The server has its own (`server/src/llm/shared.ts`).
  */
 export function applyParameters(
     data: Record<string, any>,
@@ -174,6 +175,8 @@ export function applyParameters(
     arg: {
         ignoreTopKIfZero?: boolean;
         modelId: string;
+        /** Only adapters that accept caller overrides pass them. Their values are already in provider units. */
+        overrides?: Pick<RequestArgs, "temperature" | "PresensePenalty" | "frequencyPenalty">;
         /** The request's presets (a captured chat's, or the tab's); without one, the settings views. */
         scope?: PresetScope;
     },
@@ -226,7 +229,9 @@ export function applyParameters(
         }
         switch (parameter) {
             case "temperature": {
-                value = preset("temperature") === -1000 ? -1000 : preset("temperature") / 100;
+                value =
+                    arg.overrides?.temperature ??
+                    (preset("temperature") === -1000 ? -1000 : preset("temperature") / 100);
                 break;
             }
             case "top_k": {
@@ -263,11 +268,15 @@ export function applyParameters(
                 break;
             }
             case "frequency_penalty": {
-                value = preset("frequencyPenalty") === -1000 ? -1000 : preset("frequencyPenalty") / 100;
+                value =
+                    arg.overrides?.frequencyPenalty ??
+                    (preset("frequencyPenalty") === -1000 ? -1000 : preset("frequencyPenalty") / 100);
                 break;
             }
             case "presence_penalty": {
-                value = preset("PresensePenalty") === -1000 ? -1000 : preset("PresensePenalty") / 100;
+                value =
+                    arg.overrides?.PresensePenalty ??
+                    (preset("PresensePenalty") === -1000 ? -1000 : preset("PresensePenalty") / 100);
                 break;
             }
             case "thinking_tokens": {

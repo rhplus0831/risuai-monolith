@@ -178,6 +178,7 @@ type Scenario = {
     /** The request's abort controller (Stop), when the case aborts it. */
     controller?: AbortController;
     reportRetry?: RequestContext["reportRetry"];
+    localGeneration?: RequestContext["localGeneration"];
     upstream: (call: Upstream) => CannedResponse;
 };
 
@@ -284,6 +285,7 @@ export function createAdapterRuns(ids: { next: number }) {
             signal: controller.signal,
             transport,
             reportRetry: scenario.reportRetry,
+            localGeneration: scenario.localGeneration,
             alertError: (message) => alerts.push(String(message)),
             redactText: (text) => text,
             tokenizeNum: async (text) => tokenize(text),

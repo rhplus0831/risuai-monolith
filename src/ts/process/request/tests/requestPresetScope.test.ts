@@ -49,11 +49,6 @@ vi.mock("src/ts/model/modellist", async () => {
         getModelInfo: (id: string, scope?: unknown, profile?: unknown) => stubs.getModelInfo(id, scope, profile),
     };
 });
-vi.mock("src/ts/process/request/shared", () => ({
-    applyAdditionalParameters: vi.fn(),
-    applyParameters: (params: unknown) => params,
-    getAdditionalParameters: vi.fn(),
-}));
 vi.mock("src/ts/util", () => ({ sleep: async () => {}, checkPersonaBinded: () => null }));
 vi.mock("src/ts/process/modules", () => ({
     moduleUpdate: vi.fn(),
@@ -70,7 +65,6 @@ import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../../shared/presets";
 import { reformater, requestChatData, requestChatDataMain } from "../request";
 import { applyChatTemplate } from "src/ts/process/templates/chatTemplate";
-import { applyAdditionalParameters } from "../shared";
 import { runTransformers } from "src/ts/process/transformers";
 import { unstringlizeChat } from "src/ts/process/stringlize";
 import type { ModelProfile } from "../../../../../shared/database";
@@ -488,6 +482,30 @@ describe("reverse proxy routing", () => {
         expect(provider1).toHaveBeenCalledTimes(1);
     });
 
+    it("omits a captured preset's disabled temperature from WebLLM and accepts a zero override", async () => {
+        const preset = trackedRecord<{ id: string; temperature: number }[]>("presets")!.find(
+            (entry) => entry.id === "pp-1",
+        )!;
+        preset.temperature = -1000;
+        stubs.getModelInfo.mockReturnValue({
+            id: "custom",
+            internalID: "tiny",
+            format: LLMFormat.WebLLM,
+            flags: [],
+            tokenizer: 0,
+        });
+        vi.mocked(applyChatTemplate).mockReturnValue("local prompt");
+        const generate = vi.mocked(runTransformers).mockClear().mockResolvedValue({ generated_text: "local answer" });
+        vi.mocked(unstringlizeChat).mockReturnValue("local answer");
+
+        await requestChatDataMain(argOf(), "model");
+        await requestChatDataMain(argOf({ temperature: 0 }), "model");
+
+        expect(generate).toHaveBeenCalledTimes(2);
+        expect(generate.mock.calls[0][2]).not.toHaveProperty("temperature");
+        expect(generate.mock.calls[1][2]).toHaveProperty("temperature", 0);
+    });
+
     it("runs WebLLM and Plugin profiles in the tab and sends every other custom format to the server", async () => {
         const profile = trackedRecord<ModelProfile[]>("modelProfiles")!.find((entry) => entry.id === "prof-1")!;
         profile.modelId = "reverse_proxy";
@@ -501,7 +519,6 @@ describe("reverse proxy routing", () => {
             tokenizer: 0,
         }));
         vi.mocked(applyChatTemplate).mockReturnValue("local prompt");
-        vi.mocked(applyAdditionalParameters).mockReturnValue({});
         vi.mocked(runTransformers).mockResolvedValue({ generated_text: "local answer" });
         vi.mocked(unstringlizeChat).mockReturnValue("local answer");
         stubs.requestServer.mockResolvedValue({ type: "success", result: "server answer" });
