@@ -932,7 +932,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(after.meta?.generation).not.toBe(before.meta?.generation);
     });
 
-    it("parses and hashes a warm collection once and keeps its stored text detached from each expansion", async () => {
+    it("expands a cached chat collection without a fallback read and keeps each expansion detached", async () => {
         const epoch = "00000000-0000-0000-0000-000000000001";
         const revision = `${epoch}:1:1`;
         const order = { characterId: "c1", revision, ids: ["k"] };

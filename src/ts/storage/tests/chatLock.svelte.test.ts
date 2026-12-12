@@ -195,7 +195,7 @@ describe("feed locks of a generation this tab's job saw end", () => {
         chat.noteRemoteStreaming([{ characterId: "c", id: "k", streaming: [{ messageId, generationId, seq }] }]);
     const chatKey = "c\u0000k";
 
-    it("retains compact exact UUIDs without conflating differently spelled generation ids", () => {
+    it("retires only the exact generation ID and keeps feed locks for other spellings", () => {
         const generationId = "00000000-0000-4000-8000-0000000000ab";
         const update = { jobId: "uuid", messageId: "a", generationId, text: "A", seq: 0 };
         expect(chat.applyServerGeneration(ref, update)).toBe(true);

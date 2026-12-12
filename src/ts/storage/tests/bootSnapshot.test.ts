@@ -146,7 +146,7 @@ async function bootFresh() {
 
 beforeAll(() => warmMutationGraph(), 60_000);
 
-it("seeds cached and mixed item baselines from the captured boot text and keeps only revisions for external owners", async () => {
+it("seeds cached and mixed item baselines and keeps only revisions for external owners", async () => {
     vi.resetModules();
     const { loadBootSnapshot, itemKey } = await import("../bootCache");
     const sync = await import("../resourceSync.svelte");

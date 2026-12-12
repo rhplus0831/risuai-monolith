@@ -72,7 +72,7 @@ afterEach(async () => {
 });
 
 describe("composer ownership", () => {
-    it("lists active and displaced sends without visiting resource recovery drafts", async () => {
+    it("lists active and displaced sends and excludes resource recovery drafts", async () => {
         const journal = await start();
         for (let i = 0; i < 3; i++) {
             expect(await journal.putDraft({ ...record, layers: { latest: latest("edit") } })).not.toBeNull();

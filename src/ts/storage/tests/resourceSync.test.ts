@@ -829,7 +829,7 @@ describe("restore (412) and errors", () => {
         expect(alerts.error).toHaveBeenCalledTimes(1);
     });
 
-    it("reuses a confirmed refusal across unrelated writes but releases a new edit", async () => {
+    it("keeps a theme refusal while saving presets and releases it when the theme changes", async () => {
         const { fake, sync, settings } = await boot();
         fake.failNext = {
             status: 400,
