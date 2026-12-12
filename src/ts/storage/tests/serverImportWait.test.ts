@@ -1,10 +1,16 @@
+import { flushSync, mount, unmount } from "svelte";
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { CHARX_IMPORT_PATH } from "../../../../shared/charxImport.ts";
 import { MODULE_IMPORT_PATH } from "../../../../shared/moduleImport.ts";
 import { REALM_CANCEL_PATH, REALM_COMMIT_PATH, REALM_IMPORT_PATH } from "../../../../shared/realmImport.ts";
-import { UPSTREAM_IMPORT_COMMIT_PATH, UPSTREAM_IMPORT_PREPARE_PATH } from "../../../../shared/upstreamBackup.ts";
+import {
+    createUpstreamImportReport,
+    UPSTREAM_IMPORT_CANCEL_PATH,
+    UPSTREAM_IMPORT_COMMIT_PATH,
+    UPSTREAM_IMPORT_PREPARE_PATH,
+} from "../../../../shared/upstreamBackup.ts";
 import { NEXT_DIALOG_GAP_MS } from "../../alertQueue";
 import { deferred } from "../../checkpoints/tests/checkpointServer";
 import { REALM_TERMS_VERSION } from "../../realmTerms";
@@ -20,7 +26,7 @@ const charxResult = { card: JSON.stringify(card), moduleData: null, assets: {}, 
 const committed = { kind: "charx", assets: {}, excluded: [] };
 const staged = { kind: "charx", token: "staged-card", card: charxResult.card, moduleData: null };
 const selection = { promptPresetId: "prompt", modelPresetId: "model", personaId: "persona" };
-const prepared = { token: "backup", selection, report: { counts: {}, converted: [], excluded: [], missingAssets: [] } };
+const prepared = { token: "backup", selection, report: createUpstreamImportReport() };
 const line = (value: unknown) => JSON.stringify(value) + "\n";
 const turn = () => vi.advanceTimersByTimeAsync(0);
 const cancelled = "The import was cancelled. Nothing was added.";
@@ -34,7 +40,13 @@ let modules: typeof import("../../process/modules");
 let backup: typeof import("../../drive/upstreamBackupClient");
 
 beforeAll(async () => {
-    await warmMutationGraph(() => import("../../characterCards"));
+    await warmMutationGraph(() =>
+        Promise.all([
+            import("../../characterCards"),
+            import("src/lib/Others/AlertComp.svelte"),
+            import("src/lib/Setting/Pages/UpstreamImportReport.svelte"),
+        ]),
+    );
     const modules = await import("../../process/modules");
     const packed = await modules.exportModuleLegacy(moduleRecord, { saveData: false, alertEnd: false });
     moduleFile = new File([new Uint8Array(packed!)], "module.risum");
@@ -95,7 +107,8 @@ function answerRequest(path: string, response: Promise<Response> | Response) {
         options?.beforeDispatch?.();
         if (url === path) return response;
         if (url === REALM_IMPORT_PATH) return new Response(line(staged));
-        if (url === REALM_CANCEL_PATH) return new Response(null, { status: 204 });
+        if (url === REALM_CANCEL_PATH || url === UPSTREAM_IMPORT_CANCEL_PATH)
+            return new Response(null, { status: 204 });
         if (url === UPSTREAM_IMPORT_PREPARE_PATH) return new Response(line(prepared));
         if (url === REALM_COMMIT_PATH) return new Response(line(committed));
         return tab.fake.fetch(url, init);
@@ -103,6 +116,8 @@ function answerRequest(path: string, response: Promise<Response> | Response) {
 }
 
 const requests = (path: string) => authFetch.mock.calls.filter(([url]) => url === path);
+const requestBodies = (path: string) => requests(path).map(([, init]) => JSON.parse(String(init?.body)));
+
 // A late chunk or EOF can still reach a reader that a cancelled import left running.
 function heldBody(status = 200) {
     let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -131,10 +146,26 @@ function currentWait() {
     return wait;
 }
 
+async function clickBackupReport(label: string) {
+    expect(get(tab.stores.alertStore).type).toBe("upstreamImportReport");
+    const { default: AlertComp } = await import("src/lib/Others/AlertComp.svelte");
+    const target = document.createElement("div");
+    const component = mount(AlertComp, { target });
+    try {
+        flushSync();
+        await vi.dynamicImportSettled();
+        flushSync();
+        const button = [...target.querySelectorAll("button")].find((b) => b.textContent.trim() === label);
+        expect(button).toBeDefined();
+        expect(requests(UPSTREAM_IMPORT_COMMIT_PATH)).toHaveLength(0);
+        button!.click();
+    } finally {
+        await unmount(component);
+    }
+}
+
 function expectStageCancelledOnce() {
-    expect(requests(REALM_CANCEL_PATH).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
-        { token: staged.token },
-    ]);
+    expect(requestBodies(REALM_CANCEL_PATH)).toEqual([{ token: staged.token }]);
 }
 
 describe.each(imports)("$name", ({ path, run, result }) => {
@@ -167,11 +198,13 @@ describe.each(imports)("$name", ({ path, run, result }) => {
             expect(get(tab.stores.alertStore).type).toBe("select");
             tab.stores.alertStore.answer("0");
         }
-        if (path === UPSTREAM_IMPORT_PREPARE_PATH) {
-            expect(get(tab.stores.alertStore).type).toBe("upstreamImportReport");
-            tab.stores.alertStore.answer("");
-        }
+        if (path === UPSTREAM_IMPORT_PREPARE_PATH) await clickBackupReport(language.upstreamImport.cancel);
         const imported = await action;
+        if (path === UPSTREAM_IMPORT_PREPARE_PATH) {
+            expect(requests(UPSTREAM_IMPORT_COMMIT_PATH)).toHaveLength(0);
+            expect(requestBodies(UPSTREAM_IMPORT_CANCEL_PATH)).toEqual([{ token: prepared.token }]);
+            expect(location.reload).not.toHaveBeenCalled();
+        }
         if (path === MODULE_IMPORT_PATH) expect(imported).toMatchObject({ name: moduleRecord.name });
         if (savesCharacter || path === REALM_IMPORT_PATH) {
             expect(tab.characterList().at(-1)?.name).toBe(card.data.name);
@@ -274,22 +307,21 @@ it("cancels a backup prepare during its 412 body without reloading or opening a 
     expect(requests(UPSTREAM_IMPORT_COMMIT_PATH)).toHaveLength(0);
 });
 
-it("removes Cancel when backup prepare opens its report and keeps the restoring wait plain", async () => {
+it("commits the prepared backup on Restore and keeps the restoring wait free of Cancel", async () => {
     const commit = deferred<Response>();
     answerRequest(UPSTREAM_IMPORT_COMMIT_PATH, commit.promise);
     const action = restore();
     await turn();
-    expect(get(tab.stores.alertStore).type).toBe("upstreamImportReport");
     expect(tab.stores.alertStore.status()?.onCancel).toBeUndefined();
-    get(alerts.upstreamImportReportStore)!.answer(true);
-    tab.stores.alertStore.answer("yes");
+    await clickBackupReport(language.upstreamImport.restore);
     await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
-    expect(requests(UPSTREAM_IMPORT_COMMIT_PATH)).toHaveLength(1);
+    expect(requestBodies(UPSTREAM_IMPORT_COMMIT_PATH)).toEqual([{ token: prepared.token }]);
     const wait = get(tab.stores.alertStore);
     expect(wait).toMatchObject({ type: "wait", msg: language.upstreamImport.restoring });
     expect(wait.onCancel).toBeUndefined();
     commit.resolve(Response.json({ epoch: "restored", assetsWritten: 0, assetsSkipped: 0, selection }));
     await action;
+    expect(requests(UPSTREAM_IMPORT_CANCEL_PATH)).toHaveLength(0);
     expect(location.reload).toHaveBeenCalledOnce();
 });
 
