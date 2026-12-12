@@ -5,16 +5,12 @@ export function createStringCache({
 }: { maxBytes?: number; maxEntryBytes?: number } = {}) {
     const entries = new Map<string, { value: string; bytes: number }>();
     let bytes = 0;
-    let hits = 0;
-    let misses = 0;
     return {
         get(key: string): string | undefined {
             const entry = entries.get(key);
             if (entry === undefined) {
-                misses++;
                 return undefined;
             }
-            hits++;
             entries.delete(key);
             entries.set(key, entry);
             return entry.value;
@@ -41,8 +37,7 @@ export function createStringCache({
         },
         clear(): void {
             entries.clear();
-            bytes = hits = misses = 0;
+            bytes = 0;
         },
-        stats: () => ({ entries: entries.size, bytes, hits, misses }),
     };
 }

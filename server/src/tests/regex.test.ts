@@ -25,14 +25,21 @@ const script = (fields: Partial<customscript>): customscript => ({
 
 const identity = (text: string) => text;
 
-const run = (data: string, scripts: customscript[], fields: Partial<RegexScriptRun> = {}) =>
-    runRegexScripts(data, scripts, {
+function run(data: string, scripts: customscript[], fields: Partial<RegexScriptRun> = {}) {
+    const effects: RegexScriptEffect[] = [];
+    const result = runRegexScripts(data, scripts, {
         mode: "editoutput",
         chatID: -1,
         parse: identity,
         repeatBackSource: () => "",
         ...fields,
+        applyEffect(effect) {
+            effects.push(effect);
+            fields.applyEffect?.(effect);
+        },
     });
+    return { data: result, effects };
+}
 
 beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -209,7 +216,7 @@ describe("CBS after ordinary replacements", () => {
 });
 
 describe("the effects", () => {
-    it("returns @@emo and @@inject in script order and removes an injected match", () => {
+    it("applies @@emo and @@inject in script order and removes an injected match", () => {
         const scripts = [
             script({ in: "A", out: "@@emo  happy " }),
             script({ in: "B", out: "@@inject" }),
@@ -319,7 +326,7 @@ describe("the effects", () => {
         expect(applied.effects).toEqual([{ kind: "inject", text: "XY" }]);
         expect(seen).toEqual(applied.effects);
 
-        // Without the sink the effects are only collected; the chat keeps its text and later CBS reads it.
+        // A collecting sink leaves the original chat text for later CBS.
         chat.message[0].data = "OLD";
         const collected = run("XY", scripts, { chatID: 0, parse });
         expect(collected.data).toBe("[seen:OLD]");
@@ -463,7 +470,7 @@ describe("the cache helpers", () => {
         expect(regexScriptCacheKey(scripts, data, "editoutput", 0, "c/chat", parse)).toContain('[["Risu",');
     });
 
-    it("keeps the most recent entries up to its limit and resets", () => {
+    it("keeps the most recent entries up to its limit and isolates runs", () => {
         const cache = createScriptCache(2);
         cache.set("a", "1");
         cache.set("b", "2");
@@ -471,7 +478,9 @@ describe("the cache helpers", () => {
         expect(cache.get("a")).toBeUndefined();
         expect(cache.get("b")).toBe("2");
         expect(cache.get("c")).toBe("3");
-        cache.reset();
-        expect(cache.get("b")).toBeUndefined();
+        const nextRun = createScriptCache();
+        expect(nextRun.get("b")).toBeUndefined();
+        nextRun.set("b", "new");
+        expect(cache.get("b")).toBe("2");
     });
 });

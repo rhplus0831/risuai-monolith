@@ -69,9 +69,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   request. Standalone tab LLM calls have no job `request` trigger.
 - [`editdisplay`](cbs-rendering/transforms.md#display-transform) goes through `/api/transform` from `ParseMarkdown` and
   `transformClient.ts`. [Translation](translation.md#invariants) runs `edittrans` in the tab.
-- The server script worker runs the regex engine and calls the main-thread host for CBS, repeat-back and effects where
-  they match. Compare `REGEX_SCRIPTS_MODE` in `server/src/scripts/worker.ts` with `runScriptTail`: a worker failure ends
-  the run, and a fatal host answer must latch and abort because the engine catches errors per script.
+- The server script worker calls the main-thread host for CBS and repeat-back. `runRegexScripts` sends each matching
+  effect to `applyEffect` immediately and returns the final text. A worker failure ends the run. A fatal host answer
+  must latch and abort because the engine catches errors per script. See `REGEX_SCRIPTS_MODE` in
+  `server/src/scripts/worker.ts` and `runScriptTail`.
 - The worker observes rejections on promises passed into Lua. A script can discard a helper or catch its error with
   `pcall` around `:await()` without interrupting another coroutine. A rejected handler still reports its own error.
 - For Lua edits, the worker receives the JSON measured by the pool and still runs the script and its `callListenMain`.

@@ -5,7 +5,7 @@ import type { customscript } from "../database.ts";
  * The regex script engine run by the server's script workers in `server/src/scripts/worker.ts`.
  * It writes nothing itself: `@@emo` and `@@inject` go to `applyEffect` where they match, inside
  * that script's `try`, so a later script's CBS reads the effect's write and a throwing sink skips
- * the rest of that script only. Effects also return in order as `RegexScriptEffect` values.
+ * the rest of that script only. The engine returns the final text.
  * Lua edit hooks, the display trigger, plugin handlers, and dynamic assets stay with the caller.
  */
 
@@ -31,10 +31,9 @@ export type RegexScriptRun = {
     /**
      * Applies an effect where its script matched, inside the script's `try` (a throw skips the
      * rest of that script). The adapters in `server/src/prompt/scripts.ts` and
-     * `server/src/prompt/transform.ts` decide which effects write or collect results; a caller
-     * that only collects `effects` leaves this out.
+     * `server/src/prompt/transform.ts` decide which effects write or collect results.
      */
-    applyEffect?: (effect: RegexScriptEffect) => void;
+    applyEffect: (effect: RegexScriptEffect) => void;
 };
 
 const dreg = /{{data}}/g;
@@ -130,17 +129,8 @@ function parseScripts(scripts: customscript[]): ParsedScript[] {
  * constructs introduced by an earlier script. An unmatched `@@`/action branch does not parse
  * its result; `<cbs>` may already have parsed its pattern before matching.
  */
-export function runRegexScripts(
-    data: string,
-    scripts: customscript[],
-    run: RegexScriptRun,
-): { data: string; effects: RegexScriptEffect[] } {
+export function runRegexScripts(data: string, scripts: customscript[], run: RegexScriptRun): string {
     const { mode, chatID, parse } = run;
-    const effects: RegexScriptEffect[] = [];
-    const emit = (effect: RegexScriptEffect) => {
-        effects.push(effect);
-        run.applyEffect?.(effect);
-    };
     const replaceAndParse = (reg: RegExp, outScript: string) => {
         const replaced = data.replace(reg, outScript);
         return replaced === data && isCbsPlainText(replaced) ? replaced : parse(replaced);
@@ -199,12 +189,12 @@ export function runRegexScripts(
             if (outScript.startsWith("@@") || pscript.actions.length > 0) {
                 if (reg.test(data)) {
                     if (outScript.startsWith("@@emo ")) {
-                        emit({ kind: "emotion", name: script.out.substring(6).trim() });
+                        run.applyEffect({ kind: "emotion", name: script.out.substring(6).trim() });
                     } else if (
                         (outScript.startsWith("@@inject") || pscript.actions.includes("inject")) &&
                         chatID !== -1
                     ) {
-                        emit({ kind: "inject", text: data });
+                        run.applyEffect({ kind: "inject", text: data });
                         data = data.replace(reg, "");
                     } else if (
                         outScript.startsWith("@@move_top") ||
@@ -297,7 +287,7 @@ export function runRegexScripts(
             console.error(error);
         }
     }
-    return { data, effects };
+    return data;
 }
 
 /**
@@ -331,7 +321,7 @@ export function regexScriptCacheKey(
 
 /** A run's final output by its key: the most recent 1,000. */
 export function createScriptCache(limit = 1000) {
-    let entries = new Map<string, string>();
+    const entries = new Map<string, string>();
     return {
         get: (key: string) => entries.get(key),
         set: (key: string, value: string) => {
@@ -339,9 +329,6 @@ export function createScriptCache(limit = 1000) {
             if (entries.size > limit) {
                 entries.delete(entries.keys().next().value!);
             }
-        },
-        reset: () => {
-            entries = new Map();
         },
     };
 }

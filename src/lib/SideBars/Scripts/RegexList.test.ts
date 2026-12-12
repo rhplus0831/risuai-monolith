@@ -327,8 +327,9 @@ it.each([
         chatID: -1,
         parse: (text) => text.replace("{{char}}", "X"),
         repeatBackSource: () => "",
+        applyEffect() {},
     });
-    expect(result.data).toBe(expected);
+    expect(result).toBe(expected);
 });
 
 it.each(["character switch", "row replacement"])(

@@ -26,8 +26,6 @@ import type { RegexMatch, RegexOp } from "../scripts/worker.ts";
 import { stripThoughtsBlock } from "./thoughts.ts";
 import { recordDisplayKey, type DisplayReadTracker } from "./transformCache.ts";
 
-export { displayAllowList, requestAllowList };
-
 /**
  * The server trigger runtime: `runTrigger` of the former `src/ts/process/triggers.ts`,
  * ported with the same effect switch. The client reaches its chat, records, alerts, and services

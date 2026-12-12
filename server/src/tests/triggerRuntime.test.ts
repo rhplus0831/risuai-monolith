@@ -1,15 +1,18 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { character, groupChat } from "../../../shared/database.ts";
-import type { triggerEffect, triggerscript } from "../../../shared/triggers.ts";
+import {
+    displayAllowList,
+    requestAllowList,
+    type triggerEffect,
+    type triggerscript,
+} from "../../../shared/triggers.ts";
 import { LuaJobFatalError } from "../lua/bindings.ts";
 import { createCommandExecutor } from "../prompt/commands.ts";
 import {
-    displayAllowList,
     hasRequestTriggers,
     MAX_TRIGGER_EFFECTS,
     parseKeyValue,
-    requestAllowList,
     type TriggerArg,
     type TriggerMode,
 } from "../prompt/triggers.ts";

@@ -244,12 +244,12 @@ if (parentPort) {
             },
         });
         const aborted = abortedByMain(taskId);
-        if (!aborted && oversize === null && JSON.stringify(result.data).length > MAX_RESULT_JSON_CHARS) {
+        if (!aborted && oversize === null && JSON.stringify(result).length > MAX_RESULT_JSON_CHARS) {
             oversize = "Regex scripts: the result is too large";
         }
         const error = aborted ? "request aborted" : oversize;
         return {
-            res: error === null ? result.data : undefined,
+            res: error === null ? result : undefined,
             stopSending: false,
             ...(error !== null ? { error } : {}),
             ...(aborted ? { aborted: true } : {}),

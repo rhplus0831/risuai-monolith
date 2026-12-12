@@ -47,24 +47,31 @@ function fixture(scripts: customscript[]) {
         },
         check,
     } as unknown as RunSetup;
-    const runScripts = vi.fn<ScriptWorkerPool["runScripts"]>(async ({ data, scripts, mode, chatID }, { host }) =>
-        runRegexScripts(data, scripts, {
+    const runScripts = vi.fn<ScriptWorkerPool["runScripts"]>(async ({ data, scripts, mode, chatID }, { host }) => ({
+        data: runRegexScripts(data, scripts, {
             mode,
             chatID,
             parse: host.parse,
             repeatBackSource: host.repeatBack,
             applyEffect: host.effect,
         }),
-    );
+    }));
     const scriptWorkers = { runScripts } as unknown as ScriptWorkerPool;
     const sharedCache = createSharedScriptCache();
+    const lookup = vi.spyOn(sharedCache, "get");
+    const store = vi.spyOn(sharedCache, "set");
     const effect = vi.fn();
     return {
         chat,
         runScripts,
         parse,
         check,
-        sharedCache,
+        lookup,
+        store,
+        cacheTrace: () => ({
+            reads: lookup.mock.results.map(({ value }) => value),
+            writes: store.mock.calls.map(([, value]) => value),
+        }),
         effect,
         send: (text: string, mode: RegexScriptMode = "editprocess", chatID = 0, cache = createScriptCache()) =>
             runScriptTail(
@@ -96,7 +103,7 @@ describe("shared editprocess results", () => {
         // send creates a fresh job-local cache each time; only the shared cache survives.
         expect(await f.send("old")).toBe("rewritten");
         expect(f.runScripts).toHaveBeenCalledTimes(1);
-        expect(f.sharedCache.stats()).toMatchObject({ entries: 1, hits: 1, misses: 1 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined, "rewritten"], writes: ["rewritten"] });
     });
 
     it.each(["rewritten", ""])("reuses the worker's callback-free result %j across jobs", async (data) => {
@@ -108,7 +115,7 @@ describe("shared editprocess results", () => {
         expect(await f.send("old")).toBe(data);
         expect(await f.send("old", "editprocess", 0, secondJobCache)).toBe(data);
         expect(f.runScripts).toHaveBeenCalledTimes(1);
-        expect(f.sharedCache.stats()).toEqual({ entries: 1, bytes: Buffer.byteLength(data) + 128, hits: 1, misses: 1 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined, data], writes: [data] });
         expect(setJobResult).toHaveBeenCalledTimes(data === "" ? 0 : 1);
     });
 
@@ -120,7 +127,7 @@ describe("shared editprocess results", () => {
         f.chat.scriptstate.$x = "two";
         expect(await f.send("old", "editprocess", 0, jobCache)).toBe("one");
         expect(f.runScripts).toHaveBeenCalledTimes(1);
-        expect(f.sharedCache.stats()).toEqual({ entries: 0, bytes: 0, hits: 0, misses: 1 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined], writes: [] });
     });
 
     it("reads the current variable when a replacement calls CBS", async () => {
@@ -130,7 +137,7 @@ describe("shared editprocess results", () => {
         f.chat.scriptstate.$x = "two";
         expect(await f.send("old")).toBe("two");
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(f.sharedCache.stats().entries).toBe(0);
+        expect(f.store).not.toHaveBeenCalled();
     });
 
     it("reads the current previous message when a script uses @@repeat_back", async () => {
@@ -140,7 +147,7 @@ describe("shared editprocess results", () => {
         f.chat.message[0].data = "previous two";
         expect(await f.send("current", "editprocess", 1)).toBe("current\nprevious two");
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(f.sharedCache.stats().entries).toBe(0);
+        expect(f.store).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -153,13 +160,12 @@ describe("shared editprocess results", () => {
         expect(await f.send("old")).toBe(expected);
         expect(f.effect.mock.calls).toEqual([[effect], [effect]]);
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(f.sharedCache.stats().entries).toBe(0);
+        expect(f.store).not.toHaveBeenCalled();
     });
 
     it("changes the shared key with the expanded CBS pattern and recomputes the result", async () => {
         const needle = "{{getvar::needle}}";
         const f = fixture([script({ in: needle, out: "matched", flag: "g<order 10, cbs>", ableFlag: true })]);
-        const lookup = vi.spyOn(f.sharedCache, "get");
 
         expect(await f.send("cat or dog")).toBe("matched or dog");
         f.chat.scriptstate.$needle = "dog";
@@ -167,14 +173,14 @@ describe("shared editprocess results", () => {
         f.chat.scriptstate.$needle = "cat";
         expect(await f.send("cat or dog")).toBe("matched or dog");
 
-        const [cat, dog, catAgain] = lookup.mock.calls.map(([key]) => key);
+        const [cat, dog, catAgain] = f.lookup.mock.calls.map(([key]) => key);
         expect(cat).toMatch(/^[0-9a-f]{64}$/);
         expect(dog).toMatch(/^[0-9a-f]{64}$/);
         expect(dog).not.toBe(cat);
         expect(catAgain).toBe(cat);
         // Each send expands once for both keys and once in the worker.
         expect(f.parse.mock.calls.filter(([text]) => text === needle)).toHaveLength(6);
-        expect(f.sharedCache.stats()).toEqual({ entries: 0, bytes: 0, hits: 0, misses: 3 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined, undefined, undefined], writes: [] });
     });
 
     it("reuses a callback-free worker result only for the same expanded pattern", async () => {
@@ -192,7 +198,10 @@ describe("shared editprocess results", () => {
 
         expect(f.runScripts).toHaveBeenCalledTimes(2);
         expect(f.parse.mock.calls.filter(([text]) => text === needle)).toHaveLength(3);
-        expect(f.sharedCache.stats()).toMatchObject({ entries: 2, hits: 1, misses: 2 });
+        expect(f.cacheTrace()).toEqual({
+            reads: [undefined, undefined, "matched or dog"],
+            writes: ["matched or dog", "cat or matched"],
+        });
     });
 
     it("distinguishes a skipped empty pattern from a nonempty pattern that expands to empty", async () => {
@@ -201,23 +210,21 @@ describe("shared editprocess results", () => {
         f.chat.scriptstate.$needle = "";
 
         expect(await f.send("old")).toBe("old");
-        expect(f.sharedCache.stats().entries).toBe(1);
+        expect(f.store).toHaveBeenCalledExactlyOnceWith(expect.any(String), "old");
         regex.in = "{{getvar::needle}}";
         expect(await f.send("old")).toBe("newold");
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(f.sharedCache.stats()).toEqual({ entries: 1, bytes: 131, hits: 0, misses: 2 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined, undefined], writes: ["old"] });
     });
 
     it.each(["editinput", "editoutput", "editdisplay"] as const)("leaves %s out of the shared cache", async (mode) => {
         const f = fixture([script({ type: mode })]);
-        const lookup = vi.spyOn(f.sharedCache, "get");
-        const store = vi.spyOn(f.sharedCache, "set");
 
         expect(await f.send("old", mode)).toBe("old");
         expect(await f.send("old", mode)).toBe("old");
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(lookup).not.toHaveBeenCalled();
-        expect(store).not.toHaveBeenCalled();
+        expect(f.lookup).not.toHaveBeenCalled();
+        expect(f.store).not.toHaveBeenCalled();
     });
 
     it("skips shared caching when there are no scripts for editprocess", async () => {
@@ -225,7 +232,7 @@ describe("shared editprocess results", () => {
 
         expect(await f.send("old")).toBe("old");
         expect(f.runScripts).not.toHaveBeenCalled();
-        expect(f.sharedCache.stats()).toEqual({ entries: 0, bytes: 0, hits: 0, misses: 0 });
+        expect(f.cacheTrace()).toEqual({ reads: [], writes: [] });
     });
 
     it("isolates text without a chat index from indexed messages", async () => {
@@ -235,7 +242,7 @@ describe("shared editprocess results", () => {
         expect(await f.send("current", "editprocess", 0)).toBe("current\nprevious");
         expect(await f.send("current", "editprocess", -1)).toBe("current");
         expect(f.runScripts).toHaveBeenCalledTimes(2);
-        expect(f.sharedCache.stats()).toEqual({ entries: 1, bytes: 135, hits: 1, misses: 2 });
+        expect(f.cacheTrace()).toEqual({ reads: [undefined, undefined, "current"], writes: ["current"] });
     });
 
     it("keeps results out of the cache after a worker error or failed job check", async () => {
@@ -246,11 +253,11 @@ describe("shared editprocess results", () => {
             throw new Error("job ended");
         });
         await expect(f.send("old")).rejects.toThrow("job ended");
-        expect(f.sharedCache.stats().entries).toBe(0);
+        expect(f.store).not.toHaveBeenCalled();
 
         expect(await f.send("old")).toBe("old");
         expect(f.runScripts).toHaveBeenCalledTimes(3);
-        expect(f.sharedCache.stats().entries).toBe(1);
+        expect(f.store).toHaveBeenCalledExactlyOnceWith(expect.any(String), "old");
     });
 });
 
@@ -258,19 +265,20 @@ describe("the shared script cache's byte limits", () => {
     const key = (name: string) => createHash("sha256").update(name).digest("hex");
 
     it("evicts by access order, accounts for replacements and skips oversized entries", () => {
-        const cache = createSharedScriptCache({ maxBytes: 264, maxEntryBytes: 133 });
+        const cache = createSharedScriptCache({ maxBytes: 262, maxEntryBytes: 133 });
         const first = key("first");
         const second = key("second");
         const third = key("third");
+        // Two entries with 128 bytes of overhead each and six UTF-8 payload bytes fill the cache exactly.
         cache.set(first, "é");
         cache.set(second, "😀");
-        expect(cache.stats()).toEqual({ entries: 2, bytes: 262, hits: 0, misses: 0 });
-
+        expect(cache.get(second)).toBe("😀");
         expect(cache.get(first)).toBe("é");
         cache.set(third, "a");
         expect(cache.get(second)).toBeUndefined();
         cache.set(first, "éé");
-        expect(cache.stats()).toEqual({ entries: 2, bytes: 261, hits: 1, misses: 1 });
+        expect(cache.get(third)).toBe("a");
+        expect(cache.get(first)).toBe("éé");
 
         cache.set(first, "😀ab");
         cache.set(second, "😀ab");
@@ -278,18 +286,26 @@ describe("the shared script cache's byte limits", () => {
         expect(cache.get(second)).toBeUndefined();
         cache.set(third, "");
         expect(cache.get(third)).toBe("");
-        expect(cache.stats()).toEqual({ entries: 2, bytes: 260, hits: 3, misses: 2 });
+        expect(cache.get(first)).toBe("éé");
+
+        // Replacing the empty value with three bytes puts the pair one byte over the limit.
+        cache.set(third, "abc");
+        expect(cache.get(first)).toBeUndefined();
+        expect(cache.get(third)).toBe("abc");
 
         cache.clear();
-        expect(cache.stats()).toEqual({ entries: 0, bytes: 0, hits: 0, misses: 0 });
-        expect(cache.get(first)).toBeUndefined();
+        expect(cache.get(third)).toBeUndefined();
+        cache.set(first, "é");
+        cache.set(second, "😀");
+        expect(cache.get(first)).toBe("é");
+        expect(cache.get(second)).toBe("😀");
     });
 
     it("skips an entry larger than the whole cache", () => {
         const cache = createSharedScriptCache({ maxBytes: 129, maxEntryBytes: 200 });
-        cache.set(key("too large"), "é");
-        expect(cache.stats().entries).toBe(0);
         cache.set(key("fits"), "a");
-        expect(cache.stats()).toEqual({ entries: 1, bytes: 129, hits: 0, misses: 0 });
+        cache.set(key("too large"), "é");
+        expect(cache.get(key("too large"))).toBeUndefined();
+        expect(cache.get(key("fits"))).toBe("a");
     });
 });

@@ -80,7 +80,8 @@ describe("the browser-path baseline (markdown.json) from a Node host", () => {
             chatID: -1,
             parse: run,
             repeatBackSource: () => "",
-        }).data;
+            applyEffect() {},
+        });
     };
 
     /** The `Chat.svelte` pre-pass parse the capture recorded as `prePass.text`. */

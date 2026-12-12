@@ -65,6 +65,7 @@ function serverDisplay(body: TransformRequest): TransformResponse {
                     mode: "editdisplay",
                     chatID: target.chatIndex,
                     parse: (text) => text,
+                    applyEffect() {},
                     repeatBackSource: () => {
                         const role = stored.message[target.chatIndex].role;
                         return (
@@ -73,7 +74,7 @@ function serverDisplay(body: TransformRequest): TransformResponse {
                         ).data;
                     },
                 },
-            ).data,
+            ),
             emotions: [],
             key: `${storedVersion}/${target.messageId}/${target.source}`,
             cached: false,
