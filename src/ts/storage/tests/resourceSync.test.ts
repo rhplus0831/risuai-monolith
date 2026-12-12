@@ -852,6 +852,22 @@ describe("restore (412) and errors", () => {
         expect(fake.data("ui", "main").theme).toBe("corrected");
     });
 
+    it.each(["modules", "plugins"] as const)("rechecks a refusal for a dynamic JSON hook in %s", async (kind) => {
+        const { fake, sync, settings } = await boot();
+        fake.failNext = {
+            status: 400,
+            body: { error: `ops[0]: ${kind} main: invalid value` },
+            times: 1,
+            match: (path) => path === "/api/resources/batch",
+        };
+        let text = "refused";
+        settings[kind].push({ id: "m", name: "item", extra: { toJSON: () => text } } as any);
+        await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
+        expect(sync.refusedItems()).toHaveLength(1);
+        text = "changed";
+        expect(sync.refusedItems()).toHaveLength(0);
+    });
+
     it("quarantines a record the server refuses as invalid by its content, alerts once, and keeps saving the others", async () => {
         const { fake, sync, settings } = await boot();
         const themeBefore = fake.data("ui", "main").theme;

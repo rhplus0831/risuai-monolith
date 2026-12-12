@@ -2604,7 +2604,17 @@ function refusalText(key: string, kind: string, id: string, refusal: RecordRefus
         return refusal.text;
     }
     const text = projectRecord(kind, id) ?? null;
-    if (generation !== undefined && text === refusal.text) refusal.verified = { generation, record };
+    // A hook can change its JSON without a mark. The stamped item projection already
+    // rejects these. Check other collections once when confirming a refusal.
+    if (
+        generation !== undefined &&
+        text === refusal.text &&
+        (kind === RESOURCE_KIND.modules || kind === RESOURCE_KIND.presets
+            ? itemTexts.has(kind)
+            : isEntryJsonData(record))
+    ) {
+        refusal.verified = { generation, record };
+    }
     return text;
 }
 
