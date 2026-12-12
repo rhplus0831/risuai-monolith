@@ -2,13 +2,17 @@
 export type ImageType = "JPEG" | "PNG" | "GIF" | "BMP" | "AVIF" | "WEBP" | "Unknown";
 
 /**
- * Detects JPEG (SOI and terminal EOI), PNG, GIF87a/GIF89a, BMP, AVIF (`ftypavif`),
+ * Detects JPEG (SOI and EOI, allowing trailing bytes), PNG, GIF87a/GIF89a, BMP, AVIF (`ftypavif`),
  * and WEBP (RIFF/WEBP) from magic bytes, without decoding; otherwise returns Unknown.
  */
 export function getImageType(arr: Uint8Array): ImageType {
+    if (arr[0] === 0xff && arr[1] === 0xd8) {
+        for (let i = arr.length - 1; i >= 3; i--) {
+            if (arr[i] === 0xd9 && arr[i - 1] === 0xff) return "JPEG";
+        }
+        return "Unknown";
+    }
     switch (true) {
-        case arr[0] === 0xff && arr[1] === 0xd8 && arr[arr.length - 2] === 0xff && arr[arr.length - 1] === 0xd9:
-            return "JPEG";
         case arr[0] === 0x89 &&
             arr[1] === 0x50 &&
             arr[2] === 0x4e &&

@@ -95,6 +95,20 @@ describe("doLossyCompression", () => {
         expect(toDataURL).toHaveBeenCalledExactlyOnceWith("image/webp", 0.75);
     });
 
+    it.each(["89504e470d0a1a0a", "474946383961", "424d"])(
+        "keeps the PNG canvas fallback for alpha-capable input %s",
+        async (signature) => {
+            const encode = vi
+                .spyOn(HTMLCanvasElement.prototype, "toDataURL")
+                .mockReturnValueOnce("data:image/png;base64,AQID")
+                .mockReturnValueOnce("data:image/jpeg;base64,BAUG");
+            const work = doLossyCompression(Buffer.from(signature, "hex"));
+            image.onload!();
+            expect(await work).toEqual(Buffer.from([1, 2, 3]));
+            expect(encode).toHaveBeenCalledExactlyOnceWith("image/webp", 0.75);
+        },
+    );
+
     it("encodes the JPEG fallback with canvas quality 0.75 when WebP is unsupported", async () => {
         const toDataURL = vi
             .spyOn(HTMLCanvasElement.prototype, "toDataURL")

@@ -2,9 +2,8 @@ import { getImageType } from "../imageType";
 
 /**
  * Decodes input using its detected image MIME type (unknown bytes use application/octet-stream), then caps
- * the longer side at 3000 px while preserving aspect ratio. Encodes WebP, falling
- * back to JPEG when the canvas result lacks the WebP prefix. Both `toDataURL` calls
- * pass quality 0.75.
+ * the longer side at 3000 px while preserving aspect ratio. Prefers WebP at quality 0.75. If unsupported,
+ * keeps the canvas PNG for formats with transparency and encodes JPEG inputs at quality 0.75.
  */
 export async function doLossyCompression(imageData: Uint8Array): Promise<Buffer> {
     return new Promise((resolve, reject) => {
@@ -42,8 +41,8 @@ export async function doLossyCompression(imageData: Uint8Array): Promise<Buffer>
                 // Try to convert to WebP
                 let base64 = canvas.toDataURL("image/webp", 0.75);
 
-                // If WebP is not supported, convert to JPEG
-                if (base64.indexOf("data:image/webp") != 0) {
+                // An unsupported WebP encoder yields PNG. JPEG would flatten transparent pixels.
+                if (!base64.startsWith("data:image/webp") && (type === "JPEG" || type === "Unknown")) {
                     base64 = canvas.toDataURL("image/jpeg", 0.75);
                 }
 

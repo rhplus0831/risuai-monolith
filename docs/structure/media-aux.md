@@ -40,7 +40,8 @@ aux-model selector, and playground tools.
 
 - `src/ts/media/index.ts`: the entry, naming its consumers. `src/ts/media/imageType.ts` `getImageType`;
   `src/ts/media/compressImage/compressImage.ts` `compressImage`; `src/ts/media/compressImage/lossyCompression.ts`
-  `doLossyCompression`, which rejects decode and canvas failures.
+  `doLossyCompression`, which rejects decode and canvas failures. JPEG detection accepts bytes after the end marker.
+  When canvas WebP encoding is unavailable, exports keep the PNG fallback for PNG, GIF and BMP to preserve transparency.
 
 ### Playground
 

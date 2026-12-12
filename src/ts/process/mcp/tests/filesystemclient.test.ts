@@ -361,6 +361,15 @@ describe("filesystem image reads", () => {
         expect(encode).toHaveBeenCalledExactlyOnceWith(bytes);
     });
 
+    it("returns the PNG fallback for a converted bitmap", async () => {
+        const png = Buffer.from("89504e470d0a1a0a", "hex");
+        vi.spyOn(compression, "doLossyCompression").mockResolvedValueOnce(png);
+        const { client } = await openClient({ "icon.bmp": new File(["BM"], "icon.bmp") });
+        expect(await client.callTool("fs_read_file", { path: "icon.bmp" })).toEqual([
+            { type: "image", mimeType: "image/png", data: png.toString("base64") },
+        ]);
+    });
+
     it.each([
         ["photo.HEIC", ""],
         ["photo.tif", "image/tiff"],

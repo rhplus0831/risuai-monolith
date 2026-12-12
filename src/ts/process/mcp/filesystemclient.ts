@@ -378,7 +378,7 @@ export class FileSystemClient extends MCPClientLike {
         const converted = await doLossyCompression(bytes);
         if (converted.byteLength > limit) throw new Error("Converted image exceeds the 5 MiB limit");
         const output = getImageType(converted);
-        if (output !== "WEBP" && output !== "JPEG") throw new Error("Unable to convert image");
+        if (output !== "WEBP" && output !== "JPEG" && output !== "PNG") throw new Error("Unable to convert image");
         return [{ type: "image", data: converted.toString("base64"), mimeType: `image/${output.toLowerCase()}` }];
     }
 

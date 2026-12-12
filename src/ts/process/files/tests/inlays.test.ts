@@ -819,7 +819,7 @@ describe("one-shot decode URLs", () => {
 
         test.each([
             ["png", png],
-            ["jpeg", Buffer.from("ffd8ffd9", "hex")],
+            ["jpeg", Buffer.from("ffd8ffd900", "hex")],
             ["webp", Buffer.from("RIFF\0\0\0\0WEBP")],
             ["gif", Buffer.from("GIF89a")],
             ["avif", Buffer.from("\0\0\0\0ftypavif")],
