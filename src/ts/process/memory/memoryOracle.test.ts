@@ -169,6 +169,7 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
 
@@ -556,10 +557,26 @@ describe("the tab's Voyage embedding processors", () => {
         ).toEqual([]);
         expect([...new Set(Object.values(localModels.models))]).toEqual(models);
         const embed = vi.spyOn(await import("../transformers"), "runEmbedding");
+        vi.stubGlobal("navigator", { gpu: {} });
         for (const [name, model] of Object.entries(localModels.models)) {
             await new HypaProcesser(name as keyof typeof localModels.models).getEmbeds("local");
             expect(embed).toHaveBeenLastCalledWith(["local"], model, name.endsWith("GPU") ? "webgpu" : "wasm");
         }
+    });
+
+    it("uses WASM for a synced GPU model without WebGPU, for both documents and queries", async () => {
+        voyageWorld("MiniLMGPU");
+        vi.stubGlobal("navigator", {});
+        const { HypaProcesser } = await import("./hypamemory");
+        const embed = vi.spyOn(await import("../transformers"), "runEmbedding");
+        const processor = new HypaProcesser();
+        await processor.addText(["document"]);
+        await processor.similaritySearch("question");
+        expect(embed.mock.calls).toEqual([
+            [["document"], "Xenova/all-MiniLM-L6-v2", "wasm"],
+            [["question"], "Xenova/all-MiniLM-L6-v2", "wasm"],
+        ]);
+        expect(processor.model).toBe("MiniLMGPU");
     });
 
     it("HypaProcessorV2 keeps a Voyage 4 query vector under its own key", async () => {

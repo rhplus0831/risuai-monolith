@@ -2565,6 +2565,7 @@ export const languageKorean = {
     textAreaTextSize: "입력창 글자 크기",
     sideBarSize: "사이드바 크기",
     embedding: "임베딩",
+    embeddingCpuFallback: "이 기기에서는 CPU",
     syntax: "구문",
     run: "실행",
     noMessage: "메시지를 입력해 대화를 시작해 보세요.",

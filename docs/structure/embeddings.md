@@ -42,6 +42,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ### UI
 
+- `src/lib/Setting/Pages/MemorySettings.svelte` keeps a synced GPU choice selected on devices without WebGPU and shows
+  the CPU fallback. `HypaProcesser.getEmbeds` uses the same model on WASM there, preserving the saved preference.
 - `src/lib/Playground/PlaygroundEmbedding.svelte`: ranks the playground draft with the tab's `HypaProcesser`. Its
   component contract covers credential navigation and draft retention.
 
@@ -52,8 +54,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 
 ## State
 
-- The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches). The
-  server's vectors are in the vector cache ([Embedding processors](#embedding-processors)).
+- The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches). If
+  Cache Storage is absent the tab can still load the model, without persisting the downloaded files. The server's
+  vectors are in the vector cache ([Embedding processors](#embedding-processors)).
 
 ## Coupling
 
@@ -111,6 +114,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
     requests.
   - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's extractor cache and recovery after
     failed model switches, with a stub pipeline.
+  - `src/ts/process/memory/memoryOracle.test.ts` and `src/lib/Setting/Pages/MemorySettings.structuredMemory.test.ts`
+    cover device selection with and without WebGPU.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/transformers.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/welcomeAndChatSettings.spec.ts` (custom embedding controls).

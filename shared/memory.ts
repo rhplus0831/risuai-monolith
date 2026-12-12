@@ -33,7 +33,8 @@ export type DisplayMode = (typeof DISPLAY_MODE)[keyof typeof DISPLAY_MODE];
 
 /**
  * The `hypaModel` values: the Transformers.js models (`localModels` in both embedding copies; a `GPU`
- * name runs on WebGPU in the tab), OpenAI, Voyage, and `custom` (`hypaCustomSettings`).
+ * name prefers WebGPU in the tab and uses WASM if the API is absent), OpenAI, Voyage, and `custom`
+ * (`hypaCustomSettings`).
  */
 export type HypaModel =
     | "custom"

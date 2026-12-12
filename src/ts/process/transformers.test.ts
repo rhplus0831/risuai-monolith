@@ -32,6 +32,17 @@ function extractor(value: number) {
 
 const mini = "Xenova/all-MiniLM-L6-v2";
 
+it("can load WASM embeddings without Cache Storage", async () => {
+    vi.stubGlobal("caches", undefined);
+    const { runEmbedding } = await import("./transformers");
+    pipeline.mockResolvedValueOnce(extractor(3));
+    await expect(runEmbedding(["local"], mini, "wasm")).resolves.toEqual([Float32Array.of(3)]);
+    const { env } = await import("@huggingface/transformers");
+    const url = "https://example.test/model";
+    await expect(env.customCache!.match(url)).resolves.toBeUndefined();
+    await expect(env.customCache!.put(url, new Response("model"))).resolves.toBeUndefined();
+});
+
 it.each([mini, "Xenova/bge-small-en-v1.5"] as const)(
     "loads and reuses %s on WASM after a failed WebGPU switch",
     async (model) => {

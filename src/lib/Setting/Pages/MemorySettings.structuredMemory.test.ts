@@ -107,6 +107,34 @@ afterEach(async () => {
     if (instance) await unmount(instance);
     target.remove();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
+
+it("shows the synced GPU embedding on a CPU-only tab without rewriting the selection", () => {
+    vi.stubGlobal("navigator", {});
+    settings.memoryTranslateMedia.hypaModel = "MiniLMGPU";
+    open();
+    const select = selectWith("MiniLM");
+    expect(select.value).toBe("MiniLMGPU");
+    expect(select.options[select.selectedIndex].disabled).toBe(true);
+    expect(select.options[select.selectedIndex].textContent).toContain("MiniLM L6 v2");
+    expect(select.options[select.selectedIndex].textContent).toContain("CPU");
+    expect(settings.memoryTranslateMedia.hypaModel).toBe("MiniLMGPU");
+    expect([...select.options].filter((option) => option.value.endsWith("GPU"))).toHaveLength(1);
+    change(select, "MiniLM");
+    expect(settings.memoryTranslateMedia.hypaModel).toBe("MiniLM");
+    expect([...select.options].some((option) => option.value.endsWith("GPU"))).toBe(false);
+});
+
+it("keeps the GPU options selectable on tabs with WebGPU", () => {
+    vi.stubGlobal("navigator", { gpu: {} });
+    settings.memoryTranslateMedia.hypaModel = "MiniLMGPU";
+    open();
+    const select = selectWith("MiniLM");
+    expect(select.value).toBe("MiniLMGPU");
+    expect(select.options[select.selectedIndex].disabled).toBe(false);
+    change(select, "nomicGPU");
+    expect(settings.memoryTranslateMedia.hypaModel).toBe("nomicGPU");
 });
 
 it("selects Structured Memory ahead of legacy flags, clears those flags on choice and preserves every chat's HypaV3 data", () => {

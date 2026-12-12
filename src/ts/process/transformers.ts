@@ -18,14 +18,13 @@ import type { OnnxModelFiles } from "../../../shared/settings.ts";
 
 /**
  * The tab's Transformers.js wrappers. Model files come from the mirror at `env.localModelPath` and are
- * kept in the Cache Storage `tfCache` (the package's own browser cache is off); an imported VITS model's
+ * kept in Cache Storage (`tfCache`) when available; an imported VITS model's
  * files are served from the tab's assets (`tfMap`, filled by `runVITS`). The server runs its own copy
  * of the models in a child process (`server/src/prompt/transformers.ts`) and shares no files with this.
  */
 
 /** The generation options of the text-generation pipeline; the package stopped exporting the type by name. */
 type TextGenerationConfig = NonNullable<Parameters<TextGenerationPipeline["_call"]>[1]>;
-let tfCache: Cache = null;
 let tfLoaded = false;
 let tfMap: { [key: string]: string } = {};
 async function initTransformers() {
@@ -33,7 +32,8 @@ async function initTransformers() {
         return;
     }
     const { env } = await import("@huggingface/transformers");
-    tfCache = await caches.open("tfCache");
+    // Cache Storage, like WebGPU, can be absent on a plain HTTP origin.
+    const tfCache = await globalThis.caches?.open("tfCache");
     env.localModelPath = "https://sv.risuai.xyz/transformers/";
     env.useBrowserCache = false;
     env.useFSCache = false;
@@ -41,7 +41,7 @@ async function initTransformers() {
     env.allowLocalModels = true;
     env.customCache = {
         put: async (url: URL | string, response: Response) => {
-            await tfCache.put(url, response);
+            await tfCache?.put(url, response);
         },
         match: async (url: URL | string) => {
             if (typeof url === "string") {
@@ -50,7 +50,7 @@ async function initTransformers() {
                     return new Response(asBuffer(await loadAsset(assetId)));
                 }
             }
-            return await tfCache.match(url);
+            return await tfCache?.match(url);
         },
     };
     tfLoaded = true;

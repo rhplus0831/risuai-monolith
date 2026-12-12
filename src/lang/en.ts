@@ -2685,6 +2685,7 @@ export const languageEnglish = {
     textAreaTextSize: "Input Area Text Size",
     sideBarSize: "Sidebar Size",
     embedding: "Embedding",
+    embeddingCpuFallback: "CPU on this device",
     syntax: "Syntax",
     run: "Run",
     noMessage: "Type something to start the chat.",

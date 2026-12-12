@@ -28,7 +28,7 @@ import {
 export type { HypaModel } from "../../../../shared/memory.ts";
 
 /**
- * The Transformers.js embedding models by `hypaModel` value; a `gpuModels` name runs on WebGPU. A new
+ * The Transformers.js embedding models by `hypaModel` value; a `gpuModels` name prefers WebGPU. A new
  * model also goes into the server's registry (`server/src/prompt/embeddings.ts`), the `EmbeddingModel`
  * union of `src/ts/process/transformers.ts`, and the settings and playground options.
  *
@@ -143,12 +143,9 @@ export class HypaProcesser {
         }
         if (Object.keys(localModels.models).includes(this.model)) {
             const inputs: string[] = Array.isArray(input) ? input : [input];
-            let results: Float32Array[] = await runEmbedding(
-                inputs,
-                localModels.models[this.model],
-                localModels.gpuModels.includes(this.model) ? "webgpu" : "wasm",
-            );
-            return results;
+            // The model choice syncs across devices. Both backends use the same q8 weights.
+            const useGPU = localModels.gpuModels.includes(this.model) && "gpu" in navigator && !!navigator.gpu;
+            return runEmbedding(inputs, localModels.models[this.model], useGPU ? "webgpu" : "wasm");
         }
         let gf = null;
         if (this.model === "custom") {
