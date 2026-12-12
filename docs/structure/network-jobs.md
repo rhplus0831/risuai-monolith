@@ -153,9 +153,11 @@ send asks another browser to start the send and provide those callbacks.
   `chatWindow` that installs as `"mismatch"` asks again, and `"busy"` waits for local work
   ([job hydration](chat-store.md#job-hydration)).
 - See `resyncAfterLocalWork` in `generationJobs.ts` for recovery after local work blocks job hydration.
-- `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. Handoff uses the current slot's `owned` bit
-  if an offer beats the create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence
-  cancellation by the confirmed job id.
+- `readChatGeneration` treats a 200 `null` or a legacy 404 as an idle slot. With acceptance off, a matching
+  [feed entry](live-updates.md#feed-connection) naming another creator rules out an untargeted absent offer without a
+  read. Handoff still checks the current slot's `owned` bit before claiming an unsaved job, since an offer can beat the
+  create acknowledgement. Stop of another tab's generation uses `stopChatGeneration` to fence cancellation by the
+  confirmed job id.
 - `handoff.ts` holds plugin work through `pluginsStarted` and takeover; the follow holds it through attach and, when
   needed, terminal application and late listeners.
 - While a plugin is withheld here, `handoff.ts` claims only offers of jobs this tab created (addressed to it, or
@@ -232,10 +234,13 @@ send asks another browser to start the send and provide those callbacks.
   no earlier uncertainty. Otherwise it shows the reason. While a plugin is withheld here it never falls back, whatever
   the preference, and the toast adds that this device did not send it. A marked send or `commandChanged` keeps its
   uncertainty. See `waitForHost` for relay status classification.
-- With a host result, the sender groups fresh notices in one toast and refreshes the chat through `readRecoveringChat`.
-  On failure it returns `loreStop` to the caller or shows fresh errors. It uses the "shown on the host" line only when
-  the host flags it and sends no errors. Reports are deduplicated within the command. A failed result and failed read
-  keep the request uncertain.
+- A successful host send reports its terminal `chatRevision` through `sendChat.onEnd`. The sender skips
+  `readRecoveringChat` when the feed is current and the loaded, idle chat holds that revision or a newer one of the same
+  incarnation through the tail. A missing revision, an older host, a pending change, Stop or an uncertain or failed
+  result keeps the recovery read.
+- With a host result, the sender groups fresh notices in one toast. On failure it returns `loreStop` to the caller or
+  shows fresh errors. It uses the "shown on the host" line only when the host flags it and sends no errors. Reports are
+  deduplicated within the command. A failed result and failed read keep the request uncertain.
 - Uncertain: an `uncertain` state, `forgotten`, a status of `unknownCommand`, a post or status read without an answer,
   `cancelled` without a Stop, or the host absent from presence for 60 s.
 - Stop after the post: the relay cancel (its answer is not read) and, at once, `sendChatOnServer` with the aborted

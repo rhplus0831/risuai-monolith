@@ -219,6 +219,19 @@ afterEach(async () => {
 });
 
 describe("remote host sends", () => {
+    it("reports the successful job's terminal chat revision through the local send", async () => {
+        const { runServerJob } = await import("../process/serverCommands");
+        const { sendChat } = await vi.importActual<typeof import("../process/index.svelte")>("../process/index.svelte");
+        const revision = `${EPOCH}:7:42`;
+        vi.mocked(runServerJob).mockResolvedValueOnce({
+            outcome: "started",
+            terminal: { type: "done", epoch: EPOCH, revision },
+        });
+        stubs.send.mockImplementationOnce(sendChat);
+        await deliver();
+        expect(reports().at(-1)).toMatchObject({ state: "done", result: { ok: true, chatRevision: revision } });
+    });
+
     it("passes Continue and in-place reroll fields from a command frame to the local send unchanged", async () => {
         for (const action of [
             { input: "", userMessageId: undefined, continue: true as const, continueMessageId: "last-reply" },

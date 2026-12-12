@@ -192,7 +192,13 @@ describe("sendChatOnServer", () => {
     it("posts a send with the input and its user message id after counting the send, without touching the target record", async () => {
         started(done({ messageId: "r1" }));
         const result = await send({ target: ref, input: "hi", userMessageId: "u1", continueMessageId: "ignored" });
-        expect(result).toEqual({ ok: true, outcome: "started", settled: true, result: undefined });
+        expect(result).toEqual({
+            ok: true,
+            outcome: "started",
+            settled: true,
+            result: undefined,
+            chatRevision: "e:1:2",
+        });
         const [char, target, request, options] = stubs.run.mock.calls[0];
         expect(char).toBe(stubs.db.characters[1]);
         expect(target).toEqual(ref);
@@ -353,6 +359,7 @@ describe("sendChatOnServer", () => {
             outcome: "replayed",
             settled: true,
             result: undefined,
+            chatRevision: "e:1:2",
         });
         stubs.run.mockResolvedValueOnce({
             outcome: "replayed",

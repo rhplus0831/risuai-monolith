@@ -10,15 +10,17 @@ import { language } from "src/lang";
 import { getBrowserName, getBrowserOSName } from "../platform";
 import { getResourceEpoch, ResourceRequestError } from "../storage/resourceClient";
 import { onWithheldChange, pluginsWithheldHere } from "../plugins/devicePlugins";
+import { foreignGeneration } from "../process/generationProgress.svelte";
 import { preference } from "./preference";
 
 /**
  * Device-local worker preferences, connected clients and epoch-scoped offers. The plugin runtime and the follow module
  * load only when an offer needs evaluation (`devicePlugins.ts`, which loads neither, says whether a plugin is withheld
- * here). Saved ids prove creation; unsaved offers require /current's owned
- * bit, since a preferred offer can beat the create response. Take a self-targeted offer, an own
- * absent job, or an untargeted foreign job with acceptance enabled; leave own preferred/requested
- * offers alone, as well as offers addressed to another client. While a plugin is withheld here, leave every offer
+ * here). Saved ids prove creation. A matching foreign feed entry can rule out an offer, but
+ * unsaved claims still check /current's owned bit since an offer can beat the create response.
+ * Take a self-targeted offer, an own absent job, or an untargeted foreign job with acceptance enabled.
+ * Leave own preferred/requested offers alone, as well as offers addressed to another client.
+ * While a plugin is withheld here, leave every offer
  * of a job this tab did not create, targeted at it or not (it would run that job without the plugin), and register
  * as no worker. Each offer object is evaluated once per acceptance revision, which turning acceptance on and a
  * change of the withheld plugins raise, except transient /current or claim failures get bounded retries with exponential
@@ -265,6 +267,11 @@ async function takeOffer(offer: HandoffOffer, revision: number): Promise<void> {
     if (offer.target !== self && offer.reason !== "absent" && !get(acceptHandoffs)) return;
     let own = jobs.savedGenerationJobIds().includes(offer.jobId);
     if (!own) {
+        if (!offer.target && !get(acceptHandoffs)) {
+            // The creator in generation progress is immutable even across a handoff.
+            const foreign = foreignGeneration(offer.characterId, offer.chatId, self);
+            if (foreign?.clientId && foreign.jobId === offer.jobId) return;
+        }
         const current = await jobs
             .readChatGeneration({ chaId: offer.characterId, chatId: offer.chatId })
             .catch(failedRequest);

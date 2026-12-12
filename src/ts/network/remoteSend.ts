@@ -9,8 +9,9 @@ import {
     type RemoteCommandStatusAnswer,
     type RemoteSendResult,
 } from "../../../shared/remoteCommands.ts";
-import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { parseRevisionToken, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
+import type { ChatRef } from "../storage/chatStore.svelte";
 import type { ServerSendArg, ServerSendResult } from "../process/serverGeneration";
 import { epochMismatch, getResourceEpoch, ResourceEpochMismatchError } from "../storage/resourceClient";
 import { connectedClients, hostTargets } from "./handoff";
@@ -415,6 +416,25 @@ export async function sendChatRemotely(arg: EligibleSend): Promise<ServerSendRes
     }
 }
 
+/** A current feed may already have installed the reply in this chat's full or tail view. */
+function holdsHostReply(chats: SendModules["chats"], ref: ChatRef, result: RemoteSendResult): boolean {
+    if (!result.ok || !result.settled || result.requestUncertain || !liveFeedCurrent()) return false;
+    const terminal = parseRevisionToken(result.chatRevision);
+    if (!terminal || terminal.epoch !== getResourceEpoch()) return false;
+    const held = parseRevisionToken(chats.heldChatRevision(ref));
+    return (
+        held !== null &&
+        held.epoch === terminal.epoch &&
+        held.seq === terminal.seq &&
+        held.revision >= terminal.revision &&
+        !!chats.findChat(ref) &&
+        !chats.chatWindow(ref)?.hasNewer &&
+        !chats.isChatKnownAbsent(ref) &&
+        !chats.isChatBehind(ref) &&
+        chats.chatHydrationHold(ref) === "none"
+    );
+}
+
 async function runRemoteSend(arg: EligibleSend): Promise<ServerSendResult> {
     const modules = await loadSend();
     const ref = arg.target ?? modules.chats.currentChatRef();
@@ -545,7 +565,9 @@ async function runRemoteSend(arg: EligibleSend): Promise<ServerSendResult> {
         };
         const notices = result.reports.filter((report) => report.kind === "notice" && fresh(report.text));
         if (notices.length) modules.alertToast(notices.map((report) => report.text).join("\n"));
-        const reconciled = await modules.readRecoveringChat(ref);
+        const reconciled =
+            (!end.uncertain && !arg.signal?.aborted && holdsHostReply(modules.chats, ref, result)) ||
+            (await modules.readRecoveringChat(ref));
         if (cancellation) {
             const resolved = await cancellation;
             if (resolved.settled) return resolved;
@@ -559,7 +581,7 @@ async function runRemoteSend(arg: EligibleSend): Promise<ServerSendResult> {
                 if (fresh(text)) modules.alertError(text);
             }
         }
-        const { reports, truncated, ...mapped } = result;
+        const { reports, truncated, chatRevision, ...mapped } = result;
         if (end.uncertain || (!result.ok && !reconciled))
             return { ...mapped, ok: false, settled: false, requestUncertain: true };
         return mapped;

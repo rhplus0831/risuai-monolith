@@ -100,6 +100,8 @@ export type RemoteSendResult = {
     outcome: "started" | "replayed" | "followed" | "refused" | "unknown";
     requestUncertain: boolean;
     reconciled?: boolean;
+    /** Successful job's terminal chat revision. Older hosts omit it. */
+    chatRevision?: string;
     blockedChats: { chaId: string; chatId: string }[];
     loreStop?: { lore: LoreBudgetStop; message: string };
     reports: SendReport[];

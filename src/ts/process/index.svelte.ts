@@ -41,6 +41,7 @@ type SendChatArg = ServerSendArg & {
         outcome: ServerSendResult["outcome"];
         requestUncertain: boolean;
         reconciled?: boolean;
+        chatRevision?: string;
         loreStop?: ServerSendResult["loreStop"];
         reportShownElsewhere?: true;
     }) => void;
@@ -154,6 +155,7 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
             outcome,
             requestUncertain,
             reconciled,
+            chatRevision,
             loreStop,
             reportShownElsewhere,
         } = await (remote ? sendChatRemotely(sendArg) : sendChatOnServer(localArg));
@@ -167,6 +169,7 @@ async function runSend(arg: SendChatArg): Promise<{ ok: boolean; result?: unknow
             outcome,
             requestUncertain: requestUncertain ?? !settled,
             ...(reconciled !== undefined ? { reconciled } : {}),
+            ...(chatRevision ? { chatRevision } : {}),
             ...(loreStop ? { loreStop } : {}),
             ...(reportShownElsewhere ? { reportShownElsewhere } : {}),
         });

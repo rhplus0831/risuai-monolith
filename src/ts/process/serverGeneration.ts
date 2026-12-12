@@ -77,6 +77,8 @@ export type ServerSendResult = {
     requestUncertain?: boolean;
     /** Whether the chat read for a replay without a usable owner terminal succeeded. */
     reconciled?: boolean;
+    /** A successful send's terminal chat revision, for reconciliation by a remote sender. */
+    chatRevision?: string;
     result?: unknown;
     /** An existing follow actually submitted the job's error for display on this tab. */
     reportShownElsewhere?: true;
@@ -230,5 +232,13 @@ async function sendPinned(
             ...(loreStop ? { loreStop } : {}),
         };
     }
-    return { ok: !terminal.stopped, outcome, settled: true, result: terminal.result };
+    return {
+        ok: !terminal.stopped,
+        outcome,
+        settled: true,
+        result: terminal.result,
+        ...(!terminal.stopped && !arg.preview && !arg.previewPrompt && terminal.revision
+            ? { chatRevision: terminal.revision }
+            : {}),
+    };
 }

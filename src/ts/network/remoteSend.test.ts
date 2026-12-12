@@ -768,6 +768,63 @@ it("leaves a failed done unsettled if its chat read cannot be adopted", async ()
     expect(stubs.local).not.toHaveBeenCalled();
 });
 
+it("skips a recovery read only for a current mirror covering the host's successful job", async () => {
+    const feed = await import("./eventFeed");
+    const chats = await import("../storage/chatStore.svelte");
+    const current = vi.spyOn(feed, "liveFeedCurrent").mockReturnValue(true);
+    const held = vi.spyOn(chats, "heldChatRevision").mockReturnValue(`${EPOCH}:7:42`);
+    vi.spyOn(chats, "findChat").mockReturnValue({
+        id: target.chatId,
+        name: "Chat",
+        note: "",
+        localLore: [],
+        message: [],
+    });
+    const behind = vi.spyOn(chats, "isChatBehind").mockReturnValue(false);
+    const window = vi.spyOn(chats, "chatWindow");
+    const tail = {
+        startIndex: 1,
+        totalMessages: 2,
+        hasOlder: true,
+        hasNewer: false,
+        omittedMeta: [],
+        memoCount: 0,
+        oocCount: 0,
+    };
+    const chatRevision = `${EPOCH}:7:42`;
+    postAnswer = () => Response.json(state("done", { ...success, chatRevision }));
+    await ended(start(), true, endSuccess);
+    held.mockReturnValue(`${EPOCH}:7:43`);
+    window.mockReturnValue(tail);
+    await ended(start(), true, endSuccess);
+    expect(stubs.read).not.toHaveBeenCalled();
+    expect(stubs.unpin).toHaveBeenCalledTimes(2);
+
+    async function checkRecovery() {
+        stubs.read.mockClear();
+        await ended(start(), true, endSuccess);
+        expect(stubs.read).toHaveBeenCalledExactlyOnceWith(target);
+    }
+    for (const revision of [`${EPOCH}:7:41`, `${EPOCH}:8:1`, "22222222-2222-4333-8444-555555555555:7:42", "invalid"]) {
+        held.mockReturnValue(revision);
+        await checkRecovery();
+    }
+    held.mockReturnValue(chatRevision);
+    window.mockReturnValueOnce({ ...tail, hasNewer: true, totalMessages: 3 });
+    await checkRecovery();
+    vi.spyOn(chats, "chatHydrationHold").mockReturnValueOnce("saving");
+    await checkRecovery();
+    behind.mockReturnValueOnce(true);
+    await checkRecovery();
+    current.mockReturnValue(false);
+    await checkRecovery();
+    current.mockReturnValue(true);
+    for (const chatRevision of [undefined, "invalid"]) {
+        postAnswer = () => Response.json(state("done", { ...success, chatRevision }));
+        await checkRecovery();
+    }
+});
+
 it("shows successful done notices together and awaits the chat read without making a failed read uncertain", async () => {
     for (const fallback of [false, true])
         for (const adopted of [false, true]) {

@@ -228,6 +228,26 @@ it("takes only eligible offers after plugins start, including own absent jobs an
     }
 });
 
+it("skips repeated lookups for an absent foreign job while acceptance is off and rechecks on opt-in", async () => {
+    const { replaceGenerations } = await import("../process/generationProgress.svelte");
+    const candidate = offer("foreign", { reason: "absent" });
+    const progress = { ...candidate, kind: "send", clientId: "other", startedAt: 1, at: 2 };
+    replaceGenerations([progress]);
+    handoff.receiveHandoffOffer(candidate);
+    await settleOffers();
+    for (let i = 0; i < 2; i++) {
+        handoff.replaceHandoffOffers([{ ...candidate }]);
+        replaceGenerations([{ ...progress }]);
+        await settleOffers();
+    }
+    expect(stubs.current).not.toHaveBeenCalled();
+    expect(stubs.takeover).not.toHaveBeenCalled();
+    handoff.acceptHandoffs.set(true);
+    await settleOffers();
+    expect(stubs.current).toHaveBeenCalledExactlyOnceWith({ chaId: "character", chatId: "foreign" });
+    expect(stubs.takeover).toHaveBeenCalledExactlyOnceWith("foreign");
+});
+
 it("automatically claims a self-targeted offer after a transient lookup failure and one-second backoff", async () => {
     const { ResourceRequestError } = await import("../storage/resourceClient");
     stubs.current.mockRejectedValueOnce(new ResourceRequestError(503, "Service unavailable"));
