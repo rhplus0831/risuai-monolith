@@ -18,6 +18,7 @@ import {
     bytes,
     missingChatBase,
     page,
+    fact,
     event,
     answer,
     server,
@@ -918,6 +919,7 @@ it("imports readable files with individual refusals and leaves every occupied or
         { pages: [{ ...page("trash"), trashedAt: 1 }] },
         { events: [event("occupied")] },
         { threads: [{ id: "occupied", title: "Return", state: "open" as const, who: [] }] },
+        { facts: [fact("occupied")] },
         { runs: [run("occupied", "recorded")] },
         null,
     ]) {

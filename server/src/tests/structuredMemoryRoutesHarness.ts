@@ -1,12 +1,11 @@
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
-import { memoryChapterMark } from "../../../shared/structuredMemory.ts";
+import { MEMORY_RECORD_KINDS, memoryChapterMark } from "../../../shared/structuredMemory.ts";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { Chat } from "../../../shared/database.ts";
-import type { MemoryEvent, MemoryPage, MemoryRun } from "../../../shared/structuredMemory.ts";
+import type { MemoryEvent, MemoryFact, MemoryPage, MemoryRun } from "../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
-import { memoryKinds } from "./memoryFixtures.ts";
 import { createResourceTestClient, type TestServerOptions } from "./testSupport.ts";
 
 export const cleanups: (() => void | Promise<void>)[] = [];
@@ -26,6 +25,17 @@ export const page = (id: string, body = "문 😀"): MemoryPage => ({
     sections: [{ heading: "Facts", body, provenance: [], sources: [], locked: false, updatedAt: 1 }],
     links: [],
     history: [],
+});
+export const fact = (id: string): MemoryFact => ({
+    id,
+    fact: "The gate opens at dusk.",
+    visibility: "common",
+    holders: [],
+    quote: "",
+    provenance: [],
+    sources: [],
+    locked: false,
+    updatedAt: 1,
 });
 export const event = (id: string, summary = "Event body"): MemoryEvent => ({
     id,
@@ -94,7 +104,7 @@ export function memorySnapshot(s: Awaited<ReturnType<typeof server>>, id: string
     return {
         contents,
         records: Object.fromEntries(
-            memoryKinds.map((kind) => [
+            MEMORY_RECORD_KINDS.map((kind) => [
                 kind,
                 contents[kind].map(
                     ({ id: recordId }) => s.store.memory.readRecord(characterId, id, kind, recordId)!.data,

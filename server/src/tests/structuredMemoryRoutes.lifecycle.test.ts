@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { DatabaseSync } from "node:sqlite";
 import {
     ADOPTED_WRITER_RUN,
+    MEMORY_RECORD_KINDS,
     isSealedHypaV3Data,
     reconcileMemoryEvents,
     writerPaused,
@@ -21,7 +22,7 @@ import type { MemoryEvent, MemoryPage, MemoryThread } from "../../../shared/stru
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { changeSection, newScenePage, type PageChanges } from "../prompt/memory/structured/pages.ts";
-import { memoryKinds, writeMemory } from "./memoryFixtures.ts";
+import { writeMemory } from "./memoryFixtures.ts";
 import { allowListenerOrigin } from "./testSupport.ts";
 import {
     cleanups,
@@ -31,6 +32,7 @@ import {
     missingChatBase,
     chat,
     page,
+    fact,
     event,
     chapter,
     answer,
@@ -176,21 +178,7 @@ it("writes nothing when adoption finds an existing page, event, thread, or fact"
         { pages: [page("existing")] },
         { events: [event("existing")] },
         { threads: [{ id: "existing", title: "Return", who: [], state: "open" as const }] },
-        {
-            facts: [
-                {
-                    id: "existing",
-                    fact: "The gate opens at dusk.",
-                    visibility: "common" as const,
-                    holders: [],
-                    quote: "",
-                    provenance: [],
-                    sources: [],
-                    locked: false,
-                    updatedAt: 1,
-                },
-            ],
-        },
+        { facts: [fact("existing")] },
     ]) {
         const s = await server();
         storeAdoptionChat(s, { summaries: [{ text: "Adoptable.", chatMemos: ["m0", "m1"], isImportant: false }] });
@@ -512,7 +500,7 @@ it("rolls back records and chapters when a chapter insert fails and commits both
     const original = chapter(early);
     s.store.memory.chapters.add(characterId, "other", s.epoch, original);
     const before = memorySnapshot(s, chatId);
-    expect(before.records).toEqual({ pages: [], events: [], threads: [], runs: [] });
+    expect(before.records).toEqual({ pages: [], events: [], threads: [], facts: [], runs: [] });
     const inherit = () => s.json(`${base}/inherit`, { sourceChatId: "other" });
     const listChapters = async () => answer(await s.request(`${base}/chapters`));
     const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
@@ -534,6 +522,7 @@ it("rolls back records and chapters when a chapter insert fails and commits both
         pages: [expect.objectContaining({ id: s.p.id })],
         events: [{ ...early, createdRevision: 1 }],
         threads: [{ id: "promise", title: "Return", who: ["gate"], state: "open", openedBy: "early" }],
+        facts: [],
         runs: [],
     });
     const copied = await listChapters();
@@ -543,12 +532,13 @@ it("rolls back records and chapters when a chapter insert fails and commits both
     expect(await listChapters()).toEqual(copied);
 });
 
-it.each(memoryKinds)("writes nothing when the destination already holds only a %s row", async (kind) => {
+it.each(MEMORY_RECORD_KINDS)("writes nothing when the destination already holds only a %s row", async (kind) => {
     const s = await inheritanceServer(true);
     const records = {
         pages: [page("existing")],
         events: [event("existing")],
         threads: [{ id: "existing", title: "Existing", who: [], state: "paused" as const }],
+        facts: [fact("existing")],
         runs: [run("existing")],
     };
     s.write({ [kind]: records[kind] });
@@ -855,12 +845,14 @@ it("restores only empty chats, never writes supplied runs, and refuses malformed
     expect(memorySnapshot(s, chatId).records).toEqual({
         ...records,
         events: [{ ...event("e"), createdRevision: 1, keptState: "kept" }],
+        facts: [],
         runs: [],
     });
     for (const existing of [
         { pages: [page("existing")] },
         { events: [event("existing")] },
         { threads: [records.threads[0]] },
+        { facts: [fact("existing")] },
         { runs: [run("existing")] },
     ]) {
         const occupied = await server();
