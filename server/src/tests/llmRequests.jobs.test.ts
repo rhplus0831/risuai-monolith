@@ -20,7 +20,7 @@ import {
 } from "../llm/requests.ts";
 import type { requestDataResponse } from "../llm/request.ts";
 import { messages } from "../llm/messages.ts";
-import { requestChatDataOuter } from "../llm/outer.ts";
+import { collectStreamingText, requestChatDataOuter } from "../llm/outer.ts";
 import { loadRequestDb, tokenScopeFor } from "../llm/settings.ts";
 import { watchFirstByte } from "../llm/transport.ts";
 import { LuaRunEndedError } from "../lua/runEnded.ts";
@@ -69,9 +69,18 @@ describe("a job's in-process request (runInJob)", () => {
             const { spec } = jobSpec(records, { streaming });
             const { registry, calls } = harness(records, (_call, index) => {
                 if (index === 0) throw new TypeError("fetch failed");
-                const answer = { candidates: [{ content: { parts: [{ text: "done" }] } }] };
-                if (!streaming) return json(answer);
-                return sse([JSON.stringify(format === LLMFormat.Anthropic ? { type: "message_stop" } : answer)]);
+                if (format === LLMFormat.Anthropic) {
+                    return sse([
+                        JSON.stringify({
+                            type: "content_block_delta",
+                            delta: { type: "text_delta", text: "Claude reply" },
+                        }),
+                        JSON.stringify({ type: "message_stop" }),
+                    ]);
+                }
+                const text = streaming ? "Gemini stream" : "Gemini buffered";
+                const answer = { candidates: [{ content: { parts: [{ text }] } }] };
+                return streaming ? sse([JSON.stringify(answer)]) : json(answer);
             });
             const reportRetry = vi.fn();
             try {
@@ -84,7 +93,13 @@ describe("a job's in-process request (runInJob)", () => {
                 expect(calls).toHaveLength(2);
                 expect(reportRetry).toHaveBeenCalledTimes(1);
                 expect(response.type).toBe(streaming ? "streaming" : "success");
-                if (response.type === "streaming") await response.result.cancel();
+                if (response.type === "streaming") {
+                    expect(await collectStreamingText(response.result)).toBe(
+                        format === LLMFormat.Anthropic ? "Claude reply" : "Gemini stream",
+                    );
+                } else {
+                    expect(response.result).toBe("Gemini buffered");
+                }
                 expect(registry.liveCount()).toBe(0);
             } finally {
                 await registry.dispose();
