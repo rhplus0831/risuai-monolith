@@ -23,7 +23,6 @@ type Fixture = {
     messagesAfter: number | null;
     generatingKeys: string[];
     definitionsText: string;
-    characterType: "character" | "group";
 };
 
 const mocks = vi.hoisted(() => ({
@@ -67,10 +66,6 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
         setChatMeta: mocks.setChatMeta,
     }),
 );
-vi.mock("src/ts/storage/characterStore.svelte", () => ({
-    characterList: () => [{ chaId: "character", type: mocks.fixture!.characterType, name: "Mira" }],
-    selectedCharacter: () => undefined,
-}));
 vi.mock("src/ts/storage/resourceSync.svelte", async () =>
     (await import("src/ts/tests/bootMocks")).createBootMock("resourceSync"),
 );
@@ -100,17 +95,21 @@ let fixture: Fixture;
 let instance: ReturnType<typeof mount> | undefined;
 const releases: (() => void)[] = [];
 
-beforeEach(() => {
-    vi.clearAllMocks();
-    localStorage.clear();
+function installPanelDatabase(type: "character" | "group" = "character") {
     installFlatDatabase({
         botPresets: [
             { id: "tab-preset", name: "Tab preset", oocToggles: { wrong: "1" } },
             { id: "display-preset", name: "Display preset" },
             { id: "other-preset", name: "Other preset" },
         ],
-        characters: [],
+        characters: [{ chaId: ref.chaId, type, name: "Mira" }],
     });
+}
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    installPanelDatabase();
     mocks.setChatMeta.mockImplementation((_ref, set, unset = []) => {
         Object.assign(fixture.chat, set);
         for (const key of unset) delete fixture.chat[key as keyof Chat];
@@ -185,7 +184,6 @@ beforeEach(() => {
         messagesAfter: 12,
         generatingKeys: [],
         definitionsText: "",
-        characterType: "character",
     });
     mocks.fixture = fixture;
     closeOocPanel();
@@ -536,7 +534,7 @@ it.each([
 );
 
 it("hides toggle settings and suggestions for group chats", () => {
-    fixture.characterType = "group";
+    installPanelDatabase("group");
     fixture.definitionsText = "ooc=OOC mode";
     render();
     expect(settingsButton()).toBeNull();
