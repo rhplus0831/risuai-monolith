@@ -95,7 +95,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     hasher: vi.fn(async () => ""),
     risuChatParser: vi.fn((text: string) => text),
     risuChatParserScoped: vi.fn((text: string) => text),
-    risuEscape: vi.fn((text: string) => text),
     risuUnescape: vi.fn((text: string) => text),
 }));
 

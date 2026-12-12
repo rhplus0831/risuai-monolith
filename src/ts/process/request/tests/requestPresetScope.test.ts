@@ -11,7 +11,7 @@ const stubs = vi.hoisted(() => ({
     readRefs: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     getTools: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
     getModelInfo: vi.fn<(id: string, scope?: unknown, profile?: unknown) => unknown>(),
-    requestServer: vi.fn(),
+    requestServer: vi.fn<typeof import("../transport").requestServer>(),
     hooks: {
         replacerbeforeRequest: new Set<(formated: unknown, mode: string) => Promise<unknown>>(),
         replacerafterRequest: new Set<(result: string, mode: string) => Promise<string>>(),
@@ -35,9 +35,9 @@ vi.mock("src/ts/plugins/apiV3/pluginContext", () => ({
     invokeHook: async (fn: (...args: unknown[]) => unknown, _context: unknown, ...args: unknown[]) => fn(...args),
 }));
 vi.mock("src/ts/parser/parser.svelte", async () => {
-    // The parser re-exports these functions; keep escaping real while stubbing chat parsing.
-    const { risuEscape, risuUnescape } = await import("../../../../../shared/cbs/evaluator.ts");
-    return { risuEscape, risuUnescape, risuChatParser: (text: string) => text };
+    // Exercise the prompt decoder while stubbing chat parsing.
+    const { risuUnescape } = await import("../../../../../shared/cbs/evaluator.ts");
+    return { risuUnescape, risuChatParser: (text: string) => text };
 });
 vi.mock("src/ts/process/transformers", () => ({ runTransformers: vi.fn() }));
 vi.mock("src/ts/process/templates/chatTemplate", () => ({ applyChatTemplate: vi.fn() }));
@@ -184,27 +184,36 @@ describe("the tab reformater", () => {
     });
 });
 
-describe("an escape request in the tab", () => {
-    it("disables both streaming flags at the transport even with forceStreaming and escapes its success", async () => {
+const requestIds = () => ({ presetId: "pp-1", modelPresetId: "mp-1", personaId: "p1" });
+
+describe("tab request text and streaming", () => {
+    it("unescapes the prompt without changing the caller's messages and passes a buffered reply to the replacer literally", async () => {
         stubs.getModelInfo.mockReturnValue({
             id: "custom",
             format: LLMFormat.OpenAICompatible,
             flags: [LLMFlags.hasFullSystemPrompt],
             tokenizer: 0,
         });
+        const escaped = "\uE9B8\uE9B8user\uE9B9\uE9B9 \uE9BAhello\uE9BB";
+        const formated = [{ role: "user" as const, content: escaped }];
         stubs.requestServer.mockResolvedValueOnce({ type: "success", result: "{{user}} (hello)" });
+        const after = vi.fn(async (text: string) => text.replace("(hello)", "replaced"));
+        stubs.hooks.replacerafterRequest.add(after);
 
-        expect(
-            await requestChatData(argOf({ escape: true, forceStreaming: true, useStreaming: true }), "model"),
-        ).toEqual({ type: "success", result: "\uE9B8\uE9B8user\uE9B9\uE9B9 \uE9BAhello\uE9BB" });
+        expect(await requestChatData({ formated, bias: {}, useStreaming: true }, "model")).toEqual({
+            type: "success",
+            result: "{{user}} replaced",
+        });
+        expect(formated[0].content).toBe(escaped);
         expect(stubs.requestServer).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ forceStreaming: false, useStreaming: false }),
+            expect.objectContaining({ formated: [{ role: "user", content: "{{user}} (hello)" }], useStreaming: true }),
             "model",
             null,
         );
+        expect(after).toHaveBeenCalledExactlyOnceWith("{{user}} (hello)", "model");
     });
 
-    it("buffers a plugin stream to its last snapshot and escapes before applying after-request replacers", async () => {
+    it("returns cumulative plugin snapshots without applying after-request replacers even for a buffered caller", async () => {
         stubs.hooks.providers.set("prov-1", async () => ({
             success: true,
             content: new ReadableStream<string>({
@@ -215,19 +224,20 @@ describe("an escape request in the tab", () => {
                 },
             }),
         }));
-        stubs.hooks.replacerafterRequest.add(async (text) => text.replace("\uE9BAhello\uE9BB", "replaced"));
+        const after = vi.fn(async (text: string) => text.replace("(hello)", "replaced"));
+        stubs.hooks.replacerafterRequest.add(after);
 
-        const passthrough = await requestChatData(argOf(), "model");
-        expect(passthrough.type).toBe("streaming");
-        if (passthrough.type === "streaming") {
-            await passthrough.result.cancel();
-        }
-
-        expect(await requestChatData(argOf({ escape: true }), "model")).toEqual({
-            type: "success",
-            result: "\uE9B8\uE9B8user\uE9B9\uE9B9 replaced",
-            model: "custom",
-        });
+        const response = await requestChatData(
+            { formated: [], bias: {}, requestIds: requestIds(), useStreaming: false },
+            "model",
+        );
+        expect(response).toMatchObject({ type: "streaming", model: "custom" });
+        if (response.type !== "streaming") throw new Error("Expected a plugin stream");
+        const reader = response.result.getReader();
+        expect(await reader.read()).toEqual({ done: false, value: { "0": "{{user}} " } });
+        expect(await reader.read()).toEqual({ done: false, value: { "0": "{{user}} (hello)" } });
+        expect((await reader.read()).done).toBe(true);
+        expect(after).not.toHaveBeenCalled();
     });
 });
 
@@ -422,7 +432,6 @@ describe("a tab-run request's captured presets", () => {
 // the ids a chatless request would read (`requestIds`), and a request may name the profile it runs
 // on (`profileId`) instead of its mode's slot.
 describe("a chatless request's captured ids and named profile", () => {
-    const requestIds = () => ({ presetId: "pp-1", modelPresetId: "mp-1", personaId: "p1" });
     const chatless = (extra: Record<string, unknown> = {}) =>
         ({
             formated: [{ role: "user", content: "hi" }],

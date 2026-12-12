@@ -208,7 +208,6 @@ export function createBootMock<K extends keyof BootModules>(
             risuChatParserForDisplay: vi.fn<BootModules["parser"]["risuChatParserForDisplay"]>(),
             risuChatParserScoped: vi.fn<BootModules["parser"]["risuChatParserScoped"]>(),
             applyMarkdownToNode: vi.fn<BootModules["parser"]["applyMarkdownToNode"]>(),
-            risuEscape: vi.fn<BootModules["parser"]["risuEscape"]>(),
             risuUnescape: vi.fn<BootModules["parser"]["risuUnescape"]>(),
             assetRegex: /assets\/[^\s]+/g,
         },

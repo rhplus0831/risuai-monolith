@@ -82,19 +82,8 @@ vi.mock("src/ts/network/generationJobs", async () =>
 );
 vi.mock("src/ts/parser/parser.svelte", () => ({
     risuChatParserScoped: stubs.parserScoped,
-    risuEscape: (text: string) => text,
     risuUnescape: (text: string) => text,
 }));
-vi.mock("src/ts/plugins/apiV3/pluginContext", async () => {
-    // The capture is the real display rule over the real records and selection: the chat's bound ids
-    // where they exist, else the selected ones.
-    const { chatDisplayIds } = await import("src/ts/storage/chatBinding.svelte");
-    return {
-        invokeHook: async (fn: (...args: unknown[]) => unknown, _context: unknown, ...args: unknown[]) => fn(...args),
-        capturePluginContext: (chatRef: { chaId: string; chatId: string } | null) =>
-            chatRef ? { chatRef, ...chatDisplayIds(chatRef) } : undefined,
-    };
-});
 vi.mock("src/ts/plugins/pluginHooks", () => ({
     pluginHooks: {
         providerOptions: new Map([["legacy", { tokenizer: "llama" }]]),
@@ -144,7 +133,8 @@ import { activeMainProfile } from "src/ts/storage/settingsViews.svelte";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../../shared/presets";
 import { dynamicModelOf } from "../../../../../shared/llm/models";
 import { requestServer, requestServerOoc } from "../transport";
-import { requestChatData } from "../request";
+import { requestChatData, requestChatDataMain } from "../request";
+import type { PluginCallContext } from "src/ts/plugins/apiV3/pluginContext";
 import { chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
 import {
     acceptRemoteChat,
@@ -394,7 +384,7 @@ describe("the request body", () => {
         const read = vi.spyOn(JSON, "parse");
         let writes: number, reads: number;
         try {
-            await requestServer({ ...baseArg(), formated: [message], chatRef }, "model", null);
+            await requestChatDataMain({ ...baseArg(), formated: [message], chatRef }, "model");
             writes = write.mock.results.filter(
                 ({ value }) => typeof value === "string" && value.includes(content),
             ).length;
@@ -424,7 +414,6 @@ describe("the request body", () => {
             ...baseArg(),
             temperature: 0.5,
             staticModel: "",
-            chatRef: { chaId: "char-9", chatId: "chat-9" },
             currentChar: { chaId: "speaker-1" },
             pluginContext: {
                 chatRef: { chaId: "char-9", chatId: "chat-9" },
@@ -433,9 +422,9 @@ describe("the request body", () => {
                 personaId: "persona-ctx",
             },
             tools,
-            escape: true,
+            blockPlugins: true,
         };
-        const pending = requestServer(arg as never, "submodel", null);
+        const pending = requestServer(arg, "submodel", null);
         expect(stubs.fetch).not.toHaveBeenCalled();
         // The selection moves and the caller mutates its inputs while the save flushes.
         selectPreset("preset-2");
@@ -494,9 +483,13 @@ describe("the request body", () => {
             requestServer(
                 {
                     ...baseArg(),
-                    chatRef: { chaId: "char-9", chatId: "chat-9" },
-                    pluginContext: { chatRef: { chaId: "char-9", chatId: "chat-9" }, presetId, modelPresetId },
-                } as never,
+                    pluginContext: {
+                        chatRef: { chaId: "char-9", chatId: "chat-9" },
+                        presetId,
+                        modelPresetId,
+                        personaId: "persona-1",
+                    },
+                },
                 "model",
                 null,
             );
@@ -651,8 +644,8 @@ describe("the request body", () => {
         const chatRef = { chaId: "char-9", chatId: "chat-9" };
         const context = { chatRef, presetId: "preset-ctx", modelPresetId: "model-ctx", personaId: "persona-ctx" };
         const channelCall = { jobId: "job-1", callbackId: "cb-1" };
-        const send = (pluginContext: unknown) =>
-            requestServer({ ...baseArg(), chatRef, pluginContext } as never, "model", null);
+        const send = (pluginContext: PluginCallContext) =>
+            requestServer({ ...baseArg(), pluginContext }, "model", null);
         expect(await send({ ...context, channelCall })).toEqual({ type: "success", result: "ok" });
         expect(postedBody().channelCall).toEqual(channelCall);
         expect(postedBody().context).toMatchObject({ presetId: "preset-ctx", modelPresetId: "model-ctx" });
@@ -661,7 +654,11 @@ describe("the request body", () => {
         expect(await send(context)).toEqual({ type: "success", result: "ok" });
         expect(postedBody()).not.toHaveProperty("channelCall");
         stubs.fetch.mockClear();
-        expect(await send(undefined)).toEqual({ type: "success", result: "ok" });
+        expect(await requestChatDataMain({ ...baseArg(), chatRef }, "model")).toEqual({
+            type: "success",
+            result: "ok",
+        });
+        expect(postedBody().arg.chatRef).toEqual(chatRef);
         expect(postedBody()).not.toHaveProperty("channelCall");
     });
 
@@ -735,14 +732,13 @@ describe("the request body", () => {
         await requestServer(
             {
                 ...baseArg(),
-                chatRef: { chaId: "char-9", chatId: "chat-9" },
                 pluginContext: {
                     chatRef: { chaId: "char-9", chatId: "chat-9" },
                     presetId: "preset-1",
                     modelPresetId: "preset-2",
                     personaId: "persona-1",
                 },
-            } as never,
+            },
             "model",
             null,
         );
@@ -792,7 +788,7 @@ describe("the request body", () => {
 
     // A chat's request names the chat's own binding and runs only while that binding is complete; the
     // server's 409s map to the same localized text and are not retried.
-    it("names the chat's binding for a chat request without a context, and refuses an incomplete binding before the flush", async () => {
+    it("captures the chat binding at dispatch and refuses an incomplete binding before the flush", async () => {
         createChat("char-9", {
             id: "chat-bound",
             name: "Bound",
@@ -806,7 +802,7 @@ describe("the request body", () => {
         createChat("char-9", { id: "chat-loose", name: "Loose", note: "", localLore: [], message: [] } as never);
         stubs.selected.bound = { id: "bound-1" };
         const bound = { chaId: "char-9", chatId: "chat-bound" };
-        expect(await requestServer({ ...baseArg(), chatRef: bound } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: bound }, "model")).toEqual({
             type: "success",
             result: "ok",
         });
@@ -821,7 +817,7 @@ describe("the request body", () => {
         expect(body.arg.chatRef).toEqual(bound);
         // The server sees a context-only chat as the request's chat too.
         const context = { chatRef: bound, presetId: "preset-ctx", modelPresetId: "model-ctx", personaId: "persona-2" };
-        expect(await requestServer({ ...baseArg(), pluginContext: context } as never, "model", null)).toEqual({
+        expect(await requestServer({ ...baseArg(), pluginContext: context }, "model", null)).toEqual({
             type: "success",
             result: "ok",
         });
@@ -832,7 +828,7 @@ describe("the request body", () => {
         stubs.flush.mockClear();
         stubs.fetch.mockClear();
         const loose = { chaId: "char-9", chatId: "chat-loose" };
-        expect(await requestServer({ ...baseArg(), chatRef: loose } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: loose }, "model")).toEqual({
             type: "fail",
             noRetry: true,
             result: [
@@ -860,7 +856,7 @@ describe("the request body", () => {
                 { status: 409 },
             ),
         );
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             noRetry: true,
             result: `${language.chatBinding.refused}\n${language.chatBinding.fields.personaId}: ${language.chatBinding.gone}`,
@@ -885,7 +881,7 @@ describe("the request body", () => {
             ),
         }));
         stubs.fetch.mockResolvedValueOnce(Response.json({ error: "chatBindingMismatch" }, { status: 409 }));
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             noRetry: true,
             result: language.chatBinding.mismatch,
@@ -893,7 +889,7 @@ describe("the request body", () => {
         await flushTick();
         expect(chatRead()).toHaveLength(1);
         expect(findChat(chat9)?.bindedPersona).toBe("persona-2");
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "success",
             result: "ok",
         });
@@ -906,7 +902,7 @@ describe("the request body", () => {
         const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
         stubs.readRefs.mockRejectedValueOnce(new Error("offline"));
         stubs.fetch.mockResolvedValueOnce(Response.json({ error: "chatBindingMismatch" }, { status: 409 }));
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             noRetry: true,
             result: language.chatBinding.mismatch,
@@ -920,7 +916,7 @@ describe("the request body", () => {
         stubs.fetch.mockResolvedValueOnce(
             Response.json({ error: "The chat this request is for no longer exists" }, { status: 404 }),
         );
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             noRetry: true,
             result: "The chat this request is for no longer exists",
@@ -928,7 +924,7 @@ describe("the request body", () => {
         // The context's chat is the request's chat for the 404 too.
         const context = { chatRef: chat9, presetId: "preset-1", modelPresetId: "preset-1", personaId: "persona-1" };
         stubs.fetch.mockResolvedValueOnce(Response.json({ error: "gone" }, { status: 404 }));
-        expect(await requestServer({ ...baseArg(), pluginContext: context } as never, "model", null)).toEqual({
+        expect(await requestServer({ ...baseArg(), pluginContext: context }, "model", null)).toEqual({
             type: "fail",
             noRetry: true,
             result: "gone",
@@ -1324,7 +1320,7 @@ describe("the callbacks", () => {
                 success,
             ]),
         );
-        await requestServer({ ...baseArg(), chatRef: { chaId: "char-9", chatId: "chat-9" } } as never, "model", null);
+        await requestChatDataMain({ ...baseArg(), chatRef: { chaId: "char-9", chatId: "chat-9" } }, "model");
         await flushTick();
         await flushTick();
         const scope = { presetId: "preset-1", modelPresetId: "preset-1", personaId: "persona-1" };
@@ -1651,7 +1647,7 @@ describe("the request's chats", () => {
         // As on the server, the result follows the callbacks' answers.
         const controlled = controlledResponse();
         stubs.fetch.mockResolvedValueOnce(controlled.response);
-        const pending = requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null);
+        const pending = requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model");
         controlled.event(accepted);
         controlled.event({
             type: "callback",
@@ -1702,7 +1698,7 @@ describe("the request's chats", () => {
             // Another tab deleted the chat for good; a whole read finds it gone.
             acceptRemoteChat({ characterId: chat9.chaId, id: chat9.chatId, revision: null, data: null });
         });
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             result: gone,
         });
@@ -1712,14 +1708,14 @@ describe("the request's chats", () => {
         stubs.flush.mockImplementationOnce(async () => {
             replaceChar9();
         });
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "fail",
             result: gone,
         });
         expect(posted()).toHaveLength(0);
         // The replacement's chat is listed and loaded: a request for it afterwards runs.
         expect(findChat(chat9)?.name).toBe("again");
-        expect(await requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null)).toEqual({
+        expect(await requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model")).toEqual({
             type: "success",
             result: "ok",
         });
@@ -1731,7 +1727,7 @@ describe("the request's chats", () => {
         stubs.callTool.mockReturnValueOnce(new Promise((resolve) => (releaseTool = resolve)));
         const controlled = controlledResponse();
         stubs.fetch.mockResolvedValueOnce(controlled.response);
-        const pending = requestServer({ ...baseArg(), chatRef: chat9 } as never, "model", null);
+        const pending = requestChatDataMain({ ...baseArg(), chatRef: chat9 }, "model");
         controlled.event(accepted);
         controlled.event({ type: "callback", id: "cb-1", name: "mcpTool", payload: { name: "roll", args: {} } });
         await flushTick();
@@ -1755,7 +1751,7 @@ describe("the request's chats", () => {
             postSignal = init?.signal as AbortSignal;
             return controlled.response;
         });
-        const pending = requestServer({ ...baseArg(), useStreaming: true, chatRef: chat9 } as never, "model", null);
+        const pending = requestChatDataMain({ ...baseArg(), useStreaming: true, chatRef: chat9 }, "model");
         controlled.event(accepted);
         controlled.event({ type: "streaming" });
         const response = (await pending) as { type: string; result: ReadableStream<StreamResponseChunk> };
@@ -1902,7 +1898,7 @@ describe("windowed request history", () => {
             posted.resolve();
             return controlled.response;
         });
-        const pending = requestServer({ ...baseArg(), chatRef: ref } as never, "model", null);
+        const pending = requestChatDataMain({ ...baseArg(), chatRef: ref }, "model");
         await posted.promise;
         h.unchanged();
         expect(h.releases.length).toBeGreaterThan(0);

@@ -57,7 +57,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     hasher: vi.fn(async (bytes: Uint8Array) => `h(${new TextDecoder().decode(bytes)})`),
     risuChatParser: (s: string) => s,
     risuChatParserScoped: (s: string) => s,
-    risuEscape: (s: string) => s,
     risuUnescape: (s: string) => s,
 }));
 

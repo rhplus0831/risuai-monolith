@@ -17,7 +17,7 @@ import { applyReverseProxyOverride } from "../../../../shared/llm/reverseProxy.t
 import { credentialFor } from "../../model/credentials";
 import { language } from "../../../lang";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
-import { risuEscape, risuUnescape } from "../../parser/parser.svelte";
+import { risuUnescape } from "../../parser/parser.svelte";
 import {
     capturePluginContext,
     invokeHook,
@@ -72,9 +72,8 @@ interface requestDataArgument {
     temperature?: number;
     maxTokens?: number;
     useStreaming?: boolean;
-    forceStreaming?: boolean;
     isGroupChat?: boolean;
-    /** The chat the request is for (request triggers run on it; default: the selected chat). */
+    /** The request's chat. Without this or a plugin context, the request is chatless. */
     chatRef?: ChatRef | null;
     /**
      * The plugin call context the request's replacers and plugin provider get: the caller's (a send's,
@@ -102,7 +101,6 @@ interface requestDataArgument {
      * scope, WebLLM's user name, and the transport's ids.
      */
     requestIds?: ChatlessRequestIds;
-    escape?: boolean;
     tools?: MCPTool[];
     /** A nested AI access request shares its parent's guard for tool callbacks. */
     mcpState?: McpRequestState;
@@ -172,16 +170,13 @@ export interface StreamResponseChunk {
  * reply keeps the transport's own pin until its stream ends). A chat that is gone fails the request.
  *
  * The retries (`requestRetrys`: an ordinary failure or a rejected answer uses one retry, an overload failure
- * half a retry with `antiServerOverloads`), the plugins' before/after request replacers, escaping, and the response
+ * half a retry with `antiServerOverloads`), the plugins' before/after request replacers, and the response
  * checks run here in the tab, around each `requestChatDataMain` attempt. The character's `request`
  * trigger runs only for a server job's requests (`server/src/llm/outer.ts`); the tab's own requests go out without it.
  * The response checks (`responseRejection` of `shared/llm/responseChecks.ts`: a banned script of `banCharacterset`,
- * then the minimum length of the request's kind) read a buffered success after
- * escaping and the after-replacers. A rejected answer becomes an ordinary failure with the rejection as its text, so
- * it uses one retry of `requestRetrys` and is returned once they run out. A `multiline` answer is not checked.
- * `escape` clears `useStreaming` and `forceStreaming`. A plugin provider can return a stream regardless: with `escape`
- * that stream is read to its last snapshot and continues as a buffered success (escaping, after-replacers, response
- * checks) or, for a stream error, as an ordinary failure. Without `escape` a stream returns as it is, unchecked.
+ * then the minimum length of the request's kind) read a buffered success after the replacers. A rejected answer
+ * becomes an ordinary failure with the rejection as its text and uses one retry of `requestRetrys`. A stream or
+ * `multiline` answer passes through without after-request replacers or response checks.
  */
 export async function requestChatData(
     arg: requestDataArgument,
@@ -419,12 +414,6 @@ async function requestPinnedChatData(
     let da: requestDataResponse;
     let trys = 0;
 
-    if (arg.escape) {
-        arg.useStreaming = false;
-        arg.forceStreaming = false;
-        console.warn("Escape is enabled, disabling streaming");
-    }
-
     arg.formated = safeStructuredClone(arg.formated).map((m) => {
         m.content = risuUnescape(m.content);
         return m;
@@ -486,23 +475,6 @@ async function requestPinnedChatData(
             return requestChatGone();
         }
 
-        if (arg.escape && da.type === "streaming") {
-            da = await bufferStreamedReply(da, abortSignal);
-            if (abortSignal?.aborted) {
-                return {
-                    type: "fail",
-                    result: "Aborted",
-                };
-            }
-            if (!held()) {
-                return requestChatGone();
-            }
-        }
-
-        if (da.type === "success" && arg.escape) {
-            da.result = risuEscape(da.result);
-        }
-
         if (da.type === "success" && pluginHooks.replacerafterRequest.size > 0) {
             for (const replacer of pluginHooks.replacerafterRequest) {
                 da.result = await invokeHook(replacer, pluginContext, da.result, model);
@@ -535,47 +507,6 @@ async function requestPinnedChatData(
         if (trys > settings.providers.requestRetrys) {
             return da;
         }
-    }
-}
-
-/**
- * A streamed reply read to its end as a buffered one: a `success` with the last cumulative snapshot's first key, or a
- * `fail` with the stream's error text; `model` and `special` carry over. An abort cancels the stream and ends the read.
- */
-async function bufferStreamedReply(
-    da: Extract<requestDataResponse, { type: "streaming" }>,
-    abortSignal: AbortSignal | null,
-): Promise<requestDataResponse> {
-    const { result: stream, ...fields } = da;
-    const reader = stream.getReader();
-    const onAbort = () => {
-        reader.cancel(abortSignal?.reason).catch(() => {});
-    };
-    let text = "";
-    try {
-        if (abortSignal?.aborted) {
-            onAbort();
-            return { ...fields, type: "success", result: text };
-        }
-        abortSignal?.addEventListener("abort", onAbort, { once: true });
-        while (true) {
-            const { done, value } = await reader.read();
-            if (value) {
-                const firstKey = Object.keys(value)[0];
-                if (firstKey) {
-                    text = value[firstKey] ?? text;
-                }
-            }
-            if (done) {
-                break;
-            }
-        }
-        return { ...fields, type: "success", result: text };
-    } catch (error) {
-        return { ...fields, type: "fail", result: error instanceof Error ? error.message : `${error}` };
-    } finally {
-        abortSignal?.removeEventListener("abort", onAbort);
-        reader.releaseLock();
     }
 }
 
@@ -680,8 +611,8 @@ export function reformater(
  * and its named-key decision (`credentialFor`; a refused binding fails with `noRetry`), through `requestPlugin` and
  * `requestWebLLM` after `reformater`. Before `reformater`, the request interception rules of the request's mode
  * (`settings.providers.requestInterceptions`, `shared/llm/interception.ts`) are inserted into the cloned prompt. Every
- * other format goes to the server through `requestServer` (`src/ts/process/request/transport.ts`) with the caller's
- * arguments as they came; the server inserts into those.
+ * other format goes through `requestServer` (`src/ts/process/request/transport.ts`) with the checked context and
+ * the original prompt. The server inserts its interception rules there.
  *
  * It mutates its argument object: do not reuse the argument after the call. Plugin v3 calls it directly
  * (`src/ts/plugins/apiV3/v3.svelte.ts`), skipping `requestChatData`'s retries and replacers.
@@ -699,8 +630,9 @@ export async function requestChatDataMain(
     if (refusal) {
         return refusal;
     }
-    // The server transport sends the caller's arguments as they are; the defaults below mutate `arg`.
-    const original = { ...arg };
+    // Snapshot the caller's arguments before applying defaults. The transport takes the chat and
+    // binding together from the checked plugin context.
+    const { chatRef: _chatRef, ...original } = arg;
     const targ: RequestDataArgumentExtended = arg;
 
     // Model decisions follow the request's captured presets (its plugin context), else the settings

@@ -137,9 +137,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - `requestChatData` first asks `auxRequestRefusal`: while a withheld plugin is marked as needed for auxiliary requests
   ([off on this device](plugin-sandbox.md#off-on-this-device)), every caller's request fails with `noRetry` before its
   chat is pinned and before tools or hooks run. `requestChatDataMain` does not ask.
-- A chat request uses the chat's binding or its active job callback's captured IDs. See `chatRequestRefusal` in
-  `src/ts/process/request/request.ts` for the binding recheck across hook awaits. A server binding mismatch makes
-  `requestServer` refuse the attempt without retry and reload the chat for the next request.
+- `requestChatDataMain` checks the chat binding or active job callback's IDs after hooks (`chatRequestRefusal`).
+  `requestServer` reads both chat and IDs from that context. A server mismatch refuses the attempt without retry and
+  reloads the chat.
 - `requestServer` serializes the request once, then waits for pending saves with `waitForResourceFlush` before it
   rechecks chat ownership. The server reads remembered calls from that chat. Abort, a rejected flush, or the 30-second
   flush deadline prevents that attempt's POST. The shared save continues independently of the caller's wait.
@@ -181,10 +181,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 ### Response checks
 
-- Both outer loops call `responseRejection` on buffered successes after escaping and the after-request replacers. See
-  `requestChatDataOuter` and `requestChatData` for their retry budget, the server's preview exclusion and how `escape`
-  can turn a provider stream into a buffered answer. A rejection changes the response to a failure with the same
-  attempt's metadata. A job's terminal request error can then name the last attempt's history row.
+- Both outer loops check buffered successes with `responseRejection` after replacers. Tab `requestChatData` passes
+  streams through. Server `requestChatDataOuter` skips preview checks and, with `escape`, buffers streams and escapes
+  replies before replacers. Rejections retain attempt metadata so terminal job errors can name the last history row.
 - When a reply stream ends, `runSpeaker` (`server/src/prompt/runner.ts`, header step 4) checks the first choice in the
   last snapshot containing text, before `removeIncompleteResponse` and without a continue's prefix. A rejected full
   stream (its text was shown) fails like a read failure: its text is stored, an in-place reroll gets its previous

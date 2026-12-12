@@ -11,7 +11,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     hasher: vi.fn(async () => "hash"),
     risuChatParser: (s: string) => s,
     risuChatParserScoped: (s: string) => s,
-    risuEscape: (s: string) => s,
     risuUnescape: (s: string) => s,
 }));
 vi.mock("src/ts/process/modules", () => ({ moduleUpdate: vi.fn(), getModules: () => [], getModuleMcps: () => [] }));

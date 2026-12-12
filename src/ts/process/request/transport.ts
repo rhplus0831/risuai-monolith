@@ -1,10 +1,5 @@
 import { selectedCharacter } from "../../storage/characterStore.svelte";
-import {
-    chatBinding,
-    chatBindingProblems,
-    chatBindingRefusalText,
-    chatContextIds,
-} from "../../storage/chatBinding.svelte";
+import { chatBindingRefusalText } from "../../storage/chatBinding.svelte";
 import {
     type ChatRef,
     chatEntry,
@@ -67,7 +62,9 @@ type ClientResponse =
       };
 
 /** The client argument fields the transport reads besides the serializable ones. */
-export type TransportArgument = RequestArgs & {
+type TransportArgument = RequestArgs & {
+    /** Only the context checked by `requestChatDataMain` can name the request's chat. */
+    chatRef?: never;
     currentChar?: { chaId?: string } | null;
     pluginContext?: PluginCallContext;
     /** A chatless request's captured ids (`requestDataArgument.requestIds`). */
@@ -121,58 +118,27 @@ export async function requestServer(
     model: ModelModeExtended,
     abortSignal: AbortSignal | null,
 ): Promise<ClientResponse> {
-    // Everything that depends on the selection is read now, before any await. A plugin context's
-    // chat is the request's chat when the caller named none; the server sees it as `arg.chatRef`.
-    const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef ?? null;
+    const chatRef = arg.pluginContext?.chatRef ?? null;
     // An export keeps callbacks on its displayed chat. Only an actual chat request sends arg.chatRef.
-    const display =
-        !chatRef && !arg.pluginContext && arg.requestIds && "chatRef" in arg.requestIds ? arg.requestIds : undefined;
+    const display = !arg.pluginContext && arg.requestIds && "chatRef" in arg.requestIds ? arg.requestIds : undefined;
     const target = chatRef ?? display?.chatRef;
     const parseChatRef = target ?? selectedChatRef();
     const toolChatRef = target ?? (arg.toolChatRef === undefined ? parseChatRef : arg.toolChatRef);
     const pluginContext = arg.pluginContext ?? display ?? capturePluginContext(toolChatRef);
-    // The ids: a chat's request names its captured context's (the chat's binding when it was
-    // captured, or a job callback's targets), else the chat's complete binding; a request without a
-    // chat names the ids its caller captured (`requestIds`), else the settings views' (the selected
-    // chat's bound ids where they exist, else the tab's selection; `requestChatDataMain` computes with
-    // the same ids). It sends no `chatRef`: it is not a send, so no binding refuses it.
-    let ids: { presetId: string; modelPresetId: string; personaId: string };
-    if (arg.pluginContext) {
-        ids = {
-            presetId: arg.pluginContext.presetId,
-            modelPresetId: arg.pluginContext.modelPresetId,
-            personaId: arg.pluginContext.personaId,
-        };
-    } else if (chatRef) {
-        const binding = chatBinding(chatRef);
-        if (!binding?.ok) {
-            return refuse(chatBindingRefusalText(chatBindingProblems(binding)));
-        }
-        ids = chatContextIds(binding.ids);
-    } else if (arg.requestIds) {
-        ids = {
-            presetId: arg.requestIds.presetId,
-            modelPresetId: arg.requestIds.modelPresetId,
-            personaId: arg.requestIds.personaId,
-        };
-    } else {
-        ids = {
+    // A chat uses the same context as model routing. Chatless callers can capture their own
+    // ids or use the active views, independently of the chat used for tool callbacks.
+    const { presetId, modelPresetId, personaId } = arg.pluginContext ??
+        arg.requestIds ?? {
             presetId: activePreset.id ?? "",
             modelPresetId: activeModelPreset.id ?? "",
-            // `getUserName()` (no chat): the selected chat's bound persona, else the tab's persona.
             personaId: activePersona.id ?? "",
         };
-    }
-    const { presetId, modelPresetId, personaId } = ids;
     const presetScope = { presetId, modelPresetId };
     // A captured preset that is gone refuses the request here, as the server would by its ids.
     const missing = missingScopeTarget(presetScope);
     if (missing) {
         return fail(`The ${missing} this request runs with no longer exists`);
     }
-    // A chat's request has one persona, the chat's; without a chat the captured one, else the
-    // view's one, is forwarded.
-    const selectedPersonaId = chatRef ? personaId : (arg.requestIds?.personaId ?? activePersona.id ?? "");
     const scope = { presetId, modelPresetId, personaId };
     // The main model and tokenizer of the model preset whose id the request carries.
     const mainModel = getModelInfoForMode("model", presetScope);
@@ -194,7 +160,7 @@ export async function requestServer(
             presetId,
             modelPresetId,
             personaId,
-            selectedPersonaId,
+            selectedPersonaId: personaId,
             selectedCharacterId: target?.chaId ?? selectedCharacter()?.chaId ?? null,
             speakerId: arg.currentChar?.chaId ?? null,
             mainModel: { imageInput: mainModel.flags.includes(LLMFlags.hasImageInput) },

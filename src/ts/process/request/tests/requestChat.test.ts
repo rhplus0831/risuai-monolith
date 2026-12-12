@@ -29,7 +29,6 @@ vi.mock("src/ts/plugins/apiV3/pluginContext", () => ({
     invokeHook: async (fn: (...args: unknown[]) => unknown, _context: unknown, ...args: unknown[]) => fn(...args),
 }));
 vi.mock("src/ts/parser/parser.svelte", () => ({
-    risuEscape: (text: string) => text,
     risuUnescape: (text: string) => text,
     risuChatParser: (text: string) => text,
 }));

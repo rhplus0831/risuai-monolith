@@ -30,7 +30,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     hasher: vi.fn(async () => "hash"),
     risuChatParser: (s: string) => s,
     risuChatParserScoped: (s: string) => s,
-    risuEscape: (s: string) => s,
     risuUnescape: (s: string) => s,
 }));
 vi.mock("src/ts/process/modules", () => ({
@@ -71,8 +70,7 @@ import { executePluginV3, loadV3Plugins } from "./v3.svelte";
 import { capturePluginContext } from "./pluginContext";
 import { callTool, getTools, initializeMCPs } from "src/ts/process/mcp/mcp";
 import { handleChannelEvent, endJobChannel } from "src/ts/network/jobChannel";
-import { requestChatData } from "src/ts/process/request/request";
-import { requestServer } from "src/ts/process/request/transport";
+import { requestChatData, requestChatDataMain } from "src/ts/process/request/request";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { characterList } from "src/ts/storage/characterStore.svelte";
@@ -288,7 +286,7 @@ describe("plugin MCP call context", () => {
     it("answers a tab mcpTool callback with B's context for both ownership listing and execution", async () => {
         await register();
         const server = serverReply(true);
-        expect(await requestServer(request(), "model", null)).toMatchObject({ type: "success" });
+        expect(await requestChatDataMain(request(), "model")).toMatchObject({ type: "success" });
         expect(server.answers).toEqual([
             expect.objectContaining({
                 callbackId: "tool-context",

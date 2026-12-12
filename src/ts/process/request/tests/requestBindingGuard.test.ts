@@ -34,7 +34,6 @@ vi.mock("src/ts/process/request/transport", () => ({ requestServer: stubs.reques
 vi.mock("src/ts/process/mcp/mcp", () => ({ getTools: (...args: unknown[]) => stubs.getTools(...args) }));
 vi.mock("src/ts/plugins/pluginHooks", () => ({ pluginHooks: stubs.hooks }));
 vi.mock("src/ts/parser/parser.svelte", () => ({
-    risuEscape: (text: string) => text,
     risuUnescape: (text: string) => text,
     risuChatParser: (text: string) => text,
 }));

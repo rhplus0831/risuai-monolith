@@ -121,10 +121,9 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * `requestChatData` of `src/ts/process/request/request.ts` (the client's outer loop around
- * `requestChatDataMain`) for a server job: the retries (`requestRetrys`, `antiServerOverloads` after
- * a server error), `escape`, the plugin replacers before and after each attempt, the `request`
- * trigger, and the response checks, in the client's order. Tools are the caller's (`arg.tools`).
+ * Server counterpart of the tab's `requestChatData`. It shares the retry policy (`requestRetrys`,
+ * `antiServerOverloads` after a server error), plugin replacers and response checks, and also handles
+ * the character's `request` trigger and output escaping. Tools are the caller's (`arg.tools`).
  * The loop yields a turn of the event loop before every attempt.
  * The response checks (`responseRejection` of `shared/llm/responseChecks.ts`: a banned script of `banCharacterset`,
  * then the minimum length of the request's kind, which a continue request skips) read a buffered success after

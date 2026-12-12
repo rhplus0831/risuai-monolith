@@ -66,7 +66,6 @@ import { getModelInfo } from "../model/modellist";
 import {
     createCbsEvaluator,
     isCbsPlainText,
-    risuEscape,
     risuUnescape,
     type CbsEvaluator,
     type CbsHost,
@@ -202,7 +201,7 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
     }
 });
 
-export { risuEscape, risuUnescape };
+export { risuUnescape };
 
 let katex = $state.raw<typeof import("katex").default>();
 let katexLoad: Promise<void> | undefined;
