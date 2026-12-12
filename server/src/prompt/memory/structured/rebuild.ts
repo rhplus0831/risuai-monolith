@@ -791,9 +791,8 @@ function rebuiltFacts(
  * A backfill writes the staged events, the folds, and the pages that are not live: a page that is stays
  * as it stands, with any flag it gained during the run, and a link a historical event would add to it is
  * dropped. Folds omit `createdRevision`; the store preserves the revision of the existing row.
- * Trashed pages stay untouched in a rebuild and a backfill: `live.pages` comes from `contents.pages`, which
- * excludes trash in `server/src/data/memoryStore.ts`, so their ids are never removed there; a fresh rebuild
- * reads them from `live.contents.trash`.
+ * A confirmed delete can trash a live page after it was seeded. Rebuild and backfill skip staged copies
+ * with ids in `live.contents.trash` because `live.pages` lists only active pages. Fresh removes both sets.
  */
 export function rebuildChanges(
     mode: StructuredMemoryRebuildMode,
@@ -807,13 +806,14 @@ export function rebuildChanges(
         return null;
     }
     const livePages = new Map(live.pages.map((page) => [page.id, page]));
+    const trashedIds = new Set(live.contents?.trash.map(({ id }) => id));
     const held = live.contents?.heldCandidates ?? [];
     const heldChanges = (pages: readonly MemoryPage[]) => {
         const kept = pruneHeldCandidates(held, pages, seeds);
         return kept !== held ? { heldCandidates: kept } : {};
     };
     if (mode === "backfill") {
-        const addedPages = staged.pages.filter(({ id }) => !livePages.has(id));
+        const addedPages = staged.pages.filter(({ id }) => !livePages.has(id) && !trashedIds.has(id));
         const standing = new Set(
             [...live.events, ...staged.events].filter(({ status }) => status !== "retracted").map(({ id }) => id),
         );
@@ -838,7 +838,7 @@ export function rebuildChanges(
             ...(held.length ? { heldCandidates: [] } : {}),
             remove: {
                 events: live.events.map(({ id }) => id),
-                pages: [...live.pages, ...(live.contents?.trash ?? [])].map(({ id }) => id),
+                pages: [...livePages.keys(), ...trashedIds],
                 threads: live.threads.map(({ id }) => id),
                 facts: (live.facts ?? []).map(({ id }) => id),
             },
@@ -864,7 +864,6 @@ export function rebuildChanges(
             citing.set(id, [...(citing.get(id) ?? []), event]);
         }
     }
-    const stagedPages = new Set(staged.pages.map(({ id }) => id));
     const stagedThreads = new Set(staged.threads.map(({ id }) => id));
     const removedEvents = new Set(replaced.map(({ id }) => id));
     const standing = new Set(
@@ -873,10 +872,12 @@ export function rebuildChanges(
             .map(({ id }) => id),
     );
     const facts = rebuiltFacts(live.facts ?? [], staged.facts ?? [], removedEvents, standing);
-    const pages = staged.pages.map((page) => {
+    const pages = staged.pages.flatMap((page) => {
+        if (trashedIds.has(page.id)) return [];
         const stored = livePages.get(page.id);
         return stored ? withMarkedSections(page, stored) : page;
     });
+    const stagedPages = new Set(pages.map(({ id }) => id));
     return {
         events: staged.events.map((event) =>
             swappedEvent(

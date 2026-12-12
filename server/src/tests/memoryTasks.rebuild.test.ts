@@ -8,7 +8,7 @@ import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readRecordSet, rebuildPlan } from "../prompt/memory/structured/rebuild.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
-import { reconcileEvents } from "../prompt/memory/structured/reconcile.ts";
+import { reconcileEvents, reconcileMessageChanges } from "../prompt/memory/structured/reconcile.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
 import { createMemoryTasks, type MemoryTaskEvent } from "../prompt/memory/memoryTasks.ts";
 import { memoryRecords, writeMemory } from "./memoryFixtures.ts";
@@ -877,6 +877,44 @@ describe("structured memory tasks", () => {
         expect(t.store.readChatSource("c", "k1")).toEqual(chatBefore);
         expect(t.provider.requests).toHaveLength(4);
     });
+
+    it.each(["backfill", "rebuild"] as const)(
+        "keeps a seeded page in trash after a confirmed delete during %s",
+        async (mode) => {
+            const t = structuredHarness();
+            t.store.onMessagesChanged((notice) => reconcileMessageChanges(t.store, notice));
+            const latest = event("latest", [
+                { messageId: "m6", index: 5, hash: messageSourceHash(t.chat("k1")!.message[5]) },
+            ]);
+            const [page] = memoryRecords(["port"], "Port").pages;
+            page.sections[0] = { ...page.sections[0], provenance: [latest.id], sources: latest.sources, locked: true };
+            page.history.push({
+                id: "created",
+                kind: "create",
+                heading: null,
+                before: null,
+                eventId: latest.id,
+                highlighted: false,
+                at: 123,
+            });
+            writeMemory(t.store, "c", "k1", { events: [latest], pages: [page] });
+            const terminal = t.nextTerminal("k1");
+            t.service.rebuild(beginStagedRun(t, mode, [["m1", "m2"]]));
+            const request = await nextPatch(t, 0, terminal);
+            t.write("k1", [{ op: "remove", ids: ["m5", "m6"], retract: true }]);
+            const trashed = t.store.memory.readRecord("c", "k1", "pages", page.id)!.data;
+            expect(trashed).toEqual({ ...page, trashedAt: expect.any(Number) });
+            expect(t.store.memory.rebuild.staged.readContents("c", "k1")!.pages).toMatchObject([{ id: page.id }]);
+
+            request.answer(JSON.stringify(analysis()));
+            expect(await finishRecording(t, terminal)).toMatchObject({ reason: "rebuilt" });
+            expect(contents(t).pages.map(({ id }) => id)).not.toContain(page.id);
+            expect(contents(t).trash).toMatchObject([{ id: page.id }]);
+            expect(t.store.memory.readRecord("c", "k1", "pages", page.id)!.data).toEqual(trashed);
+            expect(eventRecord(t, 0)).toMatchObject({ id: latest.id, status: "retracted" });
+            expect(eventRecord(t, 1).sources.map(({ messageId }) => messageId)).toEqual(["m1", "m2"]);
+        },
+    );
 
     it("backfills historically without merging events, moving threads or patching live pages, preserving flags gained during the run", async () => {
         const t = structuredHarness();

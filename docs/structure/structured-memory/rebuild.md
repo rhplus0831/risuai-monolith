@@ -134,8 +134,10 @@ When Start over's preview finds no call, `pressMemoryClear` reads contents for t
 trashed pages, events, or threads to remove. It calls [the clear route](records.md#the-clear-route) instead of a command
 job. `rebuildChanges` requires a staged event for an ordinary or fresh rebuild to swap.
 
-A fresh rebuild (`fresh`, the panel's Start over) seeds an empty record set. A completed swap removes old records and
-page trash, while a regular rebuild and a backfill keep the page trash. See `rebuildChanges` for the write sets.
+A fresh rebuild (`fresh`, the panel's Start over) seeds an empty record set. Its completed swap removes old records and
+page trash. A regular rebuild and a backfill skip staged pages whose ids appear in live page trash at the swap. This
+keeps the stored page and its marks intact when a [confirmed delete](lifecycle.md#retraction-and-edits) trashes a page
+after the run seeds it. See `rebuildChanges` for the write sets.
 
 During a run, chapters change only at a completed [swap](#the-swap). A rebuild's swap remaps the members of replaced
 events onto the staged events that cite the same sources and keeps the old synopsis marks, so a changed or unmatched
