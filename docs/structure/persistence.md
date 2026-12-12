@@ -159,8 +159,10 @@ local deletion, permission revocations, and restore handling.
 - Plugin storage and settings bound each flush wait and verification read separately. On a flush timeout the save
   continues in the background, and the importer leaves the local entry for the next boot. See `waitForResourceFlush` in
   `src/ts/storage/resourceFlushWait.ts` and `VERIFICATION_READ_DEADLINE_MS` in the importer.
-- An inlay with metadata but missing media goes through `repairInlayMedia` in `src/ts/process/files/inlays.ts`. The
-  importer still requires a successful `verifyInlay` before deleting the browser copy.
+- An inlay with metadata but missing media goes through `repairInlayMedia` in `src/ts/process/files/inlays.ts`. Only a
+  successful `verifyInlay` permits deleting the browser copy. The importer skips uploads and repairs over the
+  [request body limit](self-host-server.md#request-bodies). A failed inlay stays local while later entries proceed,
+  unless a restore stops the import.
 - `importPermissions` catches `localStorage.setItem` errors such as `QuotaExceededError` when writing its completion
   marker so cleanup of verified legacy `plugin_permissions` IndexedDB entries still runs and revoked grants do not
   return on later boots.

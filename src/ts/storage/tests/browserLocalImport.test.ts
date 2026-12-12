@@ -90,6 +90,12 @@ vi.mock("../serverAuth", () => ({
     getNodeServerProxyAuth: async () => "signed-token",
 }));
 
+// Exercise the server's media upload limit with byte-sized legacy fixtures.
+vi.mock(import("../../../../shared/assetBatch.ts"), async (importOriginal) => ({
+    ...(await importOriginal()),
+    MAX_BODY_BYTES: 8,
+}));
+
 vi.mock("../assetClient", async () =>
     (await import("./assetClientMock")).createAssetClientMock({
         writeAsset: vi.fn(async (key: string, value: Uint8Array) => {
@@ -226,6 +232,49 @@ describe("inlays", () => {
         });
         expect(assets.size).toBe(2);
         expect([...table(INLAY).keys()]).toEqual(["junk"]);
+    });
+
+    it("keeps oversized media without uploading it on either boot and migrates later entries at the limit", async () => {
+        const { writeAsset } = await import("../assetClient");
+        vi.mocked(writeAsset).mockClear();
+        const media = { name: "clip.wav", ext: "wav", type: "audio" };
+        const oversized = new Blob(["123456789"]);
+        const read = vi.spyOn(oversized, "arrayBuffer");
+        table(INLAY).set("over", { ...media, data: oversized });
+        table(INLAY).set("over-uri", { ...media, data: "data:audio/wav;base64,MTIzNDU2Nzg5" });
+        const key = `assets/inlay_${await sha256("123456789")}.wav`;
+        fake.set("inlays", "repair", { ...media, asset: key, size: 9 });
+        table(INLAY).set("repair", { ...media, data: oversized });
+        table(INLAY).set("fits", { ...media, data: new Blob(["12345678"]) });
+        table(INLAY).set("fits-uri", { ...media, data: "data:audio/wav;base64,YWJj\n ZGVmZ2g=" });
+
+        await importer.importBrowserLocalData();
+        await boot();
+        await importer.importBrowserLocalData();
+
+        expect(read).not.toHaveBeenCalled();
+        expect(writeAsset).toHaveBeenCalledTimes(2);
+        expect(assets.has(key)).toBe(false);
+        expect([...table(INLAY).keys()]).toEqual(["over", "over-uri", "repair"]);
+        expect(fake.get("inlays", "over")).toBeNull();
+        expect(fake.get("inlays", "over-uri")).toBeNull();
+        expect(fake.data<InlayResource>("inlays", "fits")!.size).toBe(8);
+        expect(fake.data<InlayResource>("inlays", "fits-uri")!.size).toBe(8);
+    });
+
+    it("reports a refused media write and moves the next inlay during the same boot", async () => {
+        const { writeAsset, AssetWriteError } = await import("../assetClient");
+        const refusal = new AssetWriteError(413);
+        vi.mocked(writeAsset).mockRejectedValueOnce(refusal);
+        const media = { name: "clip.wav", ext: "wav", type: "audio" };
+        table(INLAY).set("refused", { ...media, data: new Blob(["refused"]) });
+        table(INLAY).set("next", { ...media, data: new Blob(["next"]) });
+
+        await importer.importBrowserLocalData();
+
+        expect(fake.get("inlays", "next")).not.toBeNull();
+        expect([...table(INLAY).keys()]).toEqual(["refused"]);
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining("refused"), refusal);
     });
 
     it("keeps the local entry when the write fails and moves it on the next boot", async () => {

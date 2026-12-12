@@ -143,7 +143,7 @@ import { MEMORY_TASKS_PATH, registerMemoryTaskRoutes } from "./routes/memoryTask
 import { STRUCTURED_MEMORY_PATH, registerStructuredMemoryRoutes } from "./routes/structuredMemory.ts";
 import { registerResourceRoutes, RESOURCE_READ_PATH } from "./routes/resources.ts";
 import { ASSET_MISSING_PATH, assetHeaders, registerStorageRoutes } from "./routes/storage.ts";
-import { ASSET_BATCH_READ_PATH, ASSET_BATCH_WRITE_PATH } from "../../shared/assetBatch.ts";
+import { ASSET_BATCH_READ_PATH, ASSET_BATCH_WRITE_PATH, MAX_BODY_BYTES } from "../../shared/assetBatch.ts";
 import { createScriptWorkerPool, type ScriptWorkerTimingOptions } from "./scripts/workerPool.ts";
 import {
     MAX_READ_RESPONSE_BYTES,
@@ -202,7 +202,6 @@ import type { AppEnv } from "./types.ts";
  * and queued state writes, finishes diagnostics while its sources are open, then closes the stores.
  */
 
-const MAX_BODY_BYTES = 100 * 1024 * 1024;
 /** An answer slower than this is an `http` diagnostic event whatever its status. */
 const HTTP_SLOW_MS = 5_000;
 

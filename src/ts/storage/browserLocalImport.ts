@@ -3,7 +3,8 @@ import { secretStatus, setSecret } from "./llmSecrets.svelte";
 import { readSettingsRoot, writeSettingsRoot } from "./settingsViews.svelte";
 import localforage from "localforage";
 import type { Database } from "../../../shared/database.ts";
-import { type InlayResource, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
+import { MAX_BODY_BYTES } from "../../../shared/assetBatch.ts";
+import { RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import {
     hasPermissionGrant,
     getLastGrantTime,
@@ -121,6 +122,39 @@ async function readServerField<K extends keyof typeof importedFieldSection>(fiel
     return record?.data?.[field];
 }
 
+/** Check the raw /api/write size before reading a Blob or decoding a legacy data URI. */
+function exceedsMediaLimit({ type, data }: InlayAsset): boolean {
+    if (type === "signature") return false;
+    if (typeof data !== "string") return data.size > MAX_BODY_BYTES;
+
+    // atob ignores ASCII whitespace and trailing padding. Count without copying the payload.
+    const start = data.indexOf(",") + 1;
+    let excess = data.length - start - Math.ceil((MAX_BODY_BYTES * 4) / 3);
+    const ignored = /[=\t\n\f\r ]/g;
+    ignored.lastIndex = start;
+    while (excess > 0 && ignored.test(data)) excess--;
+    return excess > 0;
+}
+
+/** The server copy wins once both its metadata and media have been verified. */
+async function importInlay(id: string, asset: InlayAsset): Promise<boolean> {
+    const existing = await getInlayMetadata(id);
+    if (existing && (await verifyInlay(id, existing))) return true;
+    if (exceedsMediaLimit(asset)) {
+        console.warn(`[Import] Inlay ${id} exceeds the upload limit and stays in this browser.`);
+        return false;
+    }
+    if (existing) {
+        // A partially restored archive may have metadata alone. Repair only with matching media.
+        if ((await repairInlayMedia(id, asset)) && (await verifyInlay(id, existing))) return true;
+        console.warn(`[Import] Inlay ${id} exists on the server without its media; the browser copy is kept.`);
+        return false;
+    }
+    await setInlayAsset(id, asset);
+    const written = await getInlayMetadata(id);
+    return written !== null && (await verifyInlay(id, written));
+}
+
 async function importInlays() {
     const legacy = store("inlay", "inlay");
     for (const [id, value] of await entries(legacy)) {
@@ -128,23 +162,13 @@ async function importInlays() {
         if (!asset || typeof asset !== "object" || !asset.type) {
             continue;
         }
-        const existing = await getInlayMetadata(id);
-        if (existing) {
-            // The server wins, but only when it really holds the media too; a partially restored
-            // archive may have the metadata alone, and then this browser's copy can supply the file.
-            if (await verifyInlay(id, existing)) {
+        try {
+            if (await importInlay(id, asset)) {
                 await removeIfUnchanged(legacy, id, value);
-            } else if ((await repairInlayMedia(id, asset)) && (await verifyInlay(id, existing))) {
-                await removeIfUnchanged(legacy, id, value);
-            } else {
-                console.warn(`[Import] Inlay ${id} exists on the server without its media; the browser copy is kept.`);
             }
-            continue;
-        }
-        await setInlayAsset(id, asset);
-        const written = await getInlayMetadata(id);
-        if (written && (await verifyInlay(id, written as InlayResource))) {
-            await removeIfUnchanged(legacy, id, value);
+        } catch (error) {
+            if (error instanceof ResourceEpochMismatchError) throw error;
+            console.error(`[Import] Moving inlay ${id} failed. It stays in this browser.`, error);
         }
     }
 }

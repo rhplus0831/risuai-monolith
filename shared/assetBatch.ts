@@ -12,6 +12,8 @@
  * The encoder and the parser run in both: `TextEncoder`/`TextDecoder` and `DataView` only.
  */
 
+/** The app's default request body limit, including single media uploads and entire asset batches. */
+export const MAX_BODY_BYTES = 100 * 1024 * 1024;
 /** Route accepting concatenated asset records to write. */
 export const ASSET_BATCH_WRITE_PATH = "/api/assets/write";
 /** Route accepting a JSON key list and answering asset records in key order. */

@@ -15,6 +15,7 @@ import {
     AssetRecordParser,
     MAX_ASSET_BATCH_NAME_BYTES,
     MAX_ASSET_BATCH_RECORDS,
+    MAX_BODY_BYTES,
 } from "../../../shared/assetBatch.ts";
 import { assetExtension, assetMimeType, isActiveAssetExtension } from "../../../shared/assetMime.ts";
 import { mkdirDurable, syncDir } from "../data/durableWrite.ts";
@@ -571,7 +572,7 @@ export function registerStorageRoutes(
     },
 ) {
     const { savePath, auth, limiter, maintenance, thumbnails, maxBatchRecords } = arg;
-    const maxWriteBytes = arg.maxWriteBytes ?? 100 * 1024 * 1024;
+    const maxWriteBytes = arg.maxWriteBytes ?? MAX_BODY_BYTES;
     const stagingBudget = arg.stagingBudget ?? createStagingBudget(savePath);
 
     /** Admits a mutation, or answers 503 while maintenance holds the files. */
