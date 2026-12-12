@@ -38,7 +38,10 @@ vi.mock("src/ts/process/modules", () => ({
     getModuleLorebooks: vi.fn(() => []),
     getModuleAssets: vi.fn(() => []),
 }));
-vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text), hasher: vi.fn() }));
+vi.mock("src/ts/parser/parser.svelte", () => ({
+    risuChatParser: vi.fn((text: string) => text),
+    hasher: vi.fn(async () => "host-record-script"),
+}));
 vi.mock("src/ts/process/index.svelte", () => ({
     sendChat: vi.fn(),
 }));
