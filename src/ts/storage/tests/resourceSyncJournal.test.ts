@@ -1390,7 +1390,14 @@ describe("chat save journal", () => {
         await rows();
         const createOps = [{ op: "create", chat: snapshot, index: 1 }];
         expect(fake.batchBodies()[1].chats).toEqual([
-            { characterId: "c", chatId: "k", baseRevision: null, groupId: beforeAck.pending!.groupId, ops: createOps },
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: null,
+                groupId: beforeAck.pending!.groupId,
+                omitUnchangedMessageIds: true,
+                ops: createOps,
+            },
         ]);
         expect(await chatLayers()).toEqual({
             resend: {
@@ -1404,6 +1411,7 @@ describe("chat save journal", () => {
         fake.releaseBatchResponse!();
         await saving;
         await vi.advanceTimersByTimeAsync(500);
+        expect(fake.chat("c", "k")!.data).toEqual(snapshot);
         expect(await chatLayers()).toEqual({});
     });
 
