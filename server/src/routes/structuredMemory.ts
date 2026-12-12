@@ -424,6 +424,10 @@ function windowOptions(c: Context<AppEnv>) {
     return { direction: direction as "asc" | "desc", limit, bounded: directions !== undefined || limits !== undefined };
 }
 
+function withoutBytes<Row extends { bytes: number }>({ bytes, ...row }: Row) {
+    return row;
+}
+
 function logRun(run: StructuredMemoryRecordOf["runs"]): StructuredMemoryLogRun {
     const { input, settingsFingerprint, ...logged } = run;
     return logged;
@@ -831,7 +835,8 @@ type RoundRead = {
  *   health route answers it. Health is `"unavailable"` when live pages, events, facts and runs exceed
  *   `MEMORY_HEALTH_ROUND_BYTES` in stored bytes; 404 `chatGone`. Pages in the trash are listed apart
  *   (`trash`), so every round and route that starts from `pages` leaves them out; the record route still
- *   reads one by id. `trashBytes` counts their stored bytes, including history. `unsupportedPages`
+ *   reads one by id. The lists omit row sizes and fact text. `trashBytes` counts the stored bytes of
+ *   trashed pages, including history. `unsupportedPages`
  *   lists live flagged pages in contents order, computed in SQLite
  *   without parsing records whenever live pages alone fit the health budget. Otherwise the list is empty
  *   with `unsupportedPagesUnavailable: true`. When health is available, `pendingPatchStatus` counts
@@ -905,6 +910,7 @@ type RoundRead = {
  *   older seq, or null when done. `total` counts all the chat's runs. Only this kind's metadata is read,
  *   stopping in SQL at the row or byte budget. Bytes, `revision`, and refusals work as in the package round.
  *   Both list views and `GET .../runs/:runId` return `logGeneration` and refuse a stale supplied generation with 409.
+ *   Log details omit `patches` and `patchInput`, which plain `/runs` retains for export.
  * - `GET /api/memory/structured/:characterId/:chatId/threads?cursor=N&revision=R`: one round of the chat's
  *   threads, in ascending storage order, whole as stored, answered `StructuredMemoryThreadsRound`: what
  *   a chat file takes beside the package rounds. Cursor is the inclusive starting `seq` (0 starts the
@@ -1207,7 +1213,6 @@ export function registerStructuredMemoryRoutes(
             if (!contents) {
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             }
-            const { adoptionDeclined, ...listed } = contents;
             const recorded = contents.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
             const { health, unsupportedPages } = store.memory.readContentsHealth(
                 characterId,
@@ -1217,13 +1222,19 @@ export function registerStructuredMemoryRoutes(
             const unsupportedPagesUnavailable =
                 contents.pages.reduce((bytes, page) => bytes + page.bytes, 0) > MEMORY_HEALTH_ROUND_BYTES;
             return compressedJson(c, {
-                ...listed,
+                revision: contents.revision,
+                pages: contents.pages.map(withoutBytes),
+                trash: contents.trash.map(withoutBytes),
+                events: contents.events.map(withoutBytes),
+                threads: contents.threads.map(withoutBytes),
+                facts: contents.facts.map(withoutBytes),
+                runs: contents.runs.map(withoutBytes),
                 trashBytes:
                     contents.trash.length === 0 ? 0 : (store.memory.trashStats(characterId, chatId)?.trashBytes ?? 0),
                 heldCandidates: contents.heldCandidates ?? [],
                 adoption: {
                     adoptable: chatAdoptionHold(store, characterId, chatId, contents),
-                    declined: adoptionDeclined === true,
+                    declined: contents.adoptionDeclined === true,
                     resettable: resettable(characterId, chatId, contents),
                 },
                 rebuild: store.memory.rebuild.status(characterId, chatId),
@@ -1746,9 +1757,9 @@ export function registerStructuredMemoryRoutes(
             c,
             ({ characterId, chatId, revision, logGeneration }) => {
                 const record = store.memory.readRecord(characterId, chatId, "runs", runId);
-                return record
-                    ? ({ revision, logGeneration, run: logRun(record.data) } satisfies StructuredMemoryRunDetail)
-                    : c.json({ error: REFUSAL_TEXT.recordGone, reason: "recordGone" }, 404);
+                if (!record) return c.json({ error: REFUSAL_TEXT.recordGone, reason: "recordGone" }, 404);
+                const { patches, patchInput, ...run } = logRun(record.data);
+                return { revision, logGeneration, run } satisfies StructuredMemoryRunDetail;
             },
             { runs: true },
         );

@@ -847,11 +847,12 @@ it("reports stored Page Trash bytes and updates contents after age-based and all
 
     const revision = s.write({ pages: [old, newer] });
     const total = bytes(old) + bytes(newer);
-    expect(await answer(await s.request(base))).toMatchObject({
-        revision,
-        trash: [{ id: old.id }, { id: newer.id }],
-        trashBytes: total,
-    });
+    const listed = await answer(await s.request(base));
+    expect(listed).toMatchObject({ revision, trashBytes: total });
+    expect(listed.trash).toEqual([
+        { id: old.id, title: old.title },
+        { id: newer.id, title: newer.title },
+    ]);
     expect(s.store.memory.trashStats(characterId, chatId)).toEqual({ count: 2, trashBytes: total });
 
     const aged = await answer(await s.json(prune, { revision, mode: "olderThan", maxAgeDays: 30 }));

@@ -194,13 +194,13 @@ it("lists only this chat's metadata and reads every record kind exactly as store
     expect(await answer(await s.request(base))).toEqual({
         revision,
         heldCandidates: [],
-        pages: [{ id: p.id, type: p.type, title: p.title, bytes: bytes(p) }],
+        pages: [{ id: p.id, type: p.type, title: p.title }],
         trash: [],
         trashBytes: 0,
-        events: [{ id: e.id, title: e.title, status: e.status, bytes: bytes(e) }],
-        threads: [{ id: thread.id, title: thread.title, state: thread.state, bytes: bytes(thread) }],
+        events: [{ id: e.id, title: e.title, status: e.status }],
+        threads: [{ id: thread.id, title: thread.title, state: thread.state }],
         facts: [],
-        runs: [{ id: run.id, result: run.result, bytes: bytes(run) }],
+        runs: [{ id: run.id, result: run.result }],
         adoption: { adoptable: 0, declined: false, resettable: false },
         rebuild: null,
         recordedLanguage: null,
@@ -1698,9 +1698,7 @@ it.each([false, true])(
         try {
             const listed = await answer(await s.request(base));
             expect(listed.health).toBe("unavailable");
-            expect(listed.pages).toMatchObject([
-                { id: "flagged", bytes: MEMORY_HEALTH_ROUND_BYTES + (overCap ? 1 : 0) },
-            ]);
+            expect(listed.pages).toEqual([{ id: flagged.id, title: flagged.title, type: flagged.type }]);
             expect(listed.unsupportedPages).toEqual(overCap ? [] : ["flagged"]);
             if (overCap) expect(listed.unsupportedPagesUnavailable).toBe(true);
             else expect(listed).not.toHaveProperty("unsupportedPagesUnavailable");
@@ -2032,14 +2030,14 @@ it("looks up only the requested threads, skipping missing IDs and rejecting inva
     }
 });
 
-it("lists slim Log rows and returns the full public run by ID", async () => {
+it("keeps parsed patches and patch input in the export but omits them from Log summaries and details", async () => {
     const s = await server();
     const baseRun = run("run/one", "recorded");
     const row = {
         ...baseRun,
         eventId: "event",
         analysis: { event: { title: "Analysis title" } } as NonNullable<MemoryRun["analysis"]>,
-        patches: [],
+        patches: [{ pageId: "gate", heading: "State", op: "upsert" as const, body: "The gate opened" }],
         patchInput: "Patch input",
         rawAnalysis: "Raw analysis",
         rawPatch: "Raw patch",
@@ -2073,13 +2071,13 @@ it("lists slim Log rows and returns the full public run by ID", async () => {
     ]);
     expect((await s.request(`${base}/runs?view=unknown`)).status).toBe(400);
 
-    const publicRun = { ...row };
-    delete publicRun.input;
-    delete publicRun.settingsFingerprint;
+    const { input, settingsFingerprint, ...publicRun } = row;
+    expect((await answer(await s.request(`${base}/runs`))).runs).toEqual([publicRun]);
+    const { patches, patchInput, ...detail } = publicRun;
     expect(await answer(await s.request(`${base}/runs/${encodeURIComponent(row.id)}`))).toEqual({
         revision,
         logGeneration: 0,
-        run: publicRun,
+        run: detail,
     });
     expect(await answer(await s.request(`${base}/runs/missing`), 404)).toMatchObject({ reason: "recordGone" });
 });

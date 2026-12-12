@@ -2570,7 +2570,7 @@ export function readStructuredMemoryRunDetail(
                 ? {
                       revision,
                       ...present("logGeneration", generation),
-                      run: run as unknown as StructuredMemoryLogRun,
+                      run: run as unknown as StructuredMemoryRunDetail["run"],
                   }
                 : null;
         },

@@ -750,7 +750,8 @@ test("trash count, size and confirmations distinguish pruning from emptying", as
         const sizeText = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
         await expect(count).toHaveText("2 pages");
         await expect(size).toHaveText(sizeText(initial.trashBytes));
-        expect(initial.trashBytes).toBeGreaterThan(4100);
+        const recentBytes = Buffer.byteLength(JSON.stringify(recent));
+        expect(initial.trashBytes).toBe(Buffer.byteLength(JSON.stringify(old)) + recentBytes);
         const trashIds = async () => (await contents(s, path)).trash.map(({ id }) => id).sort();
 
         async function confirmAction(action: string, question: RegExp, answer: "YES" | "NO") {
@@ -774,7 +775,7 @@ test("trash count, size and confirmations distinguish pruning from emptying", as
 
         await confirmAction(prune, pruneQuestion, "YES");
         await expect(count).toHaveText("1 page");
-        await expect(size).toHaveText(sizeText(initial.trash.find(({ id }) => id === recent.id)!.bytes));
+        await expect(size).toHaveText(sizeText(recentBytes));
         await expect(panel.locator(`[data-memory-trash-page="${old.id}"]`)).toHaveCount(0);
         await expect(panel.locator(`[data-memory-trash-page="${recent.id}"]`)).toBeVisible();
         expect(await trashIds()).toEqual([recent.id]);

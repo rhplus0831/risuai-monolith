@@ -1472,9 +1472,6 @@ export type StructuredMemoryRecordOf = {
     facts: MemoryFact;
 };
 
-/** Listed fields and stored bytes; event rows also carry a mark derived from their JSON in SQLite. */
-type StructuredMemoryContentsRow<T, Field extends keyof T> = Pick<T, Field> & { bytes: number };
-
 /**
  * A chat's records without their bodies, each list in storage order. `pages` lists the live pages alone;
  * a page in the trash is listed in `trash`, with no type, since its row carries none.
@@ -1483,16 +1480,15 @@ type StructuredMemoryContentsRow<T, Field extends keyof T> = Pick<T, Field> & { 
 export type StructuredMemoryContents = {
     revision: string;
     heldCandidates?: MemoryHeldCandidate[];
-    pages: StructuredMemoryContentsRow<MemoryPage, "id" | "type" | "title">[];
-    trash: StructuredMemoryContentsRow<MemoryPage, "id" | "title">[];
-    events: (StructuredMemoryContentsRow<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
-    threads: StructuredMemoryContentsRow<MemoryThread, "id" | "title" | "state">[];
-    facts: (StructuredMemoryContentsRow<MemoryFact, "id" | "visibility"> & {
-        fact?: string;
+    pages: Pick<MemoryPage, "id" | "type" | "title">[];
+    trash: Pick<MemoryPage, "id" | "title">[];
+    events: (Pick<MemoryEvent, "id" | "title" | "status"> & { pendingPatch?: true })[];
+    threads: Pick<MemoryThread, "id" | "title" | "state">[];
+    facts: (Pick<MemoryFact, "id" | "visibility"> & {
         believes?: true;
         suppressed?: true;
     })[];
-    runs: (StructuredMemoryContentsRow<MemoryRun, "id" | "result"> & { kind?: Exclude<MemoryRunKind, "record"> })[];
+    runs: (Pick<MemoryRun, "id" | "result"> & { kind?: Exclude<MemoryRunKind, "record"> })[];
 };
 
 /**
@@ -2292,7 +2288,7 @@ export type StructuredMemoryRunsRound = {
 };
 
 export type StructuredMemoryRunDetail = Pick<StructuredMemoryRunsRound, "revision" | "logGeneration"> & {
-    run: StructuredMemoryLogRun;
+    run: Omit<StructuredMemoryLogRun, "patches" | "patchInput">;
 };
 
 /** Persisted slot omission codes. Append new values; never rename existing values. */

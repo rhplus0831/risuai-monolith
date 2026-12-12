@@ -142,10 +142,10 @@ it("opens run details while current titles load and resolves live, trashed and s
     expect(target.querySelectorAll("[data-memory-run]")).toHaveLength(2);
     expect(titleReads()).toBe(readsBeforePaging);
 
-    contents.pages = [{ id: live, title: "Renamed live page", type: "location", bytes: 1 }];
-    contents.trash = [{ id: trashed, title: "In the trash", bytes: 1 }];
-    contents.threads = [{ id: ended, title: "Ended thread title", state: "done", bytes: 1 }];
-    contents.events = [{ id: eventId, title: "Recorded scene", status: "active", pendingPatch: true, bytes: 1 }];
+    contents.pages = [{ id: live, title: "Renamed live page", type: "location" }];
+    contents.trash = [{ id: trashed, title: "In the trash" }];
+    contents.threads = [{ id: ended, title: "Ended thread title", state: "done" }];
+    contents.events = [{ id: eventId, title: "Recorded scene", status: "active", pendingPatch: true }];
     held.resolve(Response.json(contents));
     await settle();
 
@@ -204,8 +204,8 @@ it("renders a draft participant as plain text when its receipt title matches two
     const south = id("b");
     const contents = serveAdoptionContents();
     contents.pages = [
-        { id: north, title: "North Gate", type: "location", bytes: 1 },
-        { id: south, title: "South Gate", type: "location", bytes: 1 },
+        { id: north, title: "North Gate", type: "location" },
+        { id: south, title: "South Gate", type: "location" },
     ];
     serveResponseAt(runsPath, () =>
         round([
@@ -236,7 +236,7 @@ it("renders a draft participant as plain text when its receipt title matches two
 it("shows the deferred badge when a stale event still has a pending patch", async () => {
     const eventId = id("a");
     const contents = serveAdoptionContents();
-    contents.events = [{ id: eventId, title: "Opening", status: "stale", pendingPatch: true, bytes: 1 }];
+    contents.events = [{ id: eventId, title: "Opening", status: "stale", pendingPatch: true }];
     serveResponseAt(runsPath, () =>
         round([{ id: "recording", result: "recorded", eventId, receipt: { patchDeferred: true } }]),
     );
@@ -660,7 +660,7 @@ it("mounts up to 100 runs, moves between windows and starts filtered runs from t
 
 it("shows compact run subjects and usage in Chapters and reviews", async () => {
     const contents = serveAdoptionContents();
-    contents.pages = [{ id: "p", title: "Harbor", type: "location", bytes: 1 }];
+    contents.pages = [{ id: "p", title: "Harbor", type: "location" }];
     serveResponseAt(runsPath, () =>
         round([
             {
@@ -730,7 +730,7 @@ it("shows Failed on failed compact runs and keeps Recorded on normal runs", asyn
 
 it("formats relationship target labels in applied changes and localizes relationship warnings in Log", async () => {
     const contents = serveAdoptionContents();
-    contents.pages = [{ id: "alice", title: "Alice", type: "character", bytes: 1 }];
+    contents.pages = [{ id: "alice", title: "Alice", type: "character" }];
     serveResponseAt(runsPath, () =>
         round([
             {

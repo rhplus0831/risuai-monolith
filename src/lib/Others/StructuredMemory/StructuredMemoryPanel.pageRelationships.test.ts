@@ -142,8 +142,8 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
         ...extraPages,
     ];
     const events: StructuredMemoryContentsAnswer["events"] = [
-        { id: "e1", title: "Arrival", status: "active", bytes: 100 },
-        { id: "e-retracted", title: "Old rumor", status: "retracted", bytes: 100 },
+        { id: "e1", title: "Arrival", status: "active" },
+        { id: "e-retracted", title: "Old rumor", status: "retracted" },
     ];
     const baseFetch = io.authFetch.getMockImplementation()!;
     const state = { revision: "rev-1", pages, events, facts: [] as StructuredMemoryContentsAnswer["facts"] };
@@ -171,7 +171,7 @@ function serveCharacterRelationships(extraPages: MemoryPage[] = []) {
             );
             const contents: StructuredMemoryContentsAnswer = {
                 revision: state.revision,
-                pages: state.pages.map(({ id, type, title }) => ({ id, type, title, bytes: 100 })),
+                pages: state.pages.map(({ id, type, title }) => ({ id, type, title })),
                 trash: [],
                 events: state.events,
                 threads: [],
@@ -385,7 +385,7 @@ it("groups a character's Read blocks and counts loaded items in the jump bar and
         fact("about-and-known-by-alice", "alice", true),
         fact("about-bob", "bob"),
     ];
-    state.facts = facts.map(({ id, fact, visibility }) => ({ id, fact, visibility, bytes: 100 }));
+    state.facts = facts.map(({ id, visibility }) => ({ id, visibility }));
 
     await open();
     click('[data-memory-page="alice"]');

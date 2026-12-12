@@ -698,10 +698,7 @@ it("includes relationship patch targetPageId titles in collectRunLabels", () => 
                 ],
             },
             {
-                pages: [
-                    { ...ada, bytes: 0 },
-                    { ...mira, bytes: 0 },
-                ],
+                pages: [ada, mira],
                 trash: [],
                 threads: [],
             },

@@ -270,8 +270,8 @@ with the adoption choice among the status rows, and any other kind with the rest
 
 `LogTab` pages newest-first summaries. Pages and expansions name the first page's revision and `logGeneration`
 ([read routes](records.md#the-read-routes)), and a `changed` refusal of either restarts at cursor 0. Expansion caches
-the full row until refresh. First-page totals survive pagination. Otherwise `memoryRunSummaryView` totals loaded runs.
-Ratios use input/output tokens and available totals by kind and stage. Recording, flush, chapter/review and issue
+the display detail until refresh. First-page totals survive pagination. Otherwise `memoryRunSummaryView` totals loaded
+runs. Ratios use input/output tokens and available totals by kind and stage. Recording, flush, chapter/review and issue
 filters cover loaded rows. Issues include failures, warnings and failed stages. The `ROWS_PER_WINDOW` mount window and
 filter drop expanded details when changed. JSON export reads the whole Log, including stored
 [retry prompts](writer.md#a-writer-run).

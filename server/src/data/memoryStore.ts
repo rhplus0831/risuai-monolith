@@ -134,10 +134,12 @@ export type MemoryChanges = {
 export type MemoryWriteResult = { revision: string; wrote: boolean };
 
 /**
- * A chat's table of contents, with the memory revision a write based on it names. `adoptionDeclined` is
+ * Store listings include each row's stored size for server budgets. `adoptionDeclined` is
  * there only for a chat that declined.
  */
-export type MemoryContents = StructuredMemoryContents & { adoptionDeclined?: true };
+export type MemoryContents = Omit<StructuredMemoryContents, MemoryRecordKind | "trash"> & {
+    [K in MemoryRecordKind | "trash"]: (StructuredMemoryContents[K][number] & { bytes: number })[];
+} & { adoptionDeclined?: true };
 
 /** One kind's metadata admitted by a round, and the first unserved storage seq, if any. */
 type MemoryContentsPage = { rows: { id: string; bytes: number }[]; next: number | null };
@@ -325,8 +327,7 @@ function prepareTable(db: DatabaseSync, description: MemoryTable) {
             : "";
     const fact =
         description === MEMORY_TABLES.facts || description === MEMORY_STAGED_TABLES.facts
-            ? ", CASE WHEN json_valid(data) THEN json_extract(data, '$.fact') END AS fact" +
-              ", CASE WHEN json_valid(data) AND json_extract(data, '$.suppressed') = 1 THEN 1 END AS suppressed" +
+            ? ", CASE WHEN json_valid(data) AND json_extract(data, '$.suppressed') = 1 THEN 1 END AS suppressed" +
               ", CASE WHEN json_valid(data) AND json_type(data, '$.holders') = 'array' AND EXISTS (SELECT 1 FROM json_each(data, '$.holders') WHERE json_valid(value) AND json_extract(value, '$.stance') = 'believes') THEN 1 END AS believes"
             : "";
     // An update leaves `id` and `createdRevision` as the row has them.
@@ -1013,13 +1014,12 @@ function createRecordSet(db: DatabaseSync, descriptions: Record<MemoryRecordKind
                 facts: (
                     (kinds.includes("facts") ? tables.facts.selectContents.all(seq) : []) as (Omit<
                         MemoryContents["facts"][number],
-                        "fact" | "suppressed" | "believes"
-                    > & { fact: unknown; suppressed: number | null; believes: number | null })[]
-                ).map(({ id, visibility, bytes, fact, suppressed, believes }) => ({
+                        "suppressed" | "believes"
+                    > & { suppressed: number | null; believes: number | null })[]
+                ).map(({ id, visibility, bytes, suppressed, believes }) => ({
                     id,
                     visibility,
                     bytes,
-                    ...(typeof fact === "string" ? { fact } : {}),
                     ...(suppressed === 1 ? { suppressed: true as const } : {}),
                     ...(believes === 1 ? { believes: true as const } : {}),
                 })),
@@ -1714,7 +1714,7 @@ export function createMemoryTables(
          * are unchanged, and an empty `citing` lists no events.
          * It says whether the chat declined adoption, and nothing else of its HypaV3 summaries.
          * Internal callers can opt into ordered bulk bodies, restrict listed kinds, or select only
-         * the bounded writer-status tail/latest retry. Default reads retain their wire shape.
+         * the bounded writer-status tail/latest retry.
          */
         readContents(
             characterId: string,

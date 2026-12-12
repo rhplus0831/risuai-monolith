@@ -444,7 +444,7 @@ it("disables adoption while read-only, posts once without a body, then toasts an
     expect(init?.body).toBeUndefined();
     const coverageReads = reads().length;
     const contentsReads = io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
-    contents.events = [{ id: "adopted", title: "The gate opened.", status: "active", bytes: 100 }];
+    contents.events = [{ id: "adopted", title: "The gate opened.", status: "active" }];
     contents.revision = revision(2);
     contents.adoption.adoptable = 0;
     response.resolve(Response.json({ revision: revision(2), adopted: 1, stale: 0 }));
@@ -502,7 +502,7 @@ it("shows Originally adopted only in an open event whose writer run is the adopt
 it("places the adoption choice above the writer line and confirms decline before restoring Record now", async () => {
     holdHypaV3Data(heldSummaries());
     const contents = serveAdoptionContents();
-    contents.runs = Array.from({ length: 5 }, (_, index) => ({ id: `failed-${index}`, result: "failed", bytes: 100 }));
+    contents.runs = Array.from({ length: 5 }, (_, index) => ({ id: `failed-${index}`, result: "failed" }));
     settings.hypaV3Presets.items[0].settings.structured!.cadence = "manual";
     patchMessage(ref, "a1", { generationInfo: { memory: { state: "notAutomatic", reason: "awaitingAdoption" } } });
     const fetch = io.authFetch.getMockImplementation()!;
@@ -695,7 +695,7 @@ it("includes both model cost and folds in a mixed backfill confirmation", async 
 
 it("starts over a chat with no turn to record by clearing its records, asking first and starting no job", async () => {
     const state = serveRebuildContents();
-    state.events = [{ id: "e", title: "Left behind", status: "retracted", bytes: 10 }];
+    state.events = [{ id: "e", title: "Left behind", status: "retracted" }];
     const cleared: unknown[] = [];
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
@@ -1072,7 +1072,7 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
             return Response.json({
                 revision,
                 heldCandidates,
-                pages: pages.map(({ id, type, title }) => ({ id, type, title, bytes: 100 })),
+                pages: pages.map(({ id, type, title }) => ({ id, type, title })),
                 trash: [],
                 events: [],
                 threads: [],
@@ -1158,7 +1158,7 @@ it("shows the waiting event count from health and hides the line for zero or abs
     const contents = serveRebuildContents();
     const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
     // Available health is authoritative even if the event index contains a pending row.
-    contents.events = [{ id: "waiting", title: "", status: "active", pendingPatch: true, bytes: 1 }];
+    contents.events = [{ id: "waiting", title: "", status: "active", pendingPatch: true }];
     await open();
     expect(query("[data-memory-pending-patches]")).toBeNull();
     expect(query("[data-memory-pending-patches-action]")).toBeNull();
@@ -1184,10 +1184,10 @@ it("counts only active events marked pending when health is unavailable", async 
     const contents = serveRebuildContents();
     contents.health = "unavailable";
     contents.events = [
-        { id: "waiting-1", title: "", status: "active", pendingPatch: true, bytes: 1 },
-        { id: "waiting-2", title: "", status: "active", pendingPatch: true, bytes: 1 },
-        { id: "retracted", title: "", status: "retracted", pendingPatch: true, bytes: 1 },
-        { id: "older", title: "", status: "active", bytes: 1 },
+        { id: "waiting-1", title: "", status: "active", pendingPatch: true },
+        { id: "waiting-2", title: "", status: "active", pendingPatch: true },
+        { id: "retracted", title: "", status: "retracted", pendingPatch: true },
+        { id: "older", title: "", status: "active" },
     ];
     await open();
     expect(query("[data-memory-pending-patches]")?.dataset.memoryPendingPatches).toBe("2");

@@ -196,9 +196,7 @@ export const storyAnswer = (revision: string, events: readonly Partial<MemoryEve
         next: null,
     });
 export function serveMemory(
-    eventIndex: StructuredMemoryContentsAnswer["events"] = [
-        { id: "event", title: "Opening", status: "active", bytes: 100 },
-    ],
+    eventIndex: StructuredMemoryContentsAnswer["events"] = [{ id: "event", title: "Opening", status: "active" }],
 ) {
     const state = {
         page: editablePage(),
@@ -214,11 +212,11 @@ export function serveMemory(
             return Response.json({
                 revision: state.revision,
                 pages: [
-                    { id: "p", title: "The gate", type: "location", bytes: 100 },
-                    { id: "scene", title: "Current scene", type: "scene", bytes: 100 },
+                    { id: "p", title: "The gate", type: "location" },
+                    { id: "scene", title: "Current scene", type: "scene" },
                 ],
                 events: eventIndex,
-                threads: [{ id: "t", title: "A promise", state: state.thread.state, bytes: 100 }],
+                threads: [{ id: "t", title: "A promise", state: state.thread.state }],
                 facts: [],
                 runs: state.runs,
                 health: {
@@ -369,7 +367,7 @@ export function serveAnchoredEvent() {
         if (url === "/api/memory/structured/c/k")
             return Response.json({
                 revision: state.revision,
-                events: [{ id: "e", title: state.event.title, status: state.event.status, bytes: 100 }],
+                events: [{ id: "e", title: state.event.title, status: state.event.status }],
                 pages: [],
                 threads: [],
                 runs: [],
@@ -407,7 +405,7 @@ export function serveAdoptionContents() {
         events: [],
         threads: [],
         facts: [],
-        runs: [{ id: "failed", result: "failed", bytes: 100 }],
+        runs: [{ id: "failed", result: "failed" }],
         adoption: { adoptable: 1, declined: false, resettable: false },
         rebuild: null,
         recordedLanguage: null,
@@ -443,8 +441,8 @@ export function servePageTools() {
         if (url === "/api/memory/structured/c/k")
             return Response.json({
                 revision: state.revision,
-                pages: state.pages.map(({ id, title, type }) => ({ id, title, type, bytes: 100 })),
-                trash: state.trash.map(({ id, title }) => ({ id, title, bytes: 100 })),
+                pages: state.pages.map(({ id, title, type }) => ({ id, title, type })),
+                trash: state.trash.map(({ id, title }) => ({ id, title })),
                 events: [],
                 threads: [],
                 runs: [],
@@ -482,16 +480,16 @@ export function serveUnsupported() {
     ];
     state.trash = [{ ...p, id: "trash", trashedAt: 1 }];
     const events: StructuredMemoryContentsAnswer["events"] = [
-        { id: "event", title: "Retracted turn", status: "retracted", bytes: 100 },
-        { id: "standing", title: "Standing turn", status: "active", bytes: 100 },
+        { id: "event", title: "Retracted turn", status: "retracted" },
+        { id: "standing", title: "Standing turn", status: "active" },
     ];
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (url !== "/api/memory/structured/c/k") return fetch(url, init, options);
         const contents: StructuredMemoryContentsAnswer = {
             revision: state.revision,
-            pages: state.pages.map(({ id, title, type }) => ({ id, title, type, bytes: 100 })),
-            trash: state.trash.map(({ id, title }) => ({ id, title, bytes: 100 })),
+            pages: state.pages.map(({ id, title, type }) => ({ id, title, type })),
+            trash: state.trash.map(({ id, title }) => ({ id, title })),
             events,
             threads: [],
             facts: [],

@@ -36,6 +36,8 @@ ties rounds together.
   `registerStructuredMemoryRoutes` and `writerBlockingReason` for the contents fields. Tab callers in the same epoch
   share an in-flight `readStructuredMemoryContents` until a non-GET request settles. Each caller's signal leaves on its
   own; the last one to leave, or `CHAT_MEMORY_WRITE_DEADLINE_MS`, aborts the shared request.
+- The store keeps each row's byte count for server budgets. The contents answer sends only the aggregate `trashBytes`.
+  It lists facts by id and visibility with optional `believes` and `suppressed` flags. Read the text through `/facts`.
 - A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
   `sceneBudget=only` answers just `revision` and that charge, without the record: `null` for a page that is not a scene
   or when no count can be made. `savedSceneBudget` passes request cancellation to the tokenizer.
@@ -60,7 +62,8 @@ ties rounds together.
   `eventsOnly=1` to skip run metadata, bodies and continuations while retaining the empty `runs` array.
 - `/story?ids=` (up to 200), `/threads?ids=` (up to 20), and `/facts?ids=` (up to 20) charge stored bytes before reads
   and continue by position; the client exhausts continuations at one revision. `/runs?view=summary` drops details
-  (`summarizeLogRun`), and `GET .../runs/:runId` reads one run whole.
+  (`summarizeLogRun`). `GET .../runs/:runId` returns the Log detail without `patches` and `patchInput`. The plain
+  `/runs` export retains those fields when stored.
 - `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
   and remove contracts, charges even malformed rows, which server and tab omit from display.
   [Chapter writes](store.md#chapter-writes) say what changes without a revision.

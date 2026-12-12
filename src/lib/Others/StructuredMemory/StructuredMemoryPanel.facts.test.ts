@@ -155,11 +155,11 @@ function serveFactsAndPages(initialFacts?: MemoryFact[], options: { paused?: boo
         if (url === "/api/memory/structured/c/k") {
             const contents: StructuredMemoryContentsAnswer = {
                 revision: currentRev,
-                pages: pages.map(({ id, type, title }) => ({ id, type, title, bytes: 100 })),
+                pages: pages.map(({ id, type, title }) => ({ id, type, title })),
                 trash: [],
-                events: [{ id: "e1", title: "Arrival", status: "active", bytes: 100 }],
+                events: [{ id: "e1", title: "Arrival", status: "active" }],
                 threads: [],
-                facts: currentFacts.map(({ id, visibility, fact }) => ({ id, visibility, fact, bytes: 100 })),
+                facts: currentFacts.map(({ id, visibility }) => ({ id, visibility })),
                 runs: [],
                 adoption: { adoptable: 0, declined: false, resettable: false },
                 rebuild: null,
@@ -635,7 +635,7 @@ it("clears facts-only chats on Start over instead of skipping /clear", async () 
                 trash: [],
                 events: [],
                 threads: [],
-                facts: [{ id: "f1", visibility: "common", fact: "Lonely fact", bytes: 42 }],
+                facts: [{ id: "f1", visibility: "common" }],
                 runs: [],
                 adoption: { adoptable: 0, declined: false, resettable: false },
                 rebuild: null,

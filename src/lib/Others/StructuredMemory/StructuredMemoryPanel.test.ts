@@ -546,9 +546,8 @@ it("opens an applied page and reveals the exact ended thread beyond the first gr
                         id: `other-${index}`,
                         title: `Ended thread ${index}`,
                         state: "done",
-                        bytes: 1,
                     })),
-                    { id: "open-thread", title: "Unresolved thread", state: "open", bytes: 1 },
+                    { id: "open-thread", title: "Unresolved thread", state: "open" },
                 ],
             });
         }
@@ -855,7 +854,7 @@ it("runs Preview only on its button and keeps the job's memory block and manifes
 });
 
 it("shows the story-date anchor with the separately placed dated event in Preview", async () => {
-    serveMemory([{ id: "old", title: "Bridge crossing", status: "active", bytes: 100 }]);
+    serveMemory([{ id: "old", title: "Bridge crossing", status: "active" }]);
     const eventText = "(2 days ago) Bridge crossing: We crossed the bridge.";
     // Use the real card text in the job mock. A computed import keeps the server type graph out of svelte-check.
     const cardPath = "../../../../server/src/prompt/memory/structured/card.ts";
@@ -1480,14 +1479,13 @@ it("shows the paused writer from contents runs when health is unavailable", asyn
     contents.runs = Array.from({ length: STRUCTURED_MEMORY_LIMITS.consecutiveFailures }, (_, i) => ({
         id: `failed-${i}`,
         result: "failed",
-        bytes: 100,
     }));
     await open();
     expect(query("[data-memory-writer-line]")?.dataset.memoryWriterLine).toBe("paused");
     expect(query("[data-memory-writer-line]")?.textContent).toContain(language.structuredMemory.receipt.paused);
     expect(query("[data-memory-writer-action]")?.dataset.memoryWriterAction).toBe("resume");
 
-    contents.runs.push({ id: "recorded", result: "recorded", bytes: 100 });
+    contents.runs.push({ id: "recorded", result: "recorded" });
     click("[data-memory-panel-refresh]");
     await settle();
     expect(query("[data-memory-writer-line]")?.dataset.memoryWriterLine).toBe("none");
@@ -1622,20 +1620,18 @@ it("counts only asymmetric facts on the Facts tab badge and remembers Story/Tool
         if (url === "/api/memory/structured/c/k") {
             return Response.json({
                 revision: state.revision,
-                pages: [{ id: "p", title: "The gate", type: "location", bytes: 100 }],
+                pages: [{ id: "p", title: "The gate", type: "location" }],
                 trash: [],
                 events: [],
                 threads: [],
                 facts: [
-                    { id: "f-common", visibility: "common", fact: "Common fact", bytes: 50 },
-                    { id: "f-believes", visibility: "common", fact: "Misbelief", believes: true, bytes: 50 },
-                    { id: "f-secret", visibility: "secret", fact: "Secret fact", bytes: 50 },
+                    { id: "f-common", visibility: "common" },
+                    { id: "f-believes", visibility: "common", believes: true },
+                    { id: "f-secret", visibility: "secret" },
                     {
                         id: "f-suppressed-secret",
                         visibility: "secret",
-                        fact: "Hidden secret",
                         suppressed: true,
-                        bytes: 50,
                     },
                 ],
                 runs: [],

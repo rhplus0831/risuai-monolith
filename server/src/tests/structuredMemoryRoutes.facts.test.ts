@@ -9,6 +9,7 @@ import {
     characterId,
     chatId,
     event,
+    observeMemoryRows,
     page,
     server,
     setupStructuredMemoryRoutes,
@@ -233,7 +234,7 @@ it("finds facts by query text and pageId, remaps facts on page merge, and clears
     expect(s.store.memory.readContents(characterId, chatId)?.facts).toEqual([]);
 });
 
-it("projects believes and suppressed flags in contents facts and survives malformed fact JSON rows", async () => {
+it("lists fact flags without extracting text and survives malformed holders", async () => {
     const s = await server();
     const ada = charPage("ada", "Ada");
     const common: MemoryFact = {
@@ -279,11 +280,18 @@ it("projects believes and suppressed flags in contents facts and survives malfor
         db.close();
     }
 
-    const contents = await answer(await s.request(base));
-    expect(contents.facts).toEqual([
-        { id: "f-common", visibility: "common", fact: "Harbor opens at dawn", bytes: expect.any(Number) },
-        { id: "f-believes", visibility: "common", fact: "Bridge is closed", believes: true, bytes: expect.any(Number) },
-        { id: "f-suppressed", visibility: "secret", fact: "Old rumor", suppressed: true, bytes: expect.any(Number) },
-        { id: "f-corrupt", visibility: "common", bytes: expect.any(Number) },
-    ]);
+    const observed = observeMemoryRows(["facts"]);
+    try {
+        const contents = await answer(await s.request(base));
+        expect(observed.metadata.facts).toBe(4);
+        expect([...observed.statements.keys()].join(" ")).not.toContain("'$.fact'");
+        expect(contents.facts).toEqual([
+            { id: "f-common", visibility: "common" },
+            { id: "f-believes", visibility: "common", believes: true },
+            { id: "f-suppressed", visibility: "secret", suppressed: true },
+            { id: "f-corrupt", visibility: "common" },
+        ]);
+    } finally {
+        observed.restore();
+    }
 });
