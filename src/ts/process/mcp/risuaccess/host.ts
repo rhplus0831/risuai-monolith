@@ -100,7 +100,7 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
             }
             return result;
         },
-        confirm: async (tool, action) => {
+        confirm: (tool, action) => {
             const prompt = language.mcpAccessPrompt.replace("{{tool}}", tool).replace("{{action}}", action);
             if (!signal) return alertConfirm(prompt);
             signal.throwIfAborted();
@@ -108,11 +108,10 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
             const cancel = () => dialog?.cancel();
             signal.addEventListener("abort", cancel, { once: true });
             if (signal.aborted) cancel();
-            try {
-                return await value;
-            } finally {
-                signal.removeEventListener("abort", cancel);
-            }
+            // Await the prompt directly in writeConfirmed so a queued edit cannot overtake the write.
+            const cleanup = () => signal.removeEventListener("abort", cancel);
+            void value.then(cleanup, cleanup);
+            return value;
         },
     };
 }
