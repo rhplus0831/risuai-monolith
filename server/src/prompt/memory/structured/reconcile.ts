@@ -89,6 +89,25 @@ export function automaticRerecords(
     return marked.filter((_, index) => read[index].status === "stale" && read[index].staleReason === "changed");
 }
 
+/** One synchronous reaction to one record set. Never share these reads across writes, retries or stages. */
+function retractionSnapshot(
+    memory: Pick<WriterMemory, "readContents" | "readRecord">,
+    { chaId, chatId }: MemoryChatRef,
+    changes?: MemoryChanges,
+) {
+    if (changes && !changes.events?.some(({ status }) => status === "retracted")) return null;
+    const contents = memory.readContents(chaId, chatId, { kinds: ["pages", "events", "threads", "facts"] });
+    if (!contents) return null;
+    const pages = new Map<string, MemoryPage | undefined>();
+    return {
+        contents,
+        page(id: string) {
+            if (!pages.has(id)) pages.set(id, memory.readRecord(chaId, chatId, "pages", id)?.data);
+            return pages.get(id);
+        },
+    };
+}
+
 /**
  * `changes` with the live sections it leaves unsupported flagged (`flagUnsupportedSections`), the flagged
  * pages replacing any the change set already holds. It reads the events and pages as they will stand:
@@ -100,14 +119,14 @@ export function automaticRerecords(
  */
 export function withUnsupportedSections(
     store: { memory: Pick<WriterMemory, "readContents" | "readRecord"> },
-    { chaId, chatId }: MemoryChatRef,
+    chatRef: MemoryChatRef,
     changes: MemoryChanges,
+    snapshot = retractionSnapshot(store.memory, chatRef, changes),
 ): MemoryChanges {
+    if (!snapshot) return changes;
+    const { chaId, chatId } = chatRef;
+    const { contents } = snapshot;
     const retracting = changes.events?.filter(({ status }) => status === "retracted") ?? [];
-    const contents = retracting.length > 0 ? store.memory.readContents(chaId, chatId) : null;
-    if (!contents) {
-        return changes;
-    }
     const statuses = new Map(contents.events.map(({ id, status }) => [id, status]));
     if (retracting.every(({ id }) => statuses.get(id) === "retracted")) {
         return changes;
@@ -122,7 +141,7 @@ export function withUnsupportedSections(
     const written = new Map((changes.pages ?? []).map((page) => [page.id, page]));
     const removed = new Set(changes.remove?.pages);
     const stored = contents.pages.flatMap(({ id }) =>
-        written.has(id) || removed.has(id) ? [] : (store.memory.readRecord(chaId, chatId, "pages", id)?.data ?? []),
+        written.has(id) || removed.has(id) ? [] : (snapshot.page(id) ?? []),
     );
     const flagged = flagUnsupportedSections(
         [...stored, ...written.values()].filter(({ trashedAt }) => trashedAt === undefined),
@@ -191,14 +210,14 @@ function replayedThreads(events: readonly MemoryEventWrite[]): Map<string, Pick<
  */
 export function withReconciledThreads(
     store: { memory: Pick<WriterMemory, "readContents" | "readRecord"> },
-    { chaId, chatId }: MemoryChatRef,
+    chatRef: MemoryChatRef,
     changes: MemoryChanges,
+    snapshot = retractionSnapshot(store.memory, chatRef, changes),
 ): MemoryChanges {
+    if (!snapshot) return changes;
+    const { chaId, chatId } = chatRef;
+    const { contents } = snapshot;
     const retracting = changes.events?.filter(({ status }) => status === "retracted") ?? [];
-    const contents = retracting.length > 0 ? store.memory.readContents(chaId, chatId) : null;
-    if (!contents) {
-        return changes;
-    }
     const statuses = new Map(contents.events.map(({ id, status }) => [id, status]));
     const newlyRetracted = retracting.filter(({ id }) => statuses.has(id) && statuses.get(id) !== "retracted");
     if (newlyRetracted.length === 0) {
@@ -291,8 +310,10 @@ export function withRetractedEvidence(
     store: { memory: Pick<WriterMemory, "readContents" | "readRecord"> },
     chatRef: MemoryChatRef,
     changes: MemoryChanges,
+    snapshot = retractionSnapshot(store.memory, chatRef, changes),
 ): MemoryChanges {
-    return withUnsupportedSections(store, chatRef, withReconciledThreads(store, chatRef, changes));
+    const replayed = withReconciledThreads(store, chatRef, changes, snapshot);
+    return withUnsupportedSections(store, chatRef, replayed, snapshot);
 }
 
 /**
@@ -476,8 +497,8 @@ export function retireRerecorded(
     };
     const written = new Map((changes.threads ?? []).map((thread) => [thread.id, thread]));
     const removed = new Set(changes.remove?.threads);
-    const contents = store.memory.readContents(chatRef.chaId, chatRef.chatId);
-    for (const { id } of contents?.threads ?? []) {
+    const snapshot = retractionSnapshot(store.memory, chatRef);
+    for (const { id } of snapshot?.contents.threads ?? []) {
         if (written.has(id) || removed.has(id)) {
             continue;
         }
@@ -491,20 +512,25 @@ export function retireRerecorded(
         ...(thread.openedBy === old.id ? { openedBy: recorded.id } : {}),
         ...(thread.closedBy === old.id ? { closedBy: recorded.id } : {}),
     }));
-    return withUnsupportedSections(store, chatRef, {
-        ...changes,
-        events: [
-            {
-                ...recorded,
-                ...marks,
-                ...(old.userCorrected ? { title: old.title, summary: old.summary } : {}),
-                openThreads,
-            },
-            ...others,
-            { ...retired, status: "retracted" },
-        ],
-        ...(threads.length > 0 ? { threads } : {}),
-    });
+    return withUnsupportedSections(
+        store,
+        chatRef,
+        {
+            ...changes,
+            events: [
+                {
+                    ...recorded,
+                    ...marks,
+                    ...(old.userCorrected ? { title: old.title, summary: old.summary } : {}),
+                    openThreads,
+                },
+                ...others,
+                { ...retired, status: "retracted" },
+            ],
+            ...(threads.length > 0 ? { threads } : {}),
+        },
+        snapshot,
+    );
 }
 
 /** The stored messages among a notice's `rewritten` ids, by id, read once on first use. */
@@ -560,16 +586,12 @@ function rewritesEvidence(event: MemoryEvent, rewritten: ReadonlySet<string>, me
  * has no history and clears whenever there is a tail event. Works on live and staged record sets alike.
  */
 function withDeletedTailRewound(
-    memory: WriterMemory,
-    { chaId, chatId }: MemoryChatRef,
-    events: readonly MemoryEvent[],
+    snapshot: NonNullable<ReturnType<typeof retractionSnapshot>>,
+    events: MemoryEvent[],
 ): MemoryChanges {
-    const changes = { events: [...events] };
+    const changes = { events };
+    const { contents } = snapshot;
     const retracted = new Set(events.filter(({ status }) => status === "retracted").map(({ id }) => id));
-    const contents = retracted.size > 0 ? memory.readContents(chaId, chatId) : null;
-    if (!contents) {
-        return changes;
-    }
     const tail = new Set<string>();
     const previousTail = new Set<string>();
     for (const { id, status } of [...contents.events].reverse()) {
@@ -595,7 +617,7 @@ function withDeletedTailRewound(
         kind !== "edit" &&
         kind !== "revert";
     const pages = contents.pages.flatMap(({ id }): MemoryPage[] => {
-        const page = memory.readRecord(chaId, chatId, "pages", id)?.data;
+        const page = snapshot.page(id);
         if (!page || page.trashedAt !== undefined) {
             return [];
         }
@@ -705,11 +727,11 @@ function reactToMessageChanges(
         }
     }
     if (events.length > 0) {
-        const changes = withRetractedEvidence(
-            { memory },
-            { chaId, chatId },
-            withDeletedTailRewound(memory, { chaId, chatId }, events),
-        );
+        const chatRef = { chaId, chatId };
+        const snapshot = retractionSnapshot(memory, chatRef, { events });
+        const changes = snapshot
+            ? withRetractedEvidence({ memory }, chatRef, withDeletedTailRewound(snapshot, events), snapshot)
+            : { events };
         memory.write(chaId, chatId, { epoch, baseRevision: contents.revision }, changes);
     }
 }

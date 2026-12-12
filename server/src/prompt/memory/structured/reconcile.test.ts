@@ -615,7 +615,9 @@ it("rewinds only uninterrupted tail writer history, restoring evidence and live 
         writerEntry("deleted", "Deleted", "tail-one", before, "delete"),
         ...blocked,
     ];
-    writeMemory(store, "c", "k", { events, pages: [page] });
+    const unchanged = { ...page, id: "unchanged", sections: [live], history: [] };
+    const pages = [page, unchanged];
+    writeMemory(store, "c", "k", { events, pages });
     store.memory.rebuild.begin(
         "c",
         "k",
@@ -627,9 +629,22 @@ it("rewinds only uninterrupted tail writer history, restoring evidence and live 
         "c",
         "k",
         { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
-        { events, pages: [page] },
+        { events, pages },
     );
+    const reads = [store.memory, staged].map((memory) => ({
+        listings: vi.spyOn(memory, "readContents"),
+        records: vi.spyOn(memory, "readRecord"),
+    }));
     deleteRecorded(store);
+    for (const { listings, records } of reads) {
+        expect({
+            listings: listings.mock.calls.map(([, , options]) => options?.kinds),
+            pages: records.mock.calls.filter(([, , kind]) => kind === "pages").map(([, , , id]) => id),
+        }).toEqual({
+            listings: [["events"], ["pages", "events", "threads", "facts"]],
+            pages: [page.id, unchanged.id],
+        });
+    }
     const { disputed, unsupported, ...trust } = live;
     const expected: MemoryPage = {
         ...page,
@@ -642,6 +657,7 @@ it("rewinds only uninterrupted tail writer history, restoring evidence and live 
     };
     for (const memory of [store.memory, staged]) {
         expect(memory.readRecord("c", "k", "pages", page.id)!.data).toEqual(expected);
+        expect(memory.readRecord("c", "k", "pages", unchanged.id)!.data).toEqual(unchanged);
         expect(memory.readContents("c", "k")!.events.map(({ status }) => status)).toEqual([
             "active",
             "retracted",
@@ -709,6 +725,7 @@ it("keeps page text and history when a tail event is retracted by a repair or re
         events[2].rerecord = action === "retire";
         writeMemory(store, "c", "k", { events, pages: [page] });
         const tail = store.memory.readRecord("c", "k", "events", "tail-two")!.data;
+        const listings = vi.spyOn(store.memory, "readContents");
         const changes =
             action === "repair"
                 ? withRetractedEvidence(
@@ -722,6 +739,7 @@ it("keeps page text and history when a tail event is retracted by a repair or re
                       { rerecords: "tail-two" },
                       { events: memoryRecords(["replacement"]).events },
                   )!;
+        expect.soft(listings, action).toHaveBeenCalledTimes(1);
         writeMemory(store, "c", "k", changes);
         expect(store.memory.readRecord("c", "k", "pages", page.id)!.data, action).toEqual({
             ...page,
