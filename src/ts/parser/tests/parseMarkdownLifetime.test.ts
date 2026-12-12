@@ -18,7 +18,7 @@ import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { invalidateFileSrcCache, ParseMarkdown } from "../parser.svelte";
 import { isTransient } from "../renderErrors";
-import { captureTransform, serverProcessScript, type CapturedTransform } from "../transformClient";
+import { serverProcessScript, type CapturedTransform } from "../transformClient";
 
 const transform: CapturedTransform = {
     chatRef: { chaId: "c", chatId: "chat-c" },
@@ -206,22 +206,31 @@ describe("ParseMarkdown render lifetime", () => {
         },
     );
 
-    it("stops before the script stage when aborted in the first asset read", async () => {
+    it("rejects a cancellation in the first asset read before running scripts or caching its URL", async ({
+        onTestFinished,
+    }) => {
         const char = selectedCharacter();
         if (char?.type !== "character") throw new Error("Missing character fixture");
-        char.additionalAssets = [["picture", "assets/abort-first-pass.png", "png"]];
+        const asset = "assets/abort-first-pass.png";
+        char.additionalAssets = [["picture", asset, "png"]];
         const controller = new AbortController();
+        const abort = new DOMException("Asset render superseded", "AbortError");
+        onTestFinished(invalidateFileSrcCache);
         vi.mocked(getFileSrc).mockImplementationOnce(async () => {
-            controller.abort();
-            return "assets/abort-first-pass.png";
+            controller.abort(abort);
+            return "assets/aborted-url.png";
         });
-        await ParseMarkdown("{{img::picture}}", char, "normal", -1, {}, transform, controller.signal).catch(
-            () => undefined,
-        );
-        expect(getFileSrc).toHaveBeenCalledExactlyOnceWith("assets/abort-first-pass.png");
-        expect(captureTransform).toHaveBeenCalledTimes(0);
-        expect(serverProcessScript).toHaveBeenCalledTimes(0);
-        expect(inlays.getInlayMedia).toHaveBeenCalledTimes(0);
+
+        await expect(
+            ParseMarkdown("{{img::picture}}", char, "normal", -1, {}, transform, controller.signal),
+        ).rejects.toBe(abort);
+        expect(getFileSrc).toHaveBeenCalledExactlyOnceWith(asset);
+        expect(serverProcessScript).not.toHaveBeenCalled();
+        expect(inlays.getInlayMedia).not.toHaveBeenCalled();
+
+        const output = document.createElement("div");
+        output.innerHTML = await ParseMarkdown("{{img::picture}}", char, "normal", -1, {}, null);
+        expect(output.querySelector("img")?.getAttribute("src")).toBe(asset);
     });
 });
 

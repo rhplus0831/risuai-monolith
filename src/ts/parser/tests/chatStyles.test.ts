@@ -55,7 +55,8 @@ describe("ChatStyleRegistry sharing", () => {
         release();
         registry.acquire(style("a"), 0, 0);
         await microtask();
-        expect(sheets()).toEqual([element]);
+        expect(sheets()).toHaveLength(1);
+        expect(sheets()[0]).toBe(element);
     });
 
     it("makes a new sheet after a real gap", async () => {
@@ -85,17 +86,28 @@ describe("ChatStyleRegistry order", () => {
         expect(texts()).toEqual(["x2", "y", "x", "g"]);
     });
 
-    it("moves a sheet only when the order between distinct sheets changes", async () => {
+    it("moves a sheet only when the order between distinct sheets changes", async ({ onTestFinished }) => {
         registry = new ChatStyleRegistry();
         registry.acquire(style("a"), 4, 0);
         registry.acquire(style("b"), 3, 0);
         const [a, b] = sheets();
         expect(texts()).toEqual(["a", "b"]);
 
-        // A newer row's use of b (a lower position) changes nothing.
+        const changes: MutationRecord[] = [];
+        const observer = new MutationObserver((records) => changes.push(...records));
+        observer.observe(registry.container, { childList: true });
+        onTestFinished(() => observer.disconnect());
+
+        // A newer use of b leaves its last use in row 3.
         registry.acquire(style("b"), 9, 0);
         await microtask();
         expect(sheets()).toEqual([a, b]);
+
+        // Moving b's last use to row 2 triggers reconciliation but leaves b after a.
+        registry.acquire(style("b"), 2, 0);
+        await microtask();
+        expect(sheets()).toEqual([a, b]);
+        expect([...changes, ...observer.takeRecords()]).toHaveLength(0);
 
         // An older row's use of a (a higher position) puts a after b.
         const older = registry.acquire(style("a"), 1, 0);

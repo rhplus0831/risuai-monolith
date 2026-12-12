@@ -290,12 +290,14 @@ test("ordinary and hex styles hydrate before immediate or deferred trim reads se
 test("plain markup and history-free styles leave the transcript windowed", async () => {
     const fixture = chatWindowFixture(windowRef);
     await fixture.page(1, 1);
-    for (const source of [
-        "Plain paragraph",
-        '<style>.proof { --user: "{{user}}"; }</style>',
-        `<risu-style>${Buffer.from('.proof { --user: "{{user}}"; }').toString("hex")}</risu-style>`,
-    ]) {
-        expect(await ParseMarkdown(source, null, "normal", 0, undefined, null)).not.toContain("{{user}}");
+    const output = document.createElement("div");
+    output.innerHTML = await ParseMarkdown("Plain paragraph", null, "normal", 0, undefined, null);
+    expect(output.querySelector("p")?.textContent).toBe("Plain paragraph");
+
+    const css = '.proof { --user: "{{user}}"; }';
+    for (const source of [`<style>${css}</style>`, `<risu-style>${Buffer.from(css).toString("hex")}</risu-style>`]) {
+        output.innerHTML = await ParseMarkdown(source, null, "normal", 0, undefined, null);
+        expect(output.querySelector("style")?.textContent ?? "", source).toMatch(/--user:\s*"User"/);
     }
     expect(fixture.fullReads()).toBe(0);
     expect(chatWindow(windowRef)?.hasOlder).toBe(true);
