@@ -65,14 +65,16 @@ each get up to `promptPatchChars`, newest first, with event fields capped as in 
 candidate reason. Direct page and thread references cover the full batch. These limits leave the stored records and the
 prompt's event text intact.
 
-`patchSlots` puts the event in `previous`, preserving every key line and its speaker. A batch uses an `events` list in
-storage order, with the window's event last. Its `earlier` includes only pending events with at least one shown target;
-events held entirely on trashed, locked or over-budget pages, or naming only deleted pages, spend no prompt tokens. For
-entry links it lists the newest `promptThreads` unresolved threads in storage order, including threads on hold.
-`patchRulesFor` keeps the applicable rules in `PATCH_RULES` order, plus a later-event override for a batch. The source
-owns the predicates for locked or omitted sections, candidate reasons, per-type page rules (`location`, `faction`,
-`item`, `concept`, `note`), editable or empty standard prose slots, disputes, corrections, takebacks, and size guidance.
-Default prompt previews use the full rules. [Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
+`patchSlots` puts the event in `previous`, preserving every key line and its speaker. Knowledge items keep the evidence,
+holder and visibility fields. The writer leaves out `grade`, `axes` and `factId` because patch rules use neither grades
+nor the facts list. A batch uses an `events` list in storage order, with the window's event last. Its `earlier` includes
+only pending events with at least one shown target; events held entirely on trashed, locked or over-budget pages, or
+naming only deleted pages, spend no prompt tokens. For entry links it lists the newest `promptThreads` unresolved
+threads in storage order, including threads on hold. `patchRulesFor` keeps the applicable rules in `PATCH_RULES` order,
+plus a later-event override for a batch. The source owns the predicates for locked or omitted sections, candidate
+reasons, per-type page rules (`location`, `faction`, `item`, `concept`, `note`), editable or empty standard prose slots,
+disputes, corrections, takebacks, and size guidance. Default prompt previews use the full rules.
+[Fine-tuning](read.md#prompt-fine-tuning) uses the same runtime slot values.
 
 A window's custom or batched patch prompt must fit the run record margin before the call. Oversize fails `inputTooLarge`
 and clears `patchInput`. No rows means no patch call. A failed request or unreadable patch answer records `patchFailed`,

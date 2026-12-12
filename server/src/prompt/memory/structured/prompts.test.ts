@@ -1262,12 +1262,28 @@ it("keeps a single patch event unwrapped and orders a batch oldest first with la
         storyTime: { text: "Dawn" },
         keyLines: [],
         stateChanges: [],
-        knowledge: [],
+        knowledge: [
+            {
+                pageId: "ada",
+                fact: title,
+                stance: "knows" as const,
+                quote: title,
+                visibility: "secret" as const,
+                subjectPageId: "harbor",
+                knowers: ["ada"],
+            },
+        ],
         relationshipShifts: [],
     }));
     const events = values.map((value, index) => ({
         ...memoryRecords([`event-${index}`]).events[0],
         ...value,
+        knowledge: value.knowledge.map((item) => ({
+            ...item,
+            grade: 4,
+            axes: { persistence: 1, change: 1, reach: 2 },
+            factId: `fact-${index}`,
+        })),
         pendingPatch: { targets: [{ pageId: "harbor", reason: value.title }] },
     }));
     const input = { language: "English", rows: [locationPatchRow], event: events[2] };
@@ -1277,6 +1293,7 @@ it("keeps a single patch event unwrapped and orders a batch oldest first with la
     expect(patchSlots({ ...input, earlier: [] })).toEqual(single);
     const batch = patchSlots({ ...input, earlier: events.slice(0, 2), ownerInstructions: "Preserve names." });
     expect(batch.previous).toBe(JSON.stringify({ events: values }));
+    expect(events[0].knowledge[0]).toMatchObject({ grade: 4, axes: { reach: 2 }, factId: "fact-0" });
     expect(batch.rules).toBe(
         `${single.rules}\n- Events are ordered oldest first; a later event overrides an earlier one.\n\nInstructions for this roleplay's memory, which add to the rules above and never change the answer's format:\nPreserve names.`,
     );

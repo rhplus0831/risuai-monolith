@@ -628,7 +628,7 @@ export function patchSlots({
             storyTime,
             keyLines,
             stateChanges,
-            knowledge,
+            knowledge: knowledge.map(({ grade, axes, factId, ...evidence }) => evidence),
             relationshipShifts,
         }),
     );

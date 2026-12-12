@@ -1440,7 +1440,6 @@ export function createStructuredWriter(
                   ),
             {
                 pages: [...pages, ...first.plan.created],
-                threads: contents.threads,
                 events: [...earlier, first.admission.event],
                 texts: [
                     ...(opened.quoteTags.greeting !== undefined ? [opened.quoteTags.greeting] : []),
@@ -1714,7 +1713,7 @@ export async function flushPendingPatches(
             events.map((event) => event.pendingPatch),
             livePages,
         ),
-        { pages: livePages, events, threads: contents.threads },
+        { pages: livePages, events },
     );
     result.refused = shown.refused;
     const noOp: FlushNoop = { outcome: "flushed", result: { ...result } };

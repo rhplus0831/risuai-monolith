@@ -163,7 +163,6 @@ export type ShowTargetsContext = {
     > &
         Partial<Pick<MemoryEventWrite, "openThreads">>)[];
     texts?: readonly string[];
-    threads?: readonly Pick<MemoryThread, "id">[];
 };
 
 /** A patch's effect once it is admitted: a null `body` removes the section. */

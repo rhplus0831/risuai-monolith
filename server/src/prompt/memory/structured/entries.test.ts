@@ -216,7 +216,6 @@ it("parses entry patches, accepts text alias, prioritizes condition/relevant ent
     });
     const shown = showTargets([{ page: ada, candidate: { targetId: "ada", confidence: 1, reason: "Check" } }], {
         pages: [ada, keyItem, harbor],
-        threads: [thread],
     });
     expect(shown.rows[0].takenBack).toEqual([
         { heading: "inventory", entryLabel: "Brass Key", text: "Returned to owner" },
