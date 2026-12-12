@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { chatEntry } from "src/ts/storage/chatStore.svelte";
+    import { chatEntry, findChat, heldMessageById, streamingEntry } from "src/ts/storage/chatStore.svelte";
     import { chatHypaV3Preset, chatMemoryEnabled } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { ChevronDownIcon, ChevronRightIcon } from "@lucide/svelte";
@@ -24,12 +24,12 @@
     } from "src/ts/process/structuredMemory.svelte";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
-    import { findChat } from "src/ts/storage/chatStore.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { ChatTokenizer } from "src/ts/tokenizer";
     import GreetingCitation from "./GreetingCitation.svelte";
     import {
         normalizeStructuredMemorySettings,
+        memoryScreenReason,
         MEMORY_GREETING_EVIDENCE_ID,
     } from "../../../../shared/structuredMemory.ts";
     import { codeText, memoryReadFailureText, memoryReasonText } from "./memoryText";
@@ -110,12 +110,22 @@
     const memoryOn = $derived(
         chatMemoryEnabled(chatEntry(chatRef), findCharacter(chatRef.chaId), chatMemorySettings()),
     );
+    // Subscribe the join to turn presence and the screening result as the streamed text grows.
+    const stream = $derived(streamingEntry(chatRef));
+    const reply = $derived(stream && heldMessageById(chatRef, stream.messageId));
+    const hasText = $derived(!!reply && reply.data.trim() !== "");
+    const screened = $derived(reply ? memoryScreenReason(reply, writerSettings.screening) : null);
     const coverage = $derived(
         transcriptComplete && reconciled
             ? joinMemoryCoverage(
                   messages,
                   reconciled,
-                  { windowTurns, memoryOn, screening: writerSettings.screening },
+                  {
+                      windowTurns,
+                      memoryOn,
+                      screening: writerSettings.screening,
+                      streaming: reply ? { message: reply, hasText, screened } : undefined,
+                  },
                   greeting,
               )
             : null,
@@ -151,8 +161,7 @@
     const sameChats = (a: readonly OpenAIChat[], b: readonly OpenAIChat[]) =>
         a.length === b.length && a.every(({ role, content }, i) => role === b[i].role && content === b[i].content);
 
-    // The same object while the texts are the same: a reply streaming into the window moves the join
-    // on every chunk, and only what the counts read may start a count.
+    // Only a change to the counted texts or roles starts a new token count.
     let counted: CountedChats | null = null;
     const countedChats = $derived.by(() => {
         if (!coverage) {

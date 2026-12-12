@@ -8,6 +8,8 @@ import type { Message } from "../../../../shared/database.ts";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import {
+    applyServerGeneration,
+    endServerJob,
     findChat,
     hydrateChat,
     seedChats,
@@ -27,6 +29,7 @@ import { followedJobs } from "src/ts/process/serverCommands";
 import { noteMemoryTaskFrame, noteMemoryTaskHello, startMemoryTask } from "src/ts/process/memoryTasks.svelte";
 import { alertConfirm } from "src/ts/alert";
 import { pendingMessageJump } from "src/ts/messageSearch.svelte";
+import * as memoryClient from "src/ts/process/structuredMemory.svelte";
 import { requestMemoryPanelTarget, memoryGreetingHash } from "src/ts/process/structuredMemory.svelte";
 import {
     memoryCostTokens,
@@ -267,6 +270,36 @@ it("polls only while a task's terminal revision is ahead of the held chat", asyn
     await vi.advanceTimersByTimeAsync(2000);
     expect(status()).toBeNull();
     expect(polls()).toHaveLength(2);
+});
+
+it("updates Coverage when a reply becomes a turn without rejoining each streamed chunk", async ({ onTestFinished }) => {
+    const scans = vi.spyOn(memoryClient, "joinMemoryCoverage");
+    const jobId = "coverage-stream";
+    onTestFinished(() => {
+        scans.mockRestore();
+        endServerJob(jobId);
+    });
+    setMessageText(ref, "a1", "  ");
+    await open();
+    await chooseTab("coverage");
+    const gap = () => query("[data-memory-coverage-gap]")?.textContent;
+    const before = gap();
+    const chunk = async (seq: number, text: string) => {
+        expect(applyServerGeneration(ref, { jobId, generationId: jobId, messageId: "a1", seq, text })).toBe(true);
+        await vi.advanceTimersByTimeAsync(250);
+        await settle();
+        expect(findChat(ref)?.message.at(-1)?.data).toBe(text);
+    };
+    await chunk(1, "Start");
+    expect(gap()).not.toBe(before);
+    const first = gap();
+    scans.mockClear();
+    await chunk(2, "Start of");
+    await chunk(3, "Start of the reply");
+    expect(gap()).toBe(first);
+    expect(scans).toHaveBeenCalledTimes(0);
+    await chunk(4, " ");
+    expect(gap()).toBe(before);
 });
 
 it("shows rows before token counts and ignores counts from an older coverage join", async () => {

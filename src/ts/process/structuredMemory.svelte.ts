@@ -73,7 +73,7 @@ import {
     type MemoryPageType,
     type MemoryStoryDate,
     type MemoryThread,
-    type ReadEntry,
+    type CoverageWindowEntry,
     type StructuredMemoryAbandonAnswer,
     type StructuredMemoryAdoptAnswer,
     type StructuredMemoryAdoption,
@@ -3146,7 +3146,17 @@ export function joinMemoryCoverage(
         windowTurns,
         memoryOn,
         screening,
-    }: { windowTurns: number; memoryOn: boolean; screening: StructuredMemorySettings["screening"] },
+        streaming,
+    }: {
+        windowTurns: number;
+        memoryOn: boolean;
+        screening: StructuredMemorySettings["screening"];
+        streaming?: {
+            message: DeepReadonly<Message>;
+            hasText: boolean;
+            screened: ReturnType<typeof memoryScreenReason>;
+        };
+    },
     greeting: MemoryPanelGreeting | null = null,
 ): MemoryCoverageJoin {
     const citations = new Map<string, Citation>();
@@ -3182,6 +3192,8 @@ export function joinMemoryCoverage(
 
     const eligible = eligibleHistory(messages.map(({ disabled }, index) => ({ disabled, index }))).messages;
     const read = new Set(eligible.map(({ index }) => index));
+    const screen = (message: DeepReadonly<Message>) =>
+        message === streaming?.message ? streaming.screened : memoryScreenReason(message, screening);
     const decide = (message: DeepReadonly<Message>, index: number): CoverageDecision => {
         const { chatId: id, generationInfo } = message;
         if (!read.has(index)) {
@@ -3192,7 +3204,7 @@ export function joinMemoryCoverage(
             const { state, eventId, reason } = citation;
             return { state, eventId, ...present("reason", reason) };
         }
-        const screened = memoryScreenReason(message, screening);
+        const screened = screen(message);
         if (screened !== null) {
             return { state: "excluded", reason: screened };
         }
@@ -3242,16 +3254,22 @@ export function joinMemoryCoverage(
         });
         counts[decision.state]++;
     }
-    const entries = eligible.map(({ index }): ReadEntry => {
-        const { chatId, role, data } = messages[index];
-        return { messageId: chatId, role, text: data };
+    const entries = eligible.map(({ index }): CoverageWindowEntry => {
+        const message = messages[index];
+        return {
+            messageId: message.chatId,
+            role: message.role,
+            get hasText() {
+                return message === streaming?.message ? streaming.hasText : message.data.trim() !== "";
+            },
+        };
     });
     const rowIndices = eligible.map(({ index }) => index + (listedGreeting ? 1 : 0));
     if (listedGreeting) {
         entries.unshift({
             messageId: undefined,
             role: undefined,
-            text: listedGreeting.text,
+            hasText: false,
             greeting: listedGreeting.source,
         });
         rowIndices.unshift(0);
@@ -3263,8 +3281,7 @@ export function joinMemoryCoverage(
         const rowIndex = rowIndices[position];
         const row = rows[rowIndex];
         if (!dropped.has(position)) {
-            if (row.role === "greeting" || memoryScreenReason(messages[row.index], screening) === null)
-                gap.push(rowIndex);
+            if (row.role === "greeting" || screen(messages[row.index]) === null) gap.push(rowIndex);
         } else if (memoryOn) {
             leaving.push(rowIndex);
         }

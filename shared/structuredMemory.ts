@@ -2648,6 +2648,9 @@ export function coveredMessages(events: readonly MemoryEvent[]): MemoryCoverage 
     return { messages: covered, greeting };
 }
 
+/** Coverage needs only the presence of text to count a reply as a turn. */
+export type CoverageWindowEntry = Omit<ReadEntry, "text"> & { hasText: boolean };
+
 /**
  * The raw window over `entries`. Walking back, the assistant message past the last `windowTurns` closes
  * the window at the entry after it; with no such message, every entry stays. A `char` entry counts only
@@ -2655,14 +2658,16 @@ export function coveredMessages(events: readonly MemoryEvent[]): MemoryCoverage 
  * window it leaves only when covered, including a changed or now-empty greeting.
  */
 export function rawWindow(
-    entries: readonly ReadEntry[],
+    entries: readonly (ReadEntry | CoverageWindowEntry)[],
     { windowTurns, covered }: Pick<StructuredMemorySettings, "windowTurns"> & { covered: MemoryCoverage },
 ): RawWindow {
     let start = 0;
     let turns = 0;
     for (let index = entries.length - 1; index >= 0; index--) {
-        const { role, text } = entries[index];
-        if (entries[index].greeting === undefined && role === "char" && text.trim() !== "" && ++turns > windowTurns) {
+        const entry = entries[index];
+        if (entry.greeting !== undefined || entry.role !== "char") continue;
+        const hasText = "hasText" in entry ? entry.hasText : entry.text.trim() !== "";
+        if (hasText && ++turns > windowTurns) {
             start = index + 1;
             break;
         }
