@@ -84,8 +84,6 @@ export const runSummarizer = async (text: string) => {
     return v[0].summary_text;
 };
 
-let extractor: FeatureExtractionPipeline = null;
-let lastEmbeddingModelQuery: string = "";
 type EmbeddingModel =
     | "Xenova/all-MiniLM-L6-v2"
     | "nomic-ai/nomic-embed-text-v1.5"
@@ -93,36 +91,38 @@ type EmbeddingModel =
     | "Xenova/bge-m3"
     | "Xenova/paraphrase-multilingual-MiniLM-L12-v2"
     | "HyperBlaze/BGE-m3-ko";
+type EmbeddingDevice = "webgpu" | "wasm";
+let cachedExtractor: { model: EmbeddingModel; device: EmbeddingDevice; pipeline: FeatureExtractionPipeline } | null =
+    null;
+
 /**
- * One normalized, mean-pooled vector per text, with 8-bit weights on `device`. Only the extractor is
- * kept between calls (replaced when the model or device changes); the vectors are not cached here,
- * the callers cache them (`hypaVector`).
+ * One normalized, mean-pooled vector per text, with 8-bit weights on `device`. Callers cache the
+ * vectors (`hypaVector`). A model or device switch evicts the extractor before disposal so a failed
+ * disposal or load leaves the next call free to reload either model.
  */
 export const runEmbedding = async (
     texts: string[],
     model: EmbeddingModel = "Xenova/all-MiniLM-L6-v2",
-    device: "webgpu" | "wasm",
+    device: EmbeddingDevice,
 ): Promise<Float32Array[]> => {
     await initTransformers();
-    let embeddingModelQuery = model + device;
     const { pipeline } = await import("@huggingface/transformers");
-    if (!extractor || embeddingModelQuery !== lastEmbeddingModelQuery) {
-        // Dispose old extractor
-        if (extractor) {
-            await extractor.dispose();
-        }
-        extractor = await pipeline<"feature-extraction">("feature-extraction", model, {
+    if (!cachedExtractor || cachedExtractor.model !== model || cachedExtractor.device !== device) {
+        const previous = cachedExtractor;
+        cachedExtractor = null;
+        if (previous) await previous.pipeline.dispose();
+        const extractor = await pipeline<"feature-extraction">("feature-extraction", model, {
             // Default dtype for webgpu is fp32, so we can use q8, which is the default dtype in wasm.
             dtype: "q8",
-            device: device,
+            device,
             progress_callback: (progress) => {
                 debugLog(progress);
             },
         });
-        lastEmbeddingModelQuery = embeddingModelQuery;
+        cachedExtractor = { model, device, pipeline: extractor };
         debugLog("extractor loaded");
     }
-    let result = await extractor(texts, { pooling: "mean", normalize: true });
+    const result = await cachedExtractor.pipeline(texts, { pooling: "mean", normalize: true });
     const data = result.data as Float32Array;
     const lenPerText = data.length / texts.length;
     let res: Float32Array[] = [];

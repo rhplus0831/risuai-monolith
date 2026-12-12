@@ -108,6 +108,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   - `pnpm --silent test:agent server/src/tests/{embeddings,vectorCache,transformers}.test.ts` for the server.
   - `pnpm --silent test:agent src/ts/process/memory/embeddingAuxCredentials.test.ts` for the tab's keyed embedding
     requests.
+  - `pnpm --silent test:agent src/ts/process/transformers.test.ts` for the tab's extractor cache and recovery after
+    failed model switches, with a stub pipeline.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/transformers.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
 - `e2e`: `e2e/welcomeAndChatSettings.spec.ts` (custom embedding controls).

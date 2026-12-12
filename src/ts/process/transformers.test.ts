@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const pipeline = vi.hoisted(() => vi.fn());
+vi.mock("@huggingface/transformers", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@huggingface/transformers")>()),
+    env: {},
+    pipeline,
+}));
+vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
+vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
+
+beforeEach(() => {
+    vi.stubGlobal("caches", { open: async () => ({}) });
+});
+
+afterEach(() => {
+    vi.unstubAllGlobals();
+    pipeline.mockReset();
+    vi.resetModules();
+});
+
+function extractor(value: number) {
+    const dispose = vi.fn(async () => {});
+    return Object.assign(
+        async () => {
+            if (dispose.mock.calls.length) throw new Error("extractor disposed");
+            return { data: Float32Array.of(value) };
+        },
+        { dispose },
+    );
+}
+
+const mini = "Xenova/all-MiniLM-L6-v2";
+
+it.each([mini, "Xenova/bge-small-en-v1.5"] as const)(
+    "loads and reuses %s on WASM after a failed WebGPU switch",
+    async (model) => {
+        const { runEmbedding } = await import("./transformers");
+        const original = extractor(1);
+        const failure = new Error("WebGPU unavailable");
+        pipeline.mockResolvedValueOnce(original).mockRejectedValueOnce(failure).mockResolvedValueOnce(extractor(2));
+
+        await runEmbedding(["first"], mini, "wasm");
+        await expect(runEmbedding(["switch"], mini, "webgpu")).rejects.toBe(failure);
+        await expect(runEmbedding(["retry"], model, "wasm")).resolves.toEqual([Float32Array.of(2)]);
+        await expect(runEmbedding(["again"], model, "wasm")).resolves.toEqual([Float32Array.of(2)]);
+
+        expect(original.dispose).toHaveBeenCalledTimes(1);
+        expect(pipeline).toHaveBeenCalledTimes(3);
+        expect(pipeline).toHaveBeenLastCalledWith(
+            "feature-extraction",
+            model,
+            expect.objectContaining({ device: "wasm" }),
+        );
+    },
+);
+
+it("drops the old extractor even if disposal rejects during a model switch", async () => {
+    const { runEmbedding } = await import("./transformers");
+    const original = extractor(1);
+    const failure = new Error("session release failed");
+    original.dispose.mockRejectedValueOnce(failure);
+    pipeline.mockResolvedValueOnce(original).mockResolvedValueOnce(extractor(2));
+
+    await runEmbedding(["first"], mini, "wasm");
+    await expect(runEmbedding(["switch"], "Xenova/bge-small-en-v1.5", "wasm")).rejects.toBe(failure);
+    await expect(runEmbedding(["retry"], mini, "wasm")).resolves.toEqual([Float32Array.of(2)]);
+    expect(original.dispose).toHaveBeenCalledTimes(1);
+});
