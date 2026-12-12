@@ -156,17 +156,38 @@ describe("localLoreDraft's write fence", () => {
         expect(mocks.alertError).toHaveBeenCalledTimes(1);
     });
 
-    it("refuses lore changes while a foreign preview runs and saves again after its end", () => {
+    it("skips unchanged lore on preview progress, refuses edits during the preview and saves after it ends", () => {
         const draft = useLocalLoreDraft();
-        const job = { jobId: "preview", characterId: ref.chaId, chatId: ref.chatId };
-        noteGenerationFrame({ ...job, state: "running", kind: "preview", clientId: "other-tab", startedAt: 1, at: 1 });
         flushSync();
+        // A full copy reads this untouched field regardless of how the draft is serialized.
+        const { comment } = draft.value[0];
+        let reads = 0;
+        draft.value[0] = {
+            ...draft.value[0],
+            content: "before the preview",
+            get comment() {
+                reads++;
+                return comment;
+            },
+        };
+        flushSync();
+        expect(reads).toBeGreaterThan(0);
+        expect(stored()).toEqual(["before the preview"]);
+        chatWork.mockClear();
+        reads = 0;
+
+        const job = { jobId: "preview", characterId: ref.chaId, chatId: ref.chatId };
+        for (const at of [1, 2, 3]) {
+            noteGenerationFrame({ ...job, state: "running", kind: "preview", clientId: "other-tab", startedAt: 1, at });
+            flushSync();
+        }
+        expect(reads).toBe(0);
 
         draft.value[0].content = "during the preview";
         flushSync();
         expect(mocks.alertError).toHaveBeenCalledWith(language.chatGenerating);
-        expect(draft.value[0].content).toBe("first");
-        expect(stored()).toEqual(["first"]);
+        expect(draft.value[0].content).toBe("before the preview");
+        expect(stored()).toEqual(["before the preview"]);
         expect(chatWork).not.toHaveBeenCalled();
 
         noteGenerationFrame({ ...job, state: "ended" });
