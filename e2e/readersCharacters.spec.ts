@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { expect, settle, test, type Page } from "./fixtures";
-import { isolateContext, openApp } from "../util/playwright/stack.mjs";
+import { cleanupCharacter, restoreRecords, serverRecord, session } from "./multiClient";
+import { openApp } from "../util/playwright/stack.mjs";
 
 // The components read the selected character as `$derived(selectedCharacter())` and the list as
 // `characterList()`, the list rows carry `chaId`s, and the async handlers capture their target by
@@ -54,21 +56,22 @@ const savedCharacter = (page: Page, chaId: string) =>
         return record ? JSON.parse(JSON.stringify(record.data)) : null;
     }, chaId);
 
-test("character readers by id: folder menu, lorebook editor, and the list rows", async ({ page, baseURL }) => {
+test("character readers by id: folder menu, lorebook editor, and the list rows", async ({ context, baseURL }) => {
     test.setTimeout(300_000);
-    const blocked = await isolateContext(page.context());
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error)));
-    await openApp(page, baseURL!);
-    await settle(page);
-    await page.evaluate(async () => {
-        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
-        settings.ui.didFirstSetup = true;
-    });
-    await settle(page);
-
+    const client = await session(context, baseURL!);
+    const { page, errors, blocked } = client;
+    await client.open();
+    const [ui, order] = await Promise.all([
+        serverRecord(client, "ui"),
+        serverRecord<OrderEntry[]>(client, "characterOrder"),
+    ]);
+    const restore = new Map<string, unknown>([
+        ["ui", ui.data],
+        ["characterOrder", order.data],
+    ]);
     const ids = await page.evaluate(async () => {
         const { characterList } = await import("/src/ts/storage/characterStore.svelte.ts");
+        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
         const { createNewCharacter } = await import("/src/ts/characters.ts");
         const byId = (chaId: string) => characterList().find((entry) => entry.chaId === chaId)!;
         const made: Record<string, string> = {};
@@ -76,23 +79,44 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
             made[name] = createNewCharacter();
             byId(made[name]).name = name;
         }
+        settings.ui.didFirstSetup = true;
+        settings.ui.showFolderName = true;
         return made as { Alpha: string; Beta: string; Gamma: string };
     });
-    await settle(page);
-    const ours = new Set(Object.values(ids));
+    try {
+        await settle(page);
+        await checkReaders(page, baseURL!, errors, ids, order.data);
+        expect(errors).toEqual([]);
+        expect(blocked.filter((href) => !/fonts\.g|cdn\.jsdelivr/.test(href))).toEqual([]);
+    } finally {
+        try {
+            await context.close();
+        } finally {
+            try {
+                for (const id of Object.values(ids)) await cleanupCharacter(client, id);
+            } finally {
+                await restoreRecords(client, restore);
+            }
+        }
+    }
+});
 
+async function checkReaders(
+    page: Page,
+    baseURL: string,
+    errors: string[],
+    ids: { Alpha: string; Beta: string; Gamma: string },
+    originalOrder: OrderEntry[],
+) {
     // --- The sidebar's folder menu. ---
-    const others = (await characterOrder(page)).filter((entry) => typeof entry === "string" && !ours.has(entry));
+    const firstFolder = randomUUID();
+    const secondFolder = randomUUID();
     await setCharacterOrder(page, [
-        { id: "f-one", name: "Folder One", color: "", data: [ids.Alpha] },
-        { id: "f-two", name: "Folder Two", color: "", data: [ids.Beta] },
+        { id: firstFolder, name: "Folder One", color: "", data: [ids.Alpha] },
+        { id: secondFolder, name: "Folder Two", color: "", data: [ids.Beta] },
         ids.Gamma,
-        ...others,
+        ...originalOrder,
     ]);
-    await page.evaluate(async () => {
-        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
-        settings.ui.showFolderName = true;
-    });
     await settle(page);
     const folderAvatar = (name: string) => page.locator("span.avatar", { hasText: name }).first();
     await expect(folderAvatar("Folder One")).toBeVisible();
@@ -105,7 +129,6 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
     await expect(nameInput).toHaveValue("Folder One");
     const swapped = await characterOrder(page);
     await setCharacterOrder(page, [swapped[1], swapped[0], ...swapped.slice(2)]);
-    await page.waitForTimeout(300);
     await expect(
         page
             .locator("span.avatar")
@@ -116,8 +139,8 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
     await page.getByRole("button", { name: "OK", exact: true }).click();
     await settle(page);
     let order = await characterOrder(page);
-    expect(folderOf(order, "f-one")).toMatchObject({ name: "Renamed One", data: [ids.Alpha] });
-    expect(folderOf(order, "f-two")).toMatchObject({ name: "Folder Two", data: [ids.Beta] });
+    expect(folderOf(order, firstFolder)).toMatchObject({ name: "Renamed One", data: [ids.Alpha] });
+    expect(folderOf(order, secondFolder)).toMatchObject({ name: "Folder Two", data: [ids.Beta] });
 
     // A color picked for "Folder Two" after it was dissolved meanwhile changes no other folder.
     await folderAvatar("Folder Two").click({ button: "right" });
@@ -125,15 +148,15 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
     await expect(page.getByRole("button", { name: "red", exact: true })).toBeVisible();
     order = await characterOrder(page);
     await setCharacterOrder(page, [
-        ...order.filter((entry) => typeof entry === "string" || entry.id !== "f-two"),
+        ...order.filter((entry) => typeof entry === "string" || entry.id !== secondFolder),
         ids.Beta,
     ]);
-    await page.waitForTimeout(300);
+    await expect(folderAvatar("Folder Two")).toHaveCount(0);
     await page.getByRole("button", { name: "red", exact: true }).click();
     await settle(page);
     order = await characterOrder(page);
-    expect(folderOf(order, "f-two")).toBeUndefined();
-    expect(folderOf(order, "f-one")).toMatchObject({ name: "Renamed One", color: "" });
+    expect(folderOf(order, secondFolder)).toBeUndefined();
+    expect(folderOf(order, firstFolder)).toMatchObject({ name: "Renamed One", color: "" });
     expect(errors).toEqual([]);
 
     // --- The sidebar avatar selects its row's character; the indicator follows the id. ---
@@ -205,28 +228,15 @@ test("character readers by id: folder menu, lorebook editor, and the list rows",
 
     // --- A reload shows the folder and the lore. ---
     await page.reload();
-    await openApp(page, baseURL!);
+    await openApp(page, baseURL);
     await settle(page);
     order = await characterOrder(page);
-    expect(folderOf(order, "f-one")).toMatchObject({ name: "Renamed One", color: "", data: [ids.Alpha] });
-    expect(folderOf(order, "f-two")).toBeUndefined();
+    expect(folderOf(order, firstFolder)).toMatchObject({ name: "Renamed One", color: "", data: [ids.Alpha] });
+    expect(folderOf(order, secondFolder)).toBeUndefined();
     const reloaded = await page.evaluate(async (made) => {
         const { characterList } = await import("/src/ts/storage/characterStore.svelte.ts");
         const byId = (chaId: string) => characterList().find((entry) => entry.chaId === chaId) as any;
         return byId(made.Gamma).globalLore.map((entry: any) => entry.content);
     }, ids);
     expect(reloaded).toEqual(["Gamma's lore, typed"]);
-
-    // Leave the shared store as the next specs expect it: our characters and folder removed.
-    await page.evaluate(async (made) => {
-        const { removeChar } = await import("/src/ts/characters.ts");
-        const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
-        for (const chaId of [made.Alpha, made.Beta, made.Gamma]) {
-            await removeChar(chaId, "", "permanentForce");
-        }
-        settings.ui.showFolderName = false;
-    }, ids);
-    await settle(page);
-    expect(errors).toEqual([]);
-    expect(blocked.filter((href) => !/fonts\.g|cdn\.jsdelivr/.test(href))).toEqual([]);
-});
+}

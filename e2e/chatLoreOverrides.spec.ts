@@ -252,7 +252,16 @@ test("an off folder drops its members from the prompt, entries added later inclu
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "Mock reply." } }] }));
     });
     await new Promise<void>((resolve) => provider.listen(0, "127.0.0.1", () => resolve()));
-    const providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+    try {
+        const providerUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1/chat/completions`;
+        await checkFolderOverrides(page, baseURL!, providerUrl, requests);
+    } finally {
+        provider.closeAllConnections();
+        await new Promise((resolve) => provider.close(resolve));
+    }
+});
+
+async function checkFolderOverrides(page: Page, baseURL: string, providerUrl: string, requests: string[]) {
     /** The provider request that carried the user message `text`. */
     const requestWith = async (text: string) => {
         await expect.poll(() => requests.filter((body) => body.includes(text)).length, { timeout: 30_000 }).toBe(1);
@@ -262,7 +271,7 @@ test("an off folder drops its members from the prompt, entries added later inclu
     const blocked = await isolateContext(page.context());
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
-    await openApp(page, baseURL!);
+    await openApp(page, baseURL);
 
     const originalUi = await page.evaluate(async () => {
         const { settings } = await import("/src/ts/storage/settingsViews.svelte.ts");
@@ -459,7 +468,5 @@ test("an off folder drops its members from the prompt, entries added later inclu
             { chaId, originalUi, profileBefore },
         );
         await flush(page);
-        provider.closeAllConnections();
-        await new Promise((resolve) => provider.close(resolve));
     }
-});
+}
