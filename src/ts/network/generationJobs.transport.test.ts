@@ -98,7 +98,7 @@ describe("handoff transport", () => {
         await expect(transport.readChatGeneration(ref)).rejects.toThrow();
     });
 
-    it("attaches with the ticket and uses the latest role for callbacks while ignoring unknown job events", async () => {
+    it("attaches with the ticket, keeps queued viewer callbacks restricted after promotion and ignores unknown events", async () => {
         const ref = { chaId: "c", chatId: "k" };
         const dispatch = vi.fn<Parameters<Transport["followGenerationJob"]>[1]>((event) =>
             transport.applyGenerationEvent("worker", ref, event, follow),
@@ -110,30 +110,30 @@ describe("handoff transport", () => {
         const ws = FakeSocket.instances[0];
         expect(new URL(ws.url).searchParams.get("ticket")).toBe("ticket / + ?");
         ws.open();
-        for (const [fields, viewing] of [
-            [{ owner: "other", pending: true }, true],
-            [{ owner: "self" }, false],
-            [{ owner: "other" }, true],
-            [{ owner: "self" }, false],
-        ] as const) {
+        // Queue the callbacks and promotions in one turn, before the lazy dispatcher runs.
+        const callbacks = [
+            ["pending", { owner: "other", pending: true }, true],
+            ["accepted", { owner: "self" }, false],
+            ["viewer", { owner: "other" }, true],
+            ["promoted", { owner: "self" }, false],
+        ] as const;
+        for (const [id, fields, viewing] of callbacks) {
             const handoff = { type: "handoff", epoch: EPOCH, ...fields } as const;
             ws.message(handoff);
             expect(dispatch).toHaveBeenLastCalledWith(handoff);
             expect(follow.viewing()).toBe(viewing);
-            ws.message({
-                type: "callback",
-                epoch: EPOCH,
-                id: `callback-${stubs.handleChannelEvent.mock.calls.length}`,
-            });
-            await vi.dynamicImportSettled();
-            await vi.advanceTimersByTimeAsync(0);
-            expect(stubs.handleChannelEvent.mock.calls.at(-1)?.[2].viewing()).toBe(viewing);
+            ws.message({ type: "callback", epoch: EPOCH, id });
         }
-        const calls = stubs.handleChannelEvent.mock.calls.length;
+        await vi.dynamicImportSettled();
+        await flush();
+        expect(stubs.handleChannelEvent.mock.calls.map(([, event, channel]) => [event.id, channel.viewing()])).toEqual(
+            callbacks.map(([id, , viewing]) => [id, viewing]),
+        );
+
         ws.message({ type: "future-job-event", epoch: EPOCH, owner: "other", pending: true });
         await vi.advanceTimersByTimeAsync(0);
         expect(follow.viewing()).toBe(false);
-        expect(stubs.handleChannelEvent).toHaveBeenCalledTimes(calls);
+        expect(stubs.handleChannelEvent).toHaveBeenCalledTimes(callbacks.length);
         expect(stubs.applyServerGeneration).not.toHaveBeenCalled();
         expect(stubs.endServerJob).not.toHaveBeenCalled();
         expect(ws.closeCalls).toBe(0);

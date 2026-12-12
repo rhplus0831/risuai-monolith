@@ -546,22 +546,23 @@ describe("the event dispatcher and the resume", () => {
         transport.applyGenerationEvent("j1", ref, patch, broken);
         transport.applyGenerationEvent("j1", ref, patch, broken);
         expect(broken.send).toHaveBeenCalledTimes(2);
-        // Another follow of the job asks on its own; without a follow there is nothing to ask.
+        // Check these guards on a new follow before any outstanding request can suppress the send.
         const other = { send: vi.fn(() => true) };
+        stubs.isChatStale.mockReturnValue(false);
+        transport.applyGenerationEvent("j1", ref, patch, other);
+        expect(other.send, "the chat is current").not.toHaveBeenCalled();
+        stubs.isChatStale.mockReturnValue(true);
+        stubs.chatHydrationHold.mockReturnValue("saving");
+        transport.applyGenerationEvent("j1", ref, patch, other);
+        expect(other.send, "local edits are saving").not.toHaveBeenCalled();
+
+        // Once the edits settle this follow can ask independently of the first one.
+        stubs.chatHydrationHold.mockReturnValue("none");
         transport.applyGenerationEvent("j1", ref, patch, other);
         expect(other.send.mock.calls).toEqual([[{ type: "resync" }]]);
         expect(() => transport.applyGenerationEvent("j1", ref, patch)).not.toThrow();
         expect(follow.send).toHaveBeenCalledTimes(2);
-        // A mismatch of a chat that is not stale any more (a copy arrived meanwhile), or one whose
-        // local work would refuse the copy, asks nothing.
-        stubs.isChatStale.mockReturnValue(false);
-        transport.applyGenerationEvent("j1", ref, patch, other);
-        stubs.isChatStale.mockReturnValue(true);
-        stubs.chatHydrationHold.mockReturnValue("saving");
-        transport.applyGenerationEvent("j1", ref, patch, other);
-        expect(other.send).toHaveBeenCalledTimes(1);
         // Nothing is asked through a follow whose job ended.
-        stubs.chatHydrationHold.mockReturnValue("none");
         transport.applyGenerationEvent("j1", ref, { type: "done", epoch: EPOCH, revision: null }, other);
         transport.applyGenerationEvent("j1", ref, patch, other);
         expect(other.send).toHaveBeenCalledTimes(1);
