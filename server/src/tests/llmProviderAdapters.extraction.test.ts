@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LLMFormat } from "../../../shared/llm.ts";
-import { chat, createAdapterRuns, json, prompt } from "./llmProviderAdaptersHarness.ts";
+import { chat, createAdapterRuns, json, prompt, sse } from "./llmProviderAdaptersHarness.ts";
 
 const { run } = createAdapterRuns({ next: 0 });
 const preset = { jsonSchemaEnabled: true, jsonSchema: '{"type":"object"}', extractJson: "response" };
@@ -47,21 +47,48 @@ describe("Extract JSON", () => {
         expect(recorded.result).toEqual({ type: "success", result: text });
     });
 
-    it("reads Responses output after a reasoning summary", async () => {
-        const recorded = await run({
-            settings: { preset: { ...preset, customAPIFormat: LLMFormat.OpenAIResponseAPI } },
-            arg: prompt(),
-            upstream: () =>
-                json({
-                    status: "completed",
-                    output: [
-                        { type: "reasoning", summary: [{ text: "reasoning" }] },
-                        { type: "message", content: [{ type: "output_text", text: answer }] },
-                    ],
-                }),
-        });
-        expect(recorded.result).toEqual({ type: "success", result: "Hello" });
+    it("keeps literal Thoughts tags inside a fenced JSON value after a reasoning prefix", async () => {
+        const response = "example <Thoughts>quoted</Thoughts> text";
+        const text = "<Thoughts>reasoning</Thoughts>\n```json\n" + JSON.stringify({ response }) + "\n```";
+        const recorded = await run({ settings: { preset }, arg: prompt(), upstream: () => chat(text) });
+        expect(recorded.result).toEqual({ type: "success", result: response });
     });
+
+    it.each([
+        { text: answer, expected: "Hello" },
+        { text: '{"response":{"text":["Hello"]}}', expected: '{"text":["Hello"]}' },
+    ])(
+        "extracts $expected once from buffered and completed streaming Responses after reasoning",
+        async ({ text, expected }) => {
+            const response = {
+                status: "completed",
+                output: [
+                    { type: "reasoning", summary: [{ text: "reasoning" }] },
+                    { type: "message", content: [{ type: "output_text", text }] },
+                ],
+            };
+            const settings = {
+                preset: { ...preset, customAPIFormat: LLMFormat.OpenAIResponseAPI },
+                providers: { useStreaming: true },
+            };
+            const buffered = await run({ settings, arg: prompt(), upstream: () => json(response) });
+            expect(buffered.result).toEqual({ type: "success", result: expected });
+
+            const streamed = await run({
+                settings,
+                arg: { ...prompt(), useStreaming: true },
+                upstream: () =>
+                    sse([
+                        { type: "response.reasoning_summary_text.delta", delta: "reasoning" },
+                        { type: "response.completed", response },
+                        "[DONE]",
+                    ]),
+            });
+            expect(streamed.result).toEqual({ type: "streaming" });
+            expect(streamed.chunks.at(-1)).toEqual({ "0": expected });
+            expect(streamed.parses).toEqual(["response"]);
+        },
+    );
 
     it("reads an OpenRouter instruct text choice", async () => {
         const recorded = await run({

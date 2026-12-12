@@ -746,6 +746,7 @@ function getResponsesTranStream(
     let buffer = "";
     let text = "";
     let reasoning = "";
+    let lastExtraction: { source: string; value: string } | undefined;
     const calls: Record<string, ResponseFunctionCallItem> = {};
 
     const retainOutput = (item: any, position?: number) => {
@@ -786,7 +787,11 @@ function getResponsesTranStream(
             result = `<Thoughts>\n\n${reasoning}\n\n</Thoughts>\n${result}`;
         }
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
-            result = await extractJSON(result, arg.extractJson, arg.ctx);
+            // Completion, [DONE] and EOF can all emit the same snapshot. Resolve its CBS path once.
+            if (lastExtraction?.source !== result) {
+                lastExtraction = { source: result, value: await extractJSON(result, arg.extractJson, arg.ctx) };
+            }
+            result = lastExtraction.value;
         }
         const chunk: Record<string, string> = { "0": result };
         if (Object.keys(calls).length > 0) {
@@ -826,7 +831,8 @@ function getResponsesTranStream(
             throw await incompleteResponseError(event.response, arg, text);
         } else if (type === "response.completed") {
             for (const [index, item] of (event.response?.output ?? []).entries()) retainOutput(item, index);
-            const finalText = await extractResponsesText(event.response, arg);
+            // Preserve the full answer like the deltas above. Only emit applies the JSON path.
+            const finalText = await extractResponsesText(event.response, { ...arg, extractJson: undefined });
             if (finalText) {
                 text = finalText;
                 if (finalText.startsWith("<Thoughts>")) {

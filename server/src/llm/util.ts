@@ -122,9 +122,15 @@ export function base64url(source: Uint8Array | ArrayBuffer): string {
 }
 
 export const jsonOutputTrimmer = (data: string) => {
-    data = data.replace(/<Thoughts>(.+?)<\/Thoughts>/gms, "").trim();
-    if (data.startsWith("```json") && data.endsWith("```")) {
-        data = data.slice(7, -3).trim();
+    // Only leading reasoning blocks wrap the answer. Tags inside JSON strings are data.
+    data = data.trim();
+    while (data.startsWith("<Thoughts>")) {
+        const end = data.indexOf("</Thoughts>");
+        if (end < 0) return data;
+        data = data.slice(end + "</Thoughts>".length).trimStart();
     }
-    return data.trim();
+    if (data.startsWith("```json") && data.endsWith("```")) {
+        return data.slice(7, -3).trim();
+    }
+    return data;
 };
