@@ -3,10 +3,8 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The rules of the selected preset, over the settings record views (`settingsViews.svelte.ts`), which
-// took them over from the removed forwarding layer (`forwarding.svelte.ts`, the accessors on the
-// whole-database aggregate). `forwardingBindings.test.ts` proves the mechanism on a test-only harness;
-// these cases pin the shipped rules: the reads and writes by the selected id (`activePreset` under the
+// These tests exercise the settings record views (`settingsViews.svelte.ts`) over the selected preset.
+// They cover reads and writes by the selected id (`activePreset` under the
 // preset's own field names, the root names with their three aliases through
 // `readSettingsRoot`/`writeSettingsRoot`), tracked reads and untracked writes, the resolution after a
 // collection replacement, the fallback after a removal (a read repairs the selection, a write is

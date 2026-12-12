@@ -22,7 +22,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // A case that a mode fails is asserted as the observed result (the failing mode's
 // expectation is the measured failure), so the suite stays green while recording each result.
 //
-// The module mocks are the forwarding binding suite's (`forwardingBindings.test.ts`):
 // `stores.svelte.ts` wires module updates into a module-level effect, and the settings registry reaches
 // the alert module.
 vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());

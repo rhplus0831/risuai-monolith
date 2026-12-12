@@ -2,9 +2,8 @@ import { SECTION_KIND } from "../../../../shared/sections.ts";
 import type { SettingContext, SettingItem } from "../../setting/types";
 import { prototypeRoot } from "./prototypeRoot.svelte";
 
-// Test-only: the settings registry's resolution as it was before it read the settings record views,
-// for the prototype binding suites (`forwardingBindings.test.ts`, `projectionBindings.test.ts`) whose
-// candidate is a prototype layer installed as `prototypeRoot.db`. The real
+// The projection binding tests install each candidate as `prototypeRoot.db` and need the settings
+// registry's resolution over that object. The real
 // `getSettingValue`/`setSettingValue` (`src/ts/setting/utils.ts`) resolve `bindKey` and `bindPath`'s
 // first segment through the settings record views, which read the real records, so they never reach
 // a prototype. This copy does what they did over the whole-database aggregate:
