@@ -159,13 +159,13 @@ it("seeds cached and mixed item baselines and keeps only revisions for external 
             load: async (): Promise<BootCacheContents> => ({
                 meta: null,
                 records: [
-                    { kind: "characters", id: "c", revision: "e:2:1", text: '{"chaId":"c"}' },
+                    { kind: "characters", id: "c", revision: "e:2:1", text: '{ "chaId": "c" }' },
                     { kind: "modules", ...main, hashes: [hash, hash] },
                     { kind: "presets", ...main, hashes: [hash] },
                 ],
                 items: new Map([
-                    [itemKey("modules", hash), '{"id":"m"}'],
-                    [itemKey("presets", hash), '{"id":"p"}'],
+                    [itemKey("modules", hash), '{ "id": "m" }'],
+                    [itemKey("presets", hash), '{ "id": "p" }'],
                 ]),
             }),
             clear: vi.fn(),
@@ -195,15 +195,20 @@ it("seeds cached and mixed item baselines and keeps only revisions for external 
         },
     });
     sync.seedResources(boot.snapshot, boot.recordTexts);
-    for (const [kind, records] of Object.entries(boot.snapshot.kinds)) {
-        for (const { id, revision, data } of records) {
-            const external = kind === "inlays" || kind === "pluginPermissions";
-            expect(sync.heldRecordRevision(kind, id)).toBe(revision);
-            if (!external) expect(sync.heldRecordSnapshot(kind, id)).toEqual({ revision, text: JSON.stringify(data) });
-        }
+    // Whitespace distinguishes the captured cache text from a reserialization of its parsed value.
+    for (const [kind, id, revision, text] of [
+        ["characters", "c", "e:2:1", '{ "chaId": "c" }'],
+        ["characters", "d", "e:3:1", '{"chaId":"d"}'],
+        ["modules", "main", "e:1:1", '[{ "id": "m" },{ "id": "m" }]'],
+        ["presets", "main", "e:1:2", '[{ "id": "p" },{"id":"q"}]'],
+    ]) {
+        expect(sync.heldRecordRevision(kind, id)).toBe(revision);
+        expect(sync.heldRecordSnapshot(kind, id)).toEqual({ revision, text });
     }
-    expect(sync.heldRecordSnapshot("inlays", "main")).toBeNull();
-    expect(sync.heldRecordSnapshot("pluginPermissions", "main")).toBeNull();
+    for (const kind of ["inlays", "pluginPermissions"]) {
+        expect(sync.heldRecordRevision(kind, "main")).toBe(main.revision);
+        expect(sync.heldRecordSnapshot(kind, "main")).toBeNull();
+    }
     sync.seedResources({ epoch: "f", kinds: {} });
     expect(sync.heldRecordRevision("inlays", "main")).toBeNull();
 });
