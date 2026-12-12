@@ -21,7 +21,7 @@ import {
 import type { botPreset } from "../../../shared/database.ts";
 import { safeStructuredClone } from "../polyfill";
 import { addPreset, dropItemFromFolders } from "./collectionStore.svelte";
-import { inflatePreset, MAX_PRESET_FILE_BYTES } from "./presetImport";
+import { inflatePreset, MAX_PRESET_BYTES, MAX_PRESET_FILE_BYTES } from "./presetImport";
 import { selectModelPreset, selectPreset, selection } from "./selection.svelte";
 import { editedMainProfile, editedPresetRecord, settings } from "./settingsViews.svelte";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
@@ -114,6 +114,22 @@ function isPositiveSize(value: unknown): value is number {
     return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
+/** Keep the export readable by the importer, even for a preset added from an uncompressed JSON file. */
+async function encodePresetFile(preset: Record<string, unknown>): Promise<Uint8Array | null> {
+    const payload = encodeMsgpack(preset);
+    if (payload.byteLength > MAX_PRESET_BYTES) return null;
+    const container = encodeMsgpack({
+        presetVersion: 2,
+        type: "preset",
+        preset: await encryptBuffer(payload, "risupreset"),
+    });
+    if (container.byteLength > MAX_PRESET_BYTES) return null;
+    const compressed = fflate.compressSync(container);
+    // RPack maps each byte to exactly one output byte.
+    if (compressed.byteLength > MAX_PRESET_FILE_BYTES) return null;
+    return encodeRPack(compressed);
+}
+
 /**
  * Exports prompt preset `id` as a `.json` or `.risup` file (`return`: the data and the `.risup`
  * bytes, nothing downloaded): `name`, `image`, and every `PROMPT_PRESET_FIELDS` field; no id,
@@ -145,22 +161,17 @@ export async function downloadPreset(id: string, type: "json" | "risupreset" | "
     if (type === "json") {
         downloadFile(fileName + "_preset.json", Buffer.from(JSON.stringify(pres, null, 2)));
     } else if (type === "risupreset" || type === "return") {
-        const buf = fflate.compressSync(
-            encodeMsgpack({
-                presetVersion: 2,
-                type: "preset",
-                preset: await encryptBuffer(encodeMsgpack(pres), "risupreset"),
-            }),
-        );
-
-        const buf2 = await encodeRPack(buf);
-
+        const buf = await encodePresetFile(pres);
+        if (!buf) {
+            alertError(language.errors.presetExportTooLarge);
+            return;
+        }
         if (type === "risupreset") {
-            downloadFile(fileName + "_preset.risup", buf2);
+            downloadFile(fileName + "_preset.risup", buf);
         } else {
             return {
                 data: pres,
-                buf: buf2,
+                buf,
             };
         }
     }

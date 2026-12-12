@@ -45,6 +45,7 @@ vi.mock("../../parser/parser.svelte", () => ({
 }));
 
 import { alertError, alertNormal } from "../../alert";
+import { downloadFile } from "../../globalApi.svelte";
 import { detectPromptJSONType, promptConvertion } from "../../process/prompt";
 import { decodeRPack, encodeRPack } from "../../rpack/rpack_js";
 import { decryptBuffer } from "../../util";
@@ -269,6 +270,38 @@ describe("copyPreset and importPreset", () => {
     beforeEach(() => {
         // The selection store is module state: an empty id makes the installation select the first preset.
         selectPreset("");
+    });
+
+    it.each([
+        ["risupreset", "MAX_PRESET_BYTES"],
+        ["return", "MAX_PRESET_BYTES"],
+        ["risupreset", "MAX_PRESET_FILE_BYTES"],
+        ["return", "MAX_PRESET_FILE_BYTES"],
+    ] as const)("refuses %s exports above %s before sharing or announcing success", async (type, limit) => {
+        bootWith();
+        const data = new TextEncoder().encode(JSON.stringify({ name: "From JSON", mainPrompt: "Some text." }));
+        const id = await importPreset({ name: "source.json", data });
+        const bytes = (await downloadPreset(id, "return")).buf as Uint8Array;
+        const size =
+            limit === "MAX_PRESET_BYTES"
+                ? fflate.decompressSync(await decodeRPack(bytes)).byteLength
+                : bytes.byteLength;
+        const reduced = vi.spyOn(presetImport, limit, "get").mockReturnValue(size - 1);
+        vi.mocked(downloadFile).mockClear();
+        vi.mocked(alertNormal).mockClear();
+        vi.mocked(alertError).mockClear();
+        try {
+            expect(await downloadPreset(id, type)).toBeUndefined();
+            expect(downloadFile).not.toHaveBeenCalled();
+            expect(alertNormal).not.toHaveBeenCalled();
+            expect(alertError).toHaveBeenCalledExactlyOnceWith(language.errors.presetExportTooLarge);
+            reduced.mockReturnValue(size);
+            const accepted = await downloadPreset(id, type);
+            expect(accepted.data.name).toBe("From JSON");
+            expect(downloadFile).toHaveBeenCalledTimes(type === "return" ? 0 : 1);
+        } finally {
+            reduced.mockRestore();
+        }
     });
 
     it.each(["risup", "risupreset"])("refuses a valid .%s that expands past the import budget", async (extension) => {

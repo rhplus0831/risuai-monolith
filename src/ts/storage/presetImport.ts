@@ -2,7 +2,7 @@ import { Decompress } from "fflate";
 
 // A single prompt preset can include an image. Allow 16 MiB for the MessagePack container and
 // another MiB on disk for framing and DEFLATE overhead on the encrypted (incompressible) bytes.
-const MAX_PRESET_BYTES = 16 * 1024 * 1024;
+export const MAX_PRESET_BYTES = 16 * 1024 * 1024;
 export const MAX_PRESET_FILE_BYTES = MAX_PRESET_BYTES + 1024 * 1024;
 
 /**
