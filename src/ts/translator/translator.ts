@@ -61,9 +61,9 @@ import sendSound from "../../etc/send.mp3";
 
 /**
  * The non-LLM translators' in-memory translations: a source and its translation, found from either side
- * (`translate`'s `reverse`). A message translated while it streams adds its growing last paragraph on
- * every frame, so the least recently used pairs across contexts leave once the strings plus a fixed overhead for
- * each pair's Set and two Map entries pass `MEMORY_CACHE_CHARS` (UTF-16 code units).
+ * (`translate`'s `reverse`). Composer drafts and rendered text share the bound across contexts. Evict
+ * the least recently used pairs once the strings plus a fixed overhead for each pair's Set and two
+ * Map entries pass `MEMORY_CACHE_CHARS` (UTF-16 code units).
  */
 type MemoryCacheEntry = { context: string; origin: string; trans: string };
 const MEMORY_CACHE_CHARS = 4_000_000;
