@@ -141,8 +141,7 @@ export const runImageEmbedding = async (dataurl: string) => {
     return output as ImageToTextOutput;
 };
 
-let synthesizer: TextToAudioPipeline = null;
-let lastSynth: string = null;
+let synthesizer: { id: string; speak: TextToAudioPipeline } | undefined;
 
 export type { OnnxModelFiles } from "../../../shared/settings.ts";
 
@@ -160,25 +159,19 @@ export const runVITS = async (
     if (modelData === null) {
         return;
     }
-    if (typeof modelData === "string") {
-        if (!synthesizer || lastSynth !== modelData) {
-            lastSynth = modelData;
-            synthesizer = await pipeline<"text-to-speech">("text-to-speech", modelData);
-        }
-    } else {
-        if (!synthesizer || lastSynth !== modelData.id) {
-            const files = modelData.files;
-            const keys = Object.keys(files);
-            for (const key of keys) {
-                const fileURL = env.localModelPath + modelData.id + "/" + key;
-                tfMap[fileURL] = files[key];
-                tfMap[location.origin + fileURL] = files[key];
+    const id = typeof modelData === "string" ? modelData : modelData.id;
+    if (synthesizer?.id !== id) {
+        if (typeof modelData !== "string") {
+            for (const [key, asset] of Object.entries(modelData.files)) {
+                const fileURL = env.localModelPath + id + "/" + key;
+                tfMap[fileURL] = asset;
+                tfMap[location.origin + fileURL] = asset;
             }
-            lastSynth = modelData.id;
-            synthesizer = await pipeline<"text-to-speech">("text-to-speech", modelData.id);
         }
+        const speak = await pipeline<"text-to-speech">("text-to-speech", id);
+        synthesizer = { id, speak };
     }
-    let out = await synthesizer(text, {});
+    const out = await synthesizer.speak(text, {});
     const wav = new WaveFile();
     wav.fromScratch(1, out.sampling_rate, "32f", out.audio);
     return asBuffer(wav.toBuffer().buffer);

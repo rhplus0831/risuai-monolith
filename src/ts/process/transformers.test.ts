@@ -78,3 +78,25 @@ it("drops the old extractor even if disposal rejects during a model switch", asy
     await expect(runEmbedding(["retry"], mini, "wasm")).resolves.toEqual([Float32Array.of(2)]);
     expect(original.dispose).toHaveBeenCalledTimes(1);
 });
+
+it.each(["second", { id: "second", files: { "config.json": "config" } }])(
+    "retries a failed VITS switch to %j before synthesizing with that model",
+    async (model) => {
+        const { runVITS } = await import("./transformers");
+        const audio = { sampling_rate: 8000, audio: Float32Array.of(0) };
+        const first = vi.fn(async () => audio);
+        const second = vi.fn(async () => audio);
+        const failure = new Error("Model unavailable");
+        pipeline.mockResolvedValueOnce(first).mockRejectedValueOnce(failure).mockResolvedValueOnce(second);
+        await runVITS("first text", "first");
+        await expect(runVITS("second text", model)).rejects.toBe(failure);
+        await runVITS("retry", model);
+        await runVITS("again", model);
+        expect(first).toHaveBeenCalledExactlyOnceWith("first text", {});
+        expect(second.mock.calls).toEqual([
+            ["retry", {}],
+            ["again", {}],
+        ]);
+        expect(pipeline).toHaveBeenCalledTimes(3);
+    },
+);
