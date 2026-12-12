@@ -246,8 +246,8 @@ export function mutationKey(epoch: string, tabId: string, scope: JournalScope, t
     return [epoch, tabId, scope, target].join(NUL);
 }
 export const draftKey = (id: string) => `${DRAFT_PREFIX}${id}`;
-const composerRecoveryId = (chatKey: string, id: string) => `composer${NUL}${chatKey}${NUL}${id}`;
 export const composerKey = (chatKey: string) => `${COMPOSER_PREFIX}${chatKey}`;
+const composerRecoveryId = (chatKey: string, id: string) => `${composerKey(chatKey)}${NUL}${id}`;
 export const composerSendKey = (chatKey: string) => `${composerKey(chatKey)}${NUL}send`;
 /** Resource ids hold no control character, so these targets cannot collide. */
 export const recordTarget = (kind: string, id: string) => `${kind}${NUL}${id}`;
@@ -1057,7 +1057,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
 
     /** Stamps and merges one write into `existing`; the names it removed and whether anything changed. */
     function applyWrite(
-        existing: MutationEntry | undefined,
+        existing: MutationEntry | null,
         key: string,
         item: JournalWrite,
         eligible: Set<string>,
@@ -1358,82 +1358,52 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                         const deferred = replacements.has(key)
                             ? preparedRemovals.filter((item) => item.key === key)
                             : [];
-                        const original = deferred.length ? checkJournalRow(await requestValue(store.get(key))) : null;
-                        if (deferred.length) {
-                            const times = await removeRows(store, deferred);
-                            if (times.has(key)) removed.set(key, times.get(key)!);
-                            // Deferred removals can free budget for their replacement, within this transaction.
-                            const kept = checkJournalRow(await requestValue(store.get(key)));
-                            total += (kept?.size ?? 0) - (original?.size ?? 0);
+                        const raw: unknown = await requestValue(store.get(key));
+                        const checked = checkJournalRow(raw);
+                        const original = checked?.type === "mutation" ? checked : null;
+                        // Adoption may have reserved the key while the transaction waited. Unknown rows stay intact.
+                        const blocked = reserved.has(key) || (raw !== undefined && !original);
+                        // Stage this key's edits in order. Until admission, both the store and total still
+                        // include the original row, even if a removal would have cleared its last layer.
+                        let current = original;
+                        for (const { version, layers } of deferred) {
+                            if (blocked || !current) break;
+                            const kept = trimThrough(current, version, layers);
+                            if (!kept) removed.set(key, current.createdAt);
+                            current = kept;
                         }
                         const groupAnswers: WriteOutcome[] = [];
                         let budgetSkipped = false;
                         for (const { entry } of group) {
                             if ("uncloneable" in entry) {
-                                const { key, version, names } = entry;
-                                const existing = reserved.has(key)
-                                    ? null
-                                    : checkJournalRow(await requestValue(store.get(key)));
-                                if (existing?.type === "mutation") {
-                                    const kept = trimThrough(existing, version, names);
-                                    if (kept !== existing) {
-                                        total -= existing.size;
-                                        if (kept) {
-                                            store.put(kept, key);
-                                            total += kept.size;
-                                        } else {
-                                            store.delete(key);
-                                        }
-                                    }
-                                }
+                                if (!blocked && current) current = trimThrough(current, entry.version, entry.names);
                                 groupAnswers.push("failed");
                                 continue;
                             }
-                            const { item, key, eligible, excluded } = entry;
-                            const raw: unknown = await requestValue(store.get(key));
-                            // Adoption may have reserved it while this transaction waited to run.
-                            if (reserved.has(key)) {
+                            if (blocked) {
                                 groupAnswers.push("skipped");
                                 continue;
                             }
-                            let existing: MutationEntry | undefined;
-                            if (raw !== undefined) {
-                                const checked = checkJournalRow(raw);
-                                if (checked?.type !== "mutation") {
-                                    // An unknown row holds the key: it is kept as it is.
-                                    groupAnswers.push("skipped");
-                                    continue;
-                                }
-                                existing = checked;
-                            }
+                            const { item, eligible, excluded } = entry;
                             if (excluded) {
-                                const kept = existing ? trimThrough(existing, item.version, null) : null;
-                                if (existing) {
-                                    total -= existing.size;
-                                    if (kept) {
-                                        store.put(kept, key);
-                                        total += kept.size;
-                                    } else {
-                                        store.delete(key);
-                                    }
-                                }
+                                if (current) current = trimThrough(current, item.version, null);
                                 groupAnswers.push("ineligible");
                                 continue;
                             }
-                            const result = applyWrite(existing, key, item, eligible, removed.get(key), deferred);
+                            const result = applyWrite(current, key, item, eligible, removed.get(key), deferred);
                             let { row } = result;
                             let skipped: SyncReason | null = null;
                             if (row && result.touched.length > 0 && row.size > MAX_JOURNAL_ENTRY_BYTES) {
                                 skipped = "tooLarge";
                             } else if (row && result.touched.length > 0) {
-                                const after = total - (existing?.size ?? 0) + row.size;
+                                const after = total - (original?.size ?? 0) + row.size;
                                 if (after > MAX_JOURNAL_TOTAL_BYTES) {
                                     total -= await evict(
                                         store,
                                         after - MAX_JOURNAL_TOTAL_BYTES,
                                         new Set([key, ...protectedDrafts]),
                                     );
-                                    if (total - (existing?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
+                                    if (total - (original?.size ?? 0) + row.size > MAX_JOURNAL_TOTAL_BYTES) {
                                         skipped = "budget";
                                     }
                                 }
@@ -1457,22 +1427,20 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                                 groupAnswers.push(result.ineligible ? "ineligible" : "stale");
                                 continue;
                             }
-                            total -= existing?.size ?? 0;
-                            if (row) {
-                                store.put(row, key);
-                                total += row.size;
-                            } else if (existing) {
-                                store.delete(key);
-                            }
+                            current = row;
                             groupAnswers.push(skipped ? "skipped" : result.ineligible ? "ineligible" : "written");
                         }
                         if (budgetSkipped) {
-                            const current = checkJournalRow(await requestValue(store.get(key)));
-                            total += (original?.size ?? 0) - (current?.size ?? 0);
-                            if (original) store.put(original, key);
-                            else store.delete(key);
                             for (const { index } of group) answers[index] = "skipped";
                         } else {
+                            if (current !== original) {
+                                total -= original?.size ?? 0;
+                                if (current) {
+                                    if (current.size === 0) current.size = sizeOf(current);
+                                    store.put(current, key);
+                                    total += current.size;
+                                } else store.delete(key);
+                            }
                             for (const removal of deferred) fenceRemoval(removal);
                             group.forEach(({ index }, offset) => {
                                 answers[index] = groupAnswers[offset];
@@ -1492,7 +1460,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
 
     /**
      * `row` without the layers of `names` (all when null) written at or before `version`; null when no
-     * layer is left.
+     * layer is left. Trimmed rows have size zero until persisted so a replacement need only measure its final row.
      */
     function trimThrough<R extends MutationEntry>(row: R, version: number, names: readonly string[] | null): R | null {
         const layers: Record<string, StoredLayer<unknown>> = { ...row.layers };
@@ -1510,9 +1478,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
         if (versions.length === 0) {
             return null;
         }
-        const trimmed = { ...row, layers, version: Math.max(...versions), updatedAt: now() } as R;
-        trimmed.size = sizeOf(trimmed);
-        return trimmed;
+        return { ...row, layers, version: Math.max(...versions), updatedAt: now(), size: 0 } as R;
     }
 
     function fenceRemoval({
@@ -1549,6 +1515,7 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                 removed.set(key, existing.createdAt);
                 store.delete(key);
             } else if (kept !== existing) {
+                kept.size = sizeOf(kept);
                 store.put(kept, key);
             }
         }
@@ -1968,22 +1935,23 @@ export function createDraftJournal(deps: DraftJournalDeps = {}): DraftJournal {
                     async (store) => {
                         const time = now();
                         const values: ComposerValue[] = [];
-                        for (const prefix of [COMPOSER_PREFIX, DRAFT_PREFIX]) {
-                            await eachCursor(
-                                store.openCursor(IDBKeyRange.bound(prefix, `${prefix}\uffff`)),
-                                (cursor) => {
-                                    const row = checkJournalRow(cursor.value);
-                                    if (row?.type !== "composer" || isExpired(row.createdAt, time)) return;
-                                    const key = cursor.primaryKey;
-                                    const recovery = prefix === DRAFT_PREFIX ? recoveryOf(row) : undefined;
-                                    if (
-                                        key === composerKey(row.chatKey) ||
-                                        key === composerSendKey(row.chatKey) ||
-                                        (recovery && key === draftKey(recovery.id))
-                                    )
-                                        values.push(row.value);
-                                },
-                            );
+                        const active = IDBKeyRange.bound(COMPOSER_PREFIX, `${COMPOSER_PREFIX}\uffff`);
+                        // Stop after the trailing NUL's entire range, including displaced ids starting with U+FFFF.
+                        const prefix = draftKey(COMPOSER_PREFIX);
+                        const displaced = IDBKeyRange.bound(prefix, prefix.slice(0, -1) + "\u0001", false, true);
+                        for (const range of [active, displaced]) {
+                            await eachCursor(store.openCursor(range), (cursor) => {
+                                const row = checkJournalRow(cursor.value);
+                                if (row?.type !== "composer" || isExpired(row.createdAt, time)) return;
+                                const key = cursor.primaryKey;
+                                const recovery = range === displaced ? recoveryOf(row) : undefined;
+                                if (
+                                    key === composerKey(row.chatKey) ||
+                                    key === composerSendKey(row.chatKey) ||
+                                    (recovery && key === draftKey(recovery.id))
+                                )
+                                    values.push(row.value);
+                            });
                         }
                         return values;
                     },

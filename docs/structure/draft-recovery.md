@@ -76,6 +76,8 @@
   and chat/order deltas through `draftJournal.ts` in one serialized transaction, after startup seeds versions. The
   adapter never reads or recovers old rows; recovery hands them over through `adoptRecoveredRecord` and
   `adoptRecoveredChat`.
+- `writeBatch` stages a key's replacement and paired removals together. It checks budgets in write order and stores the
+  final row once. If a replacement exceeds budget, its source row and removal fences stay unchanged.
 - The save cycle flushes pending deltas before its first dispatch, including conservative `sent` marks for every batch
   in that cycle. Creates alone wait for IndexedDB, bounded to 200 ms by `waitForCreateJournal`; chat prefixes also
   require [split confirmation](#split-confirmation).
