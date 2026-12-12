@@ -1224,6 +1224,32 @@ describe("the reads and the bulk writes", () => {
         expect(warn).not.toHaveBeenCalled();
     });
 
+    it("clears detail tables before requests and restores everything if the parent delete fails", () => {
+        const file = tempFile();
+        const store = open({ file });
+        store.beginJob({ id: "job", kind: "send", chaId: "c", chatId: "k" });
+        store.begin(row("r", { jobId: "job", prompt: ["prompt"] }));
+        store.exchange("r", entry());
+        const before = store.stats();
+        const record = store.get("r");
+        const check = new DatabaseSync(file);
+        try {
+            // This fails only after both detail tables were cleared independently of the cascade.
+            check.exec(`CREATE TRIGGER refuse_delete BEFORE DELETE ON requests
+                WHEN NOT EXISTS (SELECT 1 FROM request_prompts) AND NOT EXISTS (SELECT 1 FROM exchanges)
+                BEGIN SELECT RAISE(ABORT, 'parent delete failed'); END`);
+            expect(store.deleteAll()).toBeNull();
+            expect(store.stats()).toEqual(before);
+            expect(store.get("r")).toEqual(record);
+            expect(store.getJob("job")?.requests).toBe(1);
+            check.exec("DROP TRIGGER refuse_delete");
+            expect(store.deleteAll()).toBe(1);
+            expect(check.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+        } finally {
+            check.close();
+        }
+    });
+
     it("prunes prompts and exchanges with their rows and clears retained content on deleteAll", () => {
         const file = tempFile();
         const store = open({ file, limit: () => REQUEST_HISTORY_MIN_LIMIT });

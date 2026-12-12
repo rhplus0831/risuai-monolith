@@ -689,7 +689,6 @@ export function createRequestHistory(options: {
                         OVER (ORDER BY seq DESC) AS bytes FROM jobs) WHERE bytes > ?
                 ) RETURNING ${JOB_BYTES_SQL} AS bytes`,
             ),
-            deleteJobs: open.prepare("DELETE FROM jobs"),
             share: open.prepare("UPDATE requests SET shared_at = ? WHERE id = ?"),
             shareRequest: open.prepare("SELECT job_id, bytes FROM requests WHERE id = ?"),
             jobOf: open.prepare("SELECT job_id FROM requests WHERE id = ?"),
@@ -1355,7 +1354,8 @@ export function createRequestHistory(options: {
                 // The sequence is not reset: a cursor from before stays past every new row.
                 const changes = Number(
                     transaction((s) => {
-                        s.deleteJobs.run();
+                        // Clear details in bulk so each request's cascade finds no rows.
+                        db!.exec("DELETE FROM jobs; DELETE FROM request_prompts; DELETE FROM exchanges");
                         return s.deleteAll.run().changes;
                     }),
                 );
