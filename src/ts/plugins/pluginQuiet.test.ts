@@ -21,6 +21,10 @@ function wait(targets: PluginQuietTarget[], capMs = 20000, signal?: AbortSignal)
         settled,
         busy,
         inFlight,
+        expectReleased() {
+            expect(listeners.size).toBe(0);
+            expect(vi.getTimerCount()).toBe(0);
+        },
         report: (name: string) => {
             for (const listener of listeners) listener(name);
         },
@@ -43,6 +47,7 @@ describe("waitForPluginsQuiet", () => {
         expect(waiting.settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(waiting.settled).toHaveBeenCalledExactlyOnceWith("quiet");
+        waiting.expectReleased();
     });
 
     it("restarts only the reporting plugin's clock", async () => {
@@ -93,6 +98,7 @@ describe("waitForPluginsQuiet", () => {
         expect(waiting.settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(waiting.settled).toHaveBeenCalledExactlyOnceWith("cap");
+        waiting.expectReleased();
     });
 
     it("aborts on the signal, including a signal already aborted at the start", async () => {
@@ -102,6 +108,7 @@ describe("waitForPluginsQuiet", () => {
         expect(waiting.settled).not.toHaveBeenCalled();
         controller.abort();
         await expect(waiting.result).resolves.toBe("aborted");
+        waiting.expectReleased();
         await expect(wait([{ name: "a", quietMs: 3000 }], 20000, controller.signal).result).resolves.toBe("aborted");
     });
 

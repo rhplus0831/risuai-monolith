@@ -147,13 +147,18 @@ beforeEach(() => {
     harness.fetch.mockReset();
 });
 afterEach(async () => {
-    // Also clean up after a mutation that deliberately leaves alternate instances alive.
-    while (harness.hosts.some((h) => !h.terminate.mock.calls.length)) await loadV3Plugins([]);
-    await initializeMCPs();
-    document.querySelectorAll("iframe").forEach((frame) => frame.remove());
-    vi.restoreAllMocks();
-    vi.clearAllTimers();
-    vi.useRealTimers();
+    try {
+        await loadV3Plugins([]);
+        // The MCP owner can install its successor during unload, after the first snapshot.
+        await loadV3Plugins([]);
+        await initializeMCPs();
+    } finally {
+        document.querySelectorAll("iframe").forEach((frame) => frame.remove());
+        harness.hosts.length = 0;
+        vi.restoreAllMocks();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    }
 });
 
 it("stores a disabled TypeScript update as source and transpiles it when enabled", async () => {
