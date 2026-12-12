@@ -14,3 +14,15 @@ export async function waitForApp(page, password) {
     }
     await ready.waitFor({ timeout: 120_000 });
 }
+
+// First boot saves the browser defaults. Seed against its committed revision so the app's save
+// cannot collide with the raw batch.
+export async function readInitialUi(api) {
+    for (const until = Date.now() + 30_000; Date.now() < until;) {
+        const { status, body } = await api("/api/resources/ui/main");
+        if (status !== 200) throw new Error(`Could not read initial UI settings (HTTP ${status})`);
+        if (body.data.didFirstSetup) return body;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new Error("The app did not save its first-boot defaults");
+}

@@ -19,7 +19,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { waitForApp } from "./tests/smoke.mjs";
+import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
 import {
     chromePath,
     clearSafeBootAttempts,
@@ -123,7 +123,7 @@ try {
             for (const text of texts) console.log(`ALERT ${label} (${step}): ${text}`);
         };
         await open();
-        const ui = (await api("/api/resources/ui/main")).body;
+        const ui = await readInitialUi(api);
         epoch = ui.epoch ?? epoch;
         const order = (await api("/api/resources/characterOrder/main")).body;
         const presets = (await api("/api/resources/presets/main")).body;

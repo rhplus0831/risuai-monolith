@@ -8,7 +8,7 @@
 // Usage: node util/playwright/checkRecordsSmoke.mjs --base http://localhost:6232 --password docker-pw
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { waitForApp } from "./tests/smoke.mjs";
+import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
 import { chromePath, clearSafeBootAttempts, isolateContext, unexpectedEgress } from "./stack.mjs";
 
 const args = process.argv.slice(2);
@@ -116,10 +116,9 @@ async function openImageSettings(c) {
 try {
     const A = await client("A");
     await A.open();
-    await A.page.waitForTimeout(1500);
 
     // Seed through the routes: setup done, the legacy GUI, NovelAI images, one character with a chat.
-    const ui = await single("ui");
+    const ui = await readInitialUi(api);
     epoch = ui.epoch ?? epoch;
     const media = await single("memoryTranslateMedia");
     const order = await single("characterOrder");

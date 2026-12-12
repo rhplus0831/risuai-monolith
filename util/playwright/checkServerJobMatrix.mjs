@@ -23,7 +23,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { waitForApp } from "./tests/smoke.mjs";
+import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
 import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../shared/sections.ts";
 import {
@@ -219,8 +219,7 @@ try {
     const busy = async (p = page) => (await p.locator('button[aria-labelledby="cancel"]').count()) > 0;
 
     await openApp(page);
-    await page.waitForTimeout(1500);
-    const ui = await single("ui");
+    const ui = await readInitialUi(api);
     epoch = ui.epoch ?? epoch;
     const order = await single("characterOrder");
     const presets = await single("presets");
