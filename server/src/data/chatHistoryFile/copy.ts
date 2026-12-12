@@ -25,6 +25,7 @@ export function copyChatHistoryFile(source: string, output: string): { size: num
             BEGIN;
             DROP INDEX IF EXISTS historyCaptures_retention_ordinary;
             DROP INDEX IF EXISTS historyCaptures_retention_beforeLoss;
+            DROP INDEX IF EXISTS historyCaptures_retention_pinned;
             PRAGMA incremental_vacuum;
             COMMIT;
         `);

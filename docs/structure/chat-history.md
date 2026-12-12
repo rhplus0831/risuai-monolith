@@ -212,8 +212,8 @@
 - The export's tracked lifetime, its one finalizer, and why a cut download never looks whole: see the header of
   `server/src/routes/chatHistory.ts` and `stagedCopyStream`.
 - Before `integrity_check`, the import checks the file version and store layout, refusing added table checks and
-  generated columns. Either, both or neither retention index may be present. Each present index must match the stored
-  SQL from `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes on open. The
+  generated columns. Any subset of the retention indexes may be present. Each present index must match the stored SQL
+  from `HISTORY_RETENTION_INDEXES_SQL`. The destination store creates its own retention indexes on open. The
   `SCHEMA_VERSION` stays the same.
 - Capture reuse, reads and file imports share `parseHistoryMemoryManifest`. Earlier version-1 manifests may omit
   `facts`. The parser supplies an empty list in memory and keeps the original page hash. The other three lists (`pages`,
@@ -233,9 +233,9 @@
 - Authoritative: the history file. `historyChats` holds per lineage the names of its last capture, the key it was last
   examined at, and `orphanedAt`. A capture row holds its message page hashes in order, a field-to-page map, the memory
   manifest's page hash, `memoryRows`, `contentHash`, and a `CheckpointPreview`.
-- Derived: the two retention indexes (`HISTORY_RETENTION_INDEXES_SQL`), made in one transaction at every open outside
-  examine mode, existing files included. Their SQL text is frozen: the import's walk compares it, so a change must keep
-  the old text accepted.
+- Derived: the two retention ranges and a partial index for counting pinned captures (`HISTORY_RETENTION_INDEXES_SQL`).
+  The store installs these indexes in one transaction at every open outside examine mode, existing files included. The
+  import checks their stored SQL, so any change must keep the old text accepted.
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
   removes pages and recounted at open and by an import. A lineage's state (`active`, `trashed`, `chatGone`,
   `characterGone`) is read from the resource store when a list or a "not connected" delete asks.

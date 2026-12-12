@@ -251,7 +251,7 @@ it.each([
     expect(prepare).not.toHaveBeenCalledWith("PRAGMA integrity_check");
 });
 
-it("omits both optional retention indexes from the export while keeping them on the live history file", async () => {
+it("omits all optional retention indexes from the export while keeping them on the live history file", async () => {
     const client = await start();
     await seed(client);
     const live = join(client.savePath, "data", "chat-history.sqlite");
@@ -265,14 +265,16 @@ it("omits both optional retention indexes from the export while keeping them on 
     expect(retentionIndexes(live)).toEqual([
         { name: "historyCaptures_retention_beforeLoss" },
         { name: "historyCaptures_retention_ordinary" },
+        { name: "historyCaptures_retention_pinned" },
     ]);
     expect(retentionIndexes(copy)).toEqual([]);
 });
 
 it.each([
-    { name: "both retention indexes", drop: [] },
-    { name: "neither retention index", drop: ["ordinary", "beforeLoss"] },
-    { name: "only the ordinary retention index", drop: ["beforeLoss"] },
+    { name: "all retention indexes", drop: [] },
+    { name: "both unpinned indexes", drop: ["pinned"] },
+    { name: "no retention indexes", drop: ["ordinary", "beforeLoss", "pinned"] },
+    { name: "only the ordinary retention index", drop: ["beforeLoss", "pinned"] },
 ])("imports a version-1 history file with $name", async ({ drop }) => {
     const client = await start();
     await seed(client);

@@ -143,7 +143,7 @@ function duringPreparation(work: () => void) {
     const get = StatementSync.prototype.get;
     vi.spyOn(StatementSync.prototype, "get").mockImplementation(function (this: StatementSync, ...args) {
         const result = get.apply(this, args);
-        if (!run.mock.calls.length && this.sourceSQL.includes("json_extract(data, '$.name')")) run();
+        if (!run.mock.calls.length && this.sourceSQL.includes("FROM resources") && args[0] === "characters") run();
         return result;
     });
     return run;
@@ -479,7 +479,10 @@ describe("chat history store", () => {
         const reads = sourceReads();
         capture(history);
         expect(reads.filter((sql) => /FROM messages|SELECT meta FROM chatMetadata/.test(sql))).toEqual([]);
-        expect(reads.filter((sql) => sql.includes("json_extract(data, '$.name')"))).toHaveLength(1);
+        expect(reads.filter((sql) => sql.includes("FROM resources"))).toEqual([
+            "SELECT data FROM resources WHERE kind = ? AND id = ?",
+        ]);
+        expect(capturedContent(file).names).toMatchObject({ characterName: "Renamed" });
         expectColdCapture(file, databaseFile, history, baseline);
     });
 

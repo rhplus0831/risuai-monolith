@@ -29,7 +29,7 @@ import { ResourceValidationError, serialize } from "../resourceStore.ts";
  * whole file with a `ChatHistoryFileRefusal` naming the first row that failed:
  *
  * - The file: UTF-8, `user_version` equal to the store's, and exactly the store's
- *   base objects plus none, either, or both optional retention indexes with their exact stored SQL
+ *   base objects plus any subset of the optional retention indexes with their exact stored SQL
  *   and columns (no other table, index, view, or trigger), each table with the store's columns (hidden
  *   and generated ones included), strictness, indexes and their columns, and foreign keys. Only
  *   after this admission does `integrity_check` verify the file.
@@ -208,7 +208,11 @@ function storeLayout(): StoreLayout {
             const base = layoutOf(reference, new Map());
             reference.exec(HISTORY_RETENTION_INDEXES_SQL);
             const optionalIndexes = new Map<string, { sql: string; columns: string }>();
-            for (const name of ["historyCaptures_retention_ordinary", "historyCaptures_retention_beforeLoss"]) {
+            for (const name of [
+                "historyCaptures_retention_ordinary",
+                "historyCaptures_retention_beforeLoss",
+                "historyCaptures_retention_pinned",
+            ]) {
                 const { sql } = reference
                     .prepare("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?")
                     .get(name) as {

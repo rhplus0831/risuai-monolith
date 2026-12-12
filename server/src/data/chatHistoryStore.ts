@@ -1,4 +1,4 @@
-import { checkpointWal, storageMetrics, type StorageMetrics } from "./sqliteMaintenance.ts";
+import { checkpointWal } from "./sqliteMaintenance.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -203,6 +203,7 @@ export const HISTORY_TABLES_SQL = `
 export const HISTORY_RETENTION_INDEXES_SQL = `
     CREATE INDEX IF NOT EXISTS historyCaptures_retention_ordinary ON historyCaptures (createdAt, seq) WHERE pinned = 0 AND reason != 'beforeLoss';
     CREATE INDEX IF NOT EXISTS historyCaptures_retention_beforeLoss ON historyCaptures (createdAt, seq) WHERE pinned = 0 AND reason = 'beforeLoss';
+    CREATE INDEX IF NOT EXISTS historyCaptures_retention_pinned ON historyCaptures (pinned) WHERE pinned = 1;
 `;
 
 const COUNTED_BYTES_KEY = "countedBytes";
@@ -228,7 +229,6 @@ export type ChatHistoryChatKey = {
     characterId: string;
     chatId: string;
     key: ChatHistoryKey;
-    trashedAt: number | null;
     lineage: "none" | "same" | "changed";
 };
 
@@ -424,7 +424,6 @@ export type ChatHistoryStore = {
      */
     cleanup(options: { days: number; maxMb: number; liveChats?: ReadonlySet<string> }): ChatHistoryCleanupResult;
     checkpointWal?(): void;
-    storageMetrics?(): StorageMetrics | null;
     /**
      * Returns the file's free pages to the file system in steps of `stepPages` (default 256), each in
      * one synchronous turn, awaiting `yieldTurn` (default: the next `setImmediate`) between steps. It
@@ -725,12 +724,9 @@ function prepareSource(db: DatabaseSync) {
         ),
         memoryRowsKinds: kinds.length,
         resource: db.prepare("SELECT data FROM resources WHERE kind = ? AND id = ?"),
-        characterName: db.prepare(
-            "SELECT json_extract(data, '$.name') AS name, data FROM resources WHERE kind = ? AND id = ?",
-        ),
         characterExists: db.prepare("SELECT 1 AS present FROM resources WHERE kind = ? AND id = ?"),
         keys: db.prepare(
-            "SELECT c.characterId, c.id, c.seq, c.revision, c.trashedAt, COALESCE(s.revision, 0) AS memoryRevision " +
+            "SELECT c.characterId, c.id, c.seq, c.revision, COALESCE(s.revision, 0) AS memoryRevision " +
                 "FROM chats c LEFT JOIN memory_state s ON s.chatSeq = c.seq ORDER BY c.seq",
         ),
         chatIds: db.prepare("SELECT characterId, id FROM chats"),
@@ -1361,8 +1357,8 @@ export function createChatHistoryStore(options: {
                     ).present === 1;
             }
 
-            const characterRow = src.characterName.get(RESOURCE_KIND.characters, characterId) as
-                { name: unknown; data: string } | undefined;
+            const characterRow = src.resource.get(RESOURCE_KIND.characters, characterId) as
+                { data: string } | undefined;
             const character = characterRow ? JSON.parse(characterRow.data) : {};
             const characterName = typeof character.name === "string" ? character.name : "";
             const assets = new Set(
@@ -1673,7 +1669,6 @@ export function createChatHistoryStore(options: {
                             id: string;
                             seq: number;
                             revision: number;
-                            trashedAt: number | null;
                             memoryRevision: number;
                         }[],
                     };
@@ -1700,7 +1695,6 @@ export function createChatHistoryStore(options: {
                             characterId: row.characterId,
                             chatId: row.id,
                             key,
-                            trashedAt: row.trashedAt,
                             lineage: !lineage
                                 ? "none"
                                 : sameKey(lineage, key) && lineage.hasCapture === 1
@@ -1943,15 +1937,6 @@ export function createChatHistoryStore(options: {
                 } catch (error) {
                     failed(error);
                 }
-            }
-        },
-        storageMetrics() {
-            if (!db) return null;
-            try {
-                return storageMetrics(db, options.file);
-            } catch (error) {
-                failed(error);
-                return null;
             }
         },
         cleanup(cleanupOptions) {

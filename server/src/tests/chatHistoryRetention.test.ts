@@ -103,7 +103,9 @@ function freePages(file: string) {
 describe("chat history retention", () => {
     it("installs retention indexes on fresh and pre-index files and selects candidates by indexed ranges", () => {
         const { history, file, openHistory } = fixture();
-        const indexes = ["historyCaptures_retention_ordinary", "historyCaptures_retention_beforeLoss"];
+        const ranges = ["historyCaptures_retention_ordinary", "historyCaptures_retention_beforeLoss"];
+        const pins = "historyCaptures_retention_pinned";
+        const indexes = [...ranges, pins];
         for (const state of ["fresh", "pre-index"]) {
             const db = new DatabaseSync(file);
             try {
@@ -117,7 +119,7 @@ describe("chat history retention", () => {
                             .prepare(`PRAGMA index_info(${index})`)
                             .all()
                             .map((row) => row.name),
-                    ).toEqual(["createdAt", "seq"]);
+                    ).toEqual(index === pins ? ["pinned"] : ["createdAt", "seq"]);
                     expect(db.prepare("PRAGMA index_list(historyCaptures)").all()).toContainEqual(
                         expect.objectContaining({ name: index, partial: 1 }),
                     );
@@ -139,6 +141,7 @@ describe("chat history retention", () => {
                 this: DatabaseSync,
                 sql: string,
             ) {
+                if (sql.includes("FROM historyCaptures WHERE pinned = 1")) candidates.push(sql);
                 if (/FROM historyCaptures c\b/.test(sql) && /WHERE c\.pinned = 0\b/.test(sql) && /LIMIT/.test(sql)) {
                     candidates.push(sql);
                 }
@@ -160,7 +163,8 @@ describe("chat history retention", () => {
                         .join("\n"),
                 );
                 for (const plan of plans) expect(plan).not.toMatch(/TEMP B-TREE/i);
-                for (const index of indexes) {
+                expect(plans.join("\n")).toContain(`USING COVERING INDEX ${pins}`);
+                for (const index of ranges) {
                     expect(plans.join("\n")).toContain(`SEARCH c USING INDEX ${index} (createdAt>?`);
                 }
             } finally {
