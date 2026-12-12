@@ -57,9 +57,9 @@ vi.mock("./apiV3/permissionStore", async () =>
 
 import { importPlugin, loadPlugins } from "./plugins.svelte";
 import { SandboxHost } from "./apiV3/factory";
+import { customV3ProviderMetaStore } from "./apiV3/providerMeta";
 import {
     createPluginInstanceRecord,
-    customV3ProviderMetaStore,
     disposeChatInstance,
     executePluginV3,
     getV3PluginInstance,

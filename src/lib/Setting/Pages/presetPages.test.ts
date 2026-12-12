@@ -33,7 +33,7 @@ import * as modelRegistry from "src/ts/model/modellist";
 import * as nanogpt from "src/ts/model/nanogpt";
 import * as auxRequests from "src/ts/network/auxFetch";
 import * as hordeModels from "src/ts/horde/getModels";
-import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/v3.svelte";
+import { customV3ProviderMetaStore } from "src/ts/plugins/apiV3/providerMeta";
 import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
 import { alertConfirm, alertError } from "src/ts/alert";

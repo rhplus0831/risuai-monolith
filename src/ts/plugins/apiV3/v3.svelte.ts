@@ -228,7 +228,6 @@ import { hasher, risuChatParser, risuChatParserScoped, type CbsConditions } from
 import { customV3ProviderMetaStore } from "./providerMeta";
 import { registerV3Runtime } from "./runtime";
 import { cleanPluginPermissionGrants, permissionTimeKeys, pluginPermissions } from "./permissionIdentity";
-export { customV3ProviderMetaStore } from "./providerMeta";
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "src/ts/model/types";
 import { sendChat as processSendChat } from "src/ts/process/index.svelte";
 import { isChatBusy } from "src/ts/process/chatStatus.svelte";
