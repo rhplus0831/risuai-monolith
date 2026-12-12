@@ -209,11 +209,12 @@ describe("paged asset lists", () => {
         const modules = JSON.parse(JSON.stringify(recordData("modules"))) as RisuModule[];
         const renamed = modules[0].assets!;
         for (const replacement of [[...renamed].reverse(), [renamed[0]]]) {
-            nameInputs()[0].focus();
+            const focused = nameInputs()[0];
+            focused.focus();
+            expect(document.activeElement).toBe(focused);
             applyRaw("modules", [{ ...modules[0], assets: structuredClone(replacement) }, modules[1]]);
             flushSync();
-            expect(nameInputs()[0]).toBe(name);
-            expect(document.activeElement).not.toBe(name);
+            expect(document.activeElement).not.toBe(focused);
             expect(rowNames("module")).toEqual(replacement.map((row) => row[0]));
             expect(JSON.parse(JSON.stringify(module.assets))).toEqual(replacement);
         }

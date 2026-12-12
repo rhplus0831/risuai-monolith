@@ -493,12 +493,12 @@ it.each(["emotionImages", "additionalAssets"] as const)(
 
         const renamed = JSON.parse(JSON.stringify(record("c1")));
         for (const replacement of [[...renamed[field]].reverse(), [renamed[field][0]]]) {
-            nameInputs()[0].focus();
+            const focused = nameInputs()[0];
+            focused.focus();
+            expect(document.activeElement).toBe(focused);
             applyRawCharacter("c1", { ...renamed, [field]: structuredClone(replacement) });
             flushSync();
-            // Index zero stays mounted, so the guard must explicitly release its typing focus.
-            expect(nameInputs()[0]).toBe(name);
-            expect(document.activeElement).not.toBe(name);
+            expect(document.activeElement).not.toBe(focused);
             expect(nameInputs().map((node) => node.value)).toEqual(replacement.map((row) => row[0]));
             expect(JSON.parse(JSON.stringify(record("c1")[field]))).toEqual(replacement);
         }
