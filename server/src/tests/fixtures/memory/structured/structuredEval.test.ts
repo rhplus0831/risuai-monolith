@@ -364,6 +364,28 @@ describe("structured memory evaluation", () => {
         expect(() => resolveLabel(`thread:${title}`, records)).toThrow("Unresolved label");
     });
 
+    it("keeps a numeric title distinct from a thread opened on that turn", () => {
+        const base = plainRecords();
+        const opened = { ...base.threads[0], openedBy: "a" };
+        const literal = { ...opened, id: "literal", title: "1:Keep the promise" };
+        const records = { ...base, threads: [opened, literal] };
+        const legacy = "thread:1:Keep the promise";
+        const qualified = threadLabel(opened.title, 1);
+        const score = scoreProbe(
+            probe({ needed: [legacy, qualified] }),
+            { items: [item(literal.id, "threads")], cardText: "" },
+            records,
+        );
+        expect(score.needed.map(({ label, id, found }) => [label, id, found])).toEqual([
+            [legacy, "literal", true],
+            ["thread-at:1:Keep the promise", "t", false],
+        ]);
+        expect(() => resolveLabel(threadLabel(opened.title, 4), records)).toThrow("Unresolved label");
+        expect(() => resolveLabel(legacy, { ...records, threads: [opened] })).toThrow("Unresolved label");
+        records.threads.push({ ...literal, id: "duplicate" });
+        expect(() => resolveLabel(legacy, records)).toThrow("Unresolved label");
+    });
+
     it("resolves labels to records and rejects every unresolved scoring label", () => {
         const records = plainRecords();
         records.events.unshift({ ...event("old", [1]), status: "retracted" });
@@ -378,7 +400,7 @@ describe("structured memory evaluation", () => {
             kind: "thread",
             id: "t",
         });
-        for (const label of ["event:99", "page:missing", "thread:missing"]) {
+        for (const label of ["event:99", "page:missing", "thread:missing", "thread-at:Keep the promise"]) {
             expect(() => resolveLabel(label, records)).toThrow(`Unresolved label ${label}`);
             for (const field of ["needed", "forbidden", "distractors", "mirrors"] as const) {
                 expect(() => scoreProbe(probe({ [field]: [label] }), { items: [], cardText: "" }, records)).toThrow(

@@ -33,7 +33,8 @@ function eventAtTurn(records: Records, turn: number) {
 
 /**
  * Resolve events by their turns' replies, pages by title and threads by title and opening event.
- * Older `thread:<title>` labels still work when the title is unique.
+ * Only `thread-at:<turn>:<title>` qualifies a thread by turn. Older `thread:<title>` labels
+ * match a unique title verbatim, including any leading number and colon.
  */
 export function resolveLabel(label: string, records: Records): ResolvedLabel {
     const colon = label.indexOf(":");
@@ -49,12 +50,12 @@ export function resolveLabel(label: string, records: Records): ResolvedLabel {
         if (page) {
             return { label, kind: "page", id: page.id };
         }
-    } else if (kind === "thread") {
-        const qualified = /^(\d+):(.*)$/.exec(name);
+    } else if (kind === "thread" || kind === "thread-at") {
+        const qualified = kind === "thread-at" ? /^(\d+):(.*)$/s.exec(name) : null;
         const title = qualified?.[2] ?? name;
         const opening = qualified && eventAtTurn(records, Number(qualified[1]));
         const matches = records.threads.filter(
-            (thread) => thread.title === title && (!qualified || (opening && thread.openedBy === opening.id)),
+            (thread) => thread.title === title && (kind === "thread" || (opening && thread.openedBy === opening.id)),
         );
         if (matches.length === 1) {
             return { label, kind: "thread", id: matches[0].id };

@@ -37,9 +37,10 @@ the export and the rubric below, graded by a person.
   gives a deterministic count for a gate; the tool injects the real tokenizers.
 - `evaluate.ts` scores probes and builds the ledger. `resolveLabel` matches `event:<turn>` by the
   reply's message ID in an event's sources and `page:<title>` by exact title. A
-  `thread:<turn>:<title>` label requires both the title and the opening event for that turn
-  (`openedBy`). An older `thread:<title>` label works only when the title is unique among the
-  threads in the send's records. `scoreProbe` scores the manifest and card text.
+  `thread-at:<turn>:<title>` label requires both the title and the opening event for that turn
+  (`openedBy`). An older `thread:<title>` label matches a unique title exactly, including a
+  numeric prefix. For example, `thread:7: A promise` names the thread titled `7: A promise`.
+  `scoreProbe` scores the manifest and card text.
   `summarizeScores` gives the rates per kind over distinct records. `writerLedger`, `sendLedger`,
   `analysisOverhead`, and `analysisSlotSizes` count the captured calls and sends with any counter.
 - `measure.ts`: the measurements that need no story: cache reads beside `addText`, checkpoint saves
@@ -73,7 +74,7 @@ distinct forbidden records, both over the manifest (`selected.items`, none of th
 prompt). A label that names no record throws: it is a fixture error, never a miss.
 
 The `needed-thread` probe asks about the promise made at the start of the final scene. In the
-1,000-turn English story with seed 16, `thread:997:Nessa's promise to Pell` names that promise.
+1,000-turn English story with seed 16, `thread-at:997:Nessa's promise to Pell` names that promise.
 Selecting only the earlier promise with the same title from turn 993 misses it. When comparing with
 older scores based on title alone, rerun the probe if multiple open threads shared the title.
 
@@ -87,9 +88,10 @@ node util/memoryEval.mjs [--lang ko,en] [--turns 100,1000] [--seed N] [--dir pat
 
 The default sections are all but `rate`, which runs six cases of 65 s of real time on a listening
 server and must be asked for. Each section prints its conditions (Node and SQLite versions, tokenizer
-families, the file system of `--dir`, the repeat count). `--max-context` (default 16384) is the send's
-and the writer's context, and a fifth of it the memory budget of both algorithms; a 100-turn English
-chat fits it, so HypaV3 summarizes nothing there and the ledger compares at 1,000 turns.
+families, the file system of `--dir`, the repeat count). `--repeat` defaults to 7 and must be a
+positive safe integer. `--max-context` (default 16384) sets the context for the send and writer.
+Both algorithms reserve a fifth of it for memory. A 100-turn English chat fits the default context,
+so HypaV3 summarizes nothing there and the ledger compares at 1,000 turns.
 `--json` keeps the raw values. The run exits
 non-zero on a window that did not record, a label that resolves to no record, or a scripted request
 the story did not expect. Temp databases go under `--dir` (default the OS temp dir) and are removed.

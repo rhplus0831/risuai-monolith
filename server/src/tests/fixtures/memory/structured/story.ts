@@ -13,7 +13,7 @@
 // ones that must stay out, and the setup a probe takes (a retraction, a message edit, a page hidden).
 //
 // Pages are named by title here; the scripted writer swaps the ids in from the prompt's page list, as
-// the format tells a model to. Labels are `event:<turn>`, `page:<title>`, and `thread:<turn>:<title>`.
+// the format tells a model to. Labels are `event:<turn>`, `page:<title>`, and `thread-at:<turn>:<title>`.
 
 import type { MemoryAxes, MemoryPageType } from "../../../../../../shared/structuredMemory.ts";
 
@@ -599,7 +599,7 @@ export function turnOfMessageId(id: string): number | null {
 
 export const eventLabel = (turn: number) => `event:${turn}`;
 export const pageLabel = (title: string) => `page:${title}`;
-export const threadLabel = (title: string, openingTurn: number) => `thread:${openingTurn}:${title}`;
+export const threadLabel = (title: string, openingTurn: number) => `thread-at:${openingTurn}:${title}`;
 
 /** The beats' turns: distinct, in `BEAT_SHARES` order of placement, all before the final two scenes. */
 function placeBeats(plotTurns: number): Map<number, Beat> {
