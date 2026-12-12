@@ -190,7 +190,7 @@ it("shows saved refused-page titles until current titles arrive and keeps refuse
         language.structuredMemory.log.deletedPage,
     );
     expect(target.textContent).not.toContain(id);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/memory/structured/c/k", expect.anything());
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/memory/structured/c/k?writer=omit", expect.anything());
     resolveContents(
         Response.json({
             revision: "r",

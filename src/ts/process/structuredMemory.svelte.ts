@@ -1450,14 +1450,23 @@ function startContentsRead(path: string, epoch: string): ContentsRead {
 
 /**
  * Concurrent callers share the chat's in-flight contents at the same epoch and write generation.
+ * A title reader can join a full read. A panel that needs the writer rule always gets a full read.
  * Each caller can leave independently. The last departure aborts the shared transport.
  */
-export function readStructuredMemoryContents(ref: ChatRef, signal?: AbortSignal): Promise<ContentsResult> {
+export function readStructuredMemoryContents(
+    ref: ChatRef,
+    signal?: AbortSignal,
+    options?: { omitWriter?: boolean },
+): Promise<ContentsResult> {
     if (signal?.aborted) return Promise.resolve(abortedRead(signal));
     const path = chatPath(ref);
     const epoch = getResourceEpoch();
-    const held = contentsReads.get(path);
-    const entry = held?.epoch === epoch && held.writes === settledMemoryWrites ? held : startContentsRead(path, epoch);
+    const current = (url: string) => {
+        const held = contentsReads.get(url);
+        return held?.epoch === epoch && held.writes === settledMemoryWrites ? held : undefined;
+    };
+    const url = options?.omitWriter ? path + "?writer=omit" : path;
+    const entry = current(path) ?? (options?.omitWriter ? current(url) : undefined) ?? startContentsRead(url, epoch);
     return new Promise((resolve) => {
         const consume = (result: ContentsResult) => {
             signal?.removeEventListener("abort", abort);

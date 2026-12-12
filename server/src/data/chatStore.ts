@@ -2109,6 +2109,7 @@ export function createChatTables(
             position: number;
             data: string;
         }[];
+    const selectRecentMessages = db.prepare("SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC");
     const selectNamedPositions = db.prepare(
         "SELECT m.id, m.position FROM json_each(?) r CROSS JOIN messages m ON m.chatSeq = ? AND m.id = r.value ORDER BY m.position",
     );
@@ -4179,6 +4180,26 @@ export function createChatTables(
             if (!row || messageIds.length === 0) return found;
             for (const { id, data } of namedMessages(row.seq, messageIds)) found.set(id, readMessage(data));
             return found;
+        },
+
+        /** Newest nonblank texts in eligible history order. A reset before a full tail rules out the greeting. */
+        readRecentHistory(characterId: string, chatId: string, limit: number) {
+            const chat = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
+            const messages: Message[] = [];
+            let reset = false;
+            if (chat && limit > 0) {
+                for (const row of selectRecentMessages.iterate(chat.seq)) {
+                    const message = readMessage(row.data as string);
+                    if (message.disabled === "allBefore") {
+                        reset = true;
+                        break;
+                    }
+                    if (message.disabled === true || !message.data.trim()) continue;
+                    messages.push(message);
+                    if (messages.length >= limit) break;
+                }
+            }
+            return { messages: messages.reverse(), reset };
         },
 
         /** Absolute transcript indexes for the named ids. Count each intervening range once, skipping deletion gaps. */

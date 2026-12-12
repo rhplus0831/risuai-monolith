@@ -79,7 +79,7 @@
         contents = null;
         if (!expanded || !needsRefusedTitles) return;
         let current = true;
-        void readStructuredMemoryContents(chatRef).then((read) => {
+        void readStructuredMemoryContents(chatRef, undefined, { omitWriter: true }).then((read) => {
             if (current && read.outcome === "ok") contents = read.value;
         });
         return () => {

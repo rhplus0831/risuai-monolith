@@ -304,6 +304,19 @@ it("serializes structured relationships in renderMemoryPage frontmatter without 
     expect(markdown).not.toContain("## relationships");
 });
 
+it("shares a pending panel read with title readers and obtains the writer rule when titles start first", async () => {
+    const titles = () => readStructuredMemoryContents(ref, undefined, { omitWriter: true });
+    const body = { revision: "r1", pages: [], events: [], threads: [], runs: [] };
+    authFetch.mockImplementation(async (url) =>
+        Response.json(url === base ? { ...body, writerBlockingReason: "requestTrigger" } : body),
+    );
+    await Promise.all([readStructuredMemoryContents(ref), titles()]);
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([base]);
+    const [, , panel] = await Promise.all([titles(), titles(), readStructuredMemoryContents(ref)]);
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([base, base + "?writer=omit", base]);
+    expect(panel).toMatchObject({ outcome: "ok", value: { writerBlockingReason: "requestTrigger" } });
+});
+
 it("keeps deleted-version refusals distinct from changed memory for reads, rounds, and edits", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     try {

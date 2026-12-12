@@ -145,6 +145,7 @@ export const run = (id: string, result: MemoryRun["result"] = "failed"): MemoryR
 export function observeMemoryRows(kinds = ["pages", "events", "threads", "runs"]) {
     const metadata = Object.fromEntries(kinds.map((kind) => [kind, 0]));
     const bodies = { ...metadata };
+    const resourceKinds: string[] = [];
     const statements = new Map<string, unknown[]>();
     // Count results at the SQLite I/O boundary, including rows a caller materializes then discards.
     // Wrapping iteration lazily preserves its early exit and closes the underlying iterator.
@@ -166,7 +167,10 @@ export function observeMemoryRows(kinds = ["pages", "events", "threads", "runs"]
                     metadata[kind] += 1;
                     statements.set(sql, args);
                 }
-                if (typeof row.data === "string") bodies[kind] += 1;
+                if (typeof row.data === "string") {
+                    bodies[kind] += 1;
+                    if (kind === "resources") resourceKinds.push(String(args[0]));
+                }
             };
             if (method === "iterate") {
                 return (function* () {
@@ -181,7 +185,7 @@ export function observeMemoryRows(kinds = ["pages", "events", "threads", "runs"]
             return value;
         });
     });
-    return { metadata, bodies, statements, restore: () => spies.forEach((spy) => spy.mockRestore()) };
+    return { metadata, bodies, resourceKinds, statements, restore: () => spies.forEach((spy) => spy.mockRestore()) };
 }
 
 export function deferred<T = void>() {

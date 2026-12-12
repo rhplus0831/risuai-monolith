@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { writerGreeting } from "../prompt/memory/structured/window.ts";
-import { resolveChatBinding } from "../../../shared/chatBinding.ts";
+import { readChatBindingIds } from "../../../shared/chatBinding.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { Chat, Message } from "../../../shared/database.ts";
 import { isModelDescriptor } from "../../../shared/llm/validate.ts";
-import { eligibleHistory } from "../../../shared/eligibleHistory.ts";
 import { selectedHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import { RESOURCE_KIND, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
@@ -12,7 +11,6 @@ import {
     storedMemoryGreeting,
     isWriterRun,
     normalizeStructuredMemorySettings,
-    memoryEventHasReadableFields,
     hypaV3DataHoldsSummaries,
     isSealedHypaV3Data,
     MEMORY_FIND_EXCERPT_CHARS,
@@ -94,7 +92,6 @@ import { isValidResourceId, ResourceConflictError, type ResourceStore } from "..
 import type { MaintenanceGate } from "../data/snapshots.ts";
 import { readJsonBody } from "../http/body.ts";
 import { compressedJson } from "../http/compressedJson.ts";
-import { readChatBindingLookup } from "../jobs/chatBinding.ts";
 import {
     admitProviderModels,
     CharacterVersionGoneError,
@@ -106,7 +103,7 @@ import { jobChatTokenCounter, jobMemoryBlockingReason } from "../prompt/runner.t
 import type { TokenCounter } from "../prompt/tokens.ts";
 import { cardTextTokens } from "../prompt/memory/structured/card.ts";
 import { readBudget, type ReadEntry } from "../prompt/memory/structured/lanes.ts";
-import { prepareRetrieval } from "../prompt/memory/structured/retrieve.ts";
+import { prepareRetrieval, RETRIEVAL_LIMITS } from "../prompt/memory/structured/retrieve.ts";
 import { adoptedEvents } from "../prompt/memory/structured/adopt.ts";
 import { chapterUnits } from "../prompt/memory/structured/chapters.ts";
 import {
@@ -139,11 +136,7 @@ import {
 import { defaultPrompts } from "../prompt/memory/structured/prompts.ts";
 import { actionablePatchPage } from "../prompt/memory/structured/patches.ts";
 import { memoryWorkCost, rebuildCost } from "../prompt/memory/structured/rebuild.ts";
-import {
-    reconcileEvents,
-    removeRetractedEvents,
-    withRetractedEvidence,
-} from "../prompt/memory/structured/reconcile.ts";
+import { removeRetractedEvents, withRetractedEvidence } from "../prompt/memory/structured/reconcile.ts";
 import { parseRestoredRecords } from "../prompt/memory/structured/restore.ts";
 import { allowsAdoption, chatAdoptionHold } from "../prompt/memory/structured/writer.ts";
 import type { AppEnv } from "../types.ts";
@@ -214,18 +207,12 @@ const REFUSAL_TEXT = {
 } as const;
 
 /** Use the same bound prompt, model and memory presets as a send. */
-function boundMemoryScope(
-    store: ResourceStore,
-    kinds: ResourceKindRegistry,
-    characterId: string,
-    chatId: string,
-    metadataOnly: boolean,
-) {
+function boundMemoryScope(store: ResourceStore, kinds: ResourceKindRegistry, characterId: string, chatId: string) {
     const chat = store.chatMeta(characterId, chatId);
     if (!chat) return undefined;
-    const binding = resolveChatBinding(chat.data, readChatBindingLookup(store, kinds));
-    if (!binding.ok) return undefined;
-    const { promptPresetId: presetId, modelPresetId, personaId } = binding.ids;
+    // The scope checks these ids against the same settings lists it projects.
+    const { promptPresetId: presetId, modelPresetId, personaId, review } = readChatBindingIds(chat.data);
+    if (review || !presetId || !modelPresetId || !personaId) return undefined;
     return loadJobScope(
         store,
         kinds,
@@ -238,7 +225,7 @@ function boundMemoryScope(
             chatRevision: chat.revision,
             input: "",
         },
-        { metadataOnly, chatMetadata: chat },
+        { memoryPanel: chat },
     );
 }
 
@@ -250,7 +237,7 @@ function writerBlockingReason(
     chatId: string,
 ): StructuredMemoryContentsAnswer["writerBlockingReason"] {
     try {
-        const scope = boundMemoryScope(store, kinds, characterId, chatId, true);
+        const scope = boundMemoryScope(store, kinds, characterId, chatId);
         return scope && jobMemoryBlockingReason(scope);
     } catch {
         // This optional settings observation must not prevent reading the chat's memory records.
@@ -270,7 +257,7 @@ async function savedSceneBudget(
     signal: AbortSignal,
 ): Promise<StructuredMemoryRecordAnswer["sceneBudget"]> {
     signal.throwIfAborted();
-    const scope = boundMemoryScope(store, kinds, characterId, chatId, false);
+    const scope = boundMemoryScope(store, kinds, characterId, chatId);
     const chat = scope && scopeChat(scope);
     const preset = scope && selectedHypaV3Preset(scope.db);
     if (!scope || !chat || !preset) return undefined;
@@ -286,7 +273,7 @@ async function savedSceneBudget(
         if (!isModelDescriptor(model) || model.id !== scope.db.aiModel) return undefined;
         admitProviderModels(scope, [{ name: model.id.slice("pluginmodel:::".length), model }]);
     }
-    const listed = store.memory.readKinds(characterId, chatId, ["pages", "events", "facts"]);
+    const listed = store.memory.readKinds(characterId, chatId, ["pages", "facts"]);
     if (!listed?.pages.some(({ id }) => id === scene.id)) return undefined;
     const pages: MemoryPage[] = [];
     for (const { id } of listed.pages) {
@@ -294,23 +281,20 @@ async function savedSceneBudget(
         if (!page) return undefined;
         pages.push(page);
     }
-    const events: MemoryEvent[] = [];
-    for (const { id } of listed.events) {
-        const event = store.memory.readRecord(characterId, chatId, "events", id)?.data;
-        if (!event) return undefined;
-        if (memoryEventHasReadableFields(event)) events.push(event);
+    // Only name matching uses the transcript in the required lane. A full tail crowds out any greeting.
+    const { pageNameMessages } = RETRIEVAL_LIMITS;
+    const { messages, reset } = store.readRecentHistory(characterId, chatId, pageNameMessages);
+    const entries: ReadEntry[] = messages.map(({ chatId: messageId, role, data: text }) => ({ messageId, role, text }));
+    if (!reset && entries.length < pageNameMessages) {
+        const owner = scope.db.characters.find(({ chaId }) => chaId === characterId);
+        const greeting = writerGreeting(owner, chat);
+        if (greeting)
+            entries.unshift({ messageId: undefined, role: "char", text: greeting.text, greeting: greeting.source });
     }
-    const entries: ReadEntry[] = eligibleHistory(chat.message).messages.map(
-        ({ chatId: messageId, role, data: text }) => ({ messageId, role, text }),
-    );
-    const owner = scope.db.characters.find(({ chaId }) => chaId === characterId);
-    const greeting = writerGreeting(owner, chat);
-    if (greeting)
-        entries.unshift({ messageId: undefined, role: "char", text: greeting.text, greeting: greeting.source });
     const settings = normalizeStructuredMemorySettings(preset.settings.structured);
     const { required } = await prepareRetrieval({
         pages,
-        events: reconcileEvents(events, chat.message),
+        events: [],
         facts: listed.facts.flatMap(({ id }) => store.memory.readRecord(characterId, chatId, "facts", id)?.data ?? []),
         entries,
         stage: scene.participants ?? [],
@@ -843,6 +827,7 @@ type RoundRead = {
  *   actionable and held active pending events by reading only marked events and their distinct target
  *   pages, without messages. Events with only permanently deleted targets count as neither.
  *   `view=export` answers only the revision and row presence for chat files (`StructuredMemoryFileSummary`).
+ *   With `writer=omit` a title reader skips the optional bound writer check.
  * - `GET /api/memory/structured/:characterId/:chatId/records/:kind/:id`: one record as stored, answered
  *   `StructuredMemoryRecordAnswer`; 400 for an unknown kind, 404 `chatGone` or `recordGone`. With
  *   `sceneBudget=1` a scene page also carries `sceneBudget`, its required-lane line counted by the chat's
@@ -1248,7 +1233,10 @@ export function registerStructuredMemoryRoutes(
                 ...(health === "unavailable"
                     ? {}
                     : { pendingPatchStatus: pendingPatchStatus(store, characterId, chatId, contents) }),
-                writerBlockingReason: writerBlockingReason(store, kinds, characterId, chatId),
+                writerBlockingReason:
+                    c.req.query("writer") === "omit"
+                        ? undefined
+                        : writerBlockingReason(store, kinds, characterId, chatId),
             } satisfies StructuredMemoryContentsAnswer);
         } catch (error) {
             return failureResponse(c, error);
@@ -2182,7 +2170,7 @@ export function registerStructuredMemoryRoutes(
             }
             const events =
                 edit.kind === "sectionKeep" || edit.kind === "relationshipKeep" || edit.kind === "entryKeep"
-                    ? store.memory.readContents(characterId, chatId)!.events
+                    ? store.memory.readKinds(characterId, chatId, ["events"])!.events
                     : [];
             let livePages: Pick<MemoryPage, "id" | "type" | "title" | "aliases">[] = [];
             if (
@@ -2192,7 +2180,7 @@ export function registerStructuredMemoryRoutes(
                 edit.kind === "entryEdit" ||
                 (edit.kind === "page" && (edit.placePageId !== undefined || edit.links !== undefined))
             ) {
-                const contents = store.memory.readContents(characterId, chatId)!;
+                const contents = store.memory.readKinds(characterId, chatId, ["pages"])!;
                 livePages =
                     edit.kind === "relationshipAdd" &&
                     stored.data.relationships === undefined &&
@@ -2202,7 +2190,10 @@ export function registerStructuredMemoryRoutes(
                           )
                         : contents.pages.map(({ id, type, title }) => ({ id, type, title, aliases: [] }));
             }
-            const liveThreads = store.memory.readContents(characterId, chatId)!.threads;
+            const liveThreads =
+                (edit.kind === "entryAdd" || edit.kind === "entryEdit") && edit.targetThreadId != null
+                    ? store.memory.readKinds(characterId, chatId, ["threads"])!.threads
+                    : [];
             const edited = applyPageEdit(
                 stored.data,
                 edit,

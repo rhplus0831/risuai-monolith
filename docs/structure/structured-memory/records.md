@@ -33,15 +33,16 @@ refusals. Epoch check and store reads share one synchronous step. The opaque `re
 ties rounds together.
 
 - Contents and record reads use `store.memory.readContents` and `store.memory.readRecord`. See
-  `registerStructuredMemoryRoutes` and `writerBlockingReason` for the contents fields. Tab callers in the same epoch
-  share an in-flight `readStructuredMemoryContents` until a non-GET request settles. Each caller's signal leaves on its
-  own; the last one to leave, or `CHAT_MEMORY_WRITE_DEADLINE_MS`, aborts the shared request.
+  `registerStructuredMemoryRoutes` and `writerBlockingReason` for the contents fields. Title readers use `writer=omit`
+  to skip the writer check or join a full read. In one epoch callers share compatible `readStructuredMemoryContents`
+  requests until a non-GET settles. Each caller can leave independently. The last departure or
+  `CHAT_MEMORY_WRITE_DEADLINE_MS` aborts the request.
 - The store keeps each row's byte count for server budgets. The contents answer sends only the aggregate `trashBytes`.
   It lists facts by id and visibility with optional `believes` and `suppressed` flags. Read the text through `/facts`.
 - A scene read with `sceneBudget=1` adds the saved scene and total required-page charges against `requiredCap`.
   `sceneBudget=only` answers just `revision` and that charge, without the record: `null` for a page that is not a scene
-  or when no count can be made. `savedSceneBudget` passes request cancellation to the tokenizer.
-  [Pages in the panel](panel.md#pages-timeline-and-threads)
+  or when no count can be made. `savedSceneBudget` uses pages, facts and recent eligible texts for name matching. It
+  passes request cancellation to the tokenizer. [Pages in the panel](panel.md#pages-timeline-and-threads)
 - `/coverage` reads no chat: the tab reconciles its normalized citations against the transcript it holds. The route
   header and `firstSourceIndex` own the fields and ordering. [The memory panel](panel.md#the-memory-panel)
 - `/story` sends stored display fields, including for retracted events, to join by id with coverage. `parseStoryRound`

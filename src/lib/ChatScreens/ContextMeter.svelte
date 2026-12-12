@@ -842,7 +842,7 @@
         }
         const number = ++titleRead;
         untrack(() =>
-            readStructuredMemoryContents(chatRef).then((result) => {
+            readStructuredMemoryContents(chatRef, undefined, { omitWriter: true }).then((result) => {
                 if (number === titleRead) {
                     memoryTitles = result.outcome === "ok" ? memoryItemTitles(result.value) : new Map();
                 }

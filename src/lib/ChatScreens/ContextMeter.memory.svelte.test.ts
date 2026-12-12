@@ -157,7 +157,7 @@ describe("Structured Memory in the context meter", () => {
         await settle();
         expect(mocks.authFetch).not.toHaveBeenCalled();
         const opened = await openPanel();
-        expect(mocks.authFetch.mock.calls.map(([url]) => url)).toEqual(["/api/memory/structured/c/k"]);
+        expect(mocks.authFetch.mock.calls.map(([url]) => url)).toEqual(["/api/memory/structured/c/k?writer=omit"]);
         const rows = () => [...panel()!.querySelectorAll<HTMLElement>("[data-memory-manifest-item]")];
         expect(
             rows().map((row) => [

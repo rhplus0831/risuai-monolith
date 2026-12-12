@@ -273,6 +273,17 @@ export function readCharacters(
     return records;
 }
 
+/** Collections used by the memory panel's model resolution, tokenizer, preset selection and request triggers. */
+const MEMORY_PANEL_COLLECTIONS = [
+    COLLECTION_KIND.personas,
+    COLLECTION_KIND.modelPresets,
+    COLLECTION_KIND.modelProfiles,
+    COLLECTION_KIND.hypaV3Presets,
+    COLLECTION_KIND.customModels,
+    COLLECTION_KIND.credentials,
+    COLLECTION_KIND.enabledModules,
+];
+
 /**
  * Reads the job's scope in consecutive synchronous store reads (no await between them, so one
  * committed state). The ids are the ones the client sent: they are checked against the chat's
@@ -285,8 +296,8 @@ export function readCharacters(
  * character read later (`refreshCharacter`) joins the projection then. The owner is projected as the
  * chat's effective character; a chat pinned to a snapshot that is gone fails the load
  * (`CharacterVersionGoneError` 409) after the checks above.
- * `metadataOnly` reads `chatMeta` with an empty message list, for read-only checks of bound settings
- * and modules that need no history. It keeps the chat's module selections and persona intact.
+ * `memoryPanel` uses the caller's metadata and only the collections required for read-only checks
+ * of the bound writer and tokenizer. It keeps the chat's module selections and persona intact.
  */
 export function loadJobScope(
     store: ResourceStore,
@@ -295,9 +306,8 @@ export function loadJobScope(
     options: {
         binding?: ChatBindingMode;
         characters?: (chat: Chat, owner: character | groupChat) => Iterable<string>;
-        metadataOnly?: boolean;
-        /** A `chatMeta` read from this synchronous operation, reused only with `metadataOnly`. */
-        chatMetadata?: ChatRecord;
+        /** A `chatMeta` read in this synchronous operation, with an empty message list. */
+        memoryPanel?: ChatRecord;
         /** Detached lists from a binding lookup in the same operation, consumed once like admission. */
         bindingRecords?: readonly CharacterRead[];
         admission?: AdmissionSnapshot;
@@ -310,21 +320,18 @@ export function loadJobScope(
             ?.filter((record) => store.revisionOf(kindOf(kinds, record.kind), record.id) === record.revision)
             .map((record) => [record.kind, record]),
     );
+    const collections = options.memoryPanel ? MEMORY_PANEL_COLLECTIONS : undefined;
     const read = store.readKinds(
-        jobScopeKinds(kinds).filter((kind) => kind !== charactersKind && !cached.has(kind.name)),
+        jobScopeKinds(kinds, collections).filter((kind) => kind !== charactersKind && !cached.has(kind.name)),
     );
     for (const [kind, record] of cached) {
         if (kind !== RESOURCE_KIND.characters)
             read.kinds[kind] =
                 record.revision === null ? [] : [{ id: record.id, revision: record.revision, data: record.data }];
     }
-    const chatRecord = options.metadataOnly
+    const chatRecord = options.memoryPanel
         ? {
-              ...(options.chatMetadata ??
-                  store.chatMeta(context.characterId, context.chatId) ?? {
-                      data: null,
-                      revision: null,
-                  }),
+              ...options.memoryPanel,
               sourceGeneration: store.chatSourceGeneration(context.characterId, context.chatId),
           }
         : admission?.chat.characterId === context.characterId &&
@@ -346,7 +353,7 @@ export function loadJobScope(
 
     const db: Record<string, unknown> = {};
     projectSections(db, single);
-    projectCollections(db, single);
+    projectCollections(db, single, collections);
     const presets = (single(RESOURCE_KIND.presets) ?? []) as botPreset[];
     db.botPresets = presets;
     db.modules = single(RESOURCE_KIND.modules) ?? [];

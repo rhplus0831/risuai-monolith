@@ -4314,6 +4314,12 @@ export function createResourceStore(options: {
             return chatTables.readMessagesById(characterId, chatId, messageIds);
         },
 
+        /** The eligible nonblank tail, stopping at a history reset or the requested number of texts. */
+        readRecentHistory(characterId: string, chatId: string, limit: number) {
+            assertOpen();
+            return chatTables.readRecentHistory(characterId, chatId, limit);
+        },
+
         /** The current indexes of named messages without their bodies. */
         readMessageIndexes(characterId: string, chatId: string, messageIds: ReadonlySet<string>): Map<string, number> {
             assertOpen();
