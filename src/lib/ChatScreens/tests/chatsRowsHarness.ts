@@ -111,6 +111,7 @@ export function setupChatsRows() {
     afterEach(async () => {
         for (const instance of instances.splice(0)) await unmount(instance);
         state.rows.length = 0;
+        state.windowStart = 0;
         document.body.replaceChildren();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();

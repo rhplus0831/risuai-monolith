@@ -126,6 +126,69 @@ describe("chat row invalidation", () => {
         expect(log).not.toHaveBeenCalled();
     });
 
+    it("keeps a stream on its source chat when a branch reuses the same message id", () => {
+        const message = { role: "char" as const, chatId: "shared", data: "Hel" };
+        setStreamingState({ chaId: "c", chatId: "chat" }, { messageId: "shared", mode: "off" });
+        const { props } = render([message]);
+        const source = latest("shared");
+
+        props.messages = [{ ...message, data: "Hello" }];
+        flushSync();
+        expect(state.rows).toHaveLength(1);
+        expect(source.updates).toEqual([{ message: "Hello", rawStreamingText: "Hello" }]);
+
+        currentChatRef()!.chatId = "branch";
+        props.messages = [{ ...message }];
+        flushSync();
+        const branch = latest("shared");
+        expect(branch).not.toBe(source);
+        props.messages = [{ ...message, data: "Hello" }];
+        flushSync();
+        expect(branch.destroyed).toBe(true);
+        expect(latest("shared").props.message).toBe("Hello");
+    });
+
+    it("keeps a row's absolute transform coordinate as paging and hydration shift its local offset", () => {
+        const transcript = messages(150);
+        state.windowStart = 120;
+        const { props } = render(transcript.slice(120));
+        const newest = latest("m149");
+        expect(newest.props).toMatchObject({ idx: 29, absoluteChatIndex: 149 });
+        for (const [start, idx] of [
+            [90, 59],
+            [0, 149],
+        ]) {
+            state.windowStart = start;
+            props.messages = structuredClone(transcript.slice(start));
+            flushSync();
+            expect(latest("m149")).toBe(newest);
+            expect(Object.assign({}, newest.props, ...newest.updates)).toMatchObject({
+                idx,
+                messageId: "m149",
+                absoluteChatIndex: 149,
+            });
+        }
+    });
+
+    it("reuses rows after reloading cloned legacy disabled values and shifts them on prepend", () => {
+        const input = messages(2);
+        input[0].data = "first ".repeat(1000);
+        input[0].disabled = { legacy: true };
+        const { props } = render(input, 3);
+        expect(state.rows.map((row) => row.props.message)).toEqual([input[1].data, input[0].data]);
+
+        props.messages = structuredClone(input);
+        flushSync();
+        expect(state.rows).toHaveLength(2);
+        expect(state.rows.flatMap((row) => row.updates)).toEqual([]);
+
+        props.messages = [{ role: "user", data: "Earlier", chatId: "earlier" }, ...structuredClone(input)];
+        flushSync();
+        expect(state.rows).toHaveLength(3);
+        expect(latest("m1").updates).toEqual([{ idx: 2, absoluteChatIndex: 2 }]);
+        expect(latest("m0").updates).toEqual([{ idx: 1, absoluteChatIndex: 1 }]);
+    });
+
     it("updates the comment flag both ways without remounting when text and role stay the same", () => {
         const input = messages(6);
         input[2].isComment = false;

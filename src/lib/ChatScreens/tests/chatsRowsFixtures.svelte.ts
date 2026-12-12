@@ -6,12 +6,19 @@ import { createChatStoreMock } from "src/ts/storage/tests/chatStoreMock";
 import { createGlobalApiMock } from "src/ts/tests/globalApiMock";
 import { createStoresMock } from "src/ts/tests/storesMock";
 
-export type Message = { chatId: string; data: string; role: "char" | "user"; disabled?: boolean; isComment?: boolean };
+export type Message = {
+    chatId: string;
+    data: string;
+    role: "char" | "user";
+    disabled?: boolean | { legacy: true };
+    isComment?: boolean;
+};
 type RowProps = {
     messageId: string;
     message: string;
     isComment: boolean;
     idx: number;
+    absoluteChatIndex: number;
     name: string;
     img: string | Promise<string>;
     largePortrait: boolean;
@@ -30,7 +37,7 @@ type Row = {
     reject: (error: Error) => void;
     resetRender: () => void;
 };
-export const state = { rows: [] as Row[] };
+export const state = { rows: [] as Row[], windowStart: 0 };
 
 export function createChatRowMock() {
     return {
@@ -111,6 +118,7 @@ export function createRowChatStoreMock() {
     return {
         ...createChatStoreMock({
             currentChatRef: () => selection,
+            chatWindow: () => (state.windowStart ? { startIndex: state.windowStart } : undefined),
             selectedChatId: () => selection.chatId,
             streamingEntry: (ref: { chaId: string; chatId: string } | null) =>
                 (ref === null ? undefined : streaming[`${ref.chaId}/${ref.chatId}`]) ?? null,
