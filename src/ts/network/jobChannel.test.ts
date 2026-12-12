@@ -80,7 +80,6 @@ describe("notices and questions", () => {
             ]) {
                 send(notice("alertToast", { code, message: "English fallback" }));
                 expect(alert()).toMatchObject({ type: "toast", msg: expected });
-                send(notice("alertClear"));
             }
             send(notice("alertToast", { code: "futureCode", message: "Future server message" }));
             expect(alert()).toMatchObject({ type: "toast", msg: "Future server message" });
@@ -103,9 +102,7 @@ describe("notices and questions", () => {
                 for (const kind of ["alertNormal", "alertError", "alertMd"] as const) {
                     send(notice(kind, { message: `kept ${kind}` }), "ended");
                 }
-                for (const kind of ["alertWait", "alertToast", "alertClear"] as const) {
-                    send(notice(kind, { message: `stale ${kind}` }), "ended");
-                }
+                send(notice("alertToast", { message: "stale alertToast" }), "ended");
                 channel.endJobChannel("ended");
                 userAnswers("yes");
                 await pump();
@@ -116,32 +113,26 @@ describe("notices and questions", () => {
                 ]) {
                     expect(alert()).toMatchObject({ type, msg: `kept ${kind}` });
                     if (kind === "alertMd") {
-                        // Installed after the last modal: a stale queued clear must not remove it.
+                        // The queued toast must leave this newer local status alone.
                         stores.alertStore.set({ type: "wait", msg: "newer local status" });
                     }
                     userAnswers("");
                     await pump();
                 }
                 expect(alert()).toEqual({ type: "wait", msg: "newer local status" });
-                expect(seen).not.toContain("stale alertWait");
                 expect(seen).not.toContain("stale alertToast");
                 channel.endJobChannel("blocker-job");
             }
 
-            for (const [kind, type] of [
-                ["alertWait", "wait"],
-                ["alertToast", "toast"],
-            ] as const) {
-                send(notice(kind, { message: "owned status" }), "owner");
-                expect(alert()).toEqual({ type, msg: "owned status" });
-                channel.endJobChannel("owner");
-                expect(alert().type).toBe("none");
-            }
             // Equal text and type still belong to different writers.
-            send(notice("alertWait", { message: "same status" }), "old");
-            send(notice("alertWait", { message: "same status" }), "new");
+            send(notice("alertToast", { message: "same status" }), "old");
+            const old = alert();
+            send(notice("alertToast", { message: "same status" }), "new");
+            const newer = alert();
+            expect(newer).not.toBe(old);
             channel.endJobChannel("old");
-            expect(alert()).toEqual({ type: "wait", msg: "same status" });
+            expect(alert()).toBe(newer);
+            expect(alert()).toEqual({ type: "toast", msg: "same status" });
             channel.endJobChannel("new");
             expect(alert().type).toBe("none");
         } finally {
@@ -170,7 +161,7 @@ describe("notices and questions", () => {
         userAnswers("typed");
         await pump();
         expect(tx.answers[1]).toEqual({ type: "answer", id: "q2", outcome: "answered", value: "typed" });
-        // The other kinds: a selection's index, a refusal, a character, a module (its own poller).
+        // A selection returns its index and a declined confirmation returns false.
         send(question("q3", "alertSelect", { options: ["x", "y"], display: "pick" }));
         expect(alert()).toMatchObject({ type: "select", msg: "__DISPLAY__pick||x||y" });
         userAnswers("1");
@@ -178,19 +169,9 @@ describe("notices and questions", () => {
         send(question("q4", "alertConfirm", { message: "sure?" }));
         userAnswers("no");
         await pump();
-        send(question("q5", "alertSelectChar", {}));
-        expect(alert().type).toBe("selectChar");
-        userAnswers("chaId-1");
-        await pump();
-        send(question("q6", "alertModuleSelect", {}));
-        expect(alert().type).toBe("selectModule");
-        userAnswers("module-1");
-        await pump(50);
-        expect(tx.answers.slice(2).map((answer) => [answer.id, (answer as { value: unknown }).value])).toEqual([
-            ["q3", "1"],
-            ["q4", false],
-            ["q5", "chaId-1"],
-            ["q6", "module-1"],
+        expect(tx.answers.slice(2)).toEqual([
+            { type: "answer", id: "q3", outcome: "answered", value: "1" },
+            { type: "answer", id: "q4", outcome: "answered", value: false },
         ]);
     });
 
@@ -281,9 +262,7 @@ describe("notices and questions", () => {
     it("shows a toast at once while idle, awaits a modal notice before a later question, and applies the other effects directly", async () => {
         send(notice("alertToast", { message: "now" }));
         expect(alert()).toMatchObject({ type: "toast", msg: "now" });
-        send(notice("alertWait", { message: "working" }));
-        expect(alert()).toMatchObject({ type: "wait", msg: "working" });
-        send(notice("alertClear"));
+        channel.endJobChannel("J");
         expect(alert().type).toBe("none");
         send(notice("alertError", { message: "oops" }));
         send(question("q1"));

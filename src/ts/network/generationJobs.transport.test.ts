@@ -871,10 +871,10 @@ describe("following a job", () => {
         expect(follow.send({ x: 1 })).toBe(true);
         expect(socket.sent).toEqual([JSON.stringify({ x: 1 })]);
         socket.message({ type: "ping", ts: 1 });
-        socket.message({ type: "progress", epoch: "other-epoch", payload: 1 });
-        socket.message({ type: "progress", epoch: EPOCH, payload: 2 });
+        socket.message({ type: "stage", epoch: "other-epoch", stage: "preparing" });
+        socket.message({ type: "stage", epoch: EPOCH, stage: "generating" });
         socket.onmessage!({ data: "not json" });
-        expect(seen).toEqual([{ type: "progress", epoch: EPOCH, payload: 2 }]);
+        expect(seen).toEqual([{ type: "stage", epoch: EPOCH, stage: "generating" }]);
         expect(await settled(follow.closed)).toBe("pending");
         socket.message({ type: "done", epoch: EPOCH, revision: null });
         expect(socket.closeCalls).toBe(1);
@@ -975,8 +975,8 @@ describe("following a job", () => {
         const socketB = FakeSocket.instances[0];
         expect(new URL(socketB.url).searchParams.get("risu-auth")).toBe("jwt-b");
         socketB.open();
-        socketB.message({ type: "progress", epoch: EPOCH, payload: "b" });
-        expect(seenB).toEqual([{ type: "progress", epoch: EPOCH, payload: "b" }]);
+        socketB.message({ type: "stage", epoch: EPOCH, stage: "preparing" });
+        expect(seenB).toEqual([{ type: "stage", epoch: EPOCH, stage: "preparing" }]);
         expect(seenA).toEqual([]);
         expect(a.send({})).toBe(false);
         expect(b.send({})).toBe(true);
@@ -984,7 +984,7 @@ describe("following a job", () => {
         const seenC: unknown[] = [];
         const c = startFollow("j1", (event) => seenC.push(event));
         expect(socketB.closeCalls).toBe(1);
-        socketB.message({ type: "progress", epoch: EPOCH, payload: "late for b" });
+        socketB.message({ type: "stage", epoch: EPOCH, stage: "memory" });
         expect(seenB).toHaveLength(1);
         expect(b.send({})).toBe(false);
         await expect(b.closed).resolves.toEqual({ terminal: null, received: true });
@@ -994,8 +994,8 @@ describe("following a job", () => {
         const socketC = FakeSocket.instances[1];
         expect(socketC.stamp).toBeGreaterThan(socketB.stamp);
         socketC.open();
-        socketC.message({ type: "progress", epoch: EPOCH, payload: "c" });
-        expect(seenC).toEqual([{ type: "progress", epoch: EPOCH, payload: "c" }]);
+        socketC.message({ type: "stage", epoch: EPOCH, stage: "generating" });
+        expect(seenC).toEqual([{ type: "stage", epoch: EPOCH, stage: "generating" }]);
         // Closing the newest follow explicitly; a follow of another job is independent.
         c.close();
         expect(socketC.closeCalls).toBe(1);

@@ -3,7 +3,13 @@ import { EventEmitter } from "node:events";
 import { Duplex } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocket as WsClient, WebSocketServer } from "ws";
-import { NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
+import {
+    NO_GENERATION_HOOKS,
+    type GenerationEvent,
+    type GenerationHooks,
+    type GenerationNotice,
+} from "../../../shared/jobs.ts";
+import { validHooks } from "./jobChannelHarness.ts";
 import { JOB_DONE_GRACE_MS, KEPT_OUTCOME_MS, type RunningJob } from "../jobs/generationJobs.ts";
 import { withResolvers, m, group, begin, aborted, checkpoint, cleanups, setup } from "./generationJobsHarness.ts";
 
@@ -19,6 +25,7 @@ describe("generation ownership handoffs", () => {
     async function live(
         options: {
             preferred?: boolean;
+            hooks?: GenerationHooks;
             receipts?: boolean;
             clientName?: (clientId: string) => string | undefined;
         } = {},
@@ -38,7 +45,7 @@ describe("generation ownership handoffs", () => {
             kind: "send" as const,
             clientId: "tab",
             context: s.context(),
-            hooks,
+            hooks: options.hooks ?? hooks,
             requestId: "handoff-request",
             ...(options.preferred ? { handoff: "prefer" as const } : {}),
         };
@@ -724,18 +731,28 @@ describe("generation ownership handoffs", () => {
         await owner.fence();
         await viewer.fence();
         expect(roles(viewer.events).at(-1)).toMatchObject({ owner: "other" });
-        const display = [
-            "emotion",
-            "progress",
-            "memoryProgress",
-            "translating",
-            "reloadChat",
-            "reloadDisplay",
-            "updateGUI",
+        const chatRef = { chaId: "c", chatId: "k" };
+        const display: GenerationNotice[] = [
+            { kind: "emotion", payload: { chaId: "c", name: "joy", image: "img" } },
+            { kind: "progress", payload: { open: true, miniMsg: "", msg: "", subMsg: "" } },
+            { kind: "memoryProgress", payload: { chatRef, runId: "run", open: false } },
+            { kind: "translating", payload: { ...chatRef, messageIds: ["r"] } },
+            { kind: "reloadChat", payload: { ...chatRef, messageId: "r" } },
+            { kind: "reloadDisplay", payload: {} },
+            { kind: "updateGUI", payload: {} },
         ];
-        const dialogs = ["alertNormal", "alertError", "alertToast", "alertMd", "alertWait", "alertClear", "openURL"];
-        for (const kind of [...display, ...dialogs, "tts", "notification"])
-            h.job.channel.notice({ kind, payload: {} } as never);
+        const dialogs: GenerationNotice[] = [
+            { kind: "alertNormal", payload: { message: "normal" } },
+            { kind: "alertError", payload: { message: "error" } },
+            { kind: "alertToast", payload: { message: "toast" } },
+            { kind: "alertMd", payload: { message: "markdown" } },
+            { kind: "openURL", payload: { url: "https://example.com/" } },
+        ];
+        const device: GenerationNotice[] = [
+            { kind: "tts", payload: { chaId: "c", text: "hello" } },
+            { kind: "notification", payload: { ...chatRef, title: "done", body: "", url: "/chat/c/k", tag: "k" } },
+        ];
+        for (const notice of [...display, ...dialogs, ...device]) h.job.channel.notice(notice);
         h.job.emit({
             type: "accepted",
             jobId: h.job.id,
@@ -750,8 +767,8 @@ describe("generation ownership handoffs", () => {
         await viewer.fence();
         const noticeKinds = (events: GenerationEvent[]) =>
             events.filter((event) => event.type === "notice").map((event) => event.kind);
-        expect(noticeKinds(viewer.events)).toEqual([...display, "tts", "notification"]);
-        expect(noticeKinds(owner.events)).toEqual([...display, ...dialogs]);
+        expect(noticeKinds(viewer.events)).toEqual([...display, ...device].map((notice) => notice.kind));
+        expect(noticeKinds(owner.events)).toEqual([...display, ...dialogs].map((notice) => notice.kind));
         expect(viewer.events.some((event) => event.type === "chunk" && event.text === "visible")).toBe(true);
         expect(viewer.events.some((event) => event.type === "question")).toBe(false);
         const request = owner.events.find((event) => event.type === "question")!;
@@ -784,19 +801,29 @@ describe("generation ownership handoffs", () => {
     });
 
     it("sends provider chunk resync requests only to the current owner", async () => {
-        const h = await live({ preferred: true });
+        const h = await live({ preferred: true, hooks: validHooks });
         const viewer = await h.follow(h.job.id, "tab");
         const owner = await h.take();
         await owner.fence();
         await viewer.fence();
-        const request = { type: "chunkResync" as const, id: "provider-callback" };
-        h.job.emit(request);
+        const pending = h.job.channel.callback(
+            "provider",
+            { name: validHooks.providers[0].name, argument: {} },
+            { onChunk: vi.fn() },
+        );
+        await owner.fence();
+        const { id } = callbacks(owner.events)[0];
+        // A gap in the provider's stream asks the owner for a snapshot.
+        owner.ws.send(JSON.stringify({ type: "chunk", id, seq: 2, append: "second" }));
         await owner.fence();
         await viewer.fence();
         expect(owner.events.filter((event) => event.type === "chunkResync")).toEqual([
-            { ...request, epoch: h.store.epoch() },
+            { type: "chunkResync", id, epoch: h.store.epoch() },
         ]);
         expect(viewer.events.filter((event) => event.type === "chunkResync")).toEqual([]);
+        owner.ws.send(JSON.stringify({ type: "chunk", id, seq: 2, text: "first second" }));
+        await answer(owner, id, { success: true, streamed: true, seq: 2 });
+        expect(await pending).toMatchObject({ outcome: "answered" });
     });
 
     it("terminates an over-buffered creator viewer while the worker keeps receiving frames and answering callbacks", async () => {
@@ -809,24 +836,24 @@ describe("generation ownership handoffs", () => {
         expect(roles(worker.events).at(-1)).toMatchObject({ owner: "self" });
 
         viewer.buffered.mockReturnValue(4 * 1024 * 1024 + 1);
-        const first = { type: "progress", epoch: h.store.epoch(), payload: { text: "first" } } as const;
+        const first = { type: "stage", epoch: h.store.epoch(), stage: "generating" } as const;
         const dropped = Promise.race([
             viewer.closed.then(() => "closed"),
-            viewer.until((events) => events.some((event) => event.type === "progress")).then(() => "sent"),
+            viewer.until((events) => events.some((event) => event.type === "stage")).then(() => "sent"),
         ]);
         h.job.emit(first);
         expect(await dropped).toBe("closed");
         expect(viewer.ws.readyState).toBe(WsClient.CLOSED);
-        expect(viewer.events.filter((event) => event.type === "progress")).toEqual([]);
+        expect(viewer.events.filter((event) => event.type === "stage")).toEqual([]);
         await worker.fence();
-        expect(worker.events.filter((event) => event.type === "progress")).toEqual([first]);
+        expect(worker.events.filter((event) => event.type === "stage")).toEqual([first]);
 
-        const later = { ...first, payload: { text: "later" } };
+        const later = { ...first, stage: "finishing" } as const;
         h.job.emit(later);
         const callback = h.job.channel.callback("editoutput", { text: "recovered" });
         await worker.fence();
         expect(worker.ws.readyState).toBe(WsClient.OPEN);
-        expect(worker.events.filter((event) => event.type === "progress")).toEqual([first, later]);
+        expect(worker.events.filter((event) => event.type === "stage")).toEqual([first, later]);
         expect(callbacks(worker.events)).toHaveLength(1);
         const request = callbacks(worker.events)[0];
         expect(request).toMatchObject({ name: "editoutput", payload: { text: "recovered" } });
@@ -862,7 +889,7 @@ describe("generation ownership handoffs", () => {
         const measured = vi.spyOn(Buffer, "byteLength").mockImplementation((text, encoding) => {
             if (typeof text === "string") {
                 if (isSnapshot(text)) return limit + 1;
-                if (text.includes('"type":"progress"')) return limit;
+                if (text.includes('"type":"retry"')) return limit;
             }
             return byteLength(text, encoding);
         });
@@ -969,7 +996,7 @@ describe("generation ownership handoffs", () => {
             expect(frames[1]).toMatchObject({ text: "visible" });
             expect(ws.terminate).not.toHaveBeenCalled();
             // Behind the second snapshot, the accepted reply already uses a part of the normal budget.
-            h.job.emit({ type: "progress", payload: { text: "at the limit" } });
+            h.job.emit({ type: "retry" });
             expect(ws.terminate).toHaveBeenCalledOnce();
             expect(frames).toHaveLength(2);
         },
@@ -979,25 +1006,24 @@ describe("generation ownership handoffs", () => {
         const h = await live();
         const owner = await followWithBuffer(h);
         await owner.fence();
-        const event = { type: "progress", epoch: h.store.epoch(), payload: { text: "한글🚀" } } as const;
+        const toast = { kind: "alertToast", payload: { message: "한글🚀" } } as const;
+        const event = { type: "notice", epoch: h.store.epoch(), ...toast };
         const bytes = Buffer.byteLength(JSON.stringify(event), "utf8");
         owner.buffered.mockReturnValue(4 * 1024 * 1024 - bytes);
-        h.job.emit(event);
+        h.job.channel.notice(toast);
         await owner.fence();
         expect(owner.ws.readyState).toBe(WsClient.OPEN);
-        expect(owner.events.filter((frame) => frame.type === "progress")).toEqual([event]);
+        expect(owner.events.filter((frame) => frame.type === "notice")).toEqual([event]);
 
         owner.buffered.mockReturnValue(4 * 1024 * 1024 - bytes + 1);
         const dropped = Promise.race([
             owner.closed.then(() => "closed"),
-            owner
-                .until((events) => events.filter((frame) => frame.type === "progress").length === 2)
-                .then(() => "sent"),
+            owner.until((events) => events.filter((frame) => frame.type === "notice").length === 2).then(() => "sent"),
         ]);
-        h.job.emit(event);
+        h.job.channel.notice(toast);
         expect(await dropped).toBe("closed");
         expect(owner.ws.readyState).toBe(WsClient.CLOSED);
-        expect(owner.events.filter((frame) => frame.type === "progress")).toEqual([event]);
+        expect(owner.events.filter((frame) => frame.type === "notice")).toEqual([event]);
     });
 
     it("keeps owner checkpoint bytes compact with a creator viewer while sharing full rows from one baseline", async () => {

@@ -63,7 +63,6 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 ## RisuNest Small Wins
 
 - P1: a hash failure that recovers reports the plugin once more.
-- A1, found outside the slice: `alertClear` clears another job's status.
 - S1: `bootstrap.safeBoot.test.ts` duplicates the service-worker test's mock preamble.
 
 ## Upstream `.bin` Compatibility

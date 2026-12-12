@@ -283,7 +283,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - A tail socket's baseline stays the whole stored chat at the delivered revision, and `SocketWindowCoverage` records
   which rows and fields it holds. It takes a `chatPatch` only when `patchFitsCoverage` holds, else its window
   (`chatWindowEvent`): from its first held row, or the last rows, through the newest, read again from any row the job
-  still streams outside it. A runner `resource` of the job chat reaches it the same way.
+  still streams outside it. Runners request hydration through `emitRecords`, which reads the stored records and routes
+  the job chat through `deliverJobChat`.
 - An attach whose `chatRevision` matches the stored revision, with no generated rows, gets no chat frame (a tail socket
   only when the row it named is in the chat). An ended job, or a `chatRevision` other than `sentChat`'s, gets its
   snapshot: whole, or a window read with no whole read once the job ended. Otherwise `attachChat` sends a patch from

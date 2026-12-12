@@ -145,10 +145,10 @@ export type GenerationCommand =
     | { type: "memoryRebuild"; mode: StructuredMemoryRebuildMode; turns: 1 | 2 }
     | { type: "memoryRebuild"; resume: true };
 
-/** Plugin script hooks a generation can request from its owner tab. */
+/** Script hooks registered by the tab. Display hooks run in transform continuations. */
 export type ScriptHookMode = "editinput" | "editprocess" | "editoutput" | "editdisplay";
 
-/** Supported script callback names for hook registration and validation. */
+/** Supported script names for hook registration and validation. */
 export const SCRIPT_HOOK_MODES: readonly ScriptHookMode[] = ["editinput", "editprocess", "editoutput", "editdisplay"];
 
 /**
@@ -517,8 +517,7 @@ export type SkippedHook =
 /** A notice: dialogs go to the owner, display effects to all sockets, device effects to the creator. */
 export type GenerationNotice =
     | { kind: "alertToast"; payload: { message: string; code?: CandidateNoticeCode } }
-    | { kind: "alertNormal" | "alertError" | "alertMd" | "alertWait"; payload: { message: string } }
-    | { kind: "alertClear"; payload: Record<string, never> }
+    | { kind: "alertNormal" | "alertError" | "alertMd"; payload: { message: string } }
     | { kind: "reloadDisplay" | "updateGUI"; payload: Record<string, never> }
     | { kind: "reloadChat"; payload: { chaId: string; chatId: string; messageId: string } }
     | { kind: "emotion"; payload: { chaId: string; name: string; image: string } }
@@ -575,8 +574,6 @@ export type GenerationQuestion =
     | { kind: "alertInput"; payload: { message: string; datalist?: [string, string][]; defaultValue?: string } }
     | { kind: "alertSelect"; payload: { options: string[]; display?: string } }
     | { kind: "alertConfirm"; payload: { message: string } }
-    | { kind: "alertSelectChar"; payload: Record<string, never> }
-    | { kind: "alertModuleSelect"; payload: Record<string, never> }
     /**
      * The no-memory trim question: a memory method is set, the owner's memory toggle is off, and the
      * prompt is over the context size, so the oldest chat history would be cut. The tab shows its own
@@ -780,19 +777,7 @@ export interface MemoryTaskService {
 export const TAB_MCP_IDENTIFIERS: readonly string[] = ["internal:fs", "internal:googlesearch"];
 
 /** Plugin and built-in requests the server can dispatch to the owner tab. */
-export type CallbackName =
-    | "replacerbeforeRequest"
-    | "replacerafterRequest"
-    | "bodyIntercepter"
-    | ScriptHookMode
-    | "chatOutput"
-    | "provider"
-    | "mcpList"
-    | "mcpTool"
-    | "selectedChat"
-    | "generateImage"
-    | "inlayImage"
-    | "imggen";
+export type CallbackName = keyof CallbackPayloads;
 
 /** The optional orientation requested by an image-generation callback. */
 export type ImageOrientation = "landscape" | "portrait";
@@ -812,7 +797,6 @@ export type CallbackPayloads = {
     editinput: { text: string };
     editprocess: { text: string };
     editoutput: { text: string };
-    editdisplay: { text: string };
     /**
      * The `chatOutput` listeners for the reply `messageId` of `speakerId`: the tab runs them in
      * order, each with a fresh snapshot of the character and chat and fresh indices, and answers
@@ -1007,7 +991,6 @@ export type GenerationEvent =
     | GenerationResourceEvent
     | GenerationChatPatchEvent
     | GenerationChatWindowEvent
-    | { type: "progress"; epoch: string; payload: unknown }
     | GenerationChannelEvent
     | GenerationTerminalEvent
     | { type: "ping"; ts: number };

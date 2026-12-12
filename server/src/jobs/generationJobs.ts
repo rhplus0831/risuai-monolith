@@ -256,13 +256,14 @@ export type JobWriteResult = AppliedChanges & { written?: WrittenChanges };
 type Distribute<T> = T extends unknown ? Omit<T, "epoch"> : never;
 /**
  * The registry computes chunk deltas and retry counts from runner reports, and adds the epoch.
- * Only the registry builds a `chatPatch` or a `chatWindow`, from the stored job chat.
+ * The registry reads records for `emitRecords` and builds the chat snapshots, patches and windows.
  * `retry`, `output`, and `outputReset` are registry-only inputs; output counts go only to live-update progress.
  * `outputReset` drops the count of a reply text the runner discarded (it requests that reply again), which a
  * `retry` alone keeps.
  */
-export type JobEventInput =
-    | Distribute<Exclude<GenerationEvent, { type: "ping" | "chatPatch" | "chatWindow" | "chunk" | "retry" }>>
+type JobEventInput =
+    | Distribute<Extract<GenerationEvent, { type: "accepted" | "stage" }>>
+    | TerminalInput
     | { type: "retry" }
     | { type: "output"; tokens: number; since: number; at: number }
     | { type: "outputReset" }
@@ -294,8 +295,7 @@ export type RunningJob = {
     /**
      * Sends an event to the owner. `accepted` is preceded by the job chat's hydration; `done` and
      * `error` end the job (the chat's hydration and the terminal event go out, and later calls other
-     * than `output` and `outputReset` throw `GenerationJobEndedError`). A `resource` of a hidden kind throws.
-     * A `resource` of the job chat reaches a `chatView=tail` socket as the stored chat's patch or window instead.
+     * than `output` and `outputReset` throw `GenerationJobEndedError`).
      * A `stage` equal to the job's current one is not sent; the registry keeps the latest and
      * replays it on attach while the job runs. `retry` is a report the registry turns into a count.
      * `output` only updates live-update progress, without flushing pending writes or sending to job
@@ -305,7 +305,8 @@ export type RunningJob = {
      */
     emit(event: JobEventInput): void;
     /**
-     * Reads the named records and chats, skips missing ones and sends `resource` events. Returns
+     * Reads the named records and chats, skips missing ones and sends `resource` events.
+     * Hidden or unknown record kinds throw. Returns
      * a receipt for each record read even when delivery to a socket is skipped because it holds
      * that revision (for other chats, also the same `streaming` list). A reconnect holds no copies.
      *
@@ -1276,8 +1277,6 @@ export function createGenerationJobs(options: {
         alertError: "owner",
         alertToast: "owner",
         alertMd: "owner",
-        alertWait: "owner",
-        alertClear: "owner",
         openURL: "owner",
         emotion: "all",
         progress: "all",
@@ -2790,9 +2789,6 @@ export function createGenerationJobs(options: {
                     finalize(job, input);
                     return;
                 }
-                if (input.type === "resource" && HIDDEN_HYDRATION_KINDS.includes(input.kind)) {
-                    throw new Error(`${input.kind} records are never sent to the client`);
-                }
                 if (input.type === "retry") {
                     job.retry = (job.retry ?? 0) + 1;
                     send(job, { type: "retry", epoch: job.epoch, retry: job.retry });
@@ -2808,7 +2804,8 @@ export function createGenerationJobs(options: {
                         // Always sequenced, so the client orders it against chunks.
                         event.seq ??= 0;
                         job.current = { ...event };
-                        break;
+                        send(job, event);
+                        return;
                     case "chunk": {
                         // Only the current reply's generation, in order: an older or foreign chunk is dropped.
                         if (
@@ -2856,32 +2853,9 @@ export function createGenerationJobs(options: {
                         }
                         publishProgress(job);
                         return;
-                    case "resource":
-                        track(
-                            job,
-                            event.kind === "chats"
-                                ? `chats\u0000${event.characterId}\u0000${event.id}`
-                                : `${event.kind}\u0000${event.id}`,
-                            { kind: event.kind, id: event.id, characterId: event.characterId },
-                        );
-                        if (
-                            event.kind === "chats" &&
-                            event.characterId === job.context.characterId &&
-                            event.id === job.context.chatId
-                        ) {
-                            // A tail socket never takes the job chat whole: the supplied copy goes to
-                            // the other sockets, and each tail socket gets the stored chat as a patch
-                            // that fits its window or as its window.
-                            const tails = allSockets(job).filter((ws) => tailViewOf(ws) !== null);
-                            if (tails.length > 0) {
-                                send(job, event, (ws) => tails.includes(ws));
-                                deliverJobChat(job, "patch", undefined, tails);
-                                return;
-                            }
-                        }
-                        break;
+                    default:
+                        throw new Error("Unsupported runner event");
                 }
-                send(job, event);
             },
             emitRecords(records) {
                 job.pendingFlush?.();

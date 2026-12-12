@@ -747,9 +747,7 @@ describe("the end of a job", () => {
             job.write(() => ({ chats: [group(revision(), [begin("r", "g1"), checkpoint("r", "g1", 1, "one")])] }));
             expect(owner("r")).toBe("g1");
             // Hidden kinds never leave the server.
-            expect(() =>
-                job.emit({ type: "resource", kind: "llmSecrets", id: "main", revision: "x", data: {} }),
-            ).toThrow(/never sent/);
+            expect(() => job.emitRecords({ refs: [{ kind: "llmSecrets", id: "main" }] })).toThrow(/never sent/);
             expect(() => job.emitRecords({ refs: [{ kind: "authRefreshes", id: "main" }] })).toThrow(/never sent/);
             const off = job.onClientMessage(() => {});
             off();
@@ -766,7 +764,7 @@ describe("the end of a job", () => {
         expect(owner("r")).toBeNull();
         expect(lock.chatHolders("c", "k").size).toBe(0);
         expect(() => captured.write(() => ({ chats: [] }))).toThrow(GenerationJobEndedError);
-        expect(() => captured.emit({ type: "progress", payload: 1 })).toThrow(GenerationJobEndedError);
+        expect(() => captured.emit({ type: "stage", stage: "generating" })).toThrow(GenerationJobEndedError);
         expect(() => captured.emitRecords({ refs: [] })).toThrow(GenerationJobEndedError);
         expect(() => captured.onClientMessage(() => {})).toThrow(GenerationJobEndedError);
         // The message is free for a client, and the chat slot for a new job.
@@ -891,7 +889,7 @@ describe("the end of a job", () => {
         });
         expect(owner("r")).toBeNull();
         expect(vi.getTimerCount()).toBe(1); // the abandoned runner's own sleep
-        expect(() => stubborn.emit({ type: "progress", payload: 1 })).toThrow(GenerationJobEndedError);
+        expect(() => stubborn.emit({ type: "stage", stage: "generating" })).toThrow(GenerationJobEndedError);
         await vi.advanceTimersByTimeAsync(JOB_ABORT_GRACE_MS * 3);
         expect(await abandoned).toBeInstanceOf(GenerationJobEndedError);
         await vi.advanceTimersByTimeAsync(0);

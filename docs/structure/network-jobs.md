@@ -259,6 +259,9 @@ send asks another browser to start the send and provide those callbacks.
   `jobHooks(kind, jobId)`; jobs without a binding use main instances. See
   [creation and binding](plugin-chat-instances.md#creation-and-binding) for startup, which creates qualify, and how long
   the binding lasts.
+- Job script callbacks run `editinput`, `editprocess` and `editoutput`. `registeredHooks` also lists `editdisplay` for
+  [OOC routing](plugin-sandbox.md#where-plugin-hooks-apply). Display handlers run in a
+  [transform continuation](cbs-rendering/transforms.md#display-transform).
 - `barrier` waits for the resource flush before checking hydration receipts. `runCallback` starts the scoped flush even
   when the hook throws. Both waits use `waitForResourceFlush` with the callback's abort signal. A timeout fails the
   barrier and leaves the write running. The socket asks for `records=receipt`, so `barrier` reads any listed record
@@ -363,10 +366,10 @@ send asks another browser to start the send and provide those callbacks.
   2. Update `server/src/routes/proxy.ts` if the contract changes.
   3. Verify direct, proxied, local-network, abort, and timeout behavior.
 - Add a job call (`shared/jobs.ts`; client `jobChannel.ts`; server `server/src/jobs/channel.ts`). A callback needs
-  `CallbackName`, `CallbackPayloads`, `runHook`, and `hasHook`; a plugin hook also needs `GenerationHooks`,
-  `NO_GENERATION_HOOKS`, `registeredHooks`, and `parseGenerationHooks`. A notice needs `GenerationNotice` and
-  `applyEffect`, or `showNotice` with `QUEUED_NOTICES`, and `MODAL_NOTICES` if modal. A question needs
-  `GenerationQuestion` and `ask`.
+  `CallbackPayloads` (the keys define `CallbackName`), `runHook` and `hasHook`. A plugin hook also needs
+  `GenerationHooks`, `NO_GENERATION_HOOKS`, `registeredHooks`, and `parseGenerationHooks`. A notice needs
+  `GenerationNotice` and `applyEffect`, or `showNotice` with `QUEUED_NOTICES`, and `MODAL_NOTICES` if modal. A question
+  needs `GenerationQuestion` and `ask`.
 
 ## Tests
 

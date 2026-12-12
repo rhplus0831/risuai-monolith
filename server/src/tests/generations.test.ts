@@ -972,7 +972,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             // Dropped: an older sequence and a foreign generation.
             job.emit({ type: "chunk", messageId: "r", generationId: "g1", text: "one", seq: 1 });
             job.emit({ type: "chunk", messageId: "r", generationId: "g0", text: "stale", seq: 9 });
-            job.emit({ type: "progress", payload: { stage: "x" } });
+            job.emit({ type: "stage", stage: "finishing" });
         });
         await until(owner, 7);
         const statusResponse = await request(`/api/generations/${jobId}?clientId=tab`);
@@ -1012,7 +1012,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             "accepted",
             "chunk",
             "chunk",
-            "progress",
+            "stage",
             "chatPatch",
             "done",
         ]);
@@ -1084,7 +1084,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
         await listen();
         const jobId = await createOk();
         step((job) => {
-            job.emit({ type: "progress", payload: 1 });
+            job.emit({ type: "stage", stage: "generating" });
             job.emit({ type: "stage", stage: "preparing" });
         });
         expect(await (await follow(jobId, { token: "pw" })).closed).not.toBe(1000);
@@ -1101,10 +1101,10 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(b.events).toEqual([]);
         step((job) => {
             job.emit({ type: "stage", stage: "memory" });
-            job.emit({ type: "progress", payload: 2 });
+            job.channel.notice({ kind: "alertToast", payload: { message: "second" } });
         });
         await until(a, 5);
-        expect(types(a.events)).toEqual(["handoff", "chatPatch", "stage", "stage", "progress"]);
+        expect(types(a.events)).toEqual(["handoff", "chatPatch", "stage", "stage", "notice"]);
         expect(a.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
         // A newer stamp supersedes: `a` is closed with 4001 and `c` gets the fresh snapshot.
         const c = await follow(jobId, { attach: 6 });
@@ -1112,10 +1112,10 @@ describe("generation jobs over HTTP and WebSocket", () => {
         await c.fence();
         expect(c.events.filter((event) => event.type === "stage")).toEqual([{ type: "stage", epoch, stage: "memory" }]);
         step((job) => {
-            job.emit({ type: "progress", payload: 3 });
+            job.channel.notice({ kind: "alertToast", payload: { message: "third" } });
         });
         await until(c, 4);
-        expect(types(c.events)).toEqual(["handoff", "chatPatch", "stage", "progress"]);
+        expect(types(c.events)).toEqual(["handoff", "chatPatch", "stage", "notice"]);
         expect(c.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
         expect(a.events).toHaveLength(5);
         c.ws.close();

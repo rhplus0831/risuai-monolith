@@ -396,7 +396,7 @@ describe("the event dispatcher and the resume", () => {
             ],
             [{ kind: "characters", id: "c", characterId: undefined, revision: "y", data: { chaId: "c" } }],
         ]);
-        transport.applyGenerationEvent("j1", ref, { type: "progress", epoch: EPOCH, payload: 1 });
+        transport.applyGenerationEvent("j1", ref, { type: "stage", epoch: EPOCH, stage: "finishing" });
         expect(stubs.endServerJob).not.toHaveBeenCalled();
         transport.applyGenerationEvent("j1", ref, {
             type: "error",

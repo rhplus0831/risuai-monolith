@@ -430,8 +430,8 @@ lore.
   - Explicit character effects (memory enable, triggers, Lua setters) patch the character without a character lock:
     simultaneous writes of the same field are last writer wins.
   - `CharEmotion` (`stores.svelte.ts`) is keyed by character, so two chats of one character share its emotion history;
-    `stopTTS()` (`tts.ts`) stops every chat's speech; `alertWait`'s single status slot and the legacy `progress` overlay
-    (`jobChannel.ts` `progressJobId`) show the newest job.
+    `stopTTS()` (`tts.ts`) stops every chat's speech. `alertToast`'s single status slot and the legacy `progress`
+    overlay (`jobChannel.ts` `progressJobId`) show the newest job.
   - Plugin hooks and providers of one tab stay serialized by the server's per-client channel lane
     (`server-generation.md`): a slow provider in one chat delays another chat's hooks; a queued callback's deadline
     starts at dispatch.

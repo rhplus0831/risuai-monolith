@@ -20,7 +20,6 @@ import type {
     GenerationTerminalEvent,
     HydrationReceipt,
     MemoryProgress,
-    ScriptHookMode,
     StreamingMessage,
 } from "../../../shared/jobs.ts";
 import {
@@ -40,17 +39,13 @@ import {
 } from "../../../shared/resources.ts";
 import { getInitialChatLoadPages } from "../../../shared/chatLoadPages.ts";
 import {
-    alertClear,
     alertConfirm,
     alertError,
     alertInput,
     alertMd,
-    alertModuleSelect,
     alertNormal,
     alertSelect,
-    alertSelectChar,
     alertToast,
-    alertWait,
     openAlertDialog,
     type alertData,
 } from "../alert";
@@ -351,19 +346,19 @@ function answer(jobId: string, message: ChannelAnswer) {
 // Notices and questions (one UI queue)
 
 const MODAL_NOTICES = new Set(["alertNormal", "alertError", "alertMd"]);
-const QUEUED_NOTICES = new Set(["alertNormal", "alertError", "alertMd", "alertToast", "alertWait", "alertClear"]);
+const QUEUED_NOTICES = new Set([...MODAL_NOTICES, "alertToast"]);
 
-function showNotice(jobId: string, notice: GenerationNotice): boolean {
+function showNotice(jobId: string, notice: GenerationNotice): void {
     switch (notice.kind) {
         case "alertNormal":
             alertNormal(notice.payload.message);
-            return true;
+            return;
         case "alertError":
             alertError(notice.payload.message);
-            return true;
+            return;
         case "alertMd":
             alertMd(notice.payload.message);
-            return true;
+            return;
         case "alertToast":
             alertToast(
                 notice.payload.code &&
@@ -374,16 +369,6 @@ function showNotice(jobId: string, notice: GenerationNotice): boolean {
                     : notice.payload.message,
                 (status) => jobStatuses.set(jobId, status),
             );
-            return false;
-        case "alertWait":
-            alertWait(notice.payload.message, (status) => jobStatuses.set(jobId, status));
-            return false;
-        case "alertClear":
-            alertClear();
-            jobStatuses.delete(jobId);
-            return false;
-        default:
-            return false;
     }
 }
 
@@ -549,10 +534,6 @@ async function ask(event: GenerationQuestionEvent): Promise<unknown> {
             return await alertSelect(event.payload.options, event.payload.display);
         case "alertConfirm":
             return await alertConfirm(event.payload.message);
-        case "alertSelectChar":
-            return await alertSelectChar();
-        case "alertModuleSelect":
-            return await alertModuleSelect();
         case "memoryTrim": {
             // The buttons answer their index; anything else is no answer (the server ends the send).
             const picked = await alertSelect(
@@ -1062,9 +1043,8 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
         }
         case "editinput":
         case "editprocess":
-        case "editoutput":
-        case "editdisplay": {
-            const mode = event.name as ScriptHookMode;
+        case "editoutput": {
+            const mode = event.name;
             if (pluginHooks[mode].size === 0) {
                 throw unavailable();
             }
@@ -1800,11 +1780,9 @@ export function handleChannelEvent(jobId: string, event: GenerationChannelEvent,
     transports.set(jobId, transport);
     switch (event.type) {
         case "notice": {
-            const notice = event as unknown as GenerationNotice;
+            const notice = event;
             if (QUEUED_NOTICES.has(notice.kind)) {
-                if (uiBusy || uiQueue.length > 0) {
-                    enqueueUi({ type: "notice", jobId, notice });
-                } else if (MODAL_NOTICES.has(notice.kind)) {
+                if (uiBusy || uiQueue.length > 0 || MODAL_NOTICES.has(notice.kind)) {
                     enqueueUi({ type: "notice", jobId, notice });
                 } else {
                     showNotice(jobId, notice);
@@ -1947,8 +1925,8 @@ export async function stopMemoryRun(jobId: string, runId: string): Promise<void>
 }
 
 /**
- * The follow ended: its questions and queued `alertWait`/`alertClear`/`alertToast` are dropped; modal
- * notices stay and callbacks stop starting hooks. Its status clears only while that exact object
+ * When the follow ends, its questions and queued toasts are dropped. Modal notices stay and
+ * callbacks stop starting hooks. Its toast clears only while that exact object
  * still owns the alert slot, preserving a newer writer's status. Only a detach can reattach to a
  * running job and replay a request, so a terminal or gone job releases its cached answers.
  */

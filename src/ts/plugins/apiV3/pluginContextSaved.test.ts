@@ -158,7 +158,7 @@ async function boot(hook: (api: CapturedApi) => Promise<void> = async () => {}) 
         return { result };
     };
     let callbackId = 0;
-    const runJob = (name: "editdisplay" | "chatOutput" = "editdisplay") => {
+    const runJob = (name: "editprocess" | "chatOutput") => {
         const received = deferred<ChannelAnswer>();
         channel.handleChannelEvent(
             "job",
@@ -170,7 +170,7 @@ async function boot(hook: (api: CapturedApi) => Promise<void> = async () => {}) 
                 name,
                 targets: capture(refK)!,
                 revisions: [],
-                payload: { text: "input", speakerId: "c", messageId: "c" },
+                payload: name === "editprocess" ? { text: "input" } : { speakerId: "c", messageId: "c" },
                 deadline: Date.now() + 60_000,
             },
             {
@@ -514,13 +514,17 @@ describe("script handlers in transform continuations", () => {
         expect(parsed).toMatchObject({ data: "saved" });
     });
 
-    it("allows the same registered display handler to save through a job-channel callback", async () => {
+    it("allows a process handler to save only when called by a generation job", async () => {
         const b = await boot();
-        await b.registerScript("editdisplay", async (text) => {
+        const before = b.record("characters", "c");
+        await b.registerScript("editprocess", async (text) => {
             await b.api.setCharacter({ ...(await b.api.getCharacter()), desc: "written by job" });
             return `${text} handled`;
         });
-        expect(await b.runJob()).toMatchObject({ outcome: "answered", value: "input handled" });
+        expect(await (await b.startTransform("editprocess")).result).toMatchObject({ data: "input handled" });
+        await b.sync.flushResources();
+        expect(b.record("characters", "c")).toEqual(before);
+        expect(await b.runJob("editprocess")).toMatchObject({ outcome: "answered", value: "input handled" });
         await b.sync.flushResources();
         expect(b.record("characters", "c").desc).toBe("written by job");
     });

@@ -226,7 +226,7 @@ describe("coalesced metadata at job output boundaries", () => {
             let pending: Promise<unknown> | undefined;
             switch (boundary) {
                 case "emit":
-                    h.job.emit({ type: "progress", payload: "boundary" });
+                    h.job.emit({ type: "stage", stage: "generating" });
                     break;
                 case "emitRecords":
                     h.job.emitRecords({ refs: [{ kind: "ui", id: "main" }] });

@@ -25,8 +25,10 @@ describe("parseGenerationHooks", () => {
         validHooks.providers[0].model.flags.push(9);
         expect(parsed.providers[0].model.flags).toEqual([1, 2]);
         validHooks.providers[0].model.flags.pop();
-        expect(parseGenerationHooks({ ...validHooks, scripts: ["editoutput", "editoutput"] })).toMatchObject({
-            scripts: ["editoutput"],
+        expect(
+            parseGenerationHooks({ ...validHooks, scripts: ["editoutput", "editoutput", "editdisplay"] }),
+        ).toMatchObject({
+            scripts: ["editoutput", "editdisplay"],
         });
         for (const [bad, message] of [
             [null, /must be an object/],
