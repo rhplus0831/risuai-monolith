@@ -25,8 +25,6 @@
                 type: detectPromptJSONType(text),
             });
         }
-
-        files = files;
     };
 </script>
 
@@ -44,7 +42,7 @@
                 {/if}
                 <span>{file.name}</span>
             </div>
-            <Button>Delete</Button>
+            <Button onclick={() => files.splice(i, 1)}>Delete</Button>
         </div>
     {/each}
     <Button onclick={addFile}>Add</Button>
