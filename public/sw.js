@@ -5,7 +5,7 @@
  * `src/ts/bootstrap.ts` (`registerSw`, `probeSw`), `src/ts/globalApi.svelte.ts` (`getFileSrc`), and
  * `src/ts/characterCards.ts` (`characterURLImport`, `importPendingShare`).
  *
- * Routes: `/sw/check/<hex>`, `/sw/img/<hex>`, `/sw/register/<hex>`, `/sw/init`, `/sw/share`, and `/tf`
+ * Routes: `/sw/download/<id>`, `/sw/check/<hex>`, `/sw/img/<hex>`, `/sw/register/<hex>`, `/sw/init`, `/sw/share`, and `/tf`
  * with any path under it (always 404); any other `/sw/<x>` answers the text `<x>`. Every other request,
  * navigations included, falls through without `respondWith`, except the direct-asset loads.
  *
@@ -53,6 +53,49 @@ try {
     }).observe({ type: 'resource' })
 } catch {}
 
+// A window passes a readable stream to this worker only. The one-use path expires if the browser
+// never requests it. The filename and bytes stay out of URLs, Cache Storage and the network.
+const pendingDownloads = new Map()
+self.addEventListener('message', (event) => {
+    const { data } = event
+    if(data?.type !== 'risu-download' || event.origin !== self.location.origin ||
+        event.source?.type !== 'window' || typeof data.name !== 'string' || !event.ports[0] || !(data.readable instanceof ReadableStream)){
+        return
+    }
+    const port = event.ports[0]
+    const path = '/sw/download/' + crypto.randomUUID()
+    event.waitUntil(new Promise((resolve) => {
+        function release(){
+            pendingDownloads.delete(path)
+            clearTimeout(timer)
+            port.close()
+            resolve()
+        }
+        function abandon(){
+            if(!pendingDownloads.has(path)) return
+            release()
+            data.readable.cancel().catch(() => {})
+        }
+        const timer = setTimeout(abandon, 30000)
+        port.onmessage = abandon
+        pendingDownloads.set(path, () => {
+            const filename = encodeURIComponent(data.name.toWellFormed?.() ?? data.name).replace(/['()*]/g,
+                c => '%' + c.charCodeAt(0).toString(16))
+            const response = new Response(data.readable, { headers: {
+                'content-type': 'application/octet-stream',
+                'content-disposition': "attachment; filename*=UTF-8''" + filename,
+                'cache-control': 'no-store',
+                'x-content-type-options': 'nosniff',
+                'content-security-policy': "default-src 'none'; sandbox"
+            } })
+            port.postMessage('started')
+            release()
+            return response
+        })
+        port.postMessage(path)
+    }))
+})
+
 self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url)
     const allowedAssetRequest = url.origin === self.location.origin &&
@@ -67,6 +110,12 @@ self.addEventListener('fetch', (event) => {
     if(path[1] === 'sw'){
         try {
             switch (path[2]){
+                case 'download':{
+                    const open = url.origin === self.location.origin && event.request.method === 'GET' &&
+                        pendingDownloads.get(url.pathname)
+                    event.respondWith(open ? open() : new Response(null, { status: 404 }))
+                    break
+                }
                 case "check":{
                     let targetUrl = url
                     const headers = event.request.headers

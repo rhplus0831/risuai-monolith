@@ -5,7 +5,6 @@ import { settings } from "./storage/settingsViews.svelte";
 import { checkNullish, sleep } from "./util";
 import { v4 as uuidv4, v4 } from "uuid";
 import { get } from "svelte/store";
-import streamSaver from "streamsaver";
 import { defaultSdDataFunc, appVer, appSubVer } from "./storage/database.svelte";
 import {
     botMakerMode,
@@ -1190,7 +1189,100 @@ function formDataToString(formData: FormData): string {
 }
 
 /**
- * Streams a download through `streamsaver`. `writeBackup` frames each record as a native-endian
+ * Hand a transferable readable to our controlling worker. The worker replies with a one-use path,
+ * then acknowledges the browser's request for it. No file bytes are written before that request.
+ * The handoff deadline also handles a tab still controlled by an older worker.
+ */
+async function openDownload(filename: string, signal?: AbortSignal): Promise<WritableStreamDefaultWriter<Uint8Array>> {
+    signal?.throwIfAborted();
+    const worker = navigator.serviceWorker?.controller;
+    if (worker && typeof TransformStream !== "undefined" && typeof MessageChannel !== "undefined") {
+        let transfer: TransformStreamDefaultController<Uint8Array>;
+        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+            start(controller) {
+                transfer = controller;
+            },
+        });
+        const { port1, port2 } = new MessageChannel();
+        try {
+            worker.postMessage({ type: "risu-download", name: filename, readable }, [port2, readable]);
+        } catch (error) {
+            port1.close();
+            port2.close();
+            if (error?.name !== "DataCloneError" && !(error instanceof TypeError)) throw error;
+            return blobDownload(filename);
+        }
+
+        const writer = writable.getWriter();
+        const frame = document.createElement("iframe");
+        frame.hidden = true;
+        frame.referrerPolicy = "no-referrer";
+        // writer.abort() waits for an in-flight write. Error the transform as well so a stalled
+        // download cannot hold that write open after Cancel.
+        const interrupt = () => transfer.error(signal.reason);
+        signal?.addEventListener("abort", interrupt, { once: true });
+        const release = () => {
+            signal?.removeEventListener("abort", interrupt);
+            frame.remove();
+        };
+        void writer.closed.then(release, release);
+        let requested = false;
+        let stop: () => void;
+        let timeout: ReturnType<typeof setTimeout>;
+        try {
+            signal?.throwIfAborted();
+            await new Promise<void>((resolve, reject) => {
+                stop = () => reject(signal.reason);
+                signal?.addEventListener("abort", stop, { once: true });
+                timeout = setTimeout(() => reject(new Error("The download did not start")), 15_000);
+                port1.onmessage = ({ data }) => {
+                    if (data === "started" && frame.isConnected) {
+                        resolve();
+                    } else if (typeof data === "string" && /^\/sw\/download\/[a-f0-9-]+$/.test(data) && !requested) {
+                        requested = true;
+                        frame.src = new URL(data, location.origin).href;
+                        document.body.appendChild(frame);
+                    }
+                };
+            });
+            return writer;
+        } catch (error) {
+            port1.postMessage("cancel");
+            void writer.abort(error).catch(() => {});
+            release();
+            // An older controlling worker can ignore this protocol. Once a path is requested,
+            // a second download could duplicate a transfer already accepted by the browser.
+            if (!requested && !signal?.aborted) return blobDownload(filename);
+            throw error;
+        } finally {
+            clearTimeout(timeout);
+            if (stop) signal?.removeEventListener("abort", stop);
+            port1.close();
+        }
+    }
+    return blobDownload(filename);
+}
+
+/** Browsers without a controlling worker or stream transfer keep the chunks locally until close. */
+function blobDownload(filename: string) {
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    return new WritableStream<Uint8Array>({
+        write(chunk) {
+            chunks.push(new Uint8Array(chunk));
+        },
+        close() {
+            const file = new Blob(chunks, { type: "application/octet-stream" });
+            chunks.length = 0;
+            return downloadFile(filename, file);
+        },
+        abort() {
+            chunks.length = 0;
+        },
+    }).getWriter();
+}
+
+/**
+ * Streams a download through the app worker, with a local Blob fallback. `writeBackup` frames each record as a native-endian
  * Uint32 UTF-8 basename byte length, basename bytes, Uint32 data byte length, then data bytes;
  * `write` instead passes bytes through unchanged.
  */
@@ -1202,11 +1294,11 @@ export class LocalWriter {
      *
      * @param {string} [name='Binary'] - The name of the file.
      * @param {string[]} [ext=['bin']] - The file extensions.
+     * @param {AbortSignal} [signal] - Interrupts a worker handoff or pending transfer.
      * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating success.
      */
-    async init(name = "Binary", ext = ["bin"]): Promise<boolean> {
-        const writableStream = streamSaver.createWriteStream(name + "." + ext[0]);
-        this.writer = writableStream.getWriter();
+    async init(name = "Binary", ext = ["bin"], signal?: AbortSignal): Promise<boolean> {
+        this.writer = await openDownload(name + "." + ext[0], signal);
         return true;
     }
 

@@ -93,8 +93,13 @@ export type ChatHistoryNewChatResult =
     | { outcome: "groupArchived" }
     | ChatHistoryFailure;
 
-/** How "Save as file" ended: the file was handed to the download, or the read failed. */
-export type ChatHistorySaveResult = { outcome: "ok" } | ChatHistoryFailure;
+/** How "Save as file" ended: the download succeeded, was cancelled, or failed. */
+export type ChatHistorySaveResult = { outcome: "ok" } | { outcome: "cancelled" } | ChatHistoryFailure;
+
+function downloadResult(saved: boolean | null): ChatHistorySaveResult {
+    if (saved === null) return { outcome: "cancelled" };
+    return saved ? { outcome: "ok" } : { outcome: "failed", reason: "request", error: "The file could not be opened" };
+}
 
 /**
  * How a history file import ended: success, a challenge for the current capture count and generation,
@@ -444,9 +449,7 @@ export async function exportChatHistoryFile(): Promise<ChatHistorySaveResult> {
     }
     try {
         const label = language.storagePage.chatHistory.panel.exporting;
-        return (await streamToFile(response, label, chatHistoryFileName(), undefined, "sqlite"))
-            ? { outcome: "ok" }
-            : { outcome: "failed", reason: "request", error: "The file could not be opened" };
+        return downloadResult(await streamToFile(response, label, chatHistoryFileName(), undefined, "sqlite"));
     } catch (error) {
         return { outcome: "failed", reason: "request", error: errorText(error) };
     }
@@ -565,15 +568,9 @@ export async function saveCaptureFile(
             return unanswered({ kind: "response", status: response.status, body });
         }
         const fileName = `${target.characterName}_${new Date().toJSON()}_chat`.replace(/[<>:"/\\|?*\.\,]/g, "");
-        return (await streamToFile(
-            response,
-            language.storagePage.chatHistory.panel.exporting,
-            fileName,
-            undefined,
-            "json",
-        ))
-            ? { outcome: "ok" }
-            : { outcome: "failed", reason: "request", error: "The file could not be opened" };
+        return downloadResult(
+            await streamToFile(response, language.storagePage.chatHistory.panel.exporting, fileName, undefined, "json"),
+        );
     } catch (error) {
         return { outcome: "failed", reason: "request", error: errorText(error) };
     } finally {

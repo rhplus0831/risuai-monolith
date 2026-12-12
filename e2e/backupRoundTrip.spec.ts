@@ -1,10 +1,6 @@
 /** Covers src/lib/Setting/Pages/UserSettings.svelte, src/ts/drive/backuplocal.ts, and server/src/routes/backups.ts. */
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { readFile, stat } from "node:fs/promises";
-import http from "node:http";
-import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
+import { stat } from "node:fs/promises";
 import type { Download } from "@playwright/test";
 import type { BackupSnapshotInfo } from "../shared/resources";
 import { openCharacterChat } from "../util/playwright/stack.mjs";
@@ -20,22 +16,6 @@ async function backupApi<T>(client: Session, path: string, init?: Parameters<Ses
 async function openBackups(page: Page) {
     await page.goto("/settings/user");
     await expect(page.getByRole("heading", { name: "Backups", exact: true })).toBeVisible({ timeout: 30_000 });
-}
-
-async function startStreamSaver() {
-    const resolve = createRequire(import.meta.url).resolve;
-    const [iframe, worker] = await Promise.all([
-        readFile(resolve("streamsaver/mitm.html")),
-        readFile(resolve("streamsaver/sw.js")),
-    ]);
-    const server = http.createServer((request, response) => {
-        const path = request.url?.split("?")[0];
-        if (path === "/mitm.html") response.writeHead(200, { "content-type": "text/html" }).end(iframe);
-        else if (path === "/sw.js") response.writeHead(200, { "content-type": "text/javascript" }).end(worker);
-        else response.writeHead(404).end();
-    });
-    await once(server.listen(0, "127.0.0.1"), "listening");
-    return server;
 }
 
 test("a native backup downloaded from Settings restores the character, chat, and settings", async ({
@@ -58,16 +38,8 @@ test("a native backup downloaded from Settings restores the character, chat, and
     let originalSnapshots: Set<string> | undefined;
     let original: BackupSnapshotInfo | undefined;
     let download: Download | undefined;
-    const streamSaver = await startStreamSaver();
 
     try {
-        // StreamSaver needs its own origin so its download worker has a separate scope from the app's worker.
-        await context.route("https://jimmywarting.github.io/StreamSaver.js/mitm.html?*", (route) => {
-            const local = new URL("/mitm.html", baseURL);
-            local.port = String((streamSaver.address() as AddressInfo).port);
-            local.search = new URL(route.request().url()).search;
-            return route.fulfill({ status: 302, headers: { location: local.href } });
-        });
         await client.open();
         await page.goto("/manifest.json");
         originalSnapshots = new Set((await listSnapshots()).items.map(({ id }) => id));
@@ -117,6 +89,9 @@ test("a native backup downloaded from Settings restores the character, chat, and
         await page.getByRole("button", { name: "Save Backup Locally", exact: true }).click();
         const yes = page.getByRole("button", { name: "YES", exact: true });
         [download] = await Promise.all([page.waitForEvent("download"), yes.click()]);
+        const url = new URL(download.url());
+        expect(url.origin).toBe(new URL(baseURL!).origin);
+        expect(url.pathname).toMatch(/^\/sw\/download\/[a-f0-9-]+$/);
         const archive = await download.path();
         expect(download.suggestedFilename()).toBe("Binary.bin");
         expect((await stat(archive)).size).toBeGreaterThan(0);
@@ -162,31 +137,23 @@ test("a native backup downloaded from Settings restores the character, chat, and
         expect(restoredUi.data.customCSS).toBe(marker);
     } finally {
         try {
-            try {
-                await download?.delete();
-            } finally {
-                await page.close();
-                if (original) {
-                    client.setEpoch((await serverRecord(client, "ui")).epoch);
-                    await backupApi(client, `/api/backups/${original.id}/restore`, { method: "POST" });
-                }
-                if (originalSnapshots) {
-                    // Remove the manual snapshot and the safety snapshots made by the two restores.
-                    for (const { id } of (await listSnapshots()).items) {
-                        if (!originalSnapshots.has(id))
-                            await backupApi(client, `/api/backups/${id}`, { method: "DELETE" });
-                    }
-                }
-                if (original) {
-                    expect((await client.api(`/api/resources/characters/${chaId}`)).status).toBe(404);
-                    expect((await serverChat(client, chaId, chatId)).data).toBeNull();
+            await download?.delete();
+        } finally {
+            await page.close();
+            if (original) {
+                client.setEpoch((await serverRecord(client, "ui")).epoch);
+                await backupApi(client, `/api/backups/${original.id}/restore`, { method: "POST" });
+            }
+            if (originalSnapshots) {
+                // Remove the manual snapshot and the safety snapshots made by the two restores.
+                for (const { id } of (await listSnapshots()).items) {
+                    if (!originalSnapshots.has(id)) await backupApi(client, `/api/backups/${id}`, { method: "DELETE" });
                 }
             }
-        } finally {
-            const closed = once(streamSaver, "close");
-            streamSaver.close();
-            streamSaver.closeAllConnections();
-            await closed;
+            if (original) {
+                expect((await client.api(`/api/resources/characters/${chaId}`)).status).toBe(404);
+                expect((await serverChat(client, chaId, chatId)).data).toBeNull();
+            }
         }
     }
 });

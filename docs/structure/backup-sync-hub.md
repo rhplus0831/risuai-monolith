@@ -14,7 +14,8 @@ and keeps what spans files.
 
 - `src/ts/drive/backuplocal.ts` implements `SaveLocalBackup`, `SavePartialLocalBackup`, `SaveUpstreamLocalBackup`, and
   `LoadLocalBackup`. `src/ts/drive/streamToFile.ts` `streamToFile` shares the `LocalWriter` contract across the
-  downloads, the chat history file's included.
+  downloads, the chat history file's included. Cancel during transfer stops the reader and aborts the writer. See
+  [local downloads](global-api.md#other-globalapi-exports) for the worker handoff and Blob fallback.
 - `src/ts/drive/upstreamBackupClient.ts` drives `restoreUpstreamBackup` and the export client (`tabExportRequest`,
   `prepareUpstreamExport`, `downloadUpstreamExport`, `cancelUpstreamExport`). See
   [upstream backup routes](server-backups.md#upstream-backup-routes).
@@ -267,10 +268,10 @@ and keeps what spans files.
   `pnpm --silent test:agent src/ts/storage/tests/serverImportWait.test.ts`.
 - Settings-report redaction: `pnpm --silent test:agent src/ts/storage/tests/snapshots.test.ts` (`buildSettingsReport`).
 - Snapshot flush and refusal notes: `pnpm --silent test:agent src/lib/Setting/Pages/Storage/storageController.test.ts`.
-- Not tested: terms-dialog rendering, `RealmMain` leaving on decline, `LocalWriter`/streamSaver integration, and
-  `tabExportRequest` including the open chat as `selectedChat`. The compatibility script does not run upstream's
-  `LoadLocalBackup` or asset writes. `e2e/terminalNotice.spec.ts` simulates epoch changes to cover the reload notice.
-  The browser suite does not run a backup restore.
+- `e2e/backupRoundTrip.spec.ts` downloads a native backup through the app's worker and restores it from Settings.
+- Not tested: terms-dialog rendering, `RealmMain` leaving on decline, and `tabExportRequest` including the open chat as
+  `selectedChat`. The compatibility script does not run upstream's `LoadLocalBackup` or asset writes.
+  `e2e/terminalNotice.spec.ts` simulates epoch changes to cover the reload notice.
 - Not tested: `importDatabase.ts` `convertPresets` rethrowing an unexpected error rather than treating it as a
   `ResourceValidationError`; `upstreamImportSettings.test.ts` exercises validation refusals.
 

@@ -1,4 +1,4 @@
-import { alertError, alertWait } from "../alert";
+import { alertClear, alertError, alertWait, type alertData } from "../alert";
 import { LocalWriter } from "../globalApi.svelte";
 
 /**
@@ -14,8 +14,8 @@ function formatSize(bytes: number) {
 /**
  * Streams a download into a file `LocalWriter` saves as `<name>.<extension>` (`.bin` by default), with
  * the written size in a wait alert, and hands each chunk to `onChunk` after it is written. False when the
- * writer cannot open ("Failed" is shown). A failed or cancelled download cancels the response and drops
- * the partial file, and throws.
+ * writer cannot open ("Failed" is shown). Cancel returns null. Failures throw. Both stop the server's
+ * stream and abort the partial download.
  */
 export async function streamToFile(
     response: Response,
@@ -23,32 +23,54 @@ export async function streamToFile(
     name: string,
     onChunk: (value: Uint8Array) => void = () => {},
     extension = "bin",
-): Promise<boolean> {
+): Promise<boolean | null> {
     const reader = response.body!.getReader();
     const writer = new LocalWriter();
+    const cancellation = new AbortController();
+    let installed: alertData | undefined;
+    let closing = false;
+    function cancel() {
+        if (closing || cancellation.signal.aborted) return;
+        cancellation.abort();
+        void reader.cancel().catch(() => {});
+        void writer.writer?.abort().catch(() => {});
+    }
+    const show = (message: string) =>
+        alertWait(
+            message,
+            (data) => {
+                installed = data;
+            },
+            cancel,
+        );
     let finished = false;
     try {
-        if (!(await writer.init(name, [extension]))) {
+        show(`${label}...`);
+        if (!(await writer.init(name, [extension], cancellation.signal))) {
             alertError("Failed");
             return false;
         }
         let total = 0;
         while (true) {
             const { value, done } = await reader.read();
-            if (done) {
-                break;
-            }
+            cancellation.signal.throwIfAborted();
+            if (done) break;
             await writer.write(value);
+            cancellation.signal.throwIfAborted();
             total += value.byteLength;
             onChunk(value);
-            alertWait(`${label}... (${formatSize(total)})`);
+            show(`${label}... (${formatSize(total)})`);
         }
+        closing = true;
         await writer.close();
         finished = true;
         return true;
+    } catch (error) {
+        if (cancellation.signal.aborted) return null;
+        throw error;
     } finally {
-        if (!finished) {
-            // A cancelled or failed download: stop the server's export stream and drop the partial file.
+        if (installed) alertClear(installed);
+        if (!finished && !cancellation.signal.aborted) {
             await reader.cancel().catch(() => {});
             await writer.writer?.abort().catch(() => {});
         }

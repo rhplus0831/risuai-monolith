@@ -1812,7 +1812,7 @@ const CARD_DATA_URI_BASE64_LIMIT = 50 * 1024 * 1024;
  * that throws fails the export.
  *
  * Any failure aborts the open `LocalWriter`, cancels and settles the pending read, and shows no success alert;
- * whether the partial download is removed is streamSaver's and the browser's behavior. Without a supplied writer it
+ * the browser decides whether to remove a partial file. Without a supplied writer it
  * alerts its own failure or success; with one it aborts that writer and rethrows, without an alert (the caller, such
  * as `exportModule` in `src/ts/process/modules.ts`, alerts).
  */

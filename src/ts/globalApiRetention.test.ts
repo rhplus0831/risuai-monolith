@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./storage/characterStore.svelte", () => ({ selectedCharacter: () => null }));
 vi.mock("./storage/settingsViews.svelte", () => ({ settings: { providers: {} } }));
 vi.mock("./util", () => ({ checkNullish: (x: unknown) => x == null, sleep: async () => {} }));
-vi.mock("streamsaver", () => ({ default: {} }));
 vi.mock("./storage/database.svelte", () => ({}));
 vi.mock("./stores.svelte", async () =>
     (await import("src/ts/tests/storesMock")).createStoresMock({ bodyIntercepterStore: [] }),
@@ -37,6 +36,7 @@ import { readAsset } from "./storage/assetClient";
 import { getNodeServerProxyAuth } from "./storage/serverAuth";
 import {
     AppendableBuffer,
+    LocalWriter,
     addFetchLog,
     appendFetchLog,
     getFetchData,
@@ -131,6 +131,116 @@ beforeEach(() => {
         .mockResolvedValue(Buffer.from([1, 2, 3]));
     fetchMock.mockReset().mockRejectedValue(new Error("unexpected network"));
     vi.stubGlobal("fetch", fetchMock);
+});
+
+describe("local download writer", () => {
+    it.each(["no worker", "no transferable streams"])("commits a local Blob on close only with %s", async (support) => {
+        vi.useFakeTimers();
+        const postMessage = vi.fn(() => {
+            throw new DOMException("unsupported", "DataCloneError");
+        });
+        vi.stubGlobal("navigator", { serviceWorker: { controller: support === "no worker" ? null : { postMessage } } });
+        const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:local");
+        const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+        const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+        const abandoned = new LocalWriter();
+        await abandoned.init();
+        await abandoned.write(Uint8Array.of(99));
+        await abandoned.abort();
+        const output = new LocalWriter();
+        await output.init("archive", ["sqlite"]);
+        const bytes = Uint8Array.of(1, 2, 3);
+        await output.write(bytes);
+        bytes.fill(0);
+        await output.write(Uint8Array.of(4));
+        expect(create).not.toHaveBeenCalled();
+        await output.close();
+        expect(create).toHaveBeenCalledOnce();
+        expect(new Uint8Array(await (create.mock.calls[0][0] as Blob).arrayBuffer())).toEqual(
+            Uint8Array.of(1, 2, 3, 4),
+        );
+        expect(click).toHaveBeenCalledOnce();
+        expect(click.mock.contexts[0]).toHaveProperty("download", "archive.sqlite");
+        expect(fetchMock).not.toHaveBeenCalled();
+        vi.runAllTimers();
+        expect(revoke).toHaveBeenCalledWith("blob:local");
+    });
+
+    function registerWorker() {
+        vi.useFakeTimers();
+        const port = {
+            onmessage: null as ((event: { data: string }) => void) | null,
+            close: vi.fn(),
+            postMessage: vi.fn(),
+        };
+        vi.stubGlobal(
+            "MessageChannel",
+            class {
+                port1 = port;
+                port2 = {};
+            },
+        );
+        const postMessage = vi.fn();
+        vi.stubGlobal("navigator", { serviceWorker: { controller: { postMessage } } });
+        vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(() => {});
+        return { port, postMessage };
+    }
+
+    it("interrupts a backpressured write when the user cancels", async () => {
+        const { port, postMessage } = registerWorker();
+        const output = new LocalWriter();
+        const cancellation = new AbortController();
+        const pending = output.init("Binary", ["bin"], cancellation.signal);
+        port.onmessage!({ data: "/sw/download/abc" });
+        port.onmessage!({ data: "started" });
+        await pending;
+        const rejected = vi.fn();
+        void output.write(Uint8Array.of(1)).catch(rejected);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rejected).not.toHaveBeenCalled();
+        cancellation.abort();
+        void output.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        try {
+            expect(rejected).toHaveBeenCalledOnce();
+            expect(document.querySelector("iframe")).toBeNull();
+        } finally {
+            await postMessage.mock.calls[0][0].readable.cancel().catch(() => {});
+        }
+    });
+
+    it("falls back locally if an older worker never offers a path", async () => {
+        const { port } = registerWorker();
+        const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:local");
+        vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+        const output = new LocalWriter();
+        const result = expect(output.init()).resolves.toBe(true);
+        await Promise.all([result, vi.runAllTimersAsync()]);
+        expect(port.close).toHaveBeenCalledOnce();
+        await output.write(Uint8Array.of(1));
+        await output.close();
+        expect(create).toHaveBeenCalledOnce();
+    });
+
+    it("does not fall back when the user cancels before a path is offered", async () => {
+        const { port } = registerWorker();
+        const cancellation = new AbortController();
+        const pending = new LocalWriter().init("Binary", ["bin"], cancellation.signal);
+        cancellation.abort();
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        expect(port.postMessage).toHaveBeenCalledWith("cancel");
+    });
+
+    it("times out without a second download once the worker has offered a path", async () => {
+        const { port } = registerWorker();
+        const output = new LocalWriter();
+        const result = expect(output.init()).rejects.toThrow(/download/i);
+        port.onmessage!({ data: "/sw/download/abc" });
+        await Promise.all([result, vi.runAllTimersAsync()]);
+        expect(port.postMessage).toHaveBeenCalledWith("cancel");
+        expect(document.querySelector("iframe")).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
 });
 
 describe("direct file sources", () => {

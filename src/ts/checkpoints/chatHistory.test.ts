@@ -163,6 +163,11 @@ describe("chat history", () => {
         },
     );
 
+    it("keeps download cancellation separate from a failed file write", async () => {
+        mocks.stream.mockResolvedValueOnce(null);
+        expect(await client.saveCaptureFile(target, capture)).toEqual({ outcome: "cancelled" });
+    });
+
     it("downloads after the character is gone without a memo prompt", async () => {
         expect(await client.saveCaptureFile({ ...target, characterId: "gone" }, capture)).toEqual({ outcome: "ok" });
         expect(mocks.select).not.toHaveBeenCalled();

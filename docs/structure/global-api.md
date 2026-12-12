@@ -14,6 +14,10 @@
 
 - `src/ts/globalApi.svelte.ts`: the client facade. Read the export comments for `LocalWriter`, `VirtualWriter`,
   `BlankWriter`, `AppendableBuffer`, `downloadFile`, `openURL`, and `toggleFullscreen`.
+- `LocalWriter` streams to the [app worker](build-test-platforms.md#service-worker-and-pwa) through `openDownload`.
+  Without a controlling worker, transferable streams or a worker reply offering a path within 15 seconds, `blobDownload`
+  buffers the file locally until close. Large downloads on that path can exhaust tab memory. Once the tab requests a
+  path, a handoff timeout stops the export to avoid a duplicate download.
 - Chat navigation starts at `changeChatTo` and `openPinnedChat`. `createChatCopyName` generates Copy, Branch, and
   Settings names against the active chats of the target character.
 - `getLanguageCodes` supplies translation and subtitle pickers. `getVersionString` reports the compatibility version.

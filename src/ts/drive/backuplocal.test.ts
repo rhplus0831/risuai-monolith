@@ -504,6 +504,24 @@ describe("SaveLocalBackup", () => {
         expect(writer.close).not.toHaveBeenCalled();
     });
 
+    it("lets the user cancel an in-progress download without closing or reporting success", async () => {
+        const stream = streamed(archive({ assets: [] }), 8);
+        exportResponse.current = stream.response;
+        alerts.alertWait.mockImplementation((_label, _install, cancel) => {
+            if (writer.chunks.length === 1) cancel?.();
+        });
+        try {
+            await SaveLocalBackup();
+        } finally {
+            alerts.alertWait.mockReset();
+        }
+        expect(stream.cancelled).toHaveBeenCalledOnce();
+        expect(writer.abort).toHaveBeenCalledOnce();
+        expect(writer.close).not.toHaveBeenCalled();
+        expect(alerts.alertNormal).not.toHaveBeenCalled();
+        expect(alerts.alertError).not.toHaveBeenCalled();
+    });
+
     it("cancels the stream and aborts the writer when a write fails", async () => {
         const stream = streamed(archive({ assets: ["assets/alice.png"] }), 8);
         exportResponse.current = stream.response;

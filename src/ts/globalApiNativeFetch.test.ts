@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./storage/characterStore.svelte", () => ({ selectedCharacter: () => null }));
 vi.mock("./storage/settingsViews.svelte", () => ({ settings: { providers: {} } }));
 vi.mock("./util", () => ({ checkNullish: (x: unknown) => x == null, sleep: async () => {} }));
-vi.mock("streamsaver", () => ({ default: {} }));
 vi.mock("./storage/database.svelte", () => ({}));
 vi.mock("./stores.svelte", async () =>
     (await import("src/ts/tests/storesMock")).createStoresMock({ bodyIntercepterStore: [] }),

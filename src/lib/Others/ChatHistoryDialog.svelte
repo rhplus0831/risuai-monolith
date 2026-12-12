@@ -203,7 +203,7 @@
     function saveFile() {
         act(selected, async (row) => {
             const result = await saveCaptureFile(target, row);
-            if (result.outcome === "ok") return "keep";
+            if (result.outcome === "ok" || result.outcome === "cancelled") return "keep";
             failed(row, result);
             return "reload";
         });

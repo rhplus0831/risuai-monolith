@@ -250,7 +250,7 @@
     function exportFile() {
         void act(async () => {
             const result = await exportChatHistoryFile();
-            if (!active) return false;
+            if (!active || result.outcome === "cancelled") return false;
             if (result.outcome === "ok") {
                 alertNormal(strings.exported);
             } else {

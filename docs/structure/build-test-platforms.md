@@ -173,7 +173,8 @@
 - `public/sw.js`: the hand-written, unbundled worker. Its header holds the routes, cache and update contract. Look up
   `fetchAsset`, `getAssetAuth`, `signAssetAuth`, `readAssetKeyPair` (signed asset loads), `getSource`, `registerCache`,
   `checkCache` (the cache fallback), and `showPushNow`, `windowState`, `appendPushRecords`, `openFromNotification` (Web
-  Push).
+  Push). `pendingDownloads` holds the one-use paths for [local downloads](global-api.md#other-globalapi-exports). Each
+  path expires after 30 seconds if the browser does not claim it.
 - `util/risuUserscript.user.js`: exposes `GM_fetch` as `unsafeWindow.userScriptFetch`, which `globalFetch` uses when
   present, after its local-network and plain-fetch routes.
 
@@ -360,6 +361,7 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   `fake-indexeddb` factory, `IDBKeyRange`, its own `Date`, and timers under test control.
 - `src/ts/sw.asset.test.ts` (node) runs `public/sw.js` the same way with a `fake-indexeddb` factory holding a real
   WebCrypto key, a recording `fetch`, its own `Date`, and a fake `caches` for the `/sw/img/` route.
+- `src/ts/sw.download.test.ts` checks one-use download responses, cancellation and expiry.
 - `src/ts/sw.traffic.test.ts` (node) runs it with a fake `PerformanceObserver` and `clients` for the worker's traffic
   report, which the [traffic meter](diagnostics.md#browser) counts.
 - `server/src/tests/swAuth.test.ts` is the signer parity check: it signs with the worker's code and checks the token
