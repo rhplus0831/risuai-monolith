@@ -38,6 +38,28 @@ beforeEach(() => {
 afterEach(() => resetRecords());
 
 describe("asset list name caches", () => {
+    it("skips malformed names without shifting matching character or module rows", () => {
+        const assets = [[42, "a", "png"], [null, "b", "png"], [], ["Sunset", "c", "png"]];
+        initializeRecords({
+            characters: [
+                { chaId: "c", additionalAssets: assets },
+                { chaId: "d", additionalAssets: [...assets, [{}, "d", "png"]] },
+            ],
+            modules: [{ id: "m", name: "M", assets }],
+        });
+        const [frozen, wrapped] = trackedCharacters<Character[]>()!;
+        expect(isFrozenAssetList(frozen.additionalAssets)).toBe(true);
+        expect(isRecordWrapper(wrapped.additionalAssets)).toBe(true);
+        for (const names of [
+            characterAssetNames("c", frozen.additionalAssets),
+            characterAssetNames("d", wrapped.additionalAssets),
+            moduleAssetNames(module()),
+        ]) {
+            expect(matchingAssetIndices(names, "sun")).toEqual([3]);
+            expect(matchingAssetIndices(names, "42")).toEqual([]);
+        }
+    });
+
     it("keeps a character's names by its frozen list's identity until a replacement", () => {
         const original: Asset[] = [["SunSET pose", "assets/dawn.png", "png"]];
         initializeRecords({ characters: [{ chaId: "c", name: "C", additionalAssets: original }] });

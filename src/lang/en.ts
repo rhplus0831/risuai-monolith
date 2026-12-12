@@ -2002,7 +2002,9 @@ export const languageEnglish = {
     edit: "Edit",
     enableGlobal: "Enable Globally",
     chatModulesInfo:
-        "You can enable or disable modules for this chat. You can also enable for this character by right clicking or long pressing the enable button.",
+        "Click to toggle a module for this chat. Right-click or long-press to toggle it for all chats using the main version.",
+    chatModulesPinnedInfo:
+        "You can toggle modules for this chat. Modules from the pinned character version are read-only.",
     sideMenuRerollButton: "Side Menu Reroll Button",
     enable: "Enable",
     postFile: "Post File",

@@ -435,6 +435,46 @@ describe("module reloads", () => {
         }
     });
 
+    it("keeps a pinned card's modules read-only and allows toggling the chat's own modules", async () => {
+        const { character, chat, fake, flushSync, mount, unmount } = await boot();
+        const versions = await import("../characterVersions.svelte");
+        const meta = { id: "earlier", label: "Earlier", characterVersion: "", createdAt: 1 };
+        character("c").versions = [meta];
+        character("c").modules = [];
+        fake.set("characterVersions", meta.id, { ...meta, characterId: "c", card: { modules: ["off"] } });
+        chat.setChatMeta(refK, { characterVersionId: meta.id });
+        await versions.resolveEffectiveCharacter(refK);
+
+        const Menu = (await import("../../../lib/Setting/Pages/Module/ModuleChatMenu.svelte")).default;
+        const target = document.createElement("div");
+        document.body.append(target);
+        const component = mount(Menu, { target });
+        flushSync();
+        try {
+            const row = [...target.querySelectorAll("span")].find((span) => span.textContent === "off")!.parentElement!;
+            const button = row.querySelector("button")!;
+            expect(button.classList.contains("text-violet-500")).toBe(true);
+            const rightClick = () =>
+                button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+            rightClick();
+            expect(character("c").modules).toEqual([]);
+            expect(target.textContent).toContain("Modules from the pinned character version are read-only.");
+            button.click();
+            flushSync();
+            expect(chat.selectedChat()?.modules).toEqual(["off"]);
+            expect(button.classList.contains("text-blue-500")).toBe(true);
+
+            // A missing version displays the head temporarily, which must stay read-only too.
+            chat.setChatMeta(refK, { characterVersionId: "missing" });
+            flushSync();
+            rightClick();
+            expect(character("c").modules).toEqual([]);
+        } finally {
+            await unmount(component);
+            target.remove();
+        }
+    });
+
     it("a single character module toggle removes every copy of that ID", async () => {
         const { character, collectionStore: c, flushSync, mount, record, sync, unmount } = await boot();
         c.setEnabledModules([]);

@@ -1,7 +1,6 @@
 <script lang="ts">
     import { selectedChat } from "src/ts/storage/chatStore.svelte";
-    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import { effectiveCharacterState } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { CircleCheckIcon, Waypoints, XIcon } from "@lucide/svelte";
     import { language } from "src/lang";
@@ -28,11 +27,11 @@
 
     /**
      * The chat's module toggles, or with `alertMode` the module picker of `alertModuleSelect` (closing with the picked
-     * id). A click toggles the selected chat's `modules` (nothing while the chat loads), a right click the character's;
-     * a globally enabled module is not toggled here. It writes only the chat's or the character's list. `getModules`
-     * matches those tokens by id or namespace (persona links by id only) and keeps the first module of an id, so
-     * toggling a module already active through another source usually leaves the effective set as it was, but can
-     * change it when ids and namespaces collide.
+     * id). A click toggles the selected chat's `modules` (nothing while the chat loads), a right click the character's
+     * while following its main version. A globally enabled module is not toggled here. It writes only the chat's or
+     * the character's list. `getModules` matches those tokens by id or namespace (persona links by id only) and keeps
+     * the first module of an id, so toggling a module already active through another source usually leaves the
+     * effective set as it was, but can change it when ids and namespaces collide.
      *
      * The rows follow `moduleCatalog.ts` (module folders by name with their modules, then the root modules; fold state
      * is this device's), with no folder editing. A folder row counts its modules on (globally or in the chat's
@@ -40,10 +39,9 @@
      * one write; the character's `modules` stay per module.
      */
 
-    /** The selected character's own record: the target of the character-wide switch. */
-    const headCharacter = $derived(selectedCharacter());
-    /** The open chat's card: the modules a chat pinned to a character version inherits are its snapshot's. */
-    const currentCharacter = $derived(effectiveCharacter());
+    // A pinned chat inherits the snapshot's modules. Never show or edit the head's while the snapshot loads.
+    const card = $derived(effectiveCharacterState());
+    const currentCharacter = $derived(card.state === "head" || card.state === "ready" ? card.character : undefined);
     const currentChat = $derived(selectedChat());
     // The modules the selected chat's bound persona links: active for this chat besides its own toggles.
     const personaLinked = $derived(personaModuleIdSet(checkPersonaBinded()));
@@ -103,7 +101,9 @@
             </div>
         </div>
 
-        <span class="text-sm text-textcolor2">{language.chatModulesInfo}</span>
+        <span class="text-sm text-textcolor2"
+            >{card.versionId === undefined ? language.chatModulesInfo : language.chatModulesPinnedInfo}</span
+        >
 
         <TextInput className="mt-4" placeholder={language.search} bind:value={moduleSearch} />
 
@@ -167,9 +167,10 @@
                                     oncontextmenu={(e) => {
                                         e.preventDefault();
                                         e.stopPropagation();
-                                        headCharacter.modules = switchAllGlobally(
+                                        if (card.state !== "head") return;
+                                        card.character.modules = switchAllGlobally(
                                             [rmodule.id],
-                                            headCharacter.modules ?? [],
+                                            card.character.modules ?? [],
                                         );
                                     }}
                                 >

@@ -2491,7 +2491,8 @@ export const languageKorean = {
     edit: "수정",
     enableGlobal: "전역 활성화",
     chatModulesInfo:
-        "현재 채팅에서만 사용할 모듈을 켜거나 끕니다. 버튼을 우클릭하거나 길게 누르면 현재 캐릭터의 모든 채팅에 적용할 수 있습니다.",
+        "현재 채팅에서만 사용할 모듈을 켜거나 끕니다. 버튼을 우클릭하거나 길게 누르면 대표 버전을 사용하는 모든 채팅에 적용할 수 있습니다.",
+    chatModulesPinnedInfo: "현재 채팅에서 사용할 모듈을 켜거나 끕니다. 고정된 캐릭터 버전의 모듈은 변경할 수 없습니다.",
     sideMenuRerollButton: "사이드 메뉴 리롤 버튼",
     enable: "활성화",
     postFile: "파일 첨부",

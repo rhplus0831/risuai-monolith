@@ -84,6 +84,15 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
+it("shows the Web Speech fallback when the browser has no speechSynthesis global", () => {
+    vi.stubGlobal("speechSynthesis", undefined);
+    Reflect.deleteProperty(globalThis, "speechSynthesis");
+    flushSync(() => {
+        selectedCharacter()!.ttsMode = "webspeech";
+    });
+    expect(target.textContent).toContain("Web Speech isn't supported");
+});
+
 it.each([
     ["Speed scale", "SPEED_SCALE", 1, 1.4],
     ["Pitch scale", "PITCH_SCALE", 0, -0.25],

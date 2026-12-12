@@ -14,6 +14,12 @@ const characterNames = new WeakMap<AssetList, { stamp: number; names: readonly s
 const moduleNames = new WeakMap<AssetList, readonly string[]>();
 const frozenNames = new WeakMap<AssetList, readonly string[]>();
 
+/** Keep the source index of every imported tuple, including one without a searchable name. */
+function searchName(asset: AssetList[number]): string {
+    const name = asset?.[0];
+    return typeof name === "string" ? name.toLowerCase() : "";
+}
+
 /**
  * Shared by the character editor and sticker picker. Never subscribes to individual names. A record's
  * frozen list (immutable) keeps its names by identity; a wrapper of a list of another shape by stamp.
@@ -23,7 +29,7 @@ export function characterAssetNames(chaId: string, assets: AssetList): readonly 
         if (isFrozenAssetList(assets)) {
             const known = frozenNames.get(assets);
             if (known) return known;
-            const names = assets.map((asset) => asset[0].toLowerCase());
+            const names = assets.map(searchName);
             frozenNames.set(assets, names);
             return names;
         }
@@ -33,7 +39,7 @@ export function characterAssetNames(chaId: string, assets: AssetList): readonly 
             return cached.names;
         }
         const plain = isRecordWrapper(assets) ? characterFieldPlain<AssetList>(chaId, "additionalAssets") : assets;
-        const names = (plain ?? []).map((asset) => asset[0].toLowerCase());
+        const names = (plain ?? []).map(searchName);
         if (stamp !== null) {
             characterNames.set(assets, { stamp, names });
         }
@@ -48,7 +54,7 @@ export function moduleAssetNames(module: Pick<RisuModule, "assets">): readonly s
         if (!assets) return [];
         const cached = moduleNames.get(assets);
         if (cached) return cached;
-        const names = assets.map((asset) => asset[0].toLowerCase());
+        const names = assets.map(searchName);
         moduleNames.set(assets, names);
         return names;
     });

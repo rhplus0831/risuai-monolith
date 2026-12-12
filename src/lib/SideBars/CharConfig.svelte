@@ -1324,7 +1324,7 @@
         </SelectInput>
 
         {#if currentCharacter.ttsMode === "webspeech"}
-            {#if !speechSynthesis}
+            {#if !globalThis.speechSynthesis}
                 <span class="text-textcolor">Web Speech isn't supported in your browser or OS</span>
             {:else}
                 <span class="text-textcolor">{language.Speech}</span>

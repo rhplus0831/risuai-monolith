@@ -232,7 +232,8 @@ files. Both document the dispatch to the card, preset and module importers.
 - Folder switches use all current member ids, including rows hidden by search. `ModuleChatMenu` shows globally or
   chat-enabled member counts in both toggle and Apply picker modes. Its chat switch uses `setCurrentChatMeta` once and
   skips globally enabled ids. Disabling an id removes every occurrence from the list being edited, including character
-  right-clicks, whose scope is a single module.
+  right-clicks, whose scope is a single module. A pinned chat shows its snapshot's modules in violet when loaded.
+  Right-clicks cannot edit the head while pinned, but the chat's own switches remain available.
 
 ### Asset picker writes
 
@@ -334,8 +335,9 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Asset list rows
 
-- Use `matchingAssetIndices` with normalized names and query. `CharConfig` and `ModuleMenu` keep rename rows visible
-  while their own list replacement is current.
+- Use `matchingAssetIndices` with normalized names and query. An imported tuple with a missing or non-string name
+  contributes an empty search name so the remaining rows keep their indices. `CharConfig` and `ModuleMenu` keep rename
+  rows visible while their own list replacement is current.
 - Module assets and character asset/emotion lists are immutable. Replace the whole list and copy the renamed tuple.
 - The editor rows address source indices. Never carry a row index across an owner or list replacement; the sticker
   picker reads the current tuple. `AssetInput` selects but does not rename rows.
