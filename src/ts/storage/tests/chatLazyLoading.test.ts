@@ -23,7 +23,7 @@ import { StoreBackedServer } from "./storeBackedServer";
 //   of an unloaded member.
 
 const { serverHolder, gate } = vi.hoisted(() => ({
-    serverHolder: { current: null as any },
+    serverHolder: { current: null as StoreBackedServer | null },
     /**
      * Holds the answers of the requests `hold` matches (the server answered them already: each is a
      * snapshot of that moment) until the test releases them one by one (`releases`, in order).
@@ -34,27 +34,25 @@ const { serverHolder, gate } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: async (path: string, init?: RequestInit) => {
-        const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
-        const response = serverHolder.current.fetch(path, init);
-        if (gate.hold?.(path, body)) {
-            await new Promise<void>((resolve) => gate.releases.push(resolve));
-        }
-        return response;
-    },
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("../../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMock({
+        authFetch: async (path, init) => {
+            const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+            const response = serverHolder.current!.fetch(path, init);
+            if (gate.hold?.(path, body)) {
+                await new Promise<void>((resolve) => gate.releases.push(resolve));
+            }
+            return response;
+        },
+    }),
+);
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
-vi.mock("../../plugins/plugins.svelte", () => ({ loadPlugins: vi.fn() }));
-vi.mock("../../characterCards", () => ({ characterURLImport: vi.fn() }));
+vi.mock("../../plugins/plugins.svelte", async () =>
+    (await import("../../plugins/tests/pluginsMock")).createPluginLoaderMock(),
+);
+vi.mock("../../characterCards", async () => (await import("../../tests/bootMocks")).createBootMock("characterCards"));
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 type ChatModule = typeof import("../chatStore.svelte");
@@ -287,6 +285,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     serverHolder.current?.close();
+    serverHolder.current = null;
 });
 
 describe("user-pinned chats", () => {
