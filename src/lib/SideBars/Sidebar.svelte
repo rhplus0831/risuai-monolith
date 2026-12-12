@@ -487,7 +487,7 @@
 
 {#if settings.ui.menuSideBar}
     <div
-        class="h-full w-20 min-w-20 flex-col items-center bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
+        class="h-full w-20 min-w-20 flex-col items-center overflow-y-auto bg-bgcolor text-textcolor shadow-lg relative rs-sidebar"
         class:editMode
         class:risu-sub-sidebar={$sideBarClosing}
         class:risu-sub-sidebar-close={$sideBarClosing}
@@ -546,6 +546,21 @@
             <ShellIcon />
             <span class="text-xs">{language.playground.playground}</span>
         </button>
+        {#each additionalHamburgerMenu as menu (menu.id)}
+            <button
+                class="flex items-center justify-center py-2 flex-col gap-1 w-full text-textcolor2"
+                title={menu.name}
+                onclick={() => {
+                    reseter();
+                    menu.callback();
+                }}
+            >
+                {#if menu.iconType !== "none"}
+                    <PluginDefinedIcon ico={menu} />
+                {/if}
+                <span class="max-w-full truncate text-xs">{menu.name}</span>
+            </button>
+        {/each}
         <PinnedChatsRail
             items={pinnedChats}
             statuses={pinnedStatuses}

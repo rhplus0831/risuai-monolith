@@ -36,6 +36,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/SideBars/Sidebar.svelte`: the character rail and folders (`RISU_SIDEBAR_DRAG_TYPE`, `checkCharOrder`), pane
   selection and `--sidebar-gutter` contract, and chat status badges. The `memory` badge comes from memory tasks and
   `health` comes from [Structured Memory](structured-memory/read.md#the-health-badge).
+- Plugin buttons registered at `hamburger` appear on the rail when `menuSideBar` is enabled and in the top or bottom
+  hamburger menu otherwise. All three placements use `additionalHamburgerMenu`.
 - `src/lib/SideBars/chatStatus.ts` owns badge priority and the character and folder aggregates (`groupMemoryCount`,
   `groupHealthState`). `src/lib/SideBars/SideChatList.svelte` owns the chat list, folders, filtering, drag, and row
   actions (`chatOptions`, `reorderActiveChats`). See its header for drag and view lifetime.

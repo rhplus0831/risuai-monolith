@@ -37,6 +37,7 @@ import type { Database } from "src/ts/storage/database.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
+import { additionalHamburgerMenu } from "src/ts/stores.svelte";
 import Sidebar from "./Sidebar.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -46,6 +47,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
+    additionalHamburgerMenu.length = 0;
     document.body.replaceChildren();
 });
 
@@ -101,6 +103,25 @@ function drag(source: HTMLElement, destination: HTMLElement) {
 }
 
 describe("Sidebar character rail", () => {
+    it("exposes hamburger plugin actions in the menu sidebar until unregistered", () => {
+        const target = renderRail(["root"]);
+        settings.ui.menuSideBar = true;
+        flushSync();
+        const callback = vi.fn();
+        additionalHamburgerMenu.push({ id: "notes", name: "Show notes", icon: "", iconType: "none", callback });
+        flushSync();
+        const button = () =>
+            [...target.querySelectorAll<HTMLButtonElement>(".rs-sidebar button")].find(
+                (node) => node.textContent?.trim() === "Show notes",
+            );
+        expect(button()).toBeDefined();
+        button()!.click();
+        expect(callback).toHaveBeenCalledTimes(1);
+        additionalHamburgerMenu.pop();
+        flushSync();
+        expect(button()).toBeUndefined();
+    });
+
     it("hides groups and trashed characters at the root and inside an open folder", () => {
         const target = renderRail([
             "trash-root",
