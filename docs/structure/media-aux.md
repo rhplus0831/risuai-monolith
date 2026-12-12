@@ -128,9 +128,9 @@ dimensions in manual mode. Cancelling the picker preserves the current image and
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
   [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
 - In `PlaygroundSubtitle.svelte`, `transcribeLocally` decodes the original file to 16 kHz mono PCM and lets Transformers
-  merge overlapping Whisper windows. It passes the source language code or `null` for Auto. Only the OpenAI video path
-  re-encodes audio as MP3. `runWhisperMode` passes the decoded buffer's sample rate to the encoder so the audio stays in
-  sync with the original video. A failed Whisper HTTP response stops the run before translation.
+  merge overlapping Whisper windows. The picker lists only codes accepted by Whisper and defaults to English. Only the
+  OpenAI video path re-encodes audio as MP3. `runWhisperMode` passes the decoded buffer's sample rate to the encoder so
+  the audio stays in sync with the original video. A failed Whisper HTTP response stops the run before translation.
 - `makeWebVtt` formats local Whisper cues before translation and LLM cues before preview. A missing end uses the next
   start or media duration. Without a finite duration, the final LLM cue lasts five seconds.
 

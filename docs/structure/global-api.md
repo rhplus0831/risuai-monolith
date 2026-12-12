@@ -20,8 +20,8 @@
   path, a handoff timeout stops the export to avoid a duplicate download.
 - Chat navigation starts at `changeChatTo` and `openPinnedChat`. `createChatCopyName` generates Copy, Branch, and
   Settings names against the active chats of the target character.
-- `getLanguageCodes` supplies translation and subtitle pickers. `getVersionString` reports the compatibility version.
-  `aiLawApplies` exposes the page's AI disclosure flag.
+- `getLanguageCodes` lists named two-letter codes for translation or localizes a supplied list for Whisper subtitles.
+  `getVersionString` reports the compatibility version. `aiLawApplies` exposes the page's AI disclosure flag.
 - The network exports (`globalFetch`, `GlobalFetchArgs`, `fetchNative`, `addFetchLog`, `appendFetchLog`, `getFetchLogs`)
   are owned by [network jobs](network-jobs.md#scope).
 - `src/ts/chatFold.svelte.ts` owns `chatFoldedState`, `chatFoldedStateMessageIndex`, and `foldChatToMessage`.

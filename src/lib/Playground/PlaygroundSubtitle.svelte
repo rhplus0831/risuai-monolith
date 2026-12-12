@@ -41,7 +41,7 @@
     let fileB64 = $state("");
     let vttB64 = $state("");
     let mode = $state("llm");
-    let sourceLang = $state("auto");
+    let sourceLang = $state("en");
     let running = $state(false);
 
     type SubtitleRun = {
@@ -57,6 +57,12 @@
 
     const videoExtensions = ["mp4", "webm", "mkv", "avi", "mov"];
     const mediaExtensions = ["mp3", "ogg", "wav", "flac", ...videoExtensions];
+    // Transformers keeps WHISPER_LANGUAGE_MAPPING private. The picker test checks these codes against the model.
+    const whisperLanguages = (
+        "af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi fo fr gl gu ha haw he hi hr " +
+        "ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc " +
+        "pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt uk ur uz vi yi yo zh"
+    ).split(" ");
 
     function mediaExtension(file: File) {
         return file.name.split(".").pop().toLowerCase();
@@ -465,7 +471,7 @@
             // Let the pipeline merge overlapping windows before it returns cue timestamps.
             const result = await transcriber(combined, {
                 return_timestamps: true,
-                language: sourceLang === "auto" ? null : sourceLang,
+                language: sourceLang,
                 chunk_length_s: 30,
                 stride_length_s: 5,
             });
@@ -546,8 +552,7 @@
 {#if mode === "whisperLocal"}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
     <SelectInput bind:value={sourceLang}>
-        <OptionInput value="auto">Auto</OptionInput>
-        {#each getLanguageCodes() as lang}
+        {#each getLanguageCodes(whisperLanguages) as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>
         {/each}
     </SelectInput>

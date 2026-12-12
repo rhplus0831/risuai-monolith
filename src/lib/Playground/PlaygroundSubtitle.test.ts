@@ -253,6 +253,33 @@ afterEach(async () => {
 });
 
 describe("PlaygroundSubtitle", () => {
+    it("defaults to English and offers all languages accepted by the installed Whisper model", async () => {
+        const { WhisperForConditionalGeneration } =
+            await vi.importActual<typeof import("@huggingface/transformers")>("@huggingface/transformers");
+        const whisper = WhisperForConditionalGeneration.prototype;
+        mountSubtitle();
+        await selectMode("whisperLocal");
+        const source = target.querySelector("select")!;
+        const codes = new Set([...source.options].map((option) => option.value));
+        expect.soft(source.value).toBe("en");
+        expect.soft(codes.has("eo")).toBe(false);
+        expect.soft(codes.has("ga")).toBe(false);
+        expect.soft(codes.has("haw")).toBe(true);
+        expect.soft(codes.size).toBe(99);
+        // Exercise the real language-to-token lookup with synthetic ids, without downloading model weights.
+        for (const language of codes) {
+            const tokens = whisper._retrieve_init_tokens({
+                is_multilingual: true,
+                language,
+                lang_to_id: { [`<|${language}|>`]: 1 },
+                task_to_id: { transcribe: 2 },
+            } as Parameters<typeof whisper._retrieve_init_tokens>[0]);
+            expect(tokens).toEqual([1, 2]);
+        }
+        // The general translation picker still offers languages outside Whisper's vocabulary.
+        expect(globalApi.getLanguageCodes().map(({ code }) => code)).toEqual(expect.arrayContaining(["eo", "ga"]));
+    });
+
     it("keeps bracketed LLM captions and ends the final cue at the measured duration in preview and downloads", async () => {
         nextVideoDuration = 65.125;
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
@@ -514,13 +541,13 @@ describe("PlaygroundSubtitle", () => {
         deps.pipeline.mockResolvedValueOnce(transcriberFailure);
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("voice.wav")]);
 
-        await choose(target.querySelector("select")!, "auto");
+        await choose(target.querySelector("select")!, "en");
         clickButton(language.run);
         await flush(30);
 
         expect(transcriberFailure).toHaveBeenCalledWith(
             expect.any(Float32Array),
-            expect.objectContaining({ language: null }),
+            expect.objectContaining({ language: "en" }),
         );
         expect(createdContexts).toHaveLength(2);
         expect(createdContexts[1].close).toHaveBeenCalledTimes(1);

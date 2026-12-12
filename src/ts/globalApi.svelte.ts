@@ -1751,38 +1751,26 @@ export class PerformanceDebugger {
     }
 }
 
-/** The persisted UI locale `cn` is passed to Intl as `zh`. */
-export function getLanguageCodes() {
-    let languageCodes: {
-        code: string;
-        name: string;
-    }[] = [];
-
+function twoLetterLanguageCodes() {
+    const codes: string[] = [];
     for (let i = 0x41; i <= 0x5a; i++) {
         for (let j = 0x41; j <= 0x5a; j++) {
-            languageCodes.push({
-                code: String.fromCharCode(i) + String.fromCharCode(j),
-                name: "",
-            });
+            codes.push(String.fromCharCode(i, j));
         }
     }
+    return codes;
+}
 
-    languageCodes = languageCodes
-        .map((v) => {
-            return {
-                code: v.code.toLocaleLowerCase(),
-                name: new Intl.DisplayNames([settings.ui.language === "cn" ? "zh" : settings.ui.language], {
-                    type: "language",
-                    fallback: "none",
-                }).of(v.code),
-            };
-        })
-        .filter((a) => {
-            return a.name;
-        })
+/** Localize the supplied model vocabulary, or list all named two-letter languages for translation. */
+export function getLanguageCodes(codes?: readonly string[]) {
+    const names = new Intl.DisplayNames([settings.ui.language === "cn" ? "zh" : settings.ui.language], {
+        type: "language",
+        fallback: codes ? "code" : "none",
+    });
+    return (codes ?? twoLetterLanguageCodes())
+        .map((code) => ({ code: code.toLocaleLowerCase(), name: names.of(code) }))
+        .filter((lang) => lang.name)
         .sort((a, b) => a.name.localeCompare(b.name));
-
-    return languageCodes;
 }
 
 /** The upstream RisuAI version this build is compatible with (`appVer`), with `appSubVer` when set. */
