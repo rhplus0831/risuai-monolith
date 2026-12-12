@@ -290,6 +290,8 @@ files. Both document the dispatch to the card, preset and module importers.
 
 - Keep the V2 `chara` and V3 `ccv3` readers, off-spec Tavern handling, `convertCharbook` migrations, and V2
   `character_version` behavior. `src/ts/characterCards.ts` owns the client import/export details.
+- `importCharacterCardSpec` defaults non-string `name` and `creator_notes` to empty text, including on a CharX returned
+  for module conversion. `normalizeCharacter` applies the same rule to catalog fields on older stored characters.
 - Keep both CharX readers aligned with the entry rules and allowed differences in `shared/charxImport.ts`. Await
   `CharXImporter.done()` before using in-tab asset keys. `importCharxCard` defines how an embedded `module.risum`
   supplies scripts and lore and which record carries the low-level access flag.

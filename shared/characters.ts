@@ -164,6 +164,8 @@ const missing = (value: unknown) => value === undefined || value === null;
  */
 export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
     "type",
+    "name",
+    "creatorNotes",
     "characters",
     "characterTalks",
     "characterActive",
@@ -174,10 +176,11 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
 
 /**
  * A character with its defaults: a new object (the input is not changed) with the input's own fields
- * in their order, each default set only where the field is `undefined` or `null` (a field that was
- * absent is appended, in the fixed order above). Never touches `chats`, `chatPage`, `reloadKeys`, or
- * `chaId`. One exception to "missing fields only": a group's `characterTalks` and `characterActive`
- * are rebuilt (every weight and flag reset) when they are not lists as long as its `characters`.
+ * in their order, defaults set where a field is `undefined` or `null` (absent fields are appended
+ * in the fixed order above). The catalog needs strings for `name` and a single character's
+ * `creatorNotes`, so other values also get the empty default, including on older stored cards.
+ * Never touches `chats`, `chatPage`, `reloadKeys`, or `chaId`. A group's `characterTalks` and
+ * `characterActive` are rebuilt when they are not lists as long as its `characters`.
  * A supplied `oaiTTSConfig.apiKey` is dropped; characters name write-only credentials instead.
  * Idempotent. Throws `CharacterShapeError` for a group whose `characters` is set but not a list. Reads
  * only `CHARACTER_SHAPE_FIELDS` by value; keep that list current.
@@ -192,7 +195,8 @@ export function normalizeCharacter<T extends character | groupChat | Record<stri
     }
     const fill = (defaults: Defaults) => {
         for (const [field, make] of defaults) {
-            if (missing(out[field])) {
+            const catalogText = field === "name" || field === "creatorNotes";
+            if (catalogText ? typeof out[field] !== "string" : missing(out[field])) {
                 out[field] = make();
             }
         }

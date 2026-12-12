@@ -370,7 +370,7 @@ describe("the store with the characters normalizer", () => {
         expect(store.get(characters, "g")).toBeNull();
     });
 
-    it("rewrites a character stored without its defaults once at startup, then writes nothing", () => {
+    it("repairs missing defaults and malformed catalog text once at startup, then writes nothing", () => {
         const file = tempFile();
         // An older server stored characters as it got them.
         const passThrough: ResourceKind = { ...characters, normalize: (input) => input };
@@ -384,10 +384,12 @@ describe("the store with the characters normalizer", () => {
         first.put(passThrough, "g", group, null);
         const normalizedAlready = normalizeCharacter({ chaId: "n", name: "N" });
         first.put(passThrough, "n", normalizedAlready, null);
+        first.put(passThrough, "bad", { ...normalizedAlready, chaId: "bad", name: {}, creatorNotes: 7 }, null);
         stores.pop()!.close();
 
         const store = open(file);
-        expect(store.writeCount()).toBe(2);
+        expect(store.writeCount()).toBe(3);
+        expect(store.get(characters, "bad")!.data).toMatchObject({ name: "", creatorNotes: "" });
         const c = store.get(characters, "c")!;
         expect(c.data).toEqual(normalizeCharacter(raw));
         // The lorebook keeps its content: the conversion is a creation step, not a default.

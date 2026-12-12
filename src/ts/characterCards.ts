@@ -1409,8 +1409,9 @@ async function importCharacterCardSpec<T extends boolean = false>(
         }
     }
 
+    // A detached CharX card goes straight to the module converter, bypassing character normalization.
     let char: character = {
-        name: data.name ?? "",
+        name: typeof data.name === "string" ? data.name : "",
         firstMessage: data.first_mes ?? "",
         desc: data.description ?? "",
         notes: "",
@@ -1434,7 +1435,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         utilityBot: utilityBot,
         customscript: customScripts,
         exampleMessage: data.mes_example ?? "",
-        creatorNotes: data.creator_notes ?? "",
+        creatorNotes: typeof data.creator_notes === "string" ? data.creator_notes : "",
         systemPrompt: data.system_prompt ?? "",
         postHistoryInstructions: "",
         alternateGreetings: data.alternate_greetings ?? [],

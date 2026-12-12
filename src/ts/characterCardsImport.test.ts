@@ -186,6 +186,44 @@ describe("importCharacterProcess creates the character through addCharacter", ()
         expect(selectionModule.selectedIndex()).toBe(-1);
     });
 
+    it("keeps an imported card with a non-string name in every catalog sort and preserves its notes", async () => {
+        const { cards, ids, added, characterList } = await boot();
+        const { CHARACTER_SORT_MODES, sortAndFilterCharacters } = await import("src/lib/Others/characterCatalog");
+        const before = ids();
+        const notes = "Intro\n# `en`\nHello\n# `ko`\n안녕하세요";
+        const card = cardV3("Reader", { name: 7, creator_notes: notes });
+        await cards.importCharacterProcess({ name: "card.json", data: encode(card) });
+        const { chaId, character, record } = await added(before);
+        for (const sortMode of CHARACTER_SORT_MODES) {
+            const rows = sortAndFilterCharacters(characterList(), { sortMode });
+            expect(rows.map((row) => row.chaId)).toEqual(expect.arrayContaining([...before, chaId]));
+        }
+        const expected = { name: "", creatorNotes: notes };
+        expect(character).toMatchObject(expected);
+        expect(record).toMatchObject(expected);
+    });
+
+    it("stores non-string creator notes as empty text without discarding the rest of the card", async () => {
+        const { cards, ids, added } = await boot();
+        const before = ids();
+        const card = cardV2("Writer", { creator_notes: { en: "Unexpected object" } });
+        await cards.importCharacterProcess({ name: "card.png", data: pngWithText({ chara: card }) });
+        const { character, record } = await added(before);
+        const expected = { name: "Writer", creatorNotes: "", firstMessage: "hello from Writer" };
+        expect(character).toMatchObject(expected);
+        expect(record).toMatchObject(expected);
+    });
+
+    it("returns text fields to the CharX module converter even when the card supplies arrays and booleans", async () => {
+        const { cards } = await boot();
+        const char = await cards.importCharacterProcess({
+            name: "card.charx",
+            data: charx(cardV3("Module", { name: [], creator_notes: true })),
+            returnCharacter: true,
+        });
+        expect(char).toMatchObject({ name: "", creatorNotes: "", firstMessage: "hello from Module" });
+    });
+
     // The custom notification message is local, so a card that carries one (at the top level or in
     // the risuai extension) does not set it on the import.
     it("a V3 card's customNotificationMessage is not read from the card or its risuai extension", async () => {
@@ -285,6 +323,7 @@ describe("importCharacterProcess creates the character through addCharacter", ()
         const { cards, ids, added } = await boot();
         for (const [names, expected] of [
             [{ char_name: "Alias" }, "Alias"],
+            [{ char_name: { toString: false } }, ""],
             [{ name: "Explicit", char_name: "Alias" }, "Explicit"],
             [{}, "unknown name"],
         ] as const) {
