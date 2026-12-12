@@ -726,6 +726,18 @@ describe("activePersona", () => {
 });
 
 describe("the section and collection views", () => {
+    it("does not recompute the memory selector on unrelated media edits", () => {
+        boot({ memoryAlgorithmType: "none", supaModelType: "none", sdSteps: 10 });
+        const probe = createProbe(() => settings.ui.memoryAlgorithmType);
+        try {
+            settings.memoryTranslateMedia.sdSteps = 11;
+            flushSync();
+            expect(probe.seen).toEqual(["none"]);
+        } finally {
+            probe.dispose();
+        }
+    });
+
     it("derives stale memory selectors reactively in dispatch priority without writing the saved selector", () => {
         boot({
             memoryAlgorithmType: "hypaMemoryV3",

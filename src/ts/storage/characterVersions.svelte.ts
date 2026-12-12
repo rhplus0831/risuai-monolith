@@ -29,6 +29,7 @@ import {
     type AnyClientCharacter,
 } from "./characterStore.svelte";
 import { chatCharacterVersionId, currentChatRef, type ChatRef } from "./chatStore.svelte";
+import { characterIndex } from "./records.svelte";
 import { readWithDeadline } from "./readDeadline";
 import { changeCharacterVersions, getResourceEpoch, readRefs } from "./resourceClient";
 
@@ -459,7 +460,8 @@ export function chatFollowsHead(ref: ChatRef): boolean {
 }
 
 function headOf(chaId: string): AnyClientCharacter | undefined {
-    return characterList().find((entry) => entry?.chaId === chaId);
+    const index = characterIndex(chaId);
+    return index === -1 ? undefined : characterList()[index];
 }
 
 function listsVersion(head: AnyClientCharacter, versionId: string): boolean {

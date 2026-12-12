@@ -658,7 +658,13 @@ function sectionView(section: SectionKind): object {
                 // on read only; the records stay unchanged until the user selects an algorithm.
                 const memory = trackedRecord<SettingsViews["memoryTranslateMedia"]>("memoryTranslateMedia");
                 if (!memory) return value;
-                const derived = legacyMemoryAlgorithm({ ...memory, memoryAlgorithmType: value });
+                const derived = legacyMemoryAlgorithm({
+                    memoryAlgorithmType: value,
+                    hanuraiEnable: memory.hanuraiEnable,
+                    hypav2: memory.hypav2,
+                    hypaV3: memory.hypaV3,
+                    supaModelType: memory.supaModelType,
+                });
                 // An absent selector with nothing enabled stays absent (fresh boots and fixtures), not "none".
                 return value === undefined && derived === "none" ? value : derived;
             },
