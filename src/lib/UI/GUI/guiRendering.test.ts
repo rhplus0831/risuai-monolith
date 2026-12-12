@@ -448,6 +448,37 @@ describe("GUI rendering without a browser session", () => {
         expect(booleanButtons[1].classList.contains("text-textcolor2")).toBe(true);
     });
 
+    it("leaves an absent select field unset until the user chooses even the first option", async () => {
+        const row = reactiveProps<{ type?: string }>({});
+        const write = vi.fn((next: string) => (row.type = next));
+        const onchange = vi.fn();
+        const view = renderGui(SelectInput, {
+            get value() {
+                return row.type;
+            },
+            set value(next: string) {
+                write(next);
+            },
+            onchange,
+            children: htmlSnippet('<option value="editinput">Input</option>'),
+        });
+        const select = view.getBySelector<HTMLSelectElement>("select");
+        // happy-dom omits options from :checked, which Svelte reads on mount and change.
+        const query = select.querySelector.bind(select);
+        select.querySelector = ((selector: string) =>
+            selector === ":checked"
+                ? (select.options[select.selectedIndex] ?? null)
+                : query(selector)) as typeof select.querySelector;
+        await tick();
+        expect(row.type).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+        expect(select.selectedIndex).toBe(-1);
+        await changeValue(select, "editinput");
+        expect(row.type).toBe("editinput");
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(onchange).toHaveBeenCalledTimes(1);
+    });
+
     it("renders select, option, and segmented selection controls", async () => {
         const onSelectChange = vi.fn();
 

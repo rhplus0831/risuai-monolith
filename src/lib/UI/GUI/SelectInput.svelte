@@ -1,7 +1,10 @@
 <script lang="ts">
     import type { HTMLSelectAttributes } from "svelte/elements";
 
-    /** A styled `<select>`; its `risu-select` class (`src/styles.css`) draws the chevron and reserves its padding. */
+    /**
+     * The `risu-select` class draws the chevron and reserves its padding. Read missing values as null
+     * because Svelte initializes an undefined binding from the first selected option on mount.
+     */
 
     interface Props extends Omit<HTMLSelectAttributes, "value" | "size" | "children" | "onchange"> {
         value: string | number;
@@ -32,7 +35,7 @@
     class:py-1={size === "sm"}
     class:px-6={size === "lg"}
     class:py-3={size === "lg"}
-    bind:value
+    bind:value={() => value ?? null, (next) => (value = next)}
     {onchange}
 >
     {@render children?.()}
