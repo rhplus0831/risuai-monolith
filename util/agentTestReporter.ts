@@ -8,8 +8,8 @@
 // Module and suite errors (import failures, beforeAll throws) are printed as failures; unhandled
 // errors get their own UNHANDLED ERROR entries. Diffs, expected/actual values, logs and frames are
 // bounded by their MAX_* constants, and nested causes are printed through MAX_CAUSE_DEPTH.
-// When the wrapper sets RESULTS_FILE_ENV it also writes the run's per-file results there, for the
-// wrapper's rerun of failed files alone (`util/agentTestResults.mjs`).
+// When the wrapper sets RESULTS_FILE_ENV it writes the per-file results there. The wrapper
+// prints the summary once the process has exited, including any global teardown failure.
 // Used by `pnpm test:agent` (`util/agentTest.mjs`). See `docs/structure/test-harness.md`.
 import { writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -190,29 +190,17 @@ export default class AgentTestReporter implements Reporter {
         const slowLines = this.slowLines(slow);
         for (const line of slowLines) this.write(line);
 
-        const durationMs = Date.now() - this.startedAt;
-        this.write(
-            summaryLine({
-                reason,
-                files,
-                unhandledErrors: unhandledErrors.length,
-                seconds: (durationMs / 1000).toFixed(1),
-            }),
-        );
+        const report = {
+            root: this.root,
+            reason,
+            durationMs: Date.now() - this.startedAt,
+            unhandledErrors: unhandledErrors.length,
+            slowLines,
+            files,
+        };
         const resultsFile = process.env[RESULTS_FILE_ENV];
-        if (resultsFile) {
-            writeFileSync(
-                resultsFile,
-                JSON.stringify({
-                    root: this.root,
-                    reason,
-                    durationMs,
-                    unhandledErrors: unhandledErrors.length,
-                    slowLines,
-                    files,
-                }),
-            );
-        }
+        if (resultsFile) writeFileSync(resultsFile, JSON.stringify(report));
+        else this.write(summaryLine(report));
     }
 
     // A warning only: the gate's timeout is a hang guard (`STRUCTURE.md` V3), and a duration measured

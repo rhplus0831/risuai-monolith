@@ -96,7 +96,10 @@ Vitest arguments and `--all`.
    (`acquireLock`), then proceed without it. `--no-lock` skips the wait. See the
    [parallel run timings](../reports/measurements/toolchain/test-suite-lock-2026-10-30.md).
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
-   `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
+   `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`. The wrapper waits for the child exit code to print the
+   verdict so a failed global teardown stays visible on cache replay. `EMPTY` means Vitest allowed the selection and no
+   test ran, as with a title filter that matches nothing. A missing file filter target still fails unless Vitest allows
+   it, for example with `--passWithNoTests`.
 4. `rerunFailedFiles` retries failed files individually unless more than `MAX_RERUN_FILES` (five) files failed or the
    reporter recorded unhandled errors. It preserves title and line filters under the Vitest root and uses one shard. A
    retry must match the original test count if any were collected. Each failure needs a pass with the same Vitest ID,

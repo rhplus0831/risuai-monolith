@@ -161,6 +161,46 @@ describe("the gate's scope", () => {
     });
 });
 
+describe("the final Vitest verdict", () => {
+    it("distinguishes empty selections from failed selections and a passing run", () => {
+        const { wrapper, write } = project("vitest");
+        write("present.test.ts", 'import { it } from "vitest"; it("present", () => {});');
+        const run = (...args: string[]) => wrapper(["--no-lock", "--maxWorkers=1", ...args]);
+        const missed = run("missing.test.ts");
+        expect(missed.status).toBe(1);
+        expect(missed.stdout).toContain("FAIL no test files matched");
+        const allowed = run("missing.test.ts", "--passWithNoTests");
+        expect(allowed.status).toBe(0);
+        expect(allowed.stdout).toContain("EMPTY no test files matched");
+        const filtered = run("present.test.ts", "-t", "absent");
+        expect(filtered.status).toBe(0);
+        expect(filtered.stdout).toContain("EMPTY 0 passed, 1 skipped");
+    });
+
+    it("reports a late global teardown error on the first run and cache replay", () => {
+        const { wrapper, write } = project("vitest");
+        write(
+            "vitest.config.ts",
+            'export default { test: { tags: [{ name: "slow" }], globalSetup: ["./setup.mjs"] } };',
+        );
+        write(
+            "setup.mjs",
+            'export function setup() {} export function teardown() { throw new Error("disposal rejected"); }',
+        );
+        write("passing.test.ts", 'import { it } from "vitest"; it("present", () => {});');
+        const run = () => wrapper(["passing.test.ts", "--no-lock", "--maxWorkers=1"]);
+        const first = run();
+        const replay = run();
+        expect(replay.stdout).toContain("cached result");
+        for (const result of [first, replay]) {
+            expect(result.status).toBe(1);
+            expect(result.stdout).toContain("FAIL Vitest exited with code 1 after reporting 1 passed");
+            expect(result.stdout).toContain("disposal rejected");
+            expect(result.stdout).not.toContain("OK 1 passed");
+        }
+    });
+});
+
 // Each child is a fresh process. An ignored marker changes only the second child's behavior.
 const retryFixture = `
     import { existsSync, writeFileSync } from "node:fs";

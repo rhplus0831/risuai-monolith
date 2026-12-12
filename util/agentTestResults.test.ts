@@ -156,7 +156,7 @@ describe("summaryLine", () => {
                 reason: "failed",
                 files: [file("a.test.ts", { passed: 1 })],
                 unhandledErrors: 1,
-                seconds: "1.0",
+                durationMs: 1000,
             }),
         ).toBe("FAIL 0 failed, 1 passed, 1 unhandled errors (0 of 1 files failed, 1.0s)");
     });

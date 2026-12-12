@@ -46,26 +46,26 @@ export function slowerLine(previous, exitCode, durationMs) {
     );
 }
 
-/**
- * The reporter's last line: `OK <n> passed, ...` or `FAIL <n> failed, ...`. `note` is appended inside
- * the parentheses.
- */
-export function summaryLine({ reason, files, unhandledErrors, seconds, note = undefined }) {
+/** A passing report can precede an error in global teardown. The wrapper has the final exit code. */
+export function summaryLine({ reason, files, unhandledErrors, durationMs, note = undefined }, exitCode = 0) {
     const sum = (key) => files.reduce((total, file) => total + file[key], 0);
     const failed = sum("failed");
+    const passed = sum("passed");
     const errors = sum("errors");
-    const parts = [`${failed} failed`, `${sum("passed")} passed`];
+    const parts = [`${failed} failed`, `${passed} passed`];
     if (sum("skipped") > 0) parts.push(`${sum("skipped")} skipped`);
     if (sum("pending") > 0) parts.push(`${sum("pending")} not run`);
     if (errors > 0) parts.push(`${errors} module/suite errors`);
     if (unhandledErrors > 0) parts.push(`${unhandledErrors} unhandled errors`);
-    const tail = `${seconds}s${note ? `, ${note}` : ""}`;
+    const tail = `${(durationMs / 1000).toFixed(1)}s${note ? `, ${note}` : ""}`;
     const fileCount = `${files.length} files`;
 
-    if (reason === "interrupted") return `INTERRUPTED ${parts.join(", ")} (${fileCount}, ${tail})`;
-    if (files.length === 0) return `FAIL no test files matched (${tail})`;
-    if (failed === 0 && errors === 0 && unhandledErrors === 0 && reason === "passed")
-        return `OK ${parts.slice(1).join(", ")} (${fileCount}, ${tail})`;
+    if (reason === "interrupted" || exitCode === null) return `INTERRUPTED ${parts.join(", ")} (${fileCount}, ${tail})`;
+    const clean = reason === "passed" && !failed && !errors && !unhandledErrors;
+    if (clean && exitCode !== 0)
+        return `FAIL Vitest exited with code ${exitCode} after reporting ${parts.slice(1).join(", ")} (${fileCount}, ${tail})`;
+    if (files.length === 0) return `${clean ? "EMPTY" : "FAIL"} no test files matched (${tail})`;
+    if (clean) return `${passed ? "OK" : "EMPTY"} ${parts.slice(1).join(", ")} (${fileCount}, ${tail})`;
     const failedFiles = files.filter((file) => file.failed > 0 || file.errors > 0).length;
     return `FAIL ${parts.join(", ")} (${failedFiles} of ${fileCount} failed, ${tail})`;
 }
@@ -107,7 +107,7 @@ export function withoutFilters(args, parseCLI) {
     return { options, filters };
 }
 
-/** The reporter's stdout without its summary line (the last non-empty line). */
+/** The child's errors without the wrapper summary that closes each run. */
 function withoutSummary(stdout) {
     const lines = stdout.replace(/\s+$/, "").split("\n");
     lines.pop();
@@ -181,7 +181,7 @@ export function mergeRerun(report, reruns, rerunMs) {
         reason: failed ? "failed" : "passed",
         files,
         unhandledErrors,
-        seconds: (report.durationMs / 1000).toFixed(1),
+        durationMs: report.durationMs,
         note: `${count} failed ${count === 1 ? "file" : "files"} rerun alone in ${(rerunMs / 1000).toFixed(1)}s`,
     })}\n`;
     return { stdout, code: failed ? 1 : 0, flaky };

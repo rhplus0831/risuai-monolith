@@ -59,6 +59,7 @@ import {
     mergeRerun,
     planRerun,
     slowerLine,
+    summaryLine,
     withoutFilters,
 } from "./agentTestResults.mjs";
 import { E2E_SERVER_PORT, E2E_VITE_PORT } from "./playwright/globalSetup.mjs";
@@ -379,9 +380,10 @@ function run(argv, slowTests, rerunFile = "") {
         const result = (code) => {
             const report = readEntry(resultsFile);
             rmSync(tmp, { recursive: true, force: true });
+            const stdout = Buffer.concat(out).toString("utf8");
             return {
                 code,
-                stdout: Buffer.concat(out).toString("utf8"),
+                stdout: report ? stdout + summaryLine(report, code) + "\n" : stdout,
                 stderr: Buffer.concat(err).toString("utf8"),
                 report,
             };
