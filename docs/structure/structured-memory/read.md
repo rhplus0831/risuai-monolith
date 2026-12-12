@@ -224,10 +224,14 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 
 ## Tests
 
-- `structured/lanes.test.ts` and `card.test.ts` use plain values and a fake tokenizer. `structured/retrieve.test.ts`
-  uses a vector cache with a scripted embedding provider and covers unreadable events, non-object sources and
-  `abilities`. See `retrieve.relationships.test.ts`, `entries.test.ts` and `pageSchemas.test.ts` for cast filtering,
-  warming and entry selection. `structured/pages.test.ts` covers `pageNamedInTexts` boundaries.
+- `structured/lanes.test.ts` and `card.test.ts` use plain values and a fake tokenizer. `structured/pages.test.ts` covers
+  `pageNamedInTexts` boundaries.
+- `server/src/prompt/memory/structured/tests/retrieveHarness.ts` gives each `harness()` call an isolated SQLite vector
+  cache, scripted embedding provider and cancellation controls. Its `event` fixture uses stale source indices by default
+  so tests can distinguish stored and current message positions.
+- `retrieve.test.ts` covers unreadable events and non-object sources. `retrieve.entries.test.ts` and
+  `retrieve.relationships.test.ts` check cast filtering, vector warming and omitted `abilities` slots. See
+  `entries.test.ts` and `pageSchemas.test.ts` for entry selection and page-type rules.
 - `assemble*.test.ts` fakes `memoryJob.structuredMemory`. `memoryJobs*.test.ts` and `promptRunner*.test.ts` cover the
   send, preview and command boundary on a real stack. `contextReport.test.ts` checks the stored report parser.
 - `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
@@ -243,6 +247,8 @@ off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget`
 - `util/memoryEval.mjs` runs the [evaluation harness](../../../server/src/tests/fixtures/memory/structured/README.md)
   over seeded chats with scripted writer answers and lexical embeddings. Use its section filters for retrieval, token
   and timing comparisons. It does not test real-model recall.
+  `server/src/tests/fixtures/memory/structured/structuredEval.test.ts` checks bilingual chat generation, probe scoring,
+  checkpoint replay and raw history accounting.
 - Focused server and shared:
   `pnpm --silent test:agent memory/structured memoryJobs memoryTasks promptRunner assemble structuredMemoryRoutes normalizeCollections memoryStore shared/contextReport.test.ts shared/tests/chatMemory.test.ts shared/structuredMemory.test.ts`.
 - Focused tab:

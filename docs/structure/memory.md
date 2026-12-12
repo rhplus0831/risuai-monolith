@@ -373,17 +373,23 @@ lookahead starts at stored coverage and does not defer summaries.
     algorithms, tasks, trim and gap questions, preview behavior and resuming after an oversized greeting.
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/hypaV3Limits.test.ts`
   ([slow-test table](test-harness.md#slow-test-table)).
-- `e2e`: `e2e/perChatSends.spec.ts` (held SupaMemory step), `e2e/lazyChats.spec.ts` (modal cold-switch smoke).
+- `e2e/perChatSends.spec.ts` checks the stage indicator when switching between a held SupaMemory step and a streaming
+  reply. `e2e/lazyChats.spec.ts` keeps the HypaV3 modal open across a cold chat switch.
 - Keep `server/src/tests/fixtures/memory/algorithms.json` frozen (see its `README.md`).
-  `src/ts/process/memory/memoryOracle.test.ts` checks the client HypaV3 cases only.
-  `server/src/tests/memoryAlgorithms.test.ts` checks every algorithm on a fake host (`hostOf`).
-  `server/src/tests/hypaV3Fixture.ts` runs the checkpoint executor with browser error timing and token accounting.
+  `src/ts/process/memory/memoryOracle.test.ts` uses only the client HypaV3 cases from this fixture and separately checks
+  the modal's named memory connection. `server/src/tests/memoryAlgorithms.test.ts` checks every algorithm on a fake host
+  (`hostOf`). `server/src/tests/hypaV3Fixture.ts` runs the checkpoint executor with browser error timing and token
+  accounting.
 - `createServerContext` overrides: `generationHypaV3SeparatorLimits` replaces the separator limits for jobs and tasks.
   `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
-- `createFakeMemoryTasks` (`server/src/tests/memoryJobsHarness.ts`) stands in for the service: hand-offs and leases
-  recorded, status and `pendingManual` set by the test.
-- `memoryTasks.wiring.test.ts` covers route and feed integration, including trash cancellation ordering. The split task
-  suites share `server/src/tests/memoryTasksHarness.ts`.
+- `server/src/tests/memoryJobsHarness.ts` runs jobs against local providers. `job` follows the owner socket and can
+  answer questions and plugin callbacks. `createFakeMemoryTasks` records hand-offs and leases and lets tests set status
+  and `pendingManual`.
+- `server/src/tests/memoryTasksHarness.ts` supplies a fresh store, a controlled clock and scripted summary and embedding
+  providers. `memoryTasks.wiring.test.ts` covers the routes, feed and trash cancellation order.
+- `src/ts/process/memoryTasks.test.ts` checks `startMemoryTask` timeouts during saves and requests, and fences across
+  reconnects. `src/lib/Others/HypaV3Progress.test.ts` mounts `App` to check overlay selection and the job and run IDs
+  sent by Stop.
 - Fences: `src/lib/Others/HypaV3Modal.fence.test.ts` and `src/ts/storage/tests/localLoreDraft.fence.test.ts`. Legacy
   editors use `src/lib/Others/AlertComp.test.ts` and `src/lib/SideBars/CharConfig.popupEditor.test.ts`.
 - Not tested in a real browser: phone-width chat memory controls, two-tab switch sync, the trim questions, overlay

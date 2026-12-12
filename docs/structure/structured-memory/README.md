@@ -27,6 +27,9 @@ task service, and [embeddings](../embeddings.md) for the embedding processors. S
 | Rebuild, fresh rebuild and backfill, including cost preview, staging, swap and lock                                                  | [rebuild](rebuild.md)           |
 | Page creation, trash, pruning, merge, split, rename, aliases, lorebook export and Markdown import                                    | [pages](pages.md)               |
 
+For shared test fixtures, see [routes](records.md#tests), [retrieval](read.md#tests), [panel mounts](panel.md#tests) and
+[jobs and tasks](../memory.md#tests).
+
 ## Files
 
 - `shared/structuredMemory.ts` is the shared record and route contract used by the tab and server. The

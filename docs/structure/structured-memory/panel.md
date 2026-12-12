@@ -339,9 +339,15 @@ current name, then the saved one, with a localized label for missing custom mode
 
 ## Tests
 
+- `src/lib/Others/StructuredMemory/tests/panelMocks.ts` provides `createPanelIo` for each suite's hoisted picker, job,
+  fetch and download mocks. Register `vi.mock` in the test file and pass the handles to `setupStructuredMemoryPanel`.
 - `src/lib/Others/StructuredMemory/tests/panelHarness.ts` supplies chat fixtures, fake timers and scripted `authFetch`
-  to `StructuredMemoryPanel*.test.ts`. Call `expandStatusRows` before testing a hidden row. The browser spec presses
-  `data-memory-status-more`.
+  to `StructuredMemoryPanel*.test.ts` and `LogTab.test.ts`. `open` tracks the panel for teardown. Use `trackPanelMount`
+  for direct mounts and await `unmountPanel()` before remounting. Call `expandStatusRows` before testing a hidden row.
+  `e2e/structuredMemoryUi.spec.ts` presses `data-memory-status-more`.
+- `StructuredMemoryPanel.test.ts` checks which contents reads remain active across tab changes, chat switches and
+  unmount. `StructuredMemoryPanel.records.test.ts` changes the rebuild run during Abandon confirmation and checks the
+  captured run ID and the refresh after a conflict.
 - `TimelineTab.test.ts` drives Timeline request bounds. `structuredMemoryTextSearch.test.ts` checks stale searches.
   `relationshipGraph.test.ts` checks grouping, filtering and layout. `StructuredMemoryPanel.relationships.test.ts`
   covers refresh and selection. See `StructuredMemoryPanel.entries.test.ts` and
@@ -357,8 +363,13 @@ current name, then the saved one, with a localized label for missing custom mode
   navigation, the short-viewport fallback and Timeline's container scroll. It checks Read heading size and the jump to
   Facts below the pinned header. At wide and 390 px widths it checks that New page and Add fact reveal and focus the
   first field from the bottom of a long list.
-- Use `pnpm --silent test:agent src/lib/Others/StructuredMemory structuredMemory` and the
-  [browser command](read.md#tests).
+- `e2e/structuredMemoryLog.spec.ts` checks whole-chat totals while filtering runs, links to pages and ended threads, and
+  expanded cards at 375 px.
+- `e2e/transformAndWindowedSeam.spec.ts` checks that Timeline keeps the orphan sweep hidden for a retracted event citing
+  a message outside the initial window, both while the full transcript loads and after it arrives.
+- Run `pnpm --silent test:agent src/lib/Others/StructuredMemory structuredMemory` for component tests and
+  `pnpm --silent test:agent --e2e e2e/{structuredMemoryUi,structuredMemoryLog,transformAndWindowedSeam}.spec.ts` for
+  browser coverage. See [read tests](read.md#tests) for slot checks in Preview, the meter and Pages.
 
 ## Known Hazards
 
