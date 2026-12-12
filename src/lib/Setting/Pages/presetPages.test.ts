@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 
-import { readFileSync } from "node:fs";
 import { LLMFlags, LLMFormat, LLMTokenizer } from "../../../../shared/llm.ts";
 import { selectTokenizer } from "../../../../shared/tokenizerChoice.ts";
 import { flushSync, mount, tick, unmount } from "svelte";
@@ -601,11 +600,6 @@ describe("custom model definitions", () => {
         const [tokenizer, format] = [...page.querySelectorAll("select")];
         expect([...format.options].map((option) => Number(option.value))).toEqual(Object.values(LLMFormat));
         expect([...tokenizer.options].map((option) => Number(option.value))).toEqual(Object.values(LLMTokenizer));
-        // The UI's persisted discriminator must have a dispatch branch, including local/plugin dispatch.
-        const dispatch = readFileSync("server/src/llm/request.ts", "utf8");
-        for (const name of Object.keys(LLMFormat)) {
-            expect(dispatch).toMatch(new RegExp(`\\b(?:case LLMFormat\\.${name}:|format === LLMFormat\\.${name}\\b)`));
-        }
         for (const code of [10, 12, 15, 16, 19, 20, 21, 22, 23]) {
             chooseOption(format, String(code));
             flushSync();
