@@ -6,7 +6,8 @@ import {
     type ResourceChangesSince,
     type ResourceReadKindsResult,
 } from "../../../../shared/resources.ts";
-import { bootMutations, refK } from "./mutationStoresHarness";
+import { deferred } from "./fakeResourceServer";
+import { bootMutations, refJ, refK } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 import type { ChannelTransport } from "../../network/jobChannel";
 import { FakeSocket } from "../../network/tests/eventSocket";
@@ -146,19 +147,11 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
         chat.setChatMeta(refK, { localLore: loreWithIds });
         await sync.flushResources();
 
-        // Small edit in a 4 KiB message emits compact patchText (< 400 bytes) instead of whole setText (> 4000 bytes).
-        const sentBatches: { chats?: { ops: ChatOp[] }[] }[] = [];
-        const originalFetch = fake.fetch.bind(fake);
-        server.current = {
-            close: () => fake.close(),
-            fetch: async (path, init) => {
-                if (path === "/api/resources/batch" && typeof init?.body === "string") {
-                    sentBatches.push(JSON.parse(init.body));
-                }
-                return originalFetch(path, init);
-            },
-        };
-
+        const sentOps = (): ChatOp[] =>
+            fake.requests
+                .filter(({ path }) => path === "/api/resources/batch")
+                .flatMap(({ body }) => body.chats?.flatMap(({ ops }: { ops: ChatOp[] }) => ops) ?? []);
+        fake.requests.length = 0;
         chat.setMessageText(refK, "a", "start-" + "Z".repeat(5) + "b".repeat(3995) + "-end");
         const updatedLore = loreWithIds.map((entry, index) =>
             index === 10 ? { ...entry, content: "edited-lore-10" } : entry,
@@ -171,7 +164,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
         expect(journalPending?.ops.map((entry) => entry.op.op)).toEqual(["setText", "meta"]);
 
         await sync.flushResources();
-        const ops = sentBatches.flatMap((batch) => batch.chats?.flatMap((group) => group.ops) ?? []);
+        const ops = sentOps();
         const textOp = ops.find((op) => op.op === "patchText");
         const loreOp = ops.find((op) => op.op === "patchLore");
         expect(textOp).toBeDefined();
@@ -182,45 +175,26 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             "start-ZZZZZ" + "b".repeat(3995) + "-end",
         );
 
-        // Legacy id-less lore falls back to whole meta.set.
-        sentBatches.length = 0;
-        const idLessLore = [
-            {
-                key: "legacy",
-                comment: "old",
-                content: "v1",
-                insertorder: 100,
-                alwaysActive: false,
-                secondkey: "",
-                selective: false,
-                mode: "normal" as const,
-            },
-        ];
-        chat.setChatMeta(refK, { localLore: idLessLore });
+        // Repeat the same compact edit with one untouched legacy row in the list.
+        const { id: _id, ...legacy } = loreWithIds[0];
+        chat.replaceChat(refK, { ...chat.findChat(refK)!, localLore: [legacy, ...loreWithIds.slice(1)] });
         await sync.flushResources();
-        const legacyOps = sentBatches.flatMap((batch) => batch.chats?.flatMap((group) => group.ops) ?? []);
-        expect(legacyOps.some((op) => op.op === "meta")).toBe(true);
-        expect(legacyOps.some((op) => op.op === "patchLore")).toBe(false);
+        fake.requests.length = 0;
+        const edited = [legacy, ...updatedLore.slice(1)];
+        chat.setChatMeta(refK, { localLore: edited });
+        await sync.flushResources();
+        expect(sentOps()).toEqual([{ op: "meta", set: { localLore: edited }, unset: [] }]);
+        expect(fake.chat("c", "k")!.data.localLore).toEqual(edited);
     });
 
-    it("batch-reads missing non-job-chat receipts in jobChannel barrier and skips readRefs when already held", async () => {
+    it("reads both missing receipts in one request before the hook and skips reads on the next callback", async () => {
         vi.resetModules();
-        const { fake, characterList } = await bootMutations((s) => {
+        const { fake, chat, characterList } = await bootMutations((s) => {
             server.current = s;
         });
         const transport = await import("../../network/generationJobs");
-        await import("../../network/jobChannel");
         const hooks = await import("../../plugins/pluginHooks");
-
-        const readPaths: string[] = [];
-        const originalFetch = fake.fetch.bind(fake);
-        server.current = {
-            close: () => fake.close(),
-            fetch: async (path, init) => {
-                if (path === "/api/resources/read") readPaths.push(String(init?.body ?? ""));
-                return originalFetch(path, init);
-            },
-        };
+        const reads = () => fake.requests.filter(({ path }) => path === "/api/resources/read").map(({ body }) => body);
 
         const charKind = fake.kinds.get("characters")!;
         const currentChar = fake.store.get(charKind, "c")!;
@@ -231,16 +205,17 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             currentChar.revision,
         );
 
-        const hook = (text: string) => `${text}:${characterList()[0].name}`;
-        hooks.pluginHooks.editoutput.add(hook);
-        const answers: ChannelAnswer[] = [];
-        const follow = {
-            send: vi.fn<ChannelTransport["send"]>((msg) => {
-                if (msg.type === "answer") answers.push(msg);
-                return true;
-            }),
-        };
+        const nextChat = fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "j",
+                baseRevision: fake.chat("c", "j")!.revision,
+                ops: [{ op: "meta", set: { name: "Updated Sibling" } }],
+            },
+        ]).chats[0];
 
+        const hook = (text: string) => `${text}:${characterList()[0].name}:${chat.findChat(refJ)?.name}`;
+        hooks.pluginHooks.editoutput.add(hook);
         const callback = (id: string): GenerationCallbackEvent => ({
             type: "callback",
             epoch: fake.store.epoch(),
@@ -251,23 +226,35 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             revisions: [
                 { kind: "chats", id: "k", characterId: "c", revision: fake.chat("c", "k")!.revision },
                 { kind: "characters", id: "c", revision: nextChar.revision },
+                { kind: "chats", id: "j", characterId: "c", revision: nextChat.revision! },
             ],
             payload: { text: "hi" },
             deadline: Date.now() + 60_000,
         });
 
-        // First callback: character `c` was NOT sent on WS (receipt-only), so barrier reads it via /api/resources/read.
-        transport.applyGenerationEvent("J2", refK, callback("cb-1"), follow);
-        await vi.waitFor(() => expect(answers).toHaveLength(1));
-        expect(answers[0]).toMatchObject({ id: "cb-1", outcome: "answered", value: "hi:Updated By Server" });
-        expect(readPaths).toHaveLength(1);
+        const runCallback = async (id: string) => {
+            const answered = deferred();
+            const answers: ChannelAnswer[] = [];
+            transport.applyGenerationEvent("J2", refK, callback(id), {
+                send(message) {
+                    if (message.type === "answer") {
+                        answers.push(message);
+                        answered.resolve();
+                    }
+                    return true;
+                },
+            });
+            await answered.promise;
+            expect(answers).toMatchObject([{ id, outcome: "answered", value: "hi:Updated By Server:Updated Sibling" }]);
+        };
+        await runCallback("cb-1");
+        expect(reads()).toMatchObject([
+            { refs: [{ kind: "characters", id: "c" }], chats: [{ characterId: "c", id: "j" }] },
+        ]);
 
-        // Second callback at same revision: already held locally => 0 additional /api/resources/read calls.
-        readPaths.length = 0;
-        transport.applyGenerationEvent("J2", refK, callback("cb-2"), follow);
-        await vi.waitFor(() => expect(answers).toHaveLength(2));
-        expect(answers[1]).toMatchObject({ id: "cb-2", outcome: "answered", value: "hi:Updated By Server" });
-        expect(readPaths).toHaveLength(0);
+        fake.requests.length = 0;
+        await runCallback("cb-2");
+        expect(reads()).toEqual([]);
     });
 
     it("seeds EventFeed from boot snapshot to skip initial revision listing and applies replay delta hints on intervening writes", async () => {
