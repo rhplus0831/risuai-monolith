@@ -411,6 +411,44 @@ describe("CharX export names its assets as the zip writer wrote them", () => {
     });
 });
 
+it("imports version and toggle text for the editor and V3 export, including older cards", async () => {
+    const app = await boot();
+    const toggle = "weather=Weather";
+    for (const [card, version, toggles] of [
+        [cardV2("Missing", { character_version: undefined }), "", ""],
+        [cardV3("No extensions", { extensions: undefined }), "1", ""],
+        [cardV3("Legacy", { character_version: null }, { toggles: {} }), "", ""],
+        [cardV2("Numeric", { character_version: 0 }, { toggles: toggle }), "0", toggle],
+    ] as const) {
+        const before = app.ids();
+        await app.cards.importCharacterProcess({ name: "card.json", data: encode(card) });
+        const saved = await app.saved(before);
+        expect.soft(saved, card.data.name).toMatchObject({
+            characterVersion: version,
+            additionalData: { character_version: version },
+            customModuleToggle: toggles,
+        });
+        expect.soft(app.cards.createBaseV3(saved).data, card.data.name).toMatchObject({
+            character_version: version,
+            extensions: { risuai: { toggles } },
+        });
+    }
+});
+
+it("exports empty text for missing versions and legacy object toggles", async () => {
+    const app = await boot();
+    const char = fixtureCharacter({ additionalData: {}, customModuleToggle: {} });
+    vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
+    const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
+    await app.cards.exportCharacterCard(char, "json", { spec: "v2", writer: new app.globalApi.VirtualWriter() });
+    const v2 = JSON.parse(new TextDecoder().decode(download.mock.calls[0][1] as Uint8Array));
+    expect.soft(v2.data.character_version).toBe("");
+    expect(app.cards.createBaseV3(char).data).toMatchObject({
+        character_version: "",
+        extensions: { risuai: { toggles: "" } },
+    });
+});
+
 describe("a card's depth prompt survives import", () => {
     const depthPrompt = { depth: 2, prompt: "DEPTH_INSTRUCTION" };
 

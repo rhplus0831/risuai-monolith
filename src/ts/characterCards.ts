@@ -597,13 +597,6 @@ async function readPngCard(readedChara: string): Promise<PngCard | null> {
         }
     }
     const parsed = JSON.parse(Buffer.from(readedChara, "base64").toString("utf-8"));
-    //fix readedChara version pointing number instead of string because of previous version
-    if (typeof (parsed as CharacterCardV2Risu)?.data?.character_version === "number") {
-        (parsed as CharacterCardV2Risu).data.character_version = (
-            parsed as CharacterCardV2Risu
-        ).data.character_version.toString();
-    }
-
     if (parsed.spec !== "chara_card_v2" && parsed.spec !== "chara_card_v3") {
         const charaData: OldTavernChar = JSON.parse(Buffer.from(readedChara, "base64").toString("utf-8"));
         return { kind: "tavern", card: charaData };
@@ -1178,6 +1171,11 @@ async function saveEmbeddedAssets(
     return paths;
 }
 
+/** Older cards can carry a numeric version, including zero. */
+function cardVersionText(version: unknown): string {
+    return typeof version === "string" || typeof version === "number" ? String(version) : "";
+}
+
 /**
  * Builds the character of a v2 or v3 card (false for anything else) under a fresh `chaId` and adds it through
  * `addCharacter`, or with `returnValue` returns it unadded. It asks `lowLevelAccess` before it saves any asset, the
@@ -1222,7 +1220,8 @@ async function importCharacterCardSpec<T extends boolean = false>(
     const importedKeys = new Set(Object.values(assetDict));
     if (im) importedKeys.add(im);
     if (img && typeof img !== "string") replay.set(im, { load: () => img });
-    const risuext = safeStructuredClone(data.extensions.risuai);
+    const risuext = safeStructuredClone(data.extensions?.risuai);
+    const characterVersion = cardVersionText(data.character_version);
     let emotions: [string, string][] = [];
     let bias: [string, number][] = [];
     let viewScreen: "none" | "emotion" | "imggen" = "none";
@@ -1457,7 +1456,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         alternateGreetings: data.alternate_greetings ?? [],
         tags: data.tags ?? [],
         creator: data.creator ?? "",
-        characterVersion: `${data.character_version}` || "",
+        characterVersion,
         personality: data.personality ?? "",
         scenario: data.scenario ?? "",
         firstMsgIndex: -1,
@@ -1467,7 +1466,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         additionalData: {
             tag: data.tags ?? [],
             creator: data.creator,
-            character_version: data.character_version,
+            character_version: characterVersion,
         },
         additionalAssets: extAssets,
         replaceGlobalNote: data.post_history_instructions ?? "",
@@ -1495,7 +1494,7 @@ async function importCharacterCardSpec<T extends boolean = false>(
         prebuiltAssetCommand: data?.extensions?.risuai?.prebuiltAssetCommand ?? "",
         prebuiltAssetExclude: data?.extensions?.risuai?.prebuiltAssetExclude ?? [],
         prebuiltAssetStyle: data?.extensions?.risuai?.prebuiltAssetStyle ?? "",
-        customModuleToggle: data?.extensions?.risuai?.toggles ?? {},
+        customModuleToggle: typeof risuext?.toggles === "string" ? risuext.toggles : "",
         moduleNamespace: data?.extensions?.risuai?.moduleNamespace,
         hideChatIcon: data?.extensions?.risuai?.hideChatIcon ?? false,
     };
@@ -1743,7 +1742,7 @@ function createBaseV2(char: ClientCharacter) {
             },
             tags: char.tags ?? [],
             creator: char.additionalData?.creator ?? "",
-            character_version: `${char.additionalData?.character_version}` || "",
+            character_version: cardVersionText(char.additionalData?.character_version),
             extensions: {
                 risuai: {
                     // emotions: char.emotionImages,
@@ -2332,7 +2331,7 @@ export function createBaseV3(char: ClientCharacter) {
             },
             tags: char.tags ?? [],
             creator: char.additionalData?.creator ?? "",
-            character_version: `${char.additionalData?.character_version}` || "",
+            character_version: cardVersionText(char.additionalData?.character_version),
             extensions: {
                 risuai: {
                     bias: char.bias,
@@ -2357,7 +2356,7 @@ export function createBaseV3(char: ClientCharacter) {
                     prebuiltAssetCommand: char.prebuiltAssetCommand ?? "",
                     prebuiltAssetExclude: char.prebuiltAssetExclude ?? [],
                     prebuiltAssetStyle: char.prebuiltAssetStyle ?? "",
-                    toggles: char.customModuleToggle ?? "",
+                    toggles: typeof char.customModuleToggle === "string" ? char.customModuleToggle : "",
                     moduleNamespace: char.moduleNamespace,
                     hideChatIcon: char.hideChatIcon ?? false,
                 },

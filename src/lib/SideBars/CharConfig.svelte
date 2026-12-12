@@ -1847,7 +1847,11 @@
             popupEditorContext={currentCharacter.chaId}
             margin="both"
             autocomplete="off"
-            bind:value={currentCharacter.customModuleToggle}
+            bind:value={
+                () =>
+                    typeof currentCharacter.customModuleToggle === "string" ? currentCharacter.customModuleToggle : "",
+                (value) => (currentCharacter.customModuleToggle = value)
+            }
         ></TextAreaInput>
 
         <span class="text-textcolor">{language.creator}</span>

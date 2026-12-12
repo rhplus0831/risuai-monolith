@@ -89,6 +89,25 @@ it("hides the character editor if a stale selection points to an archived group"
     }
 });
 
+it("shows legacy object toggles as empty text and accepts edits", () => {
+    const card = normalizeCharacter({ chaId: "c", name: "C", chats: [], customModuleToggle: "weather=Weather" });
+    installFlatDatabaseWithChats({ characters: [card] });
+    selectCharacter("c");
+    CharConfigSubMenu.set(2);
+    const target = document.createElement("div");
+    document.body.append(target);
+    instance = mount(CharConfig, { target });
+    flushSync();
+    const input = [...target.querySelectorAll("textarea")].find((el) => el.value === card.customModuleToggle)!;
+    patchRawCharacter("c", [["customModuleToggle", {}]]);
+    flushSync();
+    expect(input.value).toBe("");
+    input.value = "time=Time";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(characterList()[0]).toMatchObject({ customModuleToggle: "time=Time" });
+});
+
 it("a field's popup writes the character it opened on; a character switch preserves its text without writing to either character", async () => {
     vi.useFakeTimers();
     const previousPopup = { ...popUpEditorStore };

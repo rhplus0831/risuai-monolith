@@ -291,8 +291,9 @@ files. Both document the dispatch to the card, preset and module importers.
 
 ### Card formats
 
-- Keep the V2 `chara` and V3 `ccv3` readers, off-spec Tavern handling, `convertCharbook` migrations, and V2
-  `character_version` behavior. `src/ts/characterCards.ts` owns the client import/export details.
+- Keep the V2 `chara` and V3 `ccv3` readers, off-spec Tavern handling and `convertCharbook` migrations.
+  `src/ts/characterCards.ts` imports and exports `character_version` as text, preserving numeric versions and defaulting
+  a missing version to empty text. Import, the editor and V3 export treat non-string toggles as empty text.
 - `importCharacterCardSpec` defaults non-string `name` and `creator_notes` to empty text, including on a CharX returned
   for module conversion. `normalizeCharacter` applies the same rule to catalog fields on older stored characters.
 - Keep both CharX readers aligned with the entry rules and allowed differences in `shared/charxImport.ts`. Await
