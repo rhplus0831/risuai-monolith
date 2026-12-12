@@ -63,9 +63,13 @@ export function tabRisuAccessHostFor(chatRef: ChatRef | null | undefined, signal
         findCharacter: (chaId) => asRead(findCharacter(chaId)),
         characters: () => characterList(),
         // The request's chat for its character, else the character's selected chat in this tab, loaded first.
-        currentMessages: async (char) => {
+        currentMessages: async (char, count, offset = 0) => {
             const chatId = chatRef && char.chaId === chatRef.chaId ? chatRef.chatId : selectedChatId(char.chaId);
-            return chatId === null ? [] : ((await ensureChatLoaded({ chaId: char.chaId, chatId }))?.message ?? []);
+            if (chatId === null) return [];
+            const messages = (await ensureChatLoaded({ chaId: char.chaId, chatId }))?.message ?? [];
+            if (count === undefined) return messages;
+            const end = Math.max(0, messages.length - offset);
+            return messages.slice(Math.max(0, end - count), end);
         },
         updateCharacter: (chaId, patch) => {
             signal?.throwIfAborted();

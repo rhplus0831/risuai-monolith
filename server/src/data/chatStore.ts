@@ -1942,6 +1942,9 @@ export function createChatTables(
         "SELECT position, data, generationId, generationSeq, generationFinal, generationHistory FROM messages " +
             "WHERE chatSeq = ? AND id = ?",
     );
+    const selectRecentMessages = db.prepare(
+        "SELECT data FROM messages WHERE chatSeq = ? ORDER BY position DESC LIMIT ? OFFSET ?",
+    );
     const selectCarrierMessages = db.prepare(
         "SELECT id AS chatId, json_extract(data, '$.role') AS role, json_extract(data, '$.isComment') AS isComment " +
             "FROM messages WHERE chatSeq = ? ORDER BY position DESC",
@@ -4130,6 +4133,14 @@ export function createChatTables(
                     0,
                 )
             );
+        },
+
+        /** A page counted from the newest message, returned in transcript order, even across position gaps. */
+        readRecentMessages(characterId: string, chatId: string, count: number, offset: number): Message[] | null {
+            const row = selectChatRevision.get(characterId, chatId) as Pick<ChatRow, "seq"> | undefined;
+            if (!row) return null;
+            const rows = selectRecentMessages.all(row.seq, Math.max(0, count), offset) as { data: string }[];
+            return rows.reverse().map(({ data }) => readMessage(data));
         },
 
         /**

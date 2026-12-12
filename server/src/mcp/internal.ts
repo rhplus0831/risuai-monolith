@@ -1,4 +1,4 @@
-import type { character, Chat, groupChat, Message } from "../../../shared/database.ts";
+import type { character, groupChat } from "../../../shared/database.ts";
 import type { CallbackName, CallbackPayloads, GenerationQuestion } from "../../../shared/jobs.ts";
 import type {
     ModelModeExtended,
@@ -202,7 +202,7 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
     const storedCharacter = (chaId: string) =>
         (store.get(charactersKind, chaId)?.data ?? undefined) as DeepReadonly<character | groupChat> | undefined;
     /** The snapshot the job's chat names in the store now; undefined while it follows its owner's card. */
-    const storedPin = () => pinnedVersionId(store.chatMeta(scope.characterId, scope.chatId)?.data);
+    const storedPin = () => pinnedVersionId(store.chatSummary(scope.characterId, scope.chatId));
     /**
      * `found` as a tool reads it: the job's character under the card its chat uses now, any other
      * character as stored. When the chat's snapshot is gone, the job's character is the projection's
@@ -228,24 +228,18 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
         const { chats: _chats, chatPage: _chatPage, ...own } = projected;
         return own as unknown as DeepReadonly<character | groupChat>;
     };
-    const storedMessages = (characterId: string, chatId: string): readonly DeepReadonly<Message>[] | null => {
-        const record = store.readRefs([], { chats: [{ characterId, id: chatId }] }).chats[0];
-        return record?.data ? ((record.data as Chat).message ?? []) : null;
-    };
 
     const risuAccessHost = (ctx: HostContext): RisuAccessHost => ({
-        // The lookup is by the stored id or name; the job's character is then read as its chat uses it.
-        getCharacter: (id) =>
-            asRead(
-                id
-                    ? allCharacters().find((entry) => entry?.chaId === id || entry?.name === id)
-                    : storedCharacter(scope.characterId),
-            ),
+        // Resolve the stored name before applying the job chat's version of the card.
+        getCharacter: (id) => {
+            const chaId = id ? store.firstCharacterId(id) : scope.characterId;
+            return chaId ? asRead(storedCharacter(chaId)) : undefined;
+        },
         findCharacter: (chaId) => asRead(storedCharacter(chaId)),
         characters: allCharacters,
-        currentMessages: async (char) => {
+        currentMessages: async (char, count = Number.MAX_SAFE_INTEGER, offset = 0) => {
             if (char.chaId === scope.characterId) {
-                return storedMessages(scope.characterId, scope.chatId) ?? [];
+                return store.readRecentMessages(scope.characterId, scope.chatId, count, offset) ?? [];
             }
             // The selection is the tab's own: it says which chat of that character it shows.
             if (!(await deps.ownerAttached(ctx))) {
@@ -264,7 +258,8 @@ export function createInternalMcps(deps: InternalToolDeps): Record<string, Inter
                 throw new Error("The id pointed to a group chat, not a character.");
             }
             const chatId = answer.ok ? (answer.value as { chatId?: unknown } | null)?.chatId : undefined;
-            const found = typeof chatId === "string" ? storedMessages(char.chaId, chatId) : null;
+            const found =
+                typeof chatId === "string" ? store.readRecentMessages(char.chaId, chatId, count, offset) : null;
             if (!found) {
                 throw new Error("The character has no selected chat");
             }

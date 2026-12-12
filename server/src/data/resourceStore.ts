@@ -1165,6 +1165,11 @@ export function createResourceStore(options: {
         "SELECT json_extract(data, '$.name') AS name, json_extract(data, '$.trashTime') AS trashTime, " +
             "json_extract(data, '$.type') AS type, octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?",
     );
+    // Preserve the first id OR name in storage order. Only the winning record crosses into JS.
+    const selectCharacterMatch = db.prepare(
+        "SELECT id FROM resources WHERE kind = ? AND (id = ? OR " +
+            "(json_type(data, '$.name') = 'text' AND json_extract(data, '$.name') = ?)) ORDER BY seq LIMIT 1",
+    );
     const selectSearchVersions = db.prepare(
         "SELECT CASE json_type(data, '$.versions') WHEN 'array' THEN json_extract(data, '$.versions') END AS versions, " +
             "octet_length(data) AS bytes FROM resources WHERE kind = ? AND id = ?",
@@ -3461,6 +3466,13 @@ export function createResourceStore(options: {
             return readOne(kind, id) as { revision: string; data: T } | null;
         },
 
+        /** As in the tab, an earlier character named like a later id wins that lookup. */
+        firstCharacterId(idOrName: string): string | undefined {
+            assertOpen();
+            const match = selectCharacterMatch.get(RESOURCE_KIND.characters, idOrName, idOrName);
+            return match?.id as string | undefined;
+        },
+
         /** A character's stored record for chat admission, without its chats. */
         readCharacter(id: string) {
             assertOpen();
@@ -4247,6 +4259,12 @@ export function createResourceStore(options: {
         messagesLocked(characterId: string, chatId: string, messageIds: readonly string[]): boolean {
             assertOpen();
             return chatTables.messagesLocked(characterId, chatId, messageIds);
+        },
+
+        /** One page in transcript order, offset from the newest message. No metadata is read. */
+        readRecentMessages(characterId: string, chatId: string, count: number, offset: number): Message[] | null {
+            assertOpen();
+            return chatTables.readRecentMessages(characterId, chatId, count, offset);
         },
 
         /** A chat's stored messages among `messageIds`, by id, read by point lookups (`chatTables.readMessagesById`). */

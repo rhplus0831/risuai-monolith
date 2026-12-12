@@ -69,20 +69,15 @@ export class ChatHandler extends MCPToolHandler {
             ];
         }
 
-        if (count > maximumCount) count = maximumCount;
-        if (count < 1) count = 1;
-        if (offset < 0) offset = 0;
-
-        // To get "newest first", we must reverse the array.
-        const reversedMessages = [...(await this.host.currentMessages(char))].reverse();
-
-        // Now that the array is sorted from newest to oldest, we can slice it
-        const history = reversedMessages.slice(offset, offset + count);
-
-        const ordered = history.map((entry) => ({
-            type: "text",
-            text: `${entry.role === "char" ? char.name : "User"}: ${entry.data}`,
-        }));
+        count = Math.max(1, Math.min(maximumCount, Math.trunc(count) || 1));
+        offset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(offset) || 0));
+        const page = await this.host.currentMessages(char, count, offset);
+        const ordered = page
+            .map((entry) => ({
+                type: "text",
+                text: `${entry.role === "char" ? char.name : "User"}: ${entry.data}`,
+            }))
+            .reverse();
 
         return [
             {

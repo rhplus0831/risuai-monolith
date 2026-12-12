@@ -41,8 +41,11 @@ function setup() {
         getCharacter: () => character,
         findCharacter: () => character,
         characters: () => [character],
-        currentMessages: async () =>
-            Array.from({ length: 101 }, (_, i) => ({ role: "user" as const, data: String(i) })),
+        currentMessages: async (_char, count = 101, offset = 0) => {
+            const end = Math.max(0, 101 - offset);
+            const start = Math.max(0, end - count);
+            return Array.from({ length: end - start }, (_, i) => ({ role: "user" as const, data: String(start + i) }));
+        },
         updateCharacter: write,
         findModule: () => module,
         modules: () => [module],
@@ -76,6 +79,10 @@ it("advertises the actual default and maximum number of chat messages", async ()
     expect(count).toMatchObject({ default: 20, maximum: 100, description: expect.stringContaining("100") });
     expect(JSON.parse(await call(name, { id: "c" }))).toHaveLength(count.default);
     expect(JSON.parse(await call(name, { id: "c", count: 101 }))).toHaveLength(count.maximum);
+    expect(JSON.parse(await call(name, { id: "c", count: 2, offset: 1 }))).toEqual([
+        { type: "text", text: "User: 99" },
+        { type: "text", text: "User: 98" },
+    ]);
 });
 
 it.each([

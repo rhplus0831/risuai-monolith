@@ -163,7 +163,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   writes use the shared validation and a revision-checked resource batch in `createInternalMcps`. Both hosts return
   `Error:` for a refused value and leave the record untouched.
 - On both hosts, `risu-list-characters` filters [archived groups](characters-modules.md#archived-groups) before
-  pagination. Character and chat tools refuse a lookup that resolves to a group, including by id.
+  pagination. Character and chat tools take the first stored match by id or name, even when an earlier name matches a
+  later id, and refuse groups. `risu-get-chat-history` requests an oldest-first page from `currentMessages` and returns
+  it newest first. The server reads the page from the message rows and checks the pin through the chat summary.
 - While the job's chat is pinned to a character version snapshot, `internal:risuai` answers a lookup that resolves (by
   id or name) to the job's character with its [effective character](server-generation.md#effective-character). The
   catalog listing stays the stored records. `updateCharacter` refuses card fields of that character, reading the stored

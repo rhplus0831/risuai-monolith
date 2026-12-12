@@ -42,9 +42,11 @@ export type RisuAccessHost = {
     /** The character with `chaId`, as it is now. */
     findCharacter(chaId: string): DeepReadonly<RisuAccessCharacter> | undefined;
     characters(): readonly DeepReadonly<RisuAccessCharacter>[];
-    /** The messages of the character's current chat, oldest first. */
+    /** An oldest-first page of the current chat, offset from the newest message. Omit count for all messages. */
     currentMessages(
         char: DeepReadonly<Omit<character, "chats" | "chatPage">>,
+        count?: number,
+        offset?: number,
     ): Promise<readonly DeepReadonly<Message>[]>;
     /** Sets own fields of a character (`updateCharacter`'s rules: the fixed fields are refused). */
     updateCharacter(chaId: string, patch: Record<string, unknown>): RisuAccessWrite;

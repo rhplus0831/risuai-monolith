@@ -506,6 +506,70 @@ describe("internal:risuai on the server: reads", () => {
         expect(s.bindings.fatal()).toBeNull();
     });
 
+    it("parses only the matching card, keeping the first stored match across ids and names", async () => {
+        const s = setup();
+        const lookup = async () =>
+            JSON.parse(s.text(await s.tool("risu-get-character-info", { id: "o", fields: ["id"] })));
+        const parse = vi.spyOn(JSON, "parse");
+        expect(await lookup()).toEqual({ id: "o" });
+        expect(parse.mock.calls.filter(([text]) => text.includes('"chaId"')).length).toBe(1);
+        s.put("characters", "c", { ...s.stored("c"), name: "o" });
+        expect(await lookup()).toEqual({ id: "c" });
+        s.put("characters", "c", { ...s.stored("c"), name: "Owner" });
+        s.put("characters", "tz", { ...s.stored("tz"), name: "o" });
+        expect(await lookup()).toEqual({ id: "o" });
+    });
+
+    it("reads the pin from the chat summary, including when it changes during consent", async () => {
+        const s = setup();
+        s.hooks.ask = async () => {
+            s.store.applyChanges({
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "k",
+                        baseRevision: s.store.chatRevision("c", "k"),
+                        ops: [{ op: "meta", set: { characterVersionId: "v1" } }],
+                    },
+                ],
+            });
+            return { outcome: "answered", value: true };
+        };
+        const meta = vi.spyOn(s.store, "chatMeta");
+        expect(s.text(await s.tool("risu-set-character-info", { id: "", data: { description: "change" } }))).toContain(
+            "saved version",
+        );
+        expect(s.stored("c").desc).toBe("Owner desc");
+        expect(meta.mock.calls.length).toBe(0);
+    });
+
+    it("reads only the requested page of stored rows in newest-first order", async () => {
+        const s = setup();
+        const message = Array.from({ length: 150 }, (_, i) => ({ chatId: `row${i}`, role: "char", data: `page-${i}` }));
+        s.store.applyChanges({
+            chats: [
+                {
+                    characterId: "o",
+                    chatId: "o2",
+                    baseRevision: s.store.chatRevision("o", "o2"),
+                    ops: [{ op: "replace", chat: { id: "o2", message } }],
+                },
+            ],
+        });
+        const page = async (count: number | undefined, offset: number) =>
+            JSON.parse(s.text(await s.tool("risu-get-chat-history", { id: "o", count, offset })));
+        const parse = vi.spyOn(JSON, "parse");
+        expect(await page(2, 51)).toEqual([
+            { type: "text", text: "Other: page-98" },
+            { type: "text", text: "Other: page-97" },
+        ]);
+        expect(parse.mock.calls.filter(([text]) => text.includes('"chatId":"row')).length).toBe(2);
+        expect(await page(200, 0)).toHaveLength(100);
+        expect(await page(undefined, -2)).toHaveLength(20);
+        expect(await page(0, 149)).toEqual([{ type: "text", text: "Other: page-0" }]);
+        expect(await page(2, 151)).toEqual([]);
+    });
+
     it("reads the job's chat for the job's character (empty id, id, or name) without asking the tab", async () => {
         const s = setup();
         const expected = JSON.stringify([
