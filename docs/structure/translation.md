@@ -284,7 +284,8 @@ on experimental fallback. Forward requests to that endpoint use `translatorInput
 - Plugin API v3 cache lookups (`getLLMCache`, `searchLLMCache`) take source text in the current translation context.
 - Both runtimes execute `shared/translation/pipeline.ts`. Inherited steps use the
   [translate model slot](llm-requests.md#model-preset-slots); explicit steps pass `profileId` with the run's captured
-  request ids. The server builds history for its translator. The tab translator leaves history slots empty.
+  request ids. The server counts source and translation blocks newest first through the first entry over budget. Both
+  history slots show the same retained entries in chronological order. The tab translator leaves history slots empty.
 - `runInputHook` also calls `buildTranslatorHistory` with `translatorHistoryMaxTokens`, batched scoped tab counts
   (`countTokensBatchInScope`) and no Chain-of-Thought exclusion. The history control only shows on the stored path. See
   [input hooks](chat-pipeline.md#input-hooks).

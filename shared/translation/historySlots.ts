@@ -88,8 +88,9 @@ export function translatorHistoryBlock(role: TranslatorHistoryEntry["role"], bod
  * dropped while their tokens pass `maxTokens` (`translatorHistoryMaxTokens`): an entry costs its
  * source block plus its translation block, an empty one when it has no translation (the block
  * `{{slot::historytrans::N}}` shows for it), so both slots list the same entries. The budget is per
- * count and covers these blocks only, not the rest of the request. Blocks are counted in entry order,
- * with the source first, either as one batch or sequentially. A count error ends the build. `transformText` goes to
+ * count and covers these blocks only, not the rest of the request. A batch counts every entry
+ * oldest first. Sequential counts start with the newest and stop after the first entry over budget.
+ * Both count the source first and stop on a count error. `transformText` goes to
  * `collectTranslatorHistory`, so the blocks are counted as they are shown.
  */
 export async function buildTranslatorHistory(
@@ -124,28 +125,27 @@ export async function buildTranslatorHistory(
         history: translatorHistoryBlock(entry.role, entry.source),
         historytrans: translatorHistoryBlock(entry.role, entry.translated ?? ""),
     }));
-    let tokens: number[];
-    if (input.countTokensBatch) {
-        const blockCounts = await input.countTokensBatch(
-            blocks.flatMap(({ history, historytrans }) => [history, historytrans]),
-        );
-        tokens = blocks.map((_, index) => blockCounts[index * 2] + blockCounts[index * 2 + 1]);
-    } else {
-        tokens = [];
-        for (const { history, historytrans } of blocks) {
-            tokens.push((await input.countTokens(history)) + (await input.countTokens(historytrans)));
-        }
+    const blockCounts = input.countTokensBatch
+        ? await input.countTokensBatch(blocks.flatMap(({ history, historytrans }) => [history, historytrans]))
+        : undefined;
+    // Every slot takes a suffix of the same budgeted entries. Older entries cannot
+    // contribute even to the largest count once the next pair no longer fits.
+    let first = blocks.length;
+    let remaining = maxTokens;
+    while (first > 0) {
+        const index = first - 1;
+        const { history, historytrans } = blocks[index];
+        const cost = blockCounts
+            ? blockCounts[index * 2] + blockCounts[index * 2 + 1]
+            : (await input.countTokens!(history)) + (await input.countTokens!(historytrans));
+        if (cost > remaining) break;
+        remaining -= cost;
+        first = index;
     }
 
     const rendered = new Map<number, Record<TranslatorHistorySlot, string>>();
     for (const count of counts) {
-        let first = Math.max(0, entries.length - count);
-        let total = tokens.slice(first).reduce((sum, value) => sum + value, 0);
-        while (first < entries.length && total > maxTokens) {
-            total -= tokens[first];
-            first += 1;
-        }
-        const kept = blocks.slice(first);
+        const kept = blocks.slice(Math.max(first, blocks.length - count));
         rendered.set(count, {
             history: kept.map((entry) => entry.history).join(""),
             historytrans: kept.map((entry) => entry.historytrans).join(""),

@@ -17,8 +17,7 @@ import {
 // (a finite number above 0, else 2048), the walk back from the row before the message (`allBefore`
 // ends it before the comment skip, disabled and comment rows are skipped, the raw `data` and the
 // fresh stored translation are taken), the block of an entry, and the build: per count the newest N
-// entries, each entry's two blocks counted once (the empty translation block included), the oldest
-// whole entries dropped while the sum passes the budget.
+// entries within budget, charging both blocks including an empty translation block.
 
 const fresh = (text: string, source: string, extra: Partial<MessageTranslation> = {}): MessageTranslation => ({
     text,
@@ -183,10 +182,10 @@ describe("buildTranslatorHistory", () => {
         expect(history("history", 10)).toBe("user: aa\n\n---\n\nchar: cccc\n\n---\n\n");
         expect(history("historytrans", 10)).toBe("user: bb\n\n---\n\nchar: \n\n---\n\n");
         expect(sequential.mock.calls.map(([text]) => text)).toEqual([
-            "user: aa\n\n---\n\n",
-            "user: bb\n\n---\n\n",
             "char: cccc\n\n---\n\n",
             "char: \n\n---\n\n",
+            "user: aa\n\n---\n\n",
+            "user: bb\n\n---\n\n",
         ]);
         // A count it was not built for is empty.
         expect(history("history", 2)).toBe("");
@@ -219,8 +218,8 @@ describe("buildTranslatorHistory", () => {
             maxTokens: 25,
             countTokens: ten,
         });
-        // Five entries, two blocks each, counted once for every count together.
-        expect(ten).toHaveBeenCalledTimes(10);
+        // Two fitting entries and the first one over budget, shared across slot sizes.
+        expect(ten).toHaveBeenCalledTimes(6);
         expect(bodies(history("history", 2))).toEqual(["user: e4", "user: e5"]);
         expect(bodies(history("history", 5))).toEqual(["user: e4", "user: e5"]);
         expect(bodies(history("history", 3))).toEqual(["user: e4", "user: e5"]);
@@ -282,7 +281,7 @@ describe("buildTranslatorHistory", () => {
 
     it("ends the build on the first counting error, without counting further", async () => {
         const failing = vi.fn(async (text: string) => {
-            if (text.startsWith("user: bb")) {
+            if (text.startsWith("char: \n")) {
                 throw new Error("tokenizer down");
             }
             return text.length;
@@ -310,7 +309,9 @@ describe("buildTranslatorHistory", () => {
         const countTokensBatch = vi.fn(async (texts: readonly string[]) => texts.map(count));
         const input = { messages, messageIndex: messages.length, counts: [1, 50, 51], maxTokens: undefined };
         const batch = await buildTranslatorHistory({ ...input, countTokensBatch });
-        const sequential = await buildTranslatorHistory({ ...input, countTokens: async (text) => count(text) });
+        const countTokens = vi.fn(async (text: string) => count(text));
+        const sequential = await buildTranslatorHistory({ ...input, countTokens });
+        expect(countTokens).toHaveBeenCalledTimes(4);
         expect(countTokensBatch).toHaveBeenCalledExactlyOnceWith(
             Array.from({ length: 50 }, (_, index) => [source(index + 1), index === 49 ? translation : empty]).flat(),
         );
@@ -402,10 +403,10 @@ describe("transformText", () => {
         expect(both("history", 10)).toBe("user: aa\n\n---\n\nchar: cccc\n\n---\n\n");
         expect(both("historytrans", 10)).toBe("user: bb\n\n---\n\nchar: \n\n---\n\n");
         expect(length.mock.calls.map(([text]) => text)).toEqual([
-            "user: aa\n\n---\n\n",
-            "user: bb\n\n---\n\n",
             "char: cccc\n\n---\n\n",
             "char: \n\n---\n\n",
+            "user: aa\n\n---\n\n",
+            "user: bb\n\n---\n\n",
         ]);
         const oneShort = await build(59, stripTranslatorReasoning);
         expect(bodies(oneShort("history", 10))).toEqual(["char: cccc"]);

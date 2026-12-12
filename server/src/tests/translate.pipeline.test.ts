@@ -561,12 +561,12 @@ describe("createTranslationRunner over a fake request layer", () => {
             `B[${historyTrans}] ${marked(["o1", "o3"])}`,
         ]);
         expect(counts.map((entry) => entry.text)).toEqual([
-            "user: hello\n\n---\n\n",
-            "user: 안녕\n\n---\n\n",
-            "char: \n\n---\n\n",
-            "char: \n\n---\n\n",
             "user: stale\n\n---\n\n",
             "user: \n\n---\n\n",
+            "char: \n\n---\n\n",
+            "char: \n\n---\n\n",
+            "user: hello\n\n---\n\n",
+            "user: 안녕\n\n---\n\n",
         ]);
         expect(runner.workingCount()).toBe(0);
     });
@@ -618,10 +618,10 @@ describe("createTranslationRunner over a fake request layer", () => {
     const HISTORY = "user: hello\n\n---\n\nchar: world {{char}}\n\n---\n\n";
     const HISTORY_TRANS = "user: 안녕\n\n---\n\nchar: \n\n---\n\n";
     const BLOCKS = [
-        "user: hello\n\n---\n\n",
-        "user: 안녕\n\n---\n\n",
         "char: world {{char}}\n\n---\n\n",
         "char: \n\n---\n\n",
+        "user: hello\n\n---\n\n",
+        "user: 안녕\n\n---\n\n",
     ];
     /** A `tokens.count` whose first call stays pending until the test settles it; the rest count characters. */
     function holdFirstCount() {
