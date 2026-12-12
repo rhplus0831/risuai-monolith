@@ -76,21 +76,23 @@ const stamp = (eventId = "e2", at = 200): PageStamp => {
 it("emits type-specific patch rules and excludes mismatched slot rules across typed and note pages", () => {
     const event = memoryRecords(["ev"]).events[0];
     const allRules = defaultPrompts().patch.rules;
-    for (const [type, prefix] of [
+    const pageRules = [
+        ["character", "- A character page uses identity and currentState"],
         ["location", "- A location page uses overview prose"],
         ["faction", "- A faction page uses overview prose"],
         ["item", "- An item page uses overview prose"],
         ["concept", "- A concept page uses overview prose"],
         ["note", "- A note page uses free headings:"],
-    ] as const) {
+    ] as const;
+    for (const [type, prefix] of pageRules) {
         expect(allRules).toContain(prefix);
         const rules = patchSlots({
             language: "English",
             rows: [{ id: "p", type, title: "Subject", sections: [], notShown: [] }],
             event,
         }).rules;
-        expect(rules).toContain(prefix);
-        expect(rules).not.toContain("- A character page uses");
+        const present = pageRules.filter(([, opening]) => rules.includes(opening)).map(([name]) => name);
+        expect(present, type).toEqual([type]);
     }
 });
 

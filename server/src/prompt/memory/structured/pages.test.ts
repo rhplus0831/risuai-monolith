@@ -82,6 +82,16 @@ it("excludes commented page and relationship names from retrieval while keeping 
         page(id, {
             type: "character",
             contextMode: "always",
+            sections: [
+                {
+                    heading: "currentState",
+                    body: `${id} waits`,
+                    provenance: [],
+                    sources: [],
+                    locked: false,
+                    updatedAt: 1,
+                },
+            ],
             relationships: [
                 {
                     id: "friend",
@@ -98,17 +108,29 @@ it("excludes commented page and relationship names from retrieval while keeping 
     const messages = Array.from({ length: 8 }, (_, i) => ({ data: `Message ${i} {{// Ada and Will}}` }));
     const settings = normalizeStructuredMemorySettings({});
     expect(castSlice(pages, messages).map(({ id }) => id)).toEqual(["Ada", "Mira", "Cara"]);
-    const retrieval = await prepareRetrieval({
+    const input = {
         pages,
         events: [],
         threads: [],
         stage: [],
         entries: messages.map(({ data }, i) => ({ messageId: String(i), text: data, role: "char" as const })),
-        window: { start: 0, dropped: new Set() },
+        window: { start: 0, dropped: new Set<number>() },
         settings,
         targets: settings.laneTargets,
+    };
+    const commented = await prepareRetrieval(input);
+    expect(commented.found.size).toBe(0);
+    expect(commented.required.items.map(({ id }) => id)).toEqual(["Ada", "Mira", "Cara"]);
+    for (const { id, line } of commented.required.items) {
+        expect(line).toContain(`${id} waits`);
+        expect(line).not.toMatch(/Will|Ally/);
+    }
+    const visible = await prepareRetrieval({
+        ...input,
+        entries: [...input.entries, { messageId: "8", text: "Will arrives.", role: "char" }],
     });
-    expect(retrieval.found.size).toBe(0);
+    expect(visible.required.items).toHaveLength(pages.length);
+    for (const { line } of visible.required.items) expect(line).toContain("Will: Ally");
 });
 
 it("matches page titles and aliases at script-aware boundaries", () => {

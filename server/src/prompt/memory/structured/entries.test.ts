@@ -495,7 +495,7 @@ it("handles entry merge lock preservation, external snapshot remapping, splitPag
     expect(reverted?.page.entries?.some(({ label }) => label === "Long Goal")).toBe(false);
 });
 
-it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page privacy, and slot reasons", async () => {
+it("keeps conditions outside the eight-entry cap and follows only visible links on an auto page", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "structured-entries-read-"));
     const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => 1000 });
     onTestFinished(() => {
@@ -507,10 +507,7 @@ it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page pri
         cache,
         transformers: {
             runEmbedding: async (texts) =>
-                texts.map(
-                    (text) =>
-                        new Float32Array(text.includes("matched-inv") || text.includes("identity") ? [1, 0] : [0, 1]),
-                ),
+                texts.map((text) => new Float32Array(/matched-inv|Trinket|identity/.test(text) ? [1, 0] : [0, 1])),
             runSummarizer: async () => "",
             runImageCaption: async () => "",
             runTextGeneration: async () => "",
@@ -535,9 +532,10 @@ it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page pri
         entries: [
             entry("c1", "condition", "HP", "75/100"),
             entry("p1", "goals", "Pinned Goal", "Guard harbor", { pinned: true, targetPageId: "harbor" }),
-            entry("n1", "goals", "Secret Link", "Check stash", { targetPageId: "secret" }),
-            ...Array.from({ length: 10 }, (_, i) =>
-                entry(`g-${i}`, "inventory", i === 0 ? "matched-inv" : `Trinket ${i}`, `Item ${i}`),
+            entry("n1", "goals", "Secret Link", "Check stash", { pinned: true, targetPageId: "secret" }),
+            // All seven match equally. The two pinned goals leave room for the six newest.
+            ...Array.from({ length: 7 }, (_, i) =>
+                entry(`g-${i}`, "inventory", i === 6 ? "matched-inv" : `Trinket ${i}`, `Item ${i}`, { updatedAt: i }),
             ),
         ],
     });
@@ -559,21 +557,18 @@ it("retrieves entries cleanly with always/auto caps, 1-hop links, never-page pri
     const adaItem = pageItems.find(({ id }) => id === "ada")!;
     expect(adaItem.line).toContain("HP: 75/100");
     expect(adaItem.line).toContain("- Pinned Goal (Harbor): Guard harbor");
-    expect(adaItem.line).toContain("- matched-inv: Item 0");
-    // Must NEVER leak the "never" page's title onto Ada's line or traverse it via 1-hop
+    expect(adaItem.line).toContain("- Secret Link: Check stash");
+    expect(adaItem.line).toContain("- matched-inv: Item 6");
+    expect(adaItem.line.match(/Item \d+/g)).toEqual(["Item 6", "Item 5", "Item 4", "Item 3", "Item 2", "Item 1"]);
+    expect(adaItem.line).not.toContain("Trinket 0");
     expect(adaItem.line).not.toContain("Secret Vault");
-    expect(pageItems.some(({ id }) => id === "harbor" && reasonOrTrue(id, pageItems))).toBe(true);
     expect(pageItems.some(({ id }) => id === "secret")).toBe(false);
-    // Excluded harbor? No, harbor is linked via Pinned Goal!
     expect(pageItems.find(({ id }) => id === "harbor")?.reason).toBe("linked");
     expect(adaItem.slots).toEqual({
         included: ["identity", "currentState", "condition", "goals", "inventory"],
         omitted: { abilities: "empty", relationships: "empty", openContinuity: "empty" },
     });
 });
-function reasonOrTrue(_id: string, _items: unknown[]) {
-    return true;
-}
 
 it("preserves uniqueness, capacity, and link consistency across reconcile, inherit, rebuild, restore, and package import", () => {
     const basePage = charPage("ada", "Ada", {
