@@ -77,6 +77,65 @@ async function transfer(ms: number, signal?: AbortSignal | null) {
     }
 }
 
+it("extends slow conflict readbacks so the merged record and the rest of its batch can save", async () => {
+    const { fake, settings, sync, chat } = await boot();
+    const dispatch = authFetch.getMockImplementation()!;
+    const reads: AbortSignal[] = [];
+    authFetch.mockImplementation(async (...args) => {
+        const [path, init] = args;
+        if (path === "/api/resources/read") {
+            const request = JSON.parse(String(init?.body));
+            // A disappeared chat also queues an independent character and chat-list refresh.
+            if (request.refs?.[0]?.kind === "ui" || request.chats?.[0]?.id === "j") {
+                reads.push(init!.signal!);
+                await transfer(21_000, init!.signal);
+            }
+        }
+        return dispatch(...args);
+    });
+    const ui = fake.record("ui", "main")!.data;
+    const remoteLanguage = ui.language === "en" ? "ko" : "en";
+    fake.set("ui", "main", { ...ui, language: remoteLanguage });
+    settings.ui.theme = "new theme";
+    settings.providers.loreBookToken = 4321;
+    await expect(settleFlush(sync.flushResources())).resolves.toEqual({ discarded: [], refused: [] });
+    expect(reads.map((signal) => signal.aborted)).toEqual([true, false]);
+    expect(fake.record("ui", "main")!.data).toMatchObject({ theme: "new theme", language: remoteLanguage });
+    expect(fake.record("providers", "main")!.data.loreBookToken).toBe(4321);
+
+    // A later chat conflict starts at the normal deadline again and keeps its work through a timeout.
+    reads.length = 0;
+    fake.deleteChatForever("c", "j");
+    chat.setChatMeta(refJ, { note: "edited on a deleted chat" });
+    await expect(settleFlush(sync.flushResources())).resolves.toMatchObject({ discarded: ["chats/c/j"] });
+    expect(reads.map((signal) => signal.aborted)).toEqual([true, false]);
+    expect(chat.hasChatWork()).toBe(false);
+});
+
+it("caps the allowance when a conflict read repeatedly stalls", async () => {
+    const { fake, settings, sync } = await boot();
+    const dispatch = authFetch.getMockImplementation()!;
+    const elapsed: number[] = [];
+    authFetch.mockImplementation(async (...args) => {
+        const [path, init] = args;
+        if (path === "/api/resources/read" && elapsed.length < 5) {
+            const started = Date.now();
+            try {
+                await unanswered(init!.signal);
+            } finally {
+                elapsed.push(Date.now() - started);
+            }
+        }
+        return dispatch(...args);
+    });
+    const ui = fake.record("ui", "main")!.data;
+    fake.set("ui", "main", { ...ui, didFirstSetup: !ui.didFirstSetup });
+    settings.ui.theme = "after the stall";
+    await settleFlush(sync.flushResources());
+    expect(elapsed).toEqual([20_000, 40_000, 80_000, 160_000, 160_000]);
+    expect(fake.record("ui", "main")!.data.theme).toBe("after the stall");
+});
+
 it("shows an unconfirmed save at 15 seconds after dispatch until the batch answers", async () => {
     const { fake, settings, sync } = await boot();
     fake.holdNextBatchResponse = true;

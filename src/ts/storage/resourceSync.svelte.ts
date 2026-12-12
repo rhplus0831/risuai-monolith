@@ -200,6 +200,7 @@ import {
     epochMismatch,
     prepareUnloadAuth,
     readRefs,
+    REQUEST_MAX_ALLOWANCE_MULTIPLIER,
     ResourceConflictError,
     ResourceEpochMismatchError,
     ResourceRequestDeadlineError,
@@ -1805,17 +1806,36 @@ function hasRefreshWork(): boolean {
     );
 }
 
+/** Only consecutive conflict read timeouts extend the next save cycle's readback. */
+class ConflictReadTimeout extends Error {
+    constructor(readonly allowanceMs: number) {
+        super("Resource refresh timed out");
+    }
+}
+
 /**
- * Bound adapter reads, including conflict dependencies and every `readRefs` continuation round, to
- * `READ_DEADLINE_MS` (20 s), or abort on halt. No partial answer can reach an installer. Replacing an
- * owner does not cancel its read; adoption fences reject it and the deadline still bounds it.
- * `watchForRestore` uses its own shorter bound; external callers use `readDeadline.ts`.
+ * Bound the whole read across `readRefs` continuation rounds, or abort on halt. A conflict may
+ * require whole records and chats. After a timeout, double that read's allowance up to the write
+ * retry multiplier. A successful cycle clears `lastError`; independent refreshes always get 20 s.
+ * No partial answer can reach an installer. Replacing an owner does not cancel its read; adoption
+ * fences reject it. `watchForRestore` has its own bound; external callers use `readDeadline.ts`.
  */
-async function deadlineRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function deadlineRead<T>(
+    read: (signal: AbortSignal) => Promise<T>,
+    purpose: "refresh" | "conflict" = "refresh",
+): Promise<T> {
     assertSaveAdmission();
     const controller = new AbortController();
     readControllers.add(controller);
-    const timeout = setTimeout(() => controller.abort(new Error("Resource refresh timed out")), READ_DEADLINE_MS);
+    const allowanceMs =
+        purpose === "conflict" && lastError instanceof ConflictReadTimeout
+            ? Math.min(lastError.allowanceMs * 2, READ_DEADLINE_MS * REQUEST_MAX_ALLOWANCE_MULTIPLIER)
+            : READ_DEADLINE_MS;
+    const timeout = setTimeout(() => {
+        controller.abort(
+            purpose === "conflict" ? new ConflictReadTimeout(allowanceMs) : new Error("Resource refresh timed out"),
+        );
+    }, allowanceMs);
     let aborted!: () => void;
     const cancellation = new Promise<never>((_, reject) => {
         aborted = () => reject(controller.signal.reason);
@@ -4739,7 +4759,7 @@ async function recoverConflictedWork(
     try {
         read =
             refs.length + chatRefs.length > 0
-                ? await deadlineRead((signal) => readRefs(refs, { chats: chatRefs, signal }))
+                ? await deadlineRead((signal) => readRefs(refs, { chats: chatRefs, signal }), "conflict")
                 : { epoch: "", items: [] };
         if (halted) {
             return;

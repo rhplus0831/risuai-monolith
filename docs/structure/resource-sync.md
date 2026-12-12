@@ -88,7 +88,9 @@ a circular import.
 ### Read deadlines
 
 - See `deadlineRead` for the adapter's bound across `readRefs` continuations and the adoption fence on owner
-  replacement. `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
+  replacement. Record and chat conflict readbacks start at 20 s. Each consecutive readback timeout doubles the next
+  allowance up to 160 s. A successful save cycle resets it. Independent refresh reads keep their 20 s bound.
+  `watchForRestore` has its own 5 s bound. `authFetch` checks for abort before dispatch.
 - Reads outside the adapter pick their own bound with `readWithDeadline` in `readDeadline.ts`, for example 120 s per
   boot read after the shared sign-in check finishes (including any password prompt), the
   [browser-local import](persistence.md#browser-local-import)'s verification reads and the
