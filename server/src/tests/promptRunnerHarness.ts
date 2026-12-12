@@ -4,7 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, expect, onTestFinished, vi } from "vitest";
-import { type GenerationEvent, type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import {
+    type GenerationContext,
+    type GenerationEvent,
+    type GenerationTerminalEvent,
+    NO_GENERATION_HOOKS,
+} from "../../../shared/jobs.ts";
 import type { ChangeFeed } from "../data/changeFeed.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
 import * as resourceStores from "../data/resourceStore.ts";
@@ -161,6 +166,41 @@ export async function api(
 }
 export const single = async (kind: string) => (await api(`/api/resources/${kind}/main`)).body;
 export const batch = (body: unknown) => api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
+
+/** Run Continue or a preview directly through the registry with job deadlines frozen. */
+export async function runPromptJob(
+    kind: "continue" | "preview",
+    characterId: string,
+    extra: Partial<GenerationContext> = {},
+) {
+    const jobs = server.context.generationJobs;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+        const admission = jobs.create(
+            {
+                kind,
+                clientId: "tab",
+                context: {
+                    characterId,
+                    chatId: "k",
+                    presetId,
+                    modelPresetId,
+                    personaId,
+                    input: "",
+                    chatRevision: runnerStore.chatRevision(characterId, "k")!,
+                    ...extra,
+                },
+            },
+            runnerStore.epoch(),
+        );
+        if (!admission.ok) throw new Error(JSON.stringify(admission));
+        await vi.advanceTimersByTimeAsync(1);
+        await jobs.drain();
+        return jobs.status(admission.jobId, "tab")?.terminal;
+    } finally {
+        vi.useRealTimers();
+    }
+}
 
 /** Patches a settings section (`providers`: streaming, `inlayErrorResponse`, `presetChain`; `memoryTranslateMedia`). */
 export async function patchSection(kind: string, patch: Record<string, unknown>) {

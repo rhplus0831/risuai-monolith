@@ -493,7 +493,12 @@ describe("assemblePrompt final token recheck", () => {
             },
             runStartTrigger: async () => null,
             runEditRequest: async (messages) => messages,
-            readInlay: async (id) => ({ type: "image", data: `data:image/png;base64,${id}`, width: 512, height: 512 }),
+            readInlay: async (id, caption) => {
+                const data = `data:image/png;base64,${id}`;
+                return caption
+                    ? { type: "caption", data: await caption(data) }
+                    : { type: "image", data, width: 512, height: 512 };
+            },
             readAsset: async () => null,
             moduleAssets: () => [],
             moduleToggles: () => "",

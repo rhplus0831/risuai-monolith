@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from "vitest";
-import { type GenerationContext, type GenerationEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import { type GenerationEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { RequestInterception } from "../../../shared/llm/interception.ts";
 import type { ChangeFeedEvent } from "../data/changeFeed.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
@@ -30,6 +30,7 @@ import {
     runnerStore,
     runnerTokens,
     runnerFeed,
+    runPromptJob,
     rootDir,
     server,
     transformers,
@@ -87,36 +88,6 @@ const historyOf = async (jobId: string) =>
         source: string;
     }[];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-async function runPromptJob(kind: "continue" | "preview", characterId: string, extra: Partial<GenerationContext> = {}) {
-    const jobs = server.context.generationJobs;
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    try {
-        const admission = jobs.create(
-            {
-                kind,
-                clientId: "tab",
-                context: {
-                    characterId,
-                    chatId: "k",
-                    presetId,
-                    modelPresetId,
-                    personaId,
-                    input: "",
-                    chatRevision: runnerStore.chatRevision(characterId, "k")!,
-                    ...extra,
-                },
-            },
-            runnerStore.epoch(),
-        );
-        if (!admission.ok) throw new Error(JSON.stringify(admission));
-        await vi.advanceTimersByTimeAsync(1);
-        await jobs.drain();
-        return jobs.status(admission.jobId, "tab")?.terminal;
-    } finally {
-        vi.useRealTimers();
-    }
-}
 
 it.each(["buffered", "streaming"] as const)(
     "stops an empty Continue targeting an existing user row before taking a lock or calling a %s provider",

@@ -291,6 +291,8 @@ export type LuaBindingServices = {
     similarity(source: string, values: string[], ctx: HostContext): Promise<string[]>;
 };
 
+type ReadInlayImage = (asset: string, mime: string) => Promise<{ type: string; data: string } | null>;
+
 export type LuaBindings = {
     host: LuaHost;
     /** The latched fatal failure, if a host call hit one. */
@@ -310,8 +312,11 @@ export type LuaBindings = {
      * of these bindings runs before each attempt; null for none.
      */
     setRequestTrigger(trigger: ((formated: OpenAIChat[]) => Promise<OpenAIChat[]>) | null): void;
-    /** `getInlayAsset`: an inlay's media as a data URI (a signature: its JSON text) with its type, or null. */
-    readInlay(id: string): Promise<{ type: string; data: string; width?: number; height?: number } | null>;
+    /** `getInlayAsset` with an optional prompt reader for images or their captions. */
+    readInlay(
+        id: string,
+        readImage?: ReadInlayImage,
+    ): Promise<{ type: string; data: string; width?: number; height?: number } | null>;
     /**
      * A channel question the job can go on without: `timedOut` and `disconnected` are outcomes, not
      * the job's end (`services.ask` latches them). An abort and a latched failure still raise.
@@ -1064,7 +1069,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
 
     /** `getInlayAsset`: an inlay's media as a data URI (a signature: its JSON text), or null. */
-    const readInlay = async (id: string) => {
+    const readInlay = async (id: string, readImage?: ReadInlayImage) => {
         const row = store.get(inlaysKind, id);
         if (!row) {
             return null;
@@ -1080,6 +1085,10 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
         if (!meta.asset) {
             return null;
+        }
+        if (meta.type === "image" && readImage) {
+            const result = await readImage(meta.asset, mimeOf(meta));
+            return result && { ...base, ...result };
         }
         const bytes = await readStorageFile(deps.savePath, meta.asset);
         if (!bytes) {

@@ -116,6 +116,7 @@ import {
     getGenerationModelString,
 } from "./assemble.ts";
 import { type EmbeddingEnv, postJson } from "./embeddings.ts";
+import { createInlayImageCache } from "./inlayImages.ts";
 import type { MemoryHost } from "./memory/host.ts";
 import { recordGapInJob } from "./memory/structured/recordJob.ts";
 import { shareRecordEmbeddingAllowance } from "./memory/structured/retrieve.ts";
@@ -1637,6 +1638,7 @@ async function runSpeaker(arg: {
         // them too, since reading the rules needs no network.
         const interceptions = interceptionMessages(requestDb.requestInterceptions, "model");
         const insertedMessages = [...interceptions.start, ...interceptions.end];
+        const inlayImages = deps.inlayImages ?? createInlayImageCache(deps.savePath);
         const assembled: AssembledPrompt | null = await assemblePrompt(
             {
                 db,
@@ -1666,7 +1668,8 @@ async function runSpeaker(arg: {
                     return result;
                 },
                 runEditRequest: (formated) => scripts.editRequest(currentChar, formated),
-                readInlay: (id) => bindings.readInlay(id),
+                readInlay: (id, caption) =>
+                    bindings.readInlay(id, (asset, mime) => inlayImages.read(asset, mime, caption)),
                 readAsset: (path) => readStorageFile(deps.savePath, path),
                 moduleAssets: () => {
                     let assets: readonly (readonly [string, string, string])[] = [];

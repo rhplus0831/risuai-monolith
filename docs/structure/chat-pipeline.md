@@ -124,6 +124,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Inlays
 
+- For prompt assembly, `server/src/prompt/inlayImages.ts` reuses image data URLs and successful local captions in
+  separate server LRUs. Each read checks the current metadata, MIME and opened file's identity. A text-only model caches
+  just the caption. Maintenance and shutdown clear both caches. See `server/src/tests/promptRunner.inlays.test.ts` for
+  replacement, deletion and caption retries.
 - `src/ts/process/inlayScreen.ts` (`updateInlayScreen`) derives character generation data from the view settings. For
   the reply-side inlay operation see `server/src/prompt/postProcess.ts` (`runInlayScreen`).
 - `src/ts/process/files/inlays.ts`: server-backed inlays (`writeInlayImage`, `setInlayAsset`, `getInlayAsset`,

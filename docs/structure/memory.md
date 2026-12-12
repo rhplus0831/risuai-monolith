@@ -349,7 +349,7 @@ lookahead starts at stored coverage and does not defer summaries.
 - Not tested in a real browser: phone-width chat memory controls, two-tab switch sync, the trim questions, overlay
   gating, the stop control, the sidebar badge, and the reconnect fence.
 - Not tested in upstream: opening an export with the derived character switches.
-- Not tested end to end: the runner's completion-key check or its `captionImage` and local-generation wiring.
+- Not tested end to end: the completion-key check, actual image inference or local generation.
 
 ## Known Hazards
 

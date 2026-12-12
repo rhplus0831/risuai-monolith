@@ -173,8 +173,11 @@ export type AssemblyHost = {
     runStartTrigger(): Promise<TriggerResult | null | undefined>;
     /** `runLuaEditTrigger(currentChar, "editRequest", formated)`. */
     runEditRequest(formated: OpenAIChat[]): Promise<OpenAIChat[]>;
-    /** `getInlayAsset`. */
-    readInlay(id: string): Promise<{ type: string; data: string; width?: number; height?: number } | null>;
+    /** `getInlayAsset`. With a captioner, images return as `caption` entries. */
+    readInlay(
+        id: string,
+        caption?: (dataUrl: string) => Promise<string>,
+    ): Promise<{ type: string; data: string; width?: number; height?: number } | null>;
     /** `readImage` of a stored asset path. */
     readAsset(path: string): Promise<Uint8Array | null>;
     /** `getModuleAssets(chatRef)`. */
@@ -1862,21 +1865,21 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     .replace("{{inlay::", "")
                     .replace("}}", "")
                     .replace("{{inlayeddata::", "");
-                const inlayData = await host.readInlay(inlayName);
+                const inlayData = await host.readInlay(
+                    inlayName,
+                    modelinfo.flags.includes(LLMFlags.hasImageInput) ? undefined : host.captionImage,
+                );
                 host.fence();
                 if (inlayData?.type === "image") {
-                    if (modelinfo.flags.includes(LLMFlags.hasImageInput)) {
-                        multimodal.push({
-                            type: "image",
-                            base64: inlayData.data,
-                            width: inlayData.width,
-                            height: inlayData.height,
-                        });
-                    } else {
-                        const caption = await host.captionImage(inlayData.data);
-                        host.fence();
-                        formatedChat += `[${caption}]`;
-                    }
+                    multimodal.push({
+                        type: "image",
+                        base64: inlayData.data,
+                        width: inlayData.width,
+                        height: inlayData.height,
+                    });
+                }
+                if (inlayData?.type === "caption") {
+                    formatedChat += `[${inlayData.data}]`;
                 }
                 if (inlayData?.type === "video" || inlayData?.type === "audio") {
                     if (multimodal.length === 0) {

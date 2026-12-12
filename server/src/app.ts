@@ -73,6 +73,7 @@ import type { HypaV3SeparatorLimits } from "./prompt/memory/host.ts";
 import { createMemoryTasks, type MemoryTaskLimits, type MemoryTasks } from "./prompt/memory/memoryTasks.ts";
 import { reconcileMessageChanges } from "./prompt/memory/structured/reconcile.ts";
 import { createSharedScriptCache } from "./prompt/scripts.ts";
+import { createInlayImageCache } from "./prompt/inlayImages.ts";
 import { createMcpRegistry } from "./mcp/registry.ts";
 import { createWorkerTokenizers } from "./prompt/tokenizers/workerHost.ts";
 import { createTokenCounter } from "./prompt/tokens.ts";
@@ -700,8 +701,12 @@ export function createServerContext(options: {
     // Workers start on the first task: Lua buttons and manual triggers (`command` jobs) run there.
     const scriptWorkers = createScriptWorkerPool({ rootDir: options.rootDir, ...options.scriptWorkerOptions });
     const sharedScriptCache = createSharedScriptCache();
+    const inlayImages = createInlayImageCache(savePath);
     // The generation registry closes admission and drains jobs in its earlier maintenance listener.
-    snapshots.onMaintenance(async () => sharedScriptCache.clear());
+    snapshots.onMaintenance(async () => {
+        sharedScriptCache.clear();
+        inlayImages.clear();
+    });
     // Web Push for chat completions: its keys and subscriptions live in `save/server/`, beside the
     // password.
     const push = createPushService({
@@ -745,6 +750,7 @@ export function createServerContext(options: {
         savePath,
         scriptWorkers,
         sharedScriptCache,
+        inlayImages,
         llm: llmRequests,
         tokens: tokenCounter,
         embeddings,
@@ -848,6 +854,7 @@ export function createServerContext(options: {
         // Time zero of every job's abort deadline; `dispose` waits for them to end.
         generationJobs.beginShutdown();
         sharedScriptCache.clear();
+        inlayImages.clear();
         translationRunner.beginShutdown();
         llmRequests.beginShutdown();
         completionHolds.close();

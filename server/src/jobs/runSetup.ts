@@ -14,6 +14,7 @@ import type { MemoryVectorWarmer } from "../prompt/memory/memoryTasks.ts";
 import type { HypaV3SeparatorLimits } from "../prompt/memory/host.ts";
 import type { DisplayReadTracker } from "../prompt/transformCache.ts";
 import type { SharedScriptCache } from "../prompt/scripts.ts";
+import type { InlayImageCache } from "../prompt/inlayImages.ts";
 import type { TokenCounter } from "../prompt/tokens.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
 import {
@@ -62,6 +63,7 @@ export type GenerationRunnerDeps = {
     savePath: string;
     scriptWorkers: ScriptWorkerPool;
     sharedScriptCache?: SharedScriptCache;
+    inlayImages?: InlayImageCache;
     llm: LlmRequests;
     tokens: TokenCounter;
     /** The embeddings of the memory algorithms and the similarity searches. */

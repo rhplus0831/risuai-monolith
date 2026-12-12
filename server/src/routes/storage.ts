@@ -198,10 +198,14 @@ export function resolveStorageKey(savePath: string, key: string): string | null 
 }
 
 /**
- * Reads a stored file by logical key in-process (a server job's asset read), with the read route's
- * rules: no symlinks, regular files only. Null when the key has no location or the file is missing.
+ * A server job's asset read, with the read route's rules: no symlinks, regular files only.
+ * The callback reads the same handle we stat. Null for an invalid key or a missing file.
  */
-export async function readStorageFile(savePath: string, key: string): Promise<Uint8Array | null> {
+export async function withStorageFile<T>(
+    savePath: string,
+    key: string,
+    read: (handle: FileHandle, stat: BigIntStats) => Promise<T>,
+): Promise<T | null> {
     const fullPath = resolveStorageKey(savePath, key);
     if (fullPath === null) {
         return null;
@@ -216,13 +220,16 @@ export async function readStorageFile(savePath: string, key: string): Promise<Ui
         throw error;
     }
     try {
-        if (!(await handle.stat()).isFile()) {
-            return null;
-        }
-        return new Uint8Array(await handle.readFile());
+        const stat = await handle.stat({ bigint: true });
+        return stat.isFile() ? await read(handle, stat) : null;
     } finally {
         await handle.close();
     }
+}
+
+/** Reads a stored file by logical key in-process. */
+export function readStorageFile(savePath: string, key: string): Promise<Uint8Array | null> {
+    return withStorageFile(savePath, key, async (handle) => new Uint8Array(await handle.readFile()));
 }
 
 /** Whether a logical key names a stored regular file (not a symlink), without reading it. */
