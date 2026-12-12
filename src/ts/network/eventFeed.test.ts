@@ -216,6 +216,75 @@ describe("the live-update socket client", () => {
         expect(JSON.parse(ws.sent[0])).toMatchObject({ type: "register" });
     });
 
+    it("refreshes authorization in band on schedule, on overdue incoming frames, and retries after signing failures", async () => {
+        const { connectedClients } = await import("./handoff");
+        const auth = (await import("../storage/serverAuth")).getNodeServerProxyAuth as ReturnType<typeof vi.fn>;
+        const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+        const ws = await started();
+        ws.open();
+        ws.frame({ type: "hello", epoch: "E1", clients: [desk] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([desk]);
+        expect(ws.sent).toHaveLength(1);
+        mocks.meterSocketFrame.mockClear();
+
+        const keepAliveUntil = async (totalMs: number) => {
+            let elapsed = 0;
+            while (elapsed + 15_000 < totalMs) {
+                await vi.advanceTimersByTimeAsync(15_000);
+                elapsed += 15_000;
+                ws.frame({ type: "ping", ts: elapsed });
+            }
+            if (totalMs > elapsed) {
+                await vi.advanceTimersByTimeAsync(totalMs - elapsed);
+            }
+        };
+
+        // Scheduled refresh at AUTH_REFRESH_MS keeps the socket open and presence intact.
+        await keepAliveUntil(feed.AUTH_REFRESH_MS - 1);
+        expect(ws.sent).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.sent).toHaveLength(2);
+        const firstRefresh = ws.sent[1];
+        expect(JSON.parse(firstRefresh)).toEqual({ type: "auth", token: expect.stringMatching(/^jwt-2-/) });
+        expect(mocks.meterSocketFrame.mock.calls).toEqual([["feed", "up", "auth", firstRefresh]]);
+        expect(ws.closed).toBe(false);
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([desk]);
+
+        // An incoming ping when the clock is already past nextAuthRefreshAt refreshes even before the timer fires.
+        mocks.meterSocketFrame.mockClear();
+        vi.setSystemTime(Date.now() + feed.AUTH_REFRESH_MS);
+        ws.frame({ type: "ping", ts: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ws.sent).toHaveLength(3);
+        const overdueRefresh = ws.sent[2];
+        expect(JSON.parse(overdueRefresh)).toEqual({ type: "auth", token: expect.stringMatching(/^jwt-3-/) });
+        expect(mocks.meterSocketFrame.mock.calls).toEqual([["feed", "up", "auth", overdueRefresh]]);
+        expect(ws.closed).toBe(false);
+
+        // A rejected signing call keeps the socket open and retries after 30 s.
+        mocks.meterSocketFrame.mockClear();
+        auth.mockRejectedValueOnce(new Error("signing failed"));
+        await keepAliveUntil(feed.AUTH_REFRESH_MS);
+        expect(ws.sent).toHaveLength(3);
+        expect(ws.closed).toBe(false);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(console.error).toHaveBeenCalledWith("[Live updates]", expect.any(Error));
+
+        await keepAliveUntil(29_999);
+        expect(ws.sent).toHaveLength(3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(ws.sent).toHaveLength(4);
+        const retriedRefresh = ws.sent[3];
+        expect(JSON.parse(retriedRefresh)).toEqual({ type: "auth", token: expect.stringMatching(/^jwt-4-/) });
+        expect(mocks.meterSocketFrame.mock.calls).toEqual([["feed", "up", "auth", retriedRefresh]]);
+        expect(ws.closed).toBe(false);
+        expect(FakeSocket.instances).toHaveLength(1);
+    });
+
     it("coalesces device name edits, including changes from another tab", async () => {
         const { clientName } = await import("./handoff");
         clientName.set("Kitchen");
@@ -1089,6 +1158,51 @@ describe("the connection's liveness and the resume reconnect", () => {
         expect(FakeSocket.instances).toHaveLength(3);
         await vi.advanceTimersByTimeAsync(2);
         expect(FakeSocket.instances).toHaveLength(4);
+    });
+
+    it("keeps feedConnected and connectedClients across an immediate resumeReconnect replacement until hello or failure", async () => {
+        const { connectedClients } = await import("./handoff");
+        const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+        const laptop = { clientId: "laptop", name: "Laptop", worker: true, host: true };
+        const ws = await started();
+        ws.open();
+        ws.frame({ type: "hello", epoch: "E1", clients: [desk] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([desk]);
+
+        // Returning after 30 s hidden replaces the socket immediately while keeping presence until the new hello.
+        show("hidden");
+        await vi.advanceTimersByTimeAsync(30_000);
+        ws.silent = true;
+        show("visible");
+        await vi.advanceTimersByTimeAsync(250);
+        expect(FakeSocket.instances).toHaveLength(2);
+        expect(ws.closed).toBe(true);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([desk]);
+
+        // The replacement socket's hello replaces the snapshot.
+        const second = FakeSocket.instances[1];
+        second.open();
+        second.frame({ type: "hello", epoch: "E1", clients: [laptop] });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([laptop]);
+
+        // If a replacement socket closes before hello, presence clears immediately.
+        show("hidden");
+        await vi.advanceTimersByTimeAsync(30_000);
+        second.silent = true;
+        show("visible");
+        await vi.advanceTimersByTimeAsync(250);
+        expect(FakeSocket.instances).toHaveLength(3);
+        expect(get(feed.feedConnected)).toBe(true);
+        expect(get(connectedClients)).toEqual([laptop]);
+
+        FakeSocket.instances[2].close();
+        expect(get(feed.feedConnected)).toBe(false);
+        expect(get(connectedClients)).toEqual([]);
     });
 });
 

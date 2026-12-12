@@ -96,7 +96,7 @@ export function hostTargets(clients: readonly FeedClient[], selfId: string) {
 }
 
 /** The feed registration: a tab that withholds a plugin is no worker, whatever `acceptHandoffs` holds. */
-export function registration(selfId: string, host: boolean): EventFeedClientMessage {
+export function registration(selfId: string, host: boolean): Extract<EventFeedClientMessage, { type: "register" }> {
     return {
         type: "register",
         clientId: selfId,

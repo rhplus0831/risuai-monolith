@@ -78,7 +78,7 @@ const READ_ROUTE = "/api/resources/read";
 const BATCH_ROUTE = "/api/resources/batch";
 /** The routes `public/sw.js` answers itself whenever it controls the page: their requests reach no network. */
 const WORKER_LOCAL_ROUTES: ReadonlySet<string> = new Set(["/sw/register/*", "/sw/check/*", "/sw/init"]);
-/** The feed's frame kinds (`EventFeedFrame`) and its one client frame; another kind is counted as `other`. */
+/** The feed's frame kinds (`EventFeedFrame`) and its client frames; another kind is counted as `other`. */
 const FEED_KINDS: ReadonlySet<string> = new Set([
     "hello",
     "change",
@@ -91,6 +91,7 @@ const FEED_KINDS: ReadonlySet<string> = new Set([
     "epoch",
     "ping",
     "register",
+    "auth",
 ]);
 const KIND_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
 /** A batch body's halves when they hold nothing (`batchBody` in `resourceSync.svelte.ts`). */

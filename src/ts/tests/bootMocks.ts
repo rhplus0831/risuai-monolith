@@ -277,6 +277,7 @@ export function createBootMock<K extends keyof BootModules>(
             startEventFeed: vi.fn<BootModules["eventFeed"]["startEventFeed"]>(),
             stopEventFeed: vi.fn<BootModules["eventFeed"]["stopEventFeed"]>(),
             liveFeedCurrent: vi.fn<BootModules["eventFeed"]["liveFeedCurrent"]>(() => false),
+            AUTH_REFRESH_MS: 3 * 60_000,
             RECONCILE_DEADLINE_MS: 30_000,
             feedConnected: writable(false),
         },

@@ -52,14 +52,18 @@ Identifiers the flows below name are not repeated here.
 - Each same-epoch hello triggers host command recovery, presence registration, and sender reconciliation. The
   [remote send](network-jobs.md#remote-send) flow owns the HTTP reads woken by `remoteCommand` and `remoteCommandState`.
   `feedConnected` drives the host lock screen as soon as the tab gets that hello, while revision reconciliation may
-  still be pending.
+  still be pending. An immediate `resumeReconnect` replacement retains `feedConnected` and `connectedClients` until the
+  replacement socket's hello arrives or the attempt fails.
+- An open connection proactively refreshes its five-minute JWT in band with an `auth` frame at `AUTH_REFRESH_MS` (also
+  checked on incoming frames when a hidden tab's timers are throttled), retrying on signing failures without dropping
+  presence.
 - `registerClient` sends the latest device name after 250 ms of quiet. A hello or change to handoff acceptance, host
   mode or [withheld plugins](plugin-sandbox.md#off-on-this-device) sends it immediately and cancels the timer.
   [Handoff registration](network-jobs.md#job-recovery) determines the worker flag.
 - See `generationProgress.svelte.ts` for the lifetime of `hello.generations` and `generation` progress. The hello task
   snapshot and `memoryTask` frames feed the [memory task fences](memory.md#background-memory-task).
-- The opt-in [traffic meter](diagnostics.md#browser) counts registration on send and incoming frame bytes before
-  admission, with malformed JSON counted under `other`.
+- The opt-in [traffic meter](diagnostics.md#browser) counts outgoing `register` and `auth` frames on send and incoming
+  frame bytes before admission, with malformed JSON counted under `other`.
 - The [reroll screen](chat-pipeline.md#reroll) uses `hello.rerollInPlace` through `serverRerollsInPlace` and
   `awaitServerRerollsInPlace`. Their `eventFeed.ts` comments describe the connection lifetime and bounded wait.
 

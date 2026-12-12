@@ -454,11 +454,13 @@ describe("socket frames", () => {
         meter.meterSocketFrame("job", "down", "chatPatch", "가".repeat(30_000));
         meter.meterSocketFrame("job", "up", "pong", "x".repeat(20));
         meter.meterSocketFrame("feed", "up", "register", "x".repeat(200));
+        meter.meterSocketFrame("feed", "up", "auth", "x".repeat(120));
         expect(await stored()).toEqual({
             "job|chunk|": counts({ down: 125 + 2 + 126 + 4, requests: 2 }),
             "job|chatPatch|": counts({ down: 90_000 + 10, requests: 1 }),
             "job|pong|": counts({ up: 20 + 2 + 4, requests: 1 }),
             "feed|register|": counts({ up: 200 + 4 + 4, requests: 1 }),
+            "feed|auth|": counts({ up: 120 + 2 + 4, requests: 1 }),
         });
     });
 

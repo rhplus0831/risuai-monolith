@@ -44,10 +44,11 @@ while epoch and committed cursor match; every other hello field is sampled on ea
 
 ### Frame admission
 
-The event feed retains the verified expiry from `authorizeFeed` in `server/src/routes/auth.ts`. At that deadline it
-removes the socket and its presence and closes with 1000. Frame sends, registration, and presence lookups also check the
-deadline if the timer is delayed. Only the loopback auth bypass has no deadline. The
-[tab reconnects](live-updates.md#feed-connection) with a fresh JWT and reconciles from the new hello.
+The event feed retains the verified expiry from `authorizeFeed` in `server/src/routes/auth.ts`. An active socket can
+advance its verified deadline before expiry with an `auth` client message checked by `authorizeFeed`; an unrefreshed
+socket loses its presence and closes with 1000 at that deadline. Frame sends, registration, and presence lookups also
+check the deadline if the timer is delayed. Only the loopback auth bypass has no deadline. When an unrefreshed socket
+closes, the [tab reconnects](live-updates.md#feed-connection) with a fresh JWT and reconciles from the new hello.
 
 See `send` and `MAX_BUFFERED_BYTES` in `server/src/routes/events.ts` for admission. `hello` is checked against queued
 bytes alone. A socket that cannot take a frame is terminated, and its client [reconciles](#live-update-hello). The

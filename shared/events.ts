@@ -14,7 +14,8 @@ export const MAX_FEED_CLIENTS = 64;
 
 /** A registered live-update socket's tab identity, worker preference, and optional command-host mode. */
 export type FeedClient = { clientId: string; name: string; worker: boolean; host?: boolean };
-export type EventFeedClientMessage = { type: "register" } & FeedClient;
+/** Client-to-server live-update frames: presence registration and in-band JWT deadline refresh. */
+export type EventFeedClientMessage = ({ type: "register" } & FeedClient) | { type: "auth"; token: string };
 
 /**
  * A chat's generation locks after a job's write or end: every message of the chat a generation job

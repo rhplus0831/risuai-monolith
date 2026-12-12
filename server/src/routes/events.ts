@@ -30,8 +30,9 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 /**
  * The live-update socket (`/api/events/ws`): every committed change the resource store
  * publishes goes to every connected client as refs and revisions (`shared/events.ts`). The handshake
- * needs a JWT (`risu-auth` query or header), never the raw password. At expiry the socket loses its
- * presence and closes so the tab reconnects with fresh authorization. Optional `proto` is a finite
+ * needs a JWT (`risu-auth` query or header), never the raw password. An active socket can advance
+ * its verified deadline before expiry with a text `auth` message (`authorize`); otherwise it loses
+ * its presence and closes with `1000` at expiry so the tab reconnects with fresh authorization. Optional `proto` is a finite
  * non-negative integer logged on connection without content (absent or invalid: none);
  * the number never changes admission or behavior. On connect the socket sends
  * `hello` with the epoch, current generation locks (`streaming`), and every chat's memory task
@@ -192,12 +193,14 @@ export function createEventSockets(options: {
         console.debug(`[Live-update socket] proto=${proto ?? "none"}`);
         let ping: ReturnType<typeof setInterval> | undefined;
         let expiry: ReturnType<typeof setTimeout> | undefined;
+        let refreshing = false;
         const drop = () => {
             clearInterval(ping);
             clearTimeout(expiry);
             sockets.delete(ws);
             if (registrations.delete(ws) && !closed) publishClients();
         };
+        const entry: { expiresAt: number | null; drop: () => void } = { expiresAt, drop };
         ws.on("close", drop);
         ws.on("error", drop);
         ws.on("message", (data, binary) => {
@@ -209,21 +212,62 @@ export function createEventSockets(options: {
                 return;
             }
             if (typeof message !== "object" || message === null) return;
-            const registration = message as Record<string, unknown>;
+            const frame = message as Record<string, unknown>;
+            if (frame.type === "auth") {
+                if (typeof frame.token !== "string" || frame.token.length === 0 || refreshing) return;
+                const token = frame.token;
+                refreshing = true;
+                void (async () => {
+                    try {
+                        const authorized = await authorize(token);
+                        if (
+                            closed ||
+                            ws.readyState !== ws.OPEN ||
+                            sockets.get(ws) !== entry ||
+                            !active(ws) ||
+                            !authorized
+                        ) {
+                            return;
+                        }
+                        if (authorized.expiresAt === null) {
+                            clearTimeout(expiry);
+                            expiry = undefined;
+                            entry.expiresAt = null;
+                            return;
+                        }
+                        if (entry.expiresAt === null || authorized.expiresAt <= entry.expiresAt) {
+                            return;
+                        }
+                        const remaining = authorized.expiresAt - Date.now();
+                        if (remaining <= 0) return;
+                        clearTimeout(expiry);
+                        entry.expiresAt = authorized.expiresAt;
+                        expiry = setTimeout(() => {
+                            drop();
+                            ws.close(1000);
+                        }, Math.ceil(remaining));
+                    } catch {
+                        // Keep the existing verified deadline if authorize throws unexpectedly.
+                    } finally {
+                        refreshing = false;
+                    }
+                })();
+                return;
+            }
             if (
-                registration.type !== "register" ||
-                !isValidResourceId(registration.clientId) ||
-                typeof registration.name !== "string" ||
-                typeof registration.worker !== "boolean"
+                frame.type !== "register" ||
+                !isValidResourceId(frame.clientId) ||
+                typeof frame.name !== "string" ||
+                typeof frame.worker !== "boolean"
             )
                 return;
             // Re-registering moves this socket to the newest position, including reconnect races.
             registrations.delete(ws);
             const client: FeedClient = {
-                clientId: registration.clientId,
-                name: registration.name.slice(0, MAX_FEED_CLIENT_NAME),
-                worker: registration.worker,
-                ...(typeof registration.host === "boolean" ? { host: registration.host } : {}),
+                clientId: frame.clientId,
+                name: frame.name.slice(0, MAX_FEED_CLIENT_NAME),
+                worker: frame.worker,
+                ...(typeof frame.host === "boolean" ? { host: frame.host } : {}),
             };
             registrations.set(ws, client);
             publishClients();
@@ -290,7 +334,7 @@ export function createEventSockets(options: {
                 ws.close(1000);
             }, Math.ceil(remaining));
         }
-        sockets.set(ws, { expiresAt, drop });
+        sockets.set(ws, entry);
         // Admitted on the queued bytes alone: the hello's snapshots are not bounded, and a hello that
         // could never be admitted would have its client reconnect forever.
         send(ws, hello);

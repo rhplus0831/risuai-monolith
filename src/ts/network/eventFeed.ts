@@ -13,7 +13,7 @@ import { get, readonly, writable } from "svelte/store";
 import { noteGenerationFrame, replaceGenerations, resetGenerationProgress } from "../process/generationProgress.svelte";
 import { generationClientId } from "./generationJobs";
 import { onWithheldChange } from "../plugins/devicePlugins";
-import { EVENT_FEED_PATH, type EventFeedFrame } from "../../../shared/events.ts";
+import { EVENT_FEED_PATH, type EventFeedClientMessage, type EventFeedFrame } from "../../../shared/events.ts";
 import { revisionDigest, type ChangeSet, type ResourceRevisionListing } from "../../../shared/resources.ts";
 import {
     epochMismatch,
@@ -51,7 +51,9 @@ import {
  * replay matching that digest can replace the whole listing read. The map tracks advertised
  * revisions independently of held records and overlays changes received during either read, after
  * the hello-time listing has reached reconciliation and memory fences. Every connection signs a
- * fresh JWT (they live five minutes). A `hello` or `epoch` frame of another epoch means a restore replaced the data: the
+ * fresh JWT (they live five minutes), and an open connection refreshes authorization in band before
+ * expiry (`AUTH_REFRESH_MS`, also checked on incoming frames) so live sockets keep their presence
+ * without reconnecting. A `hello` or `epoch` frame of another epoch means a restore replaced the data: the
  * save loop halts and the page reloads; `change`, `handoff`, `generation`, and `memoryTask` frames of another epoch are
  * ignored. A `change` frame's refs are dispatched before its generation locks (`streaming`) go to
  * `src/ts/storage/chatStore.svelte.ts` (`noteRemoteStreaming`), so a fitting `begin` patch puts the
@@ -63,7 +65,8 @@ import {
  * which reads the result over HTTP and reconciles waiting commands after each same-epoch hello.
  * Hello and `clients` replace presence there. The tab registers immediately after a same-epoch hello or a
  * change to its worker preference, host mode or withheld plugins. Name edits wait for 250 ms of quiet.
- * Retiring a connection or an epoch mismatch clears presence.
+ * Retiring a connection or an epoch mismatch clears presence, except an immediate `resumeReconnect`
+ * replacement keeps `feedConnected` and `connectedClients` until the new connection's `hello` or failure.
  *
  * One connection is current at a time (`generation`). A connection that has not opened within 10 s
  * (authentication included) or that has had no frame for 45 s while the page is visible is
@@ -85,6 +88,12 @@ import {
  */
 
 const MAX_BACKOFF_MS = 30_000;
+/**
+ * How long after signing a feed JWT (five minutes in `serverAuth.ts`) an open connection
+ * refreshes authorization in band, leaving two minutes for timer throttling or a retry.
+ */
+export const AUTH_REFRESH_MS = 3 * 60_000;
+const AUTH_REFRESH_RETRY_MS = 30_000;
 /**
  * How long a connection's replay and fallback listing together may take. Heartbeats keep a socket
  * alive while its HTTP read is stuck, so reconciliation has its own bound: past it the read is
@@ -114,10 +123,75 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let connectedSocket: WebSocket | null = null;
 let connectedGeneration = -1;
 const connected = writable(false);
-/** True after the current connection's same-epoch hello, until it retires or loses its registration. */
+/**
+ * True after a same-epoch hello, retained across an immediate `resumeReconnect` replacement until
+ * the new connection's hello arrives or the attempt ends.
+ */
 export const feedConnected = readonly(connected);
 
 let nameTimer: ReturnType<typeof setTimeout> | undefined;
+let authTimer: ReturnType<typeof setTimeout> | undefined;
+let nextAuthRefreshAt = Infinity;
+let tokenSignedAt = 0;
+let refreshingAuth = false;
+
+function scheduleAuthRefresh(gen: number, ws: WebSocket, delayMs: number) {
+    clearTimeout(authTimer);
+    authTimer = undefined;
+    if (gen !== generation || socket !== ws || ws.readyState !== 1 || stopped) {
+        nextAuthRefreshAt = Infinity;
+        return;
+    }
+    const delay = Math.max(0, delayMs);
+    nextAuthRefreshAt = livenessClock.now() + delay;
+    authTimer = setTimeout(() => {
+        authTimer = undefined;
+        void refreshAuth(gen, ws);
+    }, delay);
+}
+
+async function refreshAuth(gen: number, ws: WebSocket) {
+    if (
+        refreshingAuth ||
+        gen !== generation ||
+        connectedGeneration !== gen ||
+        socket !== ws ||
+        ws.readyState !== 1 ||
+        stopped
+    ) {
+        return;
+    }
+    clearTimeout(authTimer);
+    authTimer = undefined;
+    refreshingAuth = true;
+    const signedAt = livenessClock.now();
+    let token: string;
+    try {
+        token = await getNodeServerProxyAuth();
+    } catch (error) {
+        if (gen !== generation) {
+            return;
+        }
+        refreshingAuth = false;
+        console.error("[Live updates]", error);
+        if (connectedGeneration === gen && socket === ws && ws.readyState === 1 && !stopped) {
+            scheduleAuthRefresh(gen, ws, AUTH_REFRESH_RETRY_MS);
+        }
+        return;
+    }
+    if (gen !== generation) {
+        return;
+    }
+    refreshingAuth = false;
+    if (connectedGeneration !== gen || socket !== ws || ws.readyState !== 1 || stopped) {
+        return;
+    }
+    tokenSignedAt = signedAt;
+    const text = JSON.stringify({ type: "auth", token } satisfies EventFeedClientMessage);
+    ws.send(text);
+    meterSocketFrame("feed", "up", "auth", text);
+    scheduleAuthRefresh(gen, ws, tokenSignedAt + AUTH_REFRESH_MS - livenessClock.now());
+}
 
 function registerClient() {
     // Every registration carries the latest name, even if a preference changed while typing.
@@ -230,6 +304,10 @@ function revisionListing(epoch: string, rows: RevisionMap): ResourceRevisionList
 
 function clearAdvertised() {
     clearTimeout(nameTimer);
+    clearTimeout(authTimer);
+    authTimer = undefined;
+    nextAuthRefreshAt = Infinity;
+    refreshingAuth = false;
     advertised = null;
     heldCursor = null;
     listingOverlay = null;
@@ -292,9 +370,15 @@ function settleHelloWaiters() {
  * Ends the current connection's attempt without closing anything: its late results do nothing,
  * except that an epoch-mismatch error of its read still resets memory tasks, generation progress, and the advertised map.
  */
-function retire() {
+function retire(keepPresence = false) {
     clearTimeout(nameTimer);
-    connected.set(false);
+    clearTimeout(authTimer);
+    authTimer = undefined;
+    nextAuthRefreshAt = Infinity;
+    refreshingAuth = false;
+    if (!keepPresence) {
+        connected.set(false);
+    }
     rerollInPlace = false;
     helloPending = false;
     generation += 1;
@@ -303,7 +387,9 @@ function retire() {
     liveness = null;
     socket = null;
     resetGenerationProgress();
-    replaceConnectedClients([]);
+    if (!keepPresence) {
+        replaceConnectedClients([]);
+    }
 }
 
 /**
@@ -352,7 +438,7 @@ function resumeReconnect() {
         return;
     }
     recordClientEvent({ kind: "feed", phase: "resumeReconnect", attempt });
-    void connect();
+    void connect(true);
 }
 
 /**
@@ -516,6 +602,7 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
             connectedGeneration = gen;
             connected.set(true);
             registerClient();
+            scheduleAuthRefresh(gen, ws, tokenSignedAt + AUTH_REFRESH_MS - livenessClock.now());
             reconcileRemoteSends(frame.epoch);
             void reconcile(gen, ws, hello, frame.digest, frame.cursor, connectAttempt);
             return;
@@ -572,12 +659,13 @@ function receive(gen: number, ws: WebSocket, frame: EventFeedFrame, connectAttem
  * opened within the connect timeout (authentication included) or goes silent while open is
  * abandoned.
  */
-async function connect() {
+async function connect(keepPresence = false) {
     if (stopped) {
         return;
     }
     const previous = socket;
-    retire();
+    const preservePresence = keepPresence && get(connected);
+    retire(preservePresence);
     helloPending = true;
     const gen = generation;
     if (retryTimer) {
@@ -593,6 +681,7 @@ async function connect() {
     });
     liveness = watch;
     let token: string;
+    const signedAt = livenessClock.now();
     try {
         token = await getNodeServerProxyAuth();
     } catch (error) {
@@ -608,6 +697,7 @@ async function connect() {
     if (gen !== generation || stopped) {
         return;
     }
+    tokenSignedAt = signedAt;
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     let ws: WebSocket;
     try {
@@ -633,6 +723,9 @@ async function connect() {
         }
         watch.frame();
         lastFrame = livenessClock.now();
+        if (!refreshingAuth && connectedGeneration === gen && ws.readyState === 1 && lastFrame >= nextAuthRefreshAt) {
+            void refreshAuth(gen, ws);
+        }
         const text = String(event.data);
         let frame: unknown;
         try {

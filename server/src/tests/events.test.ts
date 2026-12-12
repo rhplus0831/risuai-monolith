@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { webcrypto } from "node:crypto";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 import { Duplex } from "node:stream";
@@ -597,6 +598,88 @@ describe("the live-update socket on the server", () => {
         expect(await client.closed).toBe(1000);
         expect(await frameAt(await open(), 0)).toMatchObject({ type: "hello", clients: [] });
         expectShutdownCloses(sockets, 2); // The observer and the fresh connection.
+    });
+
+    it("advances a live feed's verified deadline on an in-band auth message and ignores earlier, invalid, or late refreshes", async () => {
+        await listen();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        vi.setSystemTime(new Date("2026-11-10T12:00:00Z"));
+
+        const pendingVerifications = new Set<Promise<unknown>>();
+        const realVerify = webcrypto.subtle.verify.bind(webcrypto.subtle);
+        const verifySpy = vi.spyOn(webcrypto.subtle, "verify").mockImplementation((...args) => {
+            const result = realVerify(...args);
+            pendingVerifications.add(result);
+            void result.finally(() => pendingVerifications.delete(result));
+            return result;
+        });
+        const settleAuth = async (target: Client) => {
+            await delivered(target);
+            while (pendingVerifications.size > 0) {
+                await Promise.all([...pendingVerifications]);
+            }
+            await new Promise<void>((resolve) => setImmediate(resolve));
+        };
+
+        try {
+            const initialExp = Date.now() / 1000 + 2;
+            const laterExp = Date.now() / 1000 + 6;
+            const client = await open("", { "risu-auth": await signer.jwt({ exp: initialExp }) });
+            const observer = await open();
+            await Promise.all([frameAt(client, 0), frameAt(observer, 0)]);
+            const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+            client.ws.send(JSON.stringify({ type: "register", ...desk }));
+            expect(await frameAt(observer, 1)).toEqual({ type: "clients", clients: [desk] });
+
+            // Advance the deadline before initial expiry; past initialExp the socket and presence stay live.
+            client.ws.send(JSON.stringify({ type: "auth", token: await signer.jwt({ exp: laterExp }) }));
+            await settleAuth(client);
+
+            const sockets = server.context.eventSockets;
+            vi.advanceTimersByTime(2_500);
+            expect(sockets.isHost("desk")).toBe(true);
+            expect(client.ws.readyState).toBe(WsClient.OPEN);
+            await delivered(observer);
+            expect(observer.frames).toHaveLength(2);
+
+            // Replaying an earlier/equal deadline or sending an invalid/expired token does not extend laterExp.
+            for (const token of [
+                await signer.jwt({ exp: laterExp - 1 }),
+                await signer.jwt({ exp: laterExp }),
+                await signer.jwt({ exp: Date.now() / 1000 - 1 }),
+                "not-a-jwt",
+            ]) {
+                client.ws.send(JSON.stringify({ type: "auth", token }));
+            }
+            await settleAuth(client);
+
+            vi.advanceTimersByTime(3_499);
+            expect(sockets.isHost("desk")).toBe(true);
+            vi.advanceTimersByTime(1);
+            expect(sockets.isHost("desk")).toBe(false);
+            expect(await frameAt(observer, 2)).toEqual({ type: "clients", clients: [] });
+            expect(await client.closed).toBe(1000);
+
+            // An auth message arriving at/after expiry (before a delayed timer fires) cannot resurrect presence.
+            const lateExp = Date.now() / 1000 + 2;
+            const lateClient = await open("", { "risu-auth": await signer.jwt({ exp: lateExp }) });
+            await frameAt(lateClient, 0);
+            const tablet = { clientId: "tablet", name: "Tablet", worker: false, host: true };
+            lateClient.ws.send(JSON.stringify({ type: "register", ...tablet }));
+            expect(await frameAt(observer, 3)).toEqual({ type: "clients", clients: [tablet] });
+            const extendedExp = lateExp + 10;
+            vi.setSystemTime(new Date(lateExp * 1000));
+            expect(sockets.isHost("tablet")).toBe(false);
+            lateClient.ws.send(JSON.stringify({ type: "auth", token: await signer.jwt({ exp: extendedExp }) }));
+            await settleAuth(lateClient);
+            expect(sockets.isHost("tablet")).toBe(false);
+            vi.advanceTimersByTime(2_000);
+            expect(await lateClient.closed).toBe(1000);
+            expect(await frameAt(observer, 4)).toEqual({ type: "clients", clients: [] });
+            expectShutdownCloses(sockets, 1); // Only the observer remains.
+        } finally {
+            verifySpy.mockRestore();
+        }
     });
 
     it("keeps reconnect digests stable until a commit while sampling live hello presence", async () => {
