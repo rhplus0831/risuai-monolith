@@ -52,12 +52,10 @@ export const promptSettingsItems: SettingItem[] = [
         bindKey: "showPromptComparison",
         keywords: ["prompt", "comparison"],
     },
-    // In a collapsible section, so without its own accordion.
     {
         type: "custom",
         id: "adv.banChar",
         componentId: "BanCharacterSetSettings",
-        componentProps: { noAccordion: true },
     },
 ];
 

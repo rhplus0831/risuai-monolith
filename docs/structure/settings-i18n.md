@@ -304,8 +304,8 @@ Pages live in `src/lib/Setting/Pages/`.
 - A moved item's definition moves to its new page's data file (its leaf array), keeping its id, and leaves its old leaf
   array, so it disappears from its old page by itself.
 - Build sections with `itemsById` from the leaf arrays in `getFullSettingsData`. See `SettingSection` for which sections
-  collapse. A custom component with its own accordion, such as `BanCharacterSetSettings` or `CustomModelsSettings`,
-  takes `componentProps: { noAccordion: true }` in a collapsible section.
+  collapse. In a collapsible section, `CustomModelsSettings` takes `componentProps: { noAccordion: true }` and
+  `BanCharacterSetSettings` renders the toggles directly.
 - Keep a conditional item with the item its condition reads. A page-wide gate such as `translator` or `translatorType`
   can span sections, including Translation's Behavior and Cache.
 - See `getSettingValue` and `setSettingValue` in `src/ts/setting/utils.ts` for read and write precedence.

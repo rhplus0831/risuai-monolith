@@ -327,9 +327,8 @@ describe("settings page sections", () => {
             expect(section.collapsible, section.id).toBe(true);
             expect(section.descriptionKey, section.id).toBeDefined();
         }
-        for (const id of ["adv.customModels", "adv.banChar"]) {
-            expect(catalog.find((item) => item.id === id)!.componentProps, id).toEqual({ noAccordion: true });
-        }
+        expect(catalog.find((item) => item.id === "adv.customModels")!.componentProps).toEqual({ noAccordion: true });
+        expect(catalog.find((item) => item.id === "adv.banChar")!.componentProps).toBeUndefined();
     });
 
     it("omits Hide API Keys from Advanced settings and the search catalog", () => {

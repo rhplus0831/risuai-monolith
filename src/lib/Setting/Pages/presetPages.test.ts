@@ -68,6 +68,7 @@ import {
 import ModelProfilesSettings from "./ModelProfilesSettings.svelte";
 import ModelSettings from "./ModelSettings.svelte";
 import PromptPresetSettings from "./PromptPresetSettings.svelte";
+import BanCharacterSetSettings from "./Advanced/BanCharacterSetSettings.svelte";
 import CustomModelsSettings from "./Advanced/CustomModelsSettings.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -100,7 +101,11 @@ function checkFlagEdits(page: HTMLElement, readFlags: () => number[]) {
 
 function render(
     component:
-        typeof ModelSettings | typeof PromptPresetSettings | typeof ModelProfilesSettings | typeof CustomModelsSettings,
+        | typeof ModelSettings
+        | typeof PromptPresetSettings
+        | typeof ModelProfilesSettings
+        | typeof CustomModelsSettings
+        | typeof BanCharacterSetSettings,
 ) {
     const target = document.createElement("div");
     document.body.appendChild(target);
@@ -561,6 +566,17 @@ describe("the Connections tab", () => {
         expect(settings.modelProfiles.map((profile) => profile.id)).toEqual(["echo", "spare"]);
         expect(settings.translatorPresets.items).toHaveLength(4);
     });
+});
+
+it("renders the character set toggles directly in the prompt section", () => {
+    settings.providers.banCharacterset = [];
+    const page = render(BanCharacterSetSettings);
+    expect(page.textContent).toContain(language.banCharacterset);
+    const latin = [...page.querySelectorAll("button")].find((button) => button.textContent?.includes("(ABC)"));
+    expect(latin).toBeDefined();
+    latin!.click();
+    flushSync();
+    expect(settings.providers.banCharacterset).toEqual(["Latn"]);
 });
 
 describe("custom model definitions", () => {

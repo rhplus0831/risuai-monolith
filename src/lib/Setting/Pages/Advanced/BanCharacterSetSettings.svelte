@@ -2,7 +2,6 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
-    import Accordion from "src/lib/UI/Accordion.svelte";
 
     const characterSets = [
         "Latn",
@@ -45,16 +44,10 @@
         Grek: "ΑΒΓ",
         Hebr: "אבג",
     };
-
-    let {
-        noAccordion,
-    }: {
-        /** Render the label and buttons in place, for a collapsible settings section (no nested accordion). */
-        noAccordion?: boolean;
-    } = $props();
 </script>
 
-{#snippet mainBody()}
+<span class="text-textcolor mt-4">{language.banCharacterset}</span>
+<div class="flex flex-col mt-2">
     {#each characterSets as set}
         <Button
             styled={settings.providers.banCharacterset.includes(set) ? "primary" : "outlined"}
@@ -73,15 +66,4 @@
             ]})
         </Button>
     {/each}
-{/snippet}
-
-{#if noAccordion}
-    <span class="text-textcolor mt-4">{language.banCharacterset}</span>
-    <div class="flex flex-col mt-2">
-        {@render mainBody()}
-    </div>
-{:else}
-    <Accordion styled name={language.banCharacterset}>
-        {@render mainBody()}
-    </Accordion>
-{/if}
+</div>
