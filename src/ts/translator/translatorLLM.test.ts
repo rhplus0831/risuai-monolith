@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { translatorPipelineSignature } from "../../../shared/translation/pipeline.ts";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
@@ -84,12 +84,15 @@ import { auxFetchJson } from "src/ts/network/auxFetch";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
 import { assembleChats, chatEntry, seedChats, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
-import { settings } from "src/ts/storage/settingsViews.svelte";
+import { activePreset, settings } from "src/ts/storage/settingsViews.svelte";
+import { resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
+import * as resources from "src/ts/storage/resourceClient";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
 import { beginLocalSend } from "src/ts/process/localSends";
 import {
+    applyEdittransToStoredTranslation,
     exportLLMCacheAsJSON,
     getCurrentTranslatorPreset,
     getLLMCache,
@@ -623,6 +626,7 @@ describe("the preset per call", () => {
                     name: "C",
                     firstMessage: "Hello",
                     chatPage: 0,
+                    versions: [{ id: "version" }],
                     customscript: [],
                     emotionImages: [],
                     additionalAssets: [],
@@ -652,6 +656,32 @@ describe("the preset per call", () => {
         selectCharacter("c");
         selectChat("c", "k");
     }
+
+    it.each([true, false])(
+        "ignores the row's fallback card while pinned (snapshot available=%s)",
+        async (available) => {
+            selectChatWith({ characterVersionId: "version" });
+            const rule = (out: string) => ({ type: "edittrans", comment: "", in: "Text", out });
+            activePreset.regex = [{ ...rule("Text"), in: "Original" }];
+            const row = { type: "simple" as const, chaId: "c", customscript: [rule("Head")] };
+            const data = { id: "version", characterId: "c", card: { customscript: [rule("Snapshot")] } };
+            const read = vi.spyOn(resources, "readRefs").mockResolvedValue({
+                epoch: "e",
+                items: available ? [{ kind: "characterVersions", id: "version", revision: "r1", data }] : [],
+            });
+            onTestFinished(() => {
+                read.mockRestore();
+                resetCharacterVersions();
+            });
+
+            const stored = () => applyEdittransToStoredTranslation("Original", row, 0, null);
+            expect.soft(stored()).toBe("Text");
+            succeed("Draft", "Original");
+            const expected = available ? "Snapshot" : "Text";
+            expect.soft(await translateHTML("Input", false, row, 0)).toBe(expected);
+            expect(stored()).toBe(expected);
+        },
+    );
 
     it("translates with the selected chat's preset, with the global one at home or for a chat without its own, and with the global one under globalPreset", async () => {
         const atHome = llmTranslationCacheKey("Hello");

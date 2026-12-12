@@ -150,9 +150,9 @@ describe("applyEdittransRegex", () => {
 
 // A shown stored translation takes the `edittrans` scripts before Markdown, as the
 // `translateBeforeHTMLFormatting` rendered path applies them to its translated text, with the same
-// character resolution (`translateHTML`'s `alwaysExistChar`).
+// character resolution (`translationScriptCharacter`).
 describe("applyEdittransToStoredTranslation", () => {
-    it("applies the preset's edittrans scripts to the stored translation with the character argument as the always-existing character", () => {
+    it("applies the preset's edittrans scripts to the stored translation", () => {
         activePreset.regex = [
             script({ in: "world", out: "there" }),
             script({ in: "hello", out: "bye", type: "editdisplay" }),

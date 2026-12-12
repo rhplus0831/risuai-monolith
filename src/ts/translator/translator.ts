@@ -5,6 +5,7 @@ import { hasRegexFields } from "../../../shared/scripts/regexRows.ts";
 import { getModelInfoForMode } from "../model/modellist";
 import { type AnyClientCharacter } from "../storage/characterStore.svelte";
 import {
+    chatVersionPin,
     resolvedEffectiveCharacterNow,
     resolveEffectiveCharacter,
     settledEffectiveCharacter,
@@ -741,7 +742,7 @@ export async function translateHTML(
         signal?.throwIfAborted();
     }
     // An export has no row speaker. Its combined paragraphs run editdisplay on the chat owner.
-    const scriptCharacter = typeof charArg === "string" ? translationCharacter(cardRef) : charArg;
+    const scriptCharacter = translationScriptCharacter(charArg, cardRef);
     // Use the same LLM context for the cache lookup and any subsequent translation.
     const llmContext =
         settings.memoryTranslateMedia.translatorType === "llm"
@@ -990,6 +991,15 @@ interface LLMTranslationContext {
  */
 function translationCharacter(ref?: ChatRef | null): AnyClientCharacter | undefined {
     return settledEffectiveCharacter(ref ?? undefined);
+}
+
+// A row may still carry the head it displayed while the snapshot was loading. Resolve a
+// pinned owner's scripts from the same settled card as the note, preserving other speakers.
+function translationScriptCharacter(charArg: simpleCharacterArgument | string, ref: ChatRef | null) {
+    if (typeof charArg === "string" || (ref && ref.chaId === charArg?.chaId && chatVersionPin(ref) !== undefined)) {
+        return translationCharacter(ref);
+    }
+    return charArg;
 }
 
 function translatorNote(ref?: ChatRef | null): string {
@@ -1378,8 +1388,8 @@ export function applyEdittransToStoredTranslation(
     if (charArg === "") {
         return text;
     }
-    const alwaysExistChar = typeof charArg === "string" ? translationCharacter(transform?.chatRef) : charArg;
-    return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, transform);
+    const scriptCharacter = translationScriptCharacter(charArg, transform?.chatRef ?? currentChatRef());
+    return applyEdittransRegex(text, charArg, scriptCharacter, chatID, transform);
 }
 
 /**
@@ -1390,7 +1400,7 @@ export function applyEdittransToStoredTranslation(
 export function applyEdittransRegex(
     text: string,
     charArg: simpleCharacterArgument | string,
-    alwaysExistChar: AnyClientCharacter | simpleCharacterArgument,
+    scriptCharacter: AnyClientCharacter | simpleCharacterArgument | undefined,
     chatID = -1,
     transform?: CapturedTransform | null,
 ): string {
@@ -1401,7 +1411,7 @@ export function applyEdittransRegex(
         ? ((readPresetFieldOf(transform.context, "presetRegex") as customscript[] | undefined) ?? [])
         : (activePreset.regex ?? []);
     let scripts: customscript[] = [];
-    scripts = presetRegex.concat(getModuleRegexScripts(chatRef) ?? []).concat(alwaysExistChar?.customscript ?? []);
+    scripts = presetRegex.concat(getModuleRegexScripts(chatRef) ?? []).concat(scriptCharacter?.customscript ?? []);
 
     const parsedScripts: pEdittransScript[] = [];
     let orderChanged = false;
