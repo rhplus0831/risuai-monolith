@@ -66,8 +66,9 @@ text.
    requires `ooc: true`, then sends `requestChatData` with the captured chat owner and `tools: []`. See
    [server generation](server-generation.md#prompt-job-execution).
 4. Both paths release the tab's local send slot before `readAnswer`, so the main chat can send while the answer streams.
-   `savePartial` saves each chunk to `localStorage`. Stop or a reload marks the partial text as stopped. A failure
-   leaves the text visible with its error. An unanswered exchange in the current segment can be retried.
+   The panel sees each chunk. `savePartial` journals the first chunk immediately and the latest change every 250 ms,
+   flushing on pagehide, Stop and stream completion or failure. Stop or a reload marks the partial text as stopped. A
+   failure leaves the text visible with its error. An unanswered exchange in the current segment can be retried.
 5. The tab merges with `ifOocUnanswered` and holds the pin and answer through a scoped flush. A refused, discarded,
    unconfirmed, or superseded save reports `saveFailed` and retains the streamed text. See the server's conditional
    merge and reread rules under [map merges](chat-store.md#map-merges).

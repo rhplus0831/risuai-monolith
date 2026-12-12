@@ -49,7 +49,7 @@ import { auxRequestRefusal } from "../plugins/devicePlugins";
  * picks, and panel readers. Only segments and exchanges are persisted, through chat metadata.
  * Each question pins its captured chat through its final write. The server assembles the prompt
  * and streams the answer directly when no tab provider or hook needs the prompt.
- * Partial text is journaled in browser storage on each chunk and cleared after the answer is stored.
+ * Partial text is periodically journaled in browser storage and cleared after the answer is stored.
  */
 
 export type OocErrorKind =
@@ -309,8 +309,10 @@ async function runQuestion(
     if (retryId) clearPartial(ref, retryId);
     state.streamingText = "";
     state.streamingExchangeId = retryId ?? null;
+    const epoch = getResourceEpoch();
     flight.persist = () => {
-        if (sameChat(ref, owner) && flights.get(key) === flight) savePartial(ref, state);
+        if (epoch === getResourceEpoch() && sameChat(ref, owner) && flights.get(key) === flight)
+            savePartial(ref, state);
     };
     const release = pinChat(ref);
     try {
@@ -548,6 +550,23 @@ async function readAnswer(response: requestDataResponse, state: OocSessionState,
     const reader = response.result.getReader();
     flight.reader = reader;
     let answer = "";
+    // Each chunk is the entire answer so far. Save the first immediately, then only the latest
+    // snapshot each interval. Flush a final change before releasing the stream, even on failure.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = false;
+    const flush = () => {
+        if (!pending) return;
+        pending = false;
+        flight.persist?.();
+    };
+    const checkpoint = () => {
+        timer = undefined;
+        if (!pending) return;
+        flush();
+        timer = setTimeout(checkpoint, 250);
+    };
+    window.addEventListener("pagehide", flush);
+    flight.controller.signal.addEventListener("abort", flush);
     try {
         if (flight.controller.signal.aborted) void reader.cancel().catch(() => {});
         while (!flight.controller.signal.aborted) {
@@ -556,10 +575,15 @@ async function readAnswer(response: requestDataResponse, state: OocSessionState,
             // Legacy providers also send plain strings, despite the stream's declared object type.
             answer = typeof value === "string" ? value : (value[Object.keys(value)[0]] ?? "");
             state.streamingText = answer;
-            flight.persist?.();
+            pending = true;
+            if (timer === undefined) checkpoint();
         }
         return answer;
     } finally {
+        clearTimeout(timer);
+        window.removeEventListener("pagehide", flush);
+        flight.controller.signal.removeEventListener("abort", flush);
+        flush();
         flight.reader = undefined;
         reader.releaseLock();
     }

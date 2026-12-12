@@ -915,6 +915,7 @@ describe("server OOC transport", () => {
         const run = m.ooc.askOoc(ref, "Why was the door locked?");
         send({ type: "accepted", id: "request" });
         send({ type: "streaming" });
+        send({ type: "chunk", set: { "0": "The" } });
         send({ type: "chunk", set: { "0": partial } });
         await settle();
         const id = onlyExchange().id;
@@ -1099,16 +1100,46 @@ describe("OOC answer recovery", () => {
         },
     );
 
+    it("coalesces burst writes while showing every update and flushes on pagehide and stop", async () => {
+        const stream = streamAnswer();
+        const run = m.ooc.askOoc(ref, "Question");
+        await settle();
+        const storage = vi.spyOn(localStorage, "setItem");
+        const writes = () => storage.mock.calls.filter(([key]) => key.startsWith("risu:ooc-partial:"));
+        const savedText = () => JSON.parse(localStorage.getItem(partialDrafts()[0])!).text;
+        for (let length = 1; length <= 100; length++) stream.controller.enqueue({ "0": "x".repeat(length) });
+        await settle();
+        expect(m.ooc.readOocState(ref).streamingText).toBe("x".repeat(100));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(savedText()).toBe("x".repeat(100));
+        expect.soft(writes().length).toBe(2);
+        expect.soft(writes().reduce((sum, [, value]) => sum + JSON.parse(value).text.length, 0)).toBe(101);
+
+        stream.controller.enqueue({ "0": "Before reload" });
+        await settle();
+        window.dispatchEvent(new Event("pagehide"));
+        expect(savedText()).toBe("Before reload");
+        stream.controller.enqueue({ "0": "Before stop" });
+        await settle();
+        m.ooc.stopOoc(ref);
+        await run;
+        expect(savedText()).toBe("Before stop");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(writes().length).toBe(4);
+    });
+
     it("clears the streaming journal when the complete answer commits", async () => {
         const stream = streamAnswer();
         const run = m.ooc.askOoc(ref, "Question");
         await settle();
+        stream.controller.enqueue({ "0": "Complete" });
         stream.controller.enqueue({ "0": "Complete answer" });
         await settle();
         expect(partialDrafts()).toHaveLength(1);
         stream.controller.close();
         expect(await run).toMatchObject({ status: "done" });
         expect(onlyExchange().answer).toBe("Complete answer");
+        await vi.advanceTimersByTimeAsync(500);
         expect(partialDrafts()).toEqual([]);
     });
 });
