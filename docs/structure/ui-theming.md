@@ -194,6 +194,9 @@ Look for component contracts in their `<script>` headers and module contracts in
   sees begin records the prompt's inputs for that chat (last ten rows, character and persona names, bound prompt and
   submodel) in module state that outlives a remount. At the end, unchanged inputs keep the stored list with no write or
   request; changed ones clear it and request. A reservation without that record clears at its start.
+- Both suggestion prompt formats omit paired `<Thoughts>` blocks while retaining the original rows for comparison.
+  `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries change, the
+  strip translates the options separately. Each button sends the original text.
 - A suggestion answer survives a stored translation or memory save when the prompt inputs and stored list still match.
   For a detached tail, a revision change requires a fresh [row read](chat-store.md#selection). Switching chats cancels
   the request and queues it for the same owner across remounts. Returning to an empty list consumes the request once.

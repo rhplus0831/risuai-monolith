@@ -146,6 +146,8 @@
     import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
+    import { removeThoughtsBlocks } from "../../../shared/llm/responseChecks.ts";
+    import { isProtectedTranslationLine } from "../../../shared/translation/pipeline.ts";
     import { parseRevisionToken } from "../../../shared/resources.ts";
     import {
         heldChatRevision,
@@ -322,30 +324,26 @@
                 activePreset.autoSuggestPrompt && activePreset.autoSuggestPrompt.length > 0
                     ? activePreset.autoSuggestPrompt
                     : defaultAutoSuggestPrompt;
-            let promptbody: OpenAIChat[] = [
-                {
-                    role: "system",
-                    content: replacePlaceholders(prompt, requestChar.name),
-                },
-                {
+            const promptbody: OpenAIChat[] = [
+                { role: "system", content: replacePlaceholders(prompt, requestChar.name) },
+            ];
+            if (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) {
+                for (const { role, data } of lastMessages) {
+                    promptbody.push({
+                        role: role === "user" ? "user" : "assistant",
+                        content: removeThoughtsBlocks(data),
+                    });
+                }
+            } else {
+                promptbody.push({
                     role: "user",
                     content: lastMessages
-                        .map((b) => (b.role === "char" ? requestChar.name : getUserName()) + ":" + b.data)
-                        .reduce((a, b) => a + "," + b),
-                },
-            ];
-
-            if (subModel === "textgen_webui" || subModel === "mancer" || subModel.startsWith("local_")) {
-                promptbody = [
-                    {
-                        role: "system",
-                        content: replacePlaceholders(prompt, requestChar.name),
-                    },
-                    ...lastMessages.map(({ role, data }) => ({
-                        role: role === "user" ? ("user" as const) : ("assistant" as const),
-                        content: data,
-                    })),
-                ];
+                        .map(
+                            ({ role, data }) =>
+                                (role === "char" ? requestChar.name : getUserName()) + ":" + removeThoughtsBlocks(data),
+                        )
+                        .join(","),
+                });
             }
 
             const rq2 = await requestChatData(
@@ -506,6 +504,19 @@
         });
     });
 
+    // Keep the rendered translator's 5,000-character bound. Number the lines so we can
+    // reject a reordered answer, and leave asset lines for the provider's usual protection.
+    function suggestionBatch(messages: string[]) {
+        if (messages.length < 2) return;
+        let batch = "";
+        for (const [i, text] of messages.entries()) {
+            if (!text.trim() || /[\r\n]/.test(text) || isProtectedTranslationLine(text)) return;
+            batch += `${i ? "\n" : ""}[${i + 1}] ${text}`;
+            if (batch.length > 5000) return;
+        }
+        return batch;
+    }
+
     let translationRun = 0;
     const translateSuggest = async (toggle: boolean, messages: readonly string[] | undefined) => {
         const run = ++translationRun;
@@ -519,6 +530,24 @@
         suggestMessagesTranslated = [];
         if (!toggle || snapshot.length === 0 || chatKey === null) return;
 
+        const batch = suggestionBatch(snapshot);
+        if (batch) {
+            const result = await translate(batch, false);
+            if (!isCurrent()) return;
+            const labels = result
+                .trim()
+                .split(/\r?\n/)
+                .map((line, i) => {
+                    const prefix = `[${i + 1}]`;
+                    return line.startsWith(prefix) ? line.slice(prefix.length).trim() : "";
+                });
+            if (labels.length === snapshot.length && labels.every(Boolean)) {
+                suggestMessagesTranslated = labels;
+                return;
+            }
+        }
+
+        // Never pair an ambiguous translated label with a send button.
         const translated: string[] = [];
         for (const message of snapshot) {
             const result = await translate(message, false);

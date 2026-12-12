@@ -106,8 +106,8 @@ function select(ref: ChatRef) {
     selectChat(ref.chaId, ref.chatId);
     flushSync();
 }
-function open() {
-    mounted.push(mount(Suggestion, { target, props: { send: vi.fn(), messageInput: vi.fn() } }));
+function open(messageInput = vi.fn()) {
+    mounted.push(mount(Suggestion, { target, props: { send: vi.fn(), messageInput } }));
     flushSync();
 }
 /** Answers the request at `index` and lets its result land. */
@@ -175,31 +175,65 @@ describe("suggestion translation ownership", () => {
     const labels = () =>
         [...target.querySelectorAll("button")].map((button) => button.textContent?.trim()).filter(Boolean);
 
+    it("translates the five default options together and keeps each label with its suggestion", async () => {
+        const messages = ["One", "Two", "Three", "Four", "Five"];
+        settings.memoryTranslateMedia.translator = "en";
+        vi.mocked(translate).mockImplementation(async (text) => text.toUpperCase().replaceAll("\n", "\r\n"));
+        setChatMeta(chatK, { suggestMessages: messages, autoTranslate: true });
+        const input = vi.fn();
+        open(input);
+        await settle();
+        expect(labels()).toEqual(messages.map((text) => text.toUpperCase()));
+        expect(translate).toHaveBeenCalledTimes(1);
+        expect(stored(chatK)).toEqual(messages);
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === "FOUR")!.click();
+        expect(input).toHaveBeenCalledWith("Four");
+    });
+
+    it.each([
+        ["protected", "{{img::icon}}"],
+        ["multiline", "two\nlines"],
+        ["oversized", "x".repeat(5000)],
+    ])("keeps a %s suggestion intact", async (_kind, text) => {
+        settings.memoryTranslateMedia.translator = "en";
+        setChatMeta(chatK, { suggestMessages: ["First", text], autoTranslate: true });
+        open();
+        await settle();
+        expect(vi.mocked(translate).mock.calls).toEqual([
+            ["First", false],
+            [text, false],
+        ]);
+    });
+
     it("keeps a previous chat's pending translation out of the selected chat's labels", async () => {
-        const resolve = translations(["A first", "A second", "B first", "B second"]);
+        const first = "[1] A first\n[2] A second";
+        const second = "[1] B first\n[2] B second";
+        const resolve = translations([first, second]);
         setChatMeta(chatK, { suggestMessages: ["A first", "A second"], autoTranslate: true });
         setChatMeta(chatN, { suggestMessages: ["B first", "B second"], autoTranslate: true });
         open();
         await settle();
-        expect(translate).toHaveBeenCalledWith("A first", false);
+        expect(translate).toHaveBeenCalledWith(first, false);
 
         select(chatN);
         await settle();
         expect(labels()).toEqual(["B first", "B second"]);
-        resolve("A first", "Translated A first");
-        resolve("A second", "Translated A second");
+        resolve(first, "[1] Translated A first\n[2] Translated A second");
         await settle();
         expect(labels()).toEqual(["B first", "B second"]);
-        resolve("B first", "Translated B first");
-        resolve("B second", "Translated B second");
+        resolve(second, "[1] Translated B first\n[2] Translated B second");
         await settle();
         expect(labels()).toEqual(["Translated B first", "Translated B second"]);
     });
 
     it("lets a replacement suggestion list supersede its pending translation without mixing lists", async () => {
-        const resolve = translations(["Old first", "Old second", "New first", "New second"]);
+        const previous = "[1] Old first\n[2] Old second";
+        const next = "[1] New first\n[2] New second";
+        const resolve = translations([previous, "Old first", "Old second", next]);
         setChatMeta(chatK, { suggestMessages: ["Old first", "Old second"], autoTranslate: true });
         open();
+        await settle();
+        resolve(previous, "[2] Translated old second\n[1] Translated old first");
         await settle();
         resolve("Old first", "Translated old first");
         await settle();
@@ -208,8 +242,7 @@ describe("suggestion translation ownership", () => {
         setChatMeta(chatK, { suggestMessages: ["New first", "New second"] });
         flushSync();
         await settle();
-        resolve("New first", "Translated new first");
-        resolve("New second", "Translated new second");
+        resolve(next, "[1] Translated new first\n[2] Translated new second");
         await settle();
         expect(labels()).toEqual(["Translated new first", "Translated new second"]);
 
@@ -347,6 +380,31 @@ describe("suggestions when this device withholds a plugin", () => {
 });
 
 describe("Suggestion's requests follow the local sends per chat", () => {
+    it.each(["gpt-test", "mancer"])("omits stored reasoning from the last ten turns sent to %s", (model) => {
+        mocks.subModel = model;
+        const data = Array.from({ length: 10 }, (_, i) => `<Thoughts>Step ${i}\nDetails</Thoughts>Reply ${i}`);
+        data.forEach((text, i) => chatStore.appendMessage(chatK, message(`r${i}`, "char", text)));
+        open();
+        const rows = vi.mocked(requestChatData).mock.lastCall![0].formated.slice(1);
+        expect(
+            rows
+                .map(({ content }) => content)
+                .join("")
+                .match(/<Thoughts>/g) ?? [],
+        ).toHaveLength(0);
+        const replies = data.map((_, i) => `Reply ${i}`);
+        expect(rows).toEqual(
+            model === "mancer"
+                ? replies.map((content) => ({ role: "assistant", content }))
+                : [{ role: "user", content: replies.map((text) => `C:${text}`).join(",") }],
+        );
+        expect(
+            findChat(chatK)!
+                .message.slice(-10)
+                .map((row) => row.data),
+        ).toEqual(data);
+    });
+
     it("opened while no send runs, requests for the selected chat and shows the result stored on it", async () => {
         open();
         expect(requested()).toEqual(["k"]);
