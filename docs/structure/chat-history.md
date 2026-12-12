@@ -64,12 +64,11 @@
   classifies `/api/chat-history` with the request history for shutdown and `no-store`; starts the pass in
   `startBackgroundTasks`, and in `dispose` closes the history file after the pass and the tracked operations ended,
   before the resource store.
-- `src/ts/checkpoints/chatHistory.svelte.ts`: the client. Its header states the request rule (sign-in, one 30 s deadline
-  over the fetch and the body, `no-store`, no epoch header or save admission), why `runChatHistoryPass` has none, how a
-  refusal keeps its `ChatHistoryErrorCode`, and what `newChatFromCapture` and `saveCaptureFile` do;
-  `exportChatHistoryFile`, `pickChatHistoryFile` and `importChatHistoryFile` are the history file's. `chatHistoryDialog`
-  holds the open dialog's lineage with its chat and character names; `chatHistoryBusy` is held by one dialog action at a
-  time.
+- The header of `src/ts/checkpoints/chatHistory.svelte.ts` covers sign-in, `no-store`, no epoch header or save
+  admission, the 30 s fetch and body deadline, and why `runChatHistoryPass` and `deleteChatHistory` wait without one. It
+  explains how a refusal keeps its `ChatHistoryErrorCode` and what `newChatFromCapture` and `saveCaptureFile` do.
+  `exportChatHistoryFile`, `pickChatHistoryFile` and `importChatHistoryFile` handle history files. `chatHistoryDialog`
+  holds the lineage and chat and character names. One dialog action at a time holds `chatHistoryBusy`.
 - `src/lib/Others/ChatHistoryDialog.svelte`: the capture dialog, mounted from `src/App.svelte` and opened from the chat
   row options (`SideChatList.svelte`, the `chatOptions` dialog in `AlertComp.svelte`). Its header states the list,
   paging, and action rules. `src/ts/gui/dialogLayers.ts` names it `historyDialog`, and `src/ts/hotkey.ts` closes it on
@@ -134,7 +133,7 @@
   `chatHistoryDays` and `chatHistoryMaxMb`, and `incrementalVacuum()`, which stops when the run would.
 - After a capture before a loss, `requestCleanup()` coalesces one `markOrphans()` and `cleanup()` into a later turn,
   after the resource write returned. It skips them while the pass is closed, paused, or running, during maintenance, or
-  after the epoch moved, and logs a failure once.
+  after the epoch moved. Each step logs a failure once across deferred cleanup and passes.
 
 ### Before a loss
 

@@ -234,6 +234,16 @@ describe("chat history", () => {
         }
     });
 
+    it("waits beyond the read deadline for a bulk delete to commit", async () => {
+        const response = deferred<Response>();
+        mocks.fetch.mockReturnValueOnce(response.promise);
+        const pending = client.deleteChatHistory({ scope: "all" });
+        await vi.advanceTimersByTimeAsync(30_001);
+        const value = { captures: 10, lineages: 2, pagesRemoved: 6, bytesFreed: 78 };
+        response.resolve(Response.json(value));
+        expect(await pending).toEqual({ outcome: "ok", value });
+    });
+
     it("posts an empty run body and waits beyond 30 seconds for its result, preserving an already-running refusal", async () => {
         const response = deferred<Response>();
         mocks.fetch.mockReset().mockReturnValueOnce(response.promise);

@@ -254,6 +254,25 @@ it.each([true, false])("uses settings saved at the final yield with new captures
     expect(captures(history, "a")).toEqual(before.slice(0, 2));
 });
 
+it("logs each deferred retention failure once and retries cleanup even when orphan marking fails", async () => {
+    const log = vi.fn();
+    const { pass, history } = fixture({ log });
+    vi.spyOn(history, "markOrphans").mockReturnValue({ outcome: "failed", error: "cannot mark" });
+    const cleanup = vi.spyOn(history, "cleanup").mockReturnValue({ outcome: "failed", error: "cannot trim" });
+    for (let index = 0; index < 2; index++) {
+        pass.requestCleanup();
+        pass.requestCleanup();
+        await yieldImmediate();
+    }
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.flat()).toEqual([
+        "[ChatHistory] Marking orphans failed: cannot mark",
+        "[ChatHistory] Cleanup failed: cannot trim",
+    ]);
+    expect(await pass.run()).toMatchObject({ result: { error: "Marking orphans failed: cannot mark" } });
+    expect(log).toHaveBeenCalledTimes(2);
+});
+
 it("records a settings reread failure and skips orphan marking and cleanup", async () => {
     const barrier = pause();
     const { store, history, pass, setUi } = fixture({ yieldTurn: barrier.yieldTurn });

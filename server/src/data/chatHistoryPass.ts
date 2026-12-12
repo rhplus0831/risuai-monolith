@@ -9,7 +9,7 @@ import {
 import { SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { ensureFreeSpace, InsufficientStorageError, liveDatabaseBytes } from "../http/diskSpace.ts";
 import { createChatHistoryExamineWorker } from "./chatHistoryFile/examineRunner.ts";
-import type { ChatHistoryStore } from "./chatHistoryStore.ts";
+import type { ChatHistoryFailed, ChatHistoryStore, ChatHistoryUnavailable } from "./chatHistoryStore.ts";
 import type { ResourceKind } from "./kinds.ts";
 import type { ResourceStore } from "./resourceStore.ts";
 import type { MaintenanceGate } from "./snapshots.ts";
@@ -44,6 +44,7 @@ import type { MaintenanceGate } from "./snapshots.ts";
 /** Free space a pass asks for when every chat has a lineage. */
 const CAPTURE_SPACE_BYTES = 256 * 1024 * 1024;
 const MINUTE_MS = 60_000;
+type StoreFailure = ChatHistoryFailed | ChatHistoryUnavailable;
 
 /** What `run` did: ran (with the result it kept), or why it did not start. */
 export type ChatHistoryRunAnswer =
@@ -156,6 +157,27 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
         }
     }
 
+    function reportFailure(step: string, failure: StoreFailure): string {
+        if (failure.outcome === "unavailable") return history.unavailableReason() ?? "The chat history is unavailable";
+        const message = `${step} failed: ${failure.error}`;
+        logOnce(step, message);
+        return message;
+    }
+
+    /** Both cleanup paths retry the live-chat read after a failed mark. An unavailable store stops work. */
+    function applyRetention(ui: Record<string, unknown>, report: (step: string, failure: StoreFailure) => void) {
+        const orphans = history.markOrphans();
+        if (orphans.outcome !== "ok") report("Marking orphans", orphans);
+        if (orphans.outcome === "unavailable") return false;
+        const cleanup = history.cleanup({
+            ...(orphans.outcome === "ok" && orphans.liveChats ? { liveChats: orphans.liveChats } : {}),
+            days: normalizeChatHistoryDays(ui.chatHistoryDays),
+            maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
+        });
+        if (cleanup.outcome !== "ok") report("Cleanup", cleanup);
+        return cleanup.outcome !== "unavailable";
+    }
+
     async function pass(startEpoch: string, signal: AbortSignal): Promise<ChatHistoryRunAnswer> {
         const interrupted = () =>
             signal.aborted || closed || suspended > 0 || gate.active || store.epoch() !== startEpoch;
@@ -178,14 +200,10 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
         let shortage = false;
         let error: string | null = null;
         // The first failure is the pass's error; an unavailable store stops the pass.
-        const fail = (step: string, outcome: { outcome: "unavailable" } | { outcome: "failed"; error: string }) => {
-            if (outcome.outcome === "failed") {
-                logOnce(step, `${step} failed: ${outcome.error}`);
-                error ??= `${step} failed: ${outcome.error}`;
-                return false;
-            }
-            error ??= history.unavailableReason() ?? "The chat history is unavailable";
-            return true;
+        const fail = (step: string, outcome: StoreFailure) => {
+            const message = reportFailure(step, outcome);
+            error ??= message;
+            return outcome.outcome === "unavailable";
         };
 
         function readPassUi(): Record<string, unknown> | undefined {
@@ -277,19 +295,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 return;
             }
             const retention = readPassUi();
-            if (!retention) return;
-            const orphans = history.markOrphans();
-            if (orphans.outcome !== "ok" && fail("Marking orphans", orphans)) {
-                return;
-            }
-            const cleanup = history.cleanup({
-                ...(orphans.outcome === "ok" && orphans.liveChats ? { liveChats: orphans.liveChats } : {}),
-                days: normalizeChatHistoryDays(retention.chatHistoryDays),
-                maxMb: normalizeChatHistoryMaxMb(retention.chatHistoryMaxMb),
-            });
-            if (cleanup.outcome !== "ok" && fail("Cleanup", cleanup)) {
-                return;
-            }
+            if (!retention || !applyRetention(retention, fail)) return;
             const vacuum = await history.incrementalVacuum({ shouldStop: interrupted, yieldTurn });
             if (!interrupted()) history.checkpointWal?.();
             if (vacuum.outcome !== "ok") {
@@ -404,14 +410,7 @@ export function createChatHistoryPass(options: ChatHistoryPassOptions) {
                 cleanupQueued = false;
                 if (closed || suspended || gate.active || active || store.epoch() !== epoch) return;
                 try {
-                    const ui = readUi();
-                    const orphans = history.markOrphans();
-                    if (ui)
-                        history.cleanup({
-                            ...(orphans.outcome === "ok" && orphans.liveChats ? { liveChats: orphans.liveChats } : {}),
-                            days: normalizeChatHistoryDays(ui.chatHistoryDays),
-                            maxMb: normalizeChatHistoryMaxMb(ui.chatHistoryMaxMb),
-                        });
+                    applyRetention(readUi(), reportFailure);
                 } catch (error) {
                     logOnce("cleanup", `History cleanup failed: ${errorText(error)}`);
                 }

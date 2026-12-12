@@ -42,10 +42,10 @@ import { selectSingleFileHandle } from "../util";
 /**
  * The chat history client (`/api/chat-history`, `server/src/routes/chatHistory.ts`). A request signs in
  * first (`ensureAuth`) and then runs `authFetch` and the JSON body under one 30 s deadline, always
- * `no-store`. `runChatHistoryPass` has none: its route answers when the pass ends, which can be later than
- * any fixed bound, and a request that timed out would report a pass as ended while it still runs; it ends
- * when the answer comes or the connection fails. Nor do the history file's two transfers, whose bodies are
- * as long as the file: `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
+ * `no-store`. `runChatHistoryPass` and `deleteChatHistory` wait for the answer or a connection failure.
+ * A fixed deadline could report failure while a pass still runs or a large delete commits. The history
+ * file transfers also have no deadline because their bodies span the whole file.
+ * `exportChatHistoryFile` streams the download into a `chat-history-<date>.sqlite`
  * file (`streamToFile`), and `importChatHistoryFile` uploads a picked `File` unread as the raw body, with
  * the generation from `replaceRequired` when the person confirms replacement. The routes carry no
  * resource epoch header. Restore checks maintenance and the admission epoch on the server. Every answer
@@ -407,7 +407,7 @@ export async function pinChatHistoryCapture(
 export async function deleteChatHistory(
     scope: ChatHistoryDeleteScope,
 ): Promise<ChatHistoryResult<ChatHistoryDeleteAnswer>> {
-    const answer = await send(CHAT_HISTORY_DELETE_PATH, { ...scope });
+    const answer = await send(CHAT_HISTORY_DELETE_PATH, { ...scope }, null);
     return answer.kind === "response" && answer.status === 200 && isDeleteAnswer(answer.body)
         ? { outcome: "ok", value: answer.body }
         : unanswered(answer);
