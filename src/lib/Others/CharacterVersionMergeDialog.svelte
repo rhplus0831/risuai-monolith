@@ -8,6 +8,7 @@
     import { backdropDismiss } from "src/ts/gui/backdropDismiss";
     import { characterList, findCharacter, type ClientCharacter } from "src/ts/storage/characterStore.svelte";
     import { mergeCharacterVersions } from "src/ts/storage/characterVersions.svelte";
+    import { characterCardVersion } from "../../../shared/characters.ts";
     import type {
         CharacterVersionMergeRequest,
         CharacterVersionOrphanedOverrides,
@@ -71,7 +72,7 @@
         if (entry?.type !== "character") {
             return "v1";
         }
-        const own = typeof entry.characterVersion === "string" ? entry.characterVersion.trim() : "";
+        const own = characterCardVersion(entry).trim();
         return own || `v${(entry.versions?.length ?? 0) + 1}`;
     }
 
@@ -226,8 +227,7 @@
                     >
                         {#each targets as entry (entry.chaId)}
                             {@const chosen = entry.chaId === targetId}
-                            {@const version =
-                                typeof entry.characterVersion === "string" ? entry.characterVersion.trim() : ""}
+                            {@const version = characterCardVersion(entry).trim()}
                             <button
                                 class="flex items-center gap-2 p-2 text-left hover:bg-selected disabled:cursor-not-allowed"
                                 class:bg-selected={chosen}

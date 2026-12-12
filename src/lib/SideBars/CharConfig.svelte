@@ -27,7 +27,7 @@
     import { characterAssetNames, matchingAssetIndices } from "src/ts/assetList";
     import { CharConfigSubMenu, hypaV3ModalOpen } from "../../ts/stores.svelte";
     import { STRUCTURED_MEMORY_ALGORITHM } from "../../../shared/structuredMemory.ts";
-    import { VOICEVOX_CONFIG_DEFAULTS } from "../../../shared/characters.ts";
+    import { characterCardVersion, VOICEVOX_CONFIG_DEFAULTS } from "../../../shared/characters.ts";
     import {
         PlusIcon,
         SmileIcon,
@@ -256,7 +256,7 @@
                 alertError(versionStrings.versionDeleted);
                 return;
             }
-            const own = typeof named.head.characterVersion === "string" ? named.head.characterVersion.trim() : "";
+            const own = characterCardVersion(named.head).trim();
             const input = await alertInput(
                 versionStrings.activateLabel,
                 undefined,

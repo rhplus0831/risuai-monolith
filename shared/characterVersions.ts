@@ -18,7 +18,7 @@ export type CharacterVersionMeta = {
     id: string;
     /** The name the user gave the snapshot. */
     label: string;
-    /** The card's own `characterVersion` text when the snapshot was made; empty when it had none. */
+    /** The card's editable version text when the snapshot was made; empty when it had none. */
     characterVersion: string;
     /** When the snapshot was made, in epoch milliseconds. */
     createdAt: number;

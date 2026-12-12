@@ -18,6 +18,7 @@ import type {
     CharacterVersionOrphanedOverrides,
 } from "../../../shared/characterVersions.ts";
 import { removeChar } from "src/ts/characters";
+import { updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { mergeCharacterVersions } from "src/ts/storage/characterVersions.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import CharacterVersionMergeDialog from "./CharacterVersionMergeDialog.svelte";
@@ -105,6 +106,19 @@ it("offers only eligible targets and names the saved card from its trimmed versi
 
     selectTarget("harbor");
     expect(snapshotLabel().value).toBe("Release 2");
+    selectTarget("inland");
+    expect(snapshotLabel().value).toBe("v3");
+});
+
+it("shows the edited version and respects an explicitly cleared version", () => {
+    render();
+    flushSync(() => {
+        updateCharacter("harbor", { additionalData: { character_version: "  Release 3  " } });
+        updateCharacter("inland", { characterVersion: "Old", additionalData: { character_version: "" } });
+    });
+    expect(dialog().querySelector('[data-merge-target="harbor"]')?.textContent).toContain("Release 3");
+    selectTarget("harbor");
+    expect(snapshotLabel().value).toBe("Release 3");
     selectTarget("inland");
     expect(snapshotLabel().value).toBe("v3");
 });

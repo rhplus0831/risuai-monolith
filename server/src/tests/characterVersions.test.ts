@@ -442,6 +442,20 @@ describe("character version lifecycle routes", () => {
         expectFrame(f, after, answer.version.id, ["main", "trash"]);
     });
 
+    it("records the edited version in the snapshot list without changing the snapshot's card", async () => {
+        const f = await setup({ additionalData: { character_version: "Edited" } });
+        const answer = await body<CharacterVersionMergeAnswer>(
+            await f.client.json("/api/character-versions/merge", f.merge),
+        );
+        const after = await readAll(f.client);
+        expect(answer.version.characterVersion).toBe("Edited");
+        expect(data(after, "a").versions).toEqual([oldEntry, answer.version]);
+        expect(data(after, answer.version.id, "characterVersions").card).toMatchObject({
+            characterVersion: "1",
+            additionalData: { character_version: "Edited" },
+        });
+    });
+
     it("activates with pinning, archives the displaced head last and retains the promoted snapshot and its pinned chat", async () => {
         const f = await setup({ characterVersion: undefined });
         await editChat(f.client, "main", { loreOverrides: overrides });

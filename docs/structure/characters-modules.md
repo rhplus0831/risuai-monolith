@@ -124,8 +124,11 @@ Read the module header or the named entrypoint with its code.
   [routes](server-resources.md#character-version-store-side), [pin](chat-metadata.md#chat-fields).
 - An updated card is imported, then merged from the catalog menu or `CharConfig`'s share tab.
   `CharacterVersionMergeDialog.svelte` takes it as the source and lists the other untrashed non-group characters by
-  name. The target's card becomes a snapshot under the label (default: its `characterVersion`, else `v<count + 1>`), and
-  its unpinned chats are pinned to it (`pinPrevious`, the default) or follow the new card (`followLatest`).
+  name. The target's card becomes a snapshot and its unpinned chats are pinned to it (`pinPrevious`, the default) or
+  follow the new card (`followLatest`).
+- The target list, default snapshot label and snapshot metadata use `characterCardVersion`. It reads the editor's
+  `additionalData.character_version`, including an explicit blank. A legacy `characterVersion` supplies the default when
+  `additionalData` is missing. A blank version defaults the label to `v<count + 1>`.
 - A `chatLoreOverrideOrphaned` answer lists each chat with its entries and offers back, prune
   (`pruneOrphanedLoreOverrides`), or pin. `stale`, `generating`, `groupArchived`, and a failed request show inline.
   Success names the snapshot and offers Character Trash for the source (`removeChar`), closing once it is trashed.

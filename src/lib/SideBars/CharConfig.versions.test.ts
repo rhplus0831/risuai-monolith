@@ -230,6 +230,7 @@ it.each([
     { choice: "keep existing chats on the current card", selectedOption: "0", pinUnpinnedChats: true },
     { choice: "move existing chats to the promoted version", selectedOption: "1", pinUnpinnedChats: false },
 ])("makes a snapshot the main version and can $choice", async ({ selectedOption, pinUnpinnedChats }) => {
+    selectedCharacter()!.additionalData!.character_version = "  Edited edition  ";
     vi.mocked(alertSelect).mockResolvedValueOnce(selectedOption);
     vi.mocked(alertInput).mockResolvedValueOnce("Before promotion");
     vi.mocked(activateCharacterVersion).mockResolvedValueOnce({
@@ -246,7 +247,7 @@ it.each([
         [strings.activateKeepChats, strings.activateMoveChats],
         expect.stringContaining("River edition"),
     );
-    expect(alertInput).toHaveBeenCalledTimes(1);
+    expect(alertInput).toHaveBeenCalledExactlyOnceWith(strings.activateLabel, undefined, "Edited edition");
     expect(activateCharacterVersion).toHaveBeenCalledExactlyOnceWith({
         characterId: "guide",
         versionId: "river",

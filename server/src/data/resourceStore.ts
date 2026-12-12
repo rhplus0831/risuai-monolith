@@ -29,6 +29,7 @@ import type {
     ChatTrashRequest,
 } from "../../../shared/chats.ts";
 import {
+    characterCardVersion,
     isCharacterTrashExpired,
     isValidCharacterTrashTime,
     type CharacterTrashAction,
@@ -2702,7 +2703,7 @@ export function createResourceStore(options: {
         const version: CharacterVersionMeta = {
             id: versionId,
             label,
-            characterVersion: typeof head.data.characterVersion === "string" ? head.data.characterVersion : "",
+            characterVersion: characterCardVersion(displaced),
             createdAt: now(),
         };
         store.put(

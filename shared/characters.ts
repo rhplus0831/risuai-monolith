@@ -111,7 +111,19 @@ export function inlayScreenGenData(
     }
 }
 
-type Defaults = readonly (readonly [string, () => unknown])[];
+/** The version in the character editor, including an explicit blank. Older imports may have only a
+ * top-level version, or the stringified value of a missing card field. */
+export function characterCardVersion(card: {
+    additionalData?: { character_version?: unknown };
+    characterVersion?: unknown;
+}): string {
+    const edited = card.additionalData?.character_version;
+    if (typeof edited === "string") return edited;
+    const legacy = card.characterVersion;
+    return typeof legacy === "string" && legacy !== "undefined" && legacy !== "null" ? legacy : "";
+}
+
+type Defaults = readonly (readonly [string, (record: Record<string, unknown>) => unknown])[];
 
 export const VOICEVOX_CONFIG_DEFAULTS = {
     SPEED_SCALE: 1,
@@ -145,7 +157,14 @@ const SINGLE_CHARACTER: Defaults = [
     ["personality", () => ""],
     ["scenario", () => ""],
     ["firstMsgIndex", () => -1],
-    ["additionalData", () => ({ tag: [], creator: "", character_version: "" })],
+    [
+        "additionalData",
+        ({ characterVersion }) => ({
+            tag: [],
+            creator: "",
+            character_version: characterCardVersion({ characterVersion }),
+        }),
+    ],
     ["voicevoxConfig", () => ({ ...VOICEVOX_CONFIG_DEFAULTS })],
     ["additionalText", () => ""],
     ["depth_prompt", () => ({ depth: 0, prompt: "" })],
@@ -166,6 +185,7 @@ export const CHARACTER_SHAPE_FIELDS: readonly string[] = [
     "type",
     "name",
     "creatorNotes",
+    "characterVersion",
     "characters",
     "characterTalks",
     "characterActive",
@@ -197,7 +217,7 @@ export function normalizeCharacter<T extends character | groupChat | Record<stri
         for (const [field, make] of defaults) {
             const catalogText = field === "name" || field === "creatorNotes";
             if (catalogText ? typeof out[field] !== "string" : missing(out[field])) {
-                out[field] = make();
+                out[field] = make(out);
             }
         }
     };
