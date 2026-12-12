@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -21,7 +21,7 @@ function deferred<T>() {
     return { promise, resolve };
 }
 const owner = () => selectedCharacter() as ClientCharacter;
-const scripts = () =>
+const scripts = (): ClientCharacter["triggerscript"][] =>
     JSON.parse(JSON.stringify(characterList().map((entry) => (entry as ClientCharacter).triggerscript)));
 const button = (text: string) =>
     [...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === text)!;
@@ -71,33 +71,57 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-it.each(["Lua", "V2"])("cancels a pending %s mode change when the selected character changes", async (mode) => {
-    const before = scripts();
-    const answer = deferred<boolean>();
-    vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
-    button(mode).click();
-    expect(alertConfirm).toHaveBeenLastCalledWith(language.triggerSwitchWarn);
-    selectCharacter("b");
+const changes = ["character switch", "list replacement"] as const;
+function changeTarget(change: (typeof changes)[number], expected: ReturnType<typeof scripts>) {
+    if (change === "character switch") {
+        selectCharacter("b");
+    } else {
+        const extra = { comment: "new event", type: "manual" as const, conditions: [], effect: [] };
+        owner().triggerscript = [...owner().triggerscript, extra];
+        expected[0].push(extra);
+    }
     flushSync();
-    answer.resolve(true);
-    await tick();
-    flushSync();
-    expect(scripts()).toEqual(before);
+}
+
+describe.each([
+    ["Lua", { type: "triggerlua", code: "" }],
+    ["V2", { type: "v2Header", code: "", indent: 0 }],
+] as const)("%s mode changes", (mode, header) => {
+    it.each(changes)("cancels after a %s during confirmation", async (change) => {
+        const expected = scripts();
+        const answer = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(answer.promise);
+        button(mode).click();
+        expect(alertConfirm).toHaveBeenLastCalledWith(language.triggerSwitchWarn);
+        changeTarget(change, expected);
+        answer.resolve(true);
+        await tick();
+        flushSync();
+        expect(scripts()).toEqual(expected);
+    });
+
+    it("installs the confirmed mode header on the original list", async () => {
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        button(mode).click();
+        await tick();
+        flushSync();
+        expect(owner().triggerscript[0].effect[0]).toEqual(header);
+    });
 });
 
-it("cancels a V2 import when selection changes while the file is being read", async () => {
+it.each(changes)("cancels a V2 import after a %s while reading the file", async (change) => {
+    expect(button(language.edit)).toBeUndefined();
     owner().triggerscript = [
         { comment: "", type: "manual", conditions: [], effect: [{ type: "v2Header", code: "", indent: 0 }] },
         { comment: "a event", type: "manual", conditions: [], effect: [] },
     ];
     flushSync();
-    // The first V2 selection starts the editor import.
-    expect(button(language.edit)).toBeUndefined();
+    // The lazy editor can already be cached from another mount.
     await vi.dynamicImportSettled();
     flushSync();
     button(language.edit).click();
     flushSync();
-    const before = scripts();
+    const expected = scripts();
     let picker: HTMLInputElement | undefined;
     vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
         expect(this.type).toBe("file");
@@ -110,10 +134,9 @@ it("cancels a V2 import when selection changes while the file is being read", as
     Object.defineProperty(picker!, "files", { value: [{ text }] });
     picker!.dispatchEvent(new Event("change"));
     expect(text).toHaveBeenCalledOnce();
-    selectCharacter("b");
-    flushSync();
+    changeTarget(change, expected);
     read.resolve(JSON.stringify([{ comment: "imported for a", type: "manual", conditions: [], effect: [] }]));
     await tick();
     flushSync();
-    expect(scripts()).toEqual(before);
+    expect(scripts()).toEqual(expected);
 });

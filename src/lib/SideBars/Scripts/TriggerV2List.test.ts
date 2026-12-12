@@ -47,6 +47,16 @@ function openTriggerEditor(...triggers: triggerscript[]) {
     return props;
 }
 
+function editFirstEffect() {
+    const row = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    flushSync();
+    const edit = [...document.querySelectorAll("button")]
+        .filter((node) => node.textContent?.trim() === language.edit)
+        .at(-1)!;
+    click(edit);
+}
+
 async function uploadTriggers(rows: unknown[]) {
     let picker: HTMLInputElement;
     vi.spyOn(HTMLInputElement.prototype, "click").mockImplementationOnce(function (this: HTMLInputElement) {
@@ -401,6 +411,35 @@ it.each([
     },
 );
 
+it("keeps a changed Else body and preserves a conflicting draft that would remove it", () => {
+    const branch: triggerscript["effect"] = [
+        { type: "v2If", condition: "=", targetType: "value", target: "1", source: "x", indent: 0 },
+        { type: "v2EndIndent", indent: 1 },
+        { type: "v2Else", indent: 0 },
+        { type: "v2Comment", value: "old", indent: 1 },
+        { type: "v2EndIndent", indent: 1 },
+    ];
+    const props = openTriggerEditor({
+        comment: "Branch",
+        type: "input",
+        conditions: [],
+        effect: structuredClone(branch),
+    });
+    editFirstEffect();
+    const addElse = document.querySelector<HTMLInputElement>(`input[alt="${language.triggerInputLabels.addElse}"]`)!;
+    expect(addElse.checked).toBe(true);
+    addElse.click();
+    flushSync();
+
+    // Only the body changes. The trigger and selected If keep their identities.
+    const newer = { type: "v2Comment", value: "newer", indent: 1 } as const;
+    props.value[1].effect[3] = newer;
+    flushSync();
+    click(button("Save")!);
+    expect(props.value[1].effect).toEqual([...branch.slice(0, 3), newer, branch[4]]);
+    expect(editorDrafts.records).toMatchObject([{ state: "conflicted", value: { effect: branch[0], addElse: false } }]);
+});
+
 it("refuses Save and preserves the edited draft when remote replacement swaps the trigger list, while resolving local reorders by identity", () => {
     vi.useFakeTimers();
     installFlatDatabase({ characters: [] });
@@ -430,16 +469,7 @@ it("refuses Save and preserves the edited draft when remote replacement swaps th
     click(button(language.edit)!);
 
     // Open T1's edit form and edit its value.
-    const openEffectEdit = () => {
-        const effectBtn = document.querySelector<HTMLButtonElement>("button.text-purple-500")!;
-        effectBtn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        flushSync();
-        const edit = [...document.querySelectorAll("button")]
-            .filter((node) => node.textContent?.trim() === language.edit)
-            .at(-1)!;
-        click(edit);
-    };
-    openEffectEdit();
+    editFirstEffect();
     const setField = (expected: string, next: string) => {
         const input = [...document.querySelectorAll<HTMLInputElement>("input")].find((el) => el.value === expected)!;
         input.value = next;
@@ -460,7 +490,7 @@ it("refuses Save and preserves the edited draft when remote replacement swaps th
 
     // Now open T2's edit form (at index 1), edit, then remotely replace with cloned objects (new identities).
     click(button("Trigger Two")!);
-    openEffectEdit();
+    editFirstEffect();
     setField("b", "b-stale");
 
     props.value = [structuredClone(header), structuredClone(t1), structuredClone(t2)];

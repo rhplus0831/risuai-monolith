@@ -367,24 +367,30 @@ it.each(["character switch", "row replacement"])(
     },
 );
 
-it("cancels a preset regex import after a preset switch without mutating either list", async () => {
-    mountPreset();
-    const picked = deferred<Awaited<ReturnType<typeof io.selectSingleFile>>>();
-    io.selectSingleFile.mockReturnValueOnce(picked.promise);
-    target.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!.click();
-    expect(io.selectSingleFile).toHaveBeenCalledExactlyOnceWith(["json"]);
-    const before = JSON.parse(JSON.stringify(settings.presets.map((preset) => preset.regex)));
-    selectPreset("p2");
-    flushSync();
-    picked.resolve({
-        name: "scripts.json",
-        data: new TextEncoder().encode(JSON.stringify({ type: "regex", data: [regex("imported")] })),
-    });
-    await tick();
-    await tick();
-    flushSync();
-    expect(settings.presets.map((preset) => preset.regex)).toEqual(before);
-});
+it.each(["preset switch", "list replacement"])(
+    "cancels a preset regex import after a %s while picking the file",
+    async (change) => {
+        mountPreset();
+        const picked = deferred<Awaited<ReturnType<typeof io.selectSingleFile>>>();
+        io.selectSingleFile.mockReturnValueOnce(picked.promise);
+        target.querySelector<HTMLButtonElement>("button:has(.lucide-hard-drive-upload)")!.click();
+        expect(io.selectSingleFile).toHaveBeenCalledExactlyOnceWith(["json"]);
+        if (change === "preset switch") selectPreset("p2");
+        else activePreset.regex = [regex("remote")];
+        flushSync();
+        picked.resolve({
+            name: "scripts.json",
+            data: new TextEncoder().encode(JSON.stringify({ type: "regex", data: [regex("imported")] })),
+        });
+        await tick();
+        await tick();
+        flushSync();
+        expect(settings.presets.map((preset) => preset.regex)).toEqual([
+            [regex(change === "preset switch" ? "p1" : "remote")],
+            [regex("p2")],
+        ]);
+    },
+);
 
 it("treats cancelling regex import as a no-op without writing or replacing the list", async () => {
     const setValueSpy = mountPreset();
