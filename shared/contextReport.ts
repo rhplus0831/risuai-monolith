@@ -11,7 +11,6 @@ import {
     MEMORY_STALE_REASONS,
     STRUCTURED_MEMORY_LIMITS,
     type MemoryManifestItem,
-    type CharacterSectionSlot,
     type MemoryEventsStatus,
     type MemoryManifestItemKind,
     type MemoryManifestLane,
