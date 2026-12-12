@@ -31,7 +31,8 @@ and what to look up.
 - `shared/llm/models.ts`: the catalogue and resolver both runtimes share: `BASE_LLM_MODELS`, `resolveModelInfo`,
   `dynamicModelOf`, and `isUnresolvedModelId` (true when resolution reaches the final as-is OpenAI-compatible fallback;
   `ModelProfileEditor.svelte` then shows `modelProfiles.unresolvedModelNotice` beside the model field).
-- `shared/llm/thinkingResolver.ts` `resolveClaudeThinkingType`: stored versus displayed Claude thinking mode.
+- `shared/llm/thinkingResolver.ts` resolves Claude thinking mode with `resolveClaudeThinkingType`. Both runtimes use
+  `resolveReasoningEffort` to apply the model's minimum without writing back to the saved preset.
 - `shared/llm/interception.ts`: rule shape and admission (`RequestInterception`, `MAX_REQUEST_INTERCEPTIONS`,
   `normalizeRequestInterceptions`) and insertion (`interceptionMessages`, `applyRequestInterceptions`).
 - `shared/llm/responseChecks.ts`: `responseRejection`, the per-kind `MIN_RESPONSE_LENGTH_FIELDS`, and the contracts for
@@ -61,9 +62,9 @@ A slot here is a model preset's routing position (`mainSlot`, `subSlot`, `auxSlo
   `requestServerOoc` posts an OOC answer to `POST /api/ooc/answer` and reads the same events
   ([answer route](ooc-session.md#answer-route-flow)).
 - `src/ts/process/request/shared.ts` `applyParameters`, `applyAdditionalParameters`: the tab's copy of
-  `server/src/llm/shared.ts` (`applyParameters` for Plugin requests, `applyAdditionalParameters` for WebLLM). The
-  provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves the tab's WebLLM
-  path.
+  `server/src/llm/shared.ts` (`applyParameters` for Plugin requests and WebLLM temperature, `applyAdditionalParameters`
+  for WebLLM). The provider adapters exist only on the server; `src/ts/process/stringlize.ts` `unstringlizeChat` serves
+  the tab's WebLLM path.
 
 ### Server request layer
 
