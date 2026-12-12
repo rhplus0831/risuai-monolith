@@ -336,7 +336,12 @@ describe("MCPClient refresh rotation", () => {
             const register = vi.fn();
             client.registerRefreshToken = register;
             server.handle = () => reply({ json: { access_token: "a1", refresh_token: rotated } });
-            await client.oauthLogin();
+            vi.mocked(fetchNative).mockClear();
+            await expect(client.oauthLogin()).resolves.toBeUndefined();
+            expect(fetchNative).toHaveBeenCalledExactlyOnceWith(
+                first.tokenUrl,
+                expect.objectContaining({ method: "POST", body: expect.stringContaining("grant_type=refresh_token") }),
+            );
             expect(client.accessToken).toBe("a1");
             expect(register).not.toHaveBeenCalled();
         }

@@ -3,9 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Where a remembered tool call lives (`mcp.ts` `encodeToolCall`/`decodeToolCall`). With the
 // request's chat it is stored with that chat (`mergeChatMeta` onto `chat.toolCalls`) and read from
 // it; without a chat, or with one that is gone, nothing is remembered (the browser's LocalForage
-// store was removed, so a call remembered only there no longer resolves). Both marker forms (the
-// whole `<tool_call>` marker, its inner text) decode. The `decodeToolCall` defect itself is pinned
-// in `baselineDefects.test.ts`.
+// store was removed, so a call remembered only there no longer resolves). The complete marker
+// produced by the encoder, the marker without its opening tag and the inner text all decode.
 
 const chatStore = vi.hoisted(() => ({
     chats: new Map<string, { toolCalls?: Record<string, unknown> }>(),
@@ -38,7 +37,12 @@ const call = (id: string) => ({
 beforeEach(() => {
     chatStore.chats.clear();
     chatStore.chats.set("c/k", {});
-    chatStore.mergeChatMeta.mockReset();
+    chatStore.mergeChatMeta.mockImplementation(
+        (chatRef: typeof ref, field: "toolCalls", records: Record<string, unknown>) => {
+            const chat = chatStore.chats.get(`${chatRef.chaId}/${chatRef.chatId}`)!;
+            chat[field] = { ...chat[field], ...records };
+        },
+    );
 });
 
 afterEach(() => {
@@ -51,6 +55,8 @@ describe("encodeToolCall", () => {
         const marker = await encodeToolCall(call("c1"), ref);
         expect(marker).toBe("<tool_call>c1lookup</tool_call>\n\n");
         expect(chatStore.mergeChatMeta).toHaveBeenCalledWith(ref, "toolCalls", { c1: call("c1") });
+        expect(await decodeToolCall(marker, ref)).toEqual(call("c1"));
+        expect(await decodeToolCall("c1lookup</tool_call>", ref)).toEqual(call("c1"));
         // Not in a browser store: a decode without the chat finds nothing.
         expect(await decodeToolCall("c1lookup")).toBeUndefined();
 
