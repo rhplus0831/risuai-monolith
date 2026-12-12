@@ -162,11 +162,10 @@ the others.
 
 ### Chat files
 
-JSON chat files carry live and trashed pages, events and threads, preserving coverage and Page Trash on an unchanged
-transcript. Single-chat `exportChat` rechecks transcript bounds and omitted metadata after the memory read, retrying
-full hydration once if a window intervened. round trip even to another server. `readStructuredMemoryFile` reads
-`/package?includeTrash=1`. They omit the run history, which can contain prompts kept for writer retries. The imported
-Log starts empty.
+JSON chat files carry live and trashed pages, events, threads and facts. Coverage and Page Trash survive a round trip to
+another server on an unchanged transcript. Single-chat `exportChat` rechecks transcript bounds and omitted metadata
+after the memory read, retrying full hydration once if a window intervened. Chat files omit the run history, which can
+contain prompts kept for writer retries. The imported Log starts empty.
 
 The greeting citation and `greetingKept` cross as stored, with the same "changed" label when the imported chat's
 greeting differs.
@@ -181,8 +180,8 @@ Export crosses `src/ts/characters.ts`, the memory client and the routes:
    detached copy, and releases in `finally` on every exit. Records are read first so a newer chat can leave a turn
    uncovered instead of putting pages ahead of their messages. `exportAllChats` reads detached chats first, filters out
    trashed chats, then reads records serially ([Limitations](#limitations)).
-2. `readStructuredMemoryFile` binds `/package` and `/threads` to the contents' revision. Its comment defines retries,
-   the whole-read deadline and when a `chatGone` lets a refused chat export.
+2. `readStructuredMemoryFile` binds `/package?includeTrash=1`, `/threads` and `/facts` to the contents' revision. Its
+   comment defines retries, the whole-read deadline and when a `chatGone` lets a refused chat export.
 3. `exportChatMemory` changes only the exported copy. Its comment defines receipt removal and the seal-only rule that
    keeps [projections](projection.md#the-hypav3-projection) out of files under any algorithm or read outcome, while real
    summaries stay.
@@ -204,10 +203,10 @@ Import crosses the file adapter, chat creation, save loop and restore route:
    already-created chats get their restore even if a later create throws. `restoreChatMemory` attempts each chat in
    order, using `createSettled` and `restoreStructuredMemory` with the id returned by `createChat`. `importChat` awaits
    `waitForChatMemoryTransfer` for every created chat and shows `successImport` only when all restores succeeded.
-3. `POST .../restore` takes `{ pages, events, threads }` through `parseRestoredRecords`, whose header owns nested-shape
-   checks, field preservation and exclusions. The epoch, fence, maintenance and empty-target checks share the
-   synchronous write step at the read revision. See the route header for `restored: false` and
-   [the store](store.md#a-memory-write) for row validation after shape admission.
+3. `POST .../restore` takes `{ pages, events, threads, facts }` through `parseRestoredRecords`, which defaults missing
+   facts to an empty list. Its header owns nested-shape checks, field preservation and exclusions. The epoch, fence,
+   maintenance and empty-target checks share the synchronous write step at the read revision. See the route header for
+   `restored: false` and [the store](store.md#a-memory-write) for row validation after shape admission.
 
 Chat files and [Markdown packages](records.md#the-markdown-package) carry `pendingPatch` and share
 `parseRestoredRecords` checks for optional greeting citations, story dates, pending targets and character headings (the

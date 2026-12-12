@@ -486,7 +486,10 @@ export function memorySectionOverBudget(type: MemoryPageType, body: string): boo
 /** A message a record cites, as it was when the record was written. */
 export interface MemoryAnchoredSource {
     messageId: string;
-    /** SHA-256 of the stored message's role and `data`, never `generationInfo`, which changes without the text. */
+    /**
+     * New hashes prefix `v3:` to the SHA-256 of the role, `memorySourceText(data)` and normalized speaker.
+     * `memorySourceHashFields` also defines the inputs for older versions. All exclude `generationInfo`.
+     */
     hash: string;
     /** The message's position in the chat. */
     index: number;
@@ -1384,7 +1387,7 @@ export interface StructuredMemorySettings {
     /** Each stage's model profile; an empty id follows the chat's memory connection. */
     stageProfiles: { patch: string; compact: string; chapter: string; review: string };
     writerTemperature: number;
-    /** Events with page updates to batch before a patch call; an integer from 1 to 10, default 1. */
+    /** Events with page updates to batch before a patch call. An integer from 1 to 10, default 3. */
     patchBatchEvents: number;
     /** Flush page updates for important events or a newly created page; defaults to true. */
     patchFlushImportant: boolean;
@@ -1610,8 +1613,8 @@ export type StructuredMemoryContentsAnswer = StructuredMemoryContents & {
 export type StructuredMemoryAbandonAnswer = { revision: string; abandoned: boolean };
 
 /**
- * The clear route's answer: the chat's memory revision, and whether this call removed its records. A chat
- * with no page, event, thread, or trashed page answers false, which is what a repeat finds.
+ * The clear route returns the chat's memory revision and whether it removed any live or trashed page,
+ * event, thread, fact, or held candidate.
  */
 export type StructuredMemoryClearAnswer = { revision: string; cleared: boolean };
 
@@ -1865,9 +1868,9 @@ export type StructuredMemoryPageMention = {
 };
 
 /**
- * One matching place in a live page, one non-retracted event, or, on a page lookup alone, one thread
- * whose `who` names the page. An event hit carries `mention` on a page lookup alone. All display text
- * is plain.
+ * Text search matches live pages, non-retracted events and facts. A page lookup matches non-retracted
+ * events (with `mention`), threads whose `who` names the page and facts with the page as a subject or
+ * holder. All display text is plain.
  */
 export type StructuredMemoryFindHit =
     | {
@@ -1900,8 +1903,8 @@ export type StructuredMemoryFindHit =
       };
 
 /**
- * A find round's cursor walks live pages then non-retracted events for text, or non-retracted events
- * then threads for a page id.
+ * A find round's cursor walks live pages, non-retracted events and facts for text, or non-retracted
+ * events, threads and facts for a page id, in that order.
  */
 export type StructuredMemoryFindRound = {
     revision: string;
@@ -1914,9 +1917,9 @@ export type StructuredMemoryFindRound = {
  * this closed union is all an edit can say, so history, provenance, a page's type, and ids cannot be
  * forged. A `page` edit names at least one of its fields, and a null `grade` clears the grade. A
  * `sectionAdd` appends a user-corrected section to a non-scene page with an `edit`
- * history entry and no event or evidence. Its heading must be new and the page must have room;
- * characters accept only fixed slots other than relationships. `sectionDelete` removes a non-scene
- * section and keeps its previous content in an `edit` entry.
+ * history entry and no event or evidence. The page must have room and the heading must be new.
+ * Notes take free headings. Other page types require a standard prose slot from `allowedProseSlots`.
+ * `sectionDelete` removes a non-scene section and keeps its previous content in an `edit` entry.
  * `sectionKeep` clears unsupported evidence and drops retracted provenance without changing text or
  * history; `preserve` marks it user-corrected for a rebuild. A `sectionCompact` applies a shorter preview
  * only to the same eligible body, preserving its correction mark and evidence. A `sectionRelease` takes
@@ -2051,8 +2054,9 @@ export type StructuredMemoryRevertAnswer = {
  * Both preserve the person's naming through a rebuild. The scene page takes none of them.
  * `create` names no existing page: it makes a page of `type`, a note when absent, with user naming and
  * one user-corrected section, preserving both through a rebuild, and a `create` history entry with no
- * event or evidence. A character's `heading` is one of `CHARACTER_SECTION_SLOTS`. The writer finds the
- * page by its type and name, so it patches this page instead of making another.
+ * event or evidence. Notes take free headings. Other page types require a standard prose slot from
+ * `allowedProseSlots(type)` (`CHARACTER_PROSE_SLOTS` for a character). The writer finds the page by
+ * its type and name, so it patches this page instead of making another.
  */
 export type StructuredMemoryPageTool =
     | { kind: "create"; type?: MemoryCreatablePageType; title: string; heading: string; body: string }
@@ -2108,10 +2112,9 @@ export type StructuredMemoryImportAnswer = {
 };
 
 /**
- * The inherit route's answer: the new chat's memory revision, and whether records crossed from the source
- * chat in this call. None did when the new chat already holds a row, which is what a repeat finds, when
- * the source chat holds no page, event, or thread, or when the new chat's messages support none of them.
- * A decline can still have crossed.
+ * The inherit route returns the new chat's memory revision and whether any live page, event, thread or
+ * fact crossed from the source chat. A target that already holds a row inherits nothing. Copying an
+ * adoption decline alone leaves `inherited` false.
  */
 export type StructuredMemoryInheritAnswer = { revision: string; inherited: boolean };
 
@@ -2184,7 +2187,8 @@ export type StructuredMemoryFileRecords = {
 /**
  * One chat's entry in the optional `structuredMemory` list of an exported `risuChat` or `risuAllChats` file.
  * The list sits beside the file's `data`, not in a chat, so a build that does not know it ignores it and no
- * chat stores it. `chatId` is the chat's id in the file. A chat with no page, event, or thread has no entry.
+ * chat stores it. `chatId` is the chat's id in the file. A chat with no live or trashed page, event,
+ * thread or fact has no entry.
  */
 export type StructuredMemoryFileEntry = StructuredMemoryFileRecords & { chatId: string };
 
@@ -2319,8 +2323,8 @@ const wellFormed = (text: string) => text.replace(/\p{Cs}/gu, "�");
 
 /**
  * An item's tag in the memory card, which is how a send finds the item's entries before taking it out.
- * A valid resource id can hold spaces, brackets, and lone surrogates, on which `encodeURIComponent`
- * would throw, so the tag holds the id encoded; a UUID is unchanged.
+ * Encoding keeps spaces and brackets in a resource id out of the tag syntax and leaves a UUID unchanged.
+ * `wellFormed` also prevents `encodeURIComponent` from throwing on malformed input with lone surrogates.
  */
 export function itemTag({ lane, id }: Pick<MemoryManifestItem, "lane" | "id">): string {
     const encoded = encodeURIComponent(wellFormed(id));
