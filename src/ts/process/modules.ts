@@ -53,6 +53,7 @@ import { personaLinksModule, personaModuleIdSet } from "../../../shared/personas
 import { readRegexRows } from "../../../shared/scripts/regexRows.ts";
 import {
     decodeModuleMain,
+    MAX_MODULE_MAIN_BYTES,
     MODULE_FILE_HEADER_BYTES,
     ModuleFileError,
     type ModuleImportResult,
@@ -167,19 +168,10 @@ export async function exportModuleLegacy(
         module = safeStructuredClone(module);
         module.assets = assets.map((asset) => [asset[0], "", asset[2]]);
 
-        const mainbuf = await encodeRPack(
-            Buffer.from(
-                JSON.stringify(
-                    {
-                        module: module,
-                        type: "risuModule",
-                    },
-                    null,
-                    2,
-                ),
-                "utf-8",
-            ),
-        );
+        // RPack preserves byte length. Check before encoding a second copy or opening the writer.
+        const main = Buffer.from(JSON.stringify({ module, type: "risuModule" }, null, 2), "utf-8");
+        if (main.byteLength > MAX_MODULE_MAIN_BYTES) throw new Error(language.moduleImportFileTooLarge);
+        const mainbuf = await encodeRPack(main);
         if (writer instanceof LocalWriter) {
             await writer.init(module.name, ["risum"]);
         }

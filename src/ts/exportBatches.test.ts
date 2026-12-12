@@ -298,6 +298,47 @@ describe("batched exports", () => {
         },
     );
 
+    it("checks the UTF-8 size of the legacy module main record before opening the download", async () => {
+        const module = { ...moduleFixture([]), description: "한글" };
+        const limit = Buffer.byteLength(JSON.stringify({ module, type: "risuModule" }, null, 2));
+        vi.doMock("../../shared/moduleImport.ts", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("../../shared/moduleImport.ts")>()),
+            MAX_MODULE_MAIN_BYTES: limit,
+        }));
+        try {
+            const h = await boot();
+            const bytes = await h.modules.exportModuleLegacy(module, { saveData: false, alertEnd: false });
+            expect(readModuleFileHeader(bytes!).mainLength).toBe(limit);
+            const over = { ...module, description: module.description + "!" };
+            await h.modules.exportModuleLegacy(over);
+            expect(h.init).not.toHaveBeenCalled();
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(new Error(language.moduleImportFileTooLarge));
+            await expect(h.modules.exportModuleLegacy(over, { saveData: false, alertEnd: false })).rejects.toThrow(
+                language.moduleImportFileTooLarge,
+            );
+        } finally {
+            vi.doUnmock("../../shared/moduleImport.ts");
+        }
+    });
+
+    it("aborts CharX export before writing a module larger than the ZIP entry limit", async () => {
+        vi.doMock("../../shared/charxImport.ts", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("../../shared/charxImport.ts")>()),
+            MAX_CHARX_ENTRY_BYTES: 128,
+        }));
+        try {
+            const h = await boot();
+            const write = vi.spyOn(h.CharXWriter.prototype, "write");
+            await h.cards.exportCharacterCard(character(), "charx", { spec: "v3" });
+            expect(write.mock.calls.map(([key]) => key)).not.toContain("module.risum");
+            expect(h.abort).toHaveBeenCalledOnce();
+            expect(alerts.error).toHaveBeenCalledExactlyOnceWith(new Error(language.moduleImportFileTooLarge));
+            expect(alerts.normal).not.toHaveBeenCalled();
+        } finally {
+            vi.doUnmock("../../shared/charxImport.ts");
+        }
+    });
+
     it("refuses icon-bearing legacy modules for UI and programmatic callers, but exports iconless modules", async () => {
         const h = await boot();
         const module = moduleFixture(["assets/a.png"], "assets/portrait.png");

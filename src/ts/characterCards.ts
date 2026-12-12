@@ -81,7 +81,7 @@ import {
     REALM_COMMIT_RETRY_DELAY_MS,
 } from "./storage/realmImportClient";
 import { alertServerImportError, ServerImportRequestError, withServerImportWait } from "./storage/serverImportClient";
-import { type CharxImportResult, INVALID_CHARX_FILE } from "../../shared/charxImport.ts";
+import { type CharxImportResult, INVALID_CHARX_FILE, MAX_CHARX_ENTRY_BYTES } from "../../shared/charxImport.ts";
 import {
     REALM_DOWNLOAD_FAILED,
     REALM_IMPORT_EXPIRED,
@@ -2188,6 +2188,8 @@ export async function exportCharacterCard(
                     onInstall: arg.onInstall,
                 });
                 if (!moduleBytes) throw new Error(language.errors.noData);
+                // An oversized ZIP entry would be skipped on import, losing the scripts moved out of the card.
+                if (moduleBytes.byteLength > MAX_CHARX_ENTRY_BYTES) throw new Error(language.moduleImportFileTooLarge);
                 await writer.write("module.risum", moduleBytes);
                 await writer.write("card.json", Buffer.from(JSON.stringify(card, null, 4)));
             } else {
