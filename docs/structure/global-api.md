@@ -114,11 +114,11 @@
   `src/ts/network/serverUpdateNotice.ts`.
 - `chatFold.svelte.ts` owns the transient fold target and synchronous derived index. Its module header describes when
   the target clears and why reads stay scoped to the selected chat.
-- Iris persists the full dialogue in `settings.ui.irisDialogue`, the server-saved UI record. The `IrisModal` header
-  points to the boot import for older browser-local dialogue. For each request, `requestHistory` keeps the latest
-  question and fits recent turns into the auxiliary profile's context after reserving the system prompt, tools and
-  response. Counts use the [main tokenizer](tokenizers.md#invariants), so the estimate can differ from the provider's. A
-  failed request restores the question in the input, even if the modal closed while waiting.
+- Iris saves the full log in `settings.ui.irisDialogue` on the server. See the `IrisModal` header for the boot import.
+  `requestHistory` fits recent turns into the resolved `otherAx` context after reserving the system prompt, tools,
+  question and response. It estimates with that model's tokenizer and profile override, using the usual
+  [tokenizer fallbacks](tokenizers.md#tokenizer-selection-and-server-counting). Failure restores the question in the
+  input even if the modal closed while waiting.
 
 ## Coupling
 

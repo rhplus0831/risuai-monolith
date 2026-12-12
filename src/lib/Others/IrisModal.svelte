@@ -102,22 +102,20 @@
     let userInputEl = $state<HTMLInputElement | null>(null);
 
     const resolved = $derived(resolveModelSlot("otherAx"));
-    let isUnsupportedModel = $derived.by(() => {
-        if (resolved.kind === "refused") {
-            return true;
-        }
-        const modelInfo = getModelInfo(
-            resolved.modelId,
-            undefined,
-            resolved.kind === "profile" ? resolved.profile : null,
-        );
-        return !(
-            modelInfo.format === LLMFormat.Anthropic ||
-            modelInfo.format === LLMFormat.OpenAICompatible ||
-            modelInfo.format === LLMFormat.VertexAIGemini ||
-            modelInfo.format === LLMFormat.GoogleCloud
-        );
-    });
+    const modelInfo = $derived(
+        resolved.kind === "refused"
+            ? undefined
+            : getModelInfo(resolved.modelId, undefined, resolved.kind === "profile" ? resolved.profile : null),
+    );
+    const isUnsupportedModel = $derived(
+        !modelInfo ||
+            !(
+                modelInfo.format === LLMFormat.Anthropic ||
+                modelInfo.format === LLMFormat.OpenAICompatible ||
+                modelInfo.format === LLMFormat.VertexAIGemini ||
+                modelInfo.format === LLMFormat.GoogleCloud
+            ),
+    );
 
     let typingTimeout: ReturnType<typeof setTimeout> | null = null;
     let mounted = false;
@@ -292,9 +290,17 @@
     // Keep the question intact. Work backwards in batches so long saved logs need only
     // recent token counts, and never start in the middle of a multi-sentence reply.
     async function requestHistory(lines: DialogueLine[], system: string, tools: string, scope: PresetScope) {
-        const context = resolved.kind === "profile" ? resolved.profile.maxContext : PRESET_DEFAULTS.maxContext;
+        const profile = resolved.kind === "profile" ? resolved.profile : undefined;
+        const context = profile?.maxContext ?? PRESET_DEFAULTS.maxContext;
         const overhead = resolved.modelId?.startsWith("gpt") ? 5 : 3;
-        const tokenScope = tabTokenScope(scope);
+        // Estimate Iris's own input. The tab's request scope still uses the main model for biases.
+        const tokenScope = {
+            ...tabTokenScope(scope, modelInfo),
+            aiModel: resolved.modelId ?? "",
+            customTokenizer: profile?.customTokenizer ?? PRESET_DEFAULTS.customTokenizer,
+            currentPluginProvider: "",
+            pluginTokenizer: "none",
+        };
         const count = (text: string) => countTokensInScope(text, tokenScope);
         let remaining = context - activePreset.maxResponse - 2 * overhead;
         let cursor = lines.length - 1;

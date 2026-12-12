@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { alertError } from "src/ts/alert";
 import * as tokenizer from "src/ts/tokenizer";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
-import { activeMainProfile, settings } from "src/ts/storage/settingsViews.svelte";
+import { selectTokenizer } from "../../../shared/tokenizerChoice.ts";
+import { activeMainProfile, activeSubProfile, settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
@@ -134,13 +135,17 @@ it.each([110, 100])("keeps only complete recent turns in the request with a %i-t
     const saved = [greeting, ...Array(40).fill(earlier), { speaker: "Iris", text: "Old." }, ...recent];
     installFlatDatabase({
         language: "en",
-        aiModel: "gpt4o",
+        aiModel: "claude-sonnet-4-6",
         subModel: "gpt4o-chatgpt",
         irisDialogue: saved,
         maxContext,
         maxResponse: 30,
     });
     activeMainProfile.maxContext = 20000;
+    vi.mocked(tokenizer.countTokensInScope).mockImplementation(async (text, scope) => {
+        const choice = selectTokenizer(scope);
+        return choice.kind === "family" && choice.family === "claude" ? Math.ceil(text.length / 2) : text.length;
+    });
     vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "Answer." });
     await openIris();
     enterPrompt("Latest?");
@@ -148,7 +153,7 @@ it.each([110, 100])("keeps only complete recent turns in the request with a %i-t
     await vi.runAllTimersAsync();
     flushSync();
 
-    // At one token per character the recent turn costs 26 including framing. The prompt,
+    // At one GPT token per character the recent turn costs 26 including framing. The prompt,
     // tools, question and reply reserve leave 35 or 25 tokens.
     expect(vi.mocked(requestChatData).mock.calls[0][0].formated).toEqual([
         { role: "system", content: "Iris prompt" },
@@ -167,6 +172,23 @@ it.each([110, 100])("keeps only complete recent turns in the request with a %i-t
         { speaker: "You", text: "Latest?" },
         { speaker: "Iris", text: "Answer." },
     ]);
+});
+
+it.each([
+    ["claude", "claude"],
+    ["unsupported", "o200k_base"],
+])("uses Iris's proxy tokenizer selection for %s", async (override, family) => {
+    installFlatDatabase({ language: "en", aiModel: "gpt4o", subModel: "reverse_proxy", irisDialogue: [greeting] });
+    activeMainProfile.customTokenizer = "llama";
+    activeSubProfile.customTokenizer = override;
+    await openIris();
+    enterPrompt("Latest?");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+
+    const scope = vi.mocked(tokenizer.countTokensInScope).mock.calls[0][1];
+    expect(scope.aiModel).toBe("reverse_proxy");
+    expect(selectTokenizer(scope)).toEqual({ kind: "family", family });
 });
 
 it("accepts input when saved dialogue ends with an older unanswered prompt", async () => {
