@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { findChat, selectChat } from "src/ts/storage/chatStore.svelte";
@@ -187,7 +188,12 @@ describe("the tab's graph memory host without a request (`callTool`: the selecte
         ]);
         // The names were embedded as documents (and stored), then the query.
         expect(embedded).toEqual([["PresetB", "Bo", "Genevieve"], "Eleventeen"]);
-        expect([...vectorStore.keys()].sort()).toEqual(["Bo|custom-emb", "Genevieve|custom-emb", "PresetB|custom-emb"]);
+        const endpoint = createHash("sha256")
+            .update(JSON.stringify(["http:", "embed.test", "/v1/embeddings", []]))
+            .digest("hex");
+        expect([...vectorStore.keys()].sort()).toEqual(
+            ["Bo", "Genevieve", "PresetB"].map((name) => `${name}|custom-emb|endpoint-v2:${endpoint}`),
+        );
     });
 
     it("takes the names' vectors from the store for a later read: only the query is embedded", async () => {
