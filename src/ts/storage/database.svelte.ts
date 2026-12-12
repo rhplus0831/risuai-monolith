@@ -1,5 +1,5 @@
 import { saveAsset as saveImageGlobal } from "../globalApi.svelte";
-import { defaultAIN, defaultOoba, presetTemplate } from "../../../shared/presets.ts";
+import { presetTemplate } from "../../../shared/presets.ts";
 import { defaultSdData } from "../../../shared/characters.ts";
 
 /**
@@ -28,7 +28,7 @@ export let appVer = "2026.10.295"; //<APP_VERSION_POINT>
 export let appSubVer = "";
 
 export type * from "../../../shared/database.ts";
-export { defaultAIN, defaultOoba, presetTemplate };
+export { presetTemplate };
 export type { DeepReadonly } from "../../../shared/readonly.ts";
 
 /** Alias of `src/ts/globalApi.svelte.ts`'s `saveAsset`, returning the saved asset key. */
