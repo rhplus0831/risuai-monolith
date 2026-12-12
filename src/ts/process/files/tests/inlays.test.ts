@@ -31,6 +31,7 @@ vi.mock("../../../storage/serverAuth", () => ({
 
 vi.mock("../../../storage/assetClient", async () =>
     (await import("../../../storage/tests/assetClientMock")).createAssetClientMock({
+        missingAssets: vi.fn(async (names: readonly string[]) => new Set(names.filter((name) => !assets.has(name)))),
         writeAsset: vi.fn(async (key: string, value: Uint8Array) => {
             assets.set(key, new Uint8Array(value));
         }),
@@ -354,13 +355,16 @@ describe("setInlayAsset", () => {
     });
 
     test("writes the same bytes once for two ids and rewrites unchanged metadata on reuse", async () => {
+        const { writeAsset } = await import("../../../storage/assetClient");
         await I.setInlayAsset("one", image(blobOf("same")));
+        const key = fake.data<InlayResource>("inlays", "one")!.asset!;
         await I.setInlayAsset("two", image(blobOf("same")));
-        expect(assets.size).toBe(1);
+        expect(fake.data<InlayResource>("inlays", "two")!.asset).toBe(key);
         const revision = fake.get("inlays", "one")!.revision;
         const puts = fake.requests.filter((r) => r.method === "PUT").length;
         await I.setInlayAsset("one", image(blobOf("same")));
-        expect(assets.size).toBe(1);
+        expect([...assets.keys()]).toEqual([key]);
+        expect(writeAsset).toHaveBeenCalledTimes(1);
         expect(fake.get("inlays", "one")!.revision).not.toBe(revision);
         expect(fake.requests.filter((r) => r.method === "PUT").length).toBe(puts + 1);
     });
@@ -1060,7 +1064,6 @@ describe("writeInlayImage", () => {
         const { missingAssets, writeAsset } = await import("../../../storage/assetClient");
         const missingMock = vi.mocked(missingAssets);
         const writeMock = vi.mocked(writeAsset);
-        missingMock.mockImplementation(async (names) => new Set(names.filter((name) => !assets.has(name))));
 
         const bytes = new TextEncoder().encode("already-on-server-cold");
         const key = `assets/inlay_${await sha256(bytes)}.wav`;
@@ -1295,20 +1298,17 @@ test.each(["present", "swept"])("checks a cached inlay's %s media before writing
     const key = fake.data<InlayResource>("inlays", "old")!.asset!;
     if (presence === "swept") assets.delete(key);
     vi.mocked(assetClient.writeAsset).mockClear();
-    vi.mocked(assetClient.missingAssets).mockImplementation(async (names) => {
-        expect(names).toEqual([key]);
-        expect(fake.data("inlays", "new")).toBeNull();
-        return new Set(names.filter((name) => !assets.has(name)));
-    });
+    vi.mocked(assetClient.missingAssets).mockClear();
     const fetch = fake.fetch.bind(fake);
     const write = vi.spyOn(fake, "fetch").mockImplementation(async (url, init) => {
-        if (url.includes("/inlays/new") && init?.method === "PUT")
+        if (url.includes("/inlays/new") && init?.method === "PUT") {
+            expect(assetClient.missingAssets).toHaveBeenCalledWith([key]);
             expect(assets.get(key)).toEqual(new TextEncoder().encode("cached media"));
+        }
         return fetch(url, init);
     });
     try {
         await I.setInlayAsset("new", image(blobOf("cached media")));
-        expect(assetClient.missingAssets).toHaveBeenCalledWith([key]);
         expect(assetClient.writeAsset).toHaveBeenCalledTimes(presence === "swept" ? 1 : 0);
         expect(fake.data<InlayResource>("inlays", "new")!.asset).toBe(key);
     } finally {
