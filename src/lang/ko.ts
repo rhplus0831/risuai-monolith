@@ -174,6 +174,8 @@ export const languageKorean = {
             'Bias를 가져오지 못했습니다. [["hello", 5]]처럼 문자열과 숫자를 한 쌍으로 묶은 JSON 배열을 사용해 주세요.',
         unsupportedPreset:
             "지원하지 않는 버전의 프리셋 파일이거나 프롬프트 프리셋이 아닙니다. 아무것도 가져오지 않았습니다.",
+        presetTooLarge:
+            "프롬프트 프리셋이 너무 커서 가져올 수 없습니다. 파일 크기가 17 MiB 이하이고 압축을 풀었을 때 16 MiB 이하인 파일을 사용해 주세요.",
         cardAssetsUnavailable:
             "카드의 에셋을 확인하거나 복원하지 못했습니다. 카드를 다시 가져와 주세요. 캐릭터는 추가되지 않았습니다.",
         assetReloadChanged: "가져오는 도중에 에셋이 변경되었습니다. 다시 가져와 주세요.",

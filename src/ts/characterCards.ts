@@ -15,6 +15,7 @@ import {
     appVer,
 } from "./storage/database.svelte";
 import { importPreset } from "./storage/presets.svelte";
+import { MAX_PRESET_FILE_BYTES } from "./storage/presetImport";
 import {
     blobToUint8Array,
     checkNullish,
@@ -206,8 +207,7 @@ export async function importCharacter() {
 export async function importDroppedFile(file: File) {
     const name = file.name.toLowerCase();
     if (name.endsWith(".risup") || name.endsWith(".risupreset")) {
-        const data = new Uint8Array(await file.arrayBuffer());
-        const id = await importPreset({ name: file.name, data });
+        const id = await importPreset({ name: file.name, data: file });
         if (id) {
             alertNormal(language.successImport);
         }
@@ -779,7 +779,7 @@ async function importPendingShare(
  * dispatched by name (`importFile`): `.charx`/`.jpg`/`.jpeg`/`.png` → `importCharacterProcess`, `.risup`/`.risupreset`
  * → `importPreset`, a name ending in `risum` → `importModuleFile` then `addImportedModule`; the checks are
  * case-sensitive, and a file no check matches is ignored.
- * Cards and modules go as the `Blob` itself; only presets are read into bytes.
+ * The preset importer checks the file size before reading the `Blob` into bytes.
  *
  * The module settings open only when `addImportedModule` reports the save. `#share_module` consumes its pending share
  * once the module was added, whatever the save's outcome (a second import would add it twice); a declined or failed
@@ -790,6 +790,11 @@ async function importPendingShare(
 export async function characterURLImport() {
     // Read now: the router (started later in `loadData`) writes URLs without a query or hash.
     const hash = location.hash;
+    const presetPrefix = "#import_preset=";
+    if (hash.startsWith(presetPrefix)) {
+        // Consume the link before decoding or awaiting other imports so a reload cannot replay it.
+        window.history.replaceState(window.history.state, "", location.pathname + location.search);
+    }
     const realmPath = new URLSearchParams(location.search).get("realm");
     try {
         if (realmPath) {
@@ -859,12 +864,26 @@ export async function characterURLImport() {
         }
         return;
     }
-    if (hash.startsWith("#import_preset=")) {
-        const data = hash.replace("#import_preset=", "");
-        const importData = Buffer.from(decodeURIComponent(data), "base64");
+    if (hash.startsWith(presetPrefix)) {
+        const maxBase64 = Math.ceil(MAX_PRESET_FILE_BYTES / 3) * 4;
+        if (hash.length - presetPrefix.length > 3 * maxBase64) {
+            alertError(language.errors.presetTooLarge);
+            return;
+        }
+        let data: string;
+        try {
+            data = decodeURIComponent(hash.slice(presetPrefix.length));
+        } catch {
+            alertError(language.errors.noData);
+            return;
+        }
+        if (data.length > maxBase64) {
+            alertError(language.errors.presetTooLarge);
+            return;
+        }
         const id = await importPreset({
             name: "imported.risupreset",
-            data: importData,
+            data: Buffer.from(data, "base64"),
         });
         if (id) {
             SettingsMenuIndex.set(PROMPT_SETTINGS_MENU);
@@ -896,7 +915,7 @@ export async function characterURLImport() {
     }
     if (hash.startsWith("#share_preset")) {
         await importPendingShare("preset", async (pending) => {
-            const id = await importPreset({ name: "shared.risup", data: new Uint8Array(await pending.arrayBuffer()) });
+            const id = await importPreset({ name: "shared.risup", data: await pending.blob() });
             if (id) {
                 SettingsMenuIndex.set(PROMPT_SETTINGS_MENU);
                 settingsOpen.set(true);
@@ -930,10 +949,7 @@ export async function characterURLImport() {
             return;
         }
         if (name.endsWith(".risupreset") || name.endsWith(".risup")) {
-            const id = await importPreset({
-                name: name,
-                data: new Uint8Array(await data.arrayBuffer()),
-            });
+            const id = await importPreset({ name, data });
             if (id) {
                 SettingsMenuIndex.set(PROMPT_SETTINGS_MENU);
                 settingsOpen.set(true);

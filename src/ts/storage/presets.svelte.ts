@@ -3,7 +3,7 @@ import { language } from "../../lang";
 import { encode as encodeMsgpack, decode as decodeMsgpack } from "msgpackr/index-no-eval";
 import * as fflate from "fflate";
 import { decodeRPack, encodeRPack } from "../rpack/rpack_js";
-import { decryptBuffer, encryptBuffer, selectSingleFile } from "../util";
+import { decryptBuffer, encryptBuffer, selectSingleFileHandle } from "../util";
 import { downloadFile } from "../globalApi.svelte";
 import { alertError, alertNormal } from "../alert";
 import { prebuiltPresets } from "../process/templates/templates";
@@ -21,6 +21,7 @@ import {
 import type { botPreset } from "../../../shared/database.ts";
 import { safeStructuredClone } from "../polyfill";
 import { addPreset, dropItemFromFolders } from "./collectionStore.svelte";
+import { inflatePreset, MAX_PRESET_FILE_BYTES } from "./presetImport";
 import { selectModelPreset, selectPreset, selection } from "./selection.svelte";
 import { editedMainProfile, editedPresetRecord, settings } from "./settingsViews.svelte";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
@@ -179,41 +180,49 @@ export async function downloadPreset(id: string, type: "json" | "risupreset" | "
  * converted. The file's model fields and a `proxyKey` are ignored (`normalizePreset` drops them),
  * except that a RisuAI file's `maxContext` seeds an unset `maxContextOverrideSize`; the override
  * stays off unless the file turns `maxContextOverride` on. Returns the new preset's id, or undefined
- * when the picker is cancelled or a `.risup`/`.risupreset` has an unsupported version or type
- * (alerted, with nothing imported).
+ * when the picker is cancelled or a `.risup`/`.risupreset` is refused (alerted, with nothing imported).
  */
 export async function importPreset(
     f: {
         name: string;
-        data: Uint8Array;
+        data: Uint8Array | Blob;
     } | null = null,
 ) {
     if (!f) {
-        f = await selectSingleFile(["json", "preset", "risupreset", "risup"]);
-    }
-    if (!f) {
-        return;
+        const file = await selectSingleFileHandle(["json", "preset", "risupreset", "risup"]);
+        if (!file) return;
+        f = { name: file.name, data: file };
     }
     let pre: any;
     const name = f.name.toLowerCase();
-    if (name.endsWith(".risupreset") || name.endsWith(".risup")) {
-        let data = f.data;
-        if (name.endsWith(".risup")) {
-            data = await decodeRPack(data);
-        }
-        const decoded = await decodeMsgpack(fflate.decompressSync(data));
-        if ((decoded?.presetVersion === 0 || decoded?.presetVersion === 2) && decoded.type === "preset") {
+    const compressed = name.endsWith(".risupreset") || name.endsWith(".risup");
+    if (compressed && ("size" in f.data ? f.data.size : f.data.byteLength) > MAX_PRESET_FILE_BYTES) {
+        alertError(language.errors.presetTooLarge);
+        return;
+    }
+    const data = "arrayBuffer" in f.data ? new Uint8Array(await f.data.arrayBuffer()) : f.data;
+    if (compressed) {
+        try {
+            const bytes = inflatePreset(name.endsWith(".risup") ? await decodeRPack(data) : data);
+            if (!bytes) {
+                alertError(language.errors.presetTooLarge);
+                return;
+            }
+            const decoded = decodeMsgpack(bytes);
+            if ((decoded?.presetVersion !== 0 && decoded?.presetVersion !== 2) || decoded.type !== "preset") {
+                alertError(language.errors.unsupportedPreset);
+                return;
+            }
             pre = {
                 ...presetTemplate,
                 ...decodeMsgpack(Buffer.from(await decryptBuffer(decoded.preset ?? decoded.pres, "risupreset"))),
             };
-        }
-        if (!pre) {
-            alertError(language.errors.unsupportedPreset);
+        } catch {
+            alertError(language.errors.noData);
             return;
         }
     } else {
-        pre = { ...presetTemplate, ...JSON.parse(Buffer.from(f.data).toString("utf-8")) };
+        pre = { ...presetTemplate, ...JSON.parse(Buffer.from(data).toString("utf-8")) };
     }
     if (pre?.promptTemplate !== undefined) {
         pre.promptTemplate = normalizePromptTemplate(pre.promptTemplate);

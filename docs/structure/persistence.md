@@ -54,6 +54,9 @@ Client entry modules re-export `shared/` modules: `src/ts/storage/database.svelt
   fallback rules are in [Chat binding](chat-metadata.md#chat-binding).
 - `src/ts/storage/presets.svelte.ts`: the preset list operations (`changeToPreset`, `copyPreset`, `importPreset`,
   `downloadPreset`, `applyPresetTemplate`, `copyModelPreset`, `removeModelPreset`).
+- For `.risup` and `.risupreset`, `importPreset` accepts files up to 17 MiB. `inflatePreset` in
+  `src/ts/storage/presetImport.ts` streams up to 16 MiB of MessagePack, leaving room on disk for compression overhead on
+  encrypted bytes. `characterURLImport` removes the `#import_preset=` fragment before decoding it.
 - `src/ts/storage/llmSecrets.svelte.ts`: masked state per write-only kind and the one credential write queue
   (`setSecret`, `clearSecret`, `deleteEntrySecret`, `setMaskedSecrets`, `mirrorFields`), each op tagged with its kind.
   `secretStatus` applies queued writes over the mask. `auxSecretSet` in `src/ts/storage/auxSecrets.ts` reads it for a

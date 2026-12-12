@@ -218,6 +218,8 @@ export const languageEnglish = {
         invalidBias: 'Bias import failed. Use a JSON array of text and number pairs, such as [["hello", 5]].',
         unsupportedPreset:
             "This preset file is from an unsupported version or is not a prompt preset. Nothing was imported.",
+        presetTooLarge:
+            "This prompt preset is too large to import. Use a file up to 17 MiB that expands to 16 MiB or less.",
         cardAssetsUnavailable:
             "The card's assets could not be verified or restored. Import the card again; no character was added.",
         assetReloadChanged: "An asset changed while it was being imported. Please import it again.",

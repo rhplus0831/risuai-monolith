@@ -50,6 +50,7 @@ import { decodeRPack, encodeRPack } from "../../rpack/rpack_js";
 import { decryptBuffer } from "../../util";
 import type { botPreset, Database } from "../database.svelte";
 import { changeToModelPreset, changeToPreset, copyPreset, downloadPreset, importPreset } from "../presets.svelte";
+import * as presetImport from "../presetImport";
 import { selection, selectModelPreset, selectPreset } from "../selection.svelte";
 import { llmSecretState } from "../llmSecrets.svelte";
 import {
@@ -268,6 +269,24 @@ describe("copyPreset and importPreset", () => {
     beforeEach(() => {
         // The selection store is module state: an empty id makes the installation select the first preset.
         selectPreset("");
+    });
+
+    it.each(["risup", "risupreset"])("refuses a valid .%s that expands past the import budget", async (extension) => {
+        bootWith();
+        const before = plainClone(settings.presets);
+        const file = readFixture("default.risup");
+        const data = extension === "risup" ? file : await decodeRPack(file);
+        vi.mocked(alertError).mockClear();
+        const inflate = presetImport.inflatePreset;
+        const reduced = vi.spyOn(presetImport, "inflatePreset").mockImplementationOnce((bytes) => inflate(bytes, 8));
+        try {
+            const id = await importPreset({ name: `default.${extension}`, data });
+            expect(id).toBeUndefined();
+            expect(alertError).toHaveBeenCalledExactlyOnceWith(language.errors.presetTooLarge);
+            expect(plainClone(settings.presets)).toEqual(before);
+        } finally {
+            reduced.mockRestore();
+        }
     });
 
     it.each([

@@ -164,6 +164,21 @@ describe("CharX files through the server and real records", () => {
         });
     });
 
+    it.each(["risupreset", "risup"])("refuses an oversized dropped .%s before reading it", async (extension) => {
+        const b = await boot();
+        const file = new File([], `dropped.${extension}`);
+        Object.defineProperty(file, "size", { value: 17 * 1024 * 1024 + 1 });
+        const read = vi.spyOn(file, "arrayBuffer");
+        const before = plain(b.settings.presets);
+
+        await b.cards.importDroppedFile(file);
+
+        expect(read).not.toHaveBeenCalled();
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.errors.presetTooLarge);
+        expect(alerts.normal).not.toHaveBeenCalled();
+        expect(plain(b.settings.presets)).toEqual(before);
+    });
+
     it.each(["risupreset", "risup"])(
         "a dropped .%s imports a preset and announces success only for an accepted file",
         async (extension) => {

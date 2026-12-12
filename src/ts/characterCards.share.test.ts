@@ -277,7 +277,9 @@ describe("characterURLImport pending shares", () => {
         const bytes = new Uint8Array([1, 2, 3]);
         const share = pendingShare("preset", bytes);
         await app.cards.characterURLImport();
-        expect(importer).toHaveBeenCalledWith({ name: "shared.risup", data: bytes });
+        const file = importer.mock.calls[0][0];
+        expect(file?.name).toBe("shared.risup");
+        expect(new Uint8Array(await (file!.data as Blob).arrayBuffer())).toEqual(bytes);
         expectRead(share);
         expect(share.entries.has(share.url)).toBe(true);
         expect(share.cache.delete).not.toHaveBeenCalled();
@@ -329,16 +331,32 @@ describe("characterURLImport pending shares", () => {
 });
 
 describe("characterURLImport preset hashes", () => {
+    it("removes a malformed preset hash before decoding and preserves the rest of the URL", async () => {
+        const app = await boot();
+        const before = plain(app.settings.presets);
+        const replace = vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
+        vi.stubGlobal("location", new URL("http://local/chat?x=1#import_preset=%"));
+
+        await app.cards.characterURLImport();
+
+        expect(replace).toHaveBeenCalledExactlyOnceWith(window.history.state, "", "/chat?x=1");
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(language.errors.noData);
+        expect(get(app.stores.settingsOpen)).toBe(false);
+        expect(plain(app.settings.presets)).toEqual(before);
+    });
+
     it("leaves settings closed and the menu unchanged when a hash preset import returns no id", async () => {
         const app = await boot();
         const before = plain(app.settings.presets);
         app.stores.SettingsMenuIndex.set(app.stores.MODEL_SETTINGS_MENU);
+        const replace = vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
         const importer = vi.spyOn(app.presets, "importPreset").mockResolvedValue(undefined);
         presetHash(new Uint8Array([251, 255]));
 
         await app.cards.characterURLImport();
 
         expect(importer).toHaveBeenCalledOnce();
+        expect(replace).toHaveBeenCalledBefore(importer);
         expect(get(app.stores.settingsOpen)).toBe(false);
         expect(get(app.stores.SettingsMenuIndex)).toBe(app.stores.MODEL_SETTINGS_MENU);
         expect(plain(app.settings.presets)).toEqual(before);
