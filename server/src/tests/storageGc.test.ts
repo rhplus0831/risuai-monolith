@@ -878,6 +878,16 @@ describe("immediate enforcement of lowered checkpoint and request-history caps",
 });
 
 describe("orphaned plugin storage namespace cleanup", () => {
+    /** Reproduce an existing queue entry before the resource store opens and reconciles it. */
+    function seedPendingDeletion(file: string, name: string) {
+        const db = new DatabaseSync(file);
+        try {
+            db.prepare("INSERT INTO pendingPluginStorageDeletion (name) VALUES (?)").run(name);
+        } finally {
+            db.close();
+        }
+    }
+
     function refuseCommit(run: () => unknown) {
         const exec = DatabaseSync.prototype.exec;
         const failure = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
@@ -891,19 +901,32 @@ describe("orphaned plugin storage namespace cleanup", () => {
         }
     }
 
-    it("skips all deletion-queue SQL on ordinary commits, including after rolled-back consent", () => {
+    it("skips all deletion-queue SQL on ordinary commits, including after rolled-back consent", async () => {
+        const file = path.join(await tempDir("risu-plugin-rollback-"), "resources.sqlite");
         const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-        const store = createResourceStore({ file: ":memory:", kinds });
+        const store = createResourceStore({ file, kinds });
         cleanups.push(() => store.close());
         const storageKind = kinds.get(RESOURCE_KIND.pluginStorage)!;
-        store.put(kinds.get(RESOURCE_KIND.plugins)!, "main", [{ name: "installed" }], null);
+        const plugins = store.put(kinds.get(RESOURCE_KIND.plugins)!, "main", [{ name: "installed" }], null);
         const data = { _ownedPluginStorage: { "installed\u0000key": "keep" } };
+        // Abort while the new consent is still pending, before reconciliation can clear the queue flag.
+        const db = new DatabaseSync(file);
+        cleanups.push(() => db.close());
+        db.exec(`
+            CREATE TRIGGER refuse_cleanup BEFORE DELETE ON pendingPluginStorageDeletion
+            BEGIN SELECT RAISE(ABORT, 'cleanup refused'); END;
+        `);
         const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
         const queueQueries = () => prepare.mock.calls.filter(([sql]) => sql.includes("pendingPluginStorageDeletion"));
         const first = store.put(storageKind, "main", data, null);
         expect(queueQueries()).toEqual([]);
 
-        refuseCommit(() => store.requestPluginStorageDeletion("installed"));
+        expect(() =>
+            store.deletePluginAndOwnedStorage("installed", {
+                baseRevision: plugins.revision,
+                deleteOwnedStorage: true,
+            }),
+        ).toThrow("cleanup refused");
         prepare.mockClear();
         const updated = { ...data, shared: "updated" };
         store.put(storageKind, "main", updated, first.revision);
@@ -911,17 +934,22 @@ describe("orphaned plugin storage namespace cleanup", () => {
         expect(store.get(storageKind, "main")?.data).toEqual(updated);
     });
 
-    it("restores queued consent and owned data when a transaction aborts after reconciliation", () => {
+    it("restores queued consent and owned data when a transaction aborts after reconciliation", async () => {
+        const file = path.join(await tempDir("risu-plugin-consent-"), "resources.sqlite");
         const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-        const store = createResourceStore({ file: ":memory:", kinds });
-        cleanups.push(() => store.close());
+        const initial = createResourceStore({ file, kinds });
         const pluginsKind = kinds.get(RESOURCE_KIND.plugins)!;
         const storageKind = kinds.get(RESOURCE_KIND.pluginStorage)!;
-        const plugins = store.put(pluginsKind, "main", [{ name: "target" }], null);
-        const storage = store.put(storageKind, "main", { _ownedPluginStorage: { "target\u0000key": "value" } }, null);
-        store.requestPluginStorageDeletion("target");
+        const plugins = initial.put(pluginsKind, "main", [{ name: "target" }], null);
+        const storage = initial.put(storageKind, "main", { _ownedPluginStorage: { "target\u0000key": "value" } }, null);
+        initial.close();
+        seedPendingDeletion(file, "target");
 
-        refuseCommit(() => store.deletePluginAndOwnedStorage("target"));
+        const store = createResourceStore({ file, kinds });
+        cleanups.push(() => store.close());
+        refuseCommit(() =>
+            store.deletePluginAndOwnedStorage("target", { baseRevision: plugins.revision, deleteOwnedStorage: true }),
+        );
         expect(store.get(pluginsKind, "main")).toEqual(plugins);
         expect(store.get(storageKind, "main")).toEqual(storage);
 
@@ -964,11 +992,9 @@ describe("orphaned plugin storage namespace cleanup", () => {
             null,
         );
 
-        // Simulate interrupted uninstall: deletion intent recorded, plugin removed from list, process restarts before client cleanup.
-        store1.requestPluginStorageDeletion("deleting-plug");
-        // Uninstall both deleting-plug (with deletion intent) and keep-data-plug (without deletion intent).
-        store1.put(pluginsKind, "main", [{ name: "installed-plug", script: "a" }], p1.revision);
+        const remaining = store1.put(pluginsKind, "main", [{ name: "installed-plug", script: "a" }], p1.revision);
         store1.close();
+        seedPendingDeletion(file, "deleting-plug");
 
         // Reopen verifies durable reconciliation and preservation of keep-data-plug and shared dictionaries.
         const store2 = createResourceStore({ file, kinds });
@@ -982,14 +1008,17 @@ describe("orphaned plugin storage namespace cleanup", () => {
             "keep-data-plug\u0000k": "preserve-by-choice",
         });
 
-        // Explicit pruneOrphanedPluginStorage removes uninstalled namespaces while protecting installed ones.
-        expect(store2.pruneOrphanedPluginStorage()).toBe(1);
+        const repaired = store2.transaction(() => store2.dataHealth.repair(["prune_orphan_plugin_storage"]));
+        expect(repaired).toEqual({ prune_orphan_plugin_storage: 1 });
         expect((store2.get(storageKind, "main")!.data as Record<string, unknown>)._ownedPluginStorage).toEqual({
             "installed-plug\u0000k": "stay",
         });
 
         // Atomic deletePluginAndOwnedStorage removes both plugin and its owned namespace in one transaction.
-        store2.deletePluginAndOwnedStorage("installed-plug");
+        store2.deletePluginAndOwnedStorage("installed-plug", {
+            baseRevision: remaining.revision,
+            deleteOwnedStorage: true,
+        });
         expect(store2.get(pluginsKind, "main")!.data).toEqual([]);
         expect((store2.get(storageKind, "main")!.data as Record<string, unknown>)._ownedPluginStorage).toEqual({});
     });

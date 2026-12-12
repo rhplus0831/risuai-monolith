@@ -2581,9 +2581,6 @@ export function createResourceStore(options: {
         }
     }
 
-    function pluginName(name: string) {
-        if (!name || name.includes("\u0000")) throw new ResourceValidationError("Invalid plugin name");
-    }
     function pruneOwnedStorage(names?: readonly string[]): number {
         const pluginsKind = kinds.get(RESOURCE_KIND.plugins);
         const storageKind = kinds.get(RESOURCE_KIND.pluginStorage);
@@ -2811,36 +2808,21 @@ export function createResourceStore(options: {
 
     const store = {
         dataHealth,
-        /** Durable consent only for owned data; installed namespaces wait until removal. */
-        requestPluginStorageDeletion(name: string): void {
-            pluginName(name);
-            assertWritable();
-            store.transaction(() => {
-                db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
-                hasPendingPluginDeletions = true;
-                countWrite();
-            });
-        },
         reconcilePendingPluginStorageDeletions(): number {
             assertWritable();
             return store.transaction(() => reconcilePluginStorageInTransaction());
         },
-        pruneOrphanedPluginStorage({ pluginNames }: { pluginNames?: readonly string[] } = {}): number {
-            pluginNames?.forEach(pluginName);
-            assertWritable();
-            return store.transaction(() => pruneOwnedStorage(pluginNames));
-        },
         deletePluginAndOwnedStorage(
             name: string,
-            options?: { baseRevision?: string; deleteOwnedStorage?: boolean },
+            options: { baseRevision: string; deleteOwnedStorage: boolean },
         ): PluginUninstallResult {
-            pluginName(name);
+            if (!name || name.includes("\u0000")) throw new ResourceValidationError("Invalid plugin name");
             assertWritable();
             return store.transaction(() => {
                 const kind = kinds.get(RESOURCE_KIND.plugins);
                 if (!kind) throw new ResourceValidationError("Plugins are unavailable");
                 const record = store.get(kind, SINGLETON_RESOURCE_ID);
-                if (options?.baseRevision !== undefined && (record?.revision ?? null) !== options.baseRevision) {
+                if (!record || record.revision !== options.baseRevision) {
                     throw new ResourceConflictError(record?.revision ?? null);
                 }
                 const revisionOf = (kindName: string): string | null => {
@@ -2849,22 +2831,20 @@ export function createResourceStore(options: {
                     return row ? token(row.seq, row.revision) : null;
                 };
                 const storageBase = revisionOf(RESOURCE_KIND.pluginStorage);
-                if (options?.deleteOwnedStorage !== false) {
+                if (options.deleteOwnedStorage) {
                     db.prepare("INSERT OR IGNORE INTO pendingPluginStorageDeletion VALUES (?)").run(name);
                     hasPendingPluginDeletions = true;
                     countWrite();
                 }
-                const remaining =
-                    record && Array.isArray(record.data)
-                        ? record.data.filter((plugin) => (plugin as { name?: unknown })?.name !== name)
-                        : null;
-                const removedPluginCount =
-                    remaining && record ? (record.data as unknown[]).length - remaining.length : 0;
+                const remaining = Array.isArray(record.data)
+                    ? record.data.filter((plugin) => (plugin as { name?: unknown })?.name !== name)
+                    : null;
+                const removedPluginCount = remaining ? (record.data as unknown[]).length - remaining.length : 0;
                 // Capture only removed namespace keys, including earlier pending consents. Large
                 // summaries use readback instead of growing the acknowledgement with stored data.
                 const removedStorageKeys = (): string[] | null => {
-                    if (!hasPendingPluginDeletions || (record && !remaining)) return [];
-                    const installed = new Set((remaining ?? []).map((plugin) => (plugin as { name: string }).name));
+                    if (!hasPendingPluginDeletions || !remaining) return [];
+                    const installed = new Set(remaining.map((plugin) => (plugin as { name: string }).name));
                     const pending = new Set(
                         (db.prepare("SELECT name FROM pendingPluginStorageDeletion").all() as { name: string }[])
                             .map(({ name }) => name)
@@ -2893,8 +2873,7 @@ export function createResourceStore(options: {
                     return keys;
                 };
                 const storageKeys = removedStorageKeys();
-                if (record && removedPluginCount > 0)
-                    store.put(kind, SINGLETON_RESOURCE_ID, remaining, record.revision);
+                if (removedPluginCount > 0) store.put(kind, SINGLETON_RESOURCE_ID, remaining, record.revision);
                 const removedOwnedCount = reconcilePluginStorageInTransaction();
                 const acknowledgement = (
                     kindName: string,
@@ -2909,7 +2888,7 @@ export function createResourceStore(options: {
                 return {
                     version: 1 as const,
                     epoch,
-                    plugins: acknowledgement(RESOURCE_KIND.plugins, record?.revision ?? null, [name]),
+                    plugins: acknowledgement(RESOURCE_KIND.plugins, record.revision, [name]),
                     pluginStorage: acknowledgement(RESOURCE_KIND.pluginStorage, storageBase, storageKeys),
                     removedPluginCount,
                     removedOwnedCount,

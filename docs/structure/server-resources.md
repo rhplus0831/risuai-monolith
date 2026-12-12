@@ -224,9 +224,9 @@ timer and disposal drains the purge before store close. Each run scans `expiredT
 ### Plugin uninstall store side
 
 - `resourceStore.ts` `deletePluginAndOwnedStorage` serves the [uninstall route](self-host-server.md#routes) in one store
-  transaction. A `baseRevision` that differs from the `plugins` record's revision (null when absent) is a conflict. It
-  removes every entry with the name, adds the name to `pendingPluginStorageDeletion` unless `deleteOwnedStorage` is
-  false, and runs `reconcilePluginStorageInTransaction`.
+  transaction. It requires `baseRevision` and `deleteOwnedStorage`. A revision mismatch or missing `plugins` record is a
+  conflict. It removes every entry with the name, adds the name to `pendingPluginStorageDeletion` when
+  `deleteOwnedStorage` is true, and runs `reconcilePluginStorageInTransaction`.
 - The answer (`PluginUninstallResult` in `shared/pluginUninstall.ts`) carries versioned revision acknowledgements and
   bounded removal summaries (never full singleton bodies; storage summaries over 16 KiB return `null` to trigger
   readback).
