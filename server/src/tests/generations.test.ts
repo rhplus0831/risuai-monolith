@@ -12,7 +12,7 @@ import {
 } from "../../../shared/jobs.ts";
 import type { ResourceReadKindsResult, ResourceReadRefsResult } from "../../../shared/resources.ts";
 import type { MemoryControl, RunningJob } from "../jobs/generationJobs.ts";
-import { json, sleep, waitFor } from "./testSupport.ts";
+import { json, waitFor } from "./testSupport.ts";
 import {
     base,
     bound,
@@ -45,6 +45,21 @@ function withResolvers<T>() {
         reject = fail;
     });
     return { promise, resolve, reject };
+}
+
+/** Wait for a write or terminal before attaching or requesting a fresh snapshot. */
+function runStep(action: Parameters<typeof step>[0]) {
+    const completed = withResolvers<void>();
+    step(async (job) => {
+        try {
+            const result = await action(job);
+            completed.resolve();
+            return result;
+        } catch (error) {
+            completed.reject(error);
+        }
+    });
+    return completed.promise;
 }
 
 describe("generation jobs over HTTP and WebSocket", () => {
@@ -956,7 +971,7 @@ describe("generation jobs over HTTP and WebSocket", () => {
             return rest;
         };
         // A chunk ahead of the stored text, then a checkpoint claiming it.
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({
                 chats: [group(job.context.chatRevision, [{ op: "begin", id: "r", generationId: "g1" }])],
             }));
@@ -974,7 +989,6 @@ describe("generation jobs over HTTP and WebSocket", () => {
                 covers: [{ messageId: "r", generationId: "g1", seq: 10 }],
             });
         });
-        await sleep(50);
         let events = await snapshot();
         // The job chat as a patch (the events while no socket was open did not move its base: the
         // admission copy), the record whole, the current reply.
@@ -994,10 +1008,9 @@ describe("generation jobs over HTTP and WebSocket", () => {
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ baseRevision: events[1].revision, data: { chaId: "c", name: "C renamed" } }),
         });
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({ chats: [group(job.context.chatRevision, [checkpoint(2, "uncovered")])] }));
         });
-        await sleep(50);
         events = await snapshot();
         expect(types(events)).toEqual(["chatPatch", "resource", "accepted"]);
         expect(events[0].streaming).toEqual([{ messageId: "r", generationId: "g1", seq: 0 }]);
@@ -1006,19 +1019,18 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(rowText(events[0], "r")).toBe("uncovered");
         handed = events[0].revision;
         expect(events[1]).toMatchObject({ kind: "characters", data: { name: "C renamed" } });
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({ chats: [group(job.context.chatRevision, [checkpoint(3, "captured five")])] }), {
                 covers: [{ messageId: "r", generationId: "g1", seq: 5 }],
             });
         });
-        await sleep(50);
         events = await snapshot();
         expect(types(events)).toEqual(["chatPatch", "resource", "accepted"]);
         expect(events[0].streaming).toEqual([{ messageId: "r", generationId: "g1", seq: 5 }]);
         expect(events[0].baseRevision).toBe(handed);
         handed = events[0].revision;
         // An ignored write (a foreign generation) publishes nothing.
-        step((job) => {
+        await runStep((job) => {
             expect(
                 job.write(
                     () => ({ chats: [group(job.context.chatRevision, [checkpoint(9, "foreign", false, "g0")])] }),
@@ -1026,15 +1038,13 @@ describe("generation jobs over HTTP and WebSocket", () => {
                 ).chats[0].checkpoints,
             ).toEqual(["ignored"]);
         });
-        await sleep(50);
         events = await snapshot();
         expect(types(events)).toEqual(["chatPatch", "resource", "accepted"]);
         expect(events[0].streaming).toEqual([{ messageId: "r", generationId: "g1", seq: 5 }]);
         // The final: the reply is no longer streaming, and the job (still running) sends no `accepted`.
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({ chats: [group(job.context.chatRevision, [checkpoint(4, "final text", true)])] }));
         });
-        await sleep(50);
         events = await snapshot();
         expect(types(events)).toEqual(["chatPatch", "resource"]);
         expect(events[0].streaming).toEqual([]);
@@ -1042,11 +1052,10 @@ describe("generation jobs over HTTP and WebSocket", () => {
         expect(await (await request(`/api/generations/${jobId}?clientId=tab`)).json()).not.toHaveProperty("messageId");
         // After the end: the job chat whole (no patch base is kept for an ended job), the fresh
         // records, and the terminal event.
-        step((job) => {
+        await runStep((job) => {
             job.emit({ type: "done", revision: null, messageId: "r" });
             return "end";
         });
-        await sleep(50);
         events = await snapshot();
         expect(types(events)).toEqual(["resource", "resource", "done"]);
         expect(events[0]).toMatchObject({ kind: "chats", characterId: "c", id: "k", streaming: [] });
@@ -1514,13 +1523,12 @@ describe("generation jobs over HTTP and WebSocket", () => {
         // took, so the next attach's patch carries the checkpoint.
         owner.ws.close();
         await owner.closed;
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({ chats: [group(job.context.chatRevision, [checkpoint(1, "one")])] }), {
                 covers: [{ messageId: "r", generationId: "g1", seq: 1 }],
             });
             job.emitRecords({ chats: [chatRef] });
         });
-        await sleep(50);
         owner = await follow(jobId);
         await until(owner, 2);
         expect(owner.events[0]).toEqual({ type: "handoff", epoch, owner: "self" });
@@ -1622,10 +1630,9 @@ describe("generation jobs over HTTP and WebSocket", () => {
         // The newest chunk's text and sequence, as an attach replays it.
         expect(owner.events[6]).toMatchObject({ messageId: "r", generationId: "g1", text: "so far", seq: 2 });
         // The reply's final write releases it: a resync brings the chat alone.
-        step((job) => {
+        await runStep((job) => {
             job.write(() => ({ chats: [group(job.context.chatRevision, [checkpoint(3, "final", true)])] }));
         });
-        await sleep(50);
         owner.ws.send(JSON.stringify({ type: "resync" }));
         await until(owner, 8);
         await owner.fence();
