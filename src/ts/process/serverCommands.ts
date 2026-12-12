@@ -1471,13 +1471,21 @@ async function runPinnedServerJob(
         const error = failure instanceof GenerationCreateError ? failure.cause : failure;
         const requestUncertain = failure instanceof GenerationCreateError && failure.uncertain;
         const refusal = { ...refused, requestUncertain };
-        const memoryRebuilding =
-            error instanceof ResourceRequestError && error.status === 409 && error.message === "memoryRebuilding";
+        // These conflicts explain this refusal but cannot settle an earlier unanswered create.
+        if (
+            error instanceof ResourceRequestError &&
+            error.status === 409 &&
+            (error.message === "chatTrashed" ||
+                error.message === "groupArchived" ||
+                error.message === "memoryRebuilding")
+        ) {
+            errorReport(language.serverJob[error.message]);
+            return refusal;
+        }
         // With an earlier uncertainty kept, these still say why this create was refused. A stale revision
         // or a binding mismatch is among them: it leaves the request id usable by its other creator.
         const admissionRefused =
             error instanceof GenerationBusyError ||
-            memoryRebuilding ||
             error instanceof GenerationStaleError ||
             error instanceof ChatBindingRefusedError ||
             error instanceof ChatLoreOverrideOrphanedError ||
@@ -1507,14 +1515,6 @@ async function runPinnedServerJob(
             // The chat is pinned to a version snapshot that is gone: it sends again once switched.
             errorReport(language.characterVersions.gone);
             return refusal;
-        }
-        if (memoryRebuilding) {
-            errorReport(language.serverJob.memoryRebuilding);
-            return refusal;
-        }
-        if (error instanceof ResourceRequestError && error.status === 409 && error.message === "groupArchived") {
-            errorReport(language.serverJob.groupArchived);
-            return refused;
         }
         if (error instanceof GenerationBusyError) {
             if (requestUncertain) {

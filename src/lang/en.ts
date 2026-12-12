@@ -2228,6 +2228,7 @@ export const languageEnglish = {
             },
         },
         requestIdReused: "This request id was already used for a different action. Send again to start a new request.",
+        chatTrashed: "Restore this chat from Trash before trying again.",
         groupArchived:
             "Group chats are archived. You can no longer generate replies or start memory tasks in this chat.",
         memoryRebuilding:

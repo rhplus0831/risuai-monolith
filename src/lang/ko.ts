@@ -1561,6 +1561,7 @@ export const languageKorean = {
             },
         },
         requestIdReused: "이 요청 ID는 이미 다른 작업에 사용되었습니다. 다시 전송하면 새 요청으로 시작됩니다.",
+        chatTrashed: "휴지통에서 이 채팅을 복원한 뒤 다시 시도해 주세요.",
         groupArchived:
             "그룹 채팅이 보관되었습니다. 이 채팅에서는 더 이상 응답을 생성하거나 메모리 작업을 시작할 수 없습니다.",
         memoryRebuilding:

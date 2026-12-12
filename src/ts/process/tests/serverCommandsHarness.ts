@@ -103,6 +103,7 @@ export function createServerCommandsLanguageMock() {
                 },
                 lost: "job lost",
                 memoryRebuilding: "memory rebuilding",
+                chatTrashed: "Restore this chat from Trash.",
                 groupArchived: "This group chat is archived.",
                 endedAway: "ended away",
                 hooksSkipped: "hooks skipped: {hooks}",

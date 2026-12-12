@@ -855,12 +855,20 @@ describe("runServerJob", () => {
         expect(stubs.alertError).toHaveBeenCalledTimes(3);
     });
 
-    it("ends a send refused with the localized group archive message", async () => {
-        const { language } = await import("src/lang");
-        stubs.create.mockRejectedValueOnce(new ResourceRequestError(409, "groupArchived"));
-        expect(await send({ input: "hi" })).toEqual({ outcome: "refused", terminal: null, requestUncertain: false });
-        expect(stubs.alertError).toHaveBeenCalledExactlyOnceWith(language.serverJob.groupArchived);
-    });
+    it.each(["chatTrashed", "groupArchived"] as const)(
+        "localizes a %s refusal and retains uncertainty from any earlier unanswered create",
+        async (code) => {
+            const { language } = await import("src/lang");
+            const { GenerationCreateError } = await import("../network/generationJobs");
+            for (const requestUncertain of [false, true]) {
+                const error = new ResourceRequestError(409, code);
+                stubs.create.mockRejectedValueOnce(requestUncertain ? new GenerationCreateError(error, true) : error);
+                expect(await send({ input: "hi" })).toEqual({ outcome: "refused", terminal: null, requestUncertain });
+                expect(stubs.alertError).toHaveBeenCalledExactlyOnceWith(language.serverJob[code]);
+                stubs.alertError.mockClear();
+            }
+        },
+    );
 
     it("refuses a send with the deleted-version message when admission returns CharacterVersionGoneError", async () => {
         const { CharacterVersionGoneError } = await import("../network/generationJobs");
