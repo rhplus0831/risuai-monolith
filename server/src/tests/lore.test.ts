@@ -1011,6 +1011,54 @@ describe("recursion", () => {
         ]);
     });
 
+    it("shares normalized rows across scan depths and queries, testing only new rows on each regex pass", async () => {
+        const text = "Open Gate {{//hidden}}";
+        const lower = vi.spyOn(String.prototype, "toLocaleLowerCase");
+        const tested: string[] = [];
+        const host = makeHost({
+            testRegex: async (pattern, flags, data) => {
+                tested.push(data);
+                return new RegExp(pattern, flags).test(data);
+            },
+        });
+        const result = await run(
+            [
+                regex("last", "/river/i", "End"),
+                lore("middle", "hill", "@@additional_keys gate\n@@match_full_word\nRiver"),
+                lore("first", "opengate", "@@scan_depth 1\nHill"),
+                lore("miss", "hidden", "Lost"),
+            ],
+            [user("OLD"), char(text)],
+            host,
+        );
+        expect(sources(result)).toEqual(["last", "middle", "first"]);
+        expect(result.matchLog.map(({ source, activated }) => [source, activated])).toEqual([
+            ["message 1 by char", "gate"],
+            ["message 0 by char", "opengate"],
+            ["message 1 by char", "gate"],
+            ["lorebook first", "hill"],
+            ["lorebook middle", "/river/i"],
+        ]);
+        expect.soft(lower.mock.contexts.filter((value) => value === text)).toHaveLength(1);
+        expect(tested).toEqual(["OLD", text, "Hill", "River"]);
+    });
+
+    it("keeps one query's snapshot during a regex await and refreshes edited rows for later queries", async () => {
+        const messages = [user("first"), char("before")];
+        const tested: string[] = [];
+        const host = makeHost({
+            testRegex: async (pattern, flags, data) => {
+                tested.push(data);
+                messages[1].data = "AFTER";
+                return new RegExp(pattern, flags).test(data);
+            },
+        });
+        const result = await run([regex("later", "/after/i"), lore("seed", "after", "seed")], messages, host);
+        expect(sources(result)).toEqual(["later", "seed"]);
+        expect(result.matchLog.map(({ prompt }) => prompt)).toEqual(["\x01{{bot}}:after\x01", "\x01{{Bot}}:AFTER\x01"]);
+        expect(tested).toEqual(["first", "before", "AFTER"]);
+    });
+
     it("the character's recursiveScanning turns it off; @@recursive and @@unrecursive override per entry", async () => {
         expect(
             sources(await run(entries, [user("x")], makeHost(), { loreSettings: { recursiveScanning: false } })),
@@ -1252,6 +1300,28 @@ describe("scheduling", () => {
         expect(result.matchLog.map((row) => row.activated)).toEqual(["/dragon/i", "dragon", "/DRAGON/i"]);
     });
 
+    it("replays regex matches but never retries a failed row or falls through to later keys during recursion", async () => {
+        const calls: string[] = [];
+        const host = makeHost({
+            testRegex: async (pattern, flags, data) => {
+                calls.push(pattern);
+                if (pattern === "bad") throw new Error("Regex timed out");
+                return new RegExp(pattern, flags).test(data);
+            },
+        });
+        const entries = [
+            regex("skipped", "/open/", "skipped", { selective: true, secondkey: "/bad/,/open/" }),
+            lore("seed", "open", "hill"),
+        ];
+        for (let activation = 0; activation < 2; activation++) {
+            calls.length = 0;
+            const result = await run(entries, [user("open")], host);
+            expect(sources(result)).toEqual(["seed"]);
+            expect(result.matchLog.map(({ activated }) => activated)).toEqual(["/open/", "open", "/open/"]);
+            expect(calls).toEqual(["open", "bad"]);
+        }
+    });
+
     it("a rejection in a later message's test is no match too, after a miss in the first", async () => {
         let count = 0;
         const host = makeHost({
@@ -1331,8 +1401,7 @@ describe("with the script worker pool as the regex host", () => {
                 recording,
             );
             expect(sources(result)).toEqual(["sane", "plain"]);
-            // The runaway's deadline killed its worker (once per scan: the recursive scan tests it
-            // again); the sane pattern ran on the replacement.
+            // Subsequent scans reuse the failure. The next pattern runs on the replacement worker.
             const timeouts = answers.filter((answer) => "error" in answer);
             expect(answers[0]).toEqual({ error: "Regex timed out", timedOut: true });
             expect(

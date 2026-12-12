@@ -356,9 +356,11 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 
 ### Lore matching
 
-`shared/lore/activation.ts` defines matching and flag writes at `searchMatch`, `activateLore`, and `LoreBudget`.
+`shared/lore/activation.ts` defines matching and flag writes at `searchRows`, `activateLore`, and `LoreBudget`.
 Activation drops orphaned overrides; [admission](#invariants) refuses them. Child entries and keep or don't-activate
-decorators use matched-entry identities. See `searchMatch` for plain-key and CBS comment handling.
+decorators use matched-entry identities. See `searchMatch` for plain-key and CBS comment handling. One activation reuses
+normalized text and regex results for unchanged rows across queries and recursion rounds. A failed regex test ends the
+query, and later scans reuse that failure until the row changes or the activation ends.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per

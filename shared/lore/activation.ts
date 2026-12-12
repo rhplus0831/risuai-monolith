@@ -17,7 +17,7 @@ import { mergeOwnerLore, offOverrideIds } from "./overrides.ts";
 /**
  * Lorebook activation, shared by the client and the server: the key, regex, and decorator matching
  * over the chat, recursion, the token budget, and `@@inject_lore`. The application state comes
- * through `input` and `host`; the module also uses `Math.random` (`@@probability`) and `console`.
+ * through `input` and `host`. The module also uses `Math.random` for `@@probability`.
  */
 export type LoreActivationInput = {
     /** The chat's owner character (before chat overrides; group owners are archived and refused). */
@@ -156,6 +156,36 @@ export type LoreSearchScope = {
     matchLog: LoreMatch[];
 };
 
+type ScanMessages = readonly DeepReadonly<Pick<Message, "role" | "data" | "name" | "saying">>[];
+type SearchOptions = {
+    keys: string[];
+    searchDepth: number;
+    regex?: boolean;
+    fullWordMatching: boolean;
+    all?: boolean;
+    dontSearchWhenRecursive: boolean;
+};
+
+type ScanRow = {
+    source: string;
+    speaker?: string;
+    prompt: string;
+    data: string;
+    plainPrompt?: string;
+    plainData?: string;
+    words?: Set<string>;
+    compact?: string;
+    /** A failed test ends its query. A regular miss permits testing the next key. */
+    regex?: Map<string, boolean | null>;
+};
+
+function plainText(text: string): string {
+    return text
+        .toLocaleLowerCase()
+        .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
+        .replace(/\{\{comment:([\s\S]*?)\}\}/g, "");
+}
+
 /**
  * Whether `arg.keys` match the last `searchDepth` of `messages` and, unless `dontSearchWhenRecursive`,
  * `recursivePrompt`. A plain key matches lower-cased text without `{{//...}}` and `{{comment:...}}`,
@@ -167,95 +197,79 @@ export type LoreSearchScope = {
  * every row.
  */
 export function searchMatch(
-    messages: readonly DeepReadonly<Pick<Message, "role" | "data" | "name" | "saying">>[],
-    arg: {
-        keys: string[];
-        searchDepth: number;
-        regex?: boolean;
-        fullWordMatching: boolean;
-        all?: boolean;
-        dontSearchWhenRecursive: boolean;
-    },
+    messages: ScanMessages,
+    arg: SearchOptions,
+    scope: LoreSearchScope,
+): boolean | Promise<boolean> {
+    return searchRows([], messages, arg, scope);
+}
+
+function searchRows(
+    rows: ScanRow[],
+    messages: ScanMessages,
+    arg: SearchOptions,
     { host, userName, charName, recursivePrompt, matchLog }: LoreSearchScope,
 ): boolean | Promise<boolean> {
-    // Unlike the upstream slice, an oversized depth includes the first rows of a short chat.
-    const sliced = messages.slice(Math.max(0, messages.length - arg.searchDepth), messages.length);
-    const newKeys = [];
-    for (const key of arg.keys) {
-        const trimmed = key.trim();
-        if (trimmed.length > 0) {
-            newKeys.push(trimmed);
+    // Keep the bounds of slice(max(0, length - depth)), including invalid @@scan_depth values.
+    const messageCount = messages.length;
+    const start = Math.min(messageCount, Math.max(0, Math.trunc(messageCount - arg.searchDepth) || 0));
+    const end = messageCount + (arg.dontSearchWhenRecursive ? 0 : recursivePrompt.length);
+
+    // Snapshot this query before any worker await. A later query can see edited messages. Keep
+    // stable indices across depths and append recursive rows only as entries activate.
+    for (let i = start; i < messageCount; i++) {
+        const msg = messages[i];
+        const source = msg.role === "user" ? "user" : "char";
+        const speaker =
+            source === "user"
+                ? userName
+                : (msg.name ?? (msg.saying ? host.findCharacterName(msg.saying) : null) ?? charName);
+        const row = rows[i];
+        if (!row || row.data !== msg.data || row.source !== source || row.speaker !== speaker) {
+            rows[i] = { source, speaker, prompt: `\x01{{${speaker}}}:${msg.data}\x01`, data: msg.data };
         }
     }
-    arg.keys = newKeys;
-    let mList: {
-        source: string;
-        prompt: string;
-        data: string;
-    }[] = sliced
-        .map((msg, i) => {
-            if (msg.role === "user") {
-                return {
-                    source: `message ${i} by user`,
-                    prompt: `\x01{{${userName}}}:` + msg.data + "\x01",
-                    data: msg.data,
-                };
-            } else {
-                return {
-                    source: `message ${i} by char`,
-                    prompt:
-                        `\x01{{${msg.name ?? (msg.saying ? host.findCharacterName(msg.saying) : null) ?? charName}}}:` +
-                        msg.data +
-                        "\x01",
-                    data: msg.data,
-                };
-            }
-        })
-        .concat(
-            arg.dontSearchWhenRecursive
-                ? []
-                : recursivePrompt.map((msg) => {
-                      return {
-                          source: "lorebook " + msg.source,
-                          prompt: msg.prompt,
-                          data: msg.data,
-                      };
-                  }),
-        );
+    for (let i = Math.max(rows.length, messageCount); i < end; i++) {
+        rows[i] = { ...recursivePrompt[i - messageCount] };
+    }
 
+    function log(index: number, activated: string, prompt: string) {
+        const row = rows[index];
+        const source = index < messageCount ? `message ${index - start} by ${row.source}` : "lorebook " + row.source;
+        matchLog.push({ source, prompt, activated });
+    }
+
+    const keys = arg.keys.map((key) => key.trim()).filter(Boolean);
     if (arg.regex) {
-        const keys = arg.keys;
         // A generator, so the search stays synchronous while `testRegex` answers synchronously
         // (the client) and suspends only on a promise (the server's worker).
         return runSteps(
             (function* (): Generator<boolean | Promise<boolean>, boolean, boolean> {
-                for (const mText of mList) {
+                for (let i = start; i < end; i++) {
+                    const row = rows[i];
                     for (const regexString of keys) {
-                        if (!regexString.startsWith("/")) {
-                            return false;
-                        }
-                        // `/pattern/flags`: the last `/` ends the pattern, and the flags may be
-                        // empty. (In the browser-only version the key's first entry was
-                        // overwritten with the pattern, the leading `/` stayed in it, and empty
-                        // flags never matched.)
-                        const lastSlash = regexString.lastIndexOf("/");
-                        if (lastSlash === 0) {
-                            return false;
-                        }
-                        const pattern = regexString.substring(1, lastSlash);
-                        const flags = regexString.substring(lastSlash + 1);
-                        try {
-                            const d: boolean = yield host.testRegex(pattern, flags, mText.data);
-                            if (d) {
-                                matchLog.push({
-                                    prompt: mText.prompt,
-                                    source: mText.source,
-                                    activated: regexString,
-                                });
-                                return true;
+                        let matched = row.regex?.get(regexString);
+                        if (matched === undefined) {
+                            // The last slash closes /pattern/flags. A malformed key ends this query.
+                            const lastSlash = regexString.lastIndexOf("/");
+                            if (!regexString.startsWith("/") || lastSlash <= 0) {
+                                return false;
                             }
-                        } catch (error) {
+                            const pattern = regexString.substring(1, lastSlash);
+                            const flags = regexString.substring(lastSlash + 1);
+                            try {
+                                matched = yield host.testRegex(pattern, flags, row.data);
+                            } catch {
+                                matched = null;
+                            }
+                            (row.regex ??= new Map()).set(regexString, matched);
+                        }
+                        if (matched === null) {
                             return false;
+                        }
+                        if (matched) {
+                            log(i, regexString, row.prompt);
+                            return true;
                         }
                     }
                 }
@@ -264,64 +278,31 @@ export function searchMatch(
         );
     }
 
-    mList = mList.map((m) => {
-        return {
-            source: m.source,
-            prompt: m.prompt
-                .toLocaleLowerCase()
-                .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
-                .replace(/\{\{comment:([\s\S]*?)\}\}/g, ""),
-            data: m.data
-                .toLocaleLowerCase()
-                .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
-                .replace(/\{\{comment:([\s\S]*?)\}\}/g, ""),
-        };
+    const needles = keys.map((key) => {
+        const lower = key.toLocaleLowerCase();
+        return arg.fullWordMatching ? lower : lower.replace(/ /g, "");
     });
-
-    let allMode = arg.all ?? false;
-    let allModeMatched = true;
-
-    for (const m of mList) {
-        let mText = m.data;
-        if (arg.fullWordMatching) {
-            const splited = mText.split(" ");
-            for (const key of arg.keys) {
-                if (splited.includes(key.toLocaleLowerCase())) {
-                    matchLog.push({
-                        prompt: m.prompt,
-                        source: m.source,
-                        activated: key,
-                    });
-                    if (!allMode) {
-                        return true;
-                    }
-                } else if (allMode) {
-                    allModeMatched = false;
+    let allMatched = arg.all ?? false;
+    for (let i = start; i < end; i++) {
+        const row = rows[i];
+        const data = (row.plainData ??= plainText(row.data));
+        const haystack = arg.fullWordMatching
+            ? (row.words ??= new Set(data.split(" ")))
+            : (row.compact ??= data.replace(/ /g, ""));
+        for (let k = 0; k < keys.length; k++) {
+            const matched = typeof haystack === "string" ? haystack.includes(needles[k]) : haystack.has(needles[k]);
+            if (matched) {
+                row.plainPrompt ??= row.prompt === row.data ? data : plainText(row.prompt);
+                log(i, keys[k], row.plainPrompt);
+                if (!arg.all) {
+                    return true;
                 }
-            }
-        } else {
-            mText = mText.replace(/ /g, "");
-            for (const key of arg.keys) {
-                const realKey = key.toLocaleLowerCase().replace(/ /g, "");
-                if (mText.includes(realKey)) {
-                    matchLog.push({
-                        prompt: m.prompt,
-                        source: m.source,
-                        activated: key,
-                    });
-                    if (!allMode) {
-                        return true;
-                    }
-                } else if (allMode) {
-                    allModeMatched = false;
-                }
+            } else {
+                allMatched = false;
             }
         }
     }
-    if (allMode && allModeMatched) {
-        return true;
-    }
-    return false;
+    return allMatched;
 }
 
 /**
@@ -343,6 +324,7 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const fullLore = host.clone([...characterLore, ...chatLore, ...moduleLorebook]) as loreBook[];
     const currentChat = lorechat.message;
     const scanMessages = eligibleHistory(currentChat).messages;
+    const scanRows: ScanRow[] = [];
     const loreDepth = char.loreSettings?.scanDepth ?? input.loreBookDepth;
     const loreToken = char.loreSettings?.tokenBudget ?? input.loreBookToken;
     const fullWordMatchingSetting = char.loreSettings?.fullWordMatching ?? false;
@@ -661,7 +643,8 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
                 }
 
                 for (const query of searchQueries) {
-                    const searched = searchMatch(
+                    const searched = searchRows(
+                        scanRows,
                         scanMessages,
                         {
                             keys: query.keys,
