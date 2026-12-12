@@ -21,7 +21,7 @@ vi.mock("src/ts/parser/transformClient", async (original) => ({
     captureTransform: vi.fn(() => null),
     serverProcessScript: vi.fn(async (_char: unknown, data: string) => ({ data, emoChanged: false })),
 }));
-vi.mock("src/ts/process/modules", () => ({ getModuleAssets: vi.fn(() => []), getModules: () => [] }));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
@@ -48,6 +48,8 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(performance, "now").mockReturnValue(0);
     vi.mocked(captureTransform).mockReturnValue(null);
+    // ChatBody's shared derived value must track this list even if a finished row mounts first.
+    vi.mocked(getModuleAssets).mockImplementation(() => modules.assets);
 });
 
 afterEach(async () => {
@@ -74,7 +76,6 @@ function render(additionalAssets: Asset[]) {
         ],
     });
     selectCharacter("c");
-    vi.mocked(getModuleAssets).mockImplementation(() => modules.assets);
     const target = document.createElement("div");
     document.body.append(target);
     const props = $state({
