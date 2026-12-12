@@ -1022,9 +1022,9 @@ it("reads a held or proposed name once across live pages and matches stored alia
     let reads = 0;
     const weak = (title: string, aliases: string[] = []) => ({
         candidate: {
-            ...create(title),
+            reason: "Named in the window",
             create: {
-                type: "character" as const,
+                type: "character",
                 title,
                 get aliases() {
                     reads++;
@@ -1032,7 +1032,7 @@ it("reads a held or proposed name once across live pages and matches stored alia
                 },
             },
             confidence: 0.2,
-        },
+        } satisfies MemoryPageCandidate,
         refusal: "lowConfidence",
     });
     const pages = ["Ada", "Mira", "Hana", "Jin"].map((id) => page(id, { type: "character" }));
