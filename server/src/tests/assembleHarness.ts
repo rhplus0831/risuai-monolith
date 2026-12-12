@@ -62,6 +62,13 @@ export type Options = {
 };
 export const CHAT_CARD: PromptItem = { type: "chat", rangeStart: 0, rangeEnd: "end" };
 
+/** Recount the returned prompt independently of the assembler's running total. */
+export async function countPromptTokens(tokenizer: ChatTokenCounter, chats: readonly OpenAIChat[]) {
+    let total = 0;
+    for (const chat of chats) total += await tokenizer.tokenizeChat(chat);
+    return total;
+}
+
 // Nine rejected entries, the first with an 81-code-point name: the report keeps eight and
 // shortens that name, or the stored report would not parse.
 export const LORE_BUDGET = {

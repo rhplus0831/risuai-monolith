@@ -34,6 +34,7 @@ import {
     LORE_BUDGET,
     contextAssembly,
     selectOnlyJob,
+    countPromptTokens,
     fixed,
 } from "./assembleHarness.ts";
 
@@ -716,7 +717,7 @@ describe("assemblePrompt final token recheck", () => {
                 { role: "system", content: depth, multimodals: undefined },
             ]);
             expect(result.generationInfo.inputTokens).toBe(660); // (4 + 3) + (650 + 3).
-            expect(result.generationInfo.inputTokens).toBe(await tokenizer.tokenizeChats(result.formated));
+            expect(result.generationInfo.inputTokens).toBe(await countPromptTokens(tokenizer, result.formated));
         }
     });
 
@@ -756,7 +757,7 @@ describe("assemblePrompt final token recheck", () => {
         });
         expect(result.formated[1]).toEqual({ role: "system", content: "d".repeat(400) });
         expect(result.generationInfo.inputTokens).toBe(661); // 255 + 3 for the image message; 400 + 3 for depth.
-        expect(result.generationInfo.inputTokens).toBe(await tokenizer.tokenizeChats(result.formated));
+        expect(result.generationInfo.inputTokens).toBe(await countPromptTokens(tokenizer, result.formated));
     });
 });
 
@@ -1306,7 +1307,7 @@ describe("the context report", () => {
             );
             expect(generationInfo.inputTokens).toBe(promptBudget >= 766 ? promptBudget : 660);
             expect(counts.mock.calls.filter(([entry]) => entry.memo === "old")).toHaveLength(1);
-            expect(generationInfo.inputTokens).toBe(await host.tokenizer.tokenizeChats(formated));
+            expect(generationInfo.inputTokens).toBe(await countPromptTokens(host.tokenizer, formated));
         },
     );
 

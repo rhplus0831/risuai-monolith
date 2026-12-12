@@ -3,8 +3,8 @@ import { parentPort, workerData } from "node:worker_threads";
 import { createTokenizers, type TokenizerFamily } from "./index.ts";
 
 /**
- * Owns one tokenizer set and handles each `{ id, op, family, text? }` call in turn. A load answers
- * with `{ id }`. A count or encode answers with `{ id, value }`, carrying a number or a fresh
+ * Owns one tokenizer set and handles each `{ id, op, family, text }` call in turn.
+ * A count or encode answers with `{ id, value }`, carrying a number or a fresh
  * `Uint32Array` whose buffer is transferred to the host. A failure sends its message in `{ id, error }`.
  * When the test latch holds a call, the worker posts `{ type: "held", id }` and waits before running it.
  */
@@ -15,12 +15,10 @@ export type TokenizerWorkerData = {
     latch?: Int32Array;
 };
 
-export type TokenizerRequest = { family: TokenizerFamily } & (
-    { op: "load" } | { op: "count" | "encode"; text: string }
-);
+export type TokenizerRequest = { family: TokenizerFamily; op: "count" | "encode"; text: string };
 export type TokenizerWorkerCall = TokenizerRequest & { id: number };
 export type TokenizerWorkerMessage =
-    { type: "held"; id: number } | { id: number; value?: number | Uint32Array } | { id: number; error: string };
+    { type: "held"; id: number } | { id: number; value: number | Uint32Array } | { id: number; error: string };
 
 const port = parentPort!;
 const { rootDir, latch } = workerData as TokenizerWorkerData;
@@ -37,10 +35,6 @@ async function answer(call: TokenizerWorkerCall): Promise<void> {
     }
     try {
         switch (call.op) {
-            case "load":
-                await tokenizers.load(family);
-                post({ id });
-                break;
             case "count":
                 post({ id, value: await tokenizers.count(family, call.text) });
                 break;

@@ -170,11 +170,10 @@ export function createStubTokenizers(): Tokenizers {
         return new Array<number>(Math.ceil(text.length / per)).fill(1);
     };
     return {
-        load: async () => {},
         encode,
         count: async (family, text) => (await encode(family, text)).length,
         dispose: async () => {},
-    } as Tokenizers;
+    };
 }
 
 /** A send's selection as the evaluation reads it. */

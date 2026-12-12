@@ -672,7 +672,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
 });
 
 describe("the token counter", () => {
-    it("reuses one tokenizer scope for a prompt's messages, names and thoughts", async () => {
+    it("reuses one tokenizer scope for content and names and skips thoughts", async () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
         const { tokens } = stubTokens();
@@ -680,9 +680,9 @@ describe("the token counter", () => {
         const counter = runnerCounter(h.jobScope(), tokens);
         const message = { ...SAMPLE[1], thoughts: ["why"] };
         for (let i = 0; i < 3; i++) {
-            expect(await counter.tokenizeChat(message, { countThoughts: true })).toBe(5 + 3 + 4 + 1 + 3 + 1);
+            expect(await counter.tokenizeChat(message)).toBe(5 + 3 + 4 + 1);
         }
-        expect(count).toHaveBeenCalledTimes(9);
+        expect(count.mock.calls.map(([text]) => text)).toEqual(["Fine.", "Cara", "Fine.", "Cara", "Fine.", "Cara"]);
         expect(new Set(count.mock.calls.map(([, scope]) => scope)).size).toBe(1);
     });
 

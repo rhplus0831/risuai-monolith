@@ -3,15 +3,8 @@ import type { LLMModel } from "../llm.ts";
 import { imageTokens, NON_IMAGE_TOKENS } from "./imageTokens.ts";
 
 /**
- * Shared chat-token arithmetic with text counts and model settings supplied by a host.
- * `src/ts/tokenizer.ts` supplies server-backed tab counts; server prompt hosts supply their own counters. Message
- * overhead is always added, names and explicitly requested thoughts cost an extra token each, and unsupported
- * multimodals use message overhead rather than image rules. `tokenizeChats` leaves thought counting disabled.
- */
-
-/**
- * A prompt's token arithmetic, shared by the client (`ChatTokenizer`) and the server: each
- * message's text plus `chatAdditionalTokens`, its name, its thoughts, and model-specific images.
+ * Text counts and model settings for chat-token arithmetic. `src/ts/tokenizer.ts` supplies
+ * server-backed tab counts and server prompt hosts supply their own counters.
  */
 export type ChatTokenHost = {
     count: (text: string) => Promise<number>;
@@ -26,7 +19,8 @@ export type ChatTokenHost = {
 };
 
 /**
- * A prompt's token arithmetic over `ChatTokenHost.count`. While the host's model takes no inlay images
+ * Each message costs its content plus `chatAdditionalTokens`. A counted name adds its text plus one.
+ * Thoughts are excluded. While the host's model takes no inlay images
  * (`supportsInlayImage` false) every multimodal entry counts as `chatAdditionalTokens`; only otherwise are `mainModel`
  * (the resolved main `LLMModel`) and `requestModel` (the selected OpenRouter/NanoGPT wire id, otherwise undefined)
  * read. The production hosts (`src/ts/tokenizer.ts` `ChatTokenizer`, `server/src/prompt/runner.ts`,
@@ -44,12 +38,7 @@ export class ChatTokenCounter {
         this.useName = useName;
         this.host = host;
     }
-    async tokenizeChat(
-        data: OpenAIChat,
-        args: {
-            countThoughts?: boolean;
-        } = {},
-    ) {
+    async tokenizeChat(data: OpenAIChat) {
         let tokens = (await this.host.count(data.content)) + this.chatAdditionalTokens;
         if (data.name && this.useName === "name") {
             tokens += (await this.host.count(data.name)) + 1;
@@ -58,18 +47,6 @@ export class ChatTokenCounter {
             for (const multimodal of data.multimodals) {
                 tokens += this.tokenizeMultiModal(multimodal, data.role);
             }
-        }
-        if (data.thoughts && data.thoughts.length > 0 && args.countThoughts) {
-            for (const thought of data.thoughts) {
-                tokens += (await this.host.count(thought)) + 1;
-            }
-        }
-        return tokens;
-    }
-    async tokenizeChats(data: OpenAIChat[]) {
-        let tokens = 0;
-        for (const chat of data) {
-            tokens += await this.tokenizeChat(chat);
         }
         return tokens;
     }

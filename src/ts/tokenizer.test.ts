@@ -535,30 +535,26 @@ describe("ChatTokenizer", () => {
         }
     });
 
-    it("keeps the shared arithmetic over server counts, names, thoughts, and unsupported images", async () => {
+    it("counts names and unsupported images without sending thoughts to the server", async () => {
         const answers: Record<string, number> = { hello: 7, ab: 2, thought: 11 };
         serveCounts((text) => answers[text]);
-        const named = new ChatTokenizer(3, "name").tokenizeChat(
-            {
-                role: "user",
-                content: "hello",
-                name: "ab",
-                thoughts: ["thought"],
-                multimodals: [{ type: "image", base64: "", width: 512, height: 512 }],
-            },
-            { countThoughts: true },
-        );
-        const unnamed = new ChatTokenizer(1, "noName").tokenizeChats([
-            { role: "user", content: "ab", name: "ignored" },
-        ]);
+        const named = new ChatTokenizer(3, "name").tokenizeChat({
+            role: "user",
+            content: "hello",
+            name: "ab",
+            thoughts: ["thought"],
+            multimodals: [{ type: "image", base64: "", width: 512, height: 512 }],
+        });
+        const unnamed = new ChatTokenizer(1, "noName").tokenizeChat({ role: "user", content: "ab", name: "ignored" });
         await vi.runAllTimersAsync();
 
-        expect(await named).toBe(7 + 3 + (2 + 1) + 3 + (11 + 1));
+        expect(await named).toBe(7 + 3 + (2 + 1) + 3);
         expect(await unnamed).toBe(2 + 1);
-        expect(countBodies().flatMap(({ texts }) => texts)).toEqual(
-            expect.arrayContaining(["hello", "ab", "ab", "thought"]),
-        );
-        expect(countBodies().flatMap(({ texts }) => texts)).not.toContain("ignored");
+        expect(
+            countBodies()
+                .flatMap(({ texts }) => texts)
+                .sort(),
+        ).toEqual(["ab", "ab", "hello"]);
     });
 });
 

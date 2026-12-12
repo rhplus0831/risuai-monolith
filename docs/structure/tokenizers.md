@@ -15,12 +15,13 @@
 
 - `shared/tokenizerChoice.ts`: `selectTokenizer` (which family counts a model's text, for the server counter and
   routes), `TabTokenScope`, `tokenizerIdentityKey`, `byName`, `playgroundFamily`.
-- `server/src/prompt/tokenizers/index.ts` `LOADERS`, `createTokenizers`, `Tokenizers`: the in-thread set used by the
-  workers and standalone tools. `LOADERS` points to the file-backed payloads under `server/assets/token` via
+- `server/src/prompt/tokenizers/index.ts` `Tokenizers` defines `count`, `encode` and `dispose` for both sets.
+  `createTokenizers` creates the in-thread set used by workers and standalone tools. This set also supports explicit
+  `load` for `loadAll.ts`. `LOADERS` points to the file-backed payloads under `server/assets/token` via
   `server/src/prompt/tokenizers/payloads.ts`. The tiktoken loaders use package data.
 - `server/src/prompt/tokenizers/workerHost.ts` `createWorkerTokenizers`, `LONG_TEXT_UNITS`, `LONG_WORKER_IDLE_MS`: the
-  server context's set, which sends every `load`, `count`, and `encode` to one of two worker threads
-  (`server/src/prompt/tokenizers/worker.ts`, each owning a `createTokenizers` set); an encode answers a `Uint32Array`.
+  server context's set, which sends each `count` or `encode` to one of two worker threads
+  (`server/src/prompt/tokenizers/worker.ts`, each owning a `createTokenizers` set). An encode answers a `Uint32Array`.
   `encode` and `count` of the `Tokenizers` type take an optional signal.
 - `server/src/prompt/tokens.ts` `createTokenCounter`, `isTokenizerTextRefusal`, `GOOGLE_COUNT_MAX_CONCURRENT`: the
   server counter; the routes are `server/src/routes/tokens.ts`. `countLocal` is the same choice without any cache and
@@ -30,8 +31,8 @@
   (`save/data/tokenCounts.sqlite`) behind `count`. `server/src/prompt/tokenizers/countVersions.ts`
   `TOKENIZER_COUNT_VERSIONS`, `tokenizerCountIdentity`: each family's count version, part of its key (`tokens.ts`
   `tokenCountKey`).
-- `shared/prompt/chatTokens.ts` `ChatTokenCounter`, `ChatTokenHost`, and `shared/prompt/imageTokens.ts` `imageTokens`: a
-  prompt's token arithmetic, the same on both runtimes.
+- `shared/prompt/chatTokens.ts` `ChatTokenCounter`, `ChatTokenHost`, and `shared/prompt/imageTokens.ts` `imageTokens`
+  calculate a prompt's tokens on both runtimes. `tokenizeChat` counts one message and excludes its `thoughts` field.
 - `shared/contextReport.ts` `ContextReport`: see `input`, `toolSchemas`, `interceptions`, and `tokenScope` for the
   recorded counts and scope.
 
@@ -56,9 +57,9 @@
   [eight-request server limit](server-generation.md#llm-and-token-routes) for cancellable counts and the playground. A
   failed chunk rejects only its own entries and releases its slot.
 - `createServerContext` in `server/src/app.ts` shares one counter and worker set between routes and jobs. A text longer
-  than `LONG_TEXT_UNITS` (131,072 UTF-16 units) uses the long worker. Shorter texts, texts at the threshold, and
-  explicit `load` calls use the ordinary worker. See `workerHost.ts` for each queue, idle retirement, replacement after
-  failure, disposal, and reconstruction of worker errors so the count route can recognize text refusals.
+  than `LONG_TEXT_UNITS` (131,072 UTF-16 units) uses the long worker. Texts at or below the threshold use the ordinary
+  worker. See `workerHost.ts` for each queue, idle retirement, replacement after failure, disposal, and reconstruction
+  of worker errors so the count route can recognize text refusals.
 - `createWorkerTokenizers` shares concurrent `count` or `encode` calls with the same family and text as one worker call.
   Each encode waiter gets its own copy of the ids.
 - Both token routes and `jobChatTokenCounter` (prompt assembly and Record now) forward their signals to the counter and
@@ -139,8 +140,8 @@
 - `tokens.test.ts` injects a Google fetch to control replies and cancellation. Its "shared cold worker calls" block
   holds a scripted worker port to observe call sharing and per-caller aborts.
 - `tokenRoutes.test.ts` controls the request disconnect and holds token work to observe the signal.
-- `tokenCountCache.test.ts` uses a temporary SQLite file and an injected clock and trim budget.
-  `tokenCountVersions.test.ts` pins the family counts used for cache versioning.
+- `tokenCountCache.test.ts` checks row counts through a read-only connection to its temporary SQLite file and injects a
+  clock and trim budget. `tokenCountVersions.test.ts` pins the family counts used for cache versioning.
 - Token fixtures: `server/src/tests/tokenFixtures.ts` loads the frozen ids in `fixtures/tokens/browser-ids.json` for the
   tokenizer tests ([test fixtures](test-harness.md#fixtures)).
 - Not tested: aborting the last caller while `server/src/prompt/tokens.ts` `scheduleGoogleCount` waits for a limiter

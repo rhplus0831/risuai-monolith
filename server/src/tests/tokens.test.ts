@@ -532,7 +532,6 @@ describe("createTokenCounter", () => {
             get: vi.fn(() => 7),
             set: vi.fn(),
             close: vi.fn(),
-            stats: () => ({ rows: 1 }),
         };
         const counter = createTokenCounter({ tokenizers: { ...tokenizers, count }, countCache });
         const first = scope({ aiModel: "model-a", model: { tokenizer: LLMTokenizer.Claude, internalID: "a" } });
@@ -569,7 +568,6 @@ describe("createTokenCounter", () => {
                 },
                 set: vi.fn(),
                 close: vi.fn(),
-                stats: () => ({ rows: length }),
             };
             const length = capacity * 1.2;
             const counter = createTokenCounter({ tokenizers, countCache, fetchImpl });
@@ -1203,11 +1201,13 @@ describe("ChatTokenCounter (the shared token arithmetic)", () => {
         expect(await make(0, "name").tokenizeChat({ role: "user", content: "" })).toBe(0);
     });
 
-    it("counts thoughts (plus one each) only when asked", async () => {
+    it("never submits thoughts to the text counter", async () => {
         const message = { role: "assistant" as const, content: "hi", thoughts: ["abc", "d"] };
-        expect(await make(1, "noName").tokenizeChat(message)).toBe(3);
-        expect(await make(1, "noName").tokenizeChat(message, { countThoughts: true })).toBe(3 + 4 + 2);
-        expect(await make(1, "noName").tokenizeChat({ ...message, thoughts: [] }, { countThoughts: true })).toBe(3);
+        const count = vi.fn(async (text: string) => text.length);
+        const counter = make(1, "noName", { count });
+        expect(await counter.tokenizeChat(message)).toBe(3);
+        expect(count).toHaveBeenCalledExactlyOnceWith("hi");
+        expect(await counter.tokenizeChat({ ...message, thoughts: [] })).toBe(3);
     });
 
     it("counts an image by the model's rule (the GPT-4o tile fallback for a host without a model): 85 plus 170 per 512-pixel tile after the documented downscaling, with no per-image overhead", () => {
@@ -1235,7 +1235,7 @@ describe("ChatTokenCounter (the shared token arithmetic)", () => {
         expect(make(3, "noName", { gptVisionQuality: () => undefined }).tokenizeMultiModal(image)).toBe(85 + 4 * 170);
     });
 
-    it("adds the images of a message and sums a list of messages (thoughts not counted there)", async () => {
+    it("charges images only on the message containing them and excludes thoughts", async () => {
         const counter = make(1, "name");
         const message = {
             role: "user" as const,
@@ -1247,15 +1247,12 @@ describe("ChatTokenCounter (the shared token arithmetic)", () => {
             thoughts: ["ignored"],
         };
         expect(await counter.tokenizeChat(message)).toBe(3 + 1 + (85 + 170) + (85 + 4 * 170));
-        expect(await counter.tokenizeChats([message, { role: "assistant", content: "de", name: "n" }])).toBe(
-            3 + 1 + (85 + 170) + (85 + 4 * 170) + (2 + 1 + 1 + 1),
-        );
+        expect(await counter.tokenizeChat({ role: "assistant", content: "de", name: "n" })).toBe(2 + 1 + 1 + 1);
     });
 });
 
 it("varies token encode responses on Accept-Encoding and preserves no-store", async () => {
     const worker = vi.spyOn(tokenizerWorkers, "createWorkerTokenizers").mockReturnValue({
-        load: async () => {},
         encode: async () => Uint32Array.of(7, 11, 13),
         count: async () => 3,
         dispose: async () => {},

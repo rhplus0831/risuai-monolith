@@ -27,8 +27,6 @@ export type TokenCountCache = {
     /** Stores `count` under `key`; a key already stored is left as it is. */
     set(key: string | CountDigest, count: number): void;
     close(): void;
-    /** The row count (0 when the file could not be opened). */
-    stats(): { rows: number };
 };
 
 /** About 100 bytes a row with the index, so the bound is about 100 MB of file. */
@@ -74,7 +72,6 @@ export function createTokenCountCache(options: {
         put: StatementSync;
         oldest: StatementSync;
         remove: StatementSync;
-        count: StatementSync;
     } | null = null;
     let rows = 0;
     let trimming = false;
@@ -105,9 +102,8 @@ export function createTokenCountCache(options: {
             put: db.prepare("INSERT OR IGNORE INTO counts (key, count, used_at) VALUES (?, ?, ?)"),
             oldest: db.prepare("SELECT key FROM counts ORDER BY used_at ASC LIMIT ?"),
             remove: db.prepare("DELETE FROM counts WHERE key = ?"),
-            count: db.prepare("SELECT COUNT(*) AS rows FROM counts"),
         };
-        rows = Number((statements.count.get() as { rows: number }).rows);
+        rows = Number(db.prepare("SELECT COUNT(*) AS rows FROM counts").get()!.rows);
         trimAtStartup();
     } catch (error) {
         warn(error);
@@ -211,17 +207,6 @@ export function createTokenCountCache(options: {
             try {
                 open?.close();
             } catch {}
-        },
-        stats() {
-            if (!statements) {
-                return { rows: 0 };
-            }
-            try {
-                return { rows: Number((statements.count.get() as { rows: number }).rows) };
-            } catch (error) {
-                warn(error);
-                return { rows: 0 };
-            }
         },
     };
 }

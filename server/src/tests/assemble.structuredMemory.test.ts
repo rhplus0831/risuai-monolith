@@ -23,6 +23,7 @@ import {
     type Options,
     CHAT_CARD,
     contextAssembly,
+    countPromptTokens,
     selectOnlyJob,
     fiveMessages,
 } from "./assembleHarness.ts";
@@ -1330,7 +1331,7 @@ describe("the context report", () => {
                 expect(result.texts.join("\n")).not.toContain("[m:");
                 expect(result.texts.join("\n")).not.toContain("bracketed tags");
                 expect(result.generationInfo.inputTokens).toBe(
-                    await assembly.host.tokenizer.tokenizeChats(result.formated),
+                    await countPromptTokens(assembly.host.tokenizer, result.formated),
                 );
                 expect(result.memoryBlock).toEqual(apart ? [1] : [0]);
                 expect(result.report.memory!.items!.map(({ verified }) => verified)).toEqual([true, true]);

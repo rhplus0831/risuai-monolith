@@ -4,8 +4,8 @@ import type { TokenizerRequest, TokenizerWorkerCall, TokenizerWorkerData, Tokeni
 
 /**
  * The server context starts ordinary and long tokenizer workers on demand. Each owns an in-thread
- * tokenizer set and takes one call at a time, in arrival order. Loads always use the ordinary lane.
- * A load resolves to `undefined`, a count to a number, and an encode to its ids. A worker reply
+ * tokenizer set and takes one call at a time, in arrival order.
+ * A count resolves to a number and an encode to its ids. A worker reply
  * carrying an error rejects with `new Error(message)` so text refusals keep their meaning.
  *
  * Aborting removes a queued call. Once posted, an ordinary call holds its slot until answered or
@@ -46,7 +46,7 @@ const startIdleTimer: IdleTimer = (expire, ms) => {
     return () => clearTimeout(timer);
 };
 
-type Result = void | number | Uint32Array;
+type Result = number | Uint32Array;
 type PendingCall = {
     message: TokenizerWorkerCall;
     signal?: AbortSignal;
@@ -199,9 +199,6 @@ function createLane(name: LaneName, workerData: TokenizerWorkerData, startWorker
         pump();
     }
 
-    function call(request: TokenizerRequest & { op: "load" }): Promise<void>;
-    function call(request: TokenizerRequest & { op: "count" }, signal?: AbortSignal): Promise<number>;
-    function call(request: TokenizerRequest & { op: "encode" }, signal?: AbortSignal): Promise<Uint32Array>;
     function call(request: TokenizerRequest, signal?: AbortSignal): Promise<Result> {
         if (disposed) return Promise.reject(new Error("The tokenizers are disposed"));
         if (signal?.aborted) return Promise.reject(signal.reason);
@@ -257,24 +254,17 @@ export function createWorkerTokenizers({
     const long = createLane("long", data, startWorker, idleTimer);
     const lane = (text: string) => (text.length > LONG_TEXT_UNITS ? long : ordinary);
     let disposed = false;
-    const inFlight = new Map<
-        string,
-        { controller: AbortController; promise: Promise<number | Uint32Array>; waiters: number }
-    >();
-    function sharedCall(
-        request: Exclude<TokenizerRequest, { op: "load" }>,
-        signal?: AbortSignal,
-    ): Promise<number | Uint32Array> {
+    const inFlight = new Map<string, { controller: AbortController; promise: Promise<Result>; waiters: number }>();
+    function sharedCall(request: TokenizerRequest & { op: "count" }, signal?: AbortSignal): Promise<number>;
+    function sharedCall(request: TokenizerRequest & { op: "encode" }, signal?: AbortSignal): Promise<Uint32Array>;
+    function sharedCall(request: TokenizerRequest, signal?: AbortSignal): Promise<Result> {
         if (disposed) return Promise.reject(new Error("The tokenizers are disposed"));
         if (signal?.aborted) return Promise.reject(signal.reason);
         const key = JSON.stringify([request.op, request.family, request.text]);
         let shared = inFlight.get(key);
         if (!shared) {
             const controller = new AbortController();
-            const promise =
-                request.op === "count"
-                    ? lane(request.text).call({ ...request, op: "count" }, controller.signal)
-                    : lane(request.text).call({ ...request, op: "encode" }, controller.signal);
+            const promise = lane(request.text).call(request, controller.signal);
             shared = { controller, promise, waiters: 0 };
             inFlight.set(key, shared);
             const current = shared;
@@ -316,9 +306,8 @@ export function createWorkerTokenizers({
     }
     let disposal: Promise<void> | undefined;
     return {
-        load: (family) => ordinary.call({ op: "load", family }),
-        count: (family, text, signal) => sharedCall({ op: "count", family, text }, signal) as Promise<number>,
-        encode: (family, text, signal) => sharedCall({ op: "encode", family, text }, signal) as Promise<Uint32Array>,
+        count: (family, text, signal) => sharedCall({ op: "count", family, text }, signal),
+        encode: (family, text, signal) => sharedCall({ op: "encode", family, text }, signal),
         dispose: () => {
             disposed = true;
             return (disposal ??= Promise.all([ordinary.dispose(), long.dispose()]).then(() => {}));

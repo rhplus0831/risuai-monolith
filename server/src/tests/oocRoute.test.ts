@@ -15,7 +15,6 @@ vi.mock("../prompt/tokenizers/workerHost.ts", async (importOriginal) => ({
     ...(await importOriginal<typeof import("../prompt/tokenizers/workerHost.ts")>()),
     createWorkerTokenizers: () =>
         ({
-            load: async () => {},
             encode: async (_family, text) => Array.from(text, () => 0),
             count: async (_family, text) => text.length,
             dispose: async () => {},

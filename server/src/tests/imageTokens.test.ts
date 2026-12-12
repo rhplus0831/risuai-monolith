@@ -165,7 +165,7 @@ describe("ChatTokenCounter image rules", () => {
         const supported = counter(resolveModelInfo("gpt4o"), "high");
         expect(media.map((entry) => supported.tokenizeMultiModal(entry))).toEqual([255, 255, 255, 765, 85, 85, 85]);
         expect(await supported.tokenizeChat(message)).toBe(3 + 3 + 255 * 3 + 765 + 85 * 3);
-        expect(await supported.tokenizeChats([message, { role: "assistant", content: "ok" }])).toBe(1791 + 2 + 3);
+        expect(await supported.tokenizeChat({ role: "assistant", content: "ok" })).toBe(2 + 3);
         const unsupported = counter(resolveModelInfo("gpt4"), "high", { supportsInlayImage: () => false });
         expect(media.map((entry) => unsupported.tokenizeMultiModal(entry))).toEqual([3, 3, 3, 3, 3, 3, 3]);
         expect(await unsupported.tokenizeChat(message)).toBe(3 + 3 + 7 * 3);

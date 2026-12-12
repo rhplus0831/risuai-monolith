@@ -32,6 +32,15 @@ function open(options: Omit<Parameters<typeof createTokenCountCache>[0], "file">
     return cache;
 }
 
+function storedRows(file: string) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+        return db.prepare("SELECT COUNT(*) AS rows FROM counts").get()!.rows;
+    } finally {
+        db.close();
+    }
+}
+
 beforeAll(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -58,7 +67,7 @@ describe("createTokenCountCache", () => {
 
         const second = open({ file });
         expect(second.get("a secret text")).toBe(42);
-        expect(second.stats()).toEqual({ rows: 2 });
+        expect(storedRows(file)).toBe(2);
         second.close();
         const bytes = readFileSync(file);
         expect(bytes.includes(Buffer.from("a secret text", "utf16le"))).toBe(false);
@@ -66,7 +75,8 @@ describe("createTokenCountCache", () => {
     });
 
     it("keeps the first count of a key and refuses a count that is not a whole number", () => {
-        const cache = open();
+        const file = tempFile();
+        const cache = open({ file });
         cache.set("k", 3);
         cache.set("k", 9);
         expect(cache.get("k")).toBe(3);
@@ -74,7 +84,7 @@ describe("createTokenCountCache", () => {
         cache.set("bad", 1.5);
         cache.set("bad", Number.NaN);
         expect(cache.get("bad")).toBeNull();
-        expect(cache.stats()).toEqual({ rows: 1 });
+        expect(storedRows(file)).toBe(1);
     });
 
     it("keys by the UTF-16 string, so two lone surrogates never share a row", () => {
@@ -86,7 +96,8 @@ describe("createTokenCountCache", () => {
 
     it("evicts the rows used longest ago toward 90% of the bound, touching a hit only after an hour", () => {
         let clock = 1_000_000;
-        const cache = open({ maxRows: 10, trimRowsPerSet: 256, now: () => clock });
+        const file = tempFile();
+        const cache = open({ file, maxRows: 10, trimRowsPerSet: 256, now: () => clock });
         for (let i = 0; i < 10; i++) {
             cache.set(`k${i}`, i);
             clock += 1000;
@@ -96,7 +107,7 @@ describe("createTokenCountCache", () => {
         clock += 60 * 60 * 1000 + 1;
         expect(cache.get("k1")).toBe(1);
         cache.set("k10", 10);
-        expect(cache.stats().rows).toBe(9);
+        expect(storedRows(file)).toBe(9);
         expect(cache.get("k0")).toBeNull();
         expect(cache.get("k2")).toBeNull();
         expect(cache.get("k1")).toBe(1);
@@ -112,21 +123,20 @@ describe("createTokenCountCache", () => {
         }
         first.close();
         const second = open({ file, maxRows: 10, trimRowsPerSet: 4 });
-        expect(second.stats().rows).toBe(9);
+        expect(storedRows(file)).toBe(9);
         expect(second.get("k20")).toBeNull();
         expect(second.get("k21")).toBe(21);
         expect(second.get("k29")).toBe(29);
     });
 
     it("serves and stores nothing when the file cannot be opened, without throwing", () => {
-        const dir = mkdtempSync(path.join(os.tmpdir(), "risu-token-count-cache-"));
-        dirs.push(dir);
-        const file = path.join(dir, "tokenCounts.sqlite");
-        writeFileSync(file, "not a database, ".repeat(512));
+        const file = tempFile();
+        const original = "not a database, ".repeat(512);
+        writeFileSync(file, original);
         const cache = open({ file });
         cache.set("k", 1);
         expect(cache.get("k")).toBeNull();
-        expect(cache.stats()).toEqual({ rows: 0 });
+        expect(readFileSync(file, "utf8")).toBe(original);
     });
 
     it("answers a miss when a read fails", () => {
@@ -159,7 +169,8 @@ function stubTokenizers(options: { refuse?: string } = {}) {
             calls.push(["encode", family, text]);
             return new Uint32Array(answer(family, text));
         }),
-    } as unknown as Tokenizers;
+        dispose: async () => {},
+    } satisfies Tokenizers;
     return { tokenizers, calls };
 }
 
@@ -196,12 +207,13 @@ describe("the counter with a persistent cache", () => {
 
     it("keeps encodes out of the scalar caches and shares a digest across a persistent miss and write", async () => {
         const { tokenizers } = stubTokenizers();
-        const cache = open();
+        const file = tempFile();
+        const cache = open({ file });
         const get = vi.spyOn(cache, "get");
         const set = vi.spyOn(cache, "set");
         const counter = createTokenCounter({ tokenizers, countCache: cache });
         await counter.encode("bias", scope({ useTokenizerCaching: true }));
-        expect(cache.stats().rows).toBe(0);
+        expect(storedRows(file)).toBe(0);
         expect(await counter.count("bias", scope())).toBe(14);
         expect(get).toHaveBeenCalledExactlyOnceWith(tokenCountCacheKey(tokenCountKey("o200k_base", "bias")));
         expect(set).toHaveBeenCalledTimes(1);
@@ -228,7 +240,8 @@ describe("the counter with a persistent cache", () => {
 
     it("never stores a Google count, a refusal, an aborted count, or a countLocal", async () => {
         const { tokenizers } = stubTokenizers({ refuse: "<|endoftext|>" });
-        const cache = open();
+        const file = tempFile();
+        const cache = open({ file });
         const set = vi.spyOn(cache, "set");
         const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ totalTokens: 7 })));
         const counter = createTokenCounter({ tokenizers, fetchImpl, countCache: cache });
@@ -245,7 +258,7 @@ describe("the counter with a persistent cache", () => {
         await expect(pending).rejects.toThrow("stopped");
         expect(await counter.countLocal("local", scope())).toBe(15);
         expect(set).not.toHaveBeenCalled();
-        expect(cache.stats()).toEqual({ rows: 0 });
+        expect(storedRows(file)).toBe(0);
     });
 
     it("rejects an aborted signal on entry even when the count is stored", async () => {

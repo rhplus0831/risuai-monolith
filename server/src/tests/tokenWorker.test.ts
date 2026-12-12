@@ -31,7 +31,7 @@ class ScriptedPort extends EventEmitter implements TokenizerWorkerPort {
         this.posted.push(call);
     }
 
-    answer(index: number, reply: { value?: number | Uint32Array } | { error: string } = {}) {
+    answer(index: number, reply: { value: number | Uint32Array } | { error: string }) {
         this.emit("message", { id: this.posted[index].id, ...reply });
     }
 }
@@ -56,7 +56,7 @@ const atLimit = "😀".repeat(65_536); // 131,072 UTF-16 units.
 const longText = atLimit + "x";
 
 describe("the tokenizer worker queue", () => {
-    it("posts load, encode and count in arrival order and holds a ref until the last answer", async () => {
+    it("posts counts and encodes in arrival order and holds a ref until the last answer", async () => {
         const port = new ScriptedPort();
         const startWorker = vi.fn(() => port);
         const set = workerSet({ startWorker });
@@ -64,16 +64,16 @@ describe("the tokenizer worker queue", () => {
         expect(startWorker).not.toHaveBeenCalled();
 
         const text = "<|endoftext|>";
-        const loaded = set.load("llama");
+        const first = set.count("llama", "first");
         const encoded = set.encode("cl100k_base", text);
         const counted = set.count("llama", "last");
-        const results = Promise.allSettled([loaded, encoded, counted]);
+        const results = Promise.allSettled([first, encoded, counted]);
 
-        expect(port.posted).toEqual([{ id: expect.any(Number), op: "load", family: "llama" }]);
-        // Drain promise callbacks with the scripted port still holding the load.
-        expect(await Promise.race([loaded, setImmediate("pending")])).toBe("pending");
-        port.answer(0);
-        await expect(loaded).resolves.toBeUndefined();
+        expect(port.posted).toEqual([{ id: expect.any(Number), op: "count", family: "llama", text: "first" }]);
+        // Drain promise callbacks with the scripted port still holding the first count.
+        expect(await Promise.race([first, setImmediate("pending")])).toBe("pending");
+        port.answer(0, { value: 1 });
+        await expect(first).resolves.toBe(1);
         expect(port.posted.slice(1)).toEqual([{ id: expect.any(Number), op: "encode", family: "cl100k_base", text }]);
         port.answer(1, { error: refusal });
         await expect(encoded).rejects.toHaveProperty("message", refusal);
@@ -87,10 +87,10 @@ describe("the tokenizer worker queue", () => {
         expect(port.referenced).toBe(false);
 
         // The first call after idle has to keep the process alive even when it has no successor.
-        const alone = set.load("llama");
+        const alone = set.count("llama", "alone");
         const referencedWhileAlone = port.referenced;
-        port.answer(3);
-        await alone;
+        port.answer(3, { value: 2 });
+        await expect(alone).resolves.toBe(2);
         expect(referencedWhileAlone).toBe(true);
         expect(port.referenced).toBe(false);
         expect(startWorker).toHaveBeenCalledTimes(1);
@@ -138,7 +138,7 @@ describe("the tokenizer worker queue", () => {
                 throw new Error("second start failed");
             });
         const set = workerSet({ startWorker });
-        const running = set.load("llama");
+        const running = set.encode("llama", "running");
         const queued = Promise.allSettled(["one", "two", "three"].map((text) => set.count("llama", text)));
 
         first.emit("exit", 1);
@@ -153,22 +153,22 @@ describe("the tokenizer worker queue", () => {
         ]);
     });
 
-    it("answers the count at the UTF-16 limit and a load while the longer encode runs", async () => {
+    it("answers a count at the UTF-16 limit and a short encode while the longer encode runs", async () => {
         const ordinary = new ScriptedPort();
         const long = new ScriptedPort();
         const set = workerSet({ startWorker: (_data, lane) => (lane === "ordinary" ? ordinary : long) });
         const encoded = set.encode("llama", longText);
         const counted = set.count("llama", atLimit);
-        const loaded = set.load("claude");
-        const results = Promise.allSettled([encoded, counted, loaded]);
+        const short = set.encode("claude", "short");
+        const results = Promise.allSettled([encoded, counted, short]);
 
         expect(long.posted.map((call) => call.op)).toEqual(["encode"]);
         expect(ordinary.posted.map((call) => call.op)).toEqual(["count"]);
         ordinary.answer(0, { value: 11 });
         await expect(counted).resolves.toBe(11);
-        expect(ordinary.posted[1]).toMatchObject({ op: "load", family: "claude" });
-        ordinary.answer(1);
-        await expect(loaded).resolves.toBeUndefined();
+        expect(ordinary.posted[1]).toMatchObject({ op: "encode", family: "claude", text: "short" });
+        ordinary.answer(1, { value: Uint32Array.of(3) });
+        await expect(short).resolves.toEqual(Uint32Array.of(3));
         expect(await Promise.race([encoded, setImmediate("pending")])).toBe("pending");
         long.answer(0, { value: Uint32Array.of(7) });
         await results;
@@ -183,9 +183,9 @@ describe("the tokenizer worker queue", () => {
             const ordinary = new ScriptedPort();
             const startLong = vi.fn(() => replacement).mockReturnValueOnce(first);
             const set = workerSet({ startWorker: (_data, lane) => (lane === "long" ? startLong() : ordinary) });
-            const loaded = set.load("llama");
-            ordinary.answer(0);
-            await loaded;
+            const short = set.count("llama", "short");
+            ordinary.answer(0, { value: 1 });
+            await short;
             const initial = set.count("llama", longText);
             first.answer(0, { value: 1 });
             await initial;
@@ -272,7 +272,7 @@ describe("the tokenizer worker queue", () => {
         port.terminate.mockImplementation(() => end.promise);
         const startWorker = vi.fn(() => port);
         const set = workerSet({ startWorker });
-        const calls = Promise.allSettled([set.load("llama"), set.encode("llama", "waiting")]);
+        const calls = Promise.allSettled([set.count("llama", "running"), set.encode("llama", "waiting")]);
         try {
             const first = set.dispose();
             const second = set.dispose();
@@ -280,7 +280,7 @@ describe("the tokenizer worker queue", () => {
                 { status: "rejected", reason: disposed },
                 { status: "rejected", reason: disposed },
             ]);
-            expect(port.posted).toMatchObject([{ op: "load" }]);
+            expect(port.posted).toMatchObject([{ op: "count", text: "running" }]);
             expect(port.terminate).toHaveBeenCalledTimes(1);
             port.emit("exit", 1);
             expect(await Promise.race([first, second, setImmediate("pending")])).toBe("pending");
@@ -300,7 +300,7 @@ describe("the tokenizer worker queue", () => {
         long.terminate.mockImplementation(() => end.promise);
         const set = workerSet({ startWorker: (_data, lane) => (lane === "ordinary" ? ordinary : long) });
         const calls = Promise.allSettled([
-            set.load("llama"),
+            set.count("llama", "short"),
             set.encode("llama", longText),
             set.count("llama", longText),
         ]);
@@ -390,9 +390,7 @@ it("posts a count for the first authenticated local count through the server con
         posts.mockRestore();
     });
     const tokenizerCalls = () =>
-        posts.mock.calls
-            .map(([message]) => message)
-            .filter((message) => ["load", "count", "encode"].includes(message?.op));
+        posts.mock.calls.map(([message]) => message).filter((message) => typeof message?.family === "string");
     const client = await createResourceTestClient();
     onTestFinished(() => client.close());
     const text = materialize(fixture.texts.ascii);

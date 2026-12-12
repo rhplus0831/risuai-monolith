@@ -67,9 +67,8 @@ export type { TokenizerFamily };
 /** The supported family names, in loader declaration order, matching shared/tokenizerChoice.ts. */
 export const TOKENIZER_FAMILIES = Object.keys(LOADERS) as TokenizerFamily[];
 
-/** Lazy family loading, encoding/counting, and terminal asynchronous disposal. */
+/** Both in-thread and worker sets load families on demand. */
 export type Tokenizers = {
-    load(family: TokenizerFamily): Promise<void>;
     encode(family: TokenizerFamily, text: string, signal?: AbortSignal): Promise<ArrayLike<number>>;
     count(family: TokenizerFamily, text: string, signal?: AbortSignal): Promise<number>;
     dispose(): Promise<void>;
@@ -80,7 +79,9 @@ export type Tokenizers = {
  * first use. A failed load can be retried. Disposal refuses later calls, waits for loads already
  * started, and frees each loaded family once.
  */
-export function createTokenizers(options: { rootDir: string }): Tokenizers {
+export function createTokenizers(options: { rootDir: string }): Tokenizers & {
+    load(family: TokenizerFamily): Promise<void>;
+} {
     const loaded = new Map<TokenizerFamily, Promise<Encoder>>();
     let disposal: Promise<void> | null = null;
 
@@ -133,7 +134,7 @@ export function createTokenizers(options: { rootDir: string }): Tokenizers {
     }
 
     return {
-        load: async (family: TokenizerFamily): Promise<void> => {
+        load: async (family) => {
             await acquire(family);
         },
         encode,
