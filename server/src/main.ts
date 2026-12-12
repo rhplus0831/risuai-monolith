@@ -4,7 +4,7 @@ import https from "node:https";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { createServerContext } from "./app.ts";
-import { errorFields } from "./diagnostics/log.ts";
+import { errorFields, installFatalDiagnostics } from "./diagnostics/log.ts";
 import { isLoopbackHost, readListenConfig } from "./listenConfig.ts";
 import { applyLogLevel, parseLogLevel } from "./logLevel.ts";
 
@@ -58,17 +58,8 @@ async function startServer() {
         authBypass: listen.authBypass,
         trustProxy: process.env.TRUST_PROXY,
     });
-    // A fault that ends the process lands in the diagnostics folder first: what the journal still
-    // has queued, its event, and the state, all written synchronously (`recordFatal`), since no other
-    // `uncaughtException` listener exists and the process ends right after the monitor. A monitor
-    // leaves Node's behavior as it is: with no `unhandledRejection` listener in this process, an
-    // unhandled rejection reaches it too (origin `unhandledRejection`) before the process exits. A
-    // failure `startServer`'s own catch takes (here, or in `serve()`'s setup) is not recorded.
-    process.on("uncaughtExceptionMonitor", (error, origin) => {
-        try {
-            context.diagnostics.recordFatal({ kind: "runtime", origin, ...errorFields(error) });
-        } catch {}
-    });
+    // A failure handled by startServer's own catch stays outside the fatal monitor.
+    installFatalDiagnostics(context.diagnostics);
     const port = listen.port;
     const httpsOptions = await getHttpsOptions();
     const protocol = httpsOptions ? "https" : "http";

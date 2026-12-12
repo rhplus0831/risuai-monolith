@@ -1,9 +1,11 @@
 // @vitest-environment node
 /** @module-tag slow */
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
 // The process hook `main.ts` installs, in a fresh plain `node` process (Vitest's own
@@ -13,23 +15,24 @@ import { afterAll, describe, expect, it } from "vitest";
 // ends the process as it would without the monitor: an uncaught exception and, with no
 // `unhandledRejection` listener in the process, an unhandled rejection too, both with exit code 1.
 
-const SERVER_SRC = path.resolve(import.meta.dirname, "..");
+const diagnosticModule = (name: string) =>
+    JSON.stringify(pathToFileURL(path.resolve(import.meta.dirname, "../diagnostics", name)).href);
 const roots: string[] = [];
-// After both (the cases run concurrently).
+// Wait for all concurrent child processes before removing their separate journals.
 afterAll(() => {
     for (const root of roots.splice(0)) {
         rmSync(root, { recursive: true, force: true });
     }
 });
 
-/** A script wired as `main.ts` wires the monitor, which then faults in `mode`. */
+/** A plain Node script that installs the server's monitor and then faults in `mode`. */
 function writeScript(root: string): string {
     const script = path.join(root, "crash.mjs");
     writeFileSync(
         script,
         `
-import { createDiagnosticsJournal } from ${JSON.stringify(path.join(SERVER_SRC, "diagnostics/journal.ts"))};
-import { errorFields } from ${JSON.stringify(path.join(SERVER_SRC, "diagnostics/log.ts"))};
+import { createDiagnosticsJournal } from ${diagnosticModule("journal.ts")};
+import { installFatalDiagnostics } from ${diagnosticModule("log.ts")};
 import fs from "node:fs/promises";
 const [dir, mode] = process.argv.slice(2);
 const appendEntered = Promise.withResolvers();
@@ -44,13 +47,7 @@ const journal = createDiagnosticsJournal({ dir, ...(mode === "stalled" ? {
     } },
 } : {}) });
 journal.start();
-process.on("uncaughtExceptionMonitor", (error, origin) => {
-    try {
-        journal.recordFatal({ kind: "runtime", origin, ...errorFields(error) });
-    } catch {}
-});
-// Without the fault the process would end here with 3.
-setTimeout(() => process.exit(3), 3000);
+installFatalDiagnostics(journal);
 if (mode === "stalled") {
     void journal.writeState();
     journal.record({ kind: "lifecycle", phase: "boot" });
@@ -58,9 +55,9 @@ if (mode === "stalled") {
     journal.record({ kind: "lifecycle", phase: "shutdown" });
     queueMicrotask(() => { throw new TypeError("the secret message"); });
 } else if (mode === "throw") {
-    setTimeout(() => {
+    setImmediate(() => {
         throw new TypeError("the secret message");
-    }, 10);
+    });
 } else {
     Promise.reject(new RangeError("the secret rejection"));
 }
@@ -74,18 +71,20 @@ async function crash(mode: "throw" | "reject" | "stalled") {
     const root = mkdtempSync(path.join(os.tmpdir(), "risu-diagnostics-crash-"));
     roots.push(root);
     const dir = path.join(root, "diag");
-    const env = { ...process.env };
-    delete env.NODE_OPTIONS;
     const child = spawn(process.execPath, [writeScript(root), dir, mode], {
         cwd: root,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
+        env: { HOME: root, USERPROFILE: root, TMPDIR: root, TMP: root, TEMP: root },
+        stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
-    const [day] = readdirSync(path.join(dir, "events"));
-    const text = readFileSync(path.join(dir, "events", day), "utf8");
+    const [code] = await once(child, "close");
+    const folder = path.join(dir, "events");
+    const text = readdirSync(folder)
+        .sort()
+        .map((day) => readFileSync(path.join(folder, day), "utf8"))
+        .join("");
+    if (!text) throw new Error(`No fatal diagnostic after ${mode} (exit ${code}): ${stderr}`);
     const events = text
         .split("\n")
         .filter(Boolean)

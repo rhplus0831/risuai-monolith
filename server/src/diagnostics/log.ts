@@ -14,6 +14,7 @@ import {
     sanitizeStack,
     type DiagnosticEventInput,
 } from "../../../shared/diagnostics.ts";
+import type { DiagnosticsJournal } from "./journal.ts";
 
 /**
  * The server's diagnostic events. Content-free by construction: a closed set of kinds, a closed set
@@ -79,6 +80,18 @@ export function errorFields(error: unknown): { name: string; stack: string[] } {
     } catch {
         return { name: "?", stack: [] };
     }
+}
+
+/**
+ * Install once at server startup. The monitor runs before Node terminates for an uncaught exception
+ * or unhandled rejection. Publish the fault, queued events and state synchronously, preserving Node's exit.
+ */
+export function installFatalDiagnostics(journal: Pick<DiagnosticsJournal, "recordFatal">): void {
+    process.on("uncaughtExceptionMonitor", (error, origin) => {
+        try {
+            journal.recordFatal({ kind: "runtime", origin, ...errorFields(error) });
+        } catch {}
+    });
 }
 
 /** Records `input` to `recorder`, if any; a recorder's throw never reaches the caller. */
