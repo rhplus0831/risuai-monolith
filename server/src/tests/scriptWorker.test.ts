@@ -576,11 +576,12 @@ describe("the shared pool", () => {
         afterAll(() => Promise.all([abortGrace.dispose(), owners.dispose(), killed.dispose()]));
 
         it("returns an already-aborted signal without a run", async () => {
-            const before = pool.stats();
-            const r = await pool.runLua(task("function probe(id) return 1 end"), { signal: AbortSignal.abort() });
+            const cold = makePool();
+            const before = cold.stats();
+            const r = await cold.runLua(task("function probe(id) return 1 end"), { signal: AbortSignal.abort() });
             expect(r.aborted).toBe(true);
-            expect(pool.stats().busy).toBe(before.busy);
-            expect(pool.stats().spawned).toBe(before.spawned);
+            expect(cold.stats().busy).toBe(before.busy);
+            expect(cold.stats().spawned).toBe(before.spawned);
         });
 
         it("stops a running loop on abort without terminating the worker", async () => {
@@ -811,12 +812,13 @@ describe("the shared pool", () => {
 
     describe("aggregate budgets", () => {
         it("refuses an exhausted budget before any worker is involved", async () => {
-            const before = pool.stats().spawned;
+            const cold = makePool();
+            const before = cold.stats().spawned;
             const budget = { ...createLuaBudget(100), usedMs: 100 };
-            const r = await pool.runLua(task("while true do end"), { budget });
+            const r = await cold.runLua(task("while true do end"), { budget });
             expect(r.timedOut).toBe(true);
             expect(r.error).toBe("aggregate Lua execution budget exhausted");
-            expect(pool.stats().spawned).toBe(before);
+            expect(cold.stats().spawned).toBe(before);
         });
 
         it("lets queued runs sharing a budget spend it once", async () => {
@@ -849,6 +851,8 @@ describe("the shared pool", () => {
         });
 
         it("reserves each concurrent run's allowance so two workers cannot overspend", async () => {
+            // A regex timeout can leave just one worker. Only the two admitted runs should need slots.
+            await warmScriptWorkers(pool, 2);
             const budget = createLuaBudget(100);
             const before = pool.stats();
             // An unbounded loop ends only through the worker's count hook. A spin bounded by wall time
@@ -1003,15 +1007,16 @@ describe("the shared pool", () => {
         });
 
         it("refuses tasks over the size caps and non-JSON input before a worker", async () => {
-            const before = pool.stats().spawned;
-            expect((await pool.runLua(task("x".repeat(MAX_LUA_CODE_CHARS + 1)))).error).toBe("Lua code too large");
+            const cold = makePool();
+            const before = cold.stats().spawned;
+            expect((await cold.runLua(task("x".repeat(MAX_LUA_CODE_CHARS + 1)))).error).toBe("Lua code too large");
             const cycle: Record<string, unknown> = {};
             cycle.self = cycle;
-            expect((await pool.runLua(task("return 1", "probe", { data: cycle }))).error).toBe(
+            expect((await cold.runLua(task("return 1", "probe", { data: cycle }))).error).toBe(
                 "Lua input is not JSON data",
             );
             expect(
-                await pool.regex({
+                await cold.regex({
                     op: "test",
                     pattern: "a".repeat(MAX_REGEX_PATTERN_CHARS + 1),
                     flags: "",
@@ -1020,7 +1025,7 @@ describe("the shared pool", () => {
             ).toEqual({
                 error: "Regex pattern too large",
             });
-            expect(pool.stats().spawned).toBe(before);
+            expect(cold.stats().spawned).toBe(before);
         });
 
         it("classifies oversized edit input as a load failure before starting a worker", async () => {
