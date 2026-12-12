@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { language } from "src/lang";
 import { cardV2, cardV3, characterBook, charx, nested, pngWithText } from "./storage/tests/importFixtures";
 import { settleFlush } from "./storage/tests/flushRetry";
-import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "./storage/tests/mutationStoresHarness";
 import { createFakeLockManager } from "./storage/tests/fakeLockManager";
 import { lowLevelAccessAnswer, lowLevelAccessDialog } from "./tests/lowLevelAccessDialog";
 
@@ -138,6 +138,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

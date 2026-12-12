@@ -9,7 +9,7 @@ import {
     type StructuredMemoryFileRecords,
 } from "../../shared/structuredMemory.ts";
 import { deferred } from "./storage/tests/fakeResourceServer";
-import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "./storage/tests/mutationStoresHarness";
 
 // `importChat` writes the character selected when the dialog opened, captured by id,
 // over the real save adapter and the real server store (`storeBackedServer.ts`). A `jsonl` chat and a
@@ -204,6 +204,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

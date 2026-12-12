@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GenerationEvent } from "../../../shared/jobs.ts";
-import { bootMutations, m, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, m, mutationSync, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 
 const { server } = vi.hoisted(() => ({ server: { current: null as any } }));
 
@@ -71,6 +71,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     Socket.all.forEach((socket) => socket.close());
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

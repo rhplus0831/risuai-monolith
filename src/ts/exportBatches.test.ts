@@ -7,7 +7,7 @@ import { encodeAssetRecordHeader } from "../../shared/assetBatch.ts";
 import { encodeRPack } from "../../shared/rpack.ts";
 import { decodeModuleMain, readModuleFileHeader } from "../../shared/moduleImport.ts";
 import { exportedPngText, pngWithText } from "./storage/tests/importFixtures";
-import { bootMutations, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 // Real exporters, batch client, writers, and importers. Only authentication, UI, image conversion,
 // and the download sink are replaced at their external boundaries.
@@ -228,6 +228,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

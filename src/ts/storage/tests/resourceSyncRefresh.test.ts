@@ -1,5 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, plain, refJ, refK, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
+import {
+    bootMutations,
+    mutationSync,
+    plain,
+    refJ,
+    refK,
+    SAVE_DEBOUNCE_MS,
+    warmMutationGraph,
+} from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 
 const { server, alerts, diagnostics } = vi.hoisted(() => ({
@@ -122,6 +130,7 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

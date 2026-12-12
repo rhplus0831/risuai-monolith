@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "../storage/tests/mutationStoresHarness";
 
 // `importLoreBook("global")` appends the file's entries to the character selected when the dialog
 // opened, by the id captured before it, through `updateCharacter`, over the real save adapter and
@@ -118,6 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -5,7 +5,7 @@ import { language } from "src/lang";
 import { decodeModuleMain, MODULE_FILE_HEADER_BYTES, readModuleFileHeader } from "../../../shared/moduleImport.ts";
 import { cardV3, characterBook, charx } from "../storage/tests/importFixtures";
 import { settleFlush } from "../storage/tests/flushRetry";
-import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "../storage/tests/mutationStoresHarness";
 import { lowLevelAccessAnswer, lowLevelAccessDialog } from "../tests/lowLevelAccessDialog";
 import type { RisuModule } from "./modules";
 
@@ -163,6 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

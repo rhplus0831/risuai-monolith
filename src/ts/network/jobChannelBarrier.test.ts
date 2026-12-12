@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Chat } from "../../../shared/database.ts";
 import type { ChannelAnswer, GenerationCallbackEvent, GenerationEvent } from "../../../shared/jobs.ts";
 import { compareRevision, parseRevisionToken } from "../../../shared/resources.ts";
-import { bootMutations, m, plain, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, m, mutationSync, plain, refK, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import type { ChannelTransport } from "./jobChannel";
 import type { ChatWindowHydration } from "../storage/chatStore.svelte";
@@ -178,6 +178,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

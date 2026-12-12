@@ -10,7 +10,7 @@ import {
     REALM_TOO_MANY_STAGED,
 } from "../../shared/realmImport.ts";
 import { cardV2, cardV3 } from "./storage/tests/importFixtures";
-import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "./storage/tests/mutationStoresHarness";
 import { lowLevelAccessAnswer, lowLevelAccessDialog } from "./tests/lowLevelAccessDialog";
 
 /**
@@ -225,6 +225,7 @@ beforeEach(() => {
     alerts.input.mockImplementation(async () => "");
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

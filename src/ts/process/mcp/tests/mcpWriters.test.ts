@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 
 // The MCP writers outside RisuAccess, against the real save adapter and the real server store
@@ -169,6 +169,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

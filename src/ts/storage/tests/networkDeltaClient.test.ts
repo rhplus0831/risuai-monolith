@@ -7,7 +7,7 @@ import {
     type ResourceReadKindsResult,
 } from "../../../../shared/resources.ts";
 import { deferred } from "./fakeResourceServer";
-import { bootMutations, refJ, refK } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, refJ, refK } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 import type { ChannelTransport } from "../../network/jobChannel";
 import { FakeSocket, startTestFeed } from "../../network/tests/eventSocket";
@@ -47,6 +47,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
     });
 
     afterEach(() => {
+        mutationSync.stopAll();
         server.current?.close();
         server.current = null;
         vi.useRealTimers();
@@ -294,6 +295,7 @@ describe("client delta hydration, compact edits, callback receipts, and boot-see
             expect(requests).toEqual([]);
             stopFeed();
             stopFeed = undefined;
+            mutationSync.stopAll();
             fake.close();
 
             // 2. Intervening single chat edit between boot snapshot and initial hello replays via ?since=

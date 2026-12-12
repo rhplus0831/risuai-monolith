@@ -4,7 +4,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { cardV3, charx } from "./storage/tests/importFixtures";
-import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "./storage/tests/mutationStoresHarness";
 
 // The page consumes pending shares through Cache Storage, including before SW control.
 // Keep the importers and record writes real; stub only external services and user decisions.
@@ -135,6 +135,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

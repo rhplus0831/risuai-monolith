@@ -7,7 +7,7 @@ import {
     type ChatHistoryRestoreAnswer,
 } from "../../../shared/chatHistory.ts";
 import type { LocalWriter } from "../globalApi.svelte";
-import { bootMutations, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { deferred } from "./tests/checkpointServer";
 
 const mocks = vi.hoisted(() => ({
@@ -77,6 +77,7 @@ beforeEach(async () => {
     client = await import("./chatHistory.svelte");
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

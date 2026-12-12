@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
 import type { StoreBackedServer } from "./storeBackedServer";
 
 const { server, chatWork } = vi.hoisted(() => ({
@@ -45,6 +45,7 @@ beforeEach(() => {
     chatWork.hasIdleRefresh.mockReturnValue(false);
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

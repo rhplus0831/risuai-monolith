@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { pngWithText } from "./storage/tests/importFixtures";
-import { bootMutations, plain } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "./storage/tests/mutationStoresHarness";
 
 // `importUserPersona` reads the `persona` chunk of a PNG (the real chunk reader), saves the icon
 // first, then adds the persona through `addPersona`, over the real save adapter and the real server
@@ -112,6 +112,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -2,7 +2,7 @@ import crc32 from "crc/crc32";
 import * as fflate from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardV2, cardV3, charx, exportedPngText } from "./storage/tests/importFixtures";
-import { bootMutations, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 // Card export round trips: a CharX archive's `embeded://` references name the members the zip writer
 // actually wrote (sanitized, collision-renamed, and extensionless names included), a card's
@@ -157,6 +157,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

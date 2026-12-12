@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { cardV3, charx } from "./storage/tests/importFixtures";
-import { bootMutations, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 const boundary = vi.hoisted(() => ({ fetch: vi.fn(), error: vi.fn() }));
 vi.mock("./storage/serverAuth", async () =>
@@ -28,6 +28,7 @@ beforeEach(() => {
     vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
 });
 afterEach(() => {
+    mutationSync.stopAll();
     booted?.fake.close();
     booted = undefined;
     vi.clearAllTimers();

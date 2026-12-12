@@ -18,6 +18,7 @@ import { writeEntries } from "./journalWrites";
 import {
     bootMutations,
     m,
+    mutationSync,
     plain,
     recoverOldDelete,
     refJ,
@@ -259,6 +260,7 @@ afterEach(async () => {
     server.current?.releaseBatch?.();
     server.current?.releaseBatchResponse?.();
     await vi.advanceTimersByTimeAsync(0);
+    mutationSync.stopAll();
     await journal?.close();
     vi.clearAllTimers();
     vi.useRealTimers();

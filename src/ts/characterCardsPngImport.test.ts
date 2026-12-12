@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { cardV2, cardV3, pngWithText } from "./storage/tests/importFixtures";
-import { bootMutations, plain, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -146,6 +146,7 @@ beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

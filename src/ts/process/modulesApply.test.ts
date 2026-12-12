@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { languageKorean } from "src/lang/ko";
-import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "../storage/tests/mutationStoresHarness";
 
 // Applying a module onto a low-level-access character copies the module's triggers onto
 // `character.triggerscript`, where they inherit `character.lowLevelAccess`. That privilege jump
@@ -109,6 +109,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

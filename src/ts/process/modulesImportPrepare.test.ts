@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
 import { cardV3, characterBook, charx } from "../storage/tests/importFixtures";
-import { bootMutations, plain } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, plain } from "../storage/tests/mutationStoresHarness";
 
 // The old-lorebook conversion (`upgradeLorebook`, what the startup `updateLorebooks` step did
 // before) runs on every module import path through `prepareModuleImport`, before `addModule`: the
@@ -130,6 +130,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
