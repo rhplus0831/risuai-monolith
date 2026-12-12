@@ -45,9 +45,11 @@ export interface TranslatorSlotValues {
 /**
  * Every slot, matched in one pass so a filled-in value is never read for slots again. Groups: 1 the
  * slot, 2 an output key, 3 a history slot and 4 its count (any text; an invalid one fills in empty).
+ * A key or count ends at the first closing brace or end of input. If the closing pair is missing,
+ * no opener inside the span can close either. Consume the span once and leave it literal.
  */
 const SLOT_PATTERN =
-    /{{(slot|slot::from|slot::content|solt::content|slot::prev|slot::tnote|slot::out::([^}]+)|slot::(history|historytrans)::([^}]*))}}/g;
+    /{{(slot|slot::from|slot::content|solt::content|slot::prev|slot::tnote|slot::out::([^}]+)|slot::(history|historytrans)::([^}]*))(?:}}|(?=}|$))/g;
 
 /** The slots that carry the input: a prompt holding one sends no separate user message. */
 const INPUT_SLOTS = new Set(["slot::content", "solt::content", "slot::prev"]);
@@ -59,6 +61,7 @@ const INPUT_SLOTS = new Set(["slot::content", "solt::content", "slot::prev"]);
  */
 function holdsInputSlot(template: string): boolean {
     for (const match of template.matchAll(SLOT_PATTERN)) {
+        if (!match[0].endsWith("}}")) continue;
         if (match[2] !== undefined || INPUT_SLOTS.has(match[1])) {
             return true;
         }
@@ -120,12 +123,13 @@ export function fillTranslatorSlots(template: string, values: TranslatorSlotValu
     return template.replace(
         SLOT_PATTERN,
         (
-            _match,
+            match,
             slot: string,
             outputKey: string | undefined,
             historySlot: TranslatorHistorySlot | undefined,
             rawCount: string | undefined,
         ) => {
+            if (!match.endsWith("}}")) return match;
             if (outputKey !== undefined) {
                 return values.outputsByKey.get(outputKey) ?? "";
             }
@@ -159,6 +163,7 @@ export function translatorHistorySlotCounts(steps: readonly TranslatorStep[]): n
     const counts = new Set<number>();
     for (const step of translatorStepsToRun(steps)) {
         for (const match of (step.prompt || defaultTranslatorPrompt).matchAll(SLOT_PATTERN)) {
+            if (!match[0].endsWith("}}")) continue;
             const count = match[3] === undefined ? null : translatorHistoryCount(match[4]);
             if (count !== null) {
                 counts.add(count);
@@ -193,7 +198,8 @@ export function buildTranslatorStepMessages(
     ];
 }
 
-const REASONING_TAG_PATTERN = /<\s*(\/?)\s*(?:Thoughts|think)\b[^>]*>/giu;
+// Only a slash starts another whitespace run. Consume an unfinished tag through the end once.
+const REASONING_TAG_PATTERN = /<\s*(?:(\/)\s*)?(?:Thoughts|think)\b[^>]*>?/giu;
 
 /**
  * `text` without its `<Thoughts>` and `<think>` blocks (any case, attributes allowed, nested blocks
@@ -207,6 +213,7 @@ export function stripTranslatorReasoning(text: string): string {
     let foundOpening = false;
 
     for (const match of text.matchAll(REASONING_TAG_PATTERN)) {
+        if (!match[0].endsWith(">")) break;
         const index = match.index;
         if (match[1] !== "/") {
             foundOpening = true;

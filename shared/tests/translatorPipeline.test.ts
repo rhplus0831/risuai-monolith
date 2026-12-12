@@ -42,6 +42,18 @@ const values = (overrides: Partial<TranslatorSlotValues> = {}): TranslatorSlotVa
     ...overrides,
 });
 
+// Observe which spans the global matcher consumes. A failed match would let the engine try
+// the same unclosed suffix from each later opener. This check needs no timing thresholds.
+function matchedSpans(text: string, read: () => unknown): string[] {
+    const exec = vi.spyOn(RegExp.prototype, "exec");
+    try {
+        read();
+        return exec.mock.results.flatMap(({ value }) => (value?.input === text ? [value[0]] : []));
+    } finally {
+        exec.mockRestore();
+    }
+}
+
 describe("translatorStepsToRun", () => {
     it("runs the enabled steps in order, else the first step alone, and nothing of an empty list", () => {
         const a = step({ id: "a", enabled: false });
@@ -85,6 +97,26 @@ describe("parseTranslatorChatML", () => {
 });
 
 describe("fillTranslatorSlots", () => {
+    it("consumes each unfinished argument once and resumes after a single closing brace", () => {
+        const output = "{{slot::out::draft ".repeat(4);
+        const history = "{{slot::historytrans::4 {{slot::history::3 ".repeat(4);
+        const valid = "{{slot::history::2}}";
+        const partial = "{{slot::history::3}";
+        const prompt = output + "}" + partial + valid + history;
+        const slots = values({ history: (kind, count) => `<${kind} ${count}>` });
+        const fill = () => fillTranslatorSlots(prompt, slots);
+        const counts = () => translatorHistorySlotCounts([step({ prompt })]);
+        expect(fill()).toBe(output + "}" + partial + "<history 2>" + history);
+        expect(counts()).toEqual([2]);
+        expect(buildTranslatorStepMessages(step({ prompt }), slots)).toEqual([
+            { role: "system", content: fill() },
+            { role: "user", content: "PREV" },
+        ]);
+        const spans = [output, partial.slice(0, -1), valid, history];
+        expect(matchedSpans(prompt, fill)).toEqual(spans);
+        expect(matchedSpans(prompt, counts)).toEqual(spans);
+    });
+
     it("fills every slot, the misspelled content slot included, and leaves unknown braces alone", () => {
         const template =
             "to={{slot}} from={{slot::from}} c={{slot::content}} s={{solt::content}} p={{slot::prev}} o={{slot::out::draft}} n={{slot::tnote}} {{user}} {{slot::out::}}";
@@ -167,6 +199,15 @@ describe("buildTranslatorStepMessages", () => {
 });
 
 describe("stripTranslatorReasoning", () => {
+    it("consumes an unfinished tag suffix once and preserves it as visible text", () => {
+        const unfinished = "<think < / Thoughts ".repeat(4);
+        const text = `<think>hidden</think>visible ${unfinished}`;
+        const strip = () => stripTranslatorReasoning(text);
+        expect(strip()).toBe(`visible ${unfinished.trimEnd()}`);
+        expect(stripTranslatorReasoning(unfinished)).toBe(unfinished);
+        expect(matchedSpans(text, strip)).toEqual(["<think>", "</think>", unfinished]);
+    });
+
     it("returns text with no opening tag unchanged, surrounding whitespace and stray closing tags included", () => {
         expect(stripTranslatorReasoning("  plain  ")).toBe("  plain  ");
         expect(stripTranslatorReasoning("a </think> b")).toBe("a </think> b");
