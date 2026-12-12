@@ -108,7 +108,7 @@ describe("resource hydration", () => {
         expect(character().name).toBe("C3");
     });
 
-    it("keeps a genuine local edit over a hydration, and keeps the newest refused record for after the next cycle", async () => {
+    it("keeps a local edit until its save conflicts with the job's update", async () => {
         const { fake, sync, character } = await boot();
         character().name = "local edit";
         await tick();
@@ -130,30 +130,60 @@ describe("resource hydration", () => {
         expect(fake.batchCount()).toBe(1);
     });
 
-    it("defers a record whose batch is in flight and applies it after the cycle when it is still newer", async () => {
+    it("defers a job update when a pending character edit has already been reverted", async () => {
         const { fake, sync, character } = await boot();
-        character().name = "local edit";
+        const saved = fake.record("characters", "c")!;
+        character().name = "outgoing edit";
         fake.holdNextBatch = true;
         const flushing = sync.flushResources();
-        await vi.advanceTimersByTimeAsync(600);
+        await vi.advanceTimersByTimeAsync(0);
         expect(fake.releaseBatch).not.toBeNull();
-        const before = fake.record("characters", "c")!;
-        const newer = {
-            kind: "characters",
-            id: "c",
-            revision: bumped(before.revision, 5),
-            data: { chaId: "c", name: "from the job" },
-        };
-        expect(sync.applyHydration(newer)).toBe(false);
-        expect(character().name).toBe("local edit");
-        fake.releaseBatch!();
-        await flushing;
-        expect(fake.record("characters", "c")!.data).toMatchObject({ name: "local edit" });
-        // The deferred record was newer than what the save landed: applied after the cycle, no echo.
-        expect(character().name).toBe("from the job");
-        await tick();
+        try {
+            // The mirror matches the saved copy again. Only the pending write blocks the job update.
+            character().name = saved.data.name;
+            fake.set("characters", "c", { ...saved.data, desc: "job description" });
+            const job = fake.record("characters", "c")!;
+            expect(sync.applyHydration({ kind: "characters", id: "c", ...job })).toBe(false);
+            expect(character().desc).toBe(saved.data.desc);
+            expect(sync.heldRecordRevision("characters", "c")).toBe(saved.revision);
+        } finally {
+            fake.releaseBatch!();
+            await flushing;
+        }
+        // The outgoing edit conflicts. Recovery keeps the revert and adopts the other field.
+        expect(character()).toMatchObject({ name: saved.data.name, desc: "job description" });
+        expect(sync.heldRecordRevision("characters", "c")).toBe(fake.record("characters", "c")!.revision);
         await sync.flushResources();
         expect(fake.batchCount()).toBe(1);
+    });
+
+    it("applies the newest deferred character revision after a save despite an older event arriving last", async () => {
+        const { fake, sync, character } = await boot();
+        character().name = "local edit";
+        fake.holdNextBatchResponse = true;
+        const flushing = sync.flushResources();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.releaseBatchResponse).not.toBeNull();
+        try {
+            expect(fake.record("characters", "c")!.data).toMatchObject({ name: "local edit" });
+            fake.set("characters", "c", { chaId: "c", name: "first update" });
+            const first = fake.record("characters", "c")!;
+            fake.set("characters", "c", { chaId: "c", name: "latest update" });
+            const latest = fake.record("characters", "c")!;
+            // A newer event supersedes a deferred copy even if the older event is replayed.
+            for (const record of [first, latest, first]) {
+                expect(sync.applyHydration({ kind: "characters", id: "c", ...record })).toBe(false);
+                expect(character().name).toBe("local edit");
+            }
+        } finally {
+            fake.releaseBatchResponse!();
+            await flushing;
+        }
+        expect(character().name).toBe("latest update");
+        expect(sync.heldRecordRevision("characters", "c")).toBe(fake.record("characters", "c")!.revision);
+        await tick();
+        await sync.flushResources();
+        expect(fake.requests.map(({ path }) => path)).toEqual(["/api/resources/batch"]);
     });
 
     it("ignores an older incarnation or revision, another epoch, an unparsable token, a deletion, hidden kinds, and records it does not hold", async () => {

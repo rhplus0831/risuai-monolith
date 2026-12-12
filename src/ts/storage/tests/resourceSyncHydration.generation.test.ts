@@ -573,15 +573,9 @@ describe("a refusal for a generating message", () => {
         expect(chat.hasUnsavedChatWork()).toBe(false);
     });
 
-    it("keeps a refused character delete as an unsaved membership change without polling, refuses a flush, and deletes at the retry; an undo sends its chats back as replaces, refused while the job runs and sent at the retry", async () => {
-        const { fake, sync, chat, characters, unloadWarning } = await boot();
+    async function refuseCharacterDelete({ fake, sync, unloadWarning }: Awaited<ReturnType<typeof boot>>) {
         const characterStore = await import("../characterStore.svelte");
         lockB(fake);
-        const timeouts = vi.spyOn(globalThis, "setTimeout");
-        // The list changes through the character module (a splice through the list wrapper is refused);
-        // removing the selected character selects home. A copy of the record carries no chats; the
-        // legacy shape with them is built with `withChatsCopy`.
-        const removed = chat.withChatsCopy(JSON.parse(JSON.stringify(characters()[0])));
         expect(characterStore.removeCharacter("c")).toBe(true);
         await tick();
         await expect(sync.flushResources()).rejects.toThrow(/still being generated/);
@@ -592,7 +586,34 @@ describe("a refusal for a generating message", () => {
         expect(fake.record("characters", "c")).not.toBeNull();
         expect(alerts.normal).toHaveBeenCalledWith("generating");
         expect(unloadWarning()).toBe(true);
-        timeouts.mockClear();
+        return characterStore;
+    }
+
+    it("retries a refused character deletion at five seconds without another edit or flush", async () => {
+        const h = await boot();
+        const { fake, unloadWarning } = h;
+        await refuseCharacterDelete(h);
+        fake.lock!.endJob("T");
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(fake.batchCount()).toBe(1);
+        expect(fake.record("characters", "c")).not.toBeNull();
+        expect(unloadWarning()).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.batchCount()).toBe(2);
+        expect(fake.batchBodies()[1].ops).toEqual(fake.batchBodies()[0].ops);
+        expect(fake.record("characters", "c")).toBeNull();
+        expect(fake.chat("c", "k")).toBeNull();
+        expect(fake.chat("c", "j")).toBeNull();
+        expect(unloadWarning()).toBe(false);
+    });
+
+    it("undoes a refused character deletion and retries the locked chat's replacement after the job ends", async () => {
+        const h = await boot();
+        const { fake, sync, chat, characters, unloadWarning } = h;
+        // Re-adding the character requires a copy with its chats.
+        const removed = chat.withChatsCopy(JSON.parse(JSON.stringify(characters()[0])));
+        const characterStore = await refuseCharacterDelete(h);
+        const timeouts = vi.spyOn(globalThis, "setTimeout");
         await vi.advanceTimersByTimeAsync(4000);
         expect(fake.batchCount()).toBe(1);
         expect(timeouts.mock.calls.filter(([, delay]) => typeof delay === "number" && delay <= 500)).toEqual([]);
