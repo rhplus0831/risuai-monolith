@@ -153,7 +153,8 @@ describe("raw changes under a retained wrapper (cached nodes let go of the old d
         const entry = element.lore[0];
         const lore = element.lore;
         applyRawCharacter("a", { chaId: "a", name: "A2", lore: [{ x: 10 }, { x: 20 }] });
-        const stampBefore = characterFieldStamp("a", "lore");
+        const loreStamp = characterFieldStamp("a", "lore");
+        const nameStamp = characterFieldStamp("a", "name");
         expect(notified).toEqual([]);
         expect(entry.x).toBe(10);
         expect(byId("a")).toBe(element);
@@ -161,8 +162,8 @@ describe("raw changes under a retained wrapper (cached nodes let go of the old d
         expect(byId("a").lore[0]).toBe(entry);
         entry.x = 11;
         expect(raw("a").lore).toEqual([{ x: 11 }, { x: 20 }]);
-        expect(characterFieldStamp("a", "lore")).not.toBe(stampBefore);
-        expect(characterFieldStamp("a", "name")).toBe(characterFieldStamp("a", "name"));
+        expect(characterFieldStamp("a", "lore")).not.toBe(loreStamp);
+        expect(characterFieldStamp("a", "name")).toBe(nameStamp);
         expect(notified).toEqual(["character:a"]);
     });
 

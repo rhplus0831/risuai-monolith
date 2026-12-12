@@ -890,6 +890,10 @@ describe("readSettingsRoot / writeSettingsRoot", () => {
         writeSettingsRoot("reasoningEffort", 9);
         writeSettingsRoot("NAIsettings", { starter: "root" });
         writeSettingsRoot("temperature", 33);
+        expect(preset("a")).toMatchObject({ reasonEffort: 9, NAISettings: { starter: "root" }, temperature: 33 });
+        expect(preset("b")).toMatchObject({ reasonEffort: 2, NAISettings: { starter: "starter-b" }, temperature: 50 });
+        expect(notified).toContain("presets");
+
         writeSettingsRoot("username", "Root Ann");
         writeSettingsRoot("hotkeys", []);
         writeSettingsRoot("translatorPresetId", "t2");
@@ -900,8 +904,6 @@ describe("readSettingsRoot / writeSettingsRoot", () => {
         expect(root("hotkeys")).toEqual([]);
         expect(root("translatorPresetId")).toBe("t2");
         expect((root("botPresets") as { id: string }[]).map((entry) => entry.id)).toEqual(["b"]);
-        // The preset writes went to `a` before the list was replaced.
-        expect(notified).toContain("presets");
         expect(root("temperature")).toBe(50);
     });
 
