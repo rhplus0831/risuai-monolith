@@ -1,6 +1,6 @@
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 // The router against a fake `HistoryPort`: boot with and without state, every `popstate` applied, the sync
@@ -223,6 +223,21 @@ const create = (characterId: string, id: string, data = "A") => ({
     ],
 });
 
+function restoreCharacters() {
+    const characters = server.kind("characters");
+    const read = server.store.readKinds([characters], { chats: true });
+    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
+    chat.seedChats(read.chats!, read.chatOrders!);
+    chat.assembleChats(characterList() as any, read.chats!, read.chatOrders!);
+    chat.initializeChats();
+}
+
+// onTestFinished runs after the router stops, including on assertion failure.
+function removeFixtureCharacter(id: string) {
+    onTestFinished(restoreCharacters);
+    return removeCharacters([id]);
+}
+
 beforeAll(async () => {
     server = await StoreBackedServer.create();
     const characters = server.kind("characters");
@@ -234,11 +249,7 @@ beforeAll(async () => {
         ],
         chats: [create("a", "a1"), create("a", "a2"), create("b", "b1"), create(PLAYGROUND, "p1")],
     });
-    const read = server.store.readKinds([characters], { chats: true });
-    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
-    chat.seedChats(read.chats!, read.chatOrders!);
-    chat.assembleChats(characterList() as any, read.chats!, read.chatOrders!);
-    chat.initializeChats();
+    restoreCharacters();
 });
 
 afterAll(() => {
@@ -318,36 +329,33 @@ describe("boot", () => {
     });
 
     it("sends group routes home without creating a chat or saving a chat preference", () => {
+        onTestFinished(restoreCharacters);
         // Install the chatless owner after boot, so any new chat would come from the route itself.
         applyRawCharacter("empty-group", { chaId: "empty-group", type: "group" });
         patchRawCharacter("a", [["type", "group"]]);
-        try {
-            localStorage.removeItem("risu-selected-chats");
-            const history = start(
-                new FakeHistory([
-                    { path: "/chat/a/a2", state: STATE },
-                    { path: "/chat/empty-group", state: STATE },
-                ]),
-            );
-            expect.soft(chat.chatList("empty-group")).toEqual([]);
-            expect(screen()).toBe(HOME);
-            expect(history.path).toBe("/");
+        localStorage.removeItem("risu-selected-chats");
+        const history = start(
+            new FakeHistory([
+                { path: "/chat/a/a2", state: STATE },
+                { path: "/chat/empty-group", state: STATE },
+            ]),
+        );
+        expect.soft(chat.chatList("empty-group")).toEqual([]);
+        expect(screen()).toBe(HOME);
+        expect(history.path).toBe("/");
 
-            history.go(-1);
-            flushSync();
-            expect(localStorage.getItem("risu-selected-chats")).toBeNull();
-            expect(screen()).toBe(HOME);
-            expect(history.path).toBe("/");
-        } finally {
-            restoreCharacters();
-        }
+        history.go(-1);
+        flushSync();
+        expect(localStorage.getItem("risu-selected-chats")).toBeNull();
+        expect(screen()).toBe(HOME);
+        expect(history.path).toBe("/");
     });
 
     it("an unknown character, an unknown path, and an unknown settings slug go home", () => {
         for (const path of ["/chat/nobody/x", "/nonsense", "/settings/nope", "/playground/chat/p1"]) {
             if (path === "/playground/chat/p1") {
                 // The playground character is checked like any other.
-                removeCharacters([PLAYGROUND]);
+                removeFixtureCharacter(PLAYGROUND);
             }
             const history = start(new FakeHistory([{ path, state: STATE }]));
             expect(screen(), path).toBe(HOME);
@@ -356,7 +364,6 @@ describe("boot", () => {
             expect(history.state, path).toEqual(STATE);
             stop!();
         }
-        restorePlayground();
     });
 
     it("starts once: a second start builds nothing, and the stop lets a new one start", () => {
@@ -386,16 +393,6 @@ describe("boot", () => {
         expect(third.log).toEqual(["replace /realm"]);
     });
 });
-
-/** Puts the removed playground character back for the later tests. */
-function restorePlayground() {
-    const characters = server.kind("characters");
-    const read = server.store.readKinds([characters], { chats: true });
-    initializeRecords({ characters: read.kinds.characters.map((record) => record.data) });
-    chat.seedChats(read.chats!, read.chatOrders!);
-    chat.assembleChats(characterList() as any, read.chats!, read.chatOrders!);
-    chat.initializeChats();
-}
 
 describe("the sync effect", () => {
     it("pushes a character switch, home to realm, the playground menu, and a tool", () => {
@@ -578,13 +575,12 @@ describe("the sync effect", () => {
         flushSync();
         const history = start(new FakeHistory([{ path: "/playground/chat/p1" }, { path: "/chat/a/a1", state: STATE }]));
         expect(screen()).toBe("character=a chat=a1 playground=0 realm=false");
-        removeCharacters([PLAYGROUND]);
+        removeFixtureCharacter(PLAYGROUND);
         history.go(-1);
         flushSync();
         expect(screen()).toBe("character=null chat=null playground=0 realm=false");
         expect(history.log).toEqual(["replace /chat/a/a1", "replace /"]);
         expect(history.paths()).toEqual(["[/]", "/chat/a/a1"]);
-        restorePlayground();
     });
 });
 
@@ -738,12 +734,11 @@ describe("a removed character", () => {
                 { path: "/chat/b/b1", state: STATE },
             ]),
         );
-        expect(removeCharacters(["b"])).toEqual(["b"]);
+        expect(removeFixtureCharacter("b")).toEqual(["b"]);
         flushSync();
         expect(screen()).toBe("character=null chat=null playground=0 realm=false");
         expect(history.log).toEqual(["replace /chat/b/b1", "replace /"]);
         expect(history.paths()).toEqual(["/", "[/]"]);
-        restoreCharacters();
     });
 
     it("replaces the current chat entry with home when its owner becomes a group", () => {
@@ -753,15 +748,12 @@ describe("a removed character", () => {
                 { path: "/chat/b/b1", state: STATE },
             ]),
         );
-        try {
-            patchRawCharacter("b", [["type", "group"]]);
-            flushSync();
-            expect(screen()).toBe(HOME);
-            expect(selection.chatOpen).toBe(false);
-            expect(history.paths()).toEqual(["/", "[/]"]);
-        } finally {
-            restoreCharacters();
-        }
+        onTestFinished(restoreCharacters);
+        patchRawCharacter("b", [["type", "group"]]);
+        flushSync();
+        expect(screen()).toBe(HOME);
+        expect(selection.chatOpen).toBe(false);
+        expect(history.paths()).toEqual(["/", "[/]"]);
     });
 
     it("replaces the entry with the next selection when the removal came with one", () => {
@@ -773,12 +765,11 @@ describe("a removed character", () => {
         );
         // The membership hook runs inside the removal; a caller that selects another character in
         // the same handler settles on that character.
-        removeCharacters(["b"]);
+        removeFixtureCharacter("b");
         selectCharacter("a");
         flushSync();
         expect(screen()).toBe("character=a chat=a1 playground=0 realm=false");
         expect(history.log).toEqual(["replace /chat/b/b1", "replace /chat/a"]);
-        restoreCharacters();
     });
 
     it("takes no step when a character that is not shown is removed", () => {
@@ -788,18 +779,12 @@ describe("a removed character", () => {
                 { path: "/chat/a/a1", state: STATE },
             ]),
         );
-        removeCharacters(["b"]);
+        removeFixtureCharacter("b");
         flushSync();
         expect(screen()).toBe("character=a chat=a1 playground=0 realm=false");
         expect(history.log).toEqual(["replace /chat/a/a1"]);
-        restoreCharacters();
     });
 });
-
-/** Puts every character back for the later tests. */
-function restoreCharacters() {
-    restorePlayground();
-}
 
 describe("boot (layers)", () => {
     it("opens a layer URL without state over home and waits for the root insertion", () => {
@@ -953,13 +938,12 @@ describe("popstate (layers)", () => {
                 { index: 2 },
             ),
         );
-        removeCharacters(["b"]);
+        removeFixtureCharacter("b");
         history.go(-1);
         flushSync();
         expect(screen()).toBe(HOME);
         expect(layers()).toBe("settings=true:1 grid=false");
         expect(history.state).toEqual(layer(1, "/", { rebased: true }));
-        restoreCharacters();
     });
 });
 
@@ -1584,12 +1568,10 @@ describe("layer edge cases: rebased entries and removed characters", () => {
         settingsOpen.set(true);
         flushSync();
         expect(history.paths()).toEqual(["/playground", "/chat/a", "[/settings/model]"]);
-        removeCharacters(["a"]);
+        removeFixtureCharacter("a");
         flushSync();
-        const observed = { screen: screen(), state: history.state };
-        restoreCharacters();
-        expect(observed.screen).toBe(HOME);
-        expect(observed.state).toEqual(layer(1, "/", { rebased: true }));
+        expect(screen()).toBe(HOME);
+        expect(history.state).toEqual(layer(1, "/", { rebased: true }));
     });
 });
 
