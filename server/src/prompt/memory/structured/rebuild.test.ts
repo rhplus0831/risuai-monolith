@@ -1535,7 +1535,6 @@ it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recen
     ]);
 
     // Token limit cuts older groups early, while an oversized single turn stays intact.
-    // "uN" is 2 bytes, oversized reply is 300 bytes -> 101 tokens (> maxTokens 20).
     const mixed: Message[] = [
         { chatId: "u1", role: "user", data: "a".repeat(24) },
         { chatId: "a1", role: "char", data: "b".repeat(24) }, // 48 bytes = 16 tokens
@@ -1562,19 +1561,21 @@ it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recen
         ["u4", "a4"],
     ]);
 
-    // recentTurns=0 groups the entire chat; greeting bytes count toward the first older window.
-    const greeting = writerGreeting({ firstMessage: "g".repeat(45) }, { fmIndex: -1, message: [] })!; // 45 bytes = 15 tokens
-    expect(
-        rebuildPlan({
-            messages: mixed.slice(0, 4), // each turn 48 bytes (16 tokens); 15 + 16 = 31 > 20 -> greeting window stops at turn 1
-            events: [],
-            mode: "fresh",
-            turns: 1,
-            screening: NO_SCREENING,
-            greeting,
-            olderGrouping: { recentTurns: 0, maxTurns: 5, maxTokens: 20 },
-        }),
-    ).toEqual([{ ids: ["u1", "a1"], greeting: greeting.source }, ["u2", "a2"]]);
+    // Each 12-byte turn costs four tokens. A 15-token greeting leaves room for just the first turn.
+    const older = {
+        messages: turnMessages(2, "a reply"),
+        events: [],
+        mode: "fresh" as const,
+        turns: 1 as const,
+        screening: NO_SCREENING,
+        olderGrouping: { recentTurns: 0, maxTurns: 5, maxTokens: 20 },
+    };
+    expect(rebuildPlan(older)).toEqual([["u1", "a1", "u2", "a2"]]);
+    const greeting = writerGreeting({ firstMessage: "g".repeat(45) }, { fmIndex: -1, message: [] })!;
+    expect(rebuildPlan({ ...older, greeting })).toEqual([
+        { ids: ["u1", "a1"], greeting: greeting.source },
+        ["u2", "a2"],
+    ]);
 
     // Under omitUserMessages, a turn with only an uncovered user message stands alone in backfill and recent boundaries still align.
     const backfillEvents = [
@@ -1595,16 +1596,16 @@ it("groups older turns by maxTurns and readable UTF-8 tokens while keeping recen
         }),
     ).toEqual([["u1"]]);
 
-    // Only readable assistant bytes count under omitUserMessages when grouping older turns.
+    // Only the replies count here. Each costs four UTF-8 tokens, so exactly two fit under the cap of ten.
     expect(
         rebuildPlan({
             messages: [
                 { chatId: "u1", role: "user", data: "u".repeat(300) },
-                { chatId: "a1", role: "char", data: "a".repeat(12) }, // 4 tokens
+                { chatId: "a1", role: "char", data: "가".repeat(4) },
                 { chatId: "u2", role: "user", data: "u".repeat(300) },
-                { chatId: "a2", role: "char", data: "b".repeat(12) }, // +4 = 8 tokens <= 10
+                { chatId: "a2", role: "char", data: "나".repeat(4) },
                 { chatId: "u3", role: "user", data: "u".repeat(300) },
-                { chatId: "a3", role: "char", data: "c".repeat(12) }, // +4 = 12 tokens > 10
+                { chatId: "a3", role: "char", data: "다".repeat(4) },
             ],
             events: [],
             mode: "fresh",
@@ -1980,5 +1981,10 @@ it("preserves unmarked target page ids across marked, reshaped, and chained rela
         }
     }
     expect(swapped.pages!.find(({ id }) => id === "ada")!.relationships!.map(({ id }) => id)).toEqual(["r-ada-ben"]);
+    const rebuiltBen = swapped.pages!.find(({ id }) => id === "ben")!;
+    expect(rebuiltBen.sections.find(({ heading }) => heading === "identity")?.body).toBe("Rebuilt quartermaster");
+    expect(rebuiltBen.relationships).toMatchObject([
+        { target: { kind: "page", pageId: "cara" }, standing: "Works with Cara" },
+    ]);
     expect(parseRestoredRecords({ pages: swapped.pages!, events: [], threads: [] })).not.toBeNull();
 });
