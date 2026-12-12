@@ -2,6 +2,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { alertError } from "src/ts/alert";
 import * as tokenizer from "src/ts/tokenizer";
+import * as iris from "src/ts/iris";
+import { RisuAccessClient } from "src/ts/process/mcp/risuaccess";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
 import { selectTokenizer } from "../../../shared/tokenizerChoice.ts";
 import { activeMainProfile, activeSubProfile, settings } from "src/ts/storage/settingsViews.svelte";
@@ -13,9 +15,9 @@ import IrisModal from "./IrisModal.svelte";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("svelte/transition", () => ({ fade: () => ({}), fly: () => ({}) }));
-vi.mock("src/ts/iris", () => ({ getIrisSystemPrompt: async () => "Iris prompt" }));
 vi.mock("src/ts/process/mcp/risuaccess", () => ({
     RisuAccessClient: class {
+        serverInfo = { instructions: "RisuAccess instructions" };
         async getToolList() {
             return [{ name: "help" }];
         }
@@ -143,7 +145,23 @@ it("strips narration and template markers in Iris replies while keeping literal 
     expect(target.textContent).not.toContain("smiles");
 });
 
+it("sends RisuAccess instructions in the prompt and the tool list only as request tools", async () => {
+    const list = vi.spyOn(RisuAccessClient.prototype, "getToolList");
+    vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "Answer." });
+    await openIris();
+    enterPrompt("How can you help?");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+
+    const { formated, tools } = vi.mocked(requestChatData).mock.calls[0][0];
+    expect(formated[0].content).toContain("RisuAccess instructions");
+    expect(tools).toEqual([{ name: "help" }]);
+    expect(list).toHaveBeenCalledOnce();
+    expect(formated[0].content).not.toContain(JSON.stringify(tools));
+});
+
 it.each([110, 100])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
+    vi.spyOn(iris, "getIrisSystemPrompt").mockReturnValueOnce("Iris prompt");
     const recent = [
         { speaker: "You", text: "Recent?" },
         { speaker: "Iris", text: "A." },

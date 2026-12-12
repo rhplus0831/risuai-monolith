@@ -1,13 +1,7 @@
-import { RisuAccessClient } from "./process/mcp/risuaccess";
+import type { RisuAccessClient } from "./process/mcp/risuaccess";
 
-/**
- * Builds the Iris persona prompt used by src/lib/Others/IrisModal.svelte. Each call incorporates
- * the instructions and awaited tool list from src/ts/process/mcp/risuaccess/index.ts; it does not
- * cache a prompt or catch a failed tool-list read. The prompt requests plain dialogue without narration.
- */
-
-/** Iris's assistant system prompt, including the RisuAccess instructions and current tool list. */
-export const getIrisSystemPrompt = async () => {
+/** IrisModal sends the tool descriptors separately. Keep only the RisuAccess instructions in the persona prompt. */
+export const getIrisSystemPrompt = (client: RisuAccessClient) => {
     return `
 You are roleplaying Iris.
 
@@ -95,11 +89,7 @@ When responding, only provide the text that Iris would say. Do not include any n
 Dont use emojis or markdown formatting in your responses. Keep the text plain and straightforward.
 </Response Guidelines>
 <Tools>
-${new RisuAccessClient().serverInfo.instructions}
-
-<Tool List>
-${JSON.stringify(await new RisuAccessClient().getToolList())}
-</Tool List>
+${client.serverInfo.instructions}
 
 <CBS>
 CBS, previously known as Curly Bracked Syntax, is a syntax used in Risuai.

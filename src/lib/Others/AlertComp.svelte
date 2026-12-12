@@ -69,7 +69,6 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import { getChatBranches } from "src/ts/gui/branches";
-    import { type Chat } from "src/ts/storage/database.svelte";
     import { getDetailedOSLabel, getFallbackOSLabel, getRisuEnvironmentLabel } from "src/ts/platform";
     import versionData from "../../../version.json";
     import { buildId } from "src/ts/buildInfo";
@@ -327,9 +326,10 @@
         if (!ref || !data?.[list]?.[index] || memoryEditorWriteFence(ref)) {
             return;
         }
-        const next = JSON.parse(JSON.stringify(data)) as Chat["hypaV2Data"];
-        next[list][index].text = text;
-        setChatMeta(ref, { hypaV2Data: next });
+        // setChatMeta snapshots the write, so only copy the path to the edited row here.
+        const rows = data[list].slice();
+        rows[index] = { ...rows[index], text };
+        setChatMeta(ref, { hypaV2Data: { ...data, [list]: rows } });
     }
 </script>
 

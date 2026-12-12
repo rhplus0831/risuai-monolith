@@ -325,8 +325,9 @@
     }
 
     async function requestLLM(current: () => boolean) {
-        const system = await getIrisSystemPrompt();
-        const tools = await new RisuAccessClient().getToolList();
+        const client = new RisuAccessClient();
+        const system = getIrisSystemPrompt(client);
+        const tools = await client.getToolList();
         if (!current()) return "";
         const requestIds = {
             presetId: activePreset.id ?? "",
