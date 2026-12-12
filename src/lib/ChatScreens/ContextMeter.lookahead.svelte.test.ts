@@ -598,6 +598,8 @@ describe("the displacement estimate", () => {
     it("checks a partial tail once per revision while typing and rejects an edit outside the window", async () => {
         const server = await openEstimateTail();
         const reads = () => server.requests.map(({ body }) => body);
+        const localDigest = vi.spyOn(await import("../../../shared/contextReport.ts"), "historyDigest");
+        onTestFinished(() => localDigest.mockRestore());
         const props = render();
         await settle();
         expect(reads()).toHaveLength(1);
@@ -613,6 +615,7 @@ describe("the displacement estimate", () => {
         props.draft = "d".repeat(30);
         await settle();
         expect(texts()).toEqual([]);
+        expect(localDigest).not.toHaveBeenCalled();
         expect(reads()).toHaveLength(2);
         gate.resolve();
         await settle();
