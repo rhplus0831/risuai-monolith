@@ -405,18 +405,7 @@ describe("POST /api/import/charx", () => {
         const times = [0, 199, 200, 399, 400, 599, 600, 601];
         vi.spyOn(performance, "now").mockImplementation(() => times[assetFiles(s).length]);
         const answer = await lines(await post(s, archive(entries)));
-        let previousDone = 0;
-        for (const progress of answer.slice(0, -1)) {
-            expect(progress.total).toBe(7);
-            expect(Number.isInteger(progress.done)).toBe(true);
-            expect(progress.done).toBeGreaterThan(previousDone);
-            expect(progress.done).toBeLessThanOrEqual(7);
-            if (previousDone > 0 && progress.done !== 7) {
-                expect(times[progress.done] - times[previousDone]).toBeGreaterThanOrEqual(200);
-            }
-            previousDone = progress.done;
-        }
-        expect(answer.at(-2)).toEqual({ done: 7, total: 7 });
+        expect(answer.slice(0, -1)).toEqual([2, 4, 6, 7].map((done) => ({ done, total: 7 })));
         expect(answer.at(-1)).toEqual({
             ...emptyResult,
             assets: Object.fromEntries(Object.entries(entries).map(([name, data]) => [name, keyOf(data)])),

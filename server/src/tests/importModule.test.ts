@@ -206,20 +206,7 @@ describe("POST /api/import/module", () => {
         const times = [0, 199, 200, 399, 400, 599, 600, 601];
         vi.spyOn(performance, "now").mockImplementation(() => times[assetFiles(s).length]);
         const answer = await lines(await post(s, risum(moduleOf(9), records)));
-        let previousDone = 0;
-        for (const progress of answer.slice(0, -1)) {
-            expect(progress).toEqual({ done: expect.any(Number), total: 7 });
-            const done = progress.done as number;
-            expect(Number.isInteger(done)).toBe(true);
-            expect(done).toBeGreaterThan(previousDone);
-            expect(done).toBeLessThanOrEqual(7);
-            // The last record is the explicit exception to the frequency limit.
-            if (previousDone > 0 && done !== 7) {
-                expect(times[done] - times[previousDone]).toBeGreaterThanOrEqual(200);
-            }
-            previousDone = done;
-        }
-        expect(answer.at(-2)).toEqual({ done: 7, total: 7 });
+        expect(answer.slice(0, -1)).toEqual([2, 4, 6, 7].map((done) => ({ done, total: 7 })));
         expect(answer.at(-1)).toMatchObject({ assetsWritten: 7, assetsSkipped: 0 });
         expect(staged(s)).toEqual([]);
     });

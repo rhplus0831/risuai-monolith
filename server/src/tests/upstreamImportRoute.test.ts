@@ -498,20 +498,25 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(readFileSync(path.join(assetDir(s), names[1]), "utf8")).toBe("damaged");
     });
 
-    it("rechecks space before extracting a newly missing file and preserves a retryable stage", async () => {
+    it("renews the retry window after a short-disk refusal while extracting a newly missing file", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const disk = vi.fn(async () => diskWithFree(Number.MAX_SAFE_INTEGER));
-        const s = await server({ assetLifecycle: { statfs: disk } });
+        const s = await server({
+            upstreamImport: { runner: inProcess, stagedTtlMs: 1000 },
+            assetLifecycle: { statfs: disk },
+        });
         await writeAsset(s, "assets/joy.png", "existing");
         const { token } = await prepare(s);
         rmSync(path.join(assetDir(s), "joy.png"));
         const bytes = s.context.upstreamStaging.get(token)!.databaseReport.size;
         const free = diskNeeded(bytes + JOY.length) - 1;
+        await vi.advanceTimersByTimeAsync(999);
         disk.mockResolvedValueOnce(diskWithFree(Number.MAX_SAFE_INTEGER)).mockResolvedValueOnce(diskWithFree(free));
         const refused = await commitRequest(s, { token });
         expect(refused.status).toBe(507);
         expect(await refused.json()).toMatchObject({ needed: free + 1, free });
-        expect(s.context.upstreamStaging.get(token)).not.toBeNull();
-        // Even a copy consumed by the first attempt can be recovered on retry.
+        // Retry with the same token after its original expiry, even for a copy consumed on the first attempt.
+        await vi.advanceTimersByTimeAsync(2);
         rmSync(path.join(assetDir(s), "3f2a9c.png"), { force: true });
         const retried = await commitRequest(s, { token });
         expect(retried.status).toBe(200);
@@ -929,16 +934,22 @@ describe("createUpstreamImportStaging", () => {
         expect(staging.signal.aborted).toBe(true);
     });
 
-    it("take hands the import to its commit (no expiry, no removal), cancel removes it, and close removes the rest", async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    it("suspends expiry during commit, renews it on return and removes waiting imports on cancel or close", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const staging = createUpstreamImportStaging({ ttlMs: 1000 });
         const taken = entry("taken");
         await fs.mkdir(taken.staging, { recursive: true });
         const token = staging.add(taken)!;
-        expect(staging.take(token)).toMatchObject({ staging: taken.staging });
+        const committing = staging.take(token)!;
+        expect(committing).toMatchObject({ staging: taken.staging });
         await vi.advanceTimersByTimeAsync(5000);
         expect(existsSync(taken.staging)).toBe(true);
-        rmSync(taken.staging, { recursive: true });
+
+        expect(staging.giveBack(token, committing)).toBe(true);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(staging.get(token)).toMatchObject({ staging: taken.staging });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(staging.get(token)).toBeNull();
 
         const cancelled = entry("cancelled");
         await fs.mkdir(cancelled.staging, { recursive: true });
@@ -955,6 +966,7 @@ describe("createUpstreamImportStaging", () => {
         expect(staging.close()).toBe(closing);
         await closing;
         expect(staging.size).toBe(0);
+        expect(existsSync(taken.staging)).toBe(false);
         expect(existsSync(left.staging)).toBe(false);
     });
 });
