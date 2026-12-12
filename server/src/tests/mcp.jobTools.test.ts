@@ -712,6 +712,39 @@ describe("createJobTools", () => {
         }
     });
 
+    it("shares a failed handshake between overlapping jobs and lets the next job discover a recovered server", async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const serve = streamable();
+        const { registry, store, server } = registryOver((call, index) =>
+            index === 0 ? json({ error: "offline" }, 503) : serve(call, index),
+        );
+        const list = () =>
+            createJobTools({
+                job: fakeJob(),
+                scope: fakeScope(["http://mcp.test/mcp"]),
+                state: createJobToolState(),
+                registry,
+                store,
+                kinds,
+                services: fakeServices().services,
+            }).list(ctxOf());
+        try {
+            const first = await Promise.all([list(), list()]);
+            expect(first.map((set) => set.descriptors)).toEqual([[], []]);
+            expect(methods(server.calls)).toEqual(["initialize"]);
+            expect((await list()).descriptors).toEqual([tool("echo")]);
+            expect(methods(server.calls)).toEqual([
+                "initialize",
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+            ]);
+        } finally {
+            registry.dispose();
+            store.close();
+        }
+    });
+
     it("skips a server whose handshake fails with a warning that names only the origin, while a tool list that fails after the handshake fails the build, which is not kept", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         let listing: "ok" | "repeat" = "repeat";

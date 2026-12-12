@@ -72,6 +72,31 @@ afterEach(() => {
 });
 
 describe("McpClient over streamable HTTP", () => {
+    it("releases its own streamable session once on retirement and never retries a refusal", async () => {
+        for (const session of ["one", undefined]) {
+            const serve = streamable({ session });
+            const server = recorder((call, index) =>
+                call.method === "DELETE" ? new Response(null, { status: 405 }) : serve(call, index),
+            );
+            const mcp = client(server.fetchImpl);
+            await mcp.checkHandshake(ioOf());
+            mcp.destroy();
+            mcp.destroy();
+            const releases = server.calls.filter((call) => call.method === "DELETE");
+            expect(releases).toHaveLength(session ? 1 : 0);
+            if (session) {
+                expect(releases[0]).toMatchObject({
+                    url: mcp.url,
+                    headers: { "mcp-session-id": session },
+                    raw: "",
+                });
+                expect(releases[0].signal.aborted).toBe(false);
+            }
+            expect(mcp.isClosed).toBe(true);
+            expect(priv(mcp).sessionId).toBeNull();
+        }
+    });
+
     it("aborts an open response stream when the matching tool answer arrives", async () => {
         const stream = sseStream();
         const content = [{ type: "text", text: "done" }];

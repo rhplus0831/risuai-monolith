@@ -651,6 +651,34 @@ describe.each(["tools", "prompts"] as const)("MCPClient %s pagination limits", (
 describe("MCPClient retirement (destroy) against the session reset", () => {
     const stored = { clientId: "c1", clientSecret: "s1", refreshToken: "r1", tokenUrl: "http://mcp.test/token" };
 
+    it("releases its own streamable session once, even when cleanup fails", async () => {
+        for (const session of ["one", undefined]) {
+            calls.length = 0;
+            const client = await newClient();
+            server.handle = (call) => {
+                if (call.method === "DELETE") throw new Error("offline");
+                return call.body?.method === "initialize"
+                    ? rpcJson(call, INFO, session ? { "Mcp-Session-Id": session } : {})
+                    : reply({ status: 202 });
+            };
+            await client.checkHandshake();
+            client.destroy();
+            client.destroy();
+            const releases = calls.filter((call) => call.method === "DELETE");
+            expect(releases).toHaveLength(session ? 1 : 0);
+            if (session) {
+                expect(releases[0]).toMatchObject({
+                    url: client.url,
+                    headers: { "Mcp-Session-Id": session },
+                    body: null,
+                });
+                expect(releases[0].signal?.aborted).toBe(false);
+            }
+            expect(client.sessionId).toBeNull();
+            expect(() => client.checkHandshake()).toThrow("The MCP client was closed");
+        }
+    });
+
     it("refuses a refresh answer that arrives after destroy(): nothing registered, no access token; across a session reset the same answer is taken", async () => {
         for (const end of ["destroy", "reset"] as const) {
             calls.length = 0;

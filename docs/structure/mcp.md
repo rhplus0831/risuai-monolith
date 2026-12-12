@@ -117,6 +117,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `createJobTools` keeps the discovered descriptors and routes in `JobToolState`, keyed by the ordered module MCP
   identifiers. The first request starts the build under the job signal; its own cancellation only stops its wait. See
   `list` for failed-build recovery and `createMcpRegistry` for the separate process cache of remote sessions.
+  Overlapping jobs share a pending handshake. A failure skips the server for that tool set so the next job can retry.
+- Retiring an initialized streamable HTTP client with a session id starts one best-effort DELETE with a five-second
+  deadline. Both hosts retire immediately without waiting for it. Legacy SSE closes by ending its stream.
 - A full OAuth login in the tab or a server job uses the code helper at `account.sionyw.com`. The
   [RisuRealm terms notice](backup-sync-hub.md#risurealm-terms) applies to Realm browsing and downloads only. Both
   clients send an empty `client_secret` form value when registration or the refresh record omits it.

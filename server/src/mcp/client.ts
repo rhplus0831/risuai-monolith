@@ -202,12 +202,15 @@ export class McpClient {
         return this.closed;
     }
 
-    /** Ends the client for good: every stream and fetch aborted, every pending answer settled. */
+    /** Retire immediately. Only the bounded session close can outlive the client. */
     destroy(): void {
         if (this.closed) {
             return;
         }
         this.closed = true;
+        if (this.serverInfo && this.sessionId && !this.legacy) {
+            void this.releaseSession().catch(() => {});
+        }
         this.reset("The MCP client was closed");
         this.closing.abort(new McpClientClosedError());
     }
@@ -371,7 +374,7 @@ export class McpClient {
             });
     }
 
-    private post(body: unknown, signal: AbortSignal): Promise<Response> {
+    private requestHeaders(): Record<string, string> {
         const headers: Record<string, string> = this.sseEndpoint
             ? { "Content-Type": "application/json", Accept: "*/*" }
             : { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
@@ -381,9 +384,25 @@ export class McpClient {
         if (this.accessToken) {
             headers["Authorization"] = `Bearer ${this.accessToken}`;
         }
+        return headers;
+    }
+
+    /** Best effort, independent of work being aborted by destroy. No retry or reinitialization. */
+    private async releaseSession(): Promise<void> {
+        discard(
+            await this.fetchImpl(this.url, {
+                method: "DELETE",
+                headers: this.requestHeaders(),
+                signal: AbortSignal.timeout(5000),
+                redirect: "error",
+            }),
+        );
+    }
+
+    private post(body: unknown, signal: AbortSignal): Promise<Response> {
         return this.fetchImpl(this.sseEndpoint ?? this.url, {
             method: "POST",
-            headers,
+            headers: this.requestHeaders(),
             body: JSON.stringify(body),
             signal,
         });

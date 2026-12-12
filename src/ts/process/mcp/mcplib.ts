@@ -455,28 +455,10 @@ export class MCPClient {
                         });
                 });
             }
-            const headers: Record<string, string> = !this.sseEndpoint
-                ? {
-                      "Content-Type": "application/json",
-                      Accept: "application/json, text/event-stream",
-                  }
-                : {
-                      "Content-Type": "application/json",
-                      Accept: "*/*",
-                  };
-
-            if (this.sessionId) {
-                headers["Mcp-Session-Id"] = this.sessionId;
-            }
-
-            if (this.accessToken) {
-                headers["Authorization"] = `Bearer ${this.accessToken}`;
-            }
-
             const requestParams = {
                 body: JSON.stringify(body),
                 method: "POST",
-                headers: headers,
+                headers: this.requestHeaders(),
                 signal: abortController.signal,
             } as {
                 body?: string;
@@ -1145,6 +1127,27 @@ export class MCPClient {
         return response.rpc?.result?.content;
     }
 
+    private requestHeaders(): Record<string, string> {
+        const headers: Record<string, string> = {
+            "Content-Type": "application/json",
+            Accept: this.sseEndpoint ? "*/*" : "application/json, text/event-stream",
+        };
+        if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+        if (this.accessToken) headers["Authorization"] = `Bearer ${this.accessToken}`;
+        return headers;
+    }
+
+    /** Best effort, independent of work being aborted by destroy. No retry or reinitialization. */
+    private async releaseSession(): Promise<void> {
+        const response = await fetchNative(this.url, {
+            method: "DELETE",
+            headers: this.requestHeaders(),
+            signal: AbortSignal.timeout(5000),
+            logFetch: false,
+        });
+        await response.body?.cancel();
+    }
+
     /**
      * Retires the client (the registry dropped it): it starts nothing afterwards, and requests, logins,
      * and lists it started refuse their late answers. Pending SSE answers settle, and running readers
@@ -1152,7 +1155,11 @@ export class MCPClient {
      * refresh may still spend the stored token. The custom transport is not fenced.
      */
     destroy() {
+        if (this.closed) return;
         this.closed = true;
+        if (this.initialized && this.sessionId && !this.legacy && !this.customTransport) {
+            void this.releaseSession().catch(() => {});
+        }
         this.oauthAttempt?.abort(new Error("The MCP client was closed"));
         this.reset();
     }
