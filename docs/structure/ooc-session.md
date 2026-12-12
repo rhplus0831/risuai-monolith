@@ -65,9 +65,9 @@ text.
 3. Job path: a server `preview` with `context.oocExchangeId` returns the prompt. The caller handles OOC refusals and
    requires `ooc: true`, then sends `requestChatData` with the captured chat owner and `tools: []`. See
    [server generation](server-generation.md#prompt-job-execution).
-4. Both paths release the send slot before the answer streams, so the main chat can send meanwhile. Each chunk is saved
-   to `localStorage` (`savePartial`); Stop, failure or a reload leaves that partial text shown: Stop and a reload mark
-   it stopped, and a failure shows its error. An unanswered exchange in the current segment can be retried.
+4. Both paths release the tab's local send slot before `readAnswer`, so the main chat can send while the answer streams.
+   `savePartial` saves each chunk to `localStorage`. Stop or a reload marks the partial text as stopped. A failure
+   leaves the text visible with its error. An unanswered exchange in the current segment can be retried.
 5. The tab merges with `ifOocUnanswered` and holds the pin and answer through a scoped flush. A refused, discarded,
    unconfirmed, or superseded save reports `saveFailed` and retains the streamed text. See the server's conditional
    merge and reread rules under [map merges](chat-store.md#map-merges).
@@ -121,7 +121,8 @@ text.
   (`oocToggleOfferHandled`).
 - Session state (`OocSessionState`: streaming text, busy flag, error, picks) and flights are in this tab's memory, keyed
   by `chatStatusKey`.
-- The route keeps only its in-memory `assembling` set. It holds a chat during assembly, not while the answer streams.
+- The direct route tracks chats in its `answering` set and counts concurrent answers in the process-wide
+  `activeAnswers`. Both reservations last through [stream completion](#answer-route-flow).
 
 ## Coupling
 
@@ -193,5 +194,5 @@ text.
   concurrent devices can push `oocLog` past `MAX_OOC_EXCHANGES`; the shared validator accepts
   `OOC_LOG_CONCURRENCY_SLACK` more. At that size, or when `oocPrune` cannot make room, a question is refused
   (`pruneFull`).
-- The route holds the chat only while it assembles. Once the answer streams, a main-chat send or another tab's retry of
-  the same exchange is admitted; the first stored answer wins ([map merges](chat-store.md#map-merges)).
+- While a direct answer streams, a main-chat send can proceed, but another direct answer for that chat gets 409
+  `chatBusy`, including a retry from another tab. The first stored answer wins ([map merges](chat-store.md#map-merges)).
