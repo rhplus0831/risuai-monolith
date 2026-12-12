@@ -29,8 +29,9 @@
  * Traffic: a load this worker answers reports no transfer size to its page, so the worker's own fetches
  * (the signed direct assets, the `/sw/img/` misses) are reported from here: each Resource Timing entry's
  * URL and sizes are posted to one controlled window as `risu-traffic`, where
- * `src/ts/diagnostics/trafficMeter.ts` counts them while its switch is on and drops them otherwise.
- * Nothing is kept here, and an entry is lost when no window is open or the worker stops first.
+ * `src/ts/diagnostics/trafficMeter.ts` counts them while its switch is on. A restarted worker reports
+ * immediately to avoid losing the first batch. A page with the switch off tells it to stop again.
+ * No entries are kept here. An entry is lost when no window is open or the worker stops first.
  */
 
 let cachedAssetAuth = null
@@ -38,8 +39,10 @@ let assetAuthPromise = null
 let assetClockOffsetMs = 0
 const ASSET_DESTINATIONS = ['image', 'audio', 'video', 'track', 'style', 'font']
 
+let reportTraffic = true
 try {
     new PerformanceObserver((list) => {
+        if(!reportTraffic) return
         const entries = list.getEntries().map((entry) => ({
             name: entry.name,
             transferSize: entry.transferSize,
@@ -59,8 +62,12 @@ try {
 const pendingDownloads = new Map()
 self.addEventListener('message', (event) => {
     const { data } = event
-    if(data?.type !== 'risu-download' || event.origin !== self.location.origin ||
-        event.source?.type !== 'window' || typeof data.name !== 'string' || !event.ports[0] || !(data.readable instanceof ReadableStream)){
+    if(event.origin !== self.location.origin || event.source?.type !== 'window') return
+    if(data?.type === 'risu-traffic-meter' && typeof data.enabled === 'boolean'){
+        reportTraffic = data.enabled
+        return
+    }
+    if(data?.type !== 'risu-download' || typeof data.name !== 'string' || !event.ports[0] || !(data.readable instanceof ReadableStream)){
         return
     }
     const port = event.ports[0]

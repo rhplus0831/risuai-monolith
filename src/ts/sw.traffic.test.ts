@@ -44,6 +44,29 @@ function worker(windows: { postMessage: ReturnType<typeof vi.fn> }[], withObserv
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("the worker's traffic report", () => {
+    it("skips timing reads and window lookups while the meter is off and resumes when enabled", async () => {
+        const window = { postMessage: vi.fn() };
+        const { observers, matchAll, listeners } = worker([window]);
+        const update = (enabled: boolean) =>
+            listeners.get("message")!({
+                origin,
+                source: { type: "window" },
+                data: { type: "risu-traffic-meter", enabled },
+            });
+        const getEntries = vi.fn(() => [{ name: `${origin}/api/asset/6162`, transferSize: 30 }]);
+        update(false);
+        for (let i = 0; i < 3; i++) observers[0].callback({ getEntries });
+        await settle();
+        expect.soft(getEntries).not.toHaveBeenCalled();
+        expect.soft(matchAll).not.toHaveBeenCalled();
+        expect.soft(window.postMessage).not.toHaveBeenCalled();
+
+        update(true);
+        observers[0].callback({ getEntries });
+        await settle();
+        expect(window.postMessage).toHaveBeenCalledOnce();
+    });
+
     it("posts each of its fetches' sizes to one controlled window", async () => {
         const first = { postMessage: vi.fn() };
         const second = { postMessage: vi.fn() };

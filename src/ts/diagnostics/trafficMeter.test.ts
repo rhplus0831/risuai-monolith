@@ -111,6 +111,30 @@ describe("switch", () => {
         expect(await meter.readTraffic()).toEqual([]);
     });
 
+    it("syncs the worker at boot, on switch changes, on replacement and after a silent restart", () => {
+        const first = { postMessage: vi.fn() };
+        serviceWorker!.controller = first;
+        meter.startTrafficMeter({ factory, storage });
+        const off = { type: "risu-traffic-meter", enabled: false };
+        const on = { type: "risu-traffic-meter", enabled: true };
+        expect(first.postMessage).toHaveBeenCalledWith(off);
+        meter.setTrafficMeterEnabled(true);
+        expect(first.postMessage).toHaveBeenLastCalledWith(on);
+
+        const next = { postMessage: vi.fn() };
+        serviceWorker!.controller = next;
+        serviceWorker!.dispatchEvent(new Event("controllerchange"));
+        expect(next.postMessage).toHaveBeenCalledWith(on);
+        switchStore.clear();
+        window.dispatchEvent(Object.assign(new Event("storage"), { key: null }));
+        expect(next.postMessage).toHaveBeenLastCalledWith(off);
+
+        // A restarted worker defaults to reporting until it hears from a page.
+        next.postMessage.mockClear();
+        workerMessage({ type: meter.TRAFFIC_MESSAGE, entries: [{ name: `${ORIGIN}/api/asset/aa`, transferSize: 1 }] });
+        expect(next.postMessage).toHaveBeenCalledWith(off);
+    });
+
     it("at boot with the stored switch on, also counts what the page loaded before it ran", () => {
         startOn();
         expect(meter.isTrafficMeterEnabled()).toBe(true);

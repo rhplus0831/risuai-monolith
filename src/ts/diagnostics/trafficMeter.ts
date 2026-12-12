@@ -505,12 +505,35 @@ function switchIsOn(): boolean {
     }
 }
 
+/** Suppress reports only for a shared off switch. A denied or stale storage read can be local to this tab. */
+function syncWorkerMeter(): void {
+    try {
+        if (!metering && switchStorage()?.getItem(TRAFFIC_METER_ENABLED_KEY) !== null) return;
+        navigator.serviceWorker?.controller?.postMessage({ type: "risu-traffic-meter", enabled: metering });
+    } catch {}
+}
+
 /** Reads the switch and starts counting when it is on. Called once at boot; never throws. */
 export function startTrafficMeter(options: TrafficMeterOptions = {}): void {
     factory = options.factory;
     storage = options.storage;
+    try {
+        const worker = navigator.serviceWorker;
+        worker?.addEventListener("controllerchange", syncWorkerMeter);
+        worker?.addEventListener("message", ({ data }) => {
+            if (data?.type !== TRAFFIC_MESSAGE || !Array.isArray(data.entries)) return;
+            if (metering) {
+                meterEntries(data.entries, true);
+            } else {
+                // A stopped worker can restart without a controllerchange.
+                syncWorkerMeter();
+            }
+        });
+    } catch {}
     if (switchIsOn()) {
         beginMetering(true);
+    } else {
+        syncWorkerMeter();
     }
     try {
         // The switch set in another tab of this browser.
@@ -563,9 +586,10 @@ function beginMetering(buffered: boolean): void {
         return;
     }
     metering = true;
+    syncWorkerMeter();
     try {
         if (typeof PerformanceObserver !== "undefined") {
-            const created = new PerformanceObserver((list) => meterPageEntries(list.getEntries()));
+            const created = new PerformanceObserver((list) => meterEntries(list.getEntries()));
             observer = created;
             for (const type of buffered ? ["resource", "navigation"] : ["resource"]) {
                 try {
@@ -596,31 +620,14 @@ function beginMetering(buffered: boolean): void {
     });
     listen(doc, "freeze", () => void flushTraffic());
     listen(win, "pagehide", () => void flushTraffic());
-    let serviceWorker: ServiceWorkerContainer | undefined;
-    try {
-        serviceWorker = navigator.serviceWorker;
-    } catch {}
-    listen(serviceWorker, "message", (event) => {
-        const data = (event as MessageEvent).data as { type?: unknown; entries?: unknown } | null;
-        if (!metering || data?.type !== TRAFFIC_MESSAGE || !Array.isArray(data.entries)) {
-            return;
-        }
-        for (const entry of data.entries) {
-            try {
-                if (entry && typeof entry === "object") {
-                    meterEntry(entry as TimingEntry, true);
-                }
-            } catch {}
-        }
-    });
 }
 
-/** Counts the page's Resource Timing entries, each on its own. */
-function meterPageEntries(entries: Iterable<unknown>): void {
+/** Counts timing entries independently so one malformed entry cannot discard the rest. */
+function meterEntries(entries: Iterable<unknown>, fromWorker = false): void {
     try {
         for (const entry of entries) {
             try {
-                meterEntry(entry as TimingEntry, false);
+                if (entry && typeof entry === "object") meterEntry(entry as TimingEntry, fromWorker);
             } catch {}
         }
     } catch {}
@@ -639,7 +646,7 @@ function drainObserver(): void {
         return;
     }
     if (Array.isArray(entries)) {
-        meterPageEntries(entries);
+        meterEntries(entries);
     }
 }
 
@@ -647,6 +654,7 @@ function drainObserver(): void {
 function endMetering(): void {
     drainObserver();
     metering = false;
+    syncWorkerMeter();
     try {
         observer?.disconnect();
     } catch {}

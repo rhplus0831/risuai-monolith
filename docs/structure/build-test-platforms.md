@@ -248,8 +248,9 @@ The page, the worker, and the server's asset route together ([assets](assets.md)
   loads `/sw/img/<hex>`; `/sw/check` serves only when page-side Cache Storage lookup is unavailable or fails. Without a
   usable worker cache path, `getFileSrc` uses an object URL for bytes it can read. Activation drops `/sw/img/` entries.
   `getSource` can recover an eligible subresource miss from the signed route, preserving an issued URL.
-- The worker posts its own fetch timing sizes as `risu-traffic` to one controlled window. The page's opt-in
-  [traffic meter](diagnostics.md#browser) counts them. The worker stores no entries.
+- The page's opt-in [traffic meter](diagnostics.md#browser) sends its switch to the controller as `risu-traffic-meter`.
+  The worker posts fetch timing sizes as `risu-traffic` to one controlled window until told to stop. After a worker
+  restart the page repeats the off signal on receipt of a report. The worker stores no entries.
 
 ### Share target
 
