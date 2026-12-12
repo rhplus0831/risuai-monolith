@@ -35,49 +35,71 @@ export function flattenCharacterOrder(order: readonly Database["characterOrder"]
     return [...new Set(order.flatMap((entry) => (typeof entry === "string" ? [entry] : entry.data)))];
 }
 
-export function sortAndFilterCharacters<T extends AnyClientCharacter>(
-    characters: readonly T[],
-    options: {
+type CatalogFields = Pick<AnyClientCharacter, "chaId" | "type" | "name" | "image" | "creatorNotes">;
+type CatalogSource = CatalogFields & Pick<AnyClientCharacter, "trashTime" | "lastInteraction">;
+export type CharacterCatalogRow = CatalogFields & { interaction: number };
+
+interface CatalogFilter {
+    favoriteIds?: ReadonlySet<string>;
+    favoritesOnly?: boolean;
+    query?: PreparedQuery | null;
+    trash?: boolean;
+}
+
+function matchesCatalog(character: CatalogSource, { favoriteIds, favoritesOnly, query, trash = false }: CatalogFilter) {
+    return (
+        !isArchivedGroup(character) &&
+        Boolean(character.trashTime) === trash &&
+        (trash ||
+            ((!favoritesOnly || favoriteIds?.has(character.chaId)) && (!query || matchesAny([character.name], query))))
+    );
+}
+
+/** Trash and Recent Chats still show the active catalog count, without displaying its rows. */
+export function countCatalogCharacters(characters: readonly CatalogSource[], filter: CatalogFilter): number {
+    let count = 0;
+    for (const character of characters) {
+        if (matchesCatalog(character, filter)) count++;
+    }
+    return count;
+}
+
+export function sortAndFilterCharacters(
+    characters: readonly CatalogSource[],
+    options: CatalogFilter & {
         sortMode?: CharacterSortMode;
         order?: readonly Database["characterOrder"][number][];
-        favoriteIds?: ReadonlySet<string>;
-        favoritesOnly?: boolean;
-        query?: PreparedQuery | null;
-        trash?: boolean;
         lastChattedAt?: (chaId: string, fallback?: unknown) => number;
     } = {},
-): (T & { interaction: number })[] {
-    const { sortMode = "default", favoriteIds = new Set<string>(), query, trash = false } = options;
+): CharacterCatalogRow[] {
+    const { sortMode = "default", favoriteIds = new Set<string>(), lastChattedAt = characterLastChattedAt } = options;
     const positions = new Map(flattenCharacterOrder(options.order).map((id, index) => [id, index]));
-    const lastChattedAt = options.lastChattedAt ?? characterLastChattedAt;
-    const rows = characters
-        .map((character, index) => ({ character, index }))
-        .filter(
-            ({ character: c }) =>
-                !isArchivedGroup(c) &&
-                Boolean(c.trashTime) === trash &&
-                (trash ||
-                    ((!options.favoritesOnly || favoriteIds.has(c.chaId)) && (!query || matchesAny([c.name], query)))),
-        )
-        .map(({ character, index }) => ({
-            character,
-            index,
-            interaction: lastChattedAt(character.chaId, character.lastInteraction),
-        }));
-    const orderOf = (row: (typeof rows)[number]) => positions.get(row.character.chaId) ?? positions.size + row.index;
-    if (!trash)
-        rows.sort((a, b) => {
-            const order = orderOf(a) - orderOf(b) || a.index - b.index;
-            const name = (a.character.name ?? "")
-                .toLocaleLowerCase()
-                .localeCompare((b.character.name ?? "").toLocaleLowerCase());
-            if (sortMode === "default") return order;
-            if (sortMode === "name") return name || order;
-            const favorite =
-                sortMode === "favorite"
-                    ? Number(favoriteIds.has(b.character.chaId)) - Number(favoriteIds.has(a.character.chaId))
-                    : 0;
-            return favorite || b.interaction - a.interaction || name || order;
+    const rows: { row: CharacterCatalogRow; position: number; sortName?: string }[] = [];
+    for (const character of characters) {
+        if (!matchesCatalog(character, options)) continue;
+        // Enumerating the record would subscribe the catalog to every character field.
+        const { chaId, type, name, image, creatorNotes, lastInteraction } = character;
+        rows.push({
+            row: { chaId, type, name, image, creatorNotes, interaction: lastChattedAt(chaId, lastInteraction) },
+            // Stable sort keeps unlisted characters in creation order after the sidebar entries.
+            position: positions.get(chaId) ?? positions.size,
         });
-    return rows.map(({ character, interaction }) => ({ ...character, interaction }));
+    }
+    const sortName = (entry: (typeof rows)[number]) => (entry.sortName ??= (entry.row.name ?? "").toLocaleLowerCase());
+    if (!options.trash) {
+        rows.sort((a, b) => {
+            const order = a.position - b.position;
+            if (sortMode === "default") return order;
+            if (sortMode === "favorite") {
+                const favorite = Number(favoriteIds.has(b.row.chaId)) - Number(favoriteIds.has(a.row.chaId));
+                if (favorite) return favorite;
+            }
+            if (sortMode !== "name") {
+                const recent = b.row.interaction - a.row.interaction;
+                if (recent) return recent;
+            }
+            return sortName(a).localeCompare(sortName(b)) || order;
+        });
+    }
+    return rows.map(({ row }) => row);
 }

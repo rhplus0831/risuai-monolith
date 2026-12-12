@@ -18,6 +18,7 @@
         CHARACTER_SORT_MODES,
         readCharacterSortMode,
         writeCharacterSortMode,
+        countCatalogCharacters,
         sortAndFilterCharacters,
         type CharacterSortMode,
     } from "./characterCatalog";
@@ -55,14 +56,16 @@
     let sortMode = $state(readCharacterSortMode());
     let favoritesOnly = $state(false);
     const favoriteIds = $derived(new Set(settings.ui.characterFavorites ?? []));
+    const filter = $derived({ favoritesOnly, favoriteIds, query });
     const characters = $derived(
         sortAndFilterCharacters(characterList(), {
             sortMode,
-            favoritesOnly,
-            favoriteIds,
-            query,
+            ...filter,
             order: settings.characterOrder,
         }),
+    );
+    const characterCount = $derived(
+        selected === 2 || selected === 4 ? countCatalogCharacters(characterList(), filter) : characters.length,
     );
     // Archived groups remain restorable in Trash, outside the active catalog projection.
     const trashedCharacters = $derived(
@@ -197,7 +200,7 @@
                 >
                 <div class="grow"></div>
                 <span class="text-textcolor2 text-sm">
-                    {characters.length}
+                    {characterCount}
                     {language.character}
                 </span>
             </div>
@@ -371,15 +374,7 @@
                 </div>
             {/each}
         {:else if selected === 3}
-            <MobileCharacters
-                {endGrid}
-                {search}
-                hideTrash={true}
-                {sortMode}
-                {favoriteIds}
-                {favoritesOnly}
-                onMenu={openMenu}
-            />
+            <MobileCharacters {characters} {endGrid} {favoriteIds} onMenu={openMenu} />
         {:else if selected === 4}
             <RecentChatsList
                 items={recentChats}

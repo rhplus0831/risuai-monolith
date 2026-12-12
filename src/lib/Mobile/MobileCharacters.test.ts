@@ -23,7 +23,6 @@ vi.mock("src/ts/characters", async () =>
         changeChar: (chaId) => changeChar(chaId),
     }),
 );
-vi.mock("src/ts/storage/characterStore.svelte", () => ({ characterList: () => characters }));
 const activity = new Map<string, number>();
 vi.mock("src/ts/storage/chatStore.svelte", async () =>
     (await import("src/ts/storage/tests/chatStoreMock")).createChatStoreMock({
@@ -32,6 +31,8 @@ vi.mock("src/ts/storage/chatStore.svelte", async () =>
 );
 
 import { toggleCharacterFavorite } from "src/ts/characters";
+import { prepareQuery } from "src/ts/util/koreanSearch";
+import { sortAndFilterCharacters } from "../Others/characterCatalog";
 import MobileCharacters from "./MobileCharacters.svelte";
 
 /** A stand-in observer: `reportVisible(set)` reports the observed elements in `set` as intersecting. */
@@ -77,7 +78,10 @@ beforeEach(() => {
     globalThis.IntersectionObserver = FakeObserver as unknown as typeof IntersectionObserver;
     target = document.createElement("div");
     document.body.appendChild(target);
-    instance = mount(MobileCharacters, { target, props: {} });
+    instance = mount(MobileCharacters, {
+        target,
+        props: { characters: sortAndFilterCharacters(characters, { sortMode: "recent" }) },
+    });
     flushSync();
 });
 
@@ -135,7 +139,10 @@ describe("MobileCharacters icons", () => {
 it("omits the first visible row's top border under search and separates every later visible row", async () => {
     await unmount(instance!);
     instance = null;
-    instance = mount(MobileCharacters, { target, props: { search: "Char 1" } });
+    instance = mount(MobileCharacters, {
+        target,
+        props: { characters: sortAndFilterCharacters(characters, { query: prepareQuery("Char 1") }) },
+    });
     flushSync();
 
     const rows = [...target.querySelectorAll<HTMLButtonElement>("button.flex")];
@@ -153,7 +160,10 @@ it("orders mobile rows by derived chat activity instead of the stored legacy val
     activity.set("cha-49", 3000);
     activity.set("cha-20", 2000);
     activity.set("cha-0", 0);
-    instance = mount(MobileCharacters, { target, props: {} });
+    instance = mount(MobileCharacters, {
+        target,
+        props: { characters: sortAndFilterCharacters(characters, { sortMode: "recent" }) },
+    });
     flushSync();
     const rows = [...target.querySelectorAll<HTMLButtonElement>("button.flex")];
     expect(rows.slice(0, 3).map((row) => row.querySelector(".text-start > span")?.textContent)).toEqual([
@@ -166,16 +176,16 @@ it("orders mobile rows by derived chat activity instead of the stored legacy val
     expect(changeChar).toHaveBeenCalledWith("cha-49");
 });
 
-it("uses catalog sort and favorite props and sends both mobile action triggers to the parent menu", async () => {
+it("shows sorted favorites and sends both mobile action triggers to the parent menu", async () => {
     await unmount(instance!);
     activity.set("cha-20", 2_000);
     const onMenu = vi.fn();
+    const favoriteIds = new Set(["cha-0", "cha-20"]);
     instance = mount(MobileCharacters, {
         target,
         props: {
-            sortMode: "recent",
-            favoriteIds: new Set(["cha-0", "cha-20"]),
-            favoritesOnly: true,
+            characters: sortAndFilterCharacters(characters, { sortMode: "recent", favoriteIds, favoritesOnly: true }),
+            favoriteIds,
             onMenu,
         },
     });

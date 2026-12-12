@@ -27,9 +27,11 @@ vi.mock("src/ts/stores.svelte", async () =>
 import { changeChar, duplicateCharacter, getCharImage, removeChar, restoreChar } from "src/ts/characters";
 import { openPinnedChat } from "src/ts/globalApi.svelte";
 import { resetChatStatusForTests, unseenChatKeys } from "src/ts/process/chatStatus.svelte";
+import { updateCharacter } from "src/ts/storage/characterStore.svelte";
 import { assembleChats, findChat } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
+import * as catalog from "./characterCatalog";
 import GridCatalog from "./GridCatalog.svelte";
 
 const originalObserver = globalThis.IntersectionObserver;
@@ -41,6 +43,7 @@ afterEach(async () => {
     instance = undefined;
     resetChatStatusForTests();
     localStorage.clear();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     target?.remove();
     globalThis.IntersectionObserver = originalObserver;
@@ -97,6 +100,55 @@ it("requests the 256 thumbnail class for a catalog grid icon", () => {
     switchTo(language.grid);
 
     expect(getCharImage).toHaveBeenCalledWith(character.image, "css", 256);
+});
+
+function searchFor(value: string) {
+    const input = target.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+}
+
+it("shares the simple rows with the count and tracks only catalog fields", () => {
+    installFlatDatabase({
+        characters: [
+            { chaId: "a", type: "character", name: "Alice", desc: "Before" },
+            { chaId: "b", type: "character", name: "Bob" },
+        ],
+    });
+    const project = vi.spyOn(catalog, "sortAndFilterCharacters");
+    render();
+    const initial = project.mock.calls.length;
+    project.mockClear();
+    searchFor("Alice");
+    const search = project.mock.calls.length;
+    expect(target.querySelectorAll('[role="group"]')).toHaveLength(1);
+    project.mockClear();
+    updateCharacter("a", { desc: "After" });
+    flushSync();
+    expect({ initial, search, unrelated: project.mock.calls.length }).toEqual({ initial: 1, search: 1, unrelated: 0 });
+    updateCharacter("a", { name: "Carol" });
+    flushSync();
+    expect(target.querySelectorAll('[role="group"]')).toHaveLength(0);
+});
+
+it.each(["trash", "recent"])("counts matching active characters in %s without sorting them", (tab) => {
+    installFlatDatabase({
+        characters: [
+            { chaId: "a", type: "character", name: "Alice" },
+            { chaId: "b", type: "character", name: "Bob" },
+            { chaId: "c", type: "group", name: "Alice Group" },
+            { chaId: "t", type: "character", name: "Alice Trash", trashTime: 1 },
+        ],
+    });
+    render();
+    switchTo(tab === "trash" ? language.trash : language.recentChats.tab);
+    const project = vi.spyOn(catalog, "sortAndFilterCharacters");
+    const text = () => target.textContent?.replace(/\s+/g, " ");
+    expect(text()).toContain(`2 ${language.character}`);
+    searchFor("Alice");
+    expect(text()).toContain(`1 ${language.character}`);
+    expect(project).not.toHaveBeenCalled();
 });
 
 it("sorts and filters the simple view and dispatches actions from the character menus", () => {

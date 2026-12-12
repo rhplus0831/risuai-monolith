@@ -203,10 +203,12 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/Mobile/MobileCharacters.svelte`: the list view of the character grid (`src/lib/Others/GridCatalog.svelte`,
   owned by [characters and modules](characters-modules.md#character-editor)). There is no separate mobile shell; small
   screens use the desktop layout.
-- `src/lib/Others/characterCatalog.ts`: `sortAndFilterCharacters` serves both catalog views. It drops archived groups,
-  separates trash from live rows, and filters by favorites and name. The `default` order is `settings.characterOrder`
-  with folder members in place (`flattenCharacterOrder`). `recent` and `favorite` use `characterLastChattedAt`
-  ([last chatted](chat-store.md#last-chatted)). The sort mode is per device (`readCharacterSortMode`).
+- `GridCatalog` shares `sortAndFilterCharacters` rows from `src/lib/Others/characterCatalog.ts` across the simple, grid
+  and list views. Trash and Recent Chats use `countCatalogCharacters` for the active count. Both helpers exclude
+  archived groups, separate trash from live rows and filter active rows by favorites and name. The `default` order is
+  `settings.characterOrder` with folder members in place (`flattenCharacterOrder`). `recent` and `favorite` use
+  `characterLastChattedAt` ([last chatted](chat-store.md#last-chatted)). The sort mode is per device
+  (`readCharacterSortMode`).
 - `src/lib/Others/CharacterActions.svelte` (star and menu buttons) and `src/lib/Others/CharacterContextMenu.svelte` call
   `toggleCharacterFavorite`, `duplicateCharacter` and `removeChar` in `src/ts/characters.ts`. Favorites are
   `settings.ui.characterFavorites`, so they follow the `ui` section across devices.
