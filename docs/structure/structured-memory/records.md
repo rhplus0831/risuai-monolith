@@ -45,9 +45,10 @@ ties rounds together.
   passes request cancellation to the tokenizer. [Pages in the panel](panel.md#pages-timeline-and-threads)
 - `/coverage` reads no chat: the tab reconciles its normalized citations against the transcript it holds. The route
   header and `firstSourceIndex` own the fields and ordering. [The memory panel](panel.md#the-memory-panel)
-- `/story` sends stored display fields, including for retracted events, to join by id with coverage. `parseStoryRound`
-  preserves a valid date or ordinal independently of missing time text and validates grades through `storedGrade`.
-  [Timeline](panel.md#pages-timeline-and-threads)
+- `/story` sends stored display fields, including for retracted events. Without IDs or window parameters it uses a
+  positional cursor. [Timeline](panel.md#pages-timeline-and-threads) calls `readStructuredMemoryStoryByIds` with the
+  loaded event IDs and coverage revision. `parseStoryRound` preserves a valid date or ordinal independently of missing
+  time text and validates grades through `storedGrade`.
 - `/relationships` pages non-retracted events with valid relationship shifts in storage order, charging stored bytes
   before body reads. It bounds display fields and resolves source positions against the current chat. The client
   `readStructuredMemoryRelationships` collects at one revision with cancellation and the memory-write deadline, then
@@ -56,17 +57,17 @@ ties rounds together.
   read-only parsed lines from legacy `relationships` sections and both page-linked and name-only targets). The client
   `readStructuredMemoryRelationshipStandings` collects all rounds at one revision.
 - `/facts` pages stored `MemoryFact` records in storage order by `seq` cursor (or up to 20 explicit `ids=`), charging
-  stored bytes. The client `readStructuredMemoryFacts` reads all rounds at one revision. The Facts tab requests
-  `sceneParticipants=1` when a scene is listed. The first round then includes the participant IDs from
+  stored bytes. The client `readStructuredMemoryFacts` reads all facts at the caller's required revision. The Facts tab
+  requests `sceneParticipants=1` when a scene is listed. The first round then includes the participant IDs from
   `readSceneParticipants`, keeping the scene body and history off the wire.
 - Windowed reads keep a long chat's panel bounded: `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and page events by `seq` through `readKindPage`; windowed `/coverage` charges initial-window writer
   runs against the same stored-byte budget as events and pages overflow runs with `runsNext`/`runsCursor`. Timeline sets
   `eventsOnly=1` to skip run metadata, bodies and continuations while retaining the empty `runs` array.
 - `/story?ids=` (up to 200), `/threads?ids=` (up to 20), and `/facts?ids=` (up to 20) charge stored bytes before reads
-  and continue by position; the client exhausts continuations at one revision. `/runs?view=summary` drops details
-  (`summarizeLogRun`). `GET .../runs/:runId` returns the Log detail without `patches` and `patchInput`. The plain
-  `/runs` export retains those fields when stored.
+  and continue by position in the deduplicated ID list. `/runs?view=summary` drops details (`summarizeLogRun`).
+  `GET .../runs/:runId` returns the Log detail without `patches` and `patchInput`. The plain `/runs` export retains
+  those fields when stored.
 - `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
   and remove contracts, charges even malformed rows, which server and tab omit from display.
   [Chapter writes](store.md#chapter-writes) say what changes without a revision.

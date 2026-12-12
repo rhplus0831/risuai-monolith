@@ -38,7 +38,7 @@ import {
     readStructuredMemoryCoverage,
     readStructuredMemoryChapters,
     removeStructuredMemoryChapters,
-    readStructuredMemoryStory,
+    readStructuredMemoryStoryByIds,
     readStructuredMemoryRuns,
     findStructuredMemory,
     readStructuredMemoryFile,
@@ -1273,7 +1273,7 @@ it("shows missing receipts only on the newest eligible assistant and distinguish
     }
 });
 
-it("restarts the story after a second-round revision conflict, discarding earlier events, keeping valid dates, dropping malformed ones and filling missing display fields", async () => {
+it("discards partial stories on a revision conflict, then normalizes only rows requested at the new revision", async () => {
     authFetch
         .mockResolvedValueOnce(
             Response.json({
@@ -1310,12 +1310,18 @@ it("restarts the story after a second-round revision conflict, discarding earlie
                 events: [
                     { id: "restored" },
                     { id: "malformed-date", storyTime: { text: "Night", ordinal: 4, date: { month: 2, day: 30 } } },
+                    { id: "outside-window" },
                 ],
                 next: null,
             }),
         );
 
-    expect(await readStructuredMemoryStory(ref)).toStrictEqual({
+    expect(await readStructuredMemoryStoryByIds(ref, ["discarded", "current"], { revision: "r1" })).toStrictEqual({
+        outcome: "refused",
+        reason: "changed",
+    });
+    const ids = ["current", "restored", "malformed-date"];
+    expect(await readStructuredMemoryStoryByIds(ref, ids, { revision: "r2" })).toStrictEqual({
         outcome: "ok",
         value: {
             revision: "r2",
@@ -1332,10 +1338,10 @@ it("restarts the story after a second-round revision conflict, discarding earlie
         },
     });
     expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
-        `${base}/story`,
-        `${base}/story?cursor=1&revision=r1`,
-        `${base}/story`,
-        `${base}/story?cursor=1&revision=r2`,
+        `${base}/story?ids=discarded%2Ccurrent&cursor=0&revision=r1`,
+        `${base}/story?ids=discarded%2Ccurrent&cursor=1&revision=r1`,
+        `${base}/story?ids=current%2Crestored%2Cmalformed-date&cursor=0&revision=r2`,
+        `${base}/story?ids=current%2Crestored%2Cmalformed-date&cursor=1&revision=r2`,
     ]);
 });
 
@@ -1367,7 +1373,16 @@ it("keeps valid Timeline dates and grades on partial rows and drops malformed va
             }),
         );
 
-    expect(await readStructuredMemoryStory(ref)).toStrictEqual({
+    const ids = [
+        "dated",
+        "malformed-date",
+        "zero-grade",
+        "max-grade",
+        "string-grade",
+        "fractional-grade",
+        "above-max-grade",
+    ];
+    expect(await readStructuredMemoryStoryByIds(ref, ids, { revision: "r1" })).toStrictEqual({
         outcome: "ok",
         value: {
             revision: "r1",
@@ -1390,7 +1405,7 @@ it("formats the ordinal alike for a story row and an opened record when story-ti
         .mockResolvedValueOnce(Response.json({ revision: "r1", events: [stored], next: null }))
         .mockResolvedValueOnce(Response.json({ revision: "r1", data: stored }));
 
-    const story = await readStructuredMemoryStory(ref);
+    const story = await readStructuredMemoryStoryByIds(ref, [stored.id], { revision: "r1" });
     if (story.outcome !== "ok") throw new Error(JSON.stringify(story));
     const opened = await readStructuredMemoryRecord(ref, "events", stored.id);
     if (opened.outcome !== "ok") throw new Error(JSON.stringify(opened));

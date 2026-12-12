@@ -240,7 +240,7 @@ export type StructuredMemoryCoverage = Omit<StructuredMemoryCoverageRound, "next
     events: (StructuredMemoryCoverageEvent & { greetingChanged?: true })[];
 };
 
-/** The chat's event stories, normalized for display, with every round read at one revision. */
+/** The selected event stories, normalized for display at the coverage revision. */
 export type StructuredMemoryStory = Omit<StructuredMemoryStoryRound, "next">;
 
 /**
@@ -2061,22 +2061,18 @@ export async function readThreads(
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads, rebuild } } : read;
 }
 
-type FactReadOptions = RoundsOptions & { ids?: readonly string[]; includeSceneParticipants?: boolean };
-
-export async function readFacts(
+/** Read all facts at the revision supplied by the panel or export. */
+export async function readStructuredMemoryFacts(
     ref: ChatRef,
-    options?: FactReadOptions,
+    {
+        revision,
+        signal,
+        includeSceneParticipants,
+    }: { revision: string; signal?: AbortSignal; includeSceneParticipants?: boolean },
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
-    const ids = options?.ids;
-    if (ids?.length === 0) {
-        return { outcome: "ok", value: { revision: options?.revision ?? "", facts: [], rebuild: null } };
-    }
-    const query = new URLSearchParams();
-    if (ids) query.set("ids", ids.join(","));
-    if (options?.includeSceneParticipants) query.set("sceneParticipants", "1");
     const collected: Omit<StructuredMemoryFactsRound, "next" | "revision"> = { facts: [], rebuild: null };
     const read = await readRounds(
-        `${chatPath(ref)}/facts${query.size ? `?${query}` : ""}`,
+        `${chatPath(ref)}/facts${includeSceneParticipants ? "?sceneParticipants=1" : ""}`,
         parseFactsRound,
         (round) => {
             if (round.sceneParticipants) collected.sceneParticipants = round.sceneParticipants;
@@ -2085,16 +2081,9 @@ export async function readFacts(
                 collected.facts.push(fact);
             }
         },
-        { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, ...options, maxRounds: ids?.length },
+        { revision, signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS },
     );
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, ...collected } } : read;
-}
-
-export function readStructuredMemoryFacts(
-    ref: ChatRef,
-    options?: FactReadOptions,
-): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
-    return options?.revision !== undefined ? readFacts(ref, options) : readAtOneRevision(() => readFacts(ref, options));
 }
 
 /**
@@ -2179,14 +2168,13 @@ export async function readStructuredMemoryCoverageWindow(
     };
 }
 
-/** Reads only the selected summaries, tying every batch to the same revision. */
+/** Reads only the selected summaries, tying every batch to the coverage revision. */
 export async function readStructuredMemoryStoryByIds(
     ref: ChatRef,
     ids: readonly string[],
-    options: Pick<RoundsOptions, "revision" | "signal"> = {},
+    { revision, signal }: { revision: string; signal?: AbortSignal },
 ): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
-    let { revision } = options;
-    if (options.signal?.aborted) return abortedRead(options.signal);
+    if (signal?.aborted) return abortedRead(signal);
     const uniqueIds = [...new Set(ids)];
     const events: StructuredMemoryStoryEvent[] = [];
     for (let i = 0; i < uniqueIds.length; i += 200) {
@@ -2199,33 +2187,11 @@ export async function readStructuredMemoryStoryByIds(
             (round) => {
                 events.push(...round.events.filter(({ id }) => wanted.has(id)));
             },
-            { revision, signal: options.signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, maxRounds: batch.length },
+            { revision, signal, deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, maxRounds: batch.length },
         );
         if (read.outcome !== "ok") return read;
-        revision = read.value;
     }
-    return { outcome: "ok", value: { revision: revision ?? "", events } };
-}
-
-/** Every event's story at one revision; a changed round restarts the read with nothing kept. */
-export function readStructuredMemoryStory(
-    ref: ChatRef,
-    signal?: AbortSignal,
-): Promise<StructuredMemoryResult<StructuredMemoryStory>> {
-    return readAtOneRevision(async () => {
-        const events: StructuredMemoryStoryEvent[] = [];
-        const read = await readRounds(
-            `${chatPath(ref)}/story`,
-            parseStoryRound,
-            (round) => {
-                for (const event of round.events) {
-                    events.push(event);
-                }
-            },
-            { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, signal },
-        );
-        return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, events } } : read;
-    });
+    return { outcome: "ok", value: { revision, events } };
 }
 
 /** Every relationship event at one revision, newest first, including reverse storage order on ties. */
@@ -2472,7 +2438,7 @@ export async function readStructuredMemoryFile(
                 if (threaded.outcome !== "ok") {
                     return threaded;
                 }
-                const factRead = await readFacts(ref, { revision, signal });
+                const factRead = await readStructuredMemoryFacts(ref, { revision, signal });
                 if (factRead.outcome !== "ok") return factRead;
                 return {
                     outcome: "ok",
@@ -2793,7 +2759,7 @@ export function buildStructuredMemoryPackage(
         }
         const threads = await readThreads(ref, { revision: read.value.revision });
         if (threads.outcome !== "ok") return threads;
-        const facts = await readFacts(ref, { revision: read.value.revision });
+        const facts = await readStructuredMemoryFacts(ref, { revision: read.value.revision });
         return facts.outcome === "ok"
             ? { outcome: "ok", value: zipPackage(ref, read.value, threads.value.threads, facts.value.facts) }
             : facts;

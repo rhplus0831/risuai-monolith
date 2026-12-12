@@ -63,6 +63,9 @@ it("paginates /facts, reads specific ids, and rejects stale cursor revisions wit
 
     const byIds = await answer(await s.request(`${base}/facts?${new URLSearchParams({ ids: "f2" })}`));
     expect(byIds).toEqual({ revision, facts: [f2], next: null, rebuild: null });
+    for (const ids of ["", "f2,", Array.from({ length: 21 }, (_, i) => `f${i}`).join(",")]) {
+        await answer(await s.request(`${base}/facts?${new URLSearchParams({ ids })}`), 400);
+    }
 });
 
 it("keeps facts readable when the optional scene cannot be parsed", async () => {

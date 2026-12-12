@@ -30,26 +30,27 @@ afterEach(() => {
     vi.useRealTimers();
 });
 
-const selections = [
+const reads = [
     { route: "story", key: "events", read: () => readStructuredMemoryStoryByIds(ref, ids, { revision }) },
     { route: "threads", key: "threads", read: () => readThreads(ref, { ids, revision }) },
-    { route: "facts", key: "facts", read: () => readStructuredMemoryFacts(ref, { ids, revision }) },
+    { route: "facts", key: "facts", read: () => readStructuredMemoryFacts(ref, { revision }) },
 ] as const;
 
-it.each(selections)("continues selected $route reads at the requested revision", async ({ route, key, read }) => {
+it.each(reads)("continues $route reads at the requested revision", async ({ route, key, read }) => {
     authFetch
         .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[0] }], next: 1 }))
         .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[1] }], next: null }));
 
     const result = await read();
     expect(result).toMatchObject({ outcome: "ok", value: { revision, [key]: ids.map((id) => ({ id })) } });
+    const path = `${base}/${route}?${route === "facts" ? "" : "ids=first%2Clast&"}`;
     expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
-        `${base}/${route}?ids=first%2Clast&cursor=0&revision=r1`,
-        `${base}/${route}?ids=first%2Clast&cursor=1&revision=r1`,
+        `${path}cursor=0&revision=r1`,
+        `${path}cursor=1&revision=r1`,
     ]);
 });
 
-it.each(selections)("rejects a different revision in a selected $route continuation", async ({ key, read }) => {
+it.each(reads)("rejects a different revision in a $route continuation", async ({ key, read }) => {
     authFetch
         .mockResolvedValueOnce(Response.json({ revision, [key]: [{ id: ids[0] }], next: 1 }))
         .mockResolvedValueOnce(Response.json({ revision: "r2", [key]: [{ id: ids[1] }], next: null }));
@@ -69,12 +70,19 @@ it("keeps the first fact round's scene participants through continuations", asyn
         outcome: "ok",
         value: { revision, facts: [{ id: "first" }, { id: "last" }], sceneParticipants: ["ada"] },
     });
+    expect(authFetch.mock.calls.map(([url]) => url)).toEqual([
+        `${base}/facts?sceneParticipants=1&cursor=0&revision=r1`,
+        `${base}/facts?sceneParticipants=1&cursor=2&revision=r1`,
+    ]);
 });
 
 it("limits selected story rounds to the number of requested IDs", async () => {
     authFetch.mockResolvedValueOnce(Response.json({ revision, events: [{ id: ids[0] }], next: 1 }));
 
-    expect(await readStructuredMemoryStoryByIds(ref, [ids[0]])).toEqual({ outcome: "refused", reason: "tooLarge" });
+    expect(await readStructuredMemoryStoryByIds(ref, [ids[0]], { revision })).toEqual({
+        outcome: "refused",
+        reason: "tooLarge",
+    });
     expect(authFetch).toHaveBeenCalledOnce();
 });
 
