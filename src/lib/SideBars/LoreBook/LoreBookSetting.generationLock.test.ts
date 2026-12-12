@@ -306,6 +306,30 @@ it("keeps a character entry the fenced chat links, refusing before and after the
     expect(chatWrites).toHaveBeenCalledOnce();
 });
 
+it.each(["CHAT", "folder"])("the %s toggle switches ordinary chat entries and leaves child links alone", (control) => {
+    const link = { ...child("linked"), folder: "box" };
+    const inactive = { ...child("inactive"), folder: "box", alwaysActive: false };
+    const folder = entry("Box", { mode: "folder", key: "box", alwaysActive: true });
+    const inside = entry("Inside", { folder: "box", alwaysActive: true });
+    install({
+        globalLore: [entry("Linked", { id: "linked" }), entry("Inactive", { id: "inactive" })],
+        localLore: [folder, inside, link, inactive],
+    });
+    instance = mount(LoreBookSetting, { target });
+    flushSync();
+    click(button(language.Chat));
+
+    for (const active of [false, true]) {
+        click(control === "CHAT" ? button("CHAT") : rowActions(row("Box"))[0]);
+        expect(localLore()).toEqual([
+            { ...folder, alwaysActive: active },
+            { ...inside, alwaysActive: active },
+            link,
+            inactive,
+        ]);
+    }
+});
+
 it("disables the local activation checkbox during a send, writing neither the link nor the entry's id", () => {
     install({ globalLore: [entry("No id")] });
     instance = mount(LoreBookSetting, { target });

@@ -762,7 +762,7 @@
         const list = listHolding(book);
         if (!list) return;
         for (const item of list) {
-            if (item.folder === book.key) item.alwaysActive = active;
+            if (item.folder === book.key && item.mode !== "child") item.alwaysActive = active;
         }
     };
     /** Removes `book` (a folder with its entries) from the shown list when `expectedIdentity` matches; reports whether it was held and matched. */

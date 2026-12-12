@@ -8,6 +8,7 @@
         currentChatRef,
         ensureChatLoaded,
         findChat,
+        pinChat,
         selectedChat,
         setChatMeta,
         type ChatRef,
@@ -47,8 +48,9 @@
      *
      * Orphans: delete and move target the selected override object, never every duplicate id; move, only for an on
      * override, removes it while appending a deep copy to `localLore` (a fresh id, its mode, no folder key) in one
-     * write. Both confirm and recheck the captured owner and send fence. Off wins over a local activation: a row whose
-     * override is off while the chat holds its `child` link gets the off-precedence notice (`offOverrideIds`).
+     * write. Both pin the loaded chat through confirmation and recheck the owner, version, orphan and send fence.
+     * Off wins over a local activation: a row whose override is off while the chat holds its `child` link gets the
+     * off-precedence notice (`offOverrideIds`).
      *
      * While the mounted chat is fenced, every row and orphan control is disabled (`locked`); the action checks above
      * stay for a fence that arrives during a dialog.
@@ -348,6 +350,8 @@
         if (!before.settled) return;
         const owner = chatOwnerToken(ref.chaId);
         if (refuseFenced(ref)) return;
+        // The window already holds both lore lists. Loading the full transcript would replace the target object.
+        const unpin = pinChat(ref);
         try {
             if (
                 !(await alertConfirm(
@@ -355,7 +359,6 @@
                 ))
             )
                 return;
-            await ensureChatLoaded(ref);
             const current = findChat(ref);
             if (!current || chatOwnerToken(ref.chaId) !== owner || refuseFenced(ref)) return;
             const after = settledOrphanVersion(ref, current, target);
@@ -372,6 +375,8 @@
             }
         } catch (error) {
             alertError(error);
+        } finally {
+            unpin();
         }
     }
 </script>

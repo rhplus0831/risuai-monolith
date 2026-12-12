@@ -85,10 +85,12 @@
         return globalLore && globalLore.every((book) => book.alwaysActive);
     }
 
-    function isAllChatLoreAlwaysActive() {
-        const localLore = currentChat?.localLore;
-        return localLore && localLore.every((book) => book.alwaysActive);
-    }
+    // A child link is controlled by its character entry's local activation checkbox.
+    const localLore = useLocalLoreDraft();
+    const chatToggleEntries = $derived(localLore.value.filter((book) => book.mode !== "child"));
+    const allChatActive = $derived(
+        chatToggleEntries.length > 0 && chatToggleEntries.every((book) => book.alwaysActive),
+    );
 
     function toggleCharacterLoreAlwaysActive() {
         const globalLore = currentCharacter.globalLore;
@@ -104,16 +106,8 @@
 
     function toggleChatLoreAlwaysActive() {
         if (chatLoreLocked) return;
-        // Edits the chat's local lorebook copy, which is saved through the chat module.
-        const localLore = useLocalLoreDraft().value;
-
-        if (!localLore) return;
-
-        const allActive = localLore.every((book) => book.alwaysActive);
-
-        localLore.forEach((book) => {
-            book.alwaysActive = !allActive;
-        });
+        const active = !allChatActive;
+        for (const book of chatToggleEntries) book.alwaysActive = active;
     }
 </script>
 
@@ -183,7 +177,7 @@
                     currentCharacter.loreSettings = {
                         tokenBudget: settings.providers.loreBookToken,
                         scanDepth: settings.memoryTranslateMedia.loreBookDepth,
-                        recursiveScanning: false,
+                        recursiveScanning: true,
                     };
                 }}
                 name={language.useGlobalSettings}
@@ -243,13 +237,13 @@
                 <span class="text-xs">CHAR</span>
             </button>
             <button
-                disabled={chatLoreLocked}
+                disabled={chatLoreLocked || chatToggleEntries.length === 0}
                 onclick={() => {
                     toggleChatLoreAlwaysActive();
                 }}
                 class="hover:text-textcolor ml-2 cursor-pointer flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-                {#if isAllChatLoreAlwaysActive()}
+                {#if allChatActive}
                     <SunIcon />
                 {:else}
                     <LinkIcon />

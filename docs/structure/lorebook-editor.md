@@ -56,6 +56,8 @@
   `bookVersion` 2 with `upgradeLorebook` (`shared/modules.ts`). It converts nonzero `activationPercent` values to the
   `@@probability` lines that activation reads. Later edits keep the content as written.
 - The editor ignores `lorePlus` so entries keep their activation fields. Cards and snapshots still carry the flag.
+- Turning off Use Global Settings copies the depth and budget and keeps recursive scanning enabled, matching
+  [activation](chat-pipeline.md#lore-matching) without character settings.
 - A malformed entry refuses the whole lorebook import, including every file selected together in the module editor. The
   import checks string content, keys and comment before writing. Missing keys and comments default to empty text.
 - The character, chat and module editors set `bookVersion` 2 when creating entries, including entries inside folders.
@@ -69,6 +71,9 @@
 - See `exportLoreBook` for the unloaded-chat check (`localLoreExportNotLoaded`).
 - The `LoreBookSetting`, `LoreBookData` and `LoreOverrideList` contracts name the controls the fence locks (export stays
   available) and the `offOverrideIds` precedence.
+- A pinned chat offers local activation only for an entry whose id matches an entry in the loaded snapshot
+  (`canActivateLocally`). The CHAT, folder and selection toggles skip `child` links. Activation skips a keyless link
+  with `alwaysActive` off, so the checkbox shows it unchecked and checking it re-enables the link in place.
 - A fenced entry's prompt stays one mounted `TextAreaInput` with `readonly={disabled}`: an open popup keeps its text,
   turns read-only during the fence and editable after it, and a close after the fence saves through the lore writer.
   Every `LoreEntryFields` use passes [`onPopupUnsaved`](ui-theming.md#gui-primitives) (`lorePopupUnsaved`) for text it
@@ -81,7 +86,9 @@
   head-lore delete cascades and fences onto pinned chats.
 - `LoreBookSetting` auto-open (`settledEffectiveCharacter`) and `LoreOverrideList` orphan rendering and `resolveOrphan`
   gate on settled snapshot state, rendering `language.loading`, `characterVersions.loadFailed`, or
-  `characterVersions.pinnedGoneNotice` while loading, failed, or missing.
+  `characterVersions.pinnedGoneNotice` while loading, failed, or missing. `resolveOrphan` pins the chat through
+  confirmation. A [chat window](chat-store.md#selection) holds both lore lists, so Delete and Move can recheck the
+  selected override object without fetching the transcript.
 - Bulk selection belongs to the root `LoreBookList` and holds entries by `recordValueIdentity`, so an entry replaced by
   another writer drops out. Selection turns drag off. Bulk active, move and delete each write the whole list once and
   recheck the chat draft and fence for chat lore. Folders cannot be selected.

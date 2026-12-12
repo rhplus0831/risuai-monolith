@@ -1,6 +1,10 @@
 <script lang="ts">
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { chatFollowsHead, effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
+    import {
+        chatFollowsHead,
+        effectiveCharacter,
+        effectiveCharacterState,
+    } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { useLocalLoreDraft } from "src/ts/storage/localLoreDraft.svelte";
     import { DetachedWrapperError, recordValueIdentity } from "src/ts/storage/records.svelte";
@@ -26,8 +30,9 @@
 
     /**
      * One lorebook row (an entry, a folder with its nested list, or a chat's `child` link) and its open body.
-     * `activateLocally` adds a live `mode: "child"` link to the chat's local lore draft, independent of the chat's
-     * frozen overrides; the checkbox shows, and unchecking removes, only `mode: "child"` links with the entry's id, so
+     * `activateLocally` adds or re-enables a live `mode: "child"` link in the chat's local lore draft, independent
+     * of its frozen overrides. A pinned chat can link only an id its loaded snapshot holds. The checkbox shows
+     * active links and unchecking removes only `mode: "child"` links with the entry's id, so
      * a plain chat entry that kept the same id (an import) is neither shown as linked nor deleted. Off wins over a
      * local activation: an off override (`offOverrideIds`, `shared/lore/overrides.ts`) shows its notice under the
      * checkbox and on a `child` row. The checkbox is disabled, and a change refused before any write (the entry's id
@@ -102,12 +107,30 @@
         return ref !== null && loreWriteFenced(ref);
     });
 
+    function canActivateLocally(book: loreBook) {
+        if (!selectedChat() || !selectedCharacter()?.globalLore?.includes(book)) return false;
+        const owner = effectiveCharacterState();
+        if (owner.state === "head") return true;
+        if (owner.state !== "ready" || !book.id) return false;
+        const parent = owner.character.globalLore?.find((entry) => entry.id === book.id);
+        return !!parent && parent.mode !== "folder" && parent.mode !== "child";
+    }
     function isLocallyActivated(book: loreBook) {
-        return book.id ? selectedChat()?.localLore.some((e) => e.mode === "child" && e.id === book.id) : false;
+        // Activation skips a keyless link when its always-active flag is off.
+        return (
+            !!book.id &&
+            selectedChat()?.localLore.some(
+                (entry) => entry.mode === "child" && entry.id === book.id && (entry.alwaysActive || entry.key),
+            )
+        );
     }
     function activateLocally(book: loreBook) {
-        if (!book.id) {
-            book.id = v4();
+        if (!book.id) book.id = v4();
+        const localLore = useLocalLoreDraft().value;
+        const link = localLore.find((entry) => entry.mode === "child" && entry.id === book.id);
+        if (link) {
+            link.alwaysActive = true;
+            return;
         }
 
         const childLore: loreBook = {
@@ -121,7 +144,7 @@
             selective: false,
             id: book.id,
         };
-        useLocalLoreDraft().value.push(childLore);
+        localLore.push(childLore);
     }
     function deactivateLocally(book: loreBook) {
         if (!book.id) return;
@@ -131,6 +154,7 @@
         }
     }
     function toggleLocalActive(check: boolean, book: loreBook) {
+        if (!canActivateLocally(book)) return;
         const ref = currentChatRef();
         if (ref && loreWriteFenced(ref)) {
             alertError(language.chatGenerating);
@@ -383,7 +407,7 @@
         {:else}
             <LoreEntryFields bind:value disabled={locked}>
                 {#snippet localActivation()}
-                    {#if !value.alwaysActive && selectedCharacter()?.globalLore?.includes(value) && settings.ui.localActivationInGlobalLorebook}
+                    {#if !value.alwaysActive && settings.ui.localActivationInGlobalLorebook && canActivateLocally(value)}
                         <div class="flex items-center mt-2">
                             <Check
                                 disabled={chatFenced}

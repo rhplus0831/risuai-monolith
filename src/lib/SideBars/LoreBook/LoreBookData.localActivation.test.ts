@@ -104,3 +104,15 @@ it("a child link checks the box, and unchecking keeps the plain same-id entry an
     expect(findChat(ref)!.localLore).toEqual([plain, other, otherChild]);
     expect(box.checked).toBe(false);
 });
+
+it("re-enables an inactive keyless child in place when its local activation is checked", () => {
+    const child = entry("shared", { mode: "child", key: "", alwaysActive: false, folder: "saved-folder" });
+    const plain = entry("shared");
+    const box = render([plain, child]);
+    expect(box.checked).toBe(false);
+
+    box.click();
+    flushSync();
+    expect(findChat(ref)!.localLore).toEqual([plain, { ...child, alwaysActive: true }]);
+    expect(box.checked).toBe(true);
+});

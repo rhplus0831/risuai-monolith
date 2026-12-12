@@ -27,6 +27,7 @@ import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { language } from "src/lang";
 import { alertConfirm, alertError } from "src/ts/alert";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
+import { loadLoreBookV3Prompt } from "src/ts/process/lorebook.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { followedJobs } from "src/ts/process/serverCommands";
 import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
@@ -45,6 +46,7 @@ import {
 import { setCharacterWriteListener } from "src/ts/storage/records.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import LoreBookSetting from "./LoreBookSetting.svelte";
 import LoreOverrideList from "./LoreOverrideList.svelte";
@@ -83,6 +85,8 @@ function install({
 }) {
     installFlatDatabaseWithChats({
         localActivationInGlobalLorebook: true,
+        loreBookDepth: 6,
+        loreBookToken: 800,
         characters: [
             {
                 chaId: ref.chaId,
@@ -189,6 +193,14 @@ async function settle() {
     await Promise.resolve();
     flushSync();
 }
+function checkbox(name: string, root: ParentNode = target) {
+    return [...root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((box) => box.alt === name);
+}
+async function previewPrompts() {
+    const pending = loadLoreBookV3Prompt(ref);
+    await settle();
+    return (await pending).actives.map((active) => active.prompt).sort();
+}
 function render(settings = false) {
     instance = settings ? mount(LoreBookSetting, { target }) : mount(LoreOverrideList, { target });
     flushSync();
@@ -231,6 +243,28 @@ it("keeps activation fields editable on cards with the legacy lorePlus flag", ()
     click(button(language.settings));
     expect(target.textContent).not.toContain("LoreBook+");
     expect(selectedCharacter()!.lorePlus).toBe(true);
+});
+
+it("retains recursive matches when switching from global to character lore settings", async () => {
+    const castle = entry("Castle", { alwaysActive: true, content: "A dragon lives here." });
+    const dragon = entry("Dragon", { key: "dragon" });
+    install({ globalLore: [castle, dragon] });
+    render(true);
+    click(button(language.settings));
+    const both = [castle.content, dragon.content];
+    expect(await previewPrompts()).toEqual(both);
+
+    click(checkbox(language.useGlobalSettings)!);
+    expect(await previewPrompts()).toEqual(both);
+    expect(selectedCharacter()!.loreSettings).toMatchObject({
+        scanDepth: 6,
+        tokenBudget: 800,
+        recursiveScanning: true,
+    });
+    expect(checkbox(language.recursiveScanning)!.checked).toBe(true);
+
+    click(checkbox(language.recursiveScanning)!);
+    expect(await previewPrompts()).toEqual([castle.content]);
 });
 
 it("renders the character lore token budget above 4096 without an upper limit", () => {
@@ -790,6 +824,29 @@ it("turns off every entry inside a folder on its own, keeping edits and leaving 
     expect(alertConfirm).not.toHaveBeenCalled();
 });
 
+it.each(["delete", "move"] as const)("resolves a windowed chat's orphan on the first confirmed %s", async (action) => {
+    const orphan = { entry: entry("Lost", { id: "lost" }), off: false };
+    forgetCharacter(ref.chaId);
+    install({ globalLore: [], overrides: [orphan] });
+    const fixture = chatWindowFixture(ref);
+    fixture.stored.message = Array.from({ length: 31 }, (_, index) => ({
+        chatId: `m${index}`,
+        role: "user",
+        data: `Line ${index}`,
+    }));
+    await fixture.page(1, 30);
+    render(true);
+    expect(stored().message).toHaveLength(30);
+
+    click(button(strings[action]));
+    await settle();
+    expect(alertConfirm).toHaveBeenCalledOnce();
+    expect(alertError).not.toHaveBeenCalled();
+    expect(stored().loreOverrides).toEqual([]);
+    expect(stored().localLore.map((book) => book.content)).toEqual(action === "move" ? [orphan.entry.content] : []);
+    expect(fixture.fullReads()).toBe(0);
+});
+
 it("moves an on orphan atomically with a fresh id, unchanged mode and no folder; an off orphan can only be deleted", async () => {
     const movable = { entry: entry("Lost on", { id: "lost-on", folder: "gone", mode: "constant" }), off: false };
     const off = { entry: entry("Lost off", { id: "lost-off" }), off: true };
@@ -873,6 +930,23 @@ it("opens the collapsed section for orphans on chat selection and when an origin
     expect(target.textContent).toContain(strings.originalDeleted);
 });
 
+it("keeps a local activation effective when CHAT has only a child link", async () => {
+    const source = entry("Dragon", { id: "dragon", key: "cave" });
+    install({ globalLore: [source] });
+    settings.ui.bulkEnabling = true;
+    render(true);
+    click(button(language.character));
+    click(button("Dragon"));
+    click(checkbox(language.alwaysActiveInChat)!);
+    expect(await previewPrompts()).toEqual([source.content]);
+
+    chatWrites.mockClear();
+    click(button("CHAT"));
+    expect(await previewPrompts()).toEqual([source.content]);
+    expect(checkbox(language.alwaysActiveInChat)!.checked).toBe(true);
+    expect(chatWrites).not.toHaveBeenCalled();
+});
+
 it("shows off precedence on the override, the chat child row and the character activation control", () => {
     const source = entry("Dragon", { id: "dragon", useRegex: false });
     const child = entry("", { id: "dragon", mode: "child", alwaysActive: true });
@@ -894,10 +968,7 @@ it("shows off precedence on the override, the chat child row and the character a
     expect(childRow.textContent).toContain(strings.linkOffNotice);
     click(button(language.character));
     click(button("Dragon"));
-    const activation = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
-        (element) => element.alt === language.alwaysActiveInChat,
-    )!;
-    expect(activation.checked).toBe(true);
+    expect(checkbox(language.alwaysActiveInChat)!.checked).toBe(true);
     expect(target.textContent).toContain(strings.linkOffNotice);
     expect(stored().localLore).toEqual([child]);
     expect(originals()).toEqual([source]);
@@ -974,6 +1045,48 @@ function deferredAnswer<T>() {
     });
     return { promise, resolve, reject };
 }
+
+it("offers local activation only for entries the selected card can link by id", async () => {
+    const shared = entry("Shared", { id: "shared" });
+    const later = entry("Head only", { id: "later" });
+    const idless = entry("No id");
+    const older = { ...shared, content: "From the pinned version" };
+    install({ globalLore: [shared, later, idless] });
+    const owner = selectedCharacter()!;
+    if (owner.type === "group") throw new Error("Expected a character");
+    owner.versions = [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }];
+    const snapshot = deferredAnswer<{ epoch: string; items: unknown[] }>();
+    readRefs.mockReturnValueOnce(snapshot.promise);
+    render(true);
+    click(button(language.character));
+    for (const book of originals()) click(button(book.comment));
+    const activation = (name: string) => checkbox(language.alwaysActiveInChat, row(name));
+    const stale = activation(later.comment)!;
+
+    setChatMeta(ref, { characterVersionId: "v1" });
+    // The old control can still receive a change before Svelte updates the row.
+    click(stale);
+    const whileLoading = activation(shared.comment);
+    snapshot.resolve({ epoch: "", items: [versionRecord("v1", [older])] });
+    await settle();
+    expect(stored().localLore).toEqual([]);
+    expect(whileLoading).toBeUndefined();
+    expect(activation(later.comment)).toBeUndefined();
+    expect(activation(idless.comment)).toBeUndefined();
+    expect(originals()[2].id).toBeUndefined();
+
+    click(activation(shared.comment)!);
+    expect(stored().localLore).toEqual([expect.objectContaining({ mode: "child", id: shared.id })]);
+    expect(await previewPrompts()).toEqual([older.content]);
+    click(activation(shared.comment)!);
+    expect(stored().localLore).toEqual([]);
+
+    setChatMeta(ref, {}, ["characterVersionId"]);
+    flushSync();
+    click(activation(idless.comment)!);
+    expect(originals()[2].id).toBeTruthy();
+    expect(stored().localLore[0].id).toBe(originals()[2].id);
+});
 
 it("keeps loading, failed, and missing pinned snapshots collapsed without false orphans, renders status text, and auto-opens once settled with genuine orphans", async () => {
     const headEntry = entry("Head only", { id: "head-only" });
