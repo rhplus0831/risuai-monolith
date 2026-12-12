@@ -107,7 +107,8 @@ async function app(options: { firstBoot?: boolean } = {}) {
     const { loadData } = await import("./bootstrap");
     const globalApi = await import("./globalApi.svelte");
     const diagnostics = await import("./diagnostics/collector");
-    vi.spyOn(await import("./util"), "sleep").mockResolvedValue(undefined);
+    const sleep = vi.spyOn(await import("./util"), "sleep").mockResolvedValue(undefined);
+    const read = vi.spyOn(await import("./storage/bootCache"), "loadBootSnapshot");
     const register = vi.fn(async () => ({}));
     Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { register } });
     const reload = vi.fn();
@@ -127,7 +128,7 @@ async function app(options: { firstBoot?: boolean } = {}) {
     vi.stubGlobal("fetch", fetch);
     // Prove failure actively disables a previously enabled worker path.
     globalApi.setUsingSw(true);
-    return { stores, loadData, globalApi, diagnostics, register, reload, fetch };
+    return { stores, loadData, globalApi, diagnostics, register, reload, fetch, sleep, read };
 }
 
 function expectEvent(current: Awaited<ReturnType<typeof app>>, phase: string) {
@@ -298,6 +299,29 @@ describe("loadData with service worker failures", () => {
         expect(current.fetch).toHaveBeenCalledExactlyOnceWith("/sw/init");
     });
 
+    it("asks an already active worker to claim an uncontrolled hard reload before probing", async () => {
+        const current = await app();
+        const worker = Object.assign(new EventTarget(), {
+            register: current.register,
+            controller: null as object | null,
+        });
+        const postMessage = vi.fn((message) => {
+            if (message.type === "risu-claim") {
+                worker.controller = {};
+                worker.dispatchEvent(new Event("controllerchange"));
+            }
+        });
+        Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: worker });
+        current.register.mockResolvedValue({ active: { postMessage } });
+        current.fetch.mockImplementation(async () => new Response("v2", { status: worker.controller ? 200 : 404 }));
+        await current.loadData();
+        expect(current.reload).not.toHaveBeenCalled();
+        expect(current.read).toHaveBeenCalledTimes(1);
+        expect(get(current.stores.loadedStore)).toBe(true);
+        expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: "risu-claim" });
+        expect(current.fetch).toHaveBeenCalledExactlyOnceWith("/sw/init");
+    });
+
     it("flushes diagnostics and reloads once on a first 404, leaving startup suspended", async () => {
         const current = await app();
         current.fetch.mockResolvedValueOnce(new Response("uncontrolled", { status: 404 }));
@@ -344,6 +368,8 @@ describe("loadData with service worker failures", () => {
         await current.loadData();
         expect(get(current.stores.loadedStore)).toBe(true);
         expect(current.register).toHaveBeenCalledWith("/sw.js", { scope: "/" });
+        expect(current.sleep).not.toHaveBeenCalledWith(100);
+        expect(current.read).toHaveBeenCalledTimes(1);
         expectEvent(current, "registered");
         expect(sessionStorage.getItem(marker)).toBeNull();
         expect(await current.globalApi.getFileSrc(asset)).toBe(`/sw/img/${hex}`);

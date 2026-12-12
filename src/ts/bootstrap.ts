@@ -419,17 +419,27 @@ function watchSwController() {
  */
 async function registerSw(): Promise<"ready" | "unavailable" | "reloading"> {
     invalidateDirectAssets();
-    watchSwController();
+    let registration: ServiceWorkerRegistration;
     try {
-        await navigator.serviceWorker.register("/sw.js", {
+        registration = await navigator.serviceWorker.register("/sw.js", {
             scope: "/",
         });
     } catch {
+        watchSwController();
         recordClientEvent({ kind: "serviceWorker", phase: "registerFailed" });
         return "unavailable";
     }
     recordClientEvent({ kind: "serviceWorker", phase: "registered" });
-    await sleep(100);
+    if (!navigator.serviceWorker.controller) {
+        // A hard reload bypasses an installed worker. It won't activate again, so ask it to
+        // claim the page during the same grace period given to a fresh installation.
+        try {
+            registration.active?.postMessage({ type: "risu-claim" });
+        } catch {}
+        await sleep(100);
+    }
+    // The initial probe covers claims during registration. Re-probe any later controller.
+    watchSwController();
     let da: Response;
     try {
         da = await probeSw();

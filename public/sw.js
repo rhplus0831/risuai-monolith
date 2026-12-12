@@ -67,6 +67,11 @@ self.addEventListener('message', (event) => {
         reportTraffic = data.enabled
         return
     }
+    // Hard reloads can bypass this worker long after its activate event.
+    if(data?.type === 'risu-claim'){
+        event.waitUntil(self.clients.claim())
+        return
+    }
     if(data?.type !== 'risu-download' || typeof data.name !== 'string' || !event.ports[0] || !(data.readable instanceof ReadableStream)){
         return
     }

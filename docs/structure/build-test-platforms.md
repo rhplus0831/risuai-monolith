@@ -239,9 +239,11 @@ in [self-host-server](self-host-server.md).
 The page, the worker, and the server's asset route together ([assets](assets.md) for `getFileSrc`'s side,
 [self-host-server](self-host-server.md) for the route):
 
-- `src/ts/bootstrap.ts` `registerSw` registers `public/sw.js` and `probeSw` reads `/sw/init`. Direct URLs require a
-  ready, controlling worker and a successful JSON response with `directAssets === true`. See the
-  [asset flow](assets.md#flows) for re-probes and controller-loss recovery and `registerSw` for the bounded reload.
+- `src/ts/bootstrap.ts` `registerSw` registers `public/sw.js` and `probeSw` reads `/sw/init` immediately on controlled
+  pages. Uncontrolled pages give a fresh installation 100 ms to claim them and send `risu-claim` to an active worker to
+  repeat `clients.claim()` after a hard reload. Direct URLs require a ready, controlling worker and a successful JSON
+  response with `directAssets === true`. See the [asset flow](assets.md#flows) for re-probes and controller-loss
+  recovery and `registerSw` for the bounded reload.
 - In direct mode, `globalApi.getFileSrc` hands out `/api/asset/<hex>` URLs. The worker signs eligible subresource loads
   with the page's key in `fetchAsset`.
 - With it off, a page using the worker checks `risuCache` itself, registers a miss through `/sw/register/<hex>`, and

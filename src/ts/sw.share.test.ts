@@ -124,7 +124,21 @@ function worker(windows: FakeWindow[] = [], globals: WorkerGlobals = {}) {
     const push = async (payload: unknown) => {
         await pushed(payload);
     };
-    return { entries, open, dispatch, post, activate, clients, click, clicked, push, pushed, registration, shown };
+    return {
+        listeners,
+        entries,
+        open,
+        dispatch,
+        post,
+        activate,
+        clients,
+        click,
+        clicked,
+        push,
+        pushed,
+        registration,
+        shown,
+    };
 }
 
 function redirected(response: Response, path: string) {
@@ -133,6 +147,14 @@ function redirected(response: Response, path: string) {
 }
 
 describe("PWA worker activation", () => {
+    it("claims clients again for an uncontrolled window after activation", async () => {
+        const { clients, listeners } = worker();
+        const waitUntil = vi.fn();
+        listeners.get("message")!({ origin, source: { type: "window" }, data: { type: "risu-claim" }, waitUntil });
+        expect(clients.claim).toHaveBeenCalledOnce();
+        expect(waitUntil).toHaveBeenCalledExactlyOnceWith(clients.claim.mock.results[0].value);
+    });
+
     it("removes stored assets while preserving pending shares and other cache entries, then claims clients", async () => {
         const sw = worker();
         sw.entries.set(`${origin}/sw/img/6162`, new Response("first asset"));
