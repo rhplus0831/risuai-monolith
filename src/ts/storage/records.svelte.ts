@@ -1396,7 +1396,9 @@ function resolve(node: TrackedNode): any {
         return current;
     }
     // A local array operation moved or removed the element: follow it by identity.
-    const index = Array.prototype.indexOf.call(parent, node.target);
+    // A forgotten character can return under the same id without an epoch change.
+    // An undefined slot in its new list is never the old element.
+    const index = node.target === undefined ? -1 : Array.prototype.indexOf.call(parent, node.target);
     if (index === -1) {
         throw new DetachedWrapperError(`${node.kind}: the element at [${step.key}] was removed`);
     }
@@ -2238,8 +2240,8 @@ function trimOriginal(kind: string) {
  * After a raw change of the data under `node` (a server copy or an installation: its epoch moved, so
  * every node below follows its path at its next read), drops the old objects the nodes below hold.
  * The nodes stay, so a retained wrapper and a fresh one remain one object; until
- * then they would keep the replaced data alive. Never after a local change, where a moved element
- * is followed by identity.
+ * then they would keep the replaced data alive. Also release a character leaving the list.
+ * A local move within a list still needs its targets to follow each element by identity.
  *
  * What no release reaches: a throwing mutator's shrink, until the next shrink or replacement; a local
  * replacement's old value, which its node holds until that node's next read; the nodes of elements
@@ -3200,6 +3202,10 @@ function forgetCharacterNodes(ids: Iterable<string>) {
         return;
     }
     for (const chaId of ids) {
+        // A lazy reader may keep the wrapper long after the character was removed.
+        // Drop its cached data too. The wrapper still resolves by id on a later read.
+        const node = root.idChildren.get(chaId);
+        if (node) unpinBelow(node, true);
         root.idChildren.delete(chaId);
     }
 }

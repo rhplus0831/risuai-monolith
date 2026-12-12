@@ -100,6 +100,9 @@ Read the `src/ts/storage/records.svelte.ts` header for settings and character wr
   `setRecordWriteListener`, `setCharacterWriteListener`.
 - Wrapper identity and list operations: `trackedRecord`, `BY_ID_FIELDS`, `moveRecordListItem`, `replaceRecordList`,
   `DetachedWrapperError`, `DuplicateIdError`, `recordValueIdentity`.
+- On character removal, `forgetCharacterNodes` uses `unpinBelow` to release cached targets even when a lazy reader keeps
+  a wrapper. The wrapper throws while its id is absent and can follow a same-id re-add. See
+  `recordNodePruning.svelte.test.ts` for nested entries and the guards around in-flight mutations.
 - Save projections and adoption: `characterFieldStamp`, `itemFieldStamp`, `adoptCharacterValue`, `adoptItemValue`,
   `adoptPluginStorageValue`, `applyRawCharacter`, `patchRawCharacter`.
 - Credential routing: `CredentialRefusedError`.

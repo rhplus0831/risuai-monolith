@@ -123,6 +123,17 @@ describe("a character leaving the list (its canonical node is dropped)", () => {
         }, false);
     });
 
+    it("keeps a replaced character's old entry detached when a re-added list contains undefined", () => {
+        initializeRecords({ characters: [character("a")] });
+        const entry = byId("a").lore[0];
+        replaceCharacterRecordAt(0, character("b"));
+        insertCharacterRecords([character("a", { lore: [{ x: 5 }, undefined] })]);
+
+        expect(() => entry.x).toThrow(DetachedWrapperError);
+        expect(() => (entry.x = 9)).toThrow(DetachedWrapperError);
+        expect(raw("a").lore).toEqual([{ x: 5 }, undefined]);
+    });
+
     it("initializeRecords without the character: the same, and the kept character's wrappers stay canonical", () => {
         initializeRecords({ characters: [character("a"), character("b")] });
         const heldB = byId("b");
