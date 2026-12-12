@@ -1,7 +1,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-// The home screen's version line and what it copies, over fixed versions. The Realm screen, the logo, asset loading
+// The home screen's logo and version line, over fixed versions. The Realm screen, asset loading
 // and the application-wide stores are isolated.
 const COMMIT = "a9fa6f8c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6";
 const build = vi.hoisted(() => ({ info: { commit: null as string | null }, id: "unknown" }));
@@ -16,7 +16,6 @@ vi.mock("src/ts/buildInfo", () => ({
     },
 }));
 vi.mock("./Realm/RealmMain.svelte", () => ({ default: () => {} }));
-vi.mock("./Title.svelte", () => ({ default: () => {} }));
 vi.mock("src/ts/characters", () => ({ getCharImage: vi.fn(async () => "/avatar.png"), changeChar: vi.fn() }));
 vi.mock("src/ts/globalApi.svelte", async () =>
     (await import("src/ts/tests/globalApiMock")).createGlobalApiMock({ getVersionString: () => "1234.5.67" }),
@@ -51,6 +50,7 @@ afterEach(async () => {
     if (instance) await unmount(instance);
     instance = undefined;
     target.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.mocked(alertConfirm).mockReset();
     vi.mocked(alertNormal).mockReset();
@@ -62,6 +62,36 @@ async function versionButton() {
     await tick();
     return target.querySelector<HTMLButtonElement>(`button[title="${language.versionCopy}"]`)!;
 }
+
+it.each([
+    [11, 24, "santa.png"],
+    [3, 13, "birthday.png"],
+    [0, 1, "sun.webp"],
+] as const)(
+    "resolves the seasonal logo from the site root while leaving settings (%i, %i)",
+    async (month, day, file) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date(2026, month, day));
+        await versionButton();
+        const logo = target.querySelector<HTMLImageElement>("h2 img")!;
+        const path = (image: HTMLImageElement) =>
+            new URL(image.getAttribute("src")!, "https://local/settings/model").pathname;
+        expect(path(logo)).toBe("/" + file);
+        if (file === "santa.png") {
+            for (let i = 0; i < 5; i++) logo.click();
+            flushSync();
+            expect(path(target.querySelector<HTMLImageElement>("#minigame-div img")!)).toBe("/santa.png");
+        }
+    },
+);
+
+it.each(["cn", "zh-Hant"])("shows the mid-autumn logo for the %s UI language", async (language) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 8, 16));
+    installFlatDatabaseWithChats({ characters: [], language });
+    await versionButton();
+    expect(target.querySelector("h2")?.textContent).toContain("🐉Risuai🐉");
+});
 
 it("shows the upstream and fork versions on one line, without the build id", async () => {
     const button = await versionButton();

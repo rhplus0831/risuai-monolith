@@ -28,7 +28,7 @@
     if (today.getMonth() === 8 && today.getDate() === 16) {
         if (settings.ui.language === "ko") {
             specialDay = "chuseok";
-        } else if (settings.ui.language === "zh-Hant" || settings.ui.language === "zh") {
+        } else if (settings.ui.language === "zh-Hant" || settings.ui.language === "cn") {
             specialDay = "midAutumn";
         }
     }
@@ -89,7 +89,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         {#if clicks < 5}
             <img
-                src="./santa.png"
+                src="/santa.png"
                 alt="santa"
                 class="absolute logo-top"
                 style:top={(-20 + iconAnimation).toFixed(0) + "px"}
@@ -108,7 +108,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         {#if clicks < 5}
             <img
-                src="./birthday.png"
+                src="/birthday.png"
                 alt="birthday"
                 class="absolute logo-top"
                 style:top={(-28 + iconAnimation).toFixed(0) + "px"}
@@ -119,7 +119,7 @@
     {#if specialDay === "newYear"}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <img
-            src="./sun.webp"
+            src="/sun.webp"
             alt="sun"
             class="absolute -z-10"
             style:top={"-50px"}
@@ -150,7 +150,7 @@
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <img
-            src="./santa.png"
+            src="/santa.png"
             alt="santa"
             style:margin-left={iconAnimation + "px"}
             class:grayscale={!miniGameStart}
