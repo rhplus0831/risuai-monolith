@@ -13,19 +13,15 @@ import type { ModelGridItem } from "./modelGrid";
 /** Per-1M-token price entry. undefined means the field is not available for this model. */
 export type PriceEntry = number | undefined;
 
-/** A picker model with legacy price text, clean labels, and optional per-million-token price breakdowns. */
+/** A picker model with clean labels and optional per-million-token price breakdowns. */
 export type OpenRouterModelInfo = {
     id: string;
-    /** Original name with price appended, kept for backward compatibility */
-    name: string;
     /** Clean model name without price info */
     cleanName: string;
     /** Provider display name extracted from model name (e.g. "OpenAI", "Anthropic") */
     provider: string;
     /** Weighted average price used for sorting (prompt*3 + completion) / 4 */
     price: number;
-    /** Human-readable weighted-average price string, e.g. "$0.01500/1k" or "Free" */
-    priceDisplay: string;
     context_length: number;
     description: string;
     /** Input (prompt) price per 1M tokens in USD */
@@ -72,9 +68,6 @@ export async function getOpenRouterModels(profile?: ModelProfile): Promise<OpenR
         return aim.data
             .map((model: any) => {
                 const price = (Number(model.pricing.prompt) * 3 + Number(model.pricing.completion)) / 4;
-                const priceDisplay = price > 0 ? `$${(price * 1000).toFixed(5)}/1k` : "Free";
-                const legacyName =
-                    price > 0 ? `${model.name} - $${(price * 1000).toFixed(5)}/1k` : `${model.name} - Free`;
 
                 const colonIdx = model.name.indexOf(":");
                 const provider = colonIdx !== -1 ? model.name.slice(0, colonIdx).trim() : model.id.split("/")[0];
@@ -87,11 +80,9 @@ export async function getOpenRouterModels(profile?: ModelProfile): Promise<OpenR
 
                 return {
                     id: model.id,
-                    name: legacyName,
                     cleanName,
                     provider,
                     price,
-                    priceDisplay,
                     context_length: model.context_length,
                     description: model.description ?? "",
                     promptPrice1M: toPrice1M(model.pricing?.prompt),

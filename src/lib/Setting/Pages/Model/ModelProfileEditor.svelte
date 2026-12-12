@@ -163,7 +163,7 @@
                 oninput={() => (profile.ollamaCloudModelName = "")}
             />
         {:else}
-            {#await (ollamaKey.keyVersion, getOllamaModels(profile.ollamaURL, "cloud", record))}
+            {#await (ollamaKey.keyVersion, getOllamaModels(record))}
                 <ModelGrid bind:value={profile.ollamaCloudModel} loading={true} />
             {:then cloudModels}
                 <ModelGrid

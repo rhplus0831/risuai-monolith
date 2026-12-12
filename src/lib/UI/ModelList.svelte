@@ -9,38 +9,20 @@
     import { ArrowLeft } from "@lucide/svelte";
 
     /**
-     * A model id picker: a button showing `getModelInfo(value)`'s full name opens a list of the catalogue
-     * (`src/ts/model/modellist.ts` `getModelList`, grouped by provider, catalogue entries recommended only unless the
-     * user asks for all; registered plugin models stay listed), the Horde models (`src/ts/horde/getModels.ts`), the
-     * custom models, and a "none" entry when `blankable`. Choosing writes only the bindable `value` and calls
-     * `onChange`; it writes no slot or profile itself (the profile editor binds it to a profile's `modelId`).
+     * The button shows `getModelInfo(value)`'s full name and opens the catalogue grouped by provider
+     * (`src/ts/model/modellist.ts` `getModelList`), Horde models (`src/ts/horde/getModels.ts`) and custom models.
+     * The catalogue shows recommended entries by default and always includes registered plugin models.
+     * Choosing writes the bindable `value`, which the profile editor binds to `modelId`.
      * With `profileId`, opening also discovers that profile's provider models when the dynamic registry is enabled
      * and refreshes the list after discovery. It fetches nothing on credential changes alone.
      */
 
     interface Props {
         value?: string;
-        onChange?: (v: string) => void;
-        onclick?: (
-            event: MouseEvent & {
-                currentTarget: EventTarget & HTMLDivElement;
-            },
-        ) => any;
-        blankable?: boolean;
-        excludesPrefix?: string;
-        noMargin?: boolean;
         profileId?: string;
     }
 
-    let {
-        value = $bindable(""),
-        onChange = (v) => {},
-        onclick,
-        blankable,
-        excludesPrefix,
-        noMargin,
-        profileId,
-    }: Props = $props();
+    let { value = $bindable(""), profileId }: Props = $props();
     let openOptions = $state(false);
     let discoveryVersion = $state(0);
 
@@ -55,7 +37,6 @@
     function changeModel(name: string) {
         value = name;
         openOptions = false;
-        onChange(name);
     }
     let showUnrec = $state(false);
     let providers = $derived.by(() => {
@@ -79,10 +60,7 @@
             class="w-96 max-w-full max-h-full overflow-y-auto overflow-x-hidden bg-bgcolor p-4 flex flex-col"
             role="button"
             tabindex="0"
-            onclick={(e) => {
-                e.stopPropagation();
-                onclick?.(e);
-            }}
+            onclick={(e) => e.stopPropagation()}
         >
             <div class="flex items-center gap-3 mb-4">
                 <button
@@ -110,7 +88,7 @@
                     {/each}
                 {:else}
                     <Accordion name={provider.providerName}>
-                        {#each provider.models.filter((m) => !excludesPrefix || !m.id.startsWith(excludesPrefix)) as model}
+                        {#each provider.models as model}
                             <button
                                 class="hover:bg-selected px-6 py-2 text-lg"
                                 onclick={() => {
@@ -162,14 +140,6 @@
                 </Accordion>
             {/if}
 
-            {#if blankable}
-                <button
-                    class="hover:bg-selected px-6 py-2 text-lg"
-                    onclick={() => {
-                        changeModel("");
-                    }}>{language.none}</button
-                >
-            {/if}
             <div class="text-textcolor2 text-xs">
                 <CheckInput name={language.showUnrecommended} grayText bind:check={showUnrec} />
             </div>
@@ -179,10 +149,7 @@
 
 <button
     onclick={openModels}
-    class={{
-        "drop-shadow-lg p-3 flex justify-center items-center ml-2 mr-2 rounded-lg bg-darkbutton border-darkborderc border": true,
-        "my-4": !noMargin,
-    }}
+    class="drop-shadow-lg p-3 flex justify-center items-center ml-2 mr-2 rounded-lg bg-darkbutton border-darkborderc border my-4"
 >
     {getModelInfo(value)?.fullName || language.none}
 </button>

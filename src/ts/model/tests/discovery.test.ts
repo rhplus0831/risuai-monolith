@@ -109,7 +109,7 @@ describe("profile discovery calls", () => {
         ],
         ["openrouter-models", "openrouter", getOpenRouterModels],
         ["openrouter-providers", "openrouter", getOpenRouterProviders],
-        ["ollama-cloud-tags", "ollama-cloud", (profile: ModelProfile) => getOllamaModels("", "cloud", profile)],
+        ["ollama-cloud-tags", "ollama-cloud", getOllamaModels],
     ] as const)("passes the edited profile to %s", async (op, modelId, call) => {
         const profile = normalizeModelProfile({ id: "edited", modelId, credentialId: "named" });
         await call(profile);

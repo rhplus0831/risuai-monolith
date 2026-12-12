@@ -24,20 +24,13 @@ import type { ModelGridItem } from "./modelGrid";
 
 const NANOGPT_KEY: SecretPath = { kind: "flat", field: "nanogptKey" };
 
-/** A normalized NanoGPT picker entry with capabilities and optional per-million-token prices. */
+/** A normalized NanoGPT picker entry with optional per-million-token prices. */
 export type NanoGPTModelInfo = {
     id: string;
     name: string;
     owned_by: string;
     context_length: number;
-    max_output_tokens: number;
     description: string;
-    capabilities: {
-        vision?: boolean;
-        reasoning?: boolean;
-        tool_calling?: boolean;
-        [key: string]: boolean | undefined;
-    };
     /** Input (prompt) price per 1M tokens in USD */
     promptPrice1M: number | undefined;
     /** Output (completion) price per 1M tokens in USD */
@@ -187,9 +180,7 @@ export async function getNanoGPTSubscriptionModels(profile?: ModelProfile): Prom
             name: m.name || m.id,
             owned_by: m.owned_by ?? "",
             context_length: m.context_length ?? 0,
-            max_output_tokens: m.max_output_tokens ?? 0,
             description: m.description ?? "",
-            capabilities: m.capabilities ?? {},
             promptPrice1M: parsePrice(m.pricing?.prompt),
             completionPrice1M: parsePrice(m.pricing?.completion),
         }));
@@ -226,9 +217,7 @@ export async function getNanoGPTModels(profile?: ModelProfile): Promise<NanoGPTM
             name: m.name || m.id,
             owned_by: m.owned_by ?? "",
             context_length: m.context_length ?? 0,
-            max_output_tokens: m.max_output_tokens ?? 0,
             description: m.description ?? "",
-            capabilities: m.capabilities ?? {},
             promptPrice1M: parsePrice(m.pricing?.prompt),
             completionPrice1M: parsePrice(m.pricing?.completion),
         }));

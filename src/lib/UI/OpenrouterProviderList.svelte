@@ -6,29 +6,21 @@
 
     /**
      * An OpenRouter provider picker over the `options` the caller fetched (`src/ts/model/openrouter.ts`
-     * `getOpenRouterProviders`), plus a free-text slug. Choosing writes only the bindable `value` and calls
-     * `onChange`; the caller stores it in the profile's `openrouterProvider` order, only, or ignore list (and refetches
-     * the options on the key version). It fetches nothing itself.
+     * `getOpenRouterProviders`), plus a free-text slug. Choosing writes the bindable `value`. The caller stores it
+     * in the profile's `openrouterProvider` order, only, or ignore list and refetches options on key version changes.
      */
 
     interface Props {
         value?: string;
         options?: { name: string; slug: string }[];
-        onChange?: (v: string) => void;
-        onclick?: (
-            event: MouseEvent & {
-                currentTarget: EventTarget & HTMLDivElement;
-            },
-        ) => any;
     }
 
-    let { value = $bindable(""), options = [], onChange = (v) => {}, onclick }: Props = $props();
+    let { value = $bindable(""), options = [] }: Props = $props();
     let openOptions = $state(false);
 
     function changeModel(name: string) {
         value = name;
         openOptions = false;
-        onChange(name);
     }
     let custom = $state("");
     let providers = $derived(options);
@@ -46,10 +38,7 @@
             class="w-96 max-w-full max-h-full overflow-y-auto overflow-x-hidden bg-bgcolor p-4 flex flex-col"
             role="button"
             tabindex="0"
-            onclick={(e) => {
-                e.stopPropagation();
-                onclick?.(e);
-            }}
+            onclick={(e) => e.stopPropagation()}
         >
             <div class="flex items-center gap-3 mb-4">
                 <button
