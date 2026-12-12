@@ -1,6 +1,6 @@
 // @vitest-environment node
 import http from "node:http";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { encodeSecretPath, type SecretPath } from "../../../shared/llmSecrets.ts";
 import { AUX_OPS, planAuxOp, type AuxOpName, type AuxRecords } from "../llm/auxOps.ts";
 import { allowListenerOrigin, createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
@@ -159,6 +159,11 @@ async function startUpstream() {
 
 let client: ResourceTestClient;
 
+async function openClient() {
+    client = await createResourceTestClient();
+    onTestFinished(client.close);
+}
+
 async function writeSecret(target: SecretPath, value: string) {
     const current = (await (await client.get("llmSecrets", "main")).json()) as { revision: string };
     const res = await client.json(
@@ -170,7 +175,7 @@ async function writeSecret(target: SecretPath, value: string) {
 }
 
 async function seed(overrides: Partial<typeof SECRET> = {}) {
-    client = await createResourceTestClient();
+    await openClient();
     const values = { ...SECRET, ...overrides };
     await writeSecret({ kind: "flat", field: "openAIKey" }, values.openai);
     await writeSecret({ kind: "flat", field: "claudeAPIKey" }, values.claude);
@@ -233,9 +238,6 @@ beforeEach(() => {
     upstreamRequests.length = 0;
     forwardedUrls.length = 0;
     upstreamMode = "json";
-});
-afterEach(async () => {
-    await client?.close();
 });
 
 type Row = [AuxOpName, "GET" | "POST", string, string, "bearer" | "x-api-key" | "query", string];
@@ -440,7 +442,7 @@ describe("the response policy", () => {
 
     it("knows the credential as injected: a padded stored key echoed trimmed is refused in a body and redacted in a header", async () => {
         const padded = "  sk-padded-SENTINEL-8888  ";
-        await seed({ openai: padded });
+        await seed({ openai: padded, claude: "  sk-ant-padded-SENTINEL-9999 ", google: " AIza-padded-SENTINEL-0000 " });
         upstreamMode = "echo-plain";
         const res = await aux("openai-models", "https://api.openai.com/v1/models");
         expect(res.status).toBe(502);
@@ -454,10 +456,8 @@ describe("the response policy", () => {
         expect(await header.json()).toEqual({ data: [{ id: "m" }] });
         // The same for a trimmed `x-api-key` and for the untrimmed query key.
         upstreamMode = "echo-escaped";
-        await seed({ claude: "  sk-ant-padded-SENTINEL-9999 " });
         expect((await aux("anthropic-models", "https://api.anthropic.com/v1/models")).status).toBe(502);
         expect(upstreamRequests.at(-1)!.headers["x-api-key"]).toBe("sk-ant-padded-SENTINEL-9999");
-        await seed({ google: " AIza-padded-SENTINEL-0000 " });
         expect((await aux("google-models", "https://generativelanguage.googleapis.com/v1beta/models")).status).toBe(
             502,
         );
@@ -1028,7 +1028,7 @@ async function storeProvider(row: ProviderRow, key = providerKey(row), storedUrl
 // Only the test's contract table supplies methods, URLs, credential placements and expected values.
 describe("auxiliary provider secrets", () => {
     it.each(PROVIDER_ROWS)("injects and protects the stored key for $name", async (row) => {
-        client = await createResourceTestClient();
+        await openClient();
         await storeProvider(row);
         const secret = providerKey(row);
         const target = new URL(row.url);
@@ -1076,7 +1076,7 @@ describe("auxiliary provider secrets", () => {
     });
 
     it("refuses wrong origins, methods, paths, queries, and empty keys before forwarding", async () => {
-        client = await createResourceTestClient();
+        await openClient();
         for (const row of PROVIDER_ROWS) {
             await storeProvider(row);
             const wrongOrigin = new URL(row.url);
@@ -1117,7 +1117,7 @@ describe("auxiliary provider secrets", () => {
     });
 
     it("admits the remaining Hugging Face and Stability path variants", async () => {
-        client = await createResourceTestClient();
+        await openClient();
         for (const [name, url] of [
             ["huggingface-tts", "https://api-inference.huggingface.co/models/model-1"],
             ["stability-image", "https://api.stability.ai/v2beta/stable-image/generate/ultra"],
@@ -1134,7 +1134,7 @@ describe("auxiliary provider secrets", () => {
     });
 
     it("refuses WaveSpeed media and predictions namespaces for submission", async () => {
-        client = await createResourceTestClient();
+        await openClient();
         const row = PROVIDER_ROWS.find((row) => row.name === "wavespeed-submit")!;
         await storeProvider(row);
         for (const path of ["media/uploads", "predictions/scroll", "media", "predictions", "vendor/../media/uploads"]) {
@@ -1145,7 +1145,7 @@ describe("auxiliary provider secrets", () => {
     });
 
     it("forwards Stability multipart bytes and streams audio, image, and zip answers unchanged", async () => {
-        client = await createResourceTestClient();
+        await openClient();
         const multipart = Buffer.concat([
             Buffer.from(
                 '--aux-boundary\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n눈\r\n--aux-boundary\r\nContent-Disposition: form-data; name="image"; filename="input.png"\r\nContent-Type: image/png\r\n\r\n',
