@@ -2,7 +2,7 @@
  * Bot Settings - Parameters Tab Data
  *
  * Data-driven definition for the Prompt page's Parameters tab (`PromptPresetSettings.svelte`, submenu 1)
- * and the Model page's model parameters (`modelParameterItems`).
+ * and the Connections profile editor (`modelParameterItems`).
  * Contains standard parameter settings like context size, temperature, etc.
  */
 
@@ -11,7 +11,7 @@ import { LLMFlags } from "../model/types";
 import { resolveClaudeThinkingType } from "../../../shared/llm/thinkingResolver.ts";
 
 /**
- * Basic parameter settings that are always visible
+ * Response limit and context override. The override size appears only when the override is enabled.
  */
 export const basicParameterItems: SettingItem[] = [
     {
@@ -351,8 +351,7 @@ export const modelSpecificParameterItems: SettingItem[] = [
 ];
 
 /**
- * The model profile's parameters, on the Model page (`ModelSettings.svelte`): the context size
- * belongs to the model profile.
+ * `Model/ModelProfileEditor.svelte` in Connections edits the selected profile's context size.
  */
 export const modelParameterItems: SettingItem[] = [
     {
@@ -369,11 +368,9 @@ export const modelParameterItems: SettingItem[] = [
 ];
 
 /**
- * All basic parameter items combined for Parameters tab
- * Order: maxResponse, seed, thinkingType, thinkingTokens, adaptiveThinkingEffort, temperature, topK, minP, topA, repetitionPenalty, reasoningEffort, verbosity, topP, frequencyPenalty, presencePenalty
+ * Display order for the Prompt page's Parameters tab. SettingRenderer applies each item's condition.
  */
 export const allBasicParameterItems: SettingItem[] = [
-    // Basic settings (always shown)
     ...basicParameterItems,
     seedSetting,
 

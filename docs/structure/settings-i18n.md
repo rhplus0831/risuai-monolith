@@ -90,8 +90,9 @@ Pages live in `src/lib/Setting/Pages/`.
 - Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
   items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
 - `DeviceLinkSettings`: `Device/DeviceNameInput.svelte` edits `clientName`. `Device/RemoteHostControls.svelte` selects
-  the host by name and sends reload or fallback commands. `Device/HostModeButton.svelte` enters the host lock screen and
-  `Device/HandoffToggles.svelte` edits handoff preferences. See [State](#state).
+  the host by name, requests a host reload, and sets the browser's local fallback preference.
+  `Device/HostModeButton.svelte` enters the host lock screen and `Device/HandoffToggles.svelte` edits handoff
+  preferences. See [State](#state).
 - Display's Notifications section holds `display.notification` (`NotificationToggle`) and then
   `display.completionWaitMaxSeconds`. See [Invariants](#invariants) for commits and
   [plugin sandbox](plugin-sandbox.md#state) for the remote completion hold.
