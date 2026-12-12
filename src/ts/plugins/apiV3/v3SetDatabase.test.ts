@@ -28,12 +28,7 @@ vi.mock("src/ts/alert", async () =>
         alertConfirm: vi.fn(() => new Promise<boolean>((resolve) => captured.confirm.push(resolve))),
     }),
 );
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 vi.mock("src/ts/parser/parser.svelte", () => ({
     risuChatParser: vi.fn((text: string) => text),
     hasher: vi.fn(async () => "host-setter-script"),

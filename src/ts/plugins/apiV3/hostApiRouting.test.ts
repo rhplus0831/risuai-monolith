@@ -42,12 +42,7 @@ vi.mock("src/ts/alert", async () =>
 );
 
 // The module-update effect of `stores.svelte.ts` tracks `enabledModules`; nothing here needs modules.
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 
 // The real parser module installs a module-level `$effect.root` over the selection, which is still
 // uninitialized here because the modules import each other. Nothing under test parses CBS.

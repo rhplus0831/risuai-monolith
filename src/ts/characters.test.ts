@@ -50,12 +50,7 @@ vi.mock("src/lang", () => ({
     },
     changeLanguage: vi.fn(),
 }));
-vi.mock("./process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("./process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 vi.mock("./parser/parser.svelte", () => ({
     risuChatParser: vi.fn((text: string) => text),
     parseMarkdownSafe: vi.fn(),

@@ -44,12 +44,7 @@ vi.mock("./serverGeneration", () => ({
     sendChatOnServer: vi.fn(async () => ({ ok: true, outcome: "started" })),
 }));
 vi.mock("./lorebook.svelte", () => ({ loadLoreBookV3Prompt: vi.fn(async () => ({ actives: [] })) }));
-vi.mock("./modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("./modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("./serverCommands", async () =>
     (await import("src/ts/process/tests/serverCommandsMock")).createServerCommandsMock({

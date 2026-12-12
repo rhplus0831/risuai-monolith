@@ -30,13 +30,8 @@ vi.mock("../globalApi.svelte", async () =>
         },
     }),
 );
-vi.mock("../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
+vi.mock("../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("../process/index.svelte", () => ({}));
 
 const target = { characterId: "c", chatId: "k", characterName: "C", chatName: "Current title" };

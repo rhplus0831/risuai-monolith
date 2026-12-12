@@ -88,14 +88,9 @@ vi.mock("./serverGeneration", () => ({
     sendChatOnServer: vi.fn(async () => ({ ok: true, outcome: "started" })),
 }));
 vi.mock("./tts", () => ({ sayTTS: vi.fn() }));
-vi.mock("../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../parser/parser.svelte", async () => (await import("src/ts/tests/moduleParserMocks")).createParserMock());
 vi.mock("./lorebook.svelte", () => ({ loadLoreBookV3Prompt: vi.fn(async () => ({ actives: [] })) }));
-vi.mock("./modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("./modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 
 let status: typeof import("./chatStatus.svelte");
 let commands: typeof import("./serverCommands");

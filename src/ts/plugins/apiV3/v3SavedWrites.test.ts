@@ -35,12 +35,7 @@ vi.mock("src/ts/alert", async () =>
         alertConfirm: vi.fn(async () => true),
     }),
 );
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 // The real parser module installs a module-level `$effect.root` over the selection, which is still
 // uninitialized here because the modules import each other. Nothing under test parses CBS.
 vi.mock("src/ts/parser/parser.svelte", () => ({

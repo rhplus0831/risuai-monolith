@@ -42,12 +42,7 @@ vi.mock("src/ts/process/request/shared", () => ({
     getAdditionalParameters: vi.fn(),
 }));
 vi.mock("src/ts/util", () => ({ sleep: async () => {}, checkPersonaBinded: () => null }));
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
+vi.mock("src/ts/process/modules", async () => (await import("src/ts/tests/moduleParserMocks")).createModulesMock());
 
 import { initializeRecords } from "src/ts/storage/records.svelte";
 import { takeRecordFields } from "src/ts/storage/tests/takeRecordFields";
