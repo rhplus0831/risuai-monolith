@@ -232,9 +232,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - Each live Lua run reads the chat through one view captured at its start (`withChatReadView`, entered by `runLua`).
   Indexes resolve against that view plus the run's own accepted writes. Indexed setters refuse with a warning when the
   target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat`
-  (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view. Queued variable
-  and note setters update the view immediately; their flush advances its revision only across the job's own write, never
-  an external edit.
+  (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view.
+- Queued variable and note setters update the view's stored baseline immediately. They leave the visible message list
+  alone. The flush advances the view's revision only across the job's own write, never an external edit.
 - A live Lua read view shares the scope's message lists, rows and nested metadata. Replace these on edits to preserve
   the view across awaits. Frozen display runs read the target's fixed transcript directly.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected
@@ -355,5 +355,6 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `src/ts/process/serverCommands.ts` `followJobToEnd` accepts the terminal result even when a resumed reply is already
   present and streaming; successful completion need not increase the message count, so recovery must not use that count
   as its success check.
-- Job `scriptstate` and `note` setters batch until a microtask or explicit flush; yielding or awaiting can split writes.
-  Chat writes flush first, so their refusal preserves earlier setters (`createChatMetadata` in `jobScope.ts`).
+- Job `scriptstate` and `note` setters batch until a microtask or explicit flush. A Lua worker waits for each
+  synchronous host reply, so outside a trigger's working copy each live variable write lands before the next call. Chat
+  writes flush first, so their refusal preserves earlier setters (`createChatMetadata` in `jobScope.ts`).

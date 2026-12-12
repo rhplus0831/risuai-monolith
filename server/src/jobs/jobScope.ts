@@ -726,7 +726,10 @@ type PendingChatMeta = { scriptstate?: Record<string, string>; note?: string };
 const pendingMeta = new WeakMap<JobScope, PendingChatMeta>();
 const jobMetadata = new WeakMap<RunningJob, ReturnType<typeof createChatMetadata>>();
 const detachedMetadata = new WeakMap<JobScope, ReturnType<typeof detachedChatMetadataFor>>();
-type ChatMetadataListener = (ops: ChatOp[], before: Chat, revision: string, nextRevision: string | null) => void;
+type ChatMetadataListener = {
+    queued(patch: PendingChatMeta): void;
+    flushed(before: Chat, revision: string, nextRevision: string | null): void;
+};
 const metadataListeners = new WeakMap<JobScope, Set<ChatMetadataListener>>();
 
 /** Observe own queued metadata and its committed revision, never an external scope refresh. */
@@ -751,15 +754,9 @@ function chatMetadataOp(patch: PendingChatMeta): ChatOp & { op: "meta" } {
 }
 
 function applyQueuedChatMetadata(scope: JobScope, chat: Chat, patch: PendingChatMeta): void {
-    const listeners = metadataListeners.get(scope);
-    // Setters replace the map, so the shallow snapshot retains the pre-queue metadata.
-    const before = listeners ? { ...chat } : undefined;
     if (patch.scriptstate) chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
     if (patch.note !== undefined) chat.note = patch.note;
-    if (before && listeners) {
-        const ops = [chatMetadataOp(patch)];
-        for (const listener of listeners) listener(ops, before, scope.chatRevision, scope.chatRevision);
-    }
+    for (const listener of metadataListeners.get(scope) ?? []) listener.queued(patch);
 }
 
 /** Private setters for a detached evaluation: no live job binding, pending flush, or store writes. */
@@ -848,7 +845,7 @@ function createChatMetadata(job: RunningJob, store: ResourceStore, initialScope:
             // revision: a stale merge or a publication listener's later edit is not our baseline.
             const result = applied.chats[0];
             for (const listener of metadataListeners.get(scope) ?? []) {
-                listener([], before, revision, result?.stale ? null : (result?.revision ?? null));
+                listener.flushed(before, revision, result?.stale ? null : (result?.revision ?? null));
             }
             job.emitRecords({ chats: [{ characterId: scope.characterId, id: scope.chatId }] });
         } catch (error) {

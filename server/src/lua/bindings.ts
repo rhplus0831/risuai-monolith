@@ -27,6 +27,7 @@ import type { MultiModal, OpenAIChat } from "../../../shared/openai.ts";
 import { pickHashRand } from "../../../shared/hashRand.ts";
 import { type InlayResource, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../../shared/resources.ts";
 import { itemIds } from "../../../shared/recordPatch.ts";
+import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
 import type { ResourceStore } from "../data/resourceStore.ts";
 import { claimInlayId } from "../http/assetLeases.ts";
@@ -2284,8 +2285,23 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                   }
                 : null;
             const view = chatReadView;
-            const stopObserving = observeChatMetadata(scope, (ops, before, revision, nextRevision) => {
-                if (chatReadView === view) acceptReadView(ops, before, revision, nextRevision);
+            const stopObserving = observeChatMetadata(scope, {
+                queued(patch) {
+                    if (!view || chatReadView !== view || working) return;
+                    // Only the stored baseline needs these primitive fields. The visible view
+                    // supplies message indexes, and reads take metadata from the live chat.
+                    if (patch.scriptstate) {
+                        const state = view.stored.scriptstate;
+                        view.stored.scriptstate = { ...(isPlainObject(state) ? state : {}), ...patch.scriptstate };
+                    }
+                    if (patch.note !== undefined) view.stored.note = patch.note;
+                },
+                flushed(before, revision, nextRevision) {
+                    if (!view || chatReadView !== view || working || nextRevision === null) return;
+                    if (view.revision === revision && isDeepStrictEqual(view.stored, before)) {
+                        view.revision = nextRevision;
+                    }
+                },
             });
             try {
                 return await run();

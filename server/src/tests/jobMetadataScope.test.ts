@@ -328,6 +328,34 @@ describe("metadata job scope", () => {
         expect(scope.chatRevision).toBe(concurrentRevision);
     });
 
+    it("updates the live Lua read view without cloning metadata operations between worker calls", async () => {
+        const h = setup();
+        const run = h.run();
+        const sync = run.bindings.host.sync!;
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const original = scopeChat(run.scope)!.scriptstate;
+        let copies = 0;
+        await run.bindings.withChatReadView(async () => {
+            for (let i = 0; i < 20; i++) {
+                const before = clone.mock.calls.length;
+                expect(sync.setChatVarChanged(["id", "x", i], run.nativeCtx)).toBe(true);
+                copies += clone.mock.calls.length - before;
+                expect(sync.getChatVar(["id", "x"], run.nativeCtx)).toBe(String(i));
+                await Promise.resolve();
+                expect(h.store.chatMeta("c", "k")!.data.scriptstate?.$x).toBe(i);
+            }
+            const messages = JSON.parse(sync.getFullChatMain(["id"], run.nativeCtx) as string);
+            messages[0].data = "after setters";
+            sync.setFullChatMain(["id", JSON.stringify(messages)], run.nativeCtx);
+        });
+        expect(original).toEqual({ $old: "kept" });
+        expect(scopeChat(run.scope)).toMatchObject({
+            message: [{ data: "after setters" }],
+            scriptstate: { $old: "kept", $x: 19 },
+        });
+        expect(copies).toBe(0);
+    });
+
     it("Lua setters land before the next task, preserve concurrent keys, and adopt metadata without message reads", async () => {
         const h = setup();
         const run = h.run();
