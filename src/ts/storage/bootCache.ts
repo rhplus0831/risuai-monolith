@@ -25,7 +25,8 @@ import { newId } from "../../../shared/ids.ts";
  * server hashes), never the tab's live state, and is written once after the boot.
  *
  * Any failure falls back to the plain read once: a cache that cannot be read, a boot request that
- * failed, or an answer the cache cannot use (the last also clears the cache). Character speech
+ * failed, or an answer the cache cannot use. Unreadable contents and unusable answers trigger a
+ * clear. Open and metadata failures and timeouts leave the cache alone. Character speech
  * bindings hold only credential ids. Writes and clears are fenced by a
  * generation in the cache's meta, so a tab never overwrites a newer tab's cache.
  */
@@ -626,6 +627,15 @@ export class BootCacheTimeoutError extends Error {
     }
 }
 
+/** Only a failure reading contents after current meta was read has a generation safe to clear. */
+class BootCacheContentsError extends Error {
+    readonly generation: string;
+    constructor(generation: string, cause: unknown) {
+        super("The boot cache contents could not be read", { cause });
+        this.generation = generation;
+    }
+}
+
 /**
  * Opens the database, creating whichever stores are missing during the upgrade, including when
  * another opener created it without them. A blocked open (another tab holds an older version) or one
@@ -727,11 +737,13 @@ export function indexedDbBootCacheStore(appVer: string, timeoutMs = BOOT_CACHE_T
             withDatabase(async (db) => {
                 const tx = db.transaction([RECORDS, ITEMS, META], "readonly");
                 const done = transactionDone(tx);
+                let generation: string | undefined;
                 const read = (async () => {
                     const meta = checkCacheMeta(await requestValue(tx.objectStore(META).get(META_KEY)));
                     if (!isCurrentMeta(meta, appVer)) {
                         return { meta, records: [], items: new Map<string, string>() };
                     }
+                    generation = meta?.generation;
                     const raw = await requestValue(tx.objectStore(RECORDS).getAll());
                     const records: CachedRecord[] = [];
                     let retained = 0;
@@ -759,12 +771,19 @@ export function indexedDbBootCacheStore(appVer: string, timeoutMs = BOOT_CACHE_T
                     );
                     return { meta, records, items };
                 })();
-                const contents = await withTimeout(Promise.all([read, done]), timeoutMs, () => {
-                    try {
-                        tx.abort();
-                    } catch {}
-                });
-                return contents[0];
+                try {
+                    const [contents] = await withTimeout(Promise.all([read, done]), timeoutMs, () => {
+                        try {
+                            tx.abort();
+                        } catch {}
+                    });
+                    return contents;
+                } catch (error) {
+                    if (generation !== undefined && failureReason(error) === "readFailed") {
+                        throw new BootCacheContentsError(generation, error);
+                    }
+                    throw error;
+                }
             }),
 
         write: (write) =>
@@ -904,8 +923,9 @@ function once(run: () => Promise<void>): () => Promise<void> {
  * expands the answer; a cache that cannot be read, a failed boot request, or an unusable answer
  * falls back to one plain read (`readKinds`), whose failure propagates. Content-free performance
  * marks: `risu-boot-cache:read-start`, `:read`, `:answer`, `:write-start`, `:written`.
- * Fallback reports `bootCache` and starts a best-effort fenced clear for an unusable answer before
- * the plain read: boot may fail or reload before commit. A failed commit also attempts a fenced clear.
+ * Fallback reports `bootCache` and starts a best-effort fenced clear for unreadable contents or an
+ * unusable answer before the plain read. Boot may fail or reload before commit. A failed commit
+ * also attempts a fenced clear.
  */
 export async function loadBootSnapshot(deps: BootCacheDeps): Promise<BootSnapshot> {
     const fallback = async (
@@ -936,7 +956,8 @@ export async function loadBootSnapshot(deps: BootCacheDeps): Promise<BootSnapsho
         contents = await deps.store.load();
     } catch (error) {
         console.warn("[Boot cache]", error);
-        return fallback(failureReason(error), { records: 0, items: 0 });
+        const generation = error instanceof BootCacheContentsError ? error.generation : undefined;
+        return fallback(failureReason(error), { records: 0, items: 0 }, generation);
     }
     mark("risu-boot-cache:read");
     const context = prepareBootRequest(contents);

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
 import { CHAT_SUMMARY_FORMAT } from "../../../../shared/chats.ts";
-import { IDBFactory } from "fake-indexeddb";
+import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiagnosticEventInput } from "../../../../shared/diagnostics.ts";
 import * as resources from "../../../../shared/resources.ts";
@@ -1213,6 +1213,85 @@ describe("the boot over the IndexedDB cache", () => {
         ]);
         await boot.commit();
         expect(deps.events).toHaveLength(1);
+    });
+
+    it("clears an unreadable item once so the following boots can refill and reuse the cache", async () => {
+        const server = seededServer();
+        const store = cacheStore();
+        await (await loadBootSnapshot(depsFor(server, store))).commit();
+        const key = itemKey("modules", hashOf(module("m1")));
+        await seedRaw({ items: [[key, "unreadable"]] });
+        const get = IDBObjectStore.prototype.get;
+        vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (...args) {
+            const request = get.apply(this, args);
+            if (args[0] === key) {
+                request.addEventListener("success", () => {
+                    if (request.result === "unreadable") this.transaction.abort();
+                });
+            }
+            return request;
+        });
+        const boots = Array.from({ length: 3 }, () => depsFor(server, store));
+        for (const deps of boots) {
+            const boot = await loadBootSnapshot(deps);
+            expect(boot.snapshot).toEqual(server.full());
+            await boot.commit();
+        }
+        expect(boots.map((deps) => deps.fullReads)).toEqual([1, 0, 0]);
+        expect(boots[0].events).toEqual([
+            { kind: "bootCache", phase: "fallback", reason: "readFailed", records: 0, items: 0 },
+            { kind: "bootCache", phase: "cleared", reason: "readFailed" },
+        ]);
+        expect(boots[1].requests[0].known).toBeUndefined();
+        expect(boots[2].requests[0].known?.records).toHaveLength(4);
+    });
+
+    it("skips clearing a failed records read when another tab has since replaced that generation", async () => {
+        const server = seededServer();
+        const store = cacheStore();
+        await (await loadBootSnapshot(depsFor(server, store))).commit();
+        const generation = (await dump()).meta!.generation;
+        server.set("characters", "c3", character("c3"));
+        const other = await loadBootSnapshot(depsFor(server, store));
+        vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementationOnce(() => {
+            throw new Error("Cannot read records");
+        });
+        const clear = store.clear;
+        vi.spyOn(store, "clear").mockImplementation(async (expected) => {
+            await other.commit();
+            return clear(expected);
+        });
+        const deps = depsFor(server, store);
+        const boot = await loadBootSnapshot(deps);
+        await boot.commit();
+        expect(store.clear).toHaveBeenCalledWith(generation);
+        expect(deps.events).toEqual([
+            { kind: "bootCache", phase: "fallback", reason: "readFailed", records: 0, items: 0 },
+        ]);
+        expect((await dump()).records.has(recordKey("characters", "c3"))).toBe(true);
+    });
+
+    it("keeps the cache on a read timeout even when the generation is known", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const server = seededServer();
+        const store = indexedDbBootCacheStore(APP);
+        await (await loadBootSnapshot(depsFor(server, store))).commit();
+        const clear = vi.spyOn(store, "clear");
+        const reading = new Promise<void>((resolve) => {
+            vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementationOnce(() => {
+                resolve();
+                return {} as IDBRequest<unknown[]>;
+            });
+        });
+        const deps = depsFor(server, store);
+        const loading = loadBootSnapshot(deps);
+        await reading;
+        await vi.advanceTimersByTimeAsync(BOOT_CACHE_TIMEOUT_MS);
+        await (await loading).commit();
+        expect(clear).not.toHaveBeenCalled();
+        expect(deps.events).toEqual([
+            { kind: "bootCache", phase: "fallback", reason: "timeout", records: 0, items: 0 },
+        ]);
     });
 
     it("every call closes its connection: a foreign upgrade after a boot is not blocked", async () => {
