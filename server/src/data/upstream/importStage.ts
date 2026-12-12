@@ -8,7 +8,8 @@ import {
     type UpstreamImportReport,
     type UpstreamImportSelection,
 } from "../../../../shared/upstreamBackup.ts";
-import { ArchiveRejectedError, copyRecordToFile, readRecord } from "../archive.ts";
+import { contentNameHash } from "../../http/assetVerification.ts";
+import { ArchiveRejectedError, copyRecordToFile, readRecord, type StagedAssetVerification } from "../archive.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../kinds.ts";
 import { createResourceStore, type ResourceStore } from "../resourceStore.ts";
 import { stageValidatedSnapshot, type StagedFileReport } from "../restore/stageValidatedSnapshot.ts";
@@ -24,7 +25,7 @@ import { decodeUpstreamSave, type UpstreamSave } from "./risuSave.ts";
  * cold-storage payloads, converts (`convertUpstreamDatabase`), writes a build store in the converter's
  * hand-off order, checks it and writes the trusted staged store `resources.sqlite`
  * (`stageValidatedSnapshot`, whose report goes to the route; the commit reads no row), and extracts
- * every archive asset into the staging folder, so a commit only links. It writes only into `staging`;
+ * assets to add or repair into the staging folder. It writes only into `staging`;
  * it never opens the live store. It works with the default resource kinds: a store with custom kinds
  * is not supported by the import.
  */
@@ -49,6 +50,8 @@ export type UpstreamStageResult = {
     selection: UpstreamImportSelection;
     /** The staged store, as the commit must find it. */
     databaseReport: StagedFileReport;
+    /** Digests of content-named copies in plan order. */
+    assetVerifications: (StagedAssetVerification | null)[];
 };
 
 export type UpstreamStageProgress = (phase: UpstreamImportPhase, done: number, total: number) => void;
@@ -118,12 +121,21 @@ export async function stageUpstreamImport(
 
         const assetsDir = path.join(staging, STAGED_ASSETS_DIR);
         await fs.mkdir(assetsDir, { recursive: true });
+        const assetVerifications: (StagedAssetVerification | null)[] = [];
         onProgress("assets", 0, plan.assets.length);
         for (const [index, asset] of plan.assets.entries()) {
-            await copyRecordToFile(handle, asset.record, path.join(assetsDir, String(index)));
+            const digest = asset.keep
+                ? null
+                : await copyRecordToFile(
+                      handle,
+                      asset.record,
+                      path.join(assetsDir, String(index)),
+                      contentNameHash(asset.key) !== null,
+                  );
+            assetVerifications.push(digest);
             onProgress("assets", index + 1, plan.assets.length);
         }
-        return { report: converted.report, selection: converted.selection, databaseReport };
+        return { report: converted.report, selection: converted.selection, databaseReport, assetVerifications };
     } finally {
         await handle.close().catch(() => {});
     }

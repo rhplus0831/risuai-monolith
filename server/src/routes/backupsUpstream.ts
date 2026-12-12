@@ -20,7 +20,13 @@ import {
     type UpstreamImportProgress,
     type UpstreamImportSelection,
 } from "../../../shared/upstreamBackup.ts";
-import { ArchiveRejectedError } from "../data/archive.ts";
+import {
+    ArchiveRejectedError,
+    type ArchiveRecord,
+    copyRecordToFile,
+    type StagedAssetVerification,
+} from "../data/archive.ts";
+import { contentNameHash } from "../http/assetVerification.ts";
 import {
     omittedStagedRebuilds,
     ResourceEpochError,
@@ -44,7 +50,7 @@ import { type FileImportStream, type ImportSlot, serveFileImport } from "../http
 import { ndjsonLine } from "../http/spool.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
-import { backupErrorResponse, restoreValidated } from "./backups.ts";
+import { assetCopyDecision, backupErrorResponse, type RestoreAsset, restoreValidated } from "./backups.ts";
 
 /** The spooled `.bin` in its staging folder. */
 const ARCHIVE_FILE = "archive.bin";
@@ -55,8 +61,13 @@ type StagedUpstreamImport = {
     /** The trusted staged store (`importStage.ts`), and the report the commit verifies it by. */
     databaseFile: string;
     databaseReport: StagedFileReport;
-    /** Every archive asset: its file under `save/assets` and its extracted copy in the staging folder. */
-    assets: { target: string; staged: string }[];
+    /** The archive stays available if a kept file disappears or needs repair during review. */
+    assets: {
+        target: string;
+        record: ArchiveRecord;
+        extracted: boolean;
+        verification: StagedAssetVerification | null;
+    }[];
     selection: UpstreamImportSelection;
     /** The live store's epoch and `writeCount()` when the prepare ended. */
     epoch: string;
@@ -180,7 +191,7 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * `UPSTREAM_TOO_MANY_STAGED`). The body is spooled to `save/.tmp/upstream-<uuid>/archive.bin` and
  * classified on this thread (`planUpstreamArchive`: the index and the names only), so a refused
  * archive (a Risu Account backup, a version-2 archive, no database) is a 400. Disk admission checks
- * the declared upload before spooling and indexed asset bytes before the worker starts (507).
+ * the declared upload before spooling and bytes to add or repair before the worker starts (507).
  * The rest runs in a worker (`importRunner.ts`, a heap-capped `worker_threads` thread; the event loop stays free): the
  * decode, the cold-storage reads, the conversion, the staged store and its validation, and the asset
  * extraction. The answer is NDJSON: `{ phase, done, total }` lines (coalesced to the latest while the
@@ -199,7 +210,8 @@ export function createUpstreamImportStaging(options: { ttlMs?: number } = {}) {
  * write count are checked again right before maintenance (412 and 409, the import handed back). Then,
  * under maintenance: the epoch, then `restoreValidated` (the safety snapshot, the extracted assets
  * linked where no file exists and a damaged content-named file repaired from a verified copy, the
- * epoch, `replaceAll`). Answers
+ * epoch, `replaceAll`). A file lost or damaged during review is extracted after a fresh space check.
+ * A 507 here can follow publication of earlier assets and still returns the token. Answers
  * `{ epoch, assetsWritten, assetsSkipped, selection }`; the folder is removed whatever happened, unless
  * the import was handed back. Shutdown (`staging.signal`) stops a commit before its install with a 503.
  *
@@ -291,11 +303,16 @@ export function registerUpstreamImportRoutes(
             },
             prepare: async (handle, _meta, signal) => {
                 const plan = await planUpstreamArchive(handle, savePath, signal);
-                await ensureFreeSpace(
-                    savePath,
-                    plan.assets.reduce((bytes, asset) => bytes + asset.record.length, 0),
-                    { statfs: arg.statfs },
-                );
+                let assetBytes = 0;
+                for (const asset of plan.assets) {
+                    signal.throwIfAborted();
+                    if ((await assetCopyDecision(asset.target)).action === "keep") {
+                        asset.keep = true;
+                    } else {
+                        assetBytes += asset.record.length;
+                    }
+                }
+                await ensureFreeSpace(savePath, assetBytes, { statfs: arg.statfs });
                 signal.throwIfAborted();
                 return plan;
             },
@@ -389,17 +406,20 @@ export function registerUpstreamImportRoutes(
                 yield line;
                 return;
             }
+            const { databaseReport, assetVerifications, report, selection } = settled.value;
             const token = signal.aborted
                 ? null
                 : staging.add({
                       staging: folder,
                       databaseFile: path.join(folder, STAGED_DATABASE_FILE),
-                      databaseReport: settled.value.databaseReport,
+                      databaseReport,
                       assets: plan.assets.map((asset, index) => ({
                           target: asset.target,
-                          staged: path.join(folder, STAGED_ASSETS_DIR, String(index)),
+                          record: asset.record,
+                          extracted: !asset.keep,
+                          verification: assetVerifications[index],
                       })),
-                      selection: settled.value.selection,
+                      selection,
                       epoch: store.epoch(),
                       writeCount: store.writeCount(),
                   });
@@ -411,8 +431,8 @@ export function registerUpstreamImportRoutes(
             keep();
             const line = ndjsonLine({
                 token,
-                report: settled.value.report,
-                selection: settled.value.selection,
+                report,
+                selection,
             } satisfies UpstreamImportPrepared);
             await finalize();
             yield line;
@@ -422,6 +442,37 @@ export function registerUpstreamImportRoutes(
             await run?.catch(() => {});
             await finalize();
         }
+    }
+
+    /** restoreValidated requests a copy only if the target needs it under the maintenance lock. */
+    function restoreAssets(taken: StagedUpstreamImport): RestoreAsset[] {
+        return taken.assets.map((asset, index) => ({
+            target: asset.target,
+            async stage() {
+                staging.signal.throwIfAborted();
+                const staged = path.join(taken.staging, STAGED_ASSETS_DIR, String(index));
+                if (asset.extracted) {
+                    // Install consumes this copy. A later 507 can still return the token for retry.
+                    asset.extracted = false;
+                    return { staged, verification: asset.verification };
+                }
+                await ensureFreeSpace(savePath, taken.databaseReport.size + asset.record.length, {
+                    statfs: arg.statfs,
+                });
+                const archive = await fs.open(path.join(taken.staging, ARCHIVE_FILE), "r");
+                try {
+                    const verification = await copyRecordToFile(
+                        archive,
+                        asset.record,
+                        staged,
+                        contentNameHash("assets/" + asset.record.name) !== null,
+                    );
+                    return { staged, verification };
+                } finally {
+                    await archive.close();
+                }
+            },
+        }));
     }
 
     /**
@@ -481,7 +532,7 @@ export function registerUpstreamImportRoutes(
         let handedBack = false;
         try {
             await verifyStagedFile(taken.databaseFile, taken.databaseReport, staging.signal);
-            // Already-staged assets are linked; remaining allocations are safety snapshot and install.
+            // Linked assets need no allocation. Recheck space for any late extraction under the lock.
             await ensureFreeSpace(
                 savePath,
                 (await liveDatabaseBytes(savePath)) + (await fs.stat(taken.databaseFile)).size,
@@ -506,7 +557,7 @@ export function registerUpstreamImportRoutes(
                     stagedFile: taken.databaseFile,
                     stagedReport: taken.databaseReport,
                     omittedRebuilds,
-                    assets: taken.assets.map((asset) => ({ target: asset.target, stage: async () => asset.staged })),
+                    assets: restoreAssets(taken),
                     signal: staging.signal,
                 });
             });

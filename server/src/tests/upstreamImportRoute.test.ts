@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -366,7 +367,7 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
 
         const prepared = await prepare(s);
         expect(prepared.report.missingAssets).toEqual([]);
-        // Nothing of the live data changed; the staged store and every asset wait in the staging folder.
+        // Only the missing profile needs an extracted copy. Both assets still count as present.
         expect(await s.readEpoch()).toBe(oldEpoch);
         expect(assetFiles(s)).toEqual(["joy.png"]);
         expect(await listBackups(s)).toEqual([]);
@@ -376,7 +377,7 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(folders).toHaveLength(1);
         const folder = path.join(tmpDir(s), folders[0]);
         expect(readdirSync(folder).sort()).toEqual(["archive.bin", "assets", "resources.sqlite"]);
-        expect(readdirSync(path.join(folder, "assets")).sort()).toEqual(["0", "1"]);
+        expect(readdirSync(path.join(folder, "assets"))).toEqual(["0"]);
         expect(lifecycle(s, "import")).toEqual([]);
 
         const res = await commitRequest(s, { token: prepared.token });
@@ -476,6 +477,77 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(staged(s)).toHaveLength(MAX_UPSTREAM_STAGED);
         expect((await cancelRequest(s, prepared.token)).status).toBe(204);
         expect(s.context.upstreamStaging.full).toBe(false);
+    });
+
+    it("charges and extracts only missing assets, then recovers a file removed during review", async () => {
+        let free = Number.MAX_SAFE_INTEGER;
+        const s = await server({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
+        await writeAsset(s, "assets/3f2a9c.png", "existing");
+        free = diskNeeded(JOY.length);
+        const { token, report } = await prepare(s);
+        expect(report.missingAssets).toEqual([]);
+        const folder = path.join(tmpDir(s), staged(s)[0]);
+        expect(readdirSync(path.join(folder, "assets"))).toEqual(["1"]);
+        rmSync(path.join(assetDir(s), "3f2a9c.png"));
+        free = Number.MAX_SAFE_INTEGER;
+        const committed = await commitRequest(s, { token });
+        expect(await committed.json()).toMatchObject({ assetsWritten: 2, assetsSkipped: 0 });
+        expect(readFileSync(path.join(assetDir(s), "3f2a9c.png"))).toEqual(PROFILE);
+        expect(readFileSync(path.join(assetDir(s), "joy.png"))).toEqual(JOY);
+    });
+
+    it("reuses copied asset digests unless the staged file changed during review", async () => {
+        const s = await server();
+        const names = ["repair", "changed", "keep", "recover"].map(
+            (text) => createHash("sha256").update(text).digest("hex") + ".png",
+        );
+        for (const [i, name] of names.entries()) {
+            await writeAsset(s, "assets/" + name, ["damaged", "damaged", "keep", "recover"][i]);
+        }
+        const { token } = await prepare(
+            s,
+            upstreamArchive([
+                [names[0], "repair"],
+                [names[1], "changed"],
+                [names[2], "keep"],
+                [names[3], "recover"],
+            ]),
+        );
+        const dir = path.join(tmpDir(s), staged(s)[0], "assets");
+        expect(readdirSync(dir).sort()).toEqual(["0", "1", "2", "3"]);
+        writeFileSync(path.join(dir, "3"), "modified after prepare");
+        writeFileSync(path.join(assetDir(s), names[3]), "damaged during review");
+        const opened = vi.spyOn(fs, "open");
+        const committed = await commitRequest(s, { token });
+        expect(await committed.json()).toMatchObject({ assetsWritten: 4, assetsSkipped: 2 });
+        expect(readFileSync(path.join(assetDir(s), names[3]), "utf8")).toBe("recover");
+        expect(readFileSync(path.join(assetDir(s), names[0]), "utf8")).toBe("repair");
+        expect(readFileSync(path.join(assetDir(s), names[1]), "utf8")).toBe("damaged");
+        const reads = opened.mock.calls.filter(
+            ([file, flags]) => path.dirname(String(file)) === dir && flags !== "r+" && flags !== "wx",
+        );
+        expect(reads.map(([file]) => path.basename(String(file)))).toEqual(["3"]);
+    });
+
+    it("rechecks space before extracting a newly missing file and preserves a retryable stage", async () => {
+        const disk = vi.fn(async () => diskWithFree(Number.MAX_SAFE_INTEGER));
+        const s = await server({ assetLifecycle: { statfs: disk } });
+        await writeAsset(s, "assets/joy.png", "existing");
+        const { token } = await prepare(s);
+        rmSync(path.join(assetDir(s), "joy.png"));
+        const bytes = s.context.upstreamStaging.get(token)!.databaseReport.size;
+        const free = diskNeeded(bytes + JOY.length) - 1;
+        disk.mockResolvedValueOnce(diskWithFree(Number.MAX_SAFE_INTEGER)).mockResolvedValueOnce(diskWithFree(free));
+        const refused = await commitRequest(s, { token });
+        expect(refused.status).toBe(507);
+        expect(await refused.json()).toMatchObject({ needed: free + 1, free });
+        expect(s.context.upstreamStaging.get(token)).not.toBeNull();
+        // Even a copy consumed by the first attempt can be recovered on retry.
+        rmSync(path.join(assetDir(s), "3f2a9c.png"), { force: true });
+        const retried = await commitRequest(s, { token });
+        expect(retried.status).toBe(200);
+        expect(readFileSync(path.join(assetDir(s), "3f2a9c.png"))).toEqual(PROFILE);
+        expect(readFileSync(path.join(assetDir(s), "joy.png"))).toEqual(JOY);
     });
 
     it.each(["declared upload", "undeclared indexed assets", "space lost after spooling"])(

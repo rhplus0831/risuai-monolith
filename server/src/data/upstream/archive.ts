@@ -67,7 +67,13 @@ export type UpstreamColdEntry = { key: string; records: ArchiveRecord[] };
 export type UpstreamArchivePlan = {
     database: ArchiveRecord;
     /** Every other record, stored as `assets/<name>`; `target` is its file under `save/assets`. */
-    assets: { record: ArchiveRecord; key: string; target: string }[];
+    assets: {
+        record: ArchiveRecord;
+        key: string;
+        target: string;
+        /** The route found a usable target. Commit checks it again under maintenance. */
+        keep?: true;
+    }[];
     /** Cold-storage payloads by their key (the UUID as written, which the database's pointers name). */
     cold: UpstreamColdEntry[];
     ignored: UpstreamIgnoredRecord[];

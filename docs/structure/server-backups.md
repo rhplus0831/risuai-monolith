@@ -140,8 +140,9 @@ for cancellation checks and staging cleanup.
 - Export prepare returns 409 with `UPSTREAM_EXPORT_TOO_MANY_STAGED` as its error text when waiting exports and running
   prepares fill all four slots. If another prepare leaves too little of the shared worker heap budget, the 409 has code
   `UPSTREAM_EXPORT_PREPARATION_BUSY` and asks the user to retry when the other backup finishes preparing.
-- Import prepare checks the disk reserve before spooling declared uploads and before worker extraction of indexed assets
-  (507 on shortage); commit rechecks installation space.
+- Import prepare checks the disk reserve before spooling a declared upload and extracts only assets to add or repair.
+  Commit rechecks the targets under maintenance. If a kept file needs replacement, it checks space for the extra copy
+  and extracts it from the upload. A 507 at this point can follow publication of earlier assets.
 - Import prepare batches writes in a disposable build store with `synchronous=NORMAL` before `stageValidatedSnapshot`
   (`importStage.ts`). For archived groups and their order, see [archived groups](characters-modules.md#archived-groups).
 - Import reports changes for review; the commit's recheck, its 412 and `409 changedSinceReview`, and when the import is

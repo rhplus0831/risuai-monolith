@@ -615,7 +615,7 @@ export function registerBackupRoutes(
 /** One asset of an import: its file under `save/assets`, and how to get its staged copy (removed after placing). */
 export type RestoreAsset = {
     target: string;
-    stage(): Promise<string | { staged: string; verification: StagedAssetVerification | null }>;
+    stage(): Promise<{ staged: string; verification: StagedAssetVerification | null }>;
 };
 
 /** Reuse the copy's digest only for the same unmodified file, including after an upstream review. */
@@ -637,7 +637,7 @@ async function verifyAssetCopy(staged: string, copy: StagedAssetVerification | n
 }
 
 /** Only a damaged content-named file is repaired; every other existing path, including a directory, is kept. */
-async function assetCopyDecision(target: string): Promise<{
+export async function assetCopyDecision(target: string): Promise<{
     action: "add" | "repair" | "keep";
     expectedHex: string | null;
 }> {
@@ -685,8 +685,7 @@ export async function restoreValidated(arg: {
             skipped += 1;
             continue;
         }
-        const copy = await asset.stage();
-        const { staged, verification: digest } = typeof copy === "string" ? { staged: copy, verification: null } : copy;
+        const { staged, verification: digest } = await asset.stage();
         try {
             const verification = expectedHex === null ? null : await verifyAssetCopy(staged, digest);
             if (action === "repair" && verification?.hashHex !== expectedHex) {
