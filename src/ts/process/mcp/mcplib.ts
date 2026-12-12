@@ -10,7 +10,7 @@ import { ensureAuth } from "../../storage/serverAuth";
 
 /**
  * Remote MCP JSON-RPC over streamable HTTP or legacy SSE, with OAuth, sessions, and paginated
- * prompt/tool lists. Events are framed by `shared/mcp/sse.ts`, as in `server/src/mcp/client.ts`.
+ * tool lists. Events are framed by `shared/mcp/sse.ts`, as in `server/src/mcp/client.ts`.
  * An initialize response's `Mcp-Session-Id` is taken from either JSON or event-stream responses.
  * Requests accept caller cancellation and use the server client's five-minute request timeout.
  * Retirement and waiter cleanup are governed by `closed`, `destroy`, and `waitFor`.
@@ -53,18 +53,6 @@ function waitWithSignal<T>(work: Promise<T>, signal?: AbortSignal, onAbort?: () 
 }
 
 export { type MCPTool, MCPToolHandler, type RPCToolCallContent };
-
-export type MCPPrompt = {
-    name: string; // Unique identifier for the prompt
-    description?: string; // Human-readable description
-    arguments?: {
-        // Optional list of arguments
-        name: string; // Argument identifier
-        description?: string; // Argument description
-        required?: boolean; // Whether argument is required
-    }[];
-    url?: string;
-};
 
 export type JsonRPC = {
     jsonrpc: "2.0";
@@ -113,12 +101,6 @@ export class MCPClient {
         stream: ReadableStream;
         abortController?: AbortController;
     }[] = [];
-    /** No app caller uses this transport; its in-flight callbacks bypass retirement and SSE cleanup. */
-    customTransport?: {
-        send: (message: JsonRPC) => void | Promise<void>;
-        addListener: (callback: (message: JsonRPC) => void | Promise<void>) => void;
-        removeListener: (callback: (message: JsonRPC) => void | Promise<void>) => void;
-    };
     /**
      * Set by `destroy()`: the client starts no request, handshake, login step, or stream reader.
      * Late HTTP/SSE answers, lists, and tokens are refused by `assertOpen` with
@@ -148,13 +130,7 @@ export class MCPClient {
         instructions?: string;
     };
     private toolsListed = false;
-    cached: {
-        prompts?: MCPPrompt[];
-        tools?: MCPTool[];
-    } = {
-        prompts: [],
-        tools: [],
-    };
+    cached: { tools: MCPTool[] } = { tools: [] };
     /** `src/ts/process/mcp/mcp.ts` installs this hook to write `authRefreshes` under the original MCP identifier. */
     registerRefreshToken:
         ((arg: { clientId: string; clientSecret: string; refreshToken: string; tokenUrl: string }) => void) | null =
@@ -172,16 +148,8 @@ export class MCPClient {
           >)
         | null = null;
 
-    constructor(
-        url: string,
-        arg: {
-            accessToken?: string;
-        } = {},
-    ) {
+    constructor(url: string) {
         this.url = url;
-        if (arg.accessToken) {
-            this.accessToken = arg.accessToken;
-        }
     }
 
     /**
@@ -424,35 +392,6 @@ export class MCPClient {
         }, MCP_REQUEST_TIMEOUT_MS);
         let responseWaiter: ReturnType<MCPClient["waitFor"]> | null = null;
         try {
-            const transport = this.customTransport;
-            if (transport) {
-                return await new Promise<RPCRequestResult>((resolve, reject) => {
-                    const cleanup = () => {
-                        abortController.signal.removeEventListener("abort", aborted);
-                        transport.removeListener(listener);
-                    };
-                    const aborted = () => {
-                        cleanup();
-                        reject(abortController.signal.reason);
-                    };
-                    const listener = (message: JsonRPC) => {
-                        if (message.id === body.id) {
-                            cleanup();
-                            resolve({ rpc: message, http: { status: 200, headers: {} } });
-                        }
-                    };
-                    abortController.signal.addEventListener("abort", aborted, { once: true });
-                    Promise.resolve(transport.addListener(listener))
-                        .then(() => {
-                            throwIfCancelled();
-                            return transport.send(body as JsonRPC);
-                        })
-                        .catch((error) => {
-                            cleanup();
-                            reject(error);
-                        });
-                });
-            }
             const requestParams = {
                 body: JSON.stringify(body),
                 method: "POST",
@@ -998,22 +937,6 @@ export class MCPClient {
         this.accessToken = tokenData.access_token;
     }
 
-    async getPromptList(): Promise<MCPPrompt[]> {
-        await this.checkHandshake();
-        this.assertOpen();
-        if (!this.serverInfo.capabilities?.prompts) {
-            return [];
-        }
-        if (this.cached.prompts.length > 0) {
-            return this.cached.prompts;
-        }
-        const prompts = await this.listEntries<MCPPrompt>("prompts");
-        this.assertOpen();
-        this.cached.prompts = prompts;
-
-        return prompts;
-    }
-
     private invalidateTools() {
         this.cached.tools = [];
         this.toolsListed = false;
@@ -1030,7 +953,7 @@ export class MCPClient {
         if (this.toolsListed) {
             return cached;
         }
-        const tools = await this.listEntries<MCPTool>("tools", signal);
+        const tools = await this.listTools(signal);
         signal?.throwIfAborted();
         this.assertOpen();
         // A reset or list change replaces the array while a page is in flight.
@@ -1042,33 +965,28 @@ export class MCPClient {
         return tools;
     }
 
-    private async listEntries<T>(kind: "prompts" | "tools", signal?: AbortSignal): Promise<T[]> {
-        const entries: T[] = [];
+    private async listTools(signal?: AbortSignal): Promise<MCPTool[]> {
+        const entries: MCPTool[] = [];
         const seen = new Set<string>();
         const encoder = new TextEncoder();
-        const listName = kind === "tools" ? "tool list" : "prompt list";
         let bytes = 0;
         let cursor: string | undefined;
 
         for (let page = 0; page < MAX_LIST_PAGES; page++) {
-            const response = await this.request(`${kind}/list`, cursor ? { cursor } : {}, { signal });
-            const listed = response.rpc?.result?.[kind];
+            const response = await this.request("tools/list", cursor ? { cursor } : {}, { signal });
+            const listed = response.rpc?.result?.tools;
             if (
-                kind === "tools" &&
-                (response.rpc?.error ||
-                    response.http.status < 200 ||
-                    response.http.status > 299 ||
-                    !Array.isArray(listed))
+                response.rpc?.error ||
+                response.http.status < 200 ||
+                response.http.status > 299 ||
+                !Array.isArray(listed)
             ) {
                 throw new Error("Failed to list MCP tools");
-            }
-            if (!listed) {
-                return entries;
             }
             for (const entry of listed) {
                 bytes += encoder.encode(JSON.stringify(entry)).byteLength;
                 if (entries.length >= MAX_LIST_ENTRIES || bytes > MAX_LIST_BYTES) {
-                    throw new Error(`The MCP server's ${listName} is too large`);
+                    throw new Error("The MCP server's tool list is too large");
                 }
                 entries.push(entry);
             }
@@ -1077,12 +995,12 @@ export class MCPClient {
                 return entries;
             }
             if (seen.has(next)) {
-                throw new Error(`The MCP server's ${listName} repeats a cursor`);
+                throw new Error("The MCP server's tool list repeats a cursor");
             }
             seen.add(next);
             cursor = next;
         }
-        throw new Error(`The MCP server's ${listName} has too many pages`);
+        throw new Error("The MCP server's tool list has too many pages");
     }
 
     async callTool(
@@ -1144,12 +1062,12 @@ export class MCPClient {
      * Retires the client (the registry dropped it): it starts nothing afterwards, and requests, logins,
      * and lists it started refuse their late answers. Pending SSE answers settle, and running readers
      * are cancelled and released. Requests already sent are not generally aborted, so an in-flight
-     * refresh may still spend the stored token. The custom transport is not fenced.
+     * refresh may still spend the stored token.
      */
     destroy() {
         if (this.closed) return;
         this.closed = true;
-        if (this.initialized && this.sessionId && !this.legacy && !this.customTransport) {
+        if (this.initialized && this.sessionId && !this.legacy) {
             void this.releaseSession().catch(() => {});
         }
         this.oauthAttempt?.abort(new Error("The MCP client was closed"));

@@ -164,8 +164,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   Earlier listings cannot refill it. The server shares pending listings until the last caller leaves (`getToolList` in
   `client.ts`).
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
-  repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
-  normalized tool descriptors after dropping invalid entries.
+  repeated cursor. `mcplib.ts` `listTools` measures raw tool entries. The server's `getToolList` measures normalized
+  tool descriptors after dropping invalid entries.
 - Tab RisuAccess writes use the mutation modules shared with [plugin writes](plugin-data-access.md#invariants). Job
   writes use the shared validation and a revision-checked resource batch in `createInternalMcps`. Both hosts return
   `Error:` for a refused value and leave the record untouched.

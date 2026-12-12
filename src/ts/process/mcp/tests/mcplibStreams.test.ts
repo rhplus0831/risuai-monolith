@@ -111,7 +111,8 @@ import { MCPClient, type RPCRequestResult } from "../mcplib";
 import { setDebugLogEnabled } from "../../../diagnostics/debugLog";
 const clients: MCPClient[] = [];
 function newClient(token?: string) {
-    const client = new MCPClient("http://mcp.test/mcp", { accessToken: token });
+    const client = new MCPClient("http://mcp.test/mcp");
+    if (token) client.accessToken = token;
     clients.push(client);
     return client;
 }

@@ -35,7 +35,6 @@ import { parseSseEvent, resolveSseEndpoint, SseFramer } from "../../../shared/mc
  * check the original store epoch and grant, while access-token publication stays fenced.
  * Over streamable HTTP only, a 404 with a session or a 401 with a token resets the session and
  * retries at most once; the tab can retry again when concurrent work restores a session or token.
- * Prompts, the custom transport, and `debug` are not ported (no server caller).
  */
 
 export const MCP_REQUEST_TIMEOUT_MS = 5 * 60_000;

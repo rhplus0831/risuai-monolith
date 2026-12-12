@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchNative, openURL } from "src/ts/globalApi.svelte";
 import { ensureAuth } from "src/ts/storage/serverAuth";
-import type { MCPPrompt, MCPTool } from "../mcplib";
+import type { MCPTool } from "../mcplib";
 
 // The tab's remote MCP client (`src/ts/process/mcp/mcplib.ts` `MCPClient`) over a fake
 // `fetchNative` (no network). Its event stream framed by `shared/mcp/sse.ts` (CRLF, CR, and
@@ -538,26 +538,20 @@ describe("MCPClient tool listing", () => {
     });
 });
 
-describe.each(["tools", "prompts"] as const)("MCPClient %s pagination limits", (kind) => {
-    type Page = { entries: (MCPTool | MCPPrompt)[]; nextCursor?: string };
-    const listName = kind === "tools" ? "tool list" : "prompt list";
-    const entry =
-        kind === "tools"
-            ? { name: "entry", description: "", inputSchema: { type: "object" } }
-            : { name: "entry", description: "", arguments: [{ name: "input" }] };
+describe("MCPClient tool pagination limits", () => {
+    type Page = { entries: MCPTool[]; nextCursor?: string };
+    const entry = { name: "entry", description: "", inputSchema: { type: "object" } };
 
     function servePages(pages: Page[]) {
         const cursors: (string | undefined)[] = [];
         server.handle = (call) => {
             if (call.body.id === undefined) return reply({ status: 202 });
-            if (call.body.method === "initialize") {
-                return rpcJson(call, { ...INFO, capabilities: { [kind]: {} } });
-            }
-            expect(call.body.method).toBe(`${kind}/list`);
+            if (call.body.method === "initialize") return rpcJson(call, INFO);
+            expect(call.body.method).toBe("tools/list");
             const page = pages[cursors.length];
             cursors.push(call.body.params?.cursor);
             if (!page) throw new Error("Unexpected extra listing page");
-            return rpcJson(call, { [kind]: page.entries, nextCursor: page.nextCursor });
+            return rpcJson(call, { tools: page.entries, nextCursor: page.nextCursor });
         };
         return cursors;
     }
@@ -569,20 +563,17 @@ describe.each(["tools", "prompts"] as const)("MCPClient %s pagination limits", (
         recoveryPages: Page[],
     ) {
         const client = await newClient();
-        const list = () => (kind === "tools" ? client.getToolList() : client.getPromptList());
         try {
             const cursors = servePages(pages);
-            await expect(list().then((entries) => entries.length)).rejects.toThrow(
-                `The MCP server's ${listName} ${error}`,
-            );
+            await expect(client.getToolList()).rejects.toThrow(`The MCP server's tool list ${error}`);
             expect(cursors).toEqual(expectedCursors);
 
             const retryCursors = servePages(recoveryPages);
             const expectedRetry = [undefined, ...recoveryPages.slice(0, -1).map((page) => page.nextCursor)];
             const complete = recoveryPages.flatMap((page) => page.entries);
-            expect(await list()).toEqual(complete);
+            expect(await client.getToolList()).toEqual(complete);
             expect(retryCursors).toEqual(expectedRetry);
-            expect(await list()).toEqual(complete);
+            expect(await client.getToolList()).toEqual(complete);
             expect(retryCursors).toEqual(expectedRetry);
         } finally {
             client.destroy();
@@ -836,14 +827,18 @@ async function checkpoint(predicate: () => boolean) {
 }
 
 describe("caller cancellation and deadlines", () => {
+    function waitForAbort({ signal }: Call): Promise<never> {
+        if (!signal) throw new Error("Expected an abortable request");
+        return new Promise((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+    }
+
     it("aborts discovery before headers with the caller reason and installs no handshake", async () => {
         const client = await newClient();
         const controller = new AbortController();
         const reason = new Error("discovery cancelled");
-        server.handle = (call) =>
-            new Promise((_, reject) =>
-                call.signal!.addEventListener("abort", () => reject(call.signal!.reason), { once: true }),
-            );
+        server.handle = waitForAbort;
         const answer = client.getToolList(undefined, controller.signal);
         let failure: unknown;
         const settled = answer.catch((error) => {
@@ -869,10 +864,7 @@ describe("caller cancellation and deadlines", () => {
         const controller = new AbortController();
         const reason = new Error("tool cancelled");
         const removed = vi.spyOn(controller.signal, "removeEventListener");
-        server.handle = (call) =>
-            new Promise((_, reject) =>
-                call.signal!.addEventListener("abort", () => reject(call.signal!.reason), { once: true }),
-            );
+        server.handle = waitForAbort;
         let failure: unknown;
         const call = client.callTool("echo", {}, undefined, controller.signal).catch((error) => {
             failure = error;
@@ -930,31 +922,25 @@ describe("caller cancellation and deadlines", () => {
         }
     });
 
-    it("times out a custom transport at five minutes and removes its listener and timer", async () => {
+    it("aborts a POST waiting for headers at five minutes and removes the caller listener and timer", async () => {
         const client = await newClient();
         vi.useFakeTimers();
-        const listeners = new Set<(message: import("../mcplib").JsonRPC) => void>();
-        const sent: unknown[] = [];
-        client.customTransport = {
-            addListener: (listener) => {
-                listeners.add(listener);
-            },
-            removeListener: (listener) => {
-                listeners.delete(listener);
-            },
-            send: async (message) => {
-                sent.push(message);
-            },
-        };
+        const controller = new AbortController();
+        const added = vi.spyOn(controller.signal, "addEventListener");
+        const removed = vi.spyOn(controller.signal, "removeEventListener");
+        server.handle = waitForAbort;
         try {
-            const request = client.request("silent");
+            const request = client.request("tools/list", {}, { signal: controller.signal });
             const rejected = expect(request).rejects.toThrow("The MCP request timed out");
-            await checkpoint(() => sent.length === 1);
+            await checkpoint(() => calls.length === 1);
+            expect(calls[0].method).toBe("POST");
             await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
-            expect(listeners.size).toBe(1);
+            expect(calls[0].signal?.aborted).toBe(false);
+            expect(removed).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(1);
+            expect(calls[0].signal?.aborted).toBe(true);
             await rejected;
-            expect(listeners.size).toBe(0);
+            expect(removed).toHaveBeenCalledWith("abort", added.mock.calls[0][1]);
             expect(vi.getTimerCount()).toBe(0);
         } finally {
             client.destroy();
