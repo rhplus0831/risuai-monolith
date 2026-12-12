@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, mutationSync, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, refK, SAVE_DEBOUNCE_MS, warmMutationGraph } from "./mutationStoresHarness";
+import type { StoreBackedServer } from "./storeBackedServer";
 
 // `beginMutationScope` and `flushResources({ scope })` (`resourceSync.svelte.ts`). The scope is a
 // time window: the flush reports every key a conflict discarded since the scope began, whether the
@@ -8,14 +9,13 @@ import { bootMutations, mutationSync, refK, warmMutationGraph } from "./mutation
 // `flushResources` reports only the discards since its own call.
 
 const { server, alerts } = vi.hoisted(() => ({
-    server: { current: null as any },
+    server: { current: null as StoreBackedServer | null },
     alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
 }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../serverAuth", async () =>
+    (await import("./serverAuthMock")).createServerAuthMockForFetch((path, init) => server.current!.fetch(path, init)),
+);
 vi.mock("../../alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -49,7 +49,7 @@ beforeAll(() => warmMutationGraph(), 60_000);
 beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("location", { reload: vi.fn() });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -67,7 +67,7 @@ afterEach(() => {
 });
 
 /** Another tab writes the `ui` record, so the next local `ui` save conflicts. */
-function remoteThemeEdit(fake: any, theme: string) {
+function remoteThemeEdit(fake: StoreBackedServer, theme: string) {
     fake.set("ui", "main", { ...fake.record("ui", "main")!.data, theme });
 }
 
@@ -78,8 +78,8 @@ describe("beginMutationScope", () => {
         remoteThemeEdit(fake, "remote");
         collectionStore.updateSettings({ theme: "local" });
         // The debounced cycle runs, conflicts, and reloads the record before anyone flushes.
-        await vi.advanceTimersByTimeAsync(600);
-        await vi.waitFor(() => expect(settings.ui.theme).toBe("remote"));
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(settings.ui.theme).toBe("remote");
         expect((await sync.flushResources()).discarded).toEqual([]);
         expect((await sync.flushResources({ scope })).discarded).toEqual(["ui/main"]);
         expect(fake.record("ui", "main")!.data.theme).toBe("remote");
@@ -116,8 +116,8 @@ describe("beginMutationScope", () => {
         ]);
         // A bulk removal needs the current revision: it conflicts and is discarded by the reload.
         chat.removeMessages(refK, ["b", "c"]);
-        await vi.advanceTimersByTimeAsync(600);
-        await vi.waitFor(() => expect((characterList()[0] as any).chats[0].note).toBe("remote"));
+        await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
+        expect(characterList()[0].chats[0].note).toBe("remote");
         expect((await sync.flushResources()).discarded).toEqual([]);
         expect((await sync.flushResources({ scope })).discarded).toEqual(["chats/c/k"]);
         expect(fake.texts("c", "k")).toEqual(["A", "B", "C"]);
