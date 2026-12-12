@@ -63,12 +63,7 @@ registerCBS({
  * Every nested argument is checked, including bodies the evaluator might suppress. Callback output is not
  * scanned again by the evaluator; recursive field callbacks are the exception and are checked separately.
  */
-export function isCbsHistoryFree(
-    text: string,
-    host: CbsHistoryHost,
-    arg: CbsParseArg = {},
-    _hasNewer = false,
-): boolean {
+export function isCbsHistoryFree(text: string, host: CbsHistoryHost, arg: CbsParseArg = {}): boolean {
     if (!text.includes("{{") && !text.includes("{#") && !/<(user|char|bot)>/i.test(text)) return true;
     let remaining = 200_000;
     const visiting = new Set<string>();

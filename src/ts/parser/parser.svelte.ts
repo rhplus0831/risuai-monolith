@@ -2119,16 +2119,14 @@ function parseClientCbs(evaluator: ClientCbsEvaluator, text: string, arg: Client
 /** Uses the same bound preset, persona, character and chat reads as the eventual display parse. */
 export function isDisplayCbsHistoryFree(text: string, arg: ClientCbsParseArg = {}): boolean {
     if (isCbsPlainText(text)) return true;
-    const ref = arg.chatRef ?? untrack(() => currentChatRef());
-    const hasNewer = !!chatWindow(ref)?.hasNewer;
     return withParseOwner(arg, () => {
         if (arg.chatRef) {
             const ids = chatDisplayIds(arg.chatRef);
             if (ids.presetId && ids.modelPresetId && ids.personaId) {
-                return isCbsHistoryFree(text, scopedCbsEvaluator(ids).host, sharedParseArg(arg), hasNewer);
+                return isCbsHistoryFree(text, scopedCbsEvaluator(ids).host, sharedParseArg(arg));
             }
         }
-        return isCbsHistoryFree(text, clientCbsEvaluator().host, sharedParseArg(arg), hasNewer);
+        return isCbsHistoryFree(text, clientCbsEvaluator().host, sharedParseArg(arg));
     });
 }
 

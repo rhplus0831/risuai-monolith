@@ -213,6 +213,12 @@ test("window offsets and older-page prepends preserve whole-chat indices and see
     expect(fixture.fullReads()).toBe(0);
 });
 
+test("proving scalar calls does not subscribe to transcript windows", () => {
+    const read = vi.spyOn(chatStore, "chatWindow");
+    expect(isDisplayCbsHistoryFree("{{chatindex}} {{user}} {{lastmessageid}}", { chatRef: windowRef })).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+});
+
 test("the history proof admits scalars and safe nested arguments but rejects transcript readers and runtime-built calls", () => {
     for (const source of [
         "ordinary text",
