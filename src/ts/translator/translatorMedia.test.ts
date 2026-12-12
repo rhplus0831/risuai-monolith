@@ -368,6 +368,22 @@ describe("translateHTML media regressions", () => {
 });
 
 describe("translate memory cache ownership", () => {
+    it.each([false, true])(
+        "uses the typed language for reverse Google translation (experimental fallback=%s)",
+        async (experimental) => {
+            media.translatorType = "google";
+            media.useExperimentalGoogleTranslator = experimental;
+            if (experimental) deps.globalFetch.mockResolvedValueOnce({ ok: false, status: 429 });
+
+            const input = experimental ? "안녕" : "반가워요";
+            await expect(translate(input, true)).resolves.toBe(`EN:${input}`);
+            const params = new URL(deps.fetch.mock.calls[0][0]).searchParams;
+            expect([params.get("sl"), params.get("tl")]).toEqual(["ko", "en"]);
+            await expect(translate(`EN:${input}`, false)).resolves.toBe(input);
+            expect(deps.fetch).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it("does not return or cache an experimental Google error page when the direct fallback also fails", async () => {
         media.translatorType = "google";
         media.useExperimentalGoogleTranslator = true;

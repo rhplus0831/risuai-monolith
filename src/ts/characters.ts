@@ -383,7 +383,8 @@ export async function exportChat(target: string | ChatRef) {
         // The exported chat's persona name and render context, read now: it need not be the selected
         // chat, and the selection can change during the awaits below.
         const userName = getUserName(ref);
-        const transform = doTranslate ? captureTransform(-1, { chatRef: ref }) : null;
+        // Before its first save the chat has no server transform, but still owns the translation.
+        const translation = doTranslate ? (captureTransform(-1, { chatRef: ref }) ?? { chatRef: ref }) : null;
         const date = new Date().toJSON();
         // Avoid masking parts of longer words while still matching names next to Korean particles.
         const hiddenName =
@@ -396,8 +397,8 @@ export async function exportChat(target: string | ChatRef) {
         const htmlChatParse = async (v: string) => {
             v = parseMarkdownSafe(v);
 
-            if (doTranslate) {
-                v = await translateHTML(v, false, "", -1, false, transform);
+            if (translation) {
+                v = await translateHTML(v, false, "", -1, false, translation);
             }
 
             return sanitizeExportHtml(hiddenName ? maskHtmlPersona(v, hiddenName) : v);

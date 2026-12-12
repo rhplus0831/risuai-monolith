@@ -132,8 +132,11 @@
 - `ChatBody` leaves rendered-path streaming text untranslated. See `markParsing` for the order of `ParseMarkdown`,
   `translateHTML` and `postTranslationParse`, including `legacyTranslation`, `translateBeforeHTMLFormatting`, and the
   `autoTranslateCachedOnly` probe. Automatic cache-only renders use a cached LLM result or return the input, even if a
-  producer is in flight. A user-controlled translation can still run the provider. `exportChat` uses parsed text and the
-  exported chat's captured transform.
+  producer is in flight. A user-controlled translation can still run the provider.
+- `exportChat` passes the exported chat's captured transform with its parsed text. Combined paragraphs run `editdisplay`
+  on the chat owner. An export without a server transform passes the chat reference alone and skips that server stage.
+  In both cases `renderedLLMContext` uses the exported chat's translator preset, card note and
+  [display ids](chat-metadata.md#chat-binding) for LLM requests.
 - See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
   `translation`, then go through Markdown before `edittrans`.
 - The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See
@@ -222,7 +225,9 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 
 ### Input translation
 
-See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer and `createInputTranslation` wiring.
+See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer and `createInputTranslation` wiring. When
+typing in the translation box, the direct Google request takes its source from the translation language, including on
+experimental fallback. Forward requests to that endpoint use `translatorInputLanguage`.
 
 ## State
 
@@ -239,8 +244,9 @@ See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer a
   `chatTranslationSummary`; the tab can read and edit them before the transcript loads. See
   `readChatTranslationSettings` for defaults. Legacy global `autoTranslate` and `htmlTranslation` are dropped flat
   fields in `shared/sections.ts`.
-- The server resolves the translated chat's preset. The tab resolves the selected chat's unless its caller requests the
-  global preset (`globalPreset` in the playground). Both use `resolveTranslatorPreset` for missing-preset fallback.
+- The server and rendered tab translations resolve the translated chat's preset. Other tab calls default to the selected
+  chat's preset unless the caller requests the global preset (`globalPreset` in the playground). Both runtimes use
+  `resolveTranslatorPreset` for missing-preset fallback.
 - See `initialChatTranslation` and `importedChatTranslation` for new and imported chat policy. Copies and branches keep
   the chat's fields.
 - The provider type, languages and LLM target are part of `memoryTranslateMedia`. The DeepL and DeepLX options

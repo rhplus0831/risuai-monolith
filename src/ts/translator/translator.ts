@@ -16,12 +16,12 @@ import {
     activeModelPreset,
     readPresetFieldOf,
 } from "../storage/settingsViews.svelte";
-import type { ChatContextIds } from "../storage/chatBinding.svelte";
+import { chatDisplayIds, type ChatContextIds } from "../storage/chatBinding.svelte";
 import { currentChatRef, type ChatRef } from "../storage/chatStore.svelte";
 import { get } from "svelte/store";
 import { type customscript } from "../storage/database.svelte";
 import type { TranslatorPreset } from "./presets";
-import { currentTranslatorPreset, globalTranslatorPreset } from "./chatTranslation.svelte";
+import { chatTranslatorPreset, currentTranslatorPreset, globalTranslatorPreset } from "./chatTranslation.svelte";
 import type { TranslatorStep } from "../../../shared/settings.ts";
 import {
     EmptyTranslationError,
@@ -170,7 +170,7 @@ function translateWithSlot(
 }
 
 /**
- * The translator preset the tab translates with: the selected chat's own, else the global selection
+ * The tab's default translator preset: the selected chat's own, else the global selection
  * (`resolveTranslatorPreset`).
  */
 export function getCurrentTranslatorPreset(): TranslatorPreset {
@@ -328,6 +328,8 @@ async function translateShared(
 
 /**
  * Provider configuration is read once per call, unless the caller supplies its producer's snapshot.
+ * With `reverse`, `from` and `target` give the source and destination in that order. The forward
+ * composer direction swaps them and the direct Google endpoint uses its configured source.
  * Captures one detached preset, translator note and prompt/model/persona request ids for all chunks,
  * so switching chats or deleting a preset cannot change their note, preset or request identity.
  * Send Text As-Is bypasses `shared/translation/pipeline.ts`'s line protection; its pipeline result
@@ -357,12 +359,12 @@ export async function runTranslator(
     const provider = exarg?.provider ?? memoryTranslationContext().provider;
     const arg = {
         from: reverse ? from : target,
-
         to: reverse ? target : from,
-
+        // Only forward requests to the direct Google endpoint use the configured source or auto-detect.
+        googleSource: reverse ? from : provider.translatorInputLanguage,
         host: "translate.googleapis.com",
 
-        translatorNote: resolveTranslatorNote(exarg?.translatorNote),
+        translatorNote: exarg?.translatorNote ?? translatorNote(),
         signal: exarg?.signal,
         provider,
 
@@ -517,6 +519,7 @@ async function translateMain(
     arg: {
         from: string;
         to: string;
+        googleSource: string;
         host: string;
         translatorNote?: string;
         signal?: AbortSignal;
@@ -646,7 +649,7 @@ async function translateMain(
     }
 
     const url =
-        `https://${arg.host}/translate_a/single?client=gtx&dt=t&sl=${provider.translatorInputLanguage}&tl=${arg.to}&q=` +
+        `https://${arg.host}/translate_a/single?client=gtx&dt=t&sl=${arg.googleSource}&tl=${arg.to}&q=` +
         encodeURIComponent(text);
 
     const f = await fetchTranslationProvider(url, {
@@ -752,9 +755,10 @@ export async function translateHTML(
     chatID: number,
     regenerate = false,
     /**
-     * A render's previously captured transform (`ChatBody`); null skips the script stage for lack of context.
+     * A render's captured transform, or just the chat of an export without a server revision.
+     * A chat alone or null skips the server script stage.
      */
-    capturedTransform?: CapturedTransform | null,
+    capturedTransform?: CapturedTransform | Pick<CapturedTransform, "chatRef"> | null,
     signal?: AbortSignal,
     cacheOnly?: boolean,
 ): Promise<string> {
@@ -763,31 +767,20 @@ export async function translateHTML(
         return html;
     }
     // The server transform's context: the caller's, or captured before the first await.
-    const transform = capturedTransform === undefined ? captureTransform(chatID) : capturedTransform;
+    if (capturedTransform === undefined) capturedTransform = captureTransform(chatID);
+    const transform = capturedTransform && "context" in capturedTransform ? capturedTransform : null;
     // A chat pinned to a character version translates with its snapshot's note and scripts. A
     // snapshot that is not loaded is read first; the transform context above is already captured.
-    const cardRef = transform?.chatRef ?? currentChatRef();
+    const cardRef = capturedTransform?.chatRef ?? currentChatRef();
     if (cardRef && "unresolved" in resolvedEffectiveCharacterNow(cardRef)) {
         await resolveEffectiveCharacter(cardRef).catch(() => {});
         signal?.throwIfAborted();
     }
-    let alwaysExistChar: AnyClientCharacter | simpleCharacterArgument;
-    if (charArg !== "") {
-        if (typeof charArg === "string") {
-            alwaysExistChar = translationCharacter(transform?.chatRef);
-        } else {
-            alwaysExistChar = charArg;
-        }
-    } else {
-        alwaysExistChar = {
-            type: "simple",
-            customscript: [],
-            emotionImages: [],
-            chaId: "simple",
-        };
-    }
+    // An export has no row speaker. Its combined paragraphs run editdisplay on the chat owner.
+    const scriptCharacter = typeof charArg === "string" ? translationCharacter(cardRef) : charArg;
     // Use the same LLM context for the cache lookup and any subsequent translation.
-    const llmContext = settings.memoryTranslateMedia.translatorType === "llm" ? llmTranslationContext() : null;
+    const llmContext =
+        settings.memoryTranslateMedia.translatorType === "llm" ? renderedLLMContext(cardRef, transform) : null;
     let cached: string | null = null;
     if (cacheOnly || (get(anyLocalSend) && isExpTranslator())) {
         signal?.throwIfAborted();
@@ -809,7 +802,7 @@ export async function translateHTML(
             audio.play().catch(() => {});
         }
 
-        return applyEdittransRegex(r, charArg, alwaysExistChar, chatID, transform);
+        return applyEdittransRegex(r, charArg, scriptCharacter, chatID, transform);
     }
     const dom = new DOMParser().parseFromString(html, "text/html");
 
@@ -963,7 +956,7 @@ export async function translateHTML(
         }
         const { data: processedTranslated } = transform
             ? await serverProcessScript(
-                  alwaysExistChar,
+                  scriptCharacter ?? transform.chatRef,
                   translated,
                   "editdisplay",
                   chatID,
@@ -992,7 +985,7 @@ export async function translateHTML(
     // Remove the outer <html|body|head> tags
     translatedHTML = translatedHTML.replace(/<\/?(html|body|head)[^>]*>/g, "");
 
-    translatedHTML = applyEdittransRegex(translatedHTML, charArg, alwaysExistChar, chatID, transform);
+    translatedHTML = applyEdittransRegex(translatedHTML, charArg, scriptCharacter, chatID, transform);
 
     // console.log(html)
     // console.log(translatedHTML)
@@ -1017,8 +1010,8 @@ interface LLMTranslationContext {
     from: string;
     translatorNote: string;
     /**
-     * The presets and persona every step's request runs with (`requestIds`), as a request without a
-     * chat would read them now, so a selection change during the run does not move the later steps.
+     * Every step uses the same captured prompt preset, model preset and persona (`requestIds`).
+     * A rendered translation takes the chat's display ids even when a different chat is selected.
      */
     requestIds: ChatContextIds;
 }
@@ -1033,20 +1026,28 @@ function translationCharacter(ref?: ChatRef | null): AnyClientCharacter | undefi
     return settledEffectiveCharacter(ref ?? undefined);
 }
 
-function resolveTranslatorNote(explicit: string | undefined): string {
-    if (explicit !== undefined) {
-        return explicit;
-    }
-    const currentChar = translationCharacter();
+function translatorNote(ref?: ChatRef | null): string {
+    const currentChar = translationCharacter(ref);
     return currentChar?.type === "character" ? (currentChar.translatorNote ?? "") : "";
+}
+
+/** A captured render can belong to another chat, including one that has yet to be saved. */
+function renderedLLMContext(ref: ChatRef | null, transform: CapturedTransform | null): LLMTranslationContext {
+    if (!ref) return llmTranslationContext();
+    const { presetId, modelPresetId, personaId } = transform?.context ?? chatDisplayIds(ref);
+    return llmTranslationContext({
+        preset: chatTranslatorPreset(ref).preset,
+        translatorNote: translatorNote(ref),
+        requestIds: { presetId, modelPresetId, personaId },
+    });
 }
 
 /**
  * The preset's steps (`arg.preset`, else the selected chat's preset or the global one; a plain copy:
  * an edit or a conflict reload during the requests changes neither the run nor its cache key) and the
  * languages and translator note, each from `arg` when supplied (including an empty note) and otherwise
- * as `translateHTML` resolves it: the language settings and the note of the card the selected chat uses
- * (`translationCharacter`).
+ * from the language settings and the selected chat's card. `renderedLLMContext` supplies the captured
+ * chat's own preset, note and display ids.
  * `runTranslator` captures the note once for all chunks. The request ids are
  * `arg.requestIds` (a caller's capture for several calls), else the settings views' (the selected
  * chat's bound ids where they exist, else the tab's selection).
@@ -1070,7 +1071,7 @@ function llmTranslationContext(
         stripInput: excludeThoughts && arg.inputPrepared !== true,
         to: arg.to ?? (settings.memoryTranslateMedia.translator || "en"),
         from: arg.from ?? settings.memoryTranslateMedia.translatorInputLanguage,
-        translatorNote: resolveTranslatorNote(arg.translatorNote),
+        translatorNote: arg.translatorNote ?? translatorNote(),
         requestIds: arg.requestIds ?? chatlessRequestIds(),
     };
 }
