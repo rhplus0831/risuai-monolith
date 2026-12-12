@@ -254,7 +254,12 @@ export async function mountComposer({
         document.dispatchEvent(new Event("visibilitychange"));
     };
 
-    return { target, input, type, click, menuItem, menu, hide, journal };
+    const remount = async () => {
+        await unmount(screen!);
+        screen = mount(DefaultChatScreen, { target });
+        flushSync();
+    };
+    return { target, input, type, click, menuItem, menu, hide, journal, remount };
 }
 
 export async function useHttpCreation() {

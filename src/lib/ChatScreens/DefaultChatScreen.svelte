@@ -612,7 +612,7 @@
      * or it would put the end back on the historical row.
      */
     function followSendTail(ref: ChatRef) {
-        if (chatKey !== chatKeyOf(ref)) return;
+        if (destroyed || chatKey !== chatKeyOf(ref)) return;
         windowEnd = null;
         navAnchor = null;
         const tail = messages.at(-1)?.chatId;
@@ -1383,10 +1383,11 @@
         const ref = currentChatRef();
         if (!ref || ref.chaId === "§playground") return;
         const owner = chatOwnerToken(ref.chaId);
-        const selected = () => {
-            const now = currentChatRef();
-            return chatOwnerToken(ref.chaId) === owner && now?.chaId === ref.chaId && now.chatId === ref.chatId;
-        };
+        const display = displayGeneration;
+        const key = chatKeyOf(ref);
+        // The same chat can still be selected after its composer has been destroyed and remounted.
+        const selected = () =>
+            displayGeneration === display && chatShown && chatKey === key && chatOwnerToken(ref.chaId) === owner;
         // The override check below reads a pinned chat's version snapshot from the cache.
         if (overrideOwnerUnloaded(ref)) {
             const release = pinChat(ref);
@@ -1397,7 +1398,7 @@
             }
             if (!selected()) return;
         }
-        const draft = composer.at(chatKeyOf(ref));
+        const draft = composer.at(key);
         // Run again after the tail install; the composer is not among them, so the send keeps the
         // text of the click.
         const refused = () => {
@@ -1434,7 +1435,8 @@
         };
         if (pluginRefused()) return;
         if (chatWindow(ref)?.hasNewer) {
-            if (!(await sendTail(ref, "install", { shown: selected })) || refused() || pluginRefused()) return;
+            if (!(await sendTail(ref, "install", { shown: selected })) || !selected() || refused() || pluginRefused())
+                return;
         }
         const hook = draftHookOf(settings.inputHooks ?? [], findChat(ref)?.draftHookId);
         const serverInput: SendDraft = {
@@ -1444,7 +1446,7 @@
             ...(hook?.translation === true && snapshot.input.trim() !== "" ? { inputOriginal: snapshot.input } : {}),
         };
         sendDrafts.hold(ref, serverInput, snapshot);
-        composer.beginSend(chatKeyOf(ref), {
+        composer.beginSend(key, {
             snapshot,
             userMessageId: serverInput.userMessageId,
             requestId: serverInput.requestId,

@@ -3,6 +3,7 @@
 import type { Chat } from "../../../shared/database";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { language } from "src/lang";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import {
     a,
     b,
@@ -1457,17 +1458,42 @@ it("runs the ordinary Draft hook from a detached window without moving the reade
     expect(io.createJob).not.toHaveBeenCalled();
 });
 
+it("leaves the draft and attachments unsent when the screen remounts during the tail read", async () => {
+    const { ui, chat, ref, read } = await detachedDraftComposer();
+    const gate = deferred();
+    const original = read.getMockImplementation()!;
+    read.mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return original(...args);
+    });
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    ui.type("Original main");
+    ui.enter(ui.draft()!, "Reviewed draft");
+    const files = await attachHookAudio(ui);
+    ui.click(ui.sendDraft());
+    await until(() => read.mock.calls.length > 0);
+    await ui.remount();
+    gate.resolve();
+    await until(() => chat.chatWindow(ref)?.hasNewer === false);
+    await until(() => ui.draft()?.value === "Reviewed draft" && ui.target.querySelector("audio") !== null);
+    expect(ui.input().value).toBe("Original main");
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject({
+        input: "Original main",
+        draft: "Reviewed draft",
+        files,
+    });
+    expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
+    expect(io.createJob).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
     "sends a detached draft on a bounded tail and keeps newer edits: %s",
     async (editWhileWaiting) => {
         const { ui, chat, ref, read, fullLoad, revision } = await detachedDraftComposer();
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-            release = resolve;
-        });
+        const gate = deferred();
         const original = read.getMockImplementation()!;
         read.mockImplementation(async (...args) => {
-            await gate;
+            await gate.promise;
             return original(...args);
         });
         io.createJob.mockImplementation(() => new Promise(() => {}));
@@ -1479,7 +1505,7 @@ it.each([false, true])(
             ui.type("New main while loading");
             ui.enter(ui.draft()!, "New draft while loading");
         }
-        release();
+        gate.resolve();
         await until(() => io.createJob.mock.calls.length === 1);
         expect(fullLoad).not.toHaveBeenCalled();
         expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);

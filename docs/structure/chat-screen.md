@@ -100,6 +100,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   (`followSendTail`). `sendMain`, `sendDraftMessage` and `sendChatMain` give the order and the rechecks on that tail.
 - When a refresh or job copy replaces a detached window's rows, `observedTranscript` keeps the reader's end on its
   message by id.
+- Send Draft checks `displayGeneration` after loading a pinned character version or installing the tail. Closing and
+  reopening the same chat cancels a pending send before it consumes or journals the draft.
 - The HypaV2 menu can open the alert while `memoryEditorWriteFence` is active. It initializes missing `hypaV2Data` only
   if the sidebar's memory write fence allows it.
 - `bindingIncomplete` makes the main, Draft, and translation composers read-only while preserving their focus and text.
