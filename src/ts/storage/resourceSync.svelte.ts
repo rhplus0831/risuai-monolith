@@ -111,7 +111,7 @@ import {
 } from "./records.svelte";
 import { flushClientDiagnostics, recordClientEvent } from "../diagnostics/collector";
 import { noteBatchSplit } from "../diagnostics/trafficMeter";
-import type { character, Chat, Database, groupChat } from "./database.svelte";
+import type { character, Chat, groupChat } from "./database.svelte";
 import {
     type ChatRef,
     type ChatJournalKey,
@@ -122,7 +122,6 @@ import {
     canApplyRemoteCollection,
     chatCollectionIsCurrent,
     heldChatRefs,
-    heldChatRevision,
     heldChatRevisionsByCharacter,
     chatReadRevision,
     heldOrderRevision,
