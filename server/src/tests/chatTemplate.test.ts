@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
-import { chatTemplates, renderChatTemplate, templateEffect } from "../../../shared/prompt/chatTemplate.ts";
+import { renderChatTemplate } from "../../../shared/prompt/chatTemplate.ts";
+import { chatTemplates, templateEffect } from "../../../shared/prompt/chatTemplateMetadata.ts";
 import { templateCheck } from "../../../shared/prompt/templateCheck.ts";
 
 /**

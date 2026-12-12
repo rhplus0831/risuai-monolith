@@ -14,7 +14,7 @@ export const chatTemplates = {
     alpaca: "{%- set ns = namespace(found=false) -%}\n{%- for message in messages -%}\n    {%- if message['role'] == 'system' -%}\n        {%- set ns.found = true -%}\n    {%- endif -%}\n{%- endfor -%}\n{%- if not ns.found -%}\n    {{- '' + 'Below is an instruction that describes a task. Write a response that appropriately completes the request.' + '\\n\\n' -}}\n{%- endif %}\n{%- for message in messages %}\n    {%- if message['role'] == 'system' -%}\n        {{- '' + message['content'] + '\\n\\n' -}}\n    {%- else -%}\n        {%- if message['role'] == 'user' -%}\n            {{-'### Instruction:\\n' + message['content'] + '\\n\\n'-}}\n        {%- else -%}\n            {{-'### Response:\\n' + message['content'] + '\\n\\n' -}}\n        {%- endif -%}\n    {%- endif -%}\n{%- endfor -%}\n{%- if add_generation_prompt -%}\n    {{-'### Response:\\n'-}}\n{%- endif -%}",
 };
 /** A preprocessing effect applied before instruct template rendering. */
-export type TemplateEffect = "no_system_messages" | "alter_user_assistant_roles";
+type TemplateEffect = "no_system_messages" | "alter_user_assistant_roles";
 /** Built-in preprocessing effects by template name; unlisted templates receive none. */
 export const templateEffect = {
     llama2: ["alter_user_assistant_roles"],

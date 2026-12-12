@@ -2,8 +2,6 @@ import { Template } from "@huggingface/jinja";
 import type { OpenAIChat } from "../openai.ts";
 import { chatTemplates, templateEffect } from "./chatTemplateMetadata.ts";
 
-export { chatTemplates, templateEffect, type TemplateEffect } from "./chatTemplateMetadata.ts";
-
 /**
  * Shared synchronous instruct rendering with Hugging Face Jinja. Callers supply the template
  * choice and name callbacks; this module copies role/content before applying template effects.
