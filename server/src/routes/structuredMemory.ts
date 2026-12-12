@@ -413,7 +413,7 @@ function withoutBytes<Row extends { bytes: number }>({ bytes, ...row }: Row) {
 }
 
 function logRun(run: StructuredMemoryRecordOf["runs"]): StructuredMemoryLogRun {
-    const { input, settingsFingerprint, ...logged } = run;
+    const { input, settingsFingerprint, analysisFingerprint, ...logged } = run;
     return logged;
 }
 
@@ -889,8 +889,8 @@ type RoundRead = {
  *   signaling omitted events with `more`. Older clients still receive every hit across rounds. Stored bytes,
  *   cursor, revision, and refusals work as in the package round; keep the same query on every round.
  * - `GET /api/memory/structured/:characterId/:chatId/runs?cursor=N&revision=R&logGeneration=G`: one round of the chat's
- *   runs, newest first, answered `StructuredMemoryRunsRound`, each without `input` and
- *   `settingsFingerprint`. A round also stops at `MEMORY_RUNS_ROUND_ROWS` runs. Cursor 0 starts at the
+ *   runs, newest first, answered `StructuredMemoryRunsRound`, each without `input` and the two
+ *   settings digests. A round also stops at `MEMORY_RUNS_ROUND_ROWS` runs. Cursor 0 starts at the
  *   newest run; otherwise it is the inclusive starting `seq`, descending. `next` is the first unserved
  *   older seq, or null when done. `total` counts all the chat's runs. Only this kind's metadata is read,
  *   stopping in SQL at the row or byte budget. Bytes, `revision`, and refusals work as in the package round.

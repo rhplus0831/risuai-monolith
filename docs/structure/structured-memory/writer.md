@@ -163,8 +163,12 @@ JSON schema policy. Detached starts check base and applicable stages up front. `
 compaction, including rebuilds, and tests check the same pair through `jobMemoryBlockingReason`. The chapter step checks
 chapter separately. Chapter and review commands each check base and their own stage.
 
-See Snapshot, Replay and Dry run in `writer.ts` for the `pending` row's exact input, reuse, resend and opening margin.
-The in-memory run retains input and analysis for another retry after failure.
+See Snapshot, Replay and Dry run in `writer.ts` for the `pending` row's exact input, reuse, resend and opening margin. A
+failed run with parsed analysis stores `analysisFingerprint` for replay if its language and owner instructions still
+match those at opening. Changing only the patch or compaction connection or a HypaV3-only preset field keeps that
+analysis reusable. The retry builds the patch against fresh records and uses the current connection. Older runs and runs
+without parsed analysis require the full `settingsFingerprint` to match. Queued tasks still check the full digest.
+Neither digest appears in the Log.
 
 Admission uses fresh records to supply the [page updates](page-updates.md#deferring-page-updates) event. A window
 without a patch call reuses those records, pages and admission for its first synchronous closing attempt. After a patch

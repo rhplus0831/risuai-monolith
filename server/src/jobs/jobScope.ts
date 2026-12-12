@@ -612,18 +612,19 @@ function memoryModelProjection(scope: JobScope, profileId?: string) {
  * models through the same projection, the owner's and the chat's language overrides, `db.language`,
  * which an empty language follows, and the owner's writer-instruction
  * override, present only while set so an owner without one keeps its digest. The key is absent otherwise,
- * so no other algorithm's digest depends on them. Equal for two scopes read from the same settings.
+ * so no other algorithm's digest depends on them. The analysis digest for a failed writer run
+ * excludes the HypaV3-only preset fields and the later stages' connections.
  */
-export function memorySettingsFingerprint(scope: JobScope): string {
+export function memorySettingsFingerprint(scope: JobScope, purpose: "task" | "analysis" = "task"): string {
     const db = scope.db;
     const preset = selectedHypaV3Preset(db);
     const projection = {
-        hypaV3Preset: fingerprintedHypaV3Preset(preset),
+        hypaV3Preset: purpose === "task" ? fingerprintedHypaV3Preset(preset) : undefined,
         memoryModel: memoryModelProjection(scope),
         hypaModel: db.hypaModel ?? null,
         hypaCustom: { url: db.hypaCustomSettings?.url ?? "", model: db.hypaCustomSettings?.model ?? "" },
-        ...(chatMemoryAlgorithm(db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM
-            ? { structuredMemory: structuredMemoryFingerprint(scope, preset) }
+        ...(purpose === "analysis" || chatMemoryAlgorithm(db, scopeChat(scope)) === STRUCTURED_MEMORY_ALGORITHM
+            ? { structuredMemory: structuredMemoryFingerprint(scope, preset, purpose) }
             : {}),
     };
     return createHash("sha256").update(JSON.stringify(projection)).digest("base64url");
@@ -639,7 +640,11 @@ export function memorySettingsFingerprint(scope: JobScope): string {
  * Stage profile ids stay out of settings; only named patch and compaction models add projections,
  * preserving unset digests.
  */
-function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | undefined): unknown {
+function structuredMemoryFingerprint(
+    scope: JobScope,
+    preset: HypaV3Preset | undefined,
+    purpose: "task" | "analysis",
+): unknown {
     const owner = scope.db.characters.find((entry) => entry?.chaId === scope.characterId);
     const chat = scopeChat(scope);
     const {
@@ -666,7 +671,7 @@ function structuredMemoryFingerprint(scope: JobScope, preset: HypaV3Preset | und
         uiLanguage: scope.db.language ?? null,
         // Present only while set, so an owner without instructions keeps the digest its queued tasks hold.
         ...(ownerInstructions === undefined ? {} : { ownerInstructions }),
-        ...(stageProfiles.patch || stageProfiles.compact
+        ...(purpose === "task" && (stageProfiles.patch || stageProfiles.compact)
             ? {
                   stageModels: {
                       ...(stageProfiles.patch ? { patch: memoryModelProjection(scope, stageProfiles.patch) } : {}),

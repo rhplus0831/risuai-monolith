@@ -50,7 +50,12 @@ import type { ResourceKind } from "../../../data/kinds.ts";
 import { jobModuleLorebooks } from "../../../jobs/cbsHost.ts";
 import { readEffectiveCharacter } from "../../../jobs/effectiveCharacter.ts";
 import { JobWriteConflictError } from "../../../jobs/generationJobs.ts";
-import { type JobScope, resolveScopeMemoryModel, scopeChat } from "../../../jobs/jobScope.ts";
+import {
+    type JobScope,
+    memorySettingsFingerprint,
+    resolveScopeMemoryModel,
+    scopeChat,
+} from "../../../jobs/jobScope.ts";
 import { HypaProcesser } from "../../embeddings.ts";
 import type { MemoryHost } from "../host.ts";
 import { MemoryHostFailure, type MemoryTaskHostDeps } from "../memoryTaskHost.ts";
@@ -595,6 +600,17 @@ function buildPrompt(
     return frame ? fillSlots(frame.messages, slots) : assembleAnalysisPrompt(host, settings.instructions, slots);
 }
 
+/** Only a failed run with parsed analysis can use the narrower digest. */
+function matchesAnalysisSettings(run: MemoryRun, arg: WriterArg): boolean {
+    if (run.settingsFingerprint === arg.input.settingsFingerprint) return true;
+    return (
+        run.result === "failed" &&
+        !!run.analysis &&
+        !!run.analysisFingerprint &&
+        run.analysisFingerprint === memorySettingsFingerprint(arg.scope, "analysis")
+    );
+}
+
 /**
  * The input to keep, from the newest run that did not record, when it is still this run's, with its
  * stored analysis only if it failed. That analysis replaces the call; otherwise the input is sent again.
@@ -623,7 +639,7 @@ function replayedInput(
     const run = store.memory.readContents(chaId, chatId, { retryRun: true, kinds: [] })?.retryRun;
     if (
         !run?.input ||
-        run.settingsFingerprint !== arg.input.settingsFingerprint ||
+        !matchesAnalysisSettings(run, arg) ||
         Boolean(run.customPrompt) !== writerSettings(arg.host).fineTuning ||
         !sameWindow(run, arg.window)
     ) {
@@ -1241,7 +1257,7 @@ function historicalAnalysis(analysis: MemoryAnalysisResult): MemoryAnalysisResul
  * The production writer, over the live or staged records `store` holds. `now` times the runs.
  *
  * Replay compares message ids and hashes, the greeting citation and freshly expanded text,
- * `settingsFingerprint`, prompt mode and the scene's current taken-back lines. An accepted failed run's
+ * analysis settings, prompt mode and the scene's current taken-back lines. An accepted failed run's
  * stored `analysis` skips the analysis call and its tokens, without parsing or validation. Other accepted
  * runs resend their input; a dry run always builds and sends a new prompt. Reused analysis has no parser
  * warnings, and both paths admit against fresh records. The opening write stores the exact input and
@@ -1289,6 +1305,7 @@ export function createStructuredWriter(
         const { chaId, chatId } = input.chatRef;
         const frozenPages = new Set(arg.historical?.frozenPages);
         const analysisModel = resolveScopeMemoryModel(arg.scope);
+        const ownerInstructions = writerOwnerInstructions(arg);
         const opened = await openRun(store, arg, startedAt, now, analysisModel);
         if ("outcome" in opened) {
             return opened;
@@ -1308,6 +1325,15 @@ export function createStructuredWriter(
             const entry = run.usage?.stages.find((entry) => entry.stage === stage);
             if (entry) run = recordStage(run, { ...entry, status: "failed" });
             const failed = failedRun({ ...run, durationMs: now() - startedAt, ...kept }, reason, error);
+            // A tab callback can refresh the live overrides during a request. Keep only the original
+            // task digest if the current overrides no longer describe the analysis we sent.
+            if (
+                failed.analysis &&
+                failed.language === writerLanguage(arg) &&
+                ownerInstructions === writerOwnerInstructions(arg)
+            ) {
+                failed.analysisFingerprint = memorySettingsFingerprint(arg.scope, "analysis");
+            }
             const committed = commitFresh(store, arg, opened.revision, (fresh) => {
                 const labels = collectRunLabels({ analysis: failed.analysis, receipt: failed.receipt }, fresh);
                 return { runs: [{ ...failed, labels }] };

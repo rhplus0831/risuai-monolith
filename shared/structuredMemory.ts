@@ -1353,8 +1353,10 @@ export interface MemoryRun {
      * only on the newest failed or skipped run and any pending run, where a retry can still use it.
      */
     input?: string;
-    /** `input`'s settings (`memorySettingsFingerprint`): a retry under other settings builds a new input. */
+    /** The full task settings when the run opened. Older runs use this alone to check replay. */
     settingsFingerprint?: string;
+    /** A failed run can reuse parsed analysis after a change to a later stage's connection. */
+    analysisFingerprint?: string;
     /** The extraction as parsed; `eventId` is what was committed from it. */
     analysis?: MemoryAnalysisResult;
     /**
@@ -2257,7 +2259,7 @@ export type SealedHypaV3Data = SerializableHypaV3Data & {
 export type StructuredMemoryProjectionAnswer = { revision: string | null; hypaV3Data: SealedHypaV3Data | null };
 
 /** A run as the runs route answers it: the record without what only a retry reads. */
-export type StructuredMemoryLogRun = Omit<MemoryRun, "input" | "settingsFingerprint">;
+export type StructuredMemoryLogRun = Omit<MemoryRun, "input" | "settingsFingerprint" | "analysisFingerprint">;
 
 /** Totals over a chat's stored runs; stage totals cover only runs carrying stage usage. */
 export interface StructuredMemoryRunsSummary {

@@ -1817,7 +1817,9 @@ it("returns chat-wide run totals only on the first page and keeps older cursors 
         settingsFingerprint: undefined,
         usage: { stages: [{ stage: "chapter", calls: 1, inputTokens: 11, outputTokens: 7, durationMs: 123 }] },
     };
-    const revision = s.write({ runs: [run("older"), chapter] });
+    const revision = s.write({
+        runs: [{ ...run("older"), analysisFingerprint: "Private analysis settings" }, chapter],
+    });
     const first = await answer(await s.request(`${base}/runs`));
     expect(first.runs.map(({ id }: MemoryRun) => id)).toEqual(["chapter"]);
     expect(first.summary).toEqual({
@@ -1839,6 +1841,7 @@ it("returns chat-wide run totals only on the first page and keeps older cursors 
         await s.request(`${base}/runs?cursor=${first.next}&revision=${encodeURIComponent(revision)}&logGeneration=0`),
     );
     expect(last.runs.map(({ id }: MemoryRun) => id)).toEqual(["older"]);
+    expect(last.runs[0]).not.toHaveProperty("analysisFingerprint");
     expect(last.next).toBeNull();
     expect(last).not.toHaveProperty("summary");
     expect(last).toMatchObject({ revision, logGeneration: 0 });

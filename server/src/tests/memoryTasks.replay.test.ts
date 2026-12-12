@@ -16,6 +16,7 @@ import { writerGreeting } from "../prompt/memory/structured/window.ts";
 import { readMemoryRecords } from "../prompt/memory/structured/step.ts";
 import { retrieveLanes } from "../prompt/memory/structured/retrieve.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
+import { memorySettingsFingerprint } from "../jobs/jobScope.ts";
 import { HypaProcesser } from "../prompt/embeddings.ts";
 import { createMemoryTaskHost } from "../prompt/memory/memoryTaskHost.ts";
 import { createMemoryTasks, type MemoryTaskEvent } from "../prompt/memory/memoryTasks.ts";
@@ -132,6 +133,23 @@ describe("writer request cache markers", () => {
     }
     const markers = (messages: OpenAIChat[]) =>
         messages.flatMap((message, index) => (message.cachePoint === true ? [index] : []));
+
+    it("does not associate failed analysis with owner instructions refreshed during the patch call", async () => {
+        const f = fixture("claude-sonnet-4-6", "claude-sonnet-4-6", 1024);
+        const { scope, input } = f.arg;
+        f.request
+            .mockResolvedValueOnce({ type: "success", result: JSON.stringify(f.draft) })
+            .mockImplementationOnce(async () => {
+                scope.db.characters.find((entry) => entry.chaId === scope.characterId)!.structuredMemoryInstructions =
+                    "Record all names.";
+                return { type: "fail", result: "Patch unavailable" };
+            });
+        expect(await f.run()).toMatchObject({ outcome: "failed" });
+        input.settingsFingerprint = memorySettingsFingerprint(scope);
+        expect(await f.run()).toMatchObject({ outcome: "failed" });
+        expect(f.request.mock.calls).toHaveLength(4);
+        expect(runRecord(f.t).input).toContain("Record all names.");
+    });
 
     it("marks eligible analysis, patch and flush blocks at the model floor without marking stored input, replay or compaction", async () => {
         // One model per floor tier; the sub-floor cases below pin each tier's boundary.
@@ -1222,6 +1240,57 @@ describe("structured memory tasks", () => {
             expect(eventRecord(t).keyLines).toEqual(expected);
             expect(runRecord(t).analysis?.event.keyLines).toEqual(expected);
             expect(runRecord(t).receipt?.unverified).toEqual([]);
+        },
+    );
+
+    it.each(["patch", "compact", "hypaV3", "analysis", "legacy"] as const)(
+        "on a %s change after a failed patch, reuses analysis only when its settings still match",
+        async (change) => {
+            const t = structuredHarness();
+            stageConnections(t);
+            const page = memoryRecords(["harbor"], "Harbor").pages[0];
+            page.sections[0].heading = "overview";
+            const first = await beginPagePatch(t, [page]);
+            first.patchRequest.fail("Patch unavailable");
+            expect((await first.terminal).status.state).toBe("failed");
+            await t.service.drain();
+            const failed = runRecord(t);
+            if (change === "legacy") {
+                const { analysisFingerprint, ...legacy } = failed;
+                writeMemory(t.store, "c", "k1", { runs: [legacy] });
+            }
+            if (change === "analysis") {
+                t.write("k1", [{ op: "meta", set: { memoryProfileId: "chapter" } }]);
+            } else {
+                t.replace("hypaV3Presets", (data) => {
+                    const settings = data.items[0].settings;
+                    if (change === "hypaV3") settings.maxChatsPerSummary++;
+                    else settings.structured.stageProfiles[change === "legacy" ? "patch" : change] = "chapter";
+                    return data;
+                });
+            }
+
+            const input = writerInput(t, "m3");
+            expect(input.settingsFingerprint).not.toBe(failed.settingsFingerprint);
+            const retry = await beginAnalysis(t, input);
+            const patchModel = change === "patch" || change === "legacy" ? "chapter-model" : "patch-model";
+            let patch = retry.request;
+            if (patch.body.model !== patchModel) {
+                patch.answer(first.analysisAnswer);
+                patch = await nextPatch(t, patch.index + 1, retry.terminal);
+            }
+            expect(patch.body.model).toBe(patchModel);
+            patch.answer(JSON.stringify({ patches: [] }));
+            await finishRecording(t, retry.terminal);
+            const reuse = change !== "analysis" && change !== "legacy";
+            expect(t.provider.requests.slice(2).map(({ body }) => body.model)).toEqual(
+                reuse ? [patchModel] : [change === "analysis" ? "chapter-model" : "chat-model", patchModel],
+            );
+            expect(runRecord(t).usage!.stages[0]).toMatchObject({
+                stage: "analysis",
+                status: reuse ? "reused" : "ok",
+                calls: reuse ? 0 : 1,
+            });
         },
     );
 
