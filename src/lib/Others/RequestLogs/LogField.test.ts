@@ -37,6 +37,14 @@ function open() {
     return target.querySelector("button")!;
 }
 
+it("highlights a single JSON page and preserves its text", () => {
+    const text = '{"state":"ready"}';
+    mounted.push(mount(LogField, { target, props: { label: "Body", text } }));
+    flushSync();
+    expect(target.querySelector("pre")?.textContent).toBe(text);
+    expect(target.querySelector(".hljs-string")?.textContent).toBe('"ready"');
+});
+
 describe("LogField copy feedback", () => {
     it.each([true, false])(
         "pages large fields as plain text and copies the full field (highlight %s)",

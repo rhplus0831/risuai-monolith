@@ -1,10 +1,3 @@
-import hljs from "highlight.js/lib/core";
-import json from "highlight.js/lib/languages/json";
-
-if (!hljs.getLanguage("json")) {
-    hljs.registerLanguage("json", json);
-}
-
 /** Each expanded request can contain dozens of multi-megabyte fields. Render one page per field. */
 export const LOG_FIELD_PAGE_SIZE = 16 * 1024;
 
@@ -15,16 +8,6 @@ export function logFieldPage(text: string, page: number): string {
         return code >= 0xdc00 && code <= 0xdfff && offset > 0 ? offset - 1 : offset;
     };
     return text.slice(boundary(page * LOG_FIELD_PAGE_SIZE), boundary((page + 1) * LOG_FIELD_PAGE_SIZE));
-}
-
-/** Highlight a single-page field, or return null to render plain text through Svelte. */
-export function highlightJson(code: string): string | null {
-    if (code.length > LOG_FIELD_PAGE_SIZE) return null;
-    try {
-        return hljs.highlight(code, { language: "json" }).value;
-    } catch {
-        return null;
-    }
 }
 
 /**

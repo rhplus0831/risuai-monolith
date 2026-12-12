@@ -1,9 +1,29 @@
+<script module lang="ts">
+    import hljs from "highlight.js/lib/core";
+    import json from "highlight.js/lib/languages/json";
+    import { LOG_FIELD_PAGE_SIZE } from "./requestLogView";
+
+    if (!hljs.getLanguage("json")) {
+        hljs.registerLanguage("json", json);
+    }
+
+    /** Highlight a single-page field, or return null to render plain text through Svelte. */
+    function highlightJson(code: string): string | null {
+        if (code.length > LOG_FIELD_PAGE_SIZE) return null;
+        try {
+            return hljs.highlight(code, { language: "json" }).value;
+        } catch {
+            return null;
+        }
+    }
+</script>
+
 <script lang="ts">
     import { CheckIcon, CopyIcon, XIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import type { RequestHistoryFieldCut } from "../../../../shared/requestHistory.ts";
     import Button from "../../UI/GUI/Button.svelte";
-    import { copyText, formatBytes, highlightJson, LOG_FIELD_PAGE_SIZE, logFieldPage } from "./requestLogView";
+    import { copyText, formatBytes, logFieldPage } from "./requestLogView";
 
     /**
      * A labeled request-log field with a copy action for the supplied text and, when cut, its stored
