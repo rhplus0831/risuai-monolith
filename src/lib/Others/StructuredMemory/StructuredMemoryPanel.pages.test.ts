@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
+import { Sha256 } from "@aws-crypto/sha256-js";
 import { flushSync, mount, unmount } from "svelte";
 import { fromStore, get, writable } from "svelte/store";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { patchMessage, setChatMeta } from "src/ts/storage/chatStore.svelte";
+import { findChat, patchMessage, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { alertConfirm, alertSelect, alertError, alertToast } from "src/ts/alert";
@@ -13,12 +14,14 @@ import { pendingMessageJump } from "src/ts/messageSearch.svelte";
 import {
     requestMemoryPanelTarget,
     memoryGreetingHash,
+    memoryMessageHash,
     memoryPagesFoldedPreference,
     memoryPagesOrderPreference,
     type MemoryPanelTarget,
 } from "src/ts/process/structuredMemory.svelte";
 import {
     MEMORY_FIND_HITS_MAX,
+    memorySourceHashFields,
     STRUCTURED_MEMORY_LIMITS,
     type MemoryPage,
 } from "../../../../shared/structuredMemory.ts";
@@ -2013,7 +2016,36 @@ it("confirms Keep all, sends keeps sequentially with returned revisions and stop
     expect(query('[data-memory-page="q"]')?.getAttribute("aria-current")).toBe("true");
 });
 
-it("shows a page's provenance greeting as a Greeting source and jumps to the chat opening", async () => {
+it("reads coverage rounds only for Manage and reuses them until a refresh", async () => {
+    const state = serveMemory();
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (!url.includes("/coverage")) return fetch(url, init, options);
+        const first = url.endsWith("/coverage");
+        return Response.json({
+            revision: state.revision,
+            events: [{ id: first ? "other" : "event", title: "Opening", status: "active", messageIds: [] }],
+            runs: [],
+            next: first ? 1 : null,
+        });
+    });
+    await open();
+    click('[data-memory-page="p"]');
+    await settle();
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(reads("coverage")).toHaveLength(0);
+    await choosePageView("manage");
+    expect(reads("coverage")).toHaveLength(2);
+    await choosePageView("read");
+    await choosePageView("manage");
+    expect(reads("coverage")).toHaveLength(2);
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(reads("coverage")).toHaveLength(4);
+});
+
+it("shows a page's provenance greeting and jumps to it without hashing cited messages", async () => {
     const owner = characterList()[0];
     if (owner.type !== "character") throw new Error("Expected a solo character");
     owner.firstMessage = "Welcome home.";
@@ -2021,12 +2053,26 @@ it("shows a page's provenance greeting as a Greeting source and jumps to the cha
     const state = serveMemory();
     state.page.sections[0].sources = [];
     const greeting = { fmIndex: -1, hash: memoryGreetingHash("Welcome home.") };
+    const messages = findChat(ref)!.message;
+    const sources = messages.map((row, index) => ({ messageId: row.chatId, index, hash: memoryMessageHash(row) }));
+    const cited = new Set(messages.map((row) => memorySourceHashFields(row, 3)));
+    const hashes = vi.spyOn(Sha256.prototype, "update");
+    releases.push(() => hashes.mockRestore());
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (url.includes("/coverage"))
             return Response.json({
                 revision: state.revision,
-                events: [{ id: "event", title: "Opening", status: "active", messageIds: [], greeting }],
+                events: [
+                    {
+                        id: "event",
+                        title: "Opening",
+                        status: "active",
+                        messageIds: sources.map((row) => row.messageId),
+                        sources,
+                        greeting,
+                    },
+                ],
                 runs: [],
                 next: null,
             });
@@ -2039,6 +2085,11 @@ it("shows a page's provenance greeting as a Greeting source and jumps to the cha
     const source = query('[data-memory-greeting-source="event"]');
     expect(source).not.toBeNull();
     expect(source!.textContent).toContain(language.structuredMemory.greeting.source);
+    expect(hashes.mock.calls.filter(([input]) => typeof input === "string" && cited.has(input))).toHaveLength(0);
+    expect(query("[data-memory-greeting-changed]")).toBeNull();
+    owner.firstMessage = "Welcome back.";
+    await settle();
+    expect(query("[data-memory-greeting-changed]")).not.toBeNull();
     expect(source?.textContent).not.toContain(language.structuredMemory.pages.messageGone);
     source!.querySelector("button")!.click();
     await settle();

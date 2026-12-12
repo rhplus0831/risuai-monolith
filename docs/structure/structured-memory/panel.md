@@ -101,8 +101,9 @@ count adds no badge or meter state.
 through `onContents`, opens Pages after promotion and opens Timeline for an event.
 
 Coverage and Timeline reconcile route facts against the whole transcript without writes. `joinMemoryCoverage` sets row
-priority. Coverage, Timeline Manage and Pages share `GreetingCitation` jumps and repairs. Pages uses provenance to find
-citations. Timeline Read offers the jump. `memoryItemsUsed` uses the meter's newest valid report for last-send badges.
+priority. Coverage, Timeline Manage and Pages share `GreetingCitation` jumps and repairs. Pages Manage reads coverage
+for provenance citations and checks the current greeting without hashing cited messages. Timeline Read offers the jump.
+`memoryItemsUsed` uses the meter's newest valid report for last-send badges.
 
 ### Pages, Timeline, and Threads
 

@@ -33,9 +33,7 @@
         memoryItemsUsed,
         memoryPageSlotsUsed,
         memoryPanelGreeting,
-        memoryMessageHasher,
         pruneStructuredMemoryTrash,
-        reconcileMemoryCoverage,
         readStructuredMemoryCoverage,
         type StructuredMemoryCoverage,
         memoryMessageIndexes,
@@ -496,13 +494,8 @@
     const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     // The greeting of the card the chat uses (a pinned chat's snapshot): the head's would mark its citations changed.
     const greeting = $derived(memoryPanelGreeting(settledEffectiveCharacter(chatRef), heldChat));
-    const hashOf = memoryMessageHasher();
-    const reconciledCoverage = $derived(
-        transcriptComplete && coverage && heldChat
-            ? reconcileMemoryCoverage(coverage, messages, hashOf, greeting?.source ?? null)
-            : coverage,
-    );
-    const coverageEvents = $derived(new Map(reconciledCoverage?.events.map((event) => [event.id, event])));
+    // GreetingCitation compares the stored and current greetings directly. It only checks for retraction.
+    const coverageEvents = $derived(new Map(coverage?.events.map((event) => [event.id, event])));
     const greetingEvents = (section: Pick<MemorySection, "provenance">) =>
         section.provenance.flatMap((id) => {
             const event = coverageEvents.get(id);
@@ -939,9 +932,11 @@
         }
     }
 
-    // Only a selected page with event provenance needs citation facts, once per refresh.
+    // Only Manage shows citations. Cancel a superseded read even when Read defers the next one.
     $effect(() => {
+        if (coverageRead !== refresh) coverageController?.abort();
         if (
+            effectiveView === "manage" &&
             (copy?.data.sections.some((section) => section.provenance.length > 0) ||
                 copy?.data.relationships?.some((rel) => rel.provenance.length > 0)) &&
             coverageRead !== refresh
