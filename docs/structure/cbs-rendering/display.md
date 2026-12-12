@@ -239,3 +239,6 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
 - KaTeX and Highlight.js load on first use. The async renderers (`ParseMarkdown`, `postTranslationParse`) await KaTeX
   when the text has `$$`, but the synchronous `parseMarkdownSafe` and `applyMarkdownToNode` leave `$$...$$` as written
   until some render has loaded it; they only start the load.
+- Each `renderMarkdown` call admits up to 64 math blocks, each at most 2,048 UTF-16 units, with 8,192 units shared
+  across them. Ordinary formulas allow 128 KaTeX expansions. A formula defining macros costs 16 times its length and
+  allows 16 expansions. Definitions containing `#` and over-limit blocks stay in the Markdown source.

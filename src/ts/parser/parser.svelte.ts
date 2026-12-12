@@ -237,10 +237,16 @@ function loadHighlight() {
         }));
 }
 
+const MAX_MATH_BLOCKS = 64;
+const MAX_FORMULA_LENGTH = 2048;
+const MATH_SOURCE_BUDGET = 8192;
+const MAX_MACRO_EXPANSIONS = 16;
+const definesMathMacro = /\\(?:[egx]?def|(?:re)?newcommand|providecommand|(?:future)?let)(?![a-zA-Z@])/;
+
 /**
  * markdown-it with curly quotes in the input made straight and typographer quotes rendered as the quote set
  * (`customQuotes`), wrapped in `<mark risu-mark>` for styling unless `unformatQuotes`. `$$...$$` becomes KaTeX
- * MathML first and stays as written when KaTeX fails.
+ * MathML first and stays in the Markdown source when it exceeds the render budget or KaTeX fails.
  */
 function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderMetadata) {
     let quotes = ["“", "”", "‘", "’"];
@@ -248,11 +254,22 @@ function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderM
         quotes = settings.ui.customQuotesData ?? quotes;
     }
     if (data.includes("$$") && !katex) void loadMath(data);
+    let mathBlocks = 0;
+    let mathBudget = MATH_SOURCE_BUDGET;
     data = data.replace(/\$\$(.*?)\$\$/gs, (match: string, content: string) => {
         if (!katex) {
             if (metadata) metadata.reusable = false;
             return match;
         }
+        if (mathBlocks >= MAX_MATH_BLOCKS || content.length > MAX_FORMULA_LENGTH) return match;
+        // KaTeX counts expansions, not the tokens each one produces. Charge a definition for copying
+        // the whole formula on every expansion. Substituted arguments can outgrow even that estimate.
+        const definesMacro = definesMathMacro.test(content);
+        if (definesMacro && content.includes("#")) return match;
+        const cost = content.length * (definesMacro ? MAX_MACRO_EXPANSIONS : 1);
+        if (cost > mathBudget) return match;
+        mathBudget -= cost;
+        mathBlocks++;
         try {
             content = content
                 .replace(/\uE9b8/gu, "{")
@@ -261,6 +278,7 @@ function renderMarkdown(md: MarkdownIt, data: string, metadata?: MarkdownRenderM
                 .replace(/\uE9bb/gu, ")");
             const rendered = katex.renderToString(content, {
                 displayMode: false,
+                maxExpand: definesMacro ? MAX_MACRO_EXPANSIONS : 128,
                 throwOnError: true,
                 output: "mathml",
             });
