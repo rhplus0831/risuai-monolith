@@ -21,11 +21,11 @@ const hoisted = vi.hoisted(() => ({
     alerts: { error: vi.fn(), normal: vi.fn(), confirm: vi.fn() },
 }));
 
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: (path: string, init: RequestInit, options?: { beforeDispatch?: () => void }) =>
-        hoisted.auth.fetch!(path, init, options),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: (path, init = {}, options) => hoisted.auth.fetch!(path, init, options),
+    }),
+);
 vi.mock("../storage/resourceSync.svelte", async () =>
     (await import("../tests/bootMocks")).createBootMock("resourceSync", {
         flushResources: () => hoisted.flush.run!(),
@@ -932,18 +932,37 @@ describe("manual translation ownership", () => {
         expect(JSON.parse(fetchCalls[0].init.body as string).force).toBe(true);
     });
 
-    it("retries a server-discovered stale hand edit only after confirmation", async () => {
-        const { stored } = await boot();
-        answerWith(async (_call, index) =>
-            index === 0
-                ? json(409, { error: "staleEditedTranslation" })
-                : json(200, { outcome: "ignored", translation: null }),
-        );
-        hoisted.alerts.confirm.mockResolvedValue(true);
-        await stored.requestStoredTranslation(ref, "a", { force: false });
-        expect(hoisted.alerts.confirm).toHaveBeenCalledExactlyOnceWith(language.translationReplaceEdited);
-        expect(fetchCalls.map((call) => JSON.parse(call.init.body as string).force)).toEqual([false, true]);
-    });
+    it.each([false, true])(
+        "waits for consent before retrying a server-discovered stale hand edit (confirmed %s)",
+        async (confirmed) => {
+            vi.useFakeTimers();
+            const { stored, hydrate } = await boot();
+            const decision = deferred<boolean>();
+            hoisted.alerts.confirm.mockReturnValue(decision.promise);
+            answerWith(async (_call, index) => {
+                if (index === 0) return json(409, { error: "staleEditedTranslation" });
+                const translation = tr("Replacement", "A");
+                hydrate("a", translation);
+                return json(200, { outcome: "applied", translation });
+            });
+            const forces = () => fetchCalls.map((call) => JSON.parse(call.init.body as string).force);
+            const request = stored.requestStoredTranslation(ref, "a", { force: false });
+            try {
+                await vi.advanceTimersByTimeAsync(0);
+                expect(hoisted.alerts.confirm).toHaveBeenCalledExactlyOnceWith(language.translationReplaceEdited);
+                expect(stored.isStoredTranslationPending(ref, "a")).toBe(true);
+                expect(forces()).toEqual([false]);
+                decision.resolve(confirmed);
+                expect(await request).toBe(confirmed);
+                expect(hoisted.alerts.confirm).toHaveBeenCalledTimes(1);
+                expect(forces()).toEqual(confirmed ? [false, true] : [false]);
+                expect(stored.isStoredTranslationPending(ref, "a")).toBe(false);
+            } finally {
+                decision.resolve(false);
+                await request;
+            }
+        },
+    );
 });
 
 it("shows the deleted-version message for a translation 409 and clears pending without writing a translation", async () => {
