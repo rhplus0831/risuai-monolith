@@ -42,7 +42,7 @@
     let vttB64 = $state("");
     let vobj: TranscribeObj[] = $state([]);
     let mode = $state("llm");
-    let sourceLang: string | null = $state(null);
+    let sourceLang = $state("auto");
     let running = $state(false);
 
     type SubtitleRun = {
@@ -58,6 +58,11 @@
 
     const videoExtensions = ["mp4", "webm", "mkv", "avi", "mov"];
     const mediaExtensions = ["mp3", "ogg", "wav", "flac", ...videoExtensions];
+
+    function mediaExtension(file: File) {
+        return file.name.split(".").pop().toLowerCase();
+    }
+
     let nextRunId = 0;
     let activeRun: SubtitleRun | undefined;
 
@@ -240,7 +245,7 @@
         const fileBuffer = await file.arrayBuffer();
         if (!isRunActive(run)) return;
 
-        const ext = file.name.split(".").pop();
+        const ext = mediaExtension(file);
         const mediaType = videoExtensions.includes(ext) ? "video" : "audio";
         fileB64 = `data:${mediaType}/${ext};base64,${Buffer.from(fileBuffer).toString("base64")}`;
 
@@ -295,7 +300,7 @@
     async function runWhisperMode(run: SubtitleRun, file: File, local: boolean) {
         const signal = run.controller.signal;
         let requestFile = file;
-        const isVideo = videoExtensions.includes(file.name.split(".").pop());
+        const isVideo = videoExtensions.includes(mediaExtension(file));
         if (isVideo) {
             const duration = await probeDuration(run, file);
             if (!isRunActive(run)) return;
@@ -357,6 +362,10 @@
                 signal,
             });
             if (!isRunActive(run)) return;
+            if (!d.ok) {
+                releaseResource(() => d.body?.cancel());
+                throw new Error(`${language.errors.httpError} ${d.status}`);
+            }
             const transcription = await d.text();
             if (!isRunActive(run)) return;
             outputText = transcription;
@@ -459,7 +468,7 @@
             // Let the pipeline merge overlapping windows before it returns cue timestamps.
             const result = await transcriber(combined, {
                 return_timestamps: true,
-                language: sourceLang,
+                language: sourceLang === "auto" ? null : sourceLang,
                 chunk_length_s: 30,
                 stride_length_s: 5,
             });
@@ -565,7 +574,7 @@
 
 {#if mode === "whisperLocal"}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang === null ? "auto" : sourceLang}>
+    <SelectInput bind:value={sourceLang}>
         <OptionInput value="auto">Auto</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>

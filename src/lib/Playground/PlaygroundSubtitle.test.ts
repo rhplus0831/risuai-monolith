@@ -125,20 +125,22 @@ async function unmountSubtitle() {
     flushSync();
 }
 
+async function choose(select: HTMLSelectElement, value: string) {
+    // happy-dom does not match `:checked` on `<option>` elements; Svelte 5's `bind:value` queries `:checked`.
+    const rawQuerySelector = select.querySelector.bind(select);
+    select.querySelector = ((selector: string) =>
+        selector === ":checked"
+            ? ([...select.options].find((option) => option.selected) ?? null)
+            : rawQuerySelector(selector)) as typeof select.querySelector;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(select.value).toBe(value);
+}
+
 async function selectMode(nextMode: "llm" | "whisper" | "whisperLocal") {
     await flush();
-    const selects = [...target.querySelectorAll("select")];
-    const modeSelect = selects.at(-1)!;
-    // happy-dom does not match `:checked` on `<option>` elements; Svelte 5's `bind:value` queries `:checked`.
-    const rawQuerySelector = modeSelect.querySelector.bind(modeSelect);
-    modeSelect.querySelector = ((selector: string) =>
-        selector === ":checked"
-            ? ([...modeSelect.options].find((option) => option.selected) ?? null)
-            : rawQuerySelector(selector)) as typeof modeSelect.querySelector;
-    modeSelect.value = nextMode;
-    modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    await flush();
-    expect(modeSelect.value).toBe(nextMode);
+    await choose([...target.querySelectorAll("select")].at(-1)!, nextMode);
     if (nextMode !== "llm") {
         expect(target.querySelector("textarea")?.value).toContain("{{slot::data}}");
     }
@@ -234,13 +236,42 @@ afterEach(async () => {
 });
 
 describe("PlaygroundSubtitle", () => {
+    it("sends uppercase MP4 files to the chat model as video", async () => {
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.MP4")]);
+        deps.requestChatData.mockResolvedValueOnce(streamingResponse(["```webvtt\n[00:00] Hello\n```"]).response);
+
+        mountSubtitle();
+        clickButton(language.run);
+        await flush();
+
+        expect(deps.requestChatData.mock.calls[0][0].formated[0].multimodals).toEqual([
+            { type: "video", base64: "data:video/mp4;base64,AQIDBA==" },
+        ]);
+    });
+
+    it("alerts on a rejected Whisper request and keeps the error body out of translation", async () => {
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile("voice.wav")]);
+        deps.auxFetch.mockResolvedValueOnce(new Response("Transcription refused", { status: 400 }));
+
+        mountSubtitle();
+        await selectMode("whisper");
+        clickButton(language.run);
+        await flush();
+
+        expect(deps.requestChatData).not.toHaveBeenCalled();
+        expect(deps.alertError).toHaveBeenCalledWith(
+            expect.objectContaining({ message: expect.stringContaining("400") }),
+        );
+        expect(target.querySelector("pre")).toBeNull();
+    });
+
     it.each([
-        { sampleRate: 48_000, channels: 2 },
-        { sampleRate: 44_100, channels: 1 },
-    ])("uploads a $sampleRate Hz, $channels-channel MP3 and releases the video", async ({ sampleRate, channels }) => {
+        { sampleRate: 48_000, channels: 2, name: "clip.mp4" },
+        { sampleRate: 44_100, channels: 1, name: "clip.MOV" },
+    ])("uploads a $sampleRate Hz, $channels-channel MP3 and releases $name", async ({ sampleRate, channels, name }) => {
         deviceSampleRate = sampleRate;
         nextDecodeAudio = async (rate) => fakeAudioBuffer(rate, 4096, channels);
-        deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.mp4")]);
+        deps.selectFileByDom.mockResolvedValueOnce([makeFile(name)]);
         deps.auxFetch.mockResolvedValueOnce(new Response("WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n"));
         const { response } = streamingResponse(["```webvtt\nWEBVTT\n\n00:00.000 --> 00:01.000\nBonjour\n```"]);
         deps.requestChatData.mockResolvedValueOnce(response);
@@ -384,9 +415,14 @@ describe("PlaygroundSubtitle", () => {
 
         mountSubtitle();
         await selectMode("whisperLocal");
+        await choose(target.querySelector("select")!, "ko");
         clickButton(language.run);
         await flush(30);
 
+        expect(transcriberSuccess).toHaveBeenCalledWith(
+            expect.any(Float32Array),
+            expect.objectContaining({ language: "ko" }),
+        );
         expect(revokeObjectURL).toHaveBeenCalledTimes(1);
         expect(createdContexts).toHaveLength(1);
         expect(createdContexts[0].close).toHaveBeenCalledTimes(1);
@@ -404,9 +440,14 @@ describe("PlaygroundSubtitle", () => {
         deps.pipeline.mockResolvedValueOnce(transcriberFailure);
         deps.selectFileByDom.mockResolvedValueOnce([makeFile("voice.wav")]);
 
+        await choose(target.querySelector("select")!, "auto");
         clickButton(language.run);
         await flush(30);
 
+        expect(transcriberFailure).toHaveBeenCalledWith(
+            expect.any(Float32Array),
+            expect.objectContaining({ language: null }),
+        );
         expect(createdContexts).toHaveLength(2);
         expect(createdContexts[1].close).toHaveBeenCalledTimes(1);
         expect(disposeFailure).toHaveBeenCalledTimes(1);
