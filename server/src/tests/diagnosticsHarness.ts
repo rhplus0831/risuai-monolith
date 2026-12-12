@@ -5,6 +5,40 @@ import { afterEach, beforeEach, vi } from "vitest";
 import type { DiagnosticEvent, DiagnosticEventInput } from "../../../shared/diagnostics.ts";
 import { buildDiagnosticReport } from "../../../shared/diagnosticsReport.ts";
 import { createDiagnosticsJournal } from "../diagnostics/journal.ts";
+import type { ResourceTestClient } from "./testSupport.ts";
+
+/** Let signing and admission finish before shutdown, then deliver a valid body to the waiting handler. */
+export async function shutdownDuringBodyRead(
+    server: ResourceTestClient,
+    text: string,
+    send: (body: ReadableStream<Uint8Array>) => Promise<Response>,
+) {
+    let reading!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => (reading = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const pending = send(
+        new ReadableStream<Uint8Array>(
+            {
+                async pull(controller) {
+                    reading();
+                    await released;
+                    controller.enqueue(new TextEncoder().encode(text));
+                    controller.close();
+                },
+            },
+            { highWaterMark: 0 },
+        ),
+    );
+    try {
+        const early = await Promise.race([entered, pending]);
+        if (early) throw new Error(`Request ended before its body was read (HTTP ${early.status})`);
+        server.context.beginShutdown();
+    } finally {
+        release();
+    }
+    return pending;
+}
 
 export const posix = process.platform !== "win32";
 export const ID = "0f6c2b1e-9a7d-4c3e-8b21-5d4e6f7a8b9c";

@@ -37,7 +37,8 @@ import { createRequestShares, SHARE_FORMAT } from "../diagnostics/share.ts";
 import { REDACTED } from "../llm/redact.ts";
 import { loadStoredSecrets } from "../llm/settings.ts";
 import { registerRequestHistoryRoutes, SHARE_BODY_BYTES } from "../routes/requestHistory.ts";
-import { createResourceTestClient, json, waitFor } from "./testSupport.ts";
+import { shutdownDuringBodyRead } from "./diagnosticsHarness.ts";
+import { createResourceTestClient, json } from "./testSupport.ts";
 
 // A job's requests shared to the diagnostics folder's `shared/`
 // (`server/src/diagnostics/share.ts`), the journal's `shared/` operations and `eventsFor`
@@ -1264,28 +1265,12 @@ describe("the routes", () => {
         expect(s.context.requestHistory.get(REQ(1))?.sharedAt).toBeNull();
     });
 
-    it("refuses the share with a 503 once shutdown began: at admission, and again after a body read that outlasted the admission; and with a 503 while the store is unavailable", async () => {
+    it("refuses a share on shutdown both at admission and after reading an admitted body", async () => {
         const s = await server();
         seed(s.context.requestHistory);
-        let release!: () => void;
-        const released = new Promise<void>((resolve) => (release = resolve));
-        let pulled = false;
-        const stream = new ReadableStream<Uint8Array>({
-            async pull(controller) {
-                if (pulled) {
-                    controller.close();
-                    return;
-                }
-                pulled = true;
-                await released;
-                controller.enqueue(new TextEncoder().encode(JSON.stringify({ jobId: JOB, shared: true })));
-            },
-        });
-        const pending = put(s, stream, { duplex: "half" } as RequestInit);
-        await waitFor(() => pulled);
-        s.context.beginShutdown();
-        release();
-        const res = await pending;
+        const res = await shutdownDuringBodyRead(s, JSON.stringify({ jobId: JOB, shared: true }), (stream) =>
+            put(s, stream, { duplex: "half" } as RequestInit),
+        );
         expect(res.status).toBe(503);
         expect(res.headers.get("retry-after")).toBe("5");
         expect(res.headers.get("cache-control")).toBe("no-store");
@@ -1295,7 +1280,32 @@ describe("the routes", () => {
         const admission = await share(s, { jobId: JOB, shared: true });
         expect(admission.status).toBe(503);
         expect((await s.request(REQUEST_HISTORY_SHARES_PATH)).status).toBe(503);
+    });
 
+    it("refuses a share if shutdown starts while the journal is draining earlier events", async () => {
+        const s = await server();
+        seed(s.context.requestHistory);
+        const draining = deferred();
+        const release = deferred();
+        vi.spyOn(s.context.diagnostics, "settled").mockImplementationOnce(() => {
+            draining.resolve();
+            return release.promise;
+        });
+        const pending = share(s, { jobId: JOB, shared: true });
+        try {
+            expect(await Promise.race([draining.promise, pending])).toBeUndefined();
+            s.context.beginShutdown();
+        } finally {
+            release.resolve();
+        }
+        const response = await pending;
+        expect(response.status).toBe(503);
+        expect(await response.json()).toEqual({ error: "The server is shutting down" });
+        expect(existsSync(sharedDir(s))).toBe(false);
+        expect(s.context.requestHistory.get(REQ(1))?.sharedAt).toBeNull();
+    });
+
+    it("refuses a share but still lists copies while request history is unavailable", async () => {
         const closed = await server();
         seed(closed.context.requestHistory);
         closed.context.requestHistory.close();

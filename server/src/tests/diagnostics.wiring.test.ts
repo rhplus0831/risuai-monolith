@@ -41,6 +41,7 @@ import {
     readState,
     reportInput,
     reportOf,
+    shutdownDuringBodyRead,
     sizes,
     WARNING,
 } from "./diagnosticsHarness.ts";
@@ -1117,29 +1118,13 @@ describe("the report route", () => {
         expect(readFileSync(path.join(reportsDir(s), name), "utf8")).toBe(text);
     });
 
-    it("refuses the save with a 503 once shutdown began: at admission, and again after a body read that outlasted the admission, with nothing saved", async () => {
+    it("refuses a report on shutdown both at admission and after reading an admitted body", async () => {
         const s = await createResourceTestClient();
         cleanups.push(() => s.close());
         const text = await reportFrom(s);
-        let release!: () => void;
-        const released = new Promise<void>((resolve) => (release = resolve));
-        let pulled = false;
-        const stream = new ReadableStream<Uint8Array>({
-            async pull(controller) {
-                if (pulled) {
-                    controller.close();
-                    return;
-                }
-                pulled = true;
-                await released;
-                controller.enqueue(new TextEncoder().encode(text));
-            },
-        });
-        const pending = post(s, stream, { duplex: "half" } as RequestInit);
-        await waitFor(() => pulled);
-        s.context.beginShutdown();
-        release();
-        const res = await pending;
+        const res = await shutdownDuringBodyRead(s, text, (stream) =>
+            post(s, stream, { duplex: "half" } as RequestInit),
+        );
         expect(res.status).toBe(503);
         expect(res.headers.get("retry-after")).toBe("5");
         expect(res.headers.get("cache-control")).toBe("no-store");
