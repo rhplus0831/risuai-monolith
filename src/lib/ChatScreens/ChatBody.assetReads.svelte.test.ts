@@ -17,7 +17,7 @@ vi.mock("src/ts/parser/transformClient", async (importOriginal) => ({
 
 import { alertError } from "src/ts/alert";
 import { setDirectAssets, setUsingSw } from "src/ts/globalApi.svelte";
-import { ParseMarkdown } from "src/ts/parser/parser.svelte";
+import * as parser from "src/ts/parser/parser.svelte";
 import { isTransient } from "src/ts/parser/renderErrors";
 import { serverProcessScript, type CapturedTransform } from "src/ts/parser/transformClient";
 import * as inlays from "src/ts/process/files/inlays";
@@ -76,6 +76,7 @@ afterEach(async () => {
     for (const instance of mounted.splice(0)) await unmount(instance);
     document.body.innerHTML = "";
     resetRecords();
+    vi.mocked(serverProcessScript).mockReset();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -85,7 +86,7 @@ afterEach(async () => {
 });
 
 const parse = (text: string, rejectFailedAssetReads = false) =>
-    ParseMarkdown(text, "c", "normal", -1, {}, null, undefined, { rejectFailedAssetReads });
+    parser.ParseMarkdown(text, "c", "normal", -1, {}, null, undefined, { rejectFailedAssetReads });
 
 describe("asset read failures in chat renders", () => {
     it("replaces an errored direct thumbnail after controller loss through the row's capture listener", async () => {
@@ -129,8 +130,8 @@ describe("asset read failures in chat renders", () => {
         expect(alertError).not.toHaveBeenCalled();
     });
 
-    it("alerts once for an HTTP 401 asset refusal without retrying the read", async () => {
-        const failure = Object.assign(new Error("Asset access refused"), { status: 401 });
+    async function renderFailedAsset(failure: Error) {
+        const markdown = vi.spyOn(parser, "ParseMarkdown");
         vi.mocked(readAsset).mockRejectedValue(failure);
         const target = document.createElement("div");
         document.body.append(target);
@@ -149,6 +150,12 @@ describe("asset read failures in chat renders", () => {
         mounted.push(instance);
         flushSync();
         await vi.advanceTimersByTimeAsync(0);
+        return { instance, target, text, markdown };
+    }
+
+    it("alerts once for an HTTP 401 asset refusal without retrying the read", async () => {
+        const failure = Object.assign(new Error("Asset access refused"), { status: 401 });
+        const { instance, target, text, markdown } = await renderFailedAsset(failure);
         expect(alertError).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
                 message: "Error while parsing chat message: Asset access refused",
@@ -161,29 +168,13 @@ describe("asset read failures in chat renders", () => {
         expect(target.textContent).toBe(text);
         await vi.runAllTimersAsync();
         expect(readAsset).toHaveBeenCalledExactlyOnceWith(assets.picture);
+        expect(markdown).toHaveBeenCalledTimes(1);
         expect(alertError).toHaveBeenCalledTimes(1);
     });
 
     it("retries a failed asset read after 250 ms and 1 s, then alerts once and renders the input", async () => {
         const failure = new TypeError("Asset storage unavailable");
-        vi.mocked(readAsset).mockRejectedValue(failure);
-        const target = document.createElement("div");
-        document.body.append(target);
-        const text = "Look {{img::picture}}";
-        const instance = mount(ChatBody, {
-            target,
-            props: {
-                msgDisplay: text,
-                character: "c",
-                role: "char",
-                translated: false,
-                translating: false,
-                retranslate: false,
-            },
-        });
-        mounted.push(instance);
-        flushSync();
-        await vi.advanceTimersByTimeAsync(0);
+        const { instance, target, text, markdown } = await renderFailedAsset(failure);
         expect(readAsset).toHaveBeenCalledExactlyOnceWith(assets.picture);
         await vi.advanceTimersByTimeAsync(249);
         expect(readAsset).toHaveBeenCalledTimes(1);
@@ -206,6 +197,10 @@ describe("asset read failures in chat renders", () => {
         await vi.runAllTimersAsync();
         expect(readAsset).toHaveBeenCalledTimes(3);
         expect(alertError).toHaveBeenCalledTimes(1);
+        const signals = markdown.mock.calls.map((call) => call[6]);
+        expect(signals).toHaveLength(3);
+        expect(new Set(signals).size).toBe(1);
+        expect(signals[0]?.aborted).toBe(false);
     });
 
     it.each([
@@ -219,7 +214,7 @@ describe("asset read failures in chat renders", () => {
         vi.mocked(readAsset).mockRejectedValue(failure);
         // Omit the trailing option entirely, as existing callers do.
         const output = document.createElement("div");
-        output.innerHTML = await ParseMarkdown(tag, "c", "normal", -1, {}, null);
+        output.innerHTML = await parser.ParseMarkdown(tag, "c", "normal", -1, {}, null);
         expect(output.textContent?.trim()).toBe(kind === "inlay" ? tag : "");
         await expect(parse(tag, true)).rejects.toBe(failure);
         expect(isTransient(failure)).toBe(true);
@@ -262,9 +257,9 @@ describe("asset read failures in chat renders", () => {
         await vi.mocked(serverProcessScript).withImplementation(
             async () => ({ data: "{{raw::picture}}", emoChanged: false }),
             async () => {
-                await expect(ParseMarkdown("plain text", "c", "normal", -1, {}, transform)).resolves.toBe("");
+                await expect(parser.ParseMarkdown("plain text", "c", "normal", -1, {}, transform)).resolves.toBe("");
                 await expect(
-                    ParseMarkdown("plain text", "c", "normal", -1, {}, transform, undefined, {
+                    parser.ParseMarkdown("plain text", "c", "normal", -1, {}, transform, undefined, {
                         rejectFailedAssetReads: true,
                     }),
                 ).rejects.toBe(failure);

@@ -87,6 +87,9 @@ afterEach(async () => {
         .mockReset()
         .mockImplementation(async (html) => html);
     vi.mocked(getLLMCache).mockReset().mockResolvedValue(null);
+    // A failed assertion inside withImplementation can leave its override installed.
+    vi.mocked(ParseMarkdown).mockReset();
+    vi.mocked(llmTranslationCacheKey).mockReset();
     vi.restoreAllMocks();
     vi.useRealTimers();
 });
@@ -458,69 +461,6 @@ describe("ChatBody render lifetime", () => {
         expect(translateHTML).toHaveBeenCalledTimes(0);
         expect(alertError).toHaveBeenCalledTimes(0);
         expect(target.textContent).toBe("");
-    });
-
-    it("retries transient failures at 250 and 1250 ms and alerts once after the third failure", async () => {
-        const failure = new TypeError("Asset read failed");
-        await vi.mocked(ParseMarkdown).withImplementation(
-            async () => {
-                throw markTransient(failure);
-            },
-            async () => {
-                const { instance, target } = mountBody(bodyProps());
-                await drain();
-                expect(ParseMarkdown).toHaveBeenCalledTimes(1);
-                await vi.advanceTimersByTimeAsync(249);
-                expect(ParseMarkdown).toHaveBeenCalledTimes(1);
-                expect(alertError).toHaveBeenCalledTimes(0);
-                await vi.advanceTimersByTimeAsync(1);
-                expect(ParseMarkdown).toHaveBeenCalledTimes(2);
-                await vi.advanceTimersByTimeAsync(999);
-                expect(ParseMarkdown).toHaveBeenCalledTimes(2);
-                expect(alertError).toHaveBeenCalledTimes(0);
-                await vi.advanceTimersByTimeAsync(1);
-                expect(ParseMarkdown).toHaveBeenCalledTimes(3);
-                expect(alertError).toHaveBeenCalledTimes(1);
-                expect(vi.mocked(alertError).mock.calls[0][0]).toMatchObject({
-                    message: "Error while parsing chat message: Asset read failed",
-                    stack: failure.stack,
-                });
-                await instance.whenRendered();
-                expect(target.textContent).toBe("Old text");
-                const signals = vi.mocked(ParseMarkdown).mock.calls.map((call) => call[6]);
-                expect(new Set(signals).size).toBe(1);
-                expect(signals[0]?.aborted).toBe(false);
-                await vi.runAllTimersAsync();
-                expect(ParseMarkdown).toHaveBeenCalledTimes(3);
-                expect(alertError).toHaveBeenCalledTimes(1);
-            },
-        );
-    });
-
-    it("alerts once for an HTTP 401 parse failure without scheduling a retry", async () => {
-        const failure = Object.assign(new Error("Asset access refused"), { status: 401 });
-        await vi.mocked(ParseMarkdown).withImplementation(
-            async () => {
-                throw markTransient(failure);
-            },
-            async () => {
-                const { instance, target } = mountBody(bodyProps());
-                await drain();
-                expect(ParseMarkdown).toHaveBeenCalledTimes(1);
-                expect(alertError).toHaveBeenCalledExactlyOnceWith(
-                    expect.objectContaining({
-                        message: "Error while parsing chat message: Asset access refused",
-                        stack: failure.stack,
-                    }),
-                );
-                expect(vi.getTimerCount()).toBe(0);
-                await instance.whenRendered();
-                expect(target.textContent).toBe("Old text");
-                await vi.runAllTimersAsync();
-                expect(ParseMarkdown).toHaveBeenCalledTimes(1);
-                expect(alertError).toHaveBeenCalledTimes(1);
-            },
-        );
     });
 
     it("cancels a transient retry when its text changes during the first delay", async () => {
