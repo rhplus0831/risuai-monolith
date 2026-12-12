@@ -51,14 +51,15 @@
 
 ### The memory panel
 
-`hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` names a tab (`Pages`, `Facts`,
-`Relationships`, `Threads`, `Held` sequence `beginContentsRead`). `TABS` splits into the five story tabs (`Pages`,
-`Relationships`, `Facts`, `Timeline`, `Threads`, with `Facts` counting `isAsymmetricMemoryFact` items) and the
-inspection/settings tabs (`Held`, `Unsupported`, `Coverage`, `Preview`, `Log`, `Settings`) toggled via
-`data-memory-panel-tools` (whose count sums active held candidates and flagged evidence sections or pages). Display's
-`structuredMemoryModalWidth` bounds panel width; concurrent `readStructuredMemoryContents` share a request by
-chat/epoch/write count, last departing reader aborts. Preview runs on demand and ignores stale answers. Other tabs abort
-on teardown/chat change; `chatEntry(ref)` supplies preset settings.
+`hypaV3ModalOpen` mounts the panel. It starts on Pages unless `takeMemoryPanelTarget` requests a destination in Pages,
+Facts, Relationships, Timeline or Threads. Pages, Facts, Relationships, Threads and Held use `beginContentsRead` to
+sequence contents updates. `TABS` splits into the five story tabs (`Pages`, `Relationships`, `Facts`, `Timeline`,
+`Threads`, with `Facts` counting `isAsymmetricMemoryFact` items) and the inspection/settings tabs (`Held`,
+`Unsupported`, `Coverage`, `Preview`, `Log`, `Settings`) toggled via `data-memory-panel-tools` (whose count sums active
+held candidates and flagged evidence sections or pages). Display's `structuredMemoryModalWidth` bounds panel width;
+concurrent `readStructuredMemoryContents` share a request by chat/epoch/write count, last departing reader aborts.
+Preview runs on demand and ignores stale answers. Other tabs abort on teardown/chat change; `chatEntry(ref)` supplies
+preset settings.
 
 The selected tab renders in one container that scrolls. Pages, Evidence missing and Facts fill its height and scroll
 inside `MemoryTwoPane` (`data-memory-pane-list`, `data-memory-pane-body`), so the title and Read/Manage switch, or the

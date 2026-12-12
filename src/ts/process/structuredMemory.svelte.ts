@@ -2806,9 +2806,7 @@ export function buildStructuredMemoryLog(
     });
 }
 
-/**
- * A destination in the panel: an event, a page (optionally its history diff), or the Threads view.
- */
+/** A destination in Timeline, Pages (optionally a history diff), Threads, Relationships or Facts. */
 export type MemoryPanelTarget =
     | { tab: "timeline" | "pages"; id: string; historyId?: string; relationshipId?: string }
     | { tab: "threads"; id?: string; view?: "quiet"; review?: true }

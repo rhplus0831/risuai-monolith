@@ -181,8 +181,8 @@
     // A tool over a page as a whole (`StructuredMemoryPageTool`) goes that way too: the server answers
     // the page to show next, the contents are read again, and that page is selected. The trash is listed
     // under the tree; a page in it shows read-only with Restore and Delete forever. Merging, splitting,
-    // deleting forever, and importing a package are confirmed first. Exporting a page to the chat's
-    // lorebook is a chat write, not a memory write: it needs the chat loaded and nothing else.
+    // deleting forever, and importing a package are confirmed first. Lorebook export writes to the
+    // loaded chat at its chat revision. The panel disables the export button while readOnly.
     //
 
     let {
