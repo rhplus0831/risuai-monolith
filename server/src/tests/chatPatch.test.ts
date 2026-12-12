@@ -100,6 +100,22 @@ describe("incremental chat checkpoints", () => {
         }
     });
 
+    it("preserves edits and anchors across compaction for followers at different revisions", () => {
+        const initial = chatBaseline(token(1), chat(Array.from({ length: 100 }, (_, i) => m(String(i)))));
+        // The 65th distinct edit compacts the previous overrides into the stored rows.
+        const messages = Array.from({ length: 65 }, (_, i) => ({
+            after: String(i),
+            message: m(String(i + 1), `edit ${i + 1}`),
+        }));
+        const rows = messages.map(({ after, message }) => row(message.chatId, after, message.data));
+        const previous = advanceChatBaseline(initial, change(2, 100, rows.slice(0, -1)))!;
+        const current = advanceChatBaseline(previous, change(3, 100, rows.slice(-1)))!;
+
+        expect(diffChat(initial, current, none)).toEqual({ count: 100, messages });
+        expect(diffChat(previous, current, none)).toEqual({ count: 100, messages: messages.slice(-1) });
+        expect(diffChat(initial, previous, none)).toEqual({ count: 100, messages: messages.slice(0, -1) });
+    });
+
     it("preserves the general fallback for removals, insertions, reorders, and malformed changes", () => {
         const initial = chatBaseline(token(1), chat([m("a", "A"), m("b", "B"), m("c", "C")]));
         const base = advanceChatBaseline(initial, change(2, 3, [row("b", "a", "B edited")]))!;
