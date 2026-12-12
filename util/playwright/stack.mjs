@@ -3,6 +3,7 @@
 // `server/assets/` are linked in and `version.json` is copied in) and the Vite
 // dev server proxying to it. Used by `playwright.config.ts` and the `util/playwright/` scripts.
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import os from "node:os";
@@ -106,10 +107,12 @@ async function waitForHttp(url, child, timeoutMs) {
     throw new Error(`${url} did not answer within ${timeoutMs} ms`);
 }
 
-function run(command, args, options, log) {
+async function run(command, args, options, log) {
     const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", (chunk) => log?.(chunk.toString()));
     child.stderr.on("data", (chunk) => log?.(chunk.toString()));
+    // A failed spawn emits error, then close without exit. Only hand live children to stop().
+    await once(child, "spawn");
     return child;
 }
 
@@ -182,11 +185,12 @@ export async function startStack({ serverPort = 6101, vitePort = 5201, log, serv
             },
             log,
         );
-    let server = startServer();
+    let server;
     let vite;
     try {
+        server = await startServer();
         await waitForHttp(`${serverURL}/api/test_auth`, server, 30_000);
-        vite = run(
+        vite = await run(
             path.join(repoRoot, "node_modules/.bin/vite"),
             ["--port", String(vitePort), "--strictPort"],
             { cwd: repoRoot, env: { ...process.env, RISU_DEV_SERVER: serverURL } },
@@ -208,7 +212,7 @@ export async function startStack({ serverPort = 6101, vitePort = 5201, log, serv
         },
         async restartServer({ signal = "SIGTERM", serverEnv: overrides } = {}) {
             await stop(server, signal);
-            server = startServer(overrides);
+            server = await startServer(overrides);
             await waitForHttp(`${serverURL}/api/test_auth`, server, 30_000);
         },
         async stop() {
