@@ -9,7 +9,7 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 import { maskSecrets } from "../../../../shared/llmSecrets";
 import { credentialFor, credentialStatusFor, credentialsAccepted, credentialsUsing } from "../credentials";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
-import { setMaskedSecrets, setSecret, secretVersion } from "src/ts/storage/llmSecrets.svelte";
+import { removeSecretOp, setMaskedSecrets, setSecret, secretVersion } from "src/ts/storage/llmSecrets.svelte";
 import { selectModelPreset } from "src/ts/storage/selection.svelte";
 import { resolveModelSlot, settings } from "src/ts/storage/settingsViews.svelte";
 import { normalizeModelPreset, normalizeModelProfile } from "../../../../shared/presets";
@@ -91,9 +91,10 @@ describe("credentialFor", () => {
         expect(credentialFor(profile("custom-b"))).toMatchObject({ state: "default", slot: { slot: "customModel" } });
     });
 
-    it("reads a key set in this tab before the server acknowledged it", () => {
+    it("reads a key set in this tab before the server acknowledged it", ({ onTestFinished }) => {
         expect(credentialFor(profile("gpt54"))).toMatchObject({ state: "refused", reason: "empty" });
-        setSecret({ kind: "entry", field: "credentials", id: "nokey" }, "sk-pending");
+        const pending = setSecret({ kind: "entry", field: "credentials", id: "nokey" }, "sk-pending");
+        onTestFinished(() => removeSecretOp(pending));
         expect(credentialFor(profile("gpt54"))).toMatchObject({ state: "bound", credentialId: "nokey" });
     });
 
