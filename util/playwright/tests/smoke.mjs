@@ -26,3 +26,21 @@ export async function readInitialUi(api) {
     }
     throw new Error("The app did not save its first-boot defaults");
 }
+
+// Leave the provider on the first chunk until the test has observed the running job.
+// The driver also releases it in finally if that observation fails.
+export function pausedReply(first, rest) {
+    const { promise, resolve } = Promise.withResolvers();
+    return { chunks: [first, rest], paused: promise, release: resolve };
+}
+
+export async function streamReply(response, { chunks, delayMs, paused }) {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    for (const chunk of chunks) {
+        if (response.destroyed) return;
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
+        if (paused) await paused;
+        else await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    response.end("data: [DONE]\n\n");
+}

@@ -3,8 +3,8 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 // OpenAI-compatible SSE stream): the browser posts the job with the input and its user message id,
 // the user message and the streamed reply show and are stored, a continue extends the reply, a
 // settings edit made right before a preview reaches the assembled prompt (the pre-send flush), an
-// abort keeps the text so far, and a reload in the middle of a slow stream shows the checkpointed
-// text and then the whole reply, and a second reload mid-stream shows Stop for the resumed job,
+// abort keeps the text so far, and a reload in the middle of a slow stream shows the running job's
+// current text and then the whole reply, and a second reload mid-stream shows Stop for the resumed job,
 // which ends it with the text so far kept; the messages render through the server transform.
 //
 // Usage:
@@ -19,7 +19,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { readInitialUi, waitForApp } from "./tests/smoke.mjs";
+import { pausedReply, readInitialUi, streamReply, waitForApp } from "./tests/smoke.mjs";
 import {
     chromePath,
     clearSafeBootAttempts,
@@ -40,7 +40,7 @@ const check = (name, ok, detail) => {
     console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : ` ${JSON.stringify(detail)?.slice(0, 1500)}`}`);
 };
 
-// The provider: each request streams `mode.chunks`, `mode.delayMs` apart.
+// The provider streams the selected reply, optionally pausing after its first chunk.
 let mode = { chunks: ["Mock ", "reply."], delayMs: 50 };
 const upstream = [];
 const provider = http.createServer(async (req, res) => {
@@ -53,14 +53,7 @@ const provider = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: mode.chunks.join("") } }] }));
         return;
     }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    for (const chunk of mode.chunks) {
-        if (res.destroyed) return;
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
-        await new Promise((r) => setTimeout(r, mode.delayMs));
-    }
-    res.write("data: [DONE]\n\n");
-    res.end();
+    await streamReply(res, mode);
 });
 const providerHost = option("--provider-host");
 await new Promise((r) => provider.listen(0, providerHost ? "0.0.0.0" : "127.0.0.1", () => r()));
@@ -322,103 +315,100 @@ try {
             );
         }
 
-        // An abort (the cancel button while the reply streams) keeps the text so far.
-        mode = { chunks: ["Slow one. ", "Slow two. ", "Slow three. ", "Slow four."], delayMs: 700 };
+        const currentJob = async () => {
+            const result = await api(`/api/generations/current?characterId=${chaId}&chatId=${chatId}`);
+            if (result.status !== 200) throw new Error(`Could not read the running job (HTTP ${result.status})`);
+            return result.body;
+        };
+        // Stop before the provider can finish. The server keeps exactly the visible prefix.
+        mode = pausedReply("Slow one.", " Slow two.");
         await input.fill("Stop me");
         await input.press("Enter");
         await page.getByText("Slow one.").first().waitFor({ timeout: 20000 });
-        await page.locator('button[aria-labelledby="cancel"]').first().click();
-        await waitIdle();
-        await page.waitForTimeout(1500);
+        const stop = page.locator('button[aria-labelledby="cancel"]').first();
+        await stop.click();
+        const aborted = (await waitIdle()) && (await currentJob()) === null;
+        mode.release();
         stored = await storedMessages();
-        const last = stored.at(-1)?.data ?? "";
-        check(
-            "server: an abort keeps the text so far",
-            last.startsWith("Slow one.") && !last.includes("Slow four."),
-            last,
-        );
-        // A reload in the middle of a slow stream: the checkpointed text, then the whole reply.
-        mode = { chunks: ["Part A. ", "Part B. ", "Part C. ", "Part D. ", "Part E. ", "Part F."], delayMs: 900 };
+        check("server: an abort keeps the text so far", aborted && stored.at(-1)?.data === "Slow one.", {
+            aborted,
+            text: stored.at(-1)?.data,
+        });
+
+        // A restored transcript alone cannot show that the new document followed the running job.
+        // Hold the reply until its new channel accepts the same job with the current text.
+        const partial = "Part A.";
+        const full = "Part A. Part B. Part C. Part D. Part E. Part F.";
+        mode = pausedReply(partial, " Part B. Part C. Part D. Part E. Part F.");
         await input.fill("Tell me slowly");
         await input.press("Enter");
-        await page.getByText("Part A.").first().waitFor({ timeout: 20000 });
-        await page.waitForTimeout(3500);
+        const reply = page.getByText(partial, { exact: true }).first();
+        await reply.waitFor({ timeout: 20000 });
+        const original = await currentJob();
+        if (original?.kind !== "send" || !original.jobId) throw new Error("No running send before reload");
+        const accepted = page
+            .waitForEvent("websocket", {
+                predicate: (socket) => new URL(socket.url()).pathname === `/api/generations/${original.jobId}/ws`,
+                timeout: 20000,
+            })
+            .then((socket) =>
+                socket.waitForEvent("framereceived", {
+                    predicate: ({ payload }) => {
+                        const frame = JSON.parse(String(payload));
+                        return frame.type === "accepted" && frame.jobId === original.jobId && frame.text === partial;
+                    },
+                    timeout: 20000,
+                }),
+            )
+            .then(
+                () => true,
+                () => false,
+            );
         await open();
         await logVisibleAlerts("reload mid-stream");
         await openCharacterChat(page, chaId);
         await page.getByText("Tell me slowly").first().waitFor({ timeout: 15000 });
-        const midText = (await page.evaluate(() => document.body.innerText)).includes("Part A.");
-        check("server: after a reload mid-stream the text so far shows", midText);
-        await page
-            .getByText("Part F.")
-            .first()
-            .waitFor({ timeout: 20000 })
-            .catch(() => {});
-        check("server: the reply completes after the reload", (await page.getByText("Part F.").count()) > 0);
-        await page.waitForTimeout(1500);
-        stored = await storedMessages();
+        const followed = await accepted;
+        const resumed = await currentJob();
         check(
-            "server: the whole reply is stored",
-            stored.at(-1)?.data === "Part A. Part B. Part C. Part D. Part E. Part F.",
-            stored.at(-1)?.data,
+            "server: the reload reattaches to the same running reply",
+            followed && resumed?.jobId === original.jobId,
+            { followed, original, resumed },
         );
-        // Stop after a reload mid-stream: the resumed job shows Stop, and Stop ends that job with
-        // the text so far kept.
-        mode = {
-            chunks: [
-                "Half A. ",
-                "Half B. ",
-                "Half C. ",
-                "Half D. ",
-                "Half E. ",
-                "Half F. ",
-                "Half G. ",
-                "Half H. ",
-                "Half I. ",
-                "Half J.",
-            ],
-            delayMs: 1200,
-        };
+        await reply.waitFor({ timeout: 15000 });
+        mode.release();
+        await page.getByText(full, { exact: true }).first().waitFor({ timeout: 20000 });
+        check("server: the reply completes after the reload", await waitIdle());
+        stored = await storedMessages();
+        check("server: the whole reply is stored", stored.at(-1)?.data === full, stored.at(-1)?.data);
+
+        // Stop after a reload must end the job before the provider sends the rest.
+        mode = pausedReply("Half A.", " Half B.");
         await input.fill("Tell me slowly again");
         await input.press("Enter");
         await page.getByText("Half A.").first().waitFor({ timeout: 20000 });
-        await page.waitForTimeout(1000);
         await open();
         await logVisibleAlerts("Stop after reload mid-stream");
         await openCharacterChat(page, chaId);
         await page.getByText("Tell me slowly again").first().waitFor({ timeout: 15000 });
-        const stopAfterReload = page.locator('button[aria-labelledby="cancel"]');
-        await stopAfterReload
-            .first()
-            .waitFor({ timeout: 10000 })
-            .catch(() => {});
-        check(`${label}: a reload during a stream shows Stop for the resumed job`, (await stopAfterReload.count()) > 0);
-        await stopAfterReload
-            .first()
-            .click()
-            .catch(() => {});
-        check(`${label}: Stop ends the resumed job`, await waitIdle(15000));
-        await page.waitForTimeout(1500);
+        await stop.waitFor({ timeout: 10000 });
+        await stop.click();
+        check(`${label}: Stop ends the resumed job`, (await waitIdle(15000)) && (await currentJob()) === null);
+        mode.release();
         stored = await storedMessages();
-        const stoppedText = stored.at(-1)?.data ?? "";
         check(
             `${label}: the text so far is kept after stopping the resumed job`,
-            stoppedText.startsWith("Half A.") && !stoppedText.includes("Half J."),
-            stoppedText,
+            stored.at(-1)?.data === "Half A.",
+            stored.at(-1)?.data,
         );
         check(`${label}: no page errors`, pageErrors.length === 0, pageErrors);
         const egress = unexpectedEgress(blocked, stack ? await stack.deniedEgress() : []);
         check(`${label}: no unexpected intercepted outbound attempt`, egress.length === 0, egress);
         await context.close();
-
-        async function storedChatId() {
-            return (
-                await api("/api/resources/read", { method: "POST", body: JSON.stringify({ chatCollections: [chaId] }) })
-            ).body?.chatCollections?.[0]?.chats?.[0]?.id;
-        }
     };
     await run();
 } finally {
+    mode.release?.();
     await browser.close();
     await stack?.stop();
     provider.close();
