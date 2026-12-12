@@ -947,6 +947,28 @@ describe("the events", () => {
         expect(await pending).toMatchObject({ type: "fail", result: language.chatLoadTimedOut, noRetry: true });
     });
 
+    it.each([
+        ["truncated response", undefined, "The server ended the request without an answer"],
+        ["server error", { type: "error", message: "tool follow-up failed" }, "tool follow-up failed"],
+        ["failed result", { type: "result", response: { type: "fail", result: "upstream error" } }, "upstream error"],
+    ] as const)("does not retry a tool after a %s", async (_label, terminal, message) => {
+        installSettings({ requestRetrys: 1 });
+        stubs.fetch.mockImplementation(async (path) =>
+            path.endsWith("/answer")
+                ? Response.json({ accepted: true })
+                : sseResponse([
+                      accepted,
+                      { type: "callback", id: "tool", name: "mcpTool", payload: { name: "write", args: {} } },
+                      ...(terminal ? [terminal] : []),
+                  ]),
+        );
+        const tools = [{ name: "write", description: "", inputSchema: { type: "object" } }];
+        const response = await requestChatData({ ...baseArg(), tools }, "model");
+        expect(stubs.callTool).toHaveBeenCalledOnce();
+        expect(posted()).toHaveLength(1);
+        expect(response).toMatchObject({ type: "fail", result: message, noRetry: true });
+    });
+
     it("errors an exposed stream after 45 seconds with no bytes", async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const controlled = controlledResponse();
@@ -1633,7 +1655,7 @@ describe("the request's chats", () => {
             { clientId: "tab-1", callbackId: "cb-1", outcome: "failed", error: gone },
         ]);
         controlled.event(success);
-        expect(await pending).toEqual({ type: "fail", result: gone });
+        expect(await pending).toEqual({ type: "fail", result: gone, noRetry: true });
         expect(stubs.callTool).toHaveBeenCalledTimes(1);
     });
 

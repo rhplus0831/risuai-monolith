@@ -552,7 +552,8 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
     const respond = (response: ClientResponse) => {
         if (!settled) {
             settled = true;
-            resolveResponse(response);
+            // A buffered failure after dispatch must not make the tab repeat the tool's side effects.
+            resolveResponse(toolAttempted && response.type === "fail" ? { ...response, noRetry: true } : response);
         }
     };
     const stop = (reason?: unknown) => {
@@ -803,8 +804,7 @@ async function readEvents(body: ReadableStream<Uint8Array>, options: ReadOptions
                 ? "Aborted"
                 : `${error instanceof Error ? error.message : error}`;
             if (!settled) {
-                // A lost reply after a tool ran must not make the tab retry its side effects.
-                respond(toolAttempted ? refuse(message) : fail(message));
+                respond(fail(message));
             } else if (stream) {
                 stream.error(new Error(message));
                 stream = null;
