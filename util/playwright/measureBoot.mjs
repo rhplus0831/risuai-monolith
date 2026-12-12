@@ -45,7 +45,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import path from "node:path";
 import { chromium } from "playwright-core";
-import { chromePath, clearSafeBootAttempts, openCharacterChat, repoRoot } from "./stack.mjs";
+import { chromePath, clearSafeBootAttempts, openCharacterChat, repoRoot, serverEnvironment } from "./stack.mjs";
 import { modelFixtureOps, chatBindingFixture, promptFixture } from "./modelProfiles.mjs";
 
 // The reported shape: tuples of [name ~38, "assets/<64 hex>.png", ext], all unique.
@@ -406,19 +406,9 @@ async function measureBoot() {
     await symlink(path.join(repoRoot, "server/assets"), path.join(workDir, "server/assets"), "dir");
     await symlink(dist, path.join(workDir, "dist"), "dir");
     await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
-    const {
-        RISU_HOST,
-        RISU_SAVE_DIR,
-        RISU_DIAGNOSTICS_DIR,
-        RISU_DIAGNOSTICS_MAX_BYTES,
-        RISU_AGENT_DEV_AUTH_BYPASS,
-        RISU_PASSWORD_SHA256,
-        NODE_OPTIONS,
-        ...inheritedEnv
-    } = process.env;
     const server = spawn(process.execPath, [path.join(repoRoot, "server/src/main.ts")], {
         cwd: workDir,
-        env: { ...inheritedEnv, PORT: String(port), RISU_SAVE_DIR: path.join(workDir, "save") },
+        env: { ...serverEnvironment(), PORT: String(port), RISU_SAVE_DIR: path.join(workDir, "save") },
         stdio: ["ignore", "pipe", process.env.DEBUG ? "inherit" : "ignore"],
     });
     let serverError = null;

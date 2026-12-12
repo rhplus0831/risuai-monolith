@@ -86,8 +86,9 @@ it("waits for its production listener and temporary store before contacting a re
     await writeFile(path.join(dist, "index.html"), "test build");
     vi.stubEnv("RISU_DIST", path.relative(process.cwd(), dist));
     vi.stubEnv("RISU_SAVE_DIR", dist);
-    vi.stubEnv("RISU_DIAGNOSTICS_DIR", dist);
-    vi.stubEnv("RISU_DIAGNOSTICS_MAX_BYTES", "invalid");
+    // Windows preserves spelling on enumeration but looks up child environment variables without regard to case.
+    vi.stubEnv("risu_diagnostics_dir", dist);
+    vi.stubEnv("Risu_Diagnostics_Max_Bytes", "invalid");
     vi.stubEnv("RISU_AGENT_DEV_AUTH_BYPASS", "1");
     vi.stubEnv("PORT", "6407");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -101,11 +102,12 @@ it("waits for its production listener and temporary store before contacting a re
 
     const startup = startMeasurementServer(6263);
     const { server, cwd, env } = await spawned.promise;
-    const listen = readListenConfig(env, cwd);
+    const childEnv = Object.fromEntries(Object.entries(env).map(([key, value]) => [key.toUpperCase(), value]));
+    const listen = readListenConfig(childEnv, cwd);
     expect(listen.authBypass).toBe(false);
     expect(path.dirname(listen.savePath)).toBe(cwd);
-    expect(env.RISU_DIAGNOSTICS_DIR).toBeUndefined();
-    expect(env.RISU_DIAGNOSTICS_MAX_BYTES).toBeUndefined();
+    expect(childEnv.RISU_DIAGNOSTICS_DIR).toBeUndefined();
+    expect(childEnv.RISU_DIAGNOSTICS_MAX_BYTES).toBeUndefined();
     expect(await readFile(path.join(cwd, "dist/index.html"), "utf8")).toBe("test build");
     server.stdout.write("[Server] http://127.0.0.1:6407/\n[Server] Stor");
     await vi.advanceTimersToNextTimerAsync();

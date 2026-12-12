@@ -139,18 +139,24 @@ async function prepareServerDirectory(workDir) {
     await copyFile(path.join(repoRoot, "version.json"), path.join(workDir, "version.json"));
 }
 
-function serverEnvironment() {
-    const {
-        RISU_HOST,
-        RISU_SAVE_DIR,
-        RISU_DIAGNOSTICS_DIR,
-        RISU_DIAGNOSTICS_MAX_BYTES,
-        RISU_AGENT_DEV_AUTH_BYPASS,
-        RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS,
-        RISU_PASSWORD_SHA256,
-        NODE_OPTIONS,
-        ...env
-    } = process.env;
+const SERVER_OVERRIDES = new Set([
+    "PORT",
+    "RISU_HOST",
+    "RISU_SAVE_DIR",
+    "RISU_DIAGNOSTICS_DIR",
+    "RISU_DIAGNOSTICS_MAX_BYTES",
+    "RISU_AGENT_DEV_AUTH_BYPASS",
+    "RISU_AGENT_DEV_ASSET_CLOCK_OFFSET_MS",
+    "RISU_PASSWORD_SHA256",
+    "NODE_OPTIONS",
+]);
+
+/** Filter inherited names before applying fixture settings. Windows child processes ignore key casing. */
+export function serverEnvironment() {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+        if (SERVER_OVERRIDES.has(key.toUpperCase())) delete env[key];
+    }
     return env;
 }
 
