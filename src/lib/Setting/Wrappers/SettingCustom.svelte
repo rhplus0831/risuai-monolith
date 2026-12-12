@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Component } from "svelte";
     import type { SettingItem, SettingContext } from "src/ts/setting/types";
     import { customComponents } from "src/ts/setting/customComponents";
 
@@ -8,7 +9,7 @@
     }
 
     let { item }: Props = $props();
-    let CustomComponent = $derived(item.componentId ? customComponents[item.componentId] : null);
+    let CustomComponent: Component<any> | null = $derived(item.componentId ? customComponents[item.componentId] : null);
 </script>
 
 {#if CustomComponent}

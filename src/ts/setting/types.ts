@@ -219,9 +219,9 @@ export interface SettingItem {
 }
 
 /**
- * A named group of items on a settings page, rendered by `SettingsSections.svelte`: an always-visible
- * region with a heading, or a closed accordion when `collapsible` (only for advanced, experimental,
- * developer, and legacy groups).
+ * A named group of items on a settings page. `SettingsSections.svelte` renders a section with visible
+ * items as a headed region or, when `collapsible`, an accordion. The accordion starts closed unless
+ * a pending settings jump targets it.
  *
  * Section ids are independent of item ids. An item keeps its `SettingItem.id` when it moves between
  * sections or pages. `items` holds the leaf array's own objects, looked up with `itemsById`

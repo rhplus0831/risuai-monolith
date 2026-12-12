@@ -7,7 +7,7 @@ import CssImportHosts from "src/lib/Setting/Pages/Display/CssImportHosts.svelte"
  * complex components without circular import issues.
  *
  * Usage in settings data:
- *   { type: 'custom', componentId: 'ModelSelector' }
+ *   { type: 'custom', componentId: 'StorageOverview' }
  *
  * The SettingRenderer will look up the component from this registry
  * and render it dynamically.
@@ -45,7 +45,7 @@ import NotificationToggle from "src/lib/Setting/Pages/Display/NotificationToggle
  * Registry of custom components.
  * Add new components here as needed.
  */
-export const customComponents: Record<string, Component<any>> = {
+export const customComponents = {
     TranslatorPresetSettings: TranslatorPresetSettings,
     BanCharacterSetSettings: BanCharacterSetSettings,
     CustomModelsSettings: CustomModelsSettings,
@@ -72,12 +72,9 @@ export const customComponents: Record<string, Component<any>> = {
     HandoffToggles,
     RemoteHostControls,
     // Add more as we migrate complex settings
-} as const;
+} as const satisfies Record<string, Component<any>>;
 
-/**
- * Type-safe component ID type.
- * Will be populated as components are added to the registry.
- */
+/** The registered names accepted by SettingItem.componentId. */
 export type CustomComponentId = keyof typeof customComponents;
 
 /**

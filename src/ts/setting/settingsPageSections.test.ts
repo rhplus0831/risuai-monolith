@@ -191,6 +191,16 @@ describe("settings page sections", () => {
         expect(duplicates(getFullSettingsData().map((item) => item.id))).toEqual([]);
     });
 
+    it("rejects mistyped custom component ids at compile time", () => {
+        // @ts-expect-error Only registered names can reach SettingCustom.
+        const typo: SettingItem["componentId"] = "StorageOverveiw";
+        const names = getFullSettingsData()
+            .filter((item) => item.type === "custom")
+            .map((item) => item.componentId);
+        expect(names).toContain("StorageOverview");
+        expect(names).not.toContain(typo);
+    });
+
     it("keeps section ids unique across every sectioned page", () => {
         expect(duplicates(PAGES.flatMap((page) => page.sections.map((section) => section.id)))).toEqual([]);
     });
