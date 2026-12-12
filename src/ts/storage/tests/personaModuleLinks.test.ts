@@ -149,7 +149,10 @@ describe("getModules with persona module links", () => {
         expect(plain(h.modules.getModuleLorebooks(refK))).toEqual(embedded.lorebook);
         expect(h.modules.getModuleAssets(refK)).toEqual(embedded.assets);
         expect(plain(h.modules.getModuleRegexScripts(refK))).toEqual(embedded.regex);
-        expect(plain(h.modules.getModuleTriggers(refK))).toEqual([{ ...embedded.trigger![0], lowLevelAccess: true }]);
+        expect(plain(h.modules.getModules(refK).at(-1))).toMatchObject({
+            trigger: embedded.trigger,
+            lowLevelAccess: true,
+        });
         expect(h.modules.getModuleToggles(refK)).toBe("\nembedded-toggle\n");
         expect(h.modules.getModuleMcps(refK)).toEqual(["http://embedded"]);
 

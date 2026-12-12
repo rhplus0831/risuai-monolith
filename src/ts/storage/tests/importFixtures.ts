@@ -1,4 +1,5 @@
-import crc32 from "crc/crc32";
+import { Buffer } from "node:buffer";
+import { crc32 } from "node:zlib";
 import * as fflate from "fflate";
 
 /**
@@ -38,6 +39,29 @@ export function pngWithText(chunks: Record<string, unknown>): Uint8Array {
     }
     parts.push(pngChunk("IEND", new Uint8Array(0)));
     return concat(parts);
+}
+
+/** Check the exported PNG independently of the tab reader. These fixtures have one chunk per text key. */
+export function exportedPngText(bytes: Uint8Array): Record<string, string> {
+    const png = Buffer.from(bytes);
+    if (!png.subarray(0, 8).equals(PNG_SIGNATURE)) throw new Error("Invalid PNG signature");
+    const text: Record<string, string> = {};
+    for (let pos = 8; pos < png.length;) {
+        const end = pos + 8 + png.readUInt32BE(pos);
+        const type = png.toString("ascii", pos + 4, pos + 8);
+        if (crc32(png.subarray(pos + 4, end)) !== png.readUInt32BE(end)) throw new Error(`Bad ${type} CRC`);
+        if (type === "IEND") return text;
+        if (type === "tEXt") {
+            const data = png.subarray(pos + 8, end);
+            const nul = data.indexOf(0);
+            if (nul < 1) throw new Error("Missing PNG text keyword");
+            const key = data.toString("utf8", 0, nul);
+            if (Object.hasOwn(text, key)) throw new Error(`Duplicate ${key} chunk`);
+            text[key] = data.toString("utf8", nul + 1);
+        }
+        pos = end + 4;
+    }
+    throw new Error("Missing IEND chunk");
 }
 
 /** A CharX archive: `card.json` plus any other files (a `module.risum`, assets). */

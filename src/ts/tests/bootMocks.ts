@@ -187,7 +187,6 @@ export function createBootMock<K extends keyof BootModules>(
             getModules: vi.fn<BootModules["modules"]["getModules"]>(() => []),
             getModuleLorebooks: vi.fn<BootModules["modules"]["getModuleLorebooks"]>(),
             getModuleAssets: vi.fn<BootModules["modules"]["getModuleAssets"]>(),
-            getModuleTriggers: vi.fn<BootModules["modules"]["getModuleTriggers"]>(),
             getModuleRegexScripts: vi.fn<BootModules["modules"]["getModuleRegexScripts"]>(),
             getModuleToggles: vi.fn<BootModules["modules"]["getModuleToggles"]>(),
             getModuleMcps: vi.fn<BootModules["modules"]["getModuleMcps"]>(),

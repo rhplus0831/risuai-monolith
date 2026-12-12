@@ -23,7 +23,7 @@ Read the module header or the named entrypoint with its code.
   `importCharacterProcess`, `readPngCard`, `importPngCard`, `readCharxCard`, `importCharxCard`,
   `importCharacterCardSpec`, `convertOffSpecCards`. Export: `exportChar`, `exportCharacterCard`, `createBaseV2`,
   `createBaseV3`, `JSON_EXPORT_ASSET_LIMIT`. Its header holds the `statics.imports` counting rule.
-- `src/ts/pngChunk.ts`: `PngChunk` (`readGenerator`, `read`, `write`, `streamWriter`), the in-tab PNG text chunks.
+- `src/ts/pngChunk.ts`: `PngChunk` (`readGenerator`, `write`, `streamWriter`), the in-tab PNG text chunks.
 - `src/ts/process/processzip.ts`: `CharXImporter` and `CharXWriter`, the in-tab CharX codecs.
 - `shared/charxImport.ts`: the entry rules and zip parsers used by `server/src/routes/importCharx.ts`. See
   [server file imports](server-backups.md#file-imports), including the PNG reader in `server/src/routes/importPng.ts`.
@@ -33,8 +33,8 @@ Read the module header or the named entrypoint with its code.
 ### Characters
 
 - `src/ts/characters.ts`: character CRUD (`createNewCharacter`, `addCharacter`, `changeChar`, `removeChar`,
-  `restoreChar`, `duplicateCharacter`), favorites (`toggleCharacterFavorite`, `isCharacterFavorite`), the chat file
-  import/export (`importChat`, `exportChat`), and images (`addCharEmotion`, `changeCharImage`).
+  `restoreChar`, `duplicateCharacter`), favorites (`toggleCharacterFavorite`), the chat file import/export
+  (`importChat`, `exportChat`), and images (`addCharEmotion`, `changeCharImage`).
 
 ### Modules
 
@@ -430,7 +430,7 @@ files. Both document the dispatch to the card, preset and module importers.
   the catalog component tests.
 - `StoreBackedServer` connects the client save adapter to the real server store.
 - `createResourceTestClient` exercises the real import routes and lets tests lower limits.
-- `importFixtures.ts` supplies PNG, CharX, and V2/V3 cards. Codec tests use real RPack.
+- `importFixtures.ts` supplies PNG, CharX and V2/V3 cards and checks PNG CRCs. Codec tests use real RPack.
 - `importRealm.test.ts` uses a local Realm stand-in to control download responses.
 - Merge dialog: `pnpm --silent test:agent src/lib/Others/CharacterVersionMergeDialog.test.ts`.
 - Not tested: the `charxJpeg` export variant, and real ZIP64 or CharX imports larger than 4 GiB through

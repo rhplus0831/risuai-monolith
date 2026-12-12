@@ -284,7 +284,9 @@ describe("PNG streaming entry points", () => {
         const expected = pngWithText(extra);
         expect(saved.length).toBe(expected.length);
         expect(new Uint8Array(saved)).toEqual(expected);
-        expect(plain(b.character("c").extentions.pngExif)).toEqual(b.PngChunk.read(expected, ["Comment"]));
+        expect(plain(b.character("c").extentions.pngExif)).toEqual({
+            Comment: Buffer.from(JSON.stringify(extra.Comment)).toString("base64"),
+        });
         expect(b.character("c").image).toBe("assets/picked.png");
     });
 

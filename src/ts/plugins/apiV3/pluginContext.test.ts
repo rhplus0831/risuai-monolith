@@ -86,7 +86,6 @@ vi.mock("src/ts/process/modules", () => ({
     getModules: vi.fn(() => []),
     getModuleLorebooks: vi.fn(() => []),
     getModuleRegexScripts: vi.fn(() => []),
-    getModuleTriggers: vi.fn(() => []),
     getModuleAssets: vi.fn(() => []),
 }));
 

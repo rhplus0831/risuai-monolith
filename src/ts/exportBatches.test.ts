@@ -6,7 +6,7 @@ import { language } from "src/lang";
 import { encodeAssetRecordHeader } from "../../shared/assetBatch.ts";
 import { encodeRPack } from "../../shared/rpack.ts";
 import { decodeModuleMain, readModuleFileHeader } from "../../shared/moduleImport.ts";
-import { pngWithText } from "./storage/tests/importFixtures";
+import { exportedPngText, pngWithText } from "./storage/tests/importFixtures";
 import { bootMutations, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 // Real exporters, batch client, writers, and importers. Only authentication, UI, image conversion,
@@ -557,11 +557,7 @@ describe("batched exports", () => {
             expect(h.requests.map((r) => r.keys)).toEqual([["assets/a.png", "assets/a.png"]]);
             let card: any;
             if (format === "png") {
-                const chunks = h.PngChunk.read(
-                    h.output(),
-                    ["ccv3", "chara-ext-asset_:1", "chara-ext-asset_:2", "chara-ext-asset_:3"],
-                    { checkCrc: true },
-                );
+                const chunks = exportedPngText(h.output());
                 card = JSON.parse(Buffer.from(chunks.ccv3, "base64").toString());
                 expect(chunks["chara-ext-asset_:1"]).toBe(b64(PAYLOAD));
                 expect(chunks["chara-ext-asset_:2"]).toBe(b64(PAYLOAD));
@@ -640,9 +636,7 @@ describe("batched exports", () => {
             "png",
             { spec: "v2" },
         );
-        const chunks = h.PngChunk.read(h.output(), ["chara", "chara-ext-asset_:1", "chara-ext-asset_:2"], {
-            checkCrc: true,
-        });
+        const chunks = exportedPngText(h.output());
         const risuai = JSON.parse(Buffer.from(chunks.chara, "base64").toString()).data.extensions.risuai;
         expect(risuai).not.toHaveProperty("emotions");
         expect(risuai).not.toHaveProperty("additionalAssets");
@@ -686,9 +680,8 @@ describe("batched exports", () => {
                 );
             }
             if (["png", "v2 VITS"].includes(format)) {
-                expect(
-                    h.PngChunk.read(h.output(), ["chara-ext-asset_:1", "chara-ext-asset_:2", "chara-ext-asset_:3"]),
-                ).toEqual({
+                expect(exportedPngText(h.output())).toEqual({
+                    [format === "png" ? "ccv3" : "chara"]: expect.any(String),
                     "chara-ext-asset_:1": "",
                     "chara-ext-asset_:2": "",
                     "chara-ext-asset_:3": "",

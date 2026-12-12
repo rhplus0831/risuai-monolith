@@ -937,10 +937,6 @@ export function createBlankChar(): character {
     };
 }
 
-export function isCharacterFavorite(chaId: string): boolean {
-    return (settings.ui.characterFavorites ?? []).includes(chaId);
-}
-
 export function toggleCharacterFavorite(chaId: string): boolean {
     const favorites = normalizeIdList(settings.ui.characterFavorites);
     const favorite = !favorites.includes(chaId);

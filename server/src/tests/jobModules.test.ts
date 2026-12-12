@@ -4,6 +4,7 @@ import type { Chat, RisuPersona, character, groupChat } from "../../../shared/da
 import type { RisuModule } from "../../../shared/modules.ts";
 import { jobModules, jobModuleLorebooks } from "../jobs/cbsHost.ts";
 import type { JobScope } from "../jobs/jobScope.ts";
+import { moduleTriggers } from "../jobs/runSetup.ts";
 
 // `jobModules` (`server/src/jobs/cbsHost.ts`), the server's `getModules`: the persona module links
 // (`RisuPersona.modules`) of the chat's bound persona join the enabled modules, resolved by id only
@@ -90,6 +91,10 @@ describe("jobModules with persona module links", () => {
             id: "shared-ns",
             name: "Embedded",
             description: "",
+            trigger: [
+                { comment: "Embedded trigger", type: "manual", conditions: [], effect: [], lowLevelAccess: false },
+            ],
+            lowLevelAccess: true,
             lorebook: [
                 {
                     key: "key",
@@ -108,6 +113,8 @@ describe("jobModules with persona module links", () => {
         expect(ids(scope)).toEqual(["global", "plain", "nsmod", "shared-ns"]);
         expect(jobModules(scope).map((module) => module.name)).toEqual(["Global", "Plain", "Namespaced", "Embedded"]);
         expect(jobModuleLorebooks(scope)).toEqual(embedded.lorebook);
+        expect(moduleTriggers(scope)).toEqual([{ ...embedded.trigger![0], lowLevelAccess: true }]);
+        expect(embedded.trigger![0].lowLevelAccess).toBe(false);
         scope.db.modules = [...modules, { id: "shared-ns", name: "Stored wins", description: "" }];
         expect(jobModules(scope).map((module) => module.name)).toEqual([
             "Global",
@@ -116,6 +123,7 @@ describe("jobModules with persona module links", () => {
             "Stored wins",
         ]);
         expect(jobModuleLorebooks(scope)).toEqual([]);
+        expect(moduleTriggers(scope)).toEqual([]);
     });
 
     it("resolves the current embedded object of the ref's own persona when personas share an embedded id", () => {

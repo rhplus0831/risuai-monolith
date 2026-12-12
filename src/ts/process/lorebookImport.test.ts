@@ -46,7 +46,6 @@ vi.mock("./modules", () => ({
     getModules: vi.fn(() => []),
     getModuleLorebooks: vi.fn(() => []),
     getModuleAssets: vi.fn(() => []),
-    getModuleTriggers: vi.fn(() => []),
     getModuleMcps: vi.fn(() => []),
 }));
 vi.mock("../parser/parser.svelte", () => ({

@@ -1,7 +1,7 @@
 import crc32 from "crc/crc32";
 import * as fflate from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cardV2, cardV3, charx } from "./storage/tests/importFixtures";
+import { cardV2, cardV3, charx, exportedPngText } from "./storage/tests/importFixtures";
 import { bootMutations, warmMutationGraph } from "./storage/tests/mutationStoresHarness";
 
 // Card export round trips: a CharX archive's `embeded://` references name the members the zip writer
@@ -602,7 +602,6 @@ it("preserves current lore text through V3 PNG/JSON and V2 PNG, while unversione
 
 it.each(["png", "json"] as const)("preserves regex lore through V2 %s export and import", async (type) => {
     const app = await boot();
-    const { PngChunk } = await import("./pngChunk");
     vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait([]));
     const download = vi.spyOn(app.globalApi, "downloadFile").mockResolvedValue(undefined);
     const writer = new app.globalApi.VirtualWriter();
@@ -619,7 +618,7 @@ it.each(["png", "json"] as const)("preserves regex lore through V2 %s export and
     const json =
         type === "json"
             ? new TextDecoder().decode(bytes)
-            : Buffer.from(PngChunk.read(writer.buf.buffer, ["chara"]).chara, "base64").toString("utf-8");
+            : Buffer.from(exportedPngText(bytes).chara, "base64").toString("utf-8");
     expect.soft(JSON.parse(json).data.character_book.entries).toMatchObject([{ use_regex: true, keys: [lore.key] }]);
     const before = app.ids();
     await app.cards.importCharacterProcess({ name: `regex.${type}`, data: bytes });
@@ -635,17 +634,16 @@ describe("PNG export from a portrait with other text chunks", () => {
 
     async function exported(spec: "v2" | "v3") {
         const app = await boot();
-        const { PngChunk } = await import("./pngChunk");
         vi.spyOn(app.globalApi, "readImage").mockResolvedValue(portrait(text));
         const writer = new app.globalApi.VirtualWriter();
         await app.cards.exportCharacterCard(fixtureCharacter({ name: "PNG roundtrip" }), "png", { spec, writer });
         expect(alerts.error).not.toHaveBeenCalled();
-        return { ...app, PngChunk, output: writer.buf.buffer };
+        return { ...app, output: writer.buf.buffer };
     }
 
     it("a V3 card keeps the Comment and parameters chunks, drops the old card chunk, and imports back", async () => {
         const app = await exported("v3");
-        const chunks = app.PngChunk.read(app.output, ["ccv3", "chara", "Comment", "parameters"], { checkCrc: true });
+        const chunks = exportedPngText(app.output);
         expect(Object.keys(chunks).sort()).toEqual(["Comment", "ccv3", "parameters"]);
         expect(chunks.Comment).toBe("Synthetic portrait");
         expect(chunks.parameters).toBe("steps: 20, sampler: euler");
@@ -658,8 +656,10 @@ describe("PNG export from a portrait with other text chunks", () => {
 
     it("a V2 card is CRC-valid with its Comment chunk kept and one chara chunk", async () => {
         const app = await exported("v2");
-        const chunks = app.PngChunk.read(app.output, ["ccv3", "chara", "Comment"], { checkCrc: true });
-        expect(Object.keys(chunks).sort()).toEqual(["Comment", "chara"]);
+        const chunks = exportedPngText(app.output);
+        expect(Object.keys(chunks).sort()).toEqual(["Comment", "chara", "parameters"]);
+        expect(chunks.Comment).toBe("Synthetic portrait");
+        expect(chunks.parameters).toBe("steps: 20, sampler: euler");
         expect(JSON.parse(Buffer.from(chunks.chara, "base64").toString("utf-8")).data.name).toBe("PNG roundtrip");
     });
 });

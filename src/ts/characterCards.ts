@@ -374,7 +374,6 @@ export async function importCharacterProcess<T extends boolean = false>(f: {
     });
     await sleep(10);
 
-    // const readed = PngChunk.read(img, ['chara'])?.['chara']
     let readedChara = "";
     let readedCCv3 = "";
     let img: Uint8Array;

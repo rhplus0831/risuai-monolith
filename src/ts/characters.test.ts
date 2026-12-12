@@ -457,7 +457,7 @@ describe("character catalog actions", () => {
         const revision = fake.record("characters", "b")!.revision;
         expect(characters.toggleCharacterFavorite("a")).toBe(true);
         expect(characters.toggleCharacterFavorite("b")).toBe(true);
-        expect(characters.isCharacterFavorite("b")).toBe(true);
+        expect(settings.ui.characterFavorites).toEqual(["a", "b"]);
         await sync.flushResources();
         expect(fake.record("ui", "main")!.data.characterFavorites).toEqual(["a", "b"]);
         expect(fake.record("characters", "b")!.revision).toBe(revision);
@@ -469,7 +469,7 @@ describe("character catalog actions", () => {
         ).toEqual(["ui"]);
 
         expect(characters.toggleCharacterFavorite("b")).toBe(false);
-        expect(characters.isCharacterFavorite("b")).toBe(false);
+        expect(settings.ui.characterFavorites).toEqual(["a"]);
         expect(characters.toggleCharacterFavorite("b")).toBe(true);
         await characters.removeChar("b", "Bob", "normal");
         expect(settings.ui.characterFavorites).toEqual(["a", "b"]);

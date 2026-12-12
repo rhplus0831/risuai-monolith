@@ -16,7 +16,7 @@ import {
     waitAlert,
     type alertData,
 } from "../alert";
-import type { customscript, loreBook, triggerscript } from "../storage/database.svelte";
+import type { customscript, loreBook } from "../storage/database.svelte";
 import { findChat, selectedChat } from "../storage/chatStore.svelte";
 import { LocalWriter, VirtualWriter } from "../globalApi.svelte";
 import { checkPersonaBinded, selectSingleFileHandle } from "../util";
@@ -872,25 +872,6 @@ export function getModuleAssets(chatRef?: ModuleChatRef, modules: RisuModule[] =
     // Key by copies, not the last caller's context: another chat's read must not make a disabled
     // module edit replace this chat's value. Weak keys release obsolete stamps and combinations.
     return (memo.assets ??= ([] as ModuleAssets).concat(...parts));
-}
-
-export function getModuleTriggers(chatRef?: ModuleChatRef) {
-    const modules = getModules(chatRef);
-    let triggers: triggerscript[] = [];
-    for (const module of modules) {
-        if (!module) {
-            continue;
-        }
-        if (module.trigger) {
-            triggers = triggers.concat(
-                module.trigger.map((t) => {
-                    t.lowLevelAccess = module.lowLevelAccess;
-                    return t;
-                }),
-            );
-        }
-    }
-    return triggers;
 }
 
 export function getModuleRegexScripts(chatRef?: ModuleChatRef) {

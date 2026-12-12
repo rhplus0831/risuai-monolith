@@ -96,7 +96,7 @@ export type TriggerHost = {
     ): Promise<{
         stopSending: boolean;
     }>;
-    /** The job's module triggers, each with its module's `lowLevelAccess` (`getModuleTriggers`). */
+    /** The job's module triggers, each with its module's `lowLevelAccess` (`moduleTriggers` in `runSetup.ts`). */
     moduleTriggers(): triggerscript[];
     templateDefaultVariables: string | undefined;
     /** `v2GetPersonaDesc`: the selected persona's prompt (the forwarded field), frozen with the job. */

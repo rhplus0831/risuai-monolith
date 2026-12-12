@@ -42,7 +42,6 @@ vi.mock("./modules", () => ({
     getModules: vi.fn(() => []),
     getModuleLorebooks: vi.fn(() => []),
     getModuleAssets: vi.fn(() => []),
-    getModuleTriggers: vi.fn(() => []),
     getModuleMcps: vi.fn(() => []),
 }));
 // The fixture lore has no CBS: the parser is the identity, as the capture's expansion of it was.

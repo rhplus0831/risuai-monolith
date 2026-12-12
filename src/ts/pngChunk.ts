@@ -9,8 +9,7 @@ import { blobToUint8Array } from "./util";
  * what it keeps (`importCharacterProcess` in `src/ts/characterCards.ts` for the card text). A reader takes the
  * keyword from the first 70 bytes of a chunk's data (no NUL there: the empty key).
  *
- * CRC is checked only with `checkCrc`, which no production caller passes (tests do), and `readGenerator` checks it
- * only for bytes in hand, never for a stream or a streamed `Blob`. `write` drops every `tEXt` chunk of the image.
+ * The reader skips CRC checks. `write` drops every `tEXt` chunk of the image.
  * `streamWriter` drops only `chara` and `ccv3`.
  */
 
@@ -98,47 +97,6 @@ class StreamChunkWriter {
 }
 
 export const PngChunk = {
-    read: (data: Uint8Array, chunkName: string[], arg: { checkCrc?: boolean } = {}) => {
-        let pos = 8;
-        let chunks: { [key: string]: string } = {};
-        while (pos < data.length) {
-            const len = data[pos] * 0x1000000 + data[pos + 1] * 0x10000 + data[pos + 2] * 0x100 + data[pos + 3];
-            const type = data.slice(pos + 4, pos + 8);
-            const typeString = new TextDecoder().decode(type);
-            if (arg.checkCrc) {
-                const crc =
-                    data[pos + 8 + len] * 0x1000000 +
-                    data[pos + 9 + len] * 0x10000 +
-                    data[pos + 10 + len] * 0x100 +
-                    data[pos + 11 + len];
-                const crcCheck = crc32(data.slice(pos + 4, pos + 8 + len) as Buffer);
-                if (crc !== crcCheck) {
-                    throw new Error("crc check failed");
-                }
-            }
-            if (typeString === "IEND") {
-                break;
-            }
-            if (typeString === "tEXt") {
-                const chunkData = data.slice(pos + 8, pos + 8 + len);
-                let key = "";
-                let value = "";
-                for (let i = 0; i < 70; i++) {
-                    if (chunkData[i] === 0) {
-                        key = new TextDecoder().decode(chunkData.slice(0, i));
-                        value = new TextDecoder().decode(chunkData.slice(i + 1));
-                        break;
-                    }
-                }
-                if (chunkName.includes(key)) {
-                    chunks[key] = value;
-                }
-            }
-            pos += 12 + len;
-        }
-        return chunks;
-    },
-
     /**
      * Reads a PNG's chunks in order, yielding each `tEXt` chunk (and, with `returnTrimed`, the PNG without
      * them last). Bytes are read in place; a stream is read once through a sliding window; a `Blob` (a
@@ -154,7 +112,6 @@ export const PngChunk = {
     readGenerator: async function* (
         input: Blob | Uint8Array | ReadableStream<Uint8Array>,
         arg: {
-            checkCrc?: boolean;
             returnTrimed?: boolean;
             ranges?: boolean | "chunk";
             decodeValue?: (key: string) => boolean;
@@ -216,15 +173,6 @@ export const PngChunk = {
                 const len = dataPart[0] * 0x1000000 + dataPart[1] * 0x10000 + dataPart[2] * 0x100 + dataPart[3];
                 const type = await slice(pos + 4, pos + 8);
                 const typeString = new TextDecoder().decode(type);
-                if (arg.checkCrc && data) {
-                    //crc check is not supported for stream
-                    const dataPart = await slice(pos + 8 + len, pos + 12 + len);
-                    const crc = dataPart[0] * 0x1000000 + dataPart[1] * 0x10000 + dataPart[2] * 0x100 + dataPart[3];
-                    const crcCheck = crc32((await slice(pos + 4, pos + 8 + len)) as Buffer);
-                    if (crc !== crcCheck) {
-                        throw new Error("crc check failed");
-                    }
-                }
                 if (typeString === "IEND") {
                     await appendTrimed(await slice(pos, pos + 12 + len));
                     break;

@@ -65,11 +65,6 @@ export function decodeRPack(data: Uint8Array): Uint8Array {
     return mapBytes(DECODE_MAP, data, new Uint8Array(data.length));
 }
 
-/** `encodeRPack` written back into `data` (a buffer the caller owns); returns `data`. */
-export function encodeRPackInPlace(data: Uint8Array): Uint8Array {
-    return mapBytes(ENCODE_MAP, data, data);
-}
-
 /** `decodeRPack` written back into `data` (a buffer the caller owns); returns `data`. */
 export function decodeRPackInPlace(data: Uint8Array): Uint8Array {
     return mapBytes(DECODE_MAP, data, data);
