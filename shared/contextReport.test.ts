@@ -412,7 +412,7 @@ describe("eligibleHistory and historyDigest", () => {
         expect(eligibleHistory([])).toEqual({ messages: [], reset: false });
     });
 
-    it("preserves order, references, and immutability across resets without unshift", () => {
+    it("keeps the original messages in order after the last reset and leaves the input unchanged", () => {
         const allDisabled = [message("a", "user", "1", true), message("b", "char", "2", true)];
         expect(eligibleHistory(allDisabled)).toEqual({ messages: [], reset: false });
 
@@ -425,29 +425,35 @@ describe("eligibleHistory and historyDigest", () => {
             message("d1", "char", "skipped", true),
             message("m3", "char", "kept second"),
         ];
-        const snapshot = [...multiReset];
-        const unshiftSpy = vi.spyOn(Array.prototype, "unshift");
-        const reverseSpy = vi.spyOn(Array.prototype, "reverse");
-        try {
-            const cutResult = eligibleHistory(multiReset);
-            expect(cutResult.reset).toBe(true);
-            expect(cutResult.messages).toHaveLength(2);
-            expect(cutResult.messages[0]).toBe(multiReset[4]);
-            expect(cutResult.messages[1]).toBe(multiReset[6]);
-            expect(multiReset).toEqual(snapshot);
-            expect(unshiftSpy).not.toHaveBeenCalled();
-            expect(reverseSpy).toHaveBeenCalledTimes(1);
+        const snapshot = structuredClone(multiReset);
+        const kept = [multiReset[4], multiReset[6]];
+        const cutResult = eligibleHistory(multiReset);
+        expect(cutResult.reset).toBe(true);
+        expect(cutResult.messages).toHaveLength(kept.length);
+        for (const [i, entry] of kept.entries()) expect(cutResult.messages[i]).toBe(entry);
+        expect(multiReset).toEqual(snapshot);
 
-            const fullResult = eligibleHistory(base);
-            expect(fullResult.reset).toBe(false);
-            expect(fullResult.messages).toHaveLength(base.length);
-            for (const [i, entry] of base.entries()) expect(fullResult.messages[i]).toBe(entry);
-            expect(unshiftSpy).not.toHaveBeenCalled();
-            expect(reverseSpy).toHaveBeenCalledTimes(2);
+        const fullResult = eligibleHistory(base);
+        expect(fullResult.reset).toBe(false);
+        expect(fullResult.messages).toHaveLength(base.length);
+        for (const [i, entry] of base.entries()) expect(fullResult.messages[i]).toBe(entry);
+    });
+
+    it("avoids quadratic copying when prepending history entries", () => {
+        const history = Array.from({ length: 64 }, (_, i) => message(String(i), "user", "hi"));
+        // Count elements moved by prepends during selection. A single bulk prepend is fine.
+        const prepend = Array.prototype.unshift;
+        let shifted = 0;
+        const spy = vi.spyOn(Array.prototype, "unshift").mockImplementation(function (this: unknown[], ...items) {
+            shifted += this.length;
+            return prepend.apply(this, items);
+        });
+        try {
+            eligibleHistory(history);
         } finally {
-            unshiftSpy.mockRestore();
-            reverseSpy.mockRestore();
+            spy.mockRestore();
         }
+        expect(shifted).toBeLessThanOrEqual(history.length);
     });
 
     it("is stable for equal histories and changes on an edit, a deletion, or a disabled flag", () => {
