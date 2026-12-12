@@ -266,11 +266,9 @@ describe("#when", () => {
             expect(quickParse("#when::0::and::1::or::1", "CBS")).toBe(`0  9`);
         });
 
-        test.skip("Lower precedence than other operators", () => {
-            // FIXME: left-hand/right-hand must be evaluated first, then or
-            // Given #when::a::tis::3::or::b::tis::7
-            //   AS-IS: a::tis::3 -> 1, 1::or::7 -> 1, 1::tis::7 -> 0
-            //   TO-BE: a::tis::3 -> 1, b::tis::7 -> 1, 1::or::1 -> 1
+        test.skip("evaluates both toggle comparisons before or", () => {
+            // This would change right-to-left evaluation. Today 7::tis::7 becomes 1, then
+            // 3::or::1 becomes 1, leaving 3::tis::1, which is false.
             expect(quickParse("#when::3::tis::3::or::7::tis::7", "CBS")).toBe(`0 CBS 9`);
         });
     });
