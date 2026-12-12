@@ -120,8 +120,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
 - Two `meta` conditions never coalesce with other ops. `setChatMemoPinned` sends `memoPins`, which changes only the flag
   of a memo still stored. `setChatMeta`'s `expectFolderId` unsets only the folder the caller saw, for folder deletion in
   `SideChatList.svelte`.
-- The memo panel uses `chatMemoSourceLine` for the current source preview, role, and speaker. A missing source is shown
-  as gone and leaves the card intact.
+- The memo panel uses `chatMemoSourceLine` for the current preview and role and resolves the speaker by role. A missing
+  source is shown as gone and leaves the card intact.
 
 ### Stored translations
 

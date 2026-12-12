@@ -173,14 +173,13 @@ test("refuses to add or save an empty memo without a source", () => {
     expect(store.mergeChatMeta).not.toHaveBeenCalled();
 });
 
-test("reads the source message's role, saying, and current text", () => {
+test("reads the source message's role and current text without exposing its speaker", () => {
     const message: Message = { chatId: messageId, role: "char", saying: "Mira", data: "Original reply" };
     holdChat(undefined, [message]);
 
     expect(chatMemoSourceLine(ref, messageId)).toStrictEqual({
         present: true,
         role: "char",
-        saying: "Mira",
         preview: "Original reply",
     });
 
@@ -188,7 +187,6 @@ test("reads the source message's role, saying, and current text", () => {
     expect(chatMemoSourceLine(ref, messageId)).toStrictEqual({
         present: true,
         role: "char",
-        saying: "Mira",
         preview: "Edited reply",
     });
 });
@@ -202,7 +200,6 @@ test("collapses whitespace before cutting the source preview to 80 characters", 
     expect(chatMemoSourceLine(ref, messageId)).toStrictEqual({
         present: true,
         role: "user",
-        saying: "Author",
         preview: `First line ${emoji}`,
     });
 });

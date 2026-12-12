@@ -11,8 +11,7 @@ export type ChatMemoWriteResult =
     | { ok: false; reason: "limit" | "empty" | "missing" }
     | { ok: false; reason: "invalid"; error: string };
 
-export type ChatMemoSourceLine =
-    { present: true; role: Message["role"]; saying: Message["saying"]; preview: string } | { present: false };
+export type ChatMemoSourceLine = { present: true; role: Message["role"]; preview: string } | { present: false };
 
 type MemoMap = DeepReadonly<Chat["memos"]>;
 
@@ -135,5 +134,5 @@ export function chatMemoSourceLine(ref: ChatRef, messageId: string): ChatMemoSou
     const message = heldMessageById(ref, messageId, "preview");
     if (!message) return { present: false };
     const preview = [...message.data.replace(/\s+/g, " ").trim()].slice(0, 80).join("");
-    return { present: true, role: message.role, saying: message.saying, preview };
+    return { present: true, role: message.role, preview };
 }
