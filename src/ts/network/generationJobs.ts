@@ -294,11 +294,6 @@ function writeSavedJobs(jobs: Record<string, string>) {
     } catch {}
 }
 
-/** The saved jobs of this tab, by chat (`JSON.stringify([chaId, chatId])` → job id). */
-export function savedGenerationJobs(): Record<string, string> {
-    return readSavedJobs();
-}
-
 /** This tab's saved jobs (one per chat), as `rememberGenerationJob` keeps them. */
 export function savedGenerationJobIds(): string[] {
     return [...new Set(Object.values(readSavedJobs()))];
@@ -940,8 +935,6 @@ export async function reportCallbackDrained(jobId: string, callbackId: string): 
 
 /** One socket attachment; role events decide authority, and closing does not release the job. */
 export type GenerationFollow = {
-    /** The latest role event, or null before the first one. */
-    readonly role: "owner" | "viewer" | "pending" | null;
     /** Viewer/pending callbacks are protocol failures, including a known viewer before its first role. */
     viewing(): boolean;
     /** Sends a JSON message to the job (`src/ts/network/jobChannel.ts` answers); false while closed or not yet open. */
@@ -954,8 +947,6 @@ export type GenerationFollow = {
      * server was reached through it.
      */
     closed: Promise<{ terminal: GenerationTerminalEvent | null; resumed?: boolean; received?: boolean }>;
-    /** True once the socket opened; false when the follow settled before it opened. */
-    opened: Promise<boolean>;
 };
 
 /** The newest follow of each job: a newer follow cancels the older one (its socket, events, and sends). */
@@ -1036,7 +1027,7 @@ export function followGenerationJob(
     let ws: WebSocket | null = null;
     let cancelled = false;
     let terminal: GenerationTerminalEvent | null = null;
-    let role: GenerationFollow["role"] = null;
+    let viewing = !!options.ticket || options.initiallyViewing === true;
     type Closed = { terminal: GenerationTerminalEvent | null; resumed?: boolean; received?: boolean };
     // Settles on the socket's close or on cancellation, whichever comes first (even before auth).
     let resolveClosed!: (value: Closed) => void;
@@ -1046,14 +1037,9 @@ export function followGenerationJob(
     let wasOpened = false;
     let received = false;
     let resumed = false;
-    let resolveOpened!: (value: boolean) => void;
-    const opened = new Promise<boolean>((resolve) => {
-        resolveOpened = resolve;
-    });
     const finish = () => {
         watch.stop();
         stopResume();
-        resolveOpened(false);
         resolveClosed({ terminal, ...(resumed ? { resumed } : {}), ...(received ? { received } : {}) });
     };
     const handle = {
@@ -1109,7 +1095,6 @@ export function followGenerationJob(
                 setJobRetry(jobId, null);
                 wasOpened = true;
                 watch.opened();
-                resolveOpened(true);
                 recordClientEvent({ kind: "jobLink", phase: "attach", jobId });
             }
         };
@@ -1144,7 +1129,7 @@ export function followGenerationJob(
                 return;
             }
             if (event.type === "handoff") {
-                role = event.pending ? "pending" : event.owner === "self" ? "owner" : "viewer";
+                viewing = !!event.pending || event.owner !== "self";
             }
             if (event.type === "done" || event.type === "error") {
                 terminal = event;
@@ -1184,13 +1169,7 @@ export function followGenerationJob(
         finish();
     });
     const follow: GenerationFollow = {
-        get role() {
-            return role;
-        },
-        viewing: () =>
-            role === "viewer" ||
-            role === "pending" ||
-            (role === null && (!!options.ticket || options.initiallyViewing === true)),
+        viewing: () => viewing,
         send(message) {
             const socket = ws as WebSocket | null;
             if (cancelled || !socket || socket.readyState !== WebSocket.OPEN) {
@@ -1208,7 +1187,6 @@ export function followGenerationJob(
             handle.cancel();
         },
         closed,
-        opened,
     };
     if (options.chatView) {
         followViews.set(follow, options.chatView);

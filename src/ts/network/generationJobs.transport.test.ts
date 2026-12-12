@@ -12,6 +12,7 @@ import {
     settled,
     setupGenerationJobsTests,
     startFollow,
+    storedJobs,
     transport,
     type Client,
     type Transport,
@@ -99,23 +100,25 @@ describe("handoff transport", () => {
 
     it("attaches with the ticket and uses the latest role for callbacks while ignoring unknown job events", async () => {
         const ref = { chaId: "c", chatId: "k" };
-        const follow = startFollow("worker", (event) => transport.applyGenerationEvent("worker", ref, event, follow), {
-            ticket: "ticket / + ?",
-        });
+        const dispatch = vi.fn<Parameters<Transport["followGenerationJob"]>[1]>((event) =>
+            transport.applyGenerationEvent("worker", ref, event, follow),
+        );
+        const follow = startFollow("worker", dispatch, { ticket: "ticket / + ?" });
         expect(follow.viewing()).toBe(true);
         stubs.auth[0].resolve("jwt");
         await microtasks();
         const ws = FakeSocket.instances[0];
         expect(new URL(ws.url).searchParams.get("ticket")).toBe("ticket / + ?");
         ws.open();
-        for (const [fields, role, viewing] of [
-            [{ owner: "other", pending: true }, "pending", true],
-            [{ owner: "self" }, "owner", false],
-            [{ owner: "other" }, "viewer", true],
-            [{ owner: "self" }, "owner", false],
+        for (const [fields, viewing] of [
+            [{ owner: "other", pending: true }, true],
+            [{ owner: "self" }, false],
+            [{ owner: "other" }, true],
+            [{ owner: "self" }, false],
         ] as const) {
-            ws.message({ type: "handoff", epoch: EPOCH, ...fields });
-            expect(follow.role).toBe(role);
+            const handoff = { type: "handoff", epoch: EPOCH, ...fields } as const;
+            ws.message(handoff);
+            expect(dispatch).toHaveBeenLastCalledWith(handoff);
             expect(follow.viewing()).toBe(viewing);
             ws.message({
                 type: "callback",
@@ -129,7 +132,6 @@ describe("handoff transport", () => {
         const calls = stubs.handleChannelEvent.mock.calls.length;
         ws.message({ type: "future-job-event", epoch: EPOCH, owner: "other", pending: true });
         await vi.advanceTimersByTimeAsync(0);
-        expect(follow.role).toBe("owner");
         expect(follow.viewing()).toBe(false);
         expect(stubs.handleChannelEvent).toHaveBeenCalledTimes(calls);
         expect(stubs.applyServerGeneration).not.toHaveBeenCalled();
@@ -210,11 +212,12 @@ describe("the tab's identity and saved jobs", () => {
 
     it.each([
         ["copied live page", "generationClientId"],
-        ["copied live page", "savedGenerationJobs"],
+        ["copied live page", "generationPluginWorkActive"],
         ["copied live page", "savedGenerationJobIds"],
         ["reload after pagehide", "savedGenerationJobIds"],
         ["discarded page", "savedGenerationJobIds"],
     ] as const)("isolates copied owners and preserves recovery on a %s reading %s first", async (page, firstRead) => {
+        const originalStorage = sessionStorage;
         const originalId = transport.generationClientId();
         transport.rememberGenerationJob({ chaId: "c", chatId: "k" }, "active-job");
         const saved = { '["c","k"]': "active-job" };
@@ -250,15 +253,16 @@ describe("the tab's identity and saved jobs", () => {
             const copied = page === "copied live page";
             const first = next[firstRead]();
             if (firstRead === "savedGenerationJobIds") expect(first).toEqual(copied ? [] : ["active-job"]);
-            if (firstRead === "savedGenerationJobs") expect(first).toEqual(copied ? {} : saved);
+            if (firstRead === "generationPluginWorkActive") expect(first).toBe(false);
             const nextId = next.generationClientId();
             if (copied) expect(nextId).not.toBe(originalId);
             else expect(nextId).toBe(originalId);
             expect(next.generationClientId()).toBe(nextId);
-            expect(next.savedGenerationJobs()).toEqual(copied ? {} : saved);
+            expect(storedJobs(copiedStorage)).toEqual(copied ? {} : saved);
             expect(next.savedGenerationJobIds()).toEqual(copied ? [] : ["active-job"]);
             expect(transport.generationClientId()).toBe(originalId);
-            expect(transport.savedGenerationJobs()).toEqual(saved);
+            expect(transport.savedGenerationJobIds()).toEqual(["active-job"]);
+            expect(storedJobs(originalStorage)).toEqual(saved);
         } finally {
             if (discarded) Object.defineProperty(document, "wasDiscarded", discarded);
             else Reflect.deleteProperty(document, "wasDiscarded");
@@ -268,11 +272,11 @@ describe("the tab's identity and saved jobs", () => {
     it("keys saved jobs by a JSON pair, so ids with slashes never collide, and forgets a job by its id", () => {
         transport.rememberGenerationJob({ chaId: "a/b", chatId: "c" }, "j1");
         transport.rememberGenerationJob({ chaId: "a", chatId: "b/c" }, "j2");
-        expect(transport.savedGenerationJobs()).toEqual({ '["a/b","c"]': "j1", '["a","b/c"]': "j2" });
+        expect(storedJobs()).toEqual({ '["a/b","c"]': "j1", '["a","b/c"]': "j2" });
         transport.forgetGenerationJob("j1");
-        expect(transport.savedGenerationJobs()).toEqual({ '["a","b/c"]': "j2" });
+        expect(storedJobs()).toEqual({ '["a","b/c"]': "j2" });
         transport.forgetGenerationJob("nope");
-        expect(transport.savedGenerationJobs()).toEqual({ '["a","b/c"]': "j2" });
+        expect(storedJobs()).toEqual({ '["a","b/c"]': "j2" });
     });
 });
 
@@ -539,7 +543,7 @@ describe("the requests", () => {
             requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
             clientId: transport.generationClientId(),
         });
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
 
         // An explicit list is sent as given, without asking the dispatcher.
         stubs.fetch.mockResolvedValueOnce(json(409, { error: "chatBusy", jobId: "j9" }));
@@ -595,7 +599,7 @@ describe("the requests", () => {
         await vi.advanceTimersByTimeAsync(60_000);
         expect(stubs.fetch).toHaveBeenCalledTimes(before + 4);
         // The saved job survives the refusals.
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
     });
 
     it("classifies a deleted character version 409 separately from a stale chat", async () => {
@@ -603,7 +607,7 @@ describe("the requests", () => {
         const creating = transport.createGenerationJob(body);
         await expect(creating).rejects.toBeInstanceOf(transport.CharacterVersionGoneError);
         await expect(creating).rejects.toMatchObject({ versionId: "v1", message: "characterVersionGone" });
-        expect(transport.savedGenerationJobs()).toEqual({});
+        expect(transport.savedGenerationJobIds()).toEqual([]);
     });
 
     it("parses an orphaned lore override 409 into a typed refusal with all entry ids and names", async () => {
@@ -617,7 +621,7 @@ describe("the requests", () => {
         const creating = transport.createGenerationJob(body);
         await expect(creating).rejects.toBeInstanceOf(transport.ChatLoreOverrideOrphanedError);
         await expect(creating).rejects.toMatchObject({ entries });
-        expect(transport.savedGenerationJobs()).toEqual({});
+        expect(transport.savedGenerationJobIds()).toEqual([]);
     });
 
     it("reads a status (null when the server does not know the job) and aborts (a 404 is fine)", async () => {
@@ -800,7 +804,7 @@ describe("following a job", () => {
         ).not.toThrow();
         await vi.advanceTimersByTimeAsync(0);
         expect(get(jobStages).get("j1")).toEqual({ chatKey: "c\u0000k", stage: "generating" });
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
         expect(stubs.applyHydration).not.toHaveBeenCalled();
         expect(stubs.applyServerGeneration).not.toHaveBeenCalled();
         expect(stubs.endServerJob).not.toHaveBeenCalled();
@@ -811,7 +815,7 @@ describe("following a job", () => {
         socket.message({ type: "done", epoch: EPOCH, revision: null });
         await vi.advanceTimersByTimeAsync(0);
         expect(stubs.endServerJob).toHaveBeenCalledExactlyOnceWith("j1");
-        expect(transport.savedGenerationJobs()).toEqual({});
+        expect(transport.savedGenerationJobIds()).toEqual([]);
     });
 
     it("drops another epoch's stage before dispatch and keeps the followed job's stage", async () => {
@@ -908,43 +912,51 @@ describe("following a job", () => {
         expect(console.error).toHaveBeenCalled();
     });
 
-    it("settles `opened` true once the socket opens, and false when the follow ends before that: cancelled before authentication, closed while connecting, a failed authentication, or a socket the server closed unopened", async () => {
+    it("allows sends only on an open socket and distinguishes detach from failed or cancelled attaches", async () => {
+        const request = { type: "resync" };
         const open = startFollow("j1", () => {});
         stubs.auth[0].resolve("jwt");
         await flush();
-        expect(await settled(open.opened)).toBe("pending");
+        expect(open.send(request)).toBe(false);
         FakeSocket.instances[0].open();
-        expect(await settled(open.opened)).toBe("settled");
-        await expect(open.opened).resolves.toBe(true);
-        FakeSocket.instances[0].onclose!({ code: 1000 });
-        await open.closed;
-        await expect(open.opened).resolves.toBe(true);
+        expect(open.send(request)).toBe(true);
+        expect(FakeSocket.instances[0].sent).toEqual([JSON.stringify(request)]);
+        FakeSocket.instances[0].close();
+        await expect(open.closed).resolves.toEqual({ terminal: null });
+        expect(open.send(request)).toBe(false);
 
         const early = startFollow("j2", () => {});
         early.close();
-        expect(await settled(early.opened)).toBe("settled");
-        await expect(early.opened).resolves.toBe(false);
+        await expect(early.closed).resolves.toEqual({ terminal: null });
         stubs.auth[1].resolve("jwt");
         await flush();
+        expect(early.send(request)).toBe(false);
 
         const connecting = startFollow("j3", () => {});
         stubs.auth[2].resolve("jwt");
         await flush();
-        expect(await settled(connecting.opened)).toBe("pending");
+        expect(await settled(connecting.closed)).toBe("pending");
         connecting.close();
-        await expect(connecting.opened).resolves.toBe(false);
         await expect(connecting.closed).resolves.toEqual({ terminal: null });
+        expect(connecting.send(request)).toBe(false);
 
         const unauthenticated = startFollow("j4", () => {});
         stubs.auth[3].reject(new Error("no auth"));
-        await expect(unauthenticated.opened).resolves.toBe(false);
+        await expect(unauthenticated.closed).resolves.toEqual({ terminal: null });
+        expect(unauthenticated.send(request)).toBe(false);
 
         const refused = startFollow("j5", () => {});
         stubs.auth[4].resolve("jwt");
         await flush();
         FakeSocket.instances.at(-1)!.onclose!({ code: 1006 });
-        await expect(refused.opened).resolves.toBe(false);
         await expect(refused.closed).resolves.toEqual({ terminal: null });
+        expect(refused.send(request)).toBe(false);
+        expect(stubs.record.mock.calls.map(([input]) => input)).toEqual([
+            { kind: "jobLink", phase: "attach", jobId: "j1" },
+            { kind: "jobLink", phase: "detach", jobId: "j1", code: 1000 },
+            { kind: "jobLink", phase: "attachFailed", jobId: "j4" },
+            { kind: "jobLink", phase: "attachFailed", jobId: "j5", code: 1006 },
+        ]);
     });
 
     it("lets a newer follow of the job supersede an older one, whichever authenticates first, with one usable stream", async () => {

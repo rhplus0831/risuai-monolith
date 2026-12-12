@@ -63,46 +63,35 @@ export class GenerationCreateError extends Error {
 }
 
 /**
- * A `GenerationFollow` a test settles: `open()` resolves `opened` true (the socket opened), `end`
- * closes it with the terminal given (null: closed before the job's end), `resume()` closes it as the
- * transport does when it gives an opened socket up on the page's return (`resumed`), and `close()`
- * is the caller's close (closed without a terminal), as the real follow settles them. It never times
- * out or watches the page on its own: the test drives every settlement.
+ * A test settles the follow with `end(terminal)`, or `end(null)` for a lost connection.
+ * `resume()` models an opened socket given up on the page's return. The caller's `close()`
+ * settles without a terminal. The stub has no timers or page listeners.
  */
 export function createFollowStub(jobId: string) {
     type Closed = { terminal: GenerationTerminalEvent | null; resumed?: boolean; received?: boolean };
     let settleClosed!: (value: Closed) => void;
-    let settleOpened!: (value: boolean) => void;
     const closed = new Promise<Closed>((resolve) => {
         settleClosed = resolve;
     });
-    const opened = new Promise<boolean>((resolve) => {
-        settleOpened = resolve;
-    });
     let received = false;
     const end = (terminal: GenerationTerminalEvent | null) => {
-        settleOpened(false);
         settleClosed({ terminal, ...(received ? { received } : {}) });
     };
     return {
         jobId,
-        open: () => settleOpened(true),
         /** A frame arrived through the socket (the server was reached): its close reports `received`. */
         frame: () => {
             received = true;
         },
         end,
         resume: () => {
-            settleOpened(false);
             settleClosed({ terminal: null, resumed: true, ...(received ? { received } : {}) });
         },
         follow: {
-            role: null,
             viewing: () => false,
             send: () => true,
             close: () => end(null),
             closed,
-            opened,
         } satisfies ReturnType<GenerationJobsModule["followGenerationJob"]>,
     };
 }
@@ -139,7 +128,6 @@ export function createGenerationJobsMock(overrides: Partial<GenerationJobsModule
         ChatLoreOverrideOrphanedError,
         CharacterVersionGoneError,
         generationClientId: vi.fn<GenerationJobsModule["generationClientId"]>(() => "client"),
-        savedGenerationJobs: vi.fn<GenerationJobsModule["savedGenerationJobs"]>(() => ({})),
         savedGenerationJobIds: vi.fn<GenerationJobsModule["savedGenerationJobIds"]>(() => []),
         rememberGenerationJob: vi.fn<GenerationJobsModule["rememberGenerationJob"]>(),
         forgetGenerationJob: vi.fn<GenerationJobsModule["forgetGenerationJob"]>(),

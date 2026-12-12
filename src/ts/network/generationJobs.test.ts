@@ -11,6 +11,7 @@ import {
     settled,
     setupGenerationJobsTests,
     startFollow,
+    storedJobs,
     transport,
     type Transport,
 } from "./tests/generationJobsHarness";
@@ -129,7 +130,7 @@ describe("the event dispatcher and the resume", () => {
                 pending.socket.message(whole(0));
                 pending.socket.message(accepted(1, "pending stream"));
                 expect(chat.findChat(ref)!.message[0].data).toBe("pending stream");
-                expect(pending.follow.role).toBe("pending");
+                expect(pending.follow.viewing()).toBe(true);
                 pending.follow.close();
                 await pending.follow.closed;
                 transport.detachGenerationJob("j");
@@ -405,7 +406,7 @@ describe("the event dispatcher and the resume", () => {
             reason: "aborted",
         });
         expect(stubs.endServerJob).toHaveBeenCalledWith("j1");
-        expect(transport.savedGenerationJobs()).toEqual({});
+        expect(transport.savedGenerationJobIds()).toEqual([]);
     });
 
     it("asks the follow for the reply only (`resyncReply`) when a chunk's base is missing, once until an `accepted` re-arms it", () => {
@@ -886,13 +887,13 @@ describe("the follow's liveness", () => {
         expect(await state(unauthenticated.closed)).toBe("pending");
         await vi.advanceTimersByTimeAsync(1);
         await expect(unauthenticated.closed).resolves.toEqual({ terminal: null });
-        await expect(unauthenticated.opened).resolves.toBe(false);
+        expect(unauthenticated.send({ type: "resync" })).toBe(false);
         expect(links()).toEqual([{ kind: "jobLink", phase: "connectTimeout", jobId: "j1" }]);
         stubs.auth[0].resolve("jwt");
         await tick();
         expect(FakeSocket.instances).toHaveLength(0);
         expect(released()).toBe(0);
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
 
         // Authenticated at 5 s and still connecting at 10 s: closed, and its own close is no `attachFailed`.
         const connecting = startFollow("j2", () => {});
@@ -950,7 +951,7 @@ describe("the follow's liveness", () => {
             { kind: "jobLink", phase: "stale", jobId: "j1" },
         ]);
         expect(released()).toBe(0);
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
     });
 
     it("gives an opened socket up when the page comes back (`resumeReconnect`), `closed` carrying `resumed`; a socket that had not opened closes without it; a follow started after the trigger is left alone", async () => {
@@ -978,7 +979,7 @@ describe("the follow's liveness", () => {
             { kind: "jobLink", phase: "resumeReconnect", jobId: "j2" },
         ]);
         expect(released()).toBe(0);
-        expect(transport.savedGenerationJobs()).toEqual({ '["c","k"]': "j1" });
+        expect(storedJobs()).toEqual({ '["c","k"]': "j1" });
 
         // The caller's next attach, started inside the return's window, is not given up by it.
         window.dispatchEvent(new Event("online"));

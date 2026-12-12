@@ -1248,7 +1248,6 @@ describe("chat instance bindings", () => {
         const run = commands.runServerJob(ref, request);
         await whenAttached(1);
         expect(source.jobs.has("j")).toBe(true);
-        follows()[0].open();
         follows()[0].resume();
         await whenAttached(2);
         expect(source.jobs.has("j")).toBe(true);

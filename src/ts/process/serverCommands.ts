@@ -183,7 +183,7 @@ type FollowLifecycle = {
     errorShown: boolean;
     everOwner: boolean;
     attemptOwner: boolean;
-    role: GenerationFollow["role"];
+    role: "owner" | "viewer" | "pending" | null;
     notified: boolean;
     wake: Promise<void>;
     wakeUp: () => void;
@@ -260,7 +260,7 @@ const viewers = writable<ReadonlySet<string>>(new Set());
 /** Jobs this tab follows as their creator while another tab owns them. */
 export const viewingJobs = readonly(viewers);
 
-function setFollowRole(lifecycle: FollowLifecycle, jobId: string, role: GenerationFollow["role"]) {
+function setFollowRole(lifecycle: FollowLifecycle, jobId: string, role: FollowLifecycle["role"]) {
     lifecycle.role = role;
     const viewing = lifecycle.creator && role === "viewer";
     viewers.update((jobs) => {

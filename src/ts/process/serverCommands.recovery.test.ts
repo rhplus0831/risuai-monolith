@@ -365,7 +365,6 @@ describe("the end read from the job's status, and the chat read after the follow
         // The fifth socket opens and gets a frame before the network cuts it: the server was reached,
         // so this close spends nothing and the next attach waits the first wait again.
         const reached = follows().at(-1)!;
-        reached.open();
         reached.frame();
         await cut();
         expect(follows()).toHaveLength(6);
@@ -793,7 +792,6 @@ describe("handoff lifecycles", () => {
         const end = commands.followJobToEnd("j", ref, undefined, { ticket: "worker-ticket" });
         await ready;
         const worker = follows().at(-1)!;
-        worker.open();
         worker.frame();
         worker.onEvent(role("self"));
         expect(get(commands.followedJobs).get("j")).toBe("c\u0000k");
@@ -821,7 +819,6 @@ describe("handoff lifecycles", () => {
         const end = commands.followJobToEnd("j", ref, undefined, { ticket: "worker-ticket" });
         await ready;
         const worker = follows().at(-1)!;
-        worker.open();
         worker.onEvent(role("self"));
         worker.end(null);
 
@@ -844,7 +841,6 @@ describe("handoff lifecycles", () => {
             const end = commands.followJobToEnd("j", ref, undefined, { ticket: "worker-ticket" });
             await ready;
             const worker = follows().at(-1)!;
-            worker.open();
             worker.onEvent(role("self"));
             worker.end(null);
 
@@ -912,7 +908,6 @@ describe("handoff lifecycles", () => {
             const socket = follows().at(-1)!;
             expect(socket.options?.ticket).toBe("claim");
             if (pending) {
-                socket.open();
                 socket.onEvent(role("other", { pending: true }));
             }
             socket.end(null);

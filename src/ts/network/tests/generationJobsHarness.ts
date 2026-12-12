@@ -60,6 +60,11 @@ export function deferred<T = void>() {
     return { promise, resolve };
 }
 
+/** Inspect the per-chat keys written to this page's storage alongside its resumable job ids. */
+export function storedJobs(storage: Storage = sessionStorage): unknown {
+    return JSON.parse(storage.getItem("risu-generation-jobs") ?? "{}");
+}
+
 export let transport: Transport;
 export let client: Client;
 const originalFollowGlobals = new Map(

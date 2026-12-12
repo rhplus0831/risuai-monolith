@@ -37,7 +37,7 @@ send asks another browser to start the send and provide those callbacks.
 ### Generation job client
 
 - `src/ts/network/generationJobs.ts`: transport; header contracts cover identity and saved jobs. Look up
-  `generationClientId`, `savedGenerationJobs`, `rememberGenerationJob`, `forgetGenerationJob`.
+  `generationClientId`, `savedGenerationJobIds`, `rememberGenerationJob`, `forgetGenerationJob`.
 - Admission/control: `createGenerationJob`, `GenerationCreateError`, `GenerationBusyError`, `GenerationStaleError`,
   `ChatBindingRefusedError`, `ChatLoreOverrideOrphanedError`, `readGenerationJob`, `abortGenerationJob`,
   `readChatGeneration`, `stopChatGeneration`, `takeoverGenerationJob`, `requestGenerationHandoff`,
