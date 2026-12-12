@@ -1,6 +1,6 @@
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, plain, refJ, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, plain, refJ, refK, warmMutationGraph } from "./mutationStoresHarness";
 import type { RisuModule } from "../../../../shared/modules.ts";
 
 // The persona module links (`RisuPersona.modules`) on the tab, over the real stores
@@ -103,11 +103,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     server.current?.close();
+    server.current = null;
 });
 
 describe("getModules with persona module links", () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { isRecordWrapper } from "../records.svelte";
 import { settleFlush } from "./flushRetry";
-import { bootMutations, m, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, m, refJ, refK, SAVE_DEBOUNCE_MS } from "./mutationStoresHarness";
 
 // The chats live in the chat module's own store, not in the character records. Against the real
 // save adapter and server store (`storeBackedServer.ts`): character `c` with chats `k` (messages A,
@@ -122,11 +122,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     server.current?.close();
+    server.current = null;
 });
 
 describe("the records are chat-free", () => {

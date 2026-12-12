@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, refK, warmMutationGraph } from "./mutationStoresHarness";
 
 // `beginMutationScope` and `flushResources({ scope })` (`resourceSync.svelte.ts`). The scope is a
 // time window: the flush reports every key a conflict discarded since the scope began, whether the
@@ -56,12 +56,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     server.current?.close();
+    server.current = null;
 });
 
 /** Another tab writes the `ui` record, so the next local `ui` save conflicts. */

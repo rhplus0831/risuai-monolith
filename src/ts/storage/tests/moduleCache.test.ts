@@ -1,6 +1,6 @@
 import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, refJ, refK, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, refJ, refK, warmMutationGraph } from "./mutationStoresHarness";
 
 const { server, alerts } = vi.hoisted(() => ({
     server: { current: null as any },
@@ -99,11 +99,13 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 });
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     server.current?.close();
+    server.current = null;
 });
 
 describe("module membership cache", () => {

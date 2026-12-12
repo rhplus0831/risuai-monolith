@@ -1,6 +1,7 @@
 import { tick } from "svelte";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
 
 /**
@@ -12,6 +13,9 @@ import { StoreBackedServer } from "./storeBackedServer";
  * test file declares the module mocks (`vi.mock` is per file), calls `vi.resetModules()` first, and
  * installs the server through `install` (its hoisted holder for the `authFetch` mock).
  */
+
+/** Stop every boot in afterEach before resetting timers or closing the server. */
+export const mutationSync = createResourceSyncLifecycle();
 
 export const KINDS = Object.values(RESOURCE_KIND);
 export const m = (id: string | undefined, data: string, role: "user" | "char" = "user") =>
@@ -147,7 +151,9 @@ export async function bootMutations(install: (server: StoreBackedServer) => void
     selectionModule.selectCharacter(null);
     chat.initializeChats();
     fake.requests.length = 0;
-    sync.startResourceSync();
+    // Also cover callers without explicit teardown and boots that fail before handing back the graph.
+    onTestFinished(mutationSync.stopAll);
+    mutationSync.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
