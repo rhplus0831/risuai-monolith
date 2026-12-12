@@ -20,7 +20,8 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
 import { alertConfirm, alertError } from "src/ts/alert";
-import { readStructuredMemoryContents } from "src/ts/process/structuredMemory.svelte";
+import { chatStatusKey, memoryHealthStates } from "src/ts/process/chatStatus.svelte";
+import { readStructuredMemoryContents, requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
 import {
     CHARACTER_PROSE_SLOTS,
     CHARACTER_SECTION_SLOTS,
@@ -34,9 +35,11 @@ import {
     click,
     deferred,
     editablePage,
+    expandStatusRows,
     message,
     open,
     pageViewButton,
+    previewAnswer,
     press,
     query,
     reads,
@@ -45,6 +48,7 @@ import {
     sentEdits,
     serveAnchoredEvent,
     servePageTools,
+    serveUnsupported,
     settle,
     setupStructuredMemoryPanel,
     target,
@@ -964,4 +968,149 @@ it("sends only selected headings and aliases from the split form and opens the n
     expect(query("[data-memory-split-form]")).toBeNull();
     expect(target.textContent).toContain("By boat");
     expect(target.textContent).not.toContain("Original memory");
+});
+
+it("filters over-budget pages from a panel target and status row, showing page, section, and editor budget badges", async () => {
+    const state = serveUnsupported();
+    const overLoc: MemoryPage = {
+        ...state.pages[1],
+        id: "harbor",
+        title: "Harbor",
+        type: "location",
+        sections: [{ ...state.pages[1].sections[0], heading: "overview", body: "x".repeat(1500), locked: false }],
+    };
+    const overChar: MemoryPage = {
+        ...state.pages[1],
+        id: "ada",
+        title: "Ada",
+        type: "character",
+        sections: [{ ...state.pages[1].sections[0], heading: "identity", body: "y".repeat(650), locked: false }],
+    };
+    const cleanPage: MemoryPage = {
+        ...state.pages[1],
+        id: "clean",
+        title: "Clean Note",
+        type: "note",
+        sections: [{ ...state.pages[1].sections[0], heading: "Notes", body: "Short", locked: false }],
+    };
+    state.pages = [cleanPage, overLoc, overChar];
+    state.trash = [];
+
+    requestMemoryPanelTarget(ref, { tab: "pages", filter: "overBudget" });
+    await open();
+    await expandStatusRows();
+
+    // Filtered to over-budget pages in Manage view with the first over-budget page selected.
+    expect(query('[data-memory-page="clean"]')).toBeNull();
+    expect(query('[data-memory-page="harbor"] [data-memory-page-over-budget]')?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.overBudgetBadge,
+    );
+    expect(query('[data-memory-page="ada"] [data-memory-page-over-budget]')?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.overBudgetBadge,
+    );
+    expect(query('[data-memory-page="harbor"]')?.getAttribute("aria-current")).toBe("true");
+    expect(pageViewButton("manage")?.getAttribute("aria-pressed")).toBe("true");
+    expect(query('[data-memory-section="overview"] [data-memory-flag="overBudget"]')?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.overBudgetSectionBadge(1500, 1200),
+    );
+    expect(query("[data-memory-over-budget-sections]")?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.overBudgetCount(2),
+    );
+
+    // Editing shows the section's length budget beside the editor's character count.
+    press("[data-memory-section-edit]");
+    await settle();
+    expect(query("[data-memory-section-budget]")?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.sectionBudget(1200),
+    );
+    press("[data-memory-section-cancel]");
+    await settle();
+
+    // Turning off the filter shows all pages; pressing the status row re-enables the over-budget filter.
+    press("[data-memory-page-over-budget-filter]");
+    await settle();
+    expect(query('[data-memory-page="clean"]')).not.toBeNull();
+    click('[data-memory-page="clean"]');
+    await settle();
+    await choosePageView("read");
+    press("[data-memory-over-budget-sections]");
+    await settle();
+    expect(query('[data-memory-page="clean"]')).toBeNull();
+    expect(query('[data-memory-page="harbor"]')?.getAttribute("aria-current")).toBe("true");
+    expect(pageViewButton("manage")?.getAttribute("aria-pressed")).toBe("true");
+});
+
+it("warns in compaction preview when a shorter draft still exceeds the section length budget", async () => {
+    const state = serveUnsupported();
+    const overLoc: MemoryPage = {
+        ...state.pages[1],
+        id: "harbor",
+        title: "Harbor",
+        type: "location",
+        sections: [{ ...state.pages[1].sections[0], heading: "overview", body: "x".repeat(1500), locked: false }],
+    };
+    state.pages = [overLoc];
+    state.trash = [];
+    const stillLong = "y".repeat(1250);
+    io.runServerJob.mockResolvedValue(
+        previewAnswer({
+            kind: "memoryCompactPreview",
+            pageId: "harbor",
+            heading: "overview",
+            revision: state.revision,
+            fromHash: "a".repeat(64),
+            fromChars: 1500,
+            body: stillLong,
+            bodyChars: stillLong.length,
+        }),
+    );
+
+    requestMemoryPanelTarget(ref, { tab: "pages", filter: "overBudget" });
+    await open();
+    await expandStatusRows();
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    press("[data-memory-compact-preview]");
+    await settle();
+    expect(query("[data-memory-compact-still-over]")?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.compact.stillOverBudget(1200),
+    );
+});
+
+it("clears pageOverBudget health immediately while open and shows the resolved notice when the last over-budget section is fixed", async () => {
+    const state = serveUnsupported();
+    const overLoc: MemoryPage = {
+        ...state.pages[1],
+        id: "harbor",
+        title: "Harbor",
+        type: "location",
+        sections: [{ ...state.pages[1].sections[0], heading: "overview", body: "x".repeat(1500), locked: false }],
+    };
+    state.pages = [overLoc];
+    state.trash = [];
+    const fetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (!url.endsWith("/edits")) return fetch(url, init, options);
+        const { edit } = JSON.parse(init!.body as string);
+        state.revision = "trimmed";
+        overLoc.sections[0].body = edit.body;
+        return Response.json({ kind: "pages", revision: state.revision, data: overLoc });
+    });
+
+    requestMemoryPanelTarget(ref, { tab: "pages", filter: "overBudget" });
+    await open();
+    await expandStatusRows();
+    expect(memoryHealthStates().get(chatStatusKey(ref))).toBe("pageOverBudget");
+    expect(query("[data-memory-over-budget-sections]")).not.toBeNull();
+
+    press("[data-memory-section-edit]");
+    await settle();
+    typeSection("Shortened harbor summary.");
+    press("[data-memory-section-save]");
+    await settle();
+
+    expect(memoryHealthStates().get(chatStatusKey(ref))).toBeUndefined();
+    expect(query("[data-memory-over-budget-sections]")).toBeNull();
+    expect(query("[data-memory-over-budget-resolved]")?.textContent?.trim()).toBe(
+        language.structuredMemory.pages.overBudgetResolved,
+    );
 });

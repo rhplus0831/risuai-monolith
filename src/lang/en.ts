@@ -1028,7 +1028,7 @@ export const languageEnglish = {
             staleEvents: "Memory events need a repair",
             unsupportedSections: "Memory sections lost their evidence",
             requiredOverCap: "The required memory pages did not fit",
-            pageOverBudget: "A memory section is past its budget",
+            pageOverBudget: "A memory section is past its length budget",
             unavailable: "Memory health is too large to check",
         },
     },
@@ -3859,6 +3859,8 @@ export const languageEnglish = {
                 notSmaller: "The model could not shorten this section. You can try again.",
                 changed: "The section changed. Draft it again.",
                 lost: "Compaction draft unavailable. Please try again.",
+                stillOverBudget: (budget: number) =>
+                    `Still over the ${budget.toLocaleString()}-character budget. Draft again or edit manually.`,
             },
             empty: "No memory pages in this chat yet.",
             select: "Select a page to view it.",
@@ -3946,6 +3948,14 @@ export const languageEnglish = {
                     "Marks kept sections and relationships as “Edited by you” so they survive full rebuilds and compaction.",
                 resolved: "All sections and relationships with missing evidence are resolved.",
             },
+            overBudgetBadge: "Over budget",
+            overBudgetSectionBadge: (count: number, budget: number) =>
+                `Over budget (${count.toLocaleString()} / ${budget.toLocaleString()})`,
+            sectionBudget: (budget: number) => `Budget: ${budget.toLocaleString()}`,
+            overBudgetCount: (count: number) =>
+                `${count} ${count === 1 ? "section exceeds" : "sections exceed"} length budget`,
+            overBudgetFilter: (count: number) => `Over budget (${count})`,
+            overBudgetResolved: "All sections are within their length budget.",
             save: "Save",
             cancel: "Cancel",
             sectionText: "Section text",

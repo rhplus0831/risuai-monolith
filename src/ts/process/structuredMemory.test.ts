@@ -104,6 +104,7 @@ it("ranks status rows from failures through held recording, runs, updates, and o
         "reset",
         "languageChange",
         "unsupportedFacts",
+        "overBudgetSections",
         "customPrompt",
     ] as const;
     for (let i = 0; i < priority.length; i++) {
@@ -945,6 +946,27 @@ it("reads with encoded ids and the epoch header and zips every round into Markdo
     expect(await readStructuredMemoryContents({ ...ref, chatId: "missing" })).toEqual({
         outcome: "refused",
         reason: "chatGone",
+    });
+});
+
+it("accepts string overBudgetPages and rejects malformed overBudgetPages in contents answers", async () => {
+    const revision = "epoch:1:1";
+    const baseBody = {
+        revision,
+        pages: [{ id: "p1", type: "location", title: "Harbor" }],
+        events: [],
+        threads: [],
+        runs: [],
+    };
+    authFetch
+        .mockResolvedValueOnce(Response.json({ ...baseBody, overBudgetPages: ["p1"] }))
+        .mockResolvedValueOnce(Response.json({ ...baseBody, overBudgetPages: [42] }));
+    expect(await readStructuredMemoryContents(ref)).toMatchObject({
+        outcome: "ok",
+        value: { revision, overBudgetPages: ["p1"] },
+    });
+    expect(await readStructuredMemoryContents(ref)).toMatchObject({
+        outcome: "failed",
     });
 });
 

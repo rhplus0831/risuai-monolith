@@ -29,6 +29,7 @@ import {
     memoryGrade,
     memorySceneFieldLimit,
     memorySectionBudget,
+    memorySectionHealthBudget,
     memorySectionOverBudget,
     sealHypaV3Data,
     isSealedHypaV3Data,
@@ -408,6 +409,12 @@ it("applies section budgets by page type and character identity", () => {
     expect(memorySectionBudget("character", 0, "currentState")).toBe(1600);
     expect(memorySectionBudget("character", 0, "identity")).toBe(600);
     expect(memorySectionBudget("location")).toBe(1200);
+    expect(memorySectionHealthBudget("scene")).toBe(4000);
+    expect(memorySectionHealthBudget("character")).toBe(1600);
+    expect(memorySectionHealthBudget("character", "identity")).toBe(600);
+    expect(memorySectionHealthBudget("location")).toBe(1200);
+    expect(memorySectionHealthBudget("item")).toBe(800);
+    expect(memorySectionHealthBudget("note")).toBe(1600);
     expect(memorySectionOverBudget("character", "x".repeat(1600))).toBe(false);
     expect(memorySectionOverBudget("character", "x".repeat(1601))).toBe(true);
     expect(memorySectionOverBudget("character", "x".repeat(600), "identity")).toBe(false);

@@ -14,6 +14,7 @@ import { resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { alertConfirm, alertError, alertToast } from "src/ts/alert";
 import { memoryMessageHash } from "src/ts/process/structuredMemory.svelte";
 import {
+    memorySectionOverBudget,
     writerFailing,
     writerPaused,
     type MemoryEvent,
@@ -486,6 +487,18 @@ export function serveUnsupported() {
     const fetch = io.authFetch.getMockImplementation()!;
     io.authFetch.mockImplementation(async (url, init, options) => {
         if (url !== "/api/memory/structured/c/k") return fetch(url, init, options);
+        const overBudgetSections = state.pages.reduce(
+            (sum, page) =>
+                sum +
+                page.sections.filter((section) => memorySectionOverBudget(page.type, section.body, section.heading))
+                    .length,
+            0,
+        );
+        const overBudgetPages = state.pages
+            .filter((page) =>
+                page.sections.some((section) => memorySectionOverBudget(page.type, section.body, section.heading)),
+            )
+            .map(({ id }) => id);
         const contents: StructuredMemoryContentsAnswer = {
             revision: state.revision,
             pages: state.pages.map(({ id, title, type }) => ({ id, title, type })),
@@ -505,11 +518,12 @@ export function serveUnsupported() {
                 unsupportedSections: state.pages
                     .flatMap(({ sections }) => sections)
                     .filter(({ unsupported }) => unsupported).length,
-                overBudgetSections: 0,
+                overBudgetSections,
             },
             unsupportedPages: state.pages
                 .filter(({ sections }) => sections.some(({ unsupported }) => unsupported))
                 .map(({ id }) => id),
+            ...(overBudgetPages.length > 0 ? { overBudgetPages } : {}),
         };
         return Response.json(contents);
     });

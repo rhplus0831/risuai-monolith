@@ -488,6 +488,13 @@ export function memorySectionOverBudget(type: MemoryPageType, body: string, head
     return body.length > memorySectionBudget(type, body.length, heading);
 }
 
+/** The length ceiling above which `memorySectionOverBudget` and health checks flag a prose section. */
+export function memorySectionHealthBudget(type: MemoryPageType, heading?: string): number {
+    return type === "character" && heading === "identity"
+        ? MEMORY_CHARACTER_IDENTITY_BUDGET
+        : MEMORY_SECTION_BUDGETS[type];
+}
+
 /** A message a record cites, as it was when the record was written. */
 export interface MemoryAnchoredSource {
     messageId: string;
@@ -1603,6 +1610,8 @@ export type StructuredMemoryContentsAnswer = StructuredMemoryContents & {
     unsupportedPages: string[];
     /** True when live pages alone exceed the scan budget; the empty list then says nothing about evidence. */
     unsupportedPagesUnavailable?: true;
+    /** Live pages with prose sections past their length budget, in contents order; omitted when empty. */
+    overBudgetPages?: string[];
     /** Stored active pending events, without checking messages; omitted when health is unavailable. */
     pendingPatchStatus?: {
         /** At least one target names a live, non-scene page that accepts patches. */

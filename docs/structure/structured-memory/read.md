@@ -180,9 +180,11 @@ the open chat because tasks leave no report. `lastRunFailed` uses the send's `wr
 [measurement](../../reports/measurements/server/structured-memory-health-read-2026-11-03.md).
 
 `noteJobDone` marks a chat on `memoryRequiredOverCap`, including a followed preview error, and clears that chat's mark
-on `done` with a message id. `DefaultChatScreen` shows health beside the meter even with the meter off. Pressing opens
-the panel. In `src/lib/SideBars/chatStatus.ts`, `groupHealthState` uses `MEMORY_HEALTH_STATES` for character and folder
-badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
+on `done` with a message id. `noteMemoryHealth` updates held health facts from accepted panel contents reads so fixes
+clear the badge without waiting for panel close. `DefaultChatScreen` shows health beside the meter even with the meter
+off; pressing opens the panel, and `pageOverBudget` requests Pages' `overBudget` filter. In
+`src/lib/SideBars/chatStatus.ts`, `groupHealthState` uses `MEMORY_HEALTH_STATES` for character and folder badges, and
+`CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 
 ## State
 

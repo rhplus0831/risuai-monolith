@@ -524,6 +524,15 @@ export function memoryHealthFacts(ref: ChatRef): StructuredMemoryHealthFacts | n
     return entry === "unavailable" ? null : entry;
 }
 
+/** Applies a fresh health entry observed from a contents read, superseding any older health request in flight. */
+export function noteMemoryHealth(ref: ChatRef, entry: StructuredMemoryHealthEntry): void {
+    const key = chatStatusKey(ref);
+    if (!structuredHealthChatKeys.includes(key)) return;
+    const generation = ++healthReadGeneration;
+    healthFacts.set(key, entry);
+    appliedHealthGenerations.set(key, generation);
+}
+
 /**
  * Returns the shared derived health states (`memoryHealthState`) by status key, current even outside
  * a reactive context: the pinned chats and the open chat whose own algorithm is Structured Memory and whose

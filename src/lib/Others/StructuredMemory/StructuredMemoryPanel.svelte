@@ -40,7 +40,7 @@
     import { language } from "src/lang";
     import { alertConfirm, alertError, alertToast } from "src/ts/alert";
     import { requestMessageJump } from "src/ts/messageSearch.svelte";
-    import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
+    import { chatStatusKey, generatingChatKeys, noteMemoryHealth } from "src/ts/process/chatStatus.svelte";
     import { runningGenerations } from "src/ts/process/generationProgress.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
     import {
@@ -288,6 +288,7 @@
         heldCount: number;
         factsCount: number;
         unsupportedFacts: number;
+        overBudgetSections: number;
         adoptable: number;
         resettable: boolean;
         rebuild: StructuredMemoryRebuild | null;
@@ -306,6 +307,7 @@
     const unresolvedThreads = $derived(heldFacts?.unresolvedThreads ?? 0);
     const factsCount = $derived(heldFacts?.factsCount ?? 0);
     const unsupportedFacts = $derived(heldFacts?.unsupportedFacts ?? 0);
+    const overBudgetSections = $derived(heldFacts?.overBudgetSections ?? 0);
     const heldCount = $derived(heldFacts?.heldCount ?? 0);
     const toolsAttention = $derived(
         heldCount +
@@ -383,6 +385,7 @@
             return;
         }
         acceptedContentsRead = number;
+        noteMemoryHealth(ref, value.health);
         contentsFailure = null;
         contentsFacts = {
             chatIdentity,
@@ -401,6 +404,7 @@
             unresolvedThreads: value.threads.filter(({ state }) => memoryThreadGroup(state) === "unresolved").length,
             factsCount: value.facts.filter(isAsymmetricMemoryFact).length,
             unsupportedFacts: value.health === "unavailable" ? 0 : (value.health.unsupportedFacts ?? 0),
+            overBudgetSections: value.health === "unavailable" ? 0 : value.health.overBudgetSections,
             heldCount: value.heldCandidates?.filter(({ dismissed }) => !dismissed).length ?? 0,
             adoptable: value.adoption.adoptable,
             resettable: value.adoption.resettable,
@@ -570,6 +574,7 @@
         if (chatRef && heldFacts?.resettable) applying.push("reset");
         if (rebuildOffer && languageChange && activeTab.value !== "settings") applying.push("languageChange");
         if (unsupportedFacts > 0) applying.push("unsupportedFacts");
+        if (overBudgetSections > 0 && !unsupportedPagesUnavailable) applying.push("overBudgetSections");
         if (chatRef && writerSettings.fineTuning) applying.push("customPrompt");
         return rankMemoryStatusRows(applying);
     });
@@ -852,6 +857,15 @@
                         data-memory-unsupported-facts
                     >
                         {language.structuredMemory.facts.unsupportedCount(unsupportedFacts)}
+                    </button>
+                {:else if row === "overBudgetSections" && overBudgetSections > 0}
+                    <button
+                        type="button"
+                        class="self-start text-xs text-warning-500 underline decoration-dotted underline-offset-4"
+                        onclick={() => open({ tab: "pages", filter: "overBudget" })}
+                        data-memory-over-budget-sections
+                    >
+                        {language.structuredMemory.pages.overBudgetCount(overBudgetSections)}
                     </button>
                 {:else if (row === "transcriptFailure" || row === "transcriptLoading") && !transcript.complete}
                     {@const detail = transcript.failure}

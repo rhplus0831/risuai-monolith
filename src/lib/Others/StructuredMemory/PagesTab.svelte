@@ -81,6 +81,8 @@
         MEMORY_CREATABLE_PAGE_TYPES,
         MEMORY_FIND_HITS_MAX,
         MEMORY_FIND_QUERY_CHARS,
+        memorySectionHealthBudget,
+        memorySectionOverBudget,
         memoryThreadEnded,
         relationshipTargetKey,
         type MemoryRelationship,
@@ -463,6 +465,7 @@
 
     let shownRows = $state(ROWS_AT_ONCE);
     let query = $state("");
+    let overBudgetOnly = $state(false);
     let composing = false;
     let namingOpen = $state(false);
     let recordsOpen = $state(false);
@@ -521,6 +524,21 @@
             : [];
     });
     const unsupportedIds = $derived(new Set(contents?.unsupportedPages));
+    const overBudgetIds = $derived.by(() => {
+        const ids = new Set(contents?.overBudgetPages);
+        if (copy && !inTrash) {
+            if (
+                copy.data.sections.some((section) =>
+                    memorySectionOverBudget(copy!.data.type, section.body, section.heading),
+                )
+            ) {
+                ids.add(copy.data.id);
+            } else {
+                ids.delete(copy.data.id);
+            }
+        }
+        return ids;
+    });
     const trimmedQuery = $derived(query.trim());
     const normalizedQuery = $derived(trimmedQuery.toLowerCase());
     const queryFits = $derived(trimmedQuery.length > 0 && trimmedQuery.length <= MEMORY_FIND_QUERY_CHARS);
@@ -551,7 +569,10 @@
     const listedPages = $derived(
         only === "unsupported"
             ? (contents?.pages ?? []).filter(({ id }) => unsupportedIds.has(id))
-            : (contents?.pages ?? []).filter(({ title }) => title.toLowerCase().includes(normalizedQuery)),
+            : (contents?.pages ?? []).filter(
+                  ({ id, title }) =>
+                      (!overBudgetOnly || overBudgetIds.has(id)) && title.toLowerCase().includes(normalizedQuery),
+              ),
     );
     /** Listed pages the last send used: the tree's legend counts them and each carries a dot. */
     const usedCount = $derived(listedPages.filter(({ id }) => usedPages.has(id)).length);
@@ -570,6 +591,7 @@
             const selectedInGroup = rows.findIndex(({ id }) => id === selectedId);
             const open =
                 only === "unsupported" ||
+                overBudgetOnly ||
                 type === "scene" ||
                 selectedInGroup >= 0 ||
                 normalizedQuery !== "" ||
@@ -1327,6 +1349,7 @@
             preserveForms();
             importReport = null;
             newNoteOpen = false;
+            overBudgetOnly = false;
             resetTools();
         });
     });
@@ -1401,6 +1424,9 @@
         const previous = selectedId;
         if (guard && draftScope.dirty() && !(await draftScope.leave())) return;
         if (!mounted || !sameChat(ref) || selectedId !== previous) return;
+        if (guard && overBudgetOnly && !overBudgetIds.has(id)) {
+            overBudgetOnly = false;
+        }
         if (reveal) pane = "detail";
         preserveForms();
         entryScroll = null;
@@ -1445,13 +1471,54 @@
         });
     });
 
+    // When filtering over-budget pages, open the first matching page and advance through contents order as pages clear.
+    $effect(() => {
+        if (only === "unsupported" || !overBudgetOnly || !contents || sending) {
+            return;
+        }
+        const pages = contents.pages;
+        const filtered = listedPages;
+        const selected = selectedId;
+        if (filtered.some(({ id }) => id === selected)) {
+            return;
+        }
+        const position = pages.findIndex(({ id }) => id === selected);
+        const next = pages.slice(position + 1).find(({ id }) => filtered.some((row) => row.id === id)) ?? filtered[0];
+        untrack(() => {
+            if (next) {
+                void select(next.id, { guard: false, reveal: false });
+            } else {
+                preserveForms();
+                resetTools();
+                recordController?.abort();
+                selectedId = null;
+                copy = null;
+                editor = null;
+                openEntry = null;
+            }
+        });
+    });
+
     // The page a jump from another tab asked for.
     $effect(() => {
         const target = focus;
         if (target?.tab === "pages" && only !== "unsupported") {
             untrack(() => {
-                const { id, historyId } = target;
                 entryScroll = null;
+                if ("filter" in target && target.filter === "overBudget") {
+                    overBudgetOnly = true;
+                    view = "manage";
+                    askedEntry = null;
+                    if (target.id !== undefined) {
+                        void select(target.id, { guard: false });
+                    }
+                    return;
+                }
+                const { id, historyId } = target;
+                if (id === undefined) return;
+                if (overBudgetOnly && !overBudgetIds.has(id)) {
+                    overBudgetOnly = false;
+                }
                 if (historyId !== undefined) {
                     view = "manage";
                 }
@@ -2439,6 +2506,14 @@
                     </span>
                 {/if}
             {/each}
+            {#if copy && memorySectionOverBudget(copy.data.type, section.body, section.heading)}
+                <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-warning-500" data-memory-flag="overBudget">
+                    {text.overBudgetSectionBadge(
+                        section.body.length,
+                        memorySectionHealthBudget(copy.data.type, section.heading),
+                    )}
+                </span>
+            {/if}
             {#if inTrash}
                 {#if section.locked}
                     <span class="px-1.5 rounded-sm bg-darkbutton text-textcolor2">{text.locked}</span>
@@ -2498,12 +2573,23 @@
                 ariaLabel={text.sectionText}
             />
             <div class="flex items-center justify-between gap-2">
-                <span
-                    class={draft.length > sectionBodyChars ? "text-draculared" : "text-textcolor2"}
-                    data-memory-section-count
-                >
-                    {text.characters(draft.length, sectionBodyChars)}
-                </span>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span
+                        class={draft.length > sectionBodyChars ? "text-draculared" : "text-textcolor2"}
+                        data-memory-section-count
+                    >
+                        {text.characters(draft.length, sectionBodyChars)}
+                    </span>
+                    {#if copy && copy.data.type !== "scene"}
+                        {@const budget = memorySectionHealthBudget(copy.data.type, section.heading)}
+                        <span
+                            class={draft.length > budget ? "text-warning-500" : "text-textcolor2"}
+                            data-memory-section-budget
+                        >
+                            {text.sectionBudget(budget)}
+                        </span>
+                    {/if}
+                </div>
                 <div class="flex items-center gap-2">
                     <Button
                         size="sm"
@@ -3760,6 +3846,11 @@
                     <h4 class="font-semibold">{compactText.after} · {compactText.characters(result.bodyChars)}</h4>
                     <p class="whitespace-pre-wrap" data-memory-compact-after>{result.body}</p>
                 </div>
+                {#if copy && memorySectionOverBudget(copy.data.type, result.body, section.heading)}
+                    <p class="text-xs text-warning-500" data-memory-compact-still-over>
+                        {compactText.stillOverBudget(memorySectionHealthBudget(copy.data.type, section.heading))}
+                    </p>
+                {/if}
             {:else}
                 <p class="text-textcolor2">{compactText.notSmaller}</p>
             {/if}
@@ -3900,6 +3991,17 @@
                             </span>
                         {/if}
                     {/each}
+                    {#if memorySectionOverBudget(page.type, section.body, section.heading)}
+                        <span
+                            class="px-1.5 text-xs rounded-sm bg-darkbutton text-warning-500"
+                            data-memory-flag="overBudget"
+                        >
+                            {text.overBudgetSectionBadge(
+                                section.body.length,
+                                memorySectionHealthBudget(page.type, section.heading),
+                            )}
+                        </span>
+                    {/if}
                     {#if section.locked}
                         <span class="px-1.5 text-xs rounded-sm bg-darkbutton text-textcolor2">{text.locked}</span>
                     {/if}
@@ -4161,6 +4263,21 @@
                     {toolText.newPage}
                 </button>
             {/if}
+            {#if contents && (overBudgetIds.size > 0 || overBudgetOnly)}
+                <button
+                    type="button"
+                    class={"flex items-center gap-1 px-2 py-1.5 text-xs transition-colors border rounded-md shrink-0 border-darkborderc " +
+                        (overBudgetOnly ? "bg-selected text-textcolor" : "text-warning-500 hover:text-textcolor")}
+                    aria-pressed={overBudgetOnly}
+                    onclick={() => {
+                        overBudgetOnly = !overBudgetOnly;
+                        if (overBudgetOnly) view = "manage";
+                    }}
+                    data-memory-page-over-budget-filter
+                >
+                    {text.overBudgetFilter(overBudgetIds.size)}
+                </button>
+            {/if}
             {#if contents && contents.pages.length > 0}
                 <SelectInput
                     size="sm"
@@ -4306,6 +4423,10 @@
                     <ul class="flex flex-col min-w-0 gap-0.5">
                         {#if normalizedQuery !== "" && listedPages.length === 0}
                             <li class="px-2 text-textcolor2" data-memory-page-filter-none>{text.filterNone}</li>
+                        {:else if overBudgetOnly && listedPages.length === 0}
+                            <li class="px-2 text-textcolor2" data-memory-over-budget-resolved>
+                                {text.overBudgetResolved}
+                            </li>
                         {/if}
                         {#each tree.groups as { type, rows, open, firstRowIndex } (type)}
                             {@const visibleRows = open ? rows.slice(0, Math.max(0, rowLimit - firstRowIndex)) : []}
@@ -4353,6 +4474,14 @@
                                             <span class="size-1.5 shrink-0"></span>
                                         {/if}
                                         <span class="min-w-0 break-words">{row.title}</span>
+                                        {#if only !== "unsupported" && overBudgetIds.has(row.id)}
+                                            <span
+                                                class="ml-auto shrink-0 px-1.5 text-xs rounded-sm bg-darkbutton text-warning-500"
+                                                data-memory-page-over-budget
+                                            >
+                                                {text.overBudgetBadge}
+                                            </span>
+                                        {/if}
                                     </button>
                                 </li>
                             {/each}

@@ -1646,7 +1646,38 @@ it("uses the character page budget for both goals and legacy knowledge sections 
     s.write({ pages: [p] });
     const result = await answer(await s.json("/api/memory/structured/health", { chats: [{ characterId, chatId }] }));
     expect(result.health[0].overBudgetSections).toBe(1);
-    expect((await answer(await s.request(base))).health.overBudgetSections).toBe(1);
+    const listed = await answer(await s.request(base));
+    expect(listed.health.overBudgetSections).toBe(1);
+    expect(listed.overBudgetPages).toEqual(["Ada"]);
+});
+
+it("lists live over-budget pages in contents order and omits overBudgetPages when empty", async () => {
+    const s = await server();
+    s.write({ pages: [page("clean", "short")] });
+    const cleanListed = await answer(await s.request(base));
+    expect(cleanListed).not.toHaveProperty("overBudgetPages");
+
+    const charIdentityOver: MemoryPage = {
+        ...page("z-char"),
+        type: "character",
+        sections: [{ ...page("z-char").sections[0], heading: "identity", body: "x".repeat(601) }],
+    };
+    const locOver: MemoryPage = {
+        ...page("a-loc"),
+        type: "location",
+        sections: [{ ...page("a-loc").sections[0], heading: "overview", body: "y".repeat(1201) }],
+    };
+    const trashedOver: MemoryPage = {
+        ...page("trash-over"),
+        type: "location",
+        sections: [{ ...page("trash-over").sections[0], heading: "overview", body: "z".repeat(1201) }],
+        trashedAt: 1,
+    };
+    s.write({ pages: [charIdentityOver, page("within"), locOver, trashedOver] });
+    const listed = await answer(await s.request(base));
+    expect(listed.pages.map(({ id }: { id: string }) => id)).toEqual(["clean", "z-char", "within", "a-loc"]);
+    expect(listed.overBudgetPages).toEqual(["z-char", "a-loc"]);
+    expect(listed.health.overBudgetSections).toBe(2);
 });
 
 it("lists live unsupported pages in contents order", async () => {
@@ -1663,12 +1694,20 @@ it("lists live unsupported pages in contents order", async () => {
 });
 
 it.each([false, true])(
-    "keeps unsupported pages inspectable with unavailable health unless live pages exceed the cap: %s",
+    "keeps unsupported and over-budget pages inspectable with unavailable health unless live pages exceed the cap: %s",
     async (overCap) => {
         const s = await server();
         const flagged = page("flagged");
         flagged.sections[0].unsupported = true;
-        s.write({ pages: [flagged, { ...flagged, id: "trash", trashedAt: 1 }], events: [event("large-history")] });
+        const overBudget: MemoryPage = {
+            ...page("over"),
+            type: "location",
+            sections: [{ ...page("over").sections[0], heading: "overview", body: "x".repeat(1201) }],
+        };
+        s.write({
+            pages: [flagged, overBudget, { ...flagged, id: "trash", trashedAt: 1 }],
+            events: [event("large-history")],
+        });
         // Substitute stored byte counts at the SQLite boundary, as in the health-cap tests above.
         // Trash is oversized too, but only live pages may make unsupportedPages unavailable.
         const get = StatementSync.prototype.get;
@@ -1690,7 +1729,12 @@ it.each([false, true])(
                 if (/AS bytes.*FROM memory_pages WHERE/s.test(this.sourceSQL))
                     return rows.map((row) => ({
                         ...row,
-                        bytes: MEMORY_HEALTH_ROUND_BYTES + (row.id === "trash" || overCap ? 1 : 0),
+                        bytes:
+                            row.id === "trash"
+                                ? MEMORY_HEALTH_ROUND_BYTES + 1
+                                : overCap
+                                  ? MEMORY_HEALTH_ROUND_BYTES
+                                  : 100,
                     }));
                 return rows;
             }),
@@ -1698,10 +1742,18 @@ it.each([false, true])(
         try {
             const listed = await answer(await s.request(base));
             expect(listed.health).toBe("unavailable");
-            expect(listed.pages).toEqual([{ id: flagged.id, title: flagged.title, type: flagged.type }]);
+            expect(listed.pages).toEqual([
+                { id: flagged.id, title: flagged.title, type: flagged.type },
+                { id: overBudget.id, title: overBudget.title, type: overBudget.type },
+            ]);
             expect(listed.unsupportedPages).toEqual(overCap ? [] : ["flagged"]);
-            if (overCap) expect(listed.unsupportedPagesUnavailable).toBe(true);
-            else expect(listed).not.toHaveProperty("unsupportedPagesUnavailable");
+            if (overCap) {
+                expect(listed.unsupportedPagesUnavailable).toBe(true);
+                expect(listed).not.toHaveProperty("overBudgetPages");
+            } else {
+                expect(listed).not.toHaveProperty("unsupportedPagesUnavailable");
+                expect(listed.overBudgetPages).toEqual(["over"]);
+            }
             expect(listed).not.toHaveProperty("pendingPatchStatus");
         } finally {
             spies.forEach((spy) => spy.mockRestore());

@@ -822,9 +822,10 @@ type RoundRead = {
  *   `MEMORY_HEALTH_ROUND_BYTES` in stored bytes; 404 `chatGone`. Pages in the trash are listed apart
  *   (`trash`), so every round and route that starts from `pages` leaves them out; the record route still
  *   reads one by id. The lists omit row sizes and fact text. `trashBytes` counts the stored bytes of
- *   trashed pages, including history. `unsupportedPages`
- *   lists live flagged pages in contents order, computed in SQLite
- *   without parsing records whenever live pages alone fit the health budget. Otherwise the list is empty
+ *   trashed pages, including history. `unsupportedPages` and `overBudgetPages`
+ *   list live flagged and over-budget pages in contents order, computed in SQLite
+ *   without parsing records whenever live pages alone fit the health budget (`overBudgetPages` is
+ *   omitted when empty). Otherwise the lists are empty
  *   with `unsupportedPagesUnavailable: true`. When health is available, `pendingPatchStatus` counts
  *   actionable and held active pending events by reading only marked events and their distinct target
  *   pages, without messages. Events with only permanently deleted targets count as neither.
@@ -1203,13 +1204,17 @@ export function registerStructuredMemoryRoutes(
                 return c.json({ error: REFUSAL_TEXT.chatGone, reason: "chatGone" }, 404);
             }
             const recorded = contents.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
-            const { health, unsupportedPages } = store.memory.readContentsHealth(
-                characterId,
-                chatId,
-                MEMORY_HEALTH_ROUND_BYTES,
-            )!;
+            const {
+                health,
+                unsupportedPages,
+                overBudgetPages: liveOverBudgetPages,
+            } = store.memory.readContentsHealth(characterId, chatId, MEMORY_HEALTH_ROUND_BYTES)!;
             const unsupportedPagesUnavailable =
                 contents.pages.reduce((bytes, page) => bytes + page.bytes, 0) > MEMORY_HEALTH_ROUND_BYTES;
+            const overBudgetPages =
+                health === "unavailable" && !unsupportedPagesUnavailable
+                    ? store.memory.readOverBudgetPages(characterId, chatId)
+                    : liveOverBudgetPages;
             return compressedJson(c, {
                 revision: contents.revision,
                 pages: contents.pages.map(withoutBytes),
@@ -1234,6 +1239,7 @@ export function registerStructuredMemoryRoutes(
                         ? store.memory.readUnsupportedPages(characterId, chatId)
                         : unsupportedPages,
                 ...(unsupportedPagesUnavailable ? { unsupportedPagesUnavailable: true as const } : {}),
+                ...(overBudgetPages.length > 0 ? { overBudgetPages } : {}),
                 ...(health === "unavailable"
                     ? {}
                     : { pendingPatchStatus: pendingPatchStatus(store, characterId, chatId, contents) }),

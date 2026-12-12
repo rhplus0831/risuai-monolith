@@ -805,6 +805,7 @@ export const MEMORY_STATUS_ROWS = [
     "reset",
     "languageChange",
     "unsupportedFacts",
+    "overBudgetSections",
     "customPrompt",
 ] as const;
 
@@ -887,7 +888,7 @@ function isHealthFacts(value: unknown): value is StructuredMemoryHealthFacts {
 function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null {
     const { revision, pages, events, threads, runs, trash = [], facts = [], adoption = NO_ADOPTION } = body;
     const { rebuild = null, recordedLanguage = null, health = NO_HEALTH } = body;
-    const { unsupportedPages = [] } = body;
+    const { unsupportedPages = [], overBudgetPages } = body;
     const { unsupportedPagesUnavailable, pendingPatchStatus, trashBytes } = body;
     const { writerBlockingReason } = body;
     return typeof revision === "string" &&
@@ -907,7 +908,9 @@ function parseContents(body: AnswerBody): StructuredMemoryContentsAnswer | null 
                 isNonnegativeCount(pendingPatchStatus.actionable) &&
                 isNonnegativeCount(pendingPatchStatus.held))) &&
         Array.isArray(unsupportedPages) &&
-        unsupportedPages.every((id) => typeof id === "string")
+        unsupportedPages.every((id) => typeof id === "string") &&
+        (overBudgetPages === undefined ||
+            (Array.isArray(overBudgetPages) && overBudgetPages.every((id) => typeof id === "string")))
         ? ({
               ...body,
               trash,
@@ -2801,9 +2804,10 @@ export function buildStructuredMemoryLog(
     });
 }
 
-/** A destination in Timeline, Pages (optionally a history diff), Threads, Relationships or Facts. */
+/** A destination in Timeline, Pages (optionally a history diff or over-budget filter), Threads, Relationships or Facts. */
 export type MemoryPanelTarget =
     | { tab: "timeline" | "pages"; id: string; historyId?: string; relationshipId?: string }
+    | { tab: "pages"; id?: string; filter: "overBudget" }
     | { tab: "threads"; id?: string; view?: "quiet"; review?: true }
     | { tab: "relationships"; id?: string }
     | { tab: "facts"; id?: string; filter?: "unsupported" };

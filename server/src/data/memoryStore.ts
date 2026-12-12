@@ -1479,6 +1479,9 @@ export function createMemoryTables(
     const budgetCases = Object.entries(MEMORY_SECTION_BUDGETS)
         .map(([type, budget]) => `WHEN '${type}' THEN ${budget}`)
         .join(" ");
+    const overBudgetLengthSql = (typeExpr: string, headingExpr: string, bodyExpr: string) =>
+        `length(${bodyExpr}) > CASE WHEN ${typeExpr} = 'character' AND (${headingExpr}) = 'identity' ` +
+        `THEN ${MEMORY_CHARACTER_IDENTITY_BUDGET} ELSE CASE ${typeExpr} ${budgetCases} ELSE 0 END END`;
     const countUnsupportedFacts = db.prepare(
         "SELECT COUNT(*) AS count FROM memory_facts WHERE chatSeq = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.unsupported') = 1 ELSE 0 END",
     );
@@ -1489,14 +1492,11 @@ export function createMemoryTables(
             WHERE chatSeq = ? AND type != '${TRASHED_PAGE_COLUMN}' ORDER BY seq LIMIT -1
         ), fields(path) AS (VALUES ('$.sections'), ('$.relationships'), ('$.entries'))
         SELECT COUNT(*) FILTER (WHERE item.value ->> '$.unsupported' = 1) AS unsupportedSections,
-            COUNT(*) FILTER (WHERE f.path = '$.sections' AND
-                length(item.value ->> '$.body') > CASE
-                    WHEN p.type = 'character' AND (item.value ->> '$.heading') = 'identity'
-                        THEN ${MEMORY_CHARACTER_IDENTITY_BUDGET}
-                    ELSE CASE p.type ${budgetCases} ELSE 0 END
-                END) AS overBudgetSections,
+            COUNT(*) FILTER (WHERE f.path = '$.sections' AND ${overBudgetLengthSql("p.type", "item.value ->> '$.heading'", "item.value ->> '$.body'")}) AS overBudgetSections,
             json_group_array(DISTINCT p.id ORDER BY p.seq)
-                FILTER (WHERE ? AND item.value ->> '$.unsupported' = 1) AS ids
+                FILTER (WHERE ? AND item.value ->> '$.unsupported' = 1) AS ids,
+            json_group_array(DISTINCT p.id ORDER BY p.seq)
+                FILTER (WHERE ? AND f.path = '$.sections' AND ${overBudgetLengthSql("p.type", "item.value ->> '$.heading'", "item.value ->> '$.body'")}) AS overBudgetIds
         FROM pages p CROSS JOIN fields f CROSS JOIN json_each(p.body, f.path) item
         WHERE item.type = 'object' AND (f.path = '$.sections' OR json_type(p.body, f.path) = 'array')`);
     const selectUnsupportedPages = db.prepare(
@@ -1507,6 +1507,12 @@ export function createMemoryTables(
             "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.relationships') r WHERE r.type = 'object' AND r.value ->> '$.unsupported' = 1) " +
             "ELSE 0 END OR CASE WHEN json_valid(p.data) AND json_type(p.data, '$.entries') = 'array' " +
             "THEN EXISTS (SELECT 1 FROM json_each(p.data, '$.entries') e WHERE e.type = 'object' AND e.value ->> '$.unsupported' = 1) ELSE 0 END) " +
+            "ORDER BY p.seq",
+    );
+    const selectOverBudgetPages = db.prepare(
+        `SELECT p.id FROM ${MEMORY_TABLES.pages.table} p ` +
+            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' ` +
+            `AND EXISTS (SELECT 1 FROM json_each(p.data, '$.sections') s WHERE s.type = 'object' AND ${overBudgetLengthSql("p.type", "s.value ->> '$.heading'", "s.value ->> '$.body'")}) ` +
             "ORDER BY p.seq",
     );
     const sumChatHealthBytes = db.prepare(
@@ -1706,10 +1712,15 @@ export function createMemoryTables(
             pendingRepairs: number;
             pendingPatches: number;
         };
-        const { unsupportedSections, overBudgetSections, ids } = pageHealth.get(seq, Number(includePages)) as {
+        const { unsupportedSections, overBudgetSections, ids, overBudgetIds } = pageHealth.get(
+            seq,
+            Number(includePages),
+            Number(includePages),
+        ) as {
             unsupportedSections: number;
             overBudgetSections: number;
             ids: string;
+            overBudgetIds: string;
         };
         const runs = live.writerStatus(seq);
         const unsupportedFacts = Number(countUnsupportedFacts.get(seq)!.count);
@@ -1723,7 +1734,11 @@ export function createMemoryTables(
             unsupportedSections,
             overBudgetSections,
         };
-        return { health, unsupportedPages: includePages ? (JSON.parse(ids) as string[]) : [] };
+        return {
+            health,
+            unsupportedPages: includePages ? (JSON.parse(ids) as string[]) : [],
+            overBudgetPages: includePages ? (JSON.parse(overBudgetIds) as string[]) : [],
+        };
     }
 
     const chapters = createChapterTables(db, selectChat, revisionToken);
@@ -1977,7 +1992,7 @@ export function createMemoryTables(
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             if (!chat) return null;
             return healthBytes(chat.seq) > budgetBytes
-                ? { health: "unavailable" as const, unsupportedPages: [] }
+                ? { health: "unavailable" as const, unsupportedPages: [], overBudgetPages: [] }
                 : liveHealth(chat.seq, true);
         },
 
@@ -1985,6 +2000,12 @@ export function createMemoryTables(
         readUnsupportedPages(characterId: string, chatId: string): string[] {
             const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
             return chat ? (selectUnsupportedPages.all(chat.seq) as { id: string }[]).map(({ id }) => id) : [];
+        },
+
+        /** Live pages with prose sections past their length budget, in contents order; no record is parsed in JavaScript. */
+        readOverBudgetPages(characterId: string, chatId: string): string[] {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            return chat ? (selectOverBudgetPages.all(chat.seq) as { id: string }[]).map(({ id }) => id) : [];
         },
 
         /** The stored bytes of a Structured chat's events, 0 otherwise, using this read's global selection. */

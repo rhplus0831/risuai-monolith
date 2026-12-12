@@ -359,10 +359,11 @@
         if (!loading && !failure && contents && target !== appliedFocus) {
             appliedFocus = target;
             if (target?.tab !== "facts") return;
-            if (target.filter === "unsupported") {
+            const { filter: targetFilter, id: targetId } = target;
+            if (targetFilter === "unsupported") {
                 // The status counts the whole chat, even when Facts is already open on one person.
                 viewMode = "list";
-                filter = target.filter;
+                filter = targetFilter;
                 query = "";
                 pageFilter = "";
                 detailsId = null;
@@ -377,9 +378,9 @@
                         ?.querySelector<HTMLButtonElement>("[data-memory-fact-toggle]")
                         ?.focus({ preventScroll: true });
                 });
-            } else if (target.id)
+            } else if (targetId)
                 untrack(() => {
-                    if (facts.some(({ id }) => id === target.id)) void reveal(target.id!);
+                    if (facts.some(({ id }) => id === targetId)) void reveal(targetId);
                     else notice = text.focusGone;
                 });
         }

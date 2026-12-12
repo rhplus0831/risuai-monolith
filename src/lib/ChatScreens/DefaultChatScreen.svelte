@@ -94,6 +94,7 @@
         isChatBusy,
         memoryHealthStates,
     } from "src/ts/process/chatStatus.svelte";
+    import { requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
     import { beginLocalSend, isLocalSend, localSends } from "src/ts/process/localSends";
     import { openOocPanel } from "src/ts/ooc/oocPanel.svelte";
     import { createSendAborts } from "src/ts/process/sendAborts.svelte";
@@ -2601,7 +2602,12 @@
                                 type="button"
                                 class="flex max-w-full min-w-0 items-center hover:underline"
                                 title={memoryHealthText(memoryHealth)}
-                                onclick={() => ($hypaV3ModalOpen = true)}
+                                onclick={() => {
+                                    if (displayedChat && memoryHealth === "pageOverBudget") {
+                                        requestMemoryPanelTarget(displayedChat, { tab: "pages", filter: "overBudget" });
+                                    }
+                                    $hypaV3ModalOpen = true;
+                                }}
                                 data-memory-health-badge={memoryHealth}
                             >
                                 <ChatStatusBadge

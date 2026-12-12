@@ -4,6 +4,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { MAX_READ_RESPONSE_BYTES } from "../../../shared/resources.ts";
 import {
+    MEMORY_HEALTH_ROUND_BYTES,
     STRUCTURED_MEMORY_LIMITS,
     isWriterRun,
     sealHypaV3Data,
@@ -1274,6 +1275,84 @@ it("counts unsupported structured relationships in health and readUnsupportedPag
         },
     ]);
     expect(store.memory.readUnsupportedPages("c", "k")).toEqual(["char-rel", "sec-flag"]);
+    expect(store.memory.readOverBudgetPages("c", "k")).toEqual([]);
+    expect(store.memory.readContentsHealth("c", "k", MEMORY_HEALTH_ROUND_BYTES)?.overBudgetPages).toEqual([]);
+});
+
+it("lists live over-budget pages in seq order via readContentsHealth and readOverBudgetPages", () => {
+    const { store } = fileStore();
+    seed(store);
+    store.applyChanges({ chats: [group(null, [{ op: "create", chat }], "c", "other")] });
+    const base = records(["z-char", "ok-char", "a-loc", "entry-only", "trashed-over"]).pages;
+    const zChar: MemoryPage = {
+        ...base[0],
+        type: "character",
+        sections: [{ ...base[0].sections[0], heading: "identity", body: "x".repeat(601) }],
+    };
+    const okChar: MemoryPage = {
+        ...base[1],
+        type: "character",
+        sections: [
+            { ...base[1].sections[0], heading: "identity", body: "x".repeat(600) },
+            { ...base[1].sections[0], heading: "currentState", body: "y".repeat(1600) },
+        ],
+    };
+    const aLoc: MemoryPage = {
+        ...base[2],
+        type: "location",
+        sections: [{ ...base[2].sections[0], heading: "overview", body: "z".repeat(1201) }],
+    };
+    const entryOnly: MemoryPage = {
+        ...base[3],
+        type: "character",
+        sections: [{ ...base[3].sections[0], heading: "currentState", body: "short" }],
+        relationships: [
+            {
+                id: "r1",
+                target: { kind: "name", name: "Bram" },
+                standing: "r".repeat(2500),
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+            },
+        ],
+        entries: [
+            {
+                id: "e1",
+                slot: "goals",
+                label: "Goal",
+                text: "e".repeat(2500),
+                locked: false,
+                updatedAt: 1,
+                provenance: [],
+                sources: [],
+            },
+        ],
+    };
+    const trashedOver: MemoryPage = {
+        ...base[4],
+        type: "character",
+        sections: [{ ...base[4].sections[0], heading: "currentState", body: "t".repeat(1601) }],
+        trashedAt: 100,
+    };
+    write(store, contents(store).revision, { pages: [zChar, okChar, aLoc, entryOnly, trashedOver] });
+    write(store, contents(store, "c", "other").revision, { pages: [{ ...aLoc, id: "foreign-over" }] }, "c", "other");
+
+    const contentsHealth = store.memory.readContentsHealth("c", "k", MEMORY_HEALTH_ROUND_BYTES);
+    expect(contentsHealth?.health).not.toBe("unavailable");
+    if (contentsHealth && contentsHealth.health !== "unavailable") {
+        expect(contentsHealth.health.overBudgetSections).toBe(2);
+    }
+    expect(contentsHealth?.overBudgetPages).toEqual(["z-char", "a-loc"]);
+    expect(store.memory.readOverBudgetPages("c", "k")).toEqual(["z-char", "a-loc"]);
+    expect(store.memory.readOverBudgetPages("c", "other")).toEqual(["foreign-over"]);
+    expect(store.memory.readOverBudgetPages("c", "missing")).toEqual([]);
+    expect(store.memory.readContentsHealth("c", "k", 0)).toEqual({
+        health: "unavailable",
+        unsupportedPages: [],
+        overBudgetPages: [],
+    });
 });
 
 const heldCandidates = [

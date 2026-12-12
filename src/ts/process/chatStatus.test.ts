@@ -1173,6 +1173,39 @@ it("keeps newer health answers when a delayed boot read returns, applying reques
     expect(status.memoryHealthStates()).toEqual(new Map([[keyB, "staleEvents"]]));
 });
 
+it("applies noteMemoryHealth immediately while the panel is open and supersedes an older in-flight health read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(100_000);
+    await enableMemory();
+    view(a);
+    const { hypaV3ModalOpen } = await import("../screenVisibility");
+    hypaV3ModalOpen.set(true);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const replies: Array<(response: Response) => void> = [];
+    stubs.healthFetch.mockImplementation(
+        () =>
+            new Promise<Response>((resolve) => {
+                replies.push(resolve);
+            }),
+    );
+    watch();
+    await settleHealth();
+    expect(replies).toHaveLength(1);
+
+    const overBudget = { ...healthy, overBudgetSections: 1 };
+    status.noteMemoryHealth(a, overBudget);
+    expect(status.memoryHealthStates()).toEqual(new Map([[keyA, "pageOverBudget"]]));
+
+    // Bringing the last section back within budget clears pageOverBudget immediately without closing the panel.
+    status.noteMemoryHealth(a, healthy);
+    expect(status.memoryHealthStates()).toEqual(new Map());
+
+    // The older in-flight health response cannot overwrite the newer contents health.
+    replies[0](Response.json({ health: [overBudget] }));
+    await settleHealth();
+    expect(status.memoryHealthStates()).toEqual(new Map());
+});
+
 it("shows unavailable health below the open report's gap and the tab's required-over-cap mark", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(100_000);

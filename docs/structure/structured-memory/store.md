@@ -105,8 +105,8 @@ JSON).
 
 - `readHealth` and `readContentsHealth` share `liveHealth`. Stored bytes of live pages, events, facts and runs determine
   whether the scan fits. It counts `unsupportedFacts` separately from `unsupportedSections`, which includes unsupported
-  relationships and entries. Contents collects flagged page IDs in the same scan. When only the pages fit, it calls
-  `readUnsupportedPages` for those IDs.
+  relationships and entries. Contents collects flagged and over-budget page IDs (`overBudgetPages`) in the same scan.
+  When only the pages fit, it calls `readUnsupportedPages` and `readOverBudgetPages` for those IDs.
 - Both page queries skip scalar elements in `$.sections`, `$.relationships` and `$.entries` preserved by native
   restores. Relationships and entries must be arrays. Only prose section bodies count toward `overBudgetSections`.
 

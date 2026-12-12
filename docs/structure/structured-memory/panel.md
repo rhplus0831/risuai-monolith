@@ -90,7 +90,8 @@ when a followed job ends. A direct clear still refreshes after confirmation, eve
 [adoption choice](lifecycle.md#the-adoption-choice) and writer pause. An active rebuild always keeps its controls
 visible. `data-memory-status-more` expands the remaining rows until collapsed or the chat changes. Hidden rows still
 update. Settings ends with `rebuildOffer` while contents are held with nothing adoptable and no run. Outside Settings, a
-language change adds a row (`data-memory-language-notice`) that opens Settings.
+language change adds a row (`data-memory-language-notice`) that opens Settings. Positive `overBudgetSections` adds a row
+that opens Pages with its `overBudget` filter.
 
 “Apply now” appears for positive `health.pendingPatches` (missing means zero). Without health the panel counts active
 marked rows and contents omits `pendingPatchStatus`. That status splits actionable and held events by stored targets
@@ -126,12 +127,15 @@ sorts within groups by last-send use (default, then contents order), name or cre
 `shownRows` counts open rows only. Rendering extends through the selection. Show more adds up to 200 rows from that
 limit, even after the filter clears.
 
-Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
-`sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision without the page. The
-server counts with the bound model and uses the tab's matching descriptor for Plugin. Pages reuses the last successful
-count while the saved chat, eligible greeting text, memory revision, model and tokenizer settings, and required cap
-agree. The greeting can name a relationship in a short chat. A pinned chat uses its snapshot's greeting. Pressing
-Refresh forces a new count. A failed count shows as unavailable and can be retried by reopening Manage.
+Pages handles Read, Manage, history and `overBudget` filter targets (`overBudgetPages`). Over-budget pages and prose
+sections carry warning badges (`memorySectionHealthBudget`), section editing shows the length budget beside the editor
+limit, and compaction previews warn when a shorter draft still exceeds budget. For the saved scene's required-lane
+charge, Manage requests `sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision
+without the page. The server counts with the bound model and uses the tab's matching descriptor for Plugin. Pages reuses
+the last successful count while the saved chat, eligible greeting text, memory revision, model and tokenizer settings,
+and required cap agree. The greeting can name a relationship in a short chat. A pinned chat uses its snapshot's
+greeting. Pressing Refresh forces a new count. A failed count shows as unavailable and can be retried by reopening
+Manage.
 
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Page hits open Pages, fact hits open Facts, and event hits open or reveal an event in

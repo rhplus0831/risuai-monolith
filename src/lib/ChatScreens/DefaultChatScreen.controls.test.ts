@@ -1372,6 +1372,38 @@ it("renders a memory health badge with the context meter off and opens the panel
     hypaV3ModalOpen.set(false);
 });
 
+it("requests Pages' overBudget filter when pressing the pageOverBudget health badge", async () => {
+    const { target, click } = await mountComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const { findCharacter } = await import("src/ts/storage/characterStore.svelte");
+    const { hypaV3ModalOpen } = await import("src/ts/screenVisibility");
+    const { currentChatRef } = await import("src/ts/storage/chatStore.svelte");
+    const { noteMemoryHealth } = await import("src/ts/process/chatStatus.svelte");
+    const { takeMemoryPanelTarget } = await import("src/ts/process/structuredMemory.svelte");
+    const { get } = await import("svelte/store");
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    settings.ui.contextMeter = false;
+    Object.assign(findCharacter("c")!, { supaMemory: true });
+    hypaV3ModalOpen.set(false);
+    const ref = currentChatRef()!;
+    noteMemoryHealth(ref, {
+        paused: false,
+        lastRunFailed: false,
+        storedStale: 0,
+        pendingRepairs: 0,
+        unsupportedSections: 0,
+        overBudgetSections: 1,
+    });
+    flushSync();
+    const badge = target.querySelector('[data-memory-health-badge="pageOverBudget"]');
+    expect(badge).not.toBeNull();
+    click(badge);
+    expect(get(hypaV3ModalOpen)).toBe(true);
+    expect(takeMemoryPanelTarget(ref)).toEqual({ tab: "pages", filter: "overBudget" });
+    settings.ui.memoryAlgorithmType = "none";
+    hypaV3ModalOpen.set(false);
+});
+
 it("shows quiet threads with the meter off and no health badge until chat memory is switched off", async () => {
     const { target } = await mountComposer({
         configureChat(chat) {
