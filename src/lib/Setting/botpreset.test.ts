@@ -193,14 +193,21 @@ describe("the prompt preset list", () => {
 describe("prompt template comparison", () => {
     const plain: PromptItemPlain = { type: "plain", type2: "normal", role: "system", text: "Welcome" };
     const cache: PromptItemCache = { type: "cache", name: "Boundary", depth: 3, role: "assistant" };
+    const note = { type: "authornote", innerFormat: "{{slot}}" } as const;
+    const chat = { type: "chat", rangeStart: 0, rangeEnd: "end" } as const;
 
     async function compare(first: PromptItem[] | undefined, second: PromptItem[] | null) {
         installFlatDatabase({
             characters: [],
             showPromptComparison: true,
             botPresets: [
-                { id: "p1", name: "One", ...(first && { promptTemplate: first }) },
-                { id: "p2", name: "Two", promptTemplate: second },
+                {
+                    id: "p1",
+                    name: "One",
+                    promptSettings: { sendChatAsSystem: true },
+                    ...(first && { promptTemplate: first }),
+                },
+                { id: "p2", name: "Two", promptSettings: { sendChatAsSystem: true }, promptTemplate: second },
                 { id: "p3", name: "Three", promptTemplate: [{ ...plain, name: "Unrelated" }] },
             ],
             promptDiffPrefs: {
@@ -223,23 +230,80 @@ describe("prompt template comparison", () => {
         flushSync();
         const modal = () => list.target.querySelector(".z-50");
         const text = () => modal()?.textContent?.replace(/\s+/g, " ");
-        return { list, pick, modal, text };
+        const raw = () => {
+            modal()!.querySelector<HTMLInputElement>('input[value="raw"]')!.click();
+            flushSync();
+        };
+        const legacy = async () => {
+            const label = [...modal()!.querySelectorAll("label")].find(
+                (entry) => entry.textContent?.trim() === "Legacy",
+            );
+            label!.querySelector("input")!.click();
+            flushSync();
+            await vi.dynamicImportSettled();
+        };
+        return { list, pick, modal, text, raw, legacy };
     }
 
     it.each(["plain", "jailbreak", "cot"] as const)(
         "shows a %s role edit with Only changes in Card and Raw",
         async (type) => {
-            const { modal, text } = await compare([{ ...plain, type }], [{ ...plain, type, role: "user" }]);
+            const { raw, text } = await compare([{ ...plain, type }], [{ ...plain, type, role: "user" }]);
             expect(text()).toContain("Modified");
             expect(text()).toContain("system");
             expect(text()).toContain("user");
-            modal()!.querySelector<HTMLInputElement>('input[value="raw"]')!.click();
-            flushSync();
+            raw();
             expect(text()).toContain("system");
             expect(text()).toContain("user");
             expect(text()).not.toContain("No changes");
         },
     );
+
+    it.each([
+        {
+            label: "defaultPrompt",
+            left: { ...note, defaultText: "Style\nUse verse" },
+            right: { ...note, defaultText: "Style\nUse prose" },
+            removed: "verse",
+            added: "prose",
+        },
+        {
+            label: "chatAsOriginalOnSystem",
+            left: { ...chat, chatAsOriginalOnSystem: false },
+            right: { ...chat, chatAsOriginalOnSystem: true },
+            removed: "false",
+            added: "true",
+        },
+    ] as const)("shows the $label edit in Card, Raw and Legacy", async ({ label, left, right, removed, added }) => {
+        const { modal, text, raw, legacy } = await compare([left], [right]);
+        const expectEdit = () => {
+            expect.soft(text()).toContain(language[label]);
+            expect.soft(modal()!.querySelector(".text-red-400")?.textContent).toBe(removed);
+            expect.soft(modal()!.querySelector(".text-green-400")?.textContent).toBe(added);
+        };
+        expect.soft(text()).toContain("Modified");
+        expectEdit();
+        raw();
+        expectEdit();
+        await legacy();
+        expectEdit();
+    });
+
+    it("treats omitted note defaults and original-role toggles as empty and off", async () => {
+        const { text, raw, legacy } = await compare(
+            [note, chat],
+            [
+                { ...note, defaultText: "" },
+                { ...chat, chatAsOriginalOnSystem: false },
+            ],
+        );
+        expect(text()).toContain("Cards changed: 0");
+        raw();
+        expect(text()).toContain("No changes");
+        await legacy();
+        expect(text()).toContain("No changes");
+        expect(settings.presets[0].promptTemplate).toEqual([note, chat]);
+    });
 
     it("compares a block's role against its implicit system role", async () => {
         const { text } = await compare([{ type: "persona" }], [{ type: "persona", role2: "bot" }]);
@@ -249,11 +313,9 @@ describe("prompt template comparison", () => {
     });
 
     it("includes role edits in the Legacy text comparison", async () => {
-        const { modal, text } = await compare([plain], [{ ...plain, role: "user" }]);
-        const legacy = [...modal()!.querySelectorAll("label")].find((label) => label.textContent?.trim() === "Legacy");
-        legacy!.querySelector("input")!.click();
-        flushSync();
-        await vi.waitFor(() => expect(text()).toContain("system"));
+        const { legacy, text } = await compare([plain], [{ ...plain, role: "user" }]);
+        await legacy();
+        expect(text()).toContain("system");
         expect(text()).toContain("user");
     });
 
@@ -261,7 +323,7 @@ describe("prompt template comparison", () => {
         const words = vi.spyOn(wordsWithSpaceDiff, "diff");
         const left = "가".repeat(320) + " shared";
         const right = "나".repeat(320) + " shared";
-        const { modal, text } = await compare([{ ...plain, text: left }], [{ ...plain, text: right }]);
+        const { modal, text, legacy } = await compare([{ ...plain, text: left }], [{ ...plain, text: right }]);
         expect.soft(words.mock.results[0]?.value).toBeUndefined();
         expect.soft(text()).toContain(left);
         expect(text()).toContain(right);
@@ -273,10 +335,7 @@ describe("prompt template comparison", () => {
         expect(text()).toContain("~0 / +1 / -1");
         expect.soft(words).toHaveBeenCalledTimes(1);
 
-        const legacy = [...modal()!.querySelectorAll("label")].find((label) => label.textContent?.trim() === "Legacy");
-        legacy!.querySelector("input")!.click();
-        flushSync();
-        await vi.dynamicImportSettled();
+        await legacy();
         expect(words).toHaveBeenCalledTimes(2);
         expect(words.mock.results[1].value).toBeUndefined();
         expect(text()).toContain(left);

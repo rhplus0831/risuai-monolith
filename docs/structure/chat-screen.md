@@ -83,6 +83,10 @@ Look for component contracts in their `<script>` headers and module contracts in
 - The greeting row's toggle (`onToggleFirstMessageDisabled`) flips the chat's `firstMessageDisabled` through
   `setChatMeta`, refused while the screen or chat is busy. Prompt assembly then leaves the greeting out
   ([server generation](server-generation.md#prompt-job-execution)).
+- Dismissing creator notes sets `removedQuotes` only when the chat follows the main card. For a pinned chat,
+  `DefaultChatScreen` remembers the pin and displayed character together. Dismissing the main card's fallback notes
+  while a snapshot loads or is unavailable leaves the notes visible when the snapshot arrives or the user switches to an
+  unpinned chat.
 
 ### Composer controls
 
@@ -223,6 +227,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   mocks the export plan and capture.
 - `DefaultChatScreen.controls.test.ts` covers a requested jump from a partial window, including read failures and a
   missing target. `messageJump.test.ts` drives the helper.
+- `DefaultChatScreen.controls.test.ts` mounts `CreatorQuote` to check dismissal on the main card and on pinned chats
+  with loading, failed, missing and loaded snapshots.
 - Not tested in the browser: screenshot failure and cancellation scroll restoration, the notice for partial downloads,
   and selection marks, touch taps, and custom-CSS rows. The mounted screen test covers window restoration and the wait
   clearing on cancellation before any downloads.

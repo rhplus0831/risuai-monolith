@@ -120,14 +120,15 @@ The Pages list groups title matches with `memoryPageTree`, the scene first. Ever
 (`data-memory-page-group-toggle`, `aria-expanded`) with the number of title matches, and folds the group. A group
 holding the selected page, and every group while the title filter has text, shows open. The order select
 (`data-memory-page-order`) orders rows inside each group with `memoryPageOrder`: used in the last send first (the
-default, else contents order), by name, or as added. `shownRows` counts open groups' rows only, and the list always
-renders through the selected row.
+default, else contents order), by name, or as added. `shownRows` counts open groups' rows only. The list always renders
+through the selected row. Show more adds up to 200 rows from that visible limit, even after a filter clears.
 
 Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
 `sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision without the page. The
 server counts with the bound model and uses the tab's matching descriptor for Plugin. Pages reuses the last successful
-count while the saved chat, memory revision, model and tokenizer settings, and required cap agree. Pressing Refresh
-forces a new count. A failed count shows as unavailable and can be retried by reopening Manage.
+count while the saved chat, eligible greeting text, memory revision, model and tokenizer settings, and required cap
+agree. The greeting can name a relationship in a short chat. A pinned chat uses its snapshot's greeting. Pressing
+Refresh forces a new count. A failed count shows as unavailable and can be retried by reopening Manage.
 
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Page hits open Pages, fact hits open Facts, and event hits open or reveal an event in

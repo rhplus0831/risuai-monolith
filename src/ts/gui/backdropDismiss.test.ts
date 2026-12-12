@@ -23,7 +23,17 @@ beforeEach(() => {
 afterEach(() => {
     detach?.();
     document.body.replaceChildren();
+    vi.restoreAllMocks();
 });
+
+function capturedTouch(releaseX: number) {
+    const pointer = { pointerId: 7, pointerType: "touch", bubbles: true, clientY: 400 };
+    backdrop.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientX: 13 }));
+    backdrop.setPointerCapture(pointer.pointerId);
+    backdrop.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: releaseX }));
+    backdrop.releasePointerCapture(pointer.pointerId);
+    backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 13, clientY: 400, detail: 1 }));
+}
 
 it("closes when the press starts and ends on the backdrop", () => {
     press(backdrop);
@@ -38,6 +48,19 @@ it("stays open when a text selection is dragged from the panel out onto the back
 it("stays open when a press on the backdrop is released inside the panel", () => {
     press(backdrop, field);
     expect(close).not.toHaveBeenCalled();
+});
+
+it("stays open when a captured touch ends over the panel but still clicks the backdrop", () => {
+    const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(field);
+    capturedTouch(19);
+    expect(close).not.toHaveBeenCalled();
+    expect(hitTest).toHaveBeenCalledWith(19, 400);
+});
+
+it("closes once when a captured touch ends on the backdrop", () => {
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(backdrop);
+    capturedTouch(14);
+    expect(close).toHaveBeenCalledOnce();
 });
 
 it("stays open for a click inside the panel", () => {

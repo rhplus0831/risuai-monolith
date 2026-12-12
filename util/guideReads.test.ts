@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatReport, scanTranscripts } from "./guideReads.mjs";
+import { formatReport, scanTranscripts, shellWords } from "./guideReads.mjs";
 
 const GUIDE_TEXT = [
     "# Example",
@@ -202,6 +202,21 @@ describe("docs:reads", () => {
 
         const report = formatReport(tally, { date: "2026-01-03", files, dirs: 1 }, current);
         expect(report).toMatch(/^`docs:read --all`[^\n]*\b1\b/m);
+    });
+
+    it("counts every guide and heading across Bash line continuations", async () => {
+        const command = ["pnpm --silent docs:read", 'example:"Scope"', "STRUCTURE:Map", "example:Readers"].join(
+            " \\\n    ",
+        );
+        const root = tree({ "session.jsonl": transcript(tool("wrapped", "Bash", { command })) });
+        const { tally } = await scanTranscripts([root], textAt);
+        expect(tally.unresolvedGuide).toBe(0);
+        expect([...tally.guides.get("example").headings.keys()]).toEqual(["Scope", "Files > Readers"]);
+        expect([...tally.guides.get("STRUCTURE").headings.keys()]).toEqual(["Map"]);
+    });
+
+    it("joins continued words except inside single quotes and stops at an ordinary newline", () => {
+        expect(shellWords("exam\\\nple \"Rea\\\nders\" 'a\\\nb'\nignore")).toEqual(["example", "Readers", "a\\\nb"]);
     });
 
     it("attributes both folder README spellings in docs:read calls to the folder guide", async () => {

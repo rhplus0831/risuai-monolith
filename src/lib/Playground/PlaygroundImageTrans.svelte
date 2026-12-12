@@ -243,6 +243,13 @@
         }
     }
 
+    function editOutput(value: string) {
+        if (value === output) return;
+        output = value;
+        // Clearing can unmount the editor without firing a change event.
+        if (!output) render();
+    }
+
     function render() {
         if (!inputImage) return;
         try {
@@ -394,7 +401,11 @@
 
 {#if output}
     <span class="text-textcolor text-lg mt-4">JSON</span>
-    <TextAreaInput bind:value={output} className="overflow-x-auto" onchange={render} />
+    <TextAreaInput
+        bind:value={() => output, editOutput}
+        className="overflow-x-auto"
+        onchange={() => output && render()}
+    />
 {/if}
 
 <div class="relative mt-2">

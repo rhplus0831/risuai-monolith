@@ -6,6 +6,7 @@ import { type character } from "../storage/database.svelte";
 import type { ImageOrientation } from "../../../shared/jobs.ts";
 import type { NAIImageGenOptions } from "../../../shared/naiImageOptions.ts";
 import { buildNAICharacterPrompts, naiEmphasis } from "./naiCharacterPrompts";
+import { defaultVibeModel, vibeInformation } from "./naiVibe";
 import { requestChatData } from "./request/request";
 import type { PluginCallContext } from "../plugins/apiV3/pluginContext";
 import type { ChatRef } from "../storage/chatStore.svelte";
@@ -396,61 +397,30 @@ async function generateAIImageForProvider(
             }
         }
 
-        // Add vibe reference_image_multiple if exists
-        if (
-            settings.memoryTranslateMedia.NAIImgConfig.reference_mode === "vibe" &&
-            settings.memoryTranslateMedia.NAIImgConfig.vibe_data
-        ) {
-            const vibeData = settings.memoryTranslateMedia.NAIImgConfig.vibe_data;
-            // Determine which model to use based on vibe_model_selection or fallback to current model
-            const modelKey =
-                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection ||
-                (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-full")
-                    ? "v4full"
-                    : settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-curated")
-                      ? "v4curated"
-                      : settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-full")
-                        ? "v4-5full"
-                        : settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-curated")
-                          ? "v4-5curated"
-                          : null);
-
-            if (modelKey && vibeData.encodings && vibeData.encodings[modelKey]) {
-                // Initialize arrays if they don't exist
-                if (!commonReq.body.parameters.reference_image_multiple) {
-                    commonReq.body.parameters.reference_image_multiple = [];
-                }
-                if (!commonReq.body.parameters.reference_strength_multiple) {
-                    commonReq.body.parameters.reference_strength_multiple = [];
-                }
-
-                // Use selected encoding or first available
-                let encodingKey = settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection
-                    ? Object.keys(vibeData.encodings[modelKey]).find(
-                          (key) =>
-                              vibeData.encodings[modelKey][key].params.information_extracted ===
-                              (settings.memoryTranslateMedia.NAIImgConfig.InfoExtracted || 1),
+        // Keep the destination and image options paired with the selected references across asset reads.
+        const { NAIImgUrl, NAII2I, NAIImgConfig: config } = settings.memoryTranslateMedia;
+        if (config.reference_mode === "vibe" && config.vibe_data) {
+            const selectedModel = config.vibe_model_selection;
+            const modelKey = selectedModel || defaultVibeModel(model);
+            const encodings = modelKey && config.vibe_data.encodings?.[modelKey];
+            if (encodings) {
+                const entries = Object.values(encodings);
+                const info = vibeInformation(config.InfoExtracted ?? 1);
+                // With no explicit Vibe model, use the first encoding for the current image model.
+                const entry = selectedModel
+                    ? entries.find(
+                          (item) => info !== undefined && vibeInformation(item?.params?.information_extracted) === info,
                       )
-                    : Object.keys(vibeData.encodings[modelKey])[0];
-
-                if (encodingKey) {
-                    const encoding = vibeData.encodings[modelKey][encodingKey].encoding;
-                    // Add encoding to the array
-                    commonReq.body.parameters.reference_image_multiple.push(encoding);
-
-                    // Add reference_strength_multiple if it exists
-                    const strength =
-                        settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple &&
-                        settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple.length > 0
-                            ? settings.memoryTranslateMedia.NAIImgConfig.reference_strength_multiple[0]
-                            : 0.5;
-                    commonReq.body.parameters.reference_strength_multiple.push(strength);
+                    : entries[0];
+                if (entry?.encoding) {
+                    commonReq.body.parameters.reference_image_multiple.push(entry.encoding);
+                    commonReq.body.parameters.reference_strength_multiple.push(
+                        config.reference_strength_multiple?.[0] ?? 0.5,
+                    );
                 }
             }
         }
 
-        // Keep the destination and image options paired with the selected references across asset reads.
-        const { NAIImgUrl, NAII2I, NAIImgConfig: config } = settings.memoryTranslateMedia;
         const { style_aware, legacy_uc, image, base64image, strength, noise } = config;
         if (
             config.reference_mode === "character" &&

@@ -411,32 +411,49 @@ describe("uploaded image references", () => {
         },
     );
 
-    it("builds NovelAI request arrays from the selected Vibe encoding", async () => {
-        const media = settings.memoryTranslateMedia;
-        media.sdProvider = "novelai";
-        media.NAIImgModel = "nai-diffusion-4-full";
-        Object.assign(media.NAIImgConfig, {
-            reference_mode: "vibe",
-            vibe_model_selection: "v4full",
-            InfoExtracted: 0.25,
-            reference_image_multiple: ["legacy"],
-            reference_strength_multiple: [0.4],
-            vibe_data: {
-                version: 1,
-                identifier: "novelai-vibe-transfer",
-                encodings: {
-                    v4full: { first: { params: { information_extracted: 0.25 }, encoding: "encoded" } },
+    it.each([
+        { model: "v4full", info: 0, expected: "zero" },
+        { model: "v4full", info: 0.25, expected: "quarter" },
+        { model: "v4full", info: 0.5, expected: "half" },
+        { model: "v4full", info: undefined, expected: "one" },
+        { model: "v4full", info: 0.75, expected: undefined },
+        { model: "v4full", info: "invalid", expected: undefined },
+        { model: undefined, info: 1, expected: "half" },
+    ])(
+        "builds NovelAI Vibe request arrays for model $model and information $info",
+        async ({ model, info, expected }) => {
+            const media = settings.memoryTranslateMedia;
+            media.sdProvider = "novelai";
+            media.NAIImgModel = "nai-diffusion-4-full";
+            Object.assign(media.NAIImgConfig, {
+                reference_mode: "vibe",
+                vibe_model_selection: model,
+                InfoExtracted: info,
+                reference_image_multiple: ["legacy"],
+                reference_strength_multiple: [0.4],
+                vibe_data: {
+                    version: 1,
+                    identifier: "novelai-vibe-transfer",
+                    encodings: {
+                        v4full: {
+                            first: { params: { information_extracted: 0.5 }, encoding: "half" },
+                            blank: { params: { information_extracted: " " }, encoding: "blank" },
+                            zero: { params: { information_extracted: 0 }, encoding: "zero" },
+                            quarter: { params: { information_extracted: "0.25" }, encoding: "quarter" },
+                            one: { params: { information_extracted: 1 }, encoding: "one" },
+                        },
+                    },
                 },
-            },
-        });
-        deps.globalFetch.mockResolvedValue({ ok: true, data: new Uint8Array([1, 2, 3]) });
-        deps.zip.mockResolvedValue(uri);
-        await generateAIImage("garden", char, "blurry", "inlay");
-        expect(deps.globalFetch.mock.calls[0][1].body.parameters).toMatchObject({
-            reference_image_multiple: ["encoded"],
-            reference_strength_multiple: [0.4],
-        });
-    });
+            });
+            deps.globalFetch.mockResolvedValue({ ok: true, data: new Uint8Array([1, 2, 3]) });
+            deps.zip.mockResolvedValue(uri);
+            await generateAIImage("garden", char, "blurry", "inlay");
+            expect(deps.globalFetch.mock.calls[0][1].body.parameters).toMatchObject({
+                reference_image_multiple: expected ? [expected] : [],
+                reference_strength_multiple: expected ? [0.4] : [],
+            });
+        },
+    );
 
     it("stops before submitting when a WaveSpeed reference is missing", async () => {
         settings.memoryTranslateMedia.sdProvider = "wavespeed";

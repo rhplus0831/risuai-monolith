@@ -75,7 +75,8 @@
   - `pnpm docs:due [<guide>...]` uses `util/docsDue.mjs` to count commits on owned paths.
     `pnpm docs:due --verified <guide>...` records `HEAD` in `docs/structure/verified.json` after a verification pass.
   - `pnpm docs:reads [--out <file>] [<dir>...]` uses `util/guideReads.mjs` to measure guide reads in local Claude Code
-    transcripts. Its header lists what counts, per guide and per heading, and what it misses. Save a measurement under
+    transcripts. Its header lists what counts, per guide and per heading, and what it misses. In Bash arguments
+    `shellArguments` joins continued lines outside single quotes. Save a measurement under
     `docs/reports/measurements/toolchain/`.
 
 ### Config files

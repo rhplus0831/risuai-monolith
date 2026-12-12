@@ -139,7 +139,8 @@ reports and prompt editing.
     and `reconcileInlays`. On a remote record or chat change, `watchRemoteRecords` clears only the missing markers
     (`clearMissingInlayCache`); cached metadata and media URLs stay.
   - Rendering and MIME types: [CBS rendering](cbs-rendering/display.md#inlays) `parseInlayAssets`.
-  - [Claim renewals](assets.md#inlay-claims) check metadata age. Ordinary reads reuse cached records until invalidated.
+  - [Claim renewals](assets.md#inlay-claims) use the last targeted read or write. Boot and bulk reads preserve that time
+    for unchanged revisions. Ordinary reads reuse cached records until invalidated.
 
 ## Flows
 

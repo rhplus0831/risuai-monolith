@@ -91,6 +91,11 @@ function shellArguments(text) {
     let end = 0;
     for (; end < text.length; end++) {
         const char = text[end];
+        // Bash removes continuations before splitting words, except inside single quotes.
+        if (char === "\\" && text[end + 1] === "\n" && quote !== "'") {
+            end++;
+            continue;
+        }
         if (quote) {
             if (char === quote) quote = null;
             else if (char === "\\" && quote === '"' && end + 1 < text.length) word += text[++end];

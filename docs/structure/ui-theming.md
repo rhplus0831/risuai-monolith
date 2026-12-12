@@ -79,10 +79,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   `topEscapeOwner` adds the terminal notice, alerts, the memory modal and the memo panel. Follow
   [Escape order](app-shell.md#escape-order) when adding capture handlers. Components own local dismissal behavior.
 - `src/ts/gui/backdropDismiss.ts`: `{@attach backdropDismiss(close)}` on a backdrop closes the dialog only when the
-  press began and ended on the backdrop itself. A click goes to the common ancestor of press and release, so an
-  `onclick` that checks `event.target === event.currentTarget`, or a panel that stops propagation, closes the dialog
-  when a text selection is dragged out of the panel. A backdrop that is a sibling under the panel, as in
-  `InputHookPicker`, needs no helper.
+  press began and ended on the backdrop itself. Dragging a text selection out of the panel sends the click to the
+  backdrop as the common ancestor of press and release. With pointer capture, even a touch released inside the panel can
+  send both `pointerup` and `click` to the backdrop, so the helper checks `elementFromPoint` at release. A backdrop that
+  is a sibling under the panel, as in `InputHookPicker`, needs no helper.
 - `dialogLayerZ` holds the layer values. `PopupEditor`, `AlertComp` (through `alertLayerZIndex`) and
   `UnsavedEditorDrafts` read it; other components own their z-index classes, and the terminal notice is a modal dialog
   in the top layer. `alertLayerZIndex` lifts an alert above an open popup editor unless that alert is the editor's

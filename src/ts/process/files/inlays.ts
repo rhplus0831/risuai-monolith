@@ -73,7 +73,7 @@ type WriteMeta = { check?: () => void; signal?: AbortSignal };
  * clears only the missing markers (`clearMissingInlayCache`). Media bytes are content-addressed and
  * have their own cache.
  */
-const metaCache = new Map<string, Meta>();
+let metaCache = new Map<string, Meta>();
 /** Ids known not to exist (→ when to ask again), so a stale marker does not cost a request per render. */
 const missingIds = new Map<string, number>();
 const pendingMeta = new Map<string, Promise<Meta | null>>();
@@ -300,13 +300,9 @@ export function seedInlays(records: readonly ResourceRecord[]) {
     if (claimTimer !== undefined) clearTimeout(claimTimer);
     claimTimer = undefined;
     invalidateMetaReads();
-    clearMetaCaches();
+    const previous = clearMetaCaches();
     for (const record of records) {
-        metaCache.set(record.id, {
-            revision: record.revision,
-            data: record.data as InlayResource,
-            claimedAt: Date.now(),
-        });
+        metaCache.set(record.id, listedMeta(record, previous));
     }
     void pollClaimSources();
     scheduleClaims();
@@ -355,7 +351,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
     if (cached && (compareRevision(cached.revision, meta.revision) ?? 0) > 0) {
         return false;
     }
-    metaCache.set(id, { ...meta, claimedAt: Date.now() });
+    metaCache.set(id, meta);
     markClaimPresent(id);
     scheduleClaims();
     if (cached?.data.asset !== meta.data.asset) releaseUnusedMediaUrl(cached?.data.asset);
@@ -419,12 +415,24 @@ export function clearMissingInlayCache() {
 }
 
 function clearMetaCaches() {
-    metaCache.clear();
+    const previous = metaCache;
+    metaCache = new Map();
     missingIds.clear();
     mediaUrlGeneration++;
     clearTimeout(mediaUrlTrimTimer);
     mediaUrlTrimTimer = undefined;
     for (const key of mediaObjectUrls.keys()) dropMediaUrl(key);
+    return previous;
+}
+
+/** Boot and bulk reads grant no claim. Keep the last targeted read or write time for an unchanged revision. */
+function listedMeta(record: ResourceRecord, previous: ReadonlyMap<string, Meta>): Meta {
+    const cached = previous.get(record.id);
+    return {
+        revision: record.revision,
+        data: record.data as InlayResource,
+        claimedAt: cached?.revision === record.revision ? cached.claimedAt : undefined,
+    };
 }
 
 function mimeOf(meta: InlayResource): string {
@@ -477,7 +485,7 @@ async function getMeta(id: string, claim = false): Promise<Meta | null> {
                     }
                     return null;
                 }
-                const meta = { revision: record.revision, data: record.data };
+                const meta = { revision: record.revision, data: record.data, claimedAt: Date.now() };
                 if (current) {
                     fillMeta(id, meta, issuedAt);
                 }
@@ -1014,11 +1022,11 @@ export async function listInlayAssets(): Promise<[id: string, InlayResource][]> 
         const result = await readKinds([RESOURCE_KIND.inlays]);
         const records = result.kinds[RESOURCE_KIND.inlays] ?? [];
         if (reconciledAt <= issuedAt) {
-            clearMetaCaches();
-        }
-        for (const record of records) {
-            // A live update or a write that landed during the read keeps that id's newer state.
-            fillMeta(record.id, { revision: record.revision, data: record.data as InlayResource }, issuedAt);
+            const previous = clearMetaCaches();
+            for (const record of records) {
+                // A live update or a write that landed during the read keeps that id's newer state.
+                fillMeta(record.id, listedMeta(record, previous), issuedAt);
+            }
         }
         return records.map((record) => [record.id, record.data as InlayResource]);
     } finally {

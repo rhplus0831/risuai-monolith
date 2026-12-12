@@ -44,10 +44,77 @@ vi.mock("src/ts/util", async (original) => ({
 }));
 
 setupComposerTests(io, transcript);
+vi.doUnmock("./CreatorQuote.svelte");
 
 type Composer = Awaited<ReturnType<typeof mountComposer>>;
 const navButton = (ui: Composer, label: string) => ui.target.querySelector(`[data-chat-nav] [aria-label="${label}"]`);
 const navRef = { chaId: "c", chatId: "a" };
+
+it.each(["loading", "failed", "missing", "ready"])(
+    "keeps creator note dismissal local to a pinned card when its snapshot is %s",
+    async (state) => {
+        const pending = deferred();
+        const ui = await mountComposer({
+            configureChat(chat) {
+                chat.characterVersionId = "v1";
+                chat.message = [];
+            },
+            configureCharacter(head) {
+                head.creatorNotes = "Main notes";
+                head.removedQuotes = false;
+                head.versions = [{ id: "v1", label: "Earlier", createdAt: 1 }];
+                if (state === "missing") return;
+                io.server!.set("characterVersions", "v1", {
+                    characterId: "c",
+                    card: { ...head, creatorNotes: "Earlier notes" },
+                });
+                const fetch = io.server!.fetch;
+                vi.spyOn(io.server!, "fetch").mockImplementation(async (path, init) => {
+                    if (path === "/api/resources/read" && String(init?.body).includes("characterVersions")) {
+                        if (state === "loading") await pending.promise;
+                        if (state === "failed") return Response.json({ error: "offline" }, { status: 503 });
+                    }
+                    return fetch(path, init);
+                });
+            },
+        });
+        const { effectiveCharacterState } = await import("src/ts/storage/characterVersions.svelte");
+        const { selectedCharacter } = await import("src/ts/storage/characterStore.svelte");
+        const close = () => ui.target.querySelector("h1 button.float-right");
+        const notes = state === "ready" ? "Earlier notes" : "Main notes";
+        await until(() => effectiveCharacterState().state === state && ui.target.textContent.includes(notes));
+        ui.click(close());
+        expect(close()).toBeNull();
+        pending.resolve();
+        expect(selectedCharacter()?.removedQuotes).toBe(false);
+        if (state === "loading") {
+            await until(
+                () => effectiveCharacterState().state === "ready" && ui.target.textContent.includes("Earlier notes"),
+            );
+            expect(close()).not.toBeNull();
+        }
+
+        selectChat("c", "b");
+        flushSync();
+        expect(effectiveCharacterState().state).toBe("head");
+        await until(() => ui.target.textContent.includes("Main notes"));
+        expect(close()).not.toBeNull();
+    },
+);
+
+it("records creator note dismissal on the main card for an unpinned chat", async () => {
+    const ui = await mountComposer({
+        configureCharacter(head) {
+            head.creatorNotes = "Main notes";
+        },
+    });
+    const { selectedCharacter } = await import("src/ts/storage/characterStore.svelte");
+    await until(() => ui.target.textContent.includes("Main notes"));
+    ui.click(ui.target.querySelector("h1 button.float-right"));
+    expect(selectedCharacter()).toMatchObject({ creatorNotes: "Main notes", removedQuotes: true });
+    await ui.remount();
+    expect(ui.target.querySelector("h1 button.float-right")).toBeNull();
+});
 
 async function stickerPicker() {
     const ui = await mountComposer({

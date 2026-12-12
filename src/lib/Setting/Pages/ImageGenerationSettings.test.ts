@@ -446,7 +446,7 @@ it.each(["upload", "model change"] as const)(
     },
 );
 
-it("offers only finite uploaded vibe strengths and refuses an injected invalid selection", async () => {
+it("offers finite Vibe information as numbers and refuses an injected invalid selection", async () => {
     installFlatDatabase({
         characters: [],
         sdProvider: "novelai",
@@ -465,7 +465,9 @@ it("offers only finite uploaded vibe strengths and refuses an injected invalid s
             v4full: {
                 first: { params: { information_extracted: 0.25 }, encoding: "first" },
                 overflow: { params: { information_extracted: "overflow" }, encoding: "retained" },
-                second: { params: { information_extracted: 0.5 }, encoding: "second" },
+                blank: { params: { information_extracted: " " }, encoding: "blank" },
+                zero: { params: { information_extracted: 0 }, encoding: "zero" },
+                second: { params: { information_extracted: "0.50" }, encoding: "second" },
             },
         },
     };
@@ -482,8 +484,8 @@ it("offers only finite uploaded vibe strengths and refuses an injected invalid s
     )!;
     expect(config.InfoExtracted).toBe(0.25);
     expect(select.value).toBe("0.25");
-    expect.soft([...select.options].map((option) => option.value)).toEqual(["0.25", "0.5"]);
-    expect(Object.keys(config.vibe_data.encodings.v4full)).toEqual(["first", "overflow", "second"]);
+    expect.soft([...select.options].map((option) => option.value)).toEqual(["0.25", "0", "0.5"]);
+    expect(Object.keys(config.vibe_data.encodings.v4full)).toEqual(["first", "overflow", "blank", "zero", "second"]);
     expect(config.vibe_data.encodings.v4full.overflow.encoding).toBe("retained");
     expect(config.vibe_data.encodings.v4full.overflow.params.information_extracted).toBe(Infinity);
 
@@ -500,8 +502,11 @@ it("offers only finite uploaded vibe strengths and refuses an injected invalid s
         }
         flushSync();
     }
+    choose("0");
+    expect(config.InfoExtracted).toBe(0);
     choose("0.5");
     expect(config.InfoExtracted).toBe(0.5);
+    expect(config.vibe_data.encodings.v4full.second.params.information_extracted).toBe("0.50");
     const invalid = document.createElement("option");
     invalid.value = "Infinity";
     select.append(invalid);

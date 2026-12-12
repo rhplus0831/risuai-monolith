@@ -137,7 +137,7 @@
     },
     { "match": "src/lib/Setting/Pages/PluginSettings.instances.test.ts", "guide": "plugin-chat-instances" },
     {
-      "match": "src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins}.test.ts",
+      "match": "src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins,safeBoot}.test.ts",
       "guide": "plugin-sandbox"
     },
     { "match": "src/ts/process/tests/jobChatInstanceSource.ts", "guide": "plugin-chat-instances" },
@@ -809,7 +809,7 @@
       "guide": "characters-modules"
     },
     {
-      "match": "src/ts/process/{tts*,stableDiff,naiCharacterPrompts{,.test},{imageAuxCredentials,imageDelivery}.test}.ts",
+      "match": "src/ts/process/{tts*,stableDiff,naiVibe,naiCharacterPrompts{,.test},{imageAuxCredentials,imageDelivery}.test}.ts",
       "guide": "media-aux"
     },
     { "match": "src/ts/media/**", "guide": "media-aux" },

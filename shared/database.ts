@@ -1375,7 +1375,7 @@ interface NAIVibeData {
 interface NAIVibeEncoding {
     encoding: string;
     params: {
-        information_extracted: number;
+        information_extracted: number | string;
     };
 }
 

@@ -14,8 +14,10 @@ and keeps what spans files.
 
 - `src/ts/drive/backuplocal.ts` implements `SaveLocalBackup`, `SavePartialLocalBackup`, `SaveUpstreamLocalBackup`, and
   `LoadLocalBackup`. `src/ts/drive/streamToFile.ts` `streamToFile` shares the `LocalWriter` contract across the
-  downloads, the chat history file's included. Cancel during transfer stops the reader and aborts the writer. See
-  [local downloads](global-api.md#other-globalapi-exports) for the worker handoff and Blob fallback.
+  downloads, including chat history. Each wait uses `keepAcrossDialogs` so Cancel returns after a dialog closes even
+  while the stream is stalled. Cancel stops the reader and aborts the writer. Cleanup clears only the last wait this
+  transfer installed. See [local downloads](global-api.md#other-globalapi-exports) for the worker handoff and Blob
+  fallback.
 - `src/ts/drive/upstreamBackupClient.ts` drives `restoreUpstreamBackup` and the export client (`tabExportRequest`,
   `prepareUpstreamExport`, `downloadUpstreamExport`, `cancelUpstreamExport`). See
   [upstream backup routes](server-backups.md#upstream-backup-routes).
@@ -270,6 +272,8 @@ and keeps what spans files.
   [slow-test table](test-harness.md#slow-test-table) covers the worker files and the tagged conversion check in
   `upstreamImportCharacters.test.ts` for edits to `importCharacters.ts` or `importRecords.ts`.
 - `backuplocal.test.ts` fakes `authFetch`, `LocalWriter`, tab flushes, report dialogs, and restore-selection hooks.
+- `src/lib/Others/AlertComp.test.ts` checks Cancel on stalled downloads after Escape dismisses an error, and cleanup
+  when a transfer ends behind another dialog.
 - `backuplocalSnapshot.test.ts` calls the real export route with a controlled tab inventory.
 - `characterCardsRealmImport.test.ts` controls the Realm metadata and staged import replies.
 - Manual compatibility check: `util/upstream/checkBinCompat.mjs` runs upstream's decoder/defaults against pinned

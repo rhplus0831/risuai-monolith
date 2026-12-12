@@ -38,6 +38,10 @@ aux-model selector, and playground tools.
 - NovelAI and WaveSpeed use existing inline reference bytes when present. For
   [new uploads](settings-i18n.md#media-storage-and-hotkey-pages), `uploadedReference` reads the asset at generation time
   with the caller's signal. A missing uploaded asset stops the request.
+- The NovelAI picker and request use `vibeInformation` in `src/ts/process/naiVibe.ts` to match finite numbers, including
+  zero and numeric strings. With a selected Vibe model, missing Information Extracted defaults to 1. An unmatched
+  selection omits both reference and strength. If no Vibe model is selected, `defaultVibeModel` maps the current image
+  model to a set of encodings and generation uses the first one.
 - `src/ts/process/naiCharacterPrompts.ts`: `buildNAICharacterPrompts` builds the NovelAI v4 and v4.5 per-character
   captions and `characterPrompts` from `NAIImageGenOptions` (`shared/naiImageOptions.ts`); `naiEmphasis` converts
   SD-style parentheses to NovelAI emphasis.
@@ -68,7 +72,9 @@ aux-model selector, and playground tools.
 `PlaygroundImageTrans` sends a newly picked image in auto mode, or the selected source pixels at their original
 dimensions in manual mode. Cancelling the picker preserves the current image and sends no request. The manual canvas
 reserves one-finger drags for cropping and allows pinch zoom. Only releasing the pointer that started the crop makes it
-ready to translate. Cancellation or loss of capture during the drag clears the selection.
+ready to translate. Cancellation or loss of capture during the drag clears the selection. Clearing the JSON result
+restores the source image immediately, even when the editor disappears without firing a change event. Nonempty edits
+redraw on change.
 
 `PlaygroundInlayExplorer` resolves the current image key through `getInlayMedia` and uses `LazyFileSrc` near the
 viewport. It requests a 256-pixel thumbnail in direct mode and holds the original in the
@@ -219,8 +225,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
 - Playground: `pnpm --silent test:agent src/lib/Playground` (CBS docs search, single and bulk translation direction,
-  image crop selection and cancellation, inlay explorer previews, Whisper cache selection, windowing and errors, MP3
-  headers, subtitle preview, downloads, cleanup and abort).
+  image crop selection and cancellation, clearing image overlays, inlay explorer previews, Whisper cache selection,
+  windowing and errors, MP3 headers, subtitle preview, downloads, cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
   guide's playground tools beyond CBS docs search, image-preview retry, inlay preview and deletion, and the translation
   and subtitle paths above.

@@ -1,7 +1,7 @@
 <script lang="ts">
     import { getModelInfoForMode } from "src/ts/model/modellist";
     import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
-    import { effectiveCharacter, resolvedEffectiveCharacterNow } from "src/ts/storage/characterVersions.svelte";
+    import { effectiveCharacterState, resolvedEffectiveCharacterNow } from "src/ts/storage/characterVersions.svelte";
     import { settings, activePersona, currentPersonaRecord } from "src/ts/storage/settingsViews.svelte";
     import Suggestion from "./Suggestion.svelte";
     import {
@@ -335,16 +335,23 @@
         const character = selectedCharacter();
         return character?.type === "character" ? character : undefined;
     });
-    /**
-     * The character the open chat shows: the head, or the read-only view of the card a chat pinned to
-     * a character version uses (the head while that snapshot loads).
-     */
-    const currentCharacter = $derived.by(() => {
-        const character = effectiveCharacter();
-        return character?.type === "character" ? character : undefined;
-    });
-    /** Creator notes dismissed on a pinned chat: its card is read-only, so the choice lasts while the screen does. */
-    let dismissedQuoteCharacter: object | null = $state.raw(null);
+    /** A pinned chat displays the head while its read-only snapshot loads or is unavailable. */
+    const currentCard = $derived(effectiveCharacterState());
+    const currentCharacter = $derived(currentCard.character?.type === "character" ? currentCard.character : undefined);
+    // Dismissing fallback notes leaves both the arriving snapshot and unpinned chats free to show their notes.
+    let dismissedQuote: { versionId: string; character: object } | null = $state.raw(null);
+    const quoteDismissed = $derived(
+        dismissedQuote !== null &&
+            dismissedQuote.versionId === currentCard.versionId &&
+            dismissedQuote.character === currentCharacter,
+    );
+    function dismissQuote() {
+        if (currentCard.state === "head" && headCharacter) {
+            headCharacter.removedQuotes = true;
+        } else if (currentCard.versionId && currentCharacter) {
+            dismissedQuote = { versionId: currentCard.versionId, character: currentCharacter };
+        }
+    }
     let currentChat = $derived(selectedChat());
     const ownedJobIds = $derived.by(() => {
         const ref = currentChatRef();
@@ -3289,19 +3296,8 @@
                         {language.aiGenerationWarning}
                     </div>
                 {/if}
-                {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2 && dismissedQuoteCharacter !== currentCharacter}
-                    <CreatorQuote
-                        quote={currentCharacter.creatorNotes}
-                        onRemove={() => {
-                            // The head's own card records the choice. A pinned chat shows a version's
-                            // card, which is read-only: there the notes are only hidden for now.
-                            if (currentCharacter && currentCharacter === headCharacter) {
-                                headCharacter.removedQuotes = true;
-                            } else {
-                                dismissedQuoteCharacter = currentCharacter ?? null;
-                            }
-                        }}
-                    />
+                {#if !holdGreeting && !currentCharacter.removedQuotes && currentCharacter.creatorNotes.length >= 2 && !quoteDismissed}
+                    <CreatorQuote quote={currentCharacter.creatorNotes} onRemove={dismissQuote} />
                 {/if}
             {/if}
 

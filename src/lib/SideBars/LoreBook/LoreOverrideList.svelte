@@ -83,14 +83,14 @@
     const ownerIndex = $derived.by(() => {
         const positions = new Map<loreBook, number>();
         const first = new Map<string, loreBook>();
-        const duplicates = new Set<string>();
+        const duplicates = new Map<string, number>();
         const byFolder = new Map<string, loreBook[]>();
         for (const [index, book] of ownerLore().entries()) {
             positions.set(book, index);
             const { id, folder } = book;
             if (id) {
                 if (!first.has(id)) first.set(id, book);
-                else if (first.get(id) !== book) duplicates.add(id);
+                else if (first.get(id) !== book) duplicates.set(id, (duplicates.get(id) ?? 0) + 1);
             }
             if (isGroupKey(folder)) {
                 const members = byFolder.get(folder) ?? [];
@@ -247,16 +247,21 @@
         if (owner !== "head" && owner !== "ready") return;
         return holdsOriginal(book) ? ref : undefined;
     }
-    function pin(book: loreBook, off: boolean, additions = draft.value) {
-        const ref = writableRef(book);
-        if (!ref || refuseFenced(ref) || overrideFor(book)) return;
-        if (!book.id || ownerIndex.duplicates.has(book.id)) {
-            // An entry is overridden by its own id; a snapshot's entry cannot be given one.
-            if (ownerFrozen()) return;
-            book.id = v4();
+    /** Callers check the chat and fence, then pass only originals without overrides. */
+    function pin(books: loreBook[], off: boolean) {
+        // Count extra uses locally so the last remaining owner keeps its id without rebuilding the index.
+        const duplicates = new Map(ownerIndex.duplicates);
+        for (const book of books) {
+            const extra = book.id ? (duplicates.get(book.id) ?? 0) : 0;
+            if (!book.id || extra > 0) {
+                // A frozen snapshot cannot accept the new id this override needs.
+                if (ownerFrozen()) continue;
+                if (book.id) duplicates.set(book.id, extra - 1);
+                book.id = v4();
+            }
+            const entry = JSON.parse(JSON.stringify($state.snapshot(book))) as ChatLoreOverride["entry"];
+            draft.value.push({ entry, off });
         }
-        const entry = JSON.parse(JSON.stringify($state.snapshot(book))) as ChatLoreOverride["entry"];
-        additions.push({ entry, off });
     }
     function setRowState(book: loreBook, next: EntryState | FolderState) {
         const ref = writableRef(book);
@@ -264,11 +269,11 @@
         const override = overrideFor(book);
         if (book.mode === "folder") {
             if (next === folderState(override) || (next !== "on" && next !== "off")) return;
+            if (refuseFenced(ref)) return;
             if (!override) {
-                pin(book, true);
+                pin([book], true);
                 return;
             }
-            if (refuseFenced(ref)) return;
             if (next === "off") {
                 // An on folder override can arrive through data; turning it off keeps that copy.
                 liveOverride(override).off = true;
@@ -283,7 +288,7 @@
         }
         if (next === entryState(override) || next === "on") return;
         if (!override) {
-            pin(book, next === "off");
+            if (!refuseFenced(ref)) pin([book], next === "off");
         } else if (next === "original") {
             void release(ref, [override.entry.id], false);
         } else if (!refuseFenced(ref)) {
@@ -300,17 +305,17 @@
     function turnOffAll(folder: loreBook) {
         const ref = writableRef(folder);
         if (!ref || refuseFenced(ref)) return;
-        // Stage new copies in owner order so each push needn't rebuild the draft index.
-        const additions: ChatLoreOverride[] = [];
+        // Assigning ids and pushing copies invalidate the indexes. Finish both sets of lookups first.
+        const additions: loreBook[] = [];
         const entries = new Set(entriesOn(folder));
         for (const book of ownerLore()) {
             if (!entries.has(book)) continue;
             const override = overrideFor(book);
             // An existing copy keeps its edits, as a single row's Off does.
             if (override) liveOverride(override).off = true;
-            else pin(book, true, additions);
+            else additions.push(book);
         }
-        for (const copy of additions) draft.value.push(copy);
+        pin(additions, true);
     }
     function releaseAll(folder: loreBook) {
         const ref = writableRef(folder);

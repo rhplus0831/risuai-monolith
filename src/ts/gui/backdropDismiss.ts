@@ -15,7 +15,12 @@ export function backdropDismiss(close: (event: MouseEvent) => void): Attachment<
             releasedOnNode = false;
         };
         const up = (event: PointerEvent) => {
-            releasedOnNode = pressedOnNode && event.target === node;
+            // Implicit touch capture keeps the backdrop as the target even after the finger moves over the panel.
+            releasedOnNode =
+                pressedOnNode &&
+                event.target === node &&
+                (!node.hasPointerCapture(event.pointerId) ||
+                    node.ownerDocument.elementFromPoint(event.clientX, event.clientY) === node);
             pressedOnNode = false;
         };
         const click = (event: MouseEvent) => {

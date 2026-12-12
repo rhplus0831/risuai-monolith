@@ -209,11 +209,11 @@ Pages live in `src/lib/Setting/Pages/`.
   enforces, and a `language.promptEditor.types` label. Open rows are indices in `openedItemIndices`, cleared on a preset
   switch. The Template tab checks the template and counts both token totals while visible. The Settings tab skips both,
   including when opened inline under Others.
-- `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. The comparison follows the
-  chosen records across reorders and closes if either disappears. An absent or null template contributes zero cards.
-  `getPromptCards` includes prompt roles and Cache items. Line and Intraline share word comparisons. Above
-  `MAX_WORD_EDITS`, the comparison highlights the entire changed line or Legacy block on both sides. Preferences are in
-  [State](#state).
+- `botpreset.svelte` passes both preset ids to `src/lib/Others/PromptDiffModal.svelte`. It tracks both across reorders
+  and closes if either disappears. A missing or null template has no cards. `getPromptCards` includes prompt roles,
+  Cache items, the Author's Note default and the Chat card's original-role toggle. Card, Raw and Legacy treat a missing
+  default as empty and a missing toggle as off. Line and Intraline share word comparisons. Above `MAX_WORD_EDITS`, both
+  sides highlight the entire changed line or Legacy block. See [preferences](#state).
 - `src/lib/Setting/OocToggleEditor.svelte` edits a forced-toggle map through `definitionsText`, `value`, and `onchange`.
   `PromptSettings` supplies its own definitions and map inside the OOC session toggles accordion, with `oocForcedCount`
   for the badge. The [OOC panel](ui-theming.md#dialogs-popovers-and-portals) supplies the chat's map.

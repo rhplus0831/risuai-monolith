@@ -15,6 +15,8 @@ import {
     ackChatWork,
 } from "src/ts/storage/chatStore.svelte";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
+import { characterList } from "src/ts/storage/characterStore.svelte";
+import { noteRemoteCharacterVersion, resetCharacterVersions } from "src/ts/storage/characterVersions.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatStatusKey } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -30,6 +32,7 @@ import {
     type StructuredMemoryFlushResult,
 } from "../../../../shared/structuredMemory.ts";
 import {
+    choosePageView,
     chooseTab,
     chooseTimelineView,
     click,
@@ -50,11 +53,13 @@ import {
     revision,
     serveAdoptionContents,
     serveAnchoredEvent,
+    serveMemory,
     serveResponseAt,
     settle,
     setupStructuredMemoryPanel,
     target,
     typePageField,
+    typeSection,
 } from "./tests/panelHarness";
 
 const io = vi.hoisted(() => ({
@@ -1429,4 +1434,184 @@ it("distinguishes settled events with no page changes, no settled events, and lo
         await settle();
         expect(alertToast).toHaveBeenCalledExactlyOnceWith(text);
     }
+});
+
+const sceneCountRoute = "records/pages/scene?sceneBudget=only";
+const sceneCharge = (revision: string, requiredTokens: number) =>
+    Response.json({ revision, sceneBudget: { tokens: 8, requiredTokens, limit: 14 } });
+const sceneBudgetText = () => query("[data-memory-scene-budget]")?.textContent ?? "";
+
+async function manageScene() {
+    await open();
+    click('[data-memory-page="scene"]');
+    await settle();
+    await choosePageView("manage");
+}
+
+it("shows the saved scene charge and warns only above the required-page limit", async () => {
+    const state = serveMemory();
+    const scene = {
+        ...state.page,
+        id: "scene",
+        type: "scene",
+        contextMode: "always",
+        sections: [{ ...state.page.sections[0], heading: "place", body: "돌다리" }],
+    };
+    const fetch = io.authFetch.getMockImplementation()!;
+    const route = "/api/memory/structured/c/k/records/pages/scene";
+    let limit = 14;
+    const charges = new Map([
+        ["돌다리", limit],
+        ["돌다리 A", limit + 1],
+    ]);
+    let savedRevision = 1;
+    let data = scene;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        if (url === route) return Response.json({ revision: state.revision, data });
+        // The budget-only read answers the count and revision without the page.
+        if (url === `${route}?sceneBudget=only`) {
+            const tokens = charges.get(data.sections[0].body);
+            return Response.json({
+                revision: state.revision,
+                sceneBudget: tokens === undefined ? null : { tokens, requiredTokens: tokens, limit },
+            });
+        }
+        if (url.endsWith("/edits")) {
+            const { edit } = JSON.parse(init!.body as string);
+            data = { ...scene, sections: [{ ...scene.sections[0], body: edit.body }] };
+            state.revision = revision(++savedRevision);
+            return Response.json({ revision: state.revision, kind: "pages", data });
+        }
+        return fetch(url, init, options);
+    });
+    await manageScene();
+
+    const pagesText = language.structuredMemory.pages;
+    const warning = pagesText.sceneOverCap;
+    expect(sceneBudgetText()).toContain(pagesText.sceneTokens(14, 14));
+    expect(sceneBudgetText()).not.toContain(warning);
+    const counts = () => reads(sceneCountRoute).length;
+    await choosePageView("read");
+    await choosePageView("manage");
+    const endSend = beginLocalSend(ref)!;
+    flushSync();
+    endSend();
+    await settle();
+    expect(counts()).toBe(1);
+    expect(sceneBudgetText()).toContain(pagesText.sceneTokens(14, 14));
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(counts()).toBe(2);
+
+    const save = async (body: string) => {
+        press("[data-memory-section-edit]");
+        typeSection(body);
+        press("[data-memory-section-save]");
+        await settle();
+        expect(query("[data-memory-section-body]")?.textContent).toBe(body);
+    };
+    await save("돌다리 A");
+    expect(sceneBudgetText()).toContain(pagesText.sceneTokens(15, 14));
+    expect(sceneBudgetText()).toContain(warning);
+
+    await save("돌다리 B");
+    expect(query("[data-memory-scene-budget]")).toBeNull();
+    expect(target.textContent).toContain(pagesText.sceneCountUnavailable);
+    expect(counts()).toBe(4);
+    charges.set("돌다리 B", 10);
+    await choosePageView("read");
+    await choosePageView("manage");
+    expect(sceneBudgetText()).toContain(pagesText.sceneTokens(10, 14));
+    expect(counts()).toBe(5);
+    limit = 150;
+    settings.hypaV3Presets.items[0].settings.structured.requiredCap = limit;
+    await settle();
+    expect(sceneBudgetText()).toContain(pagesText.sceneTokens(10, limit));
+    expect(counts()).toBe(6);
+});
+
+it("rechecks the required charge when the greeting changes and discards superseded counts", async () => {
+    const owner = characterList()[0];
+    if (owner.type !== "character") throw new Error("Expected character");
+    owner.firstMessage = "Welcome.";
+    const { revision } = serveMemory();
+    const late = deferred<Response>();
+    serveResponseAt(`/api/memory/structured/c/k/${sceneCountRoute}`, () =>
+        owner.firstMessage === "Waiting."
+            ? late.promise
+            : sceneCharge(revision, owner.firstMessage.includes("Orin") ? 18 : 8),
+    );
+    await manageScene();
+    const { sceneTokens, sceneOverCap } = language.structuredMemory.pages;
+    expect(sceneBudgetText()).toContain(sceneTokens(8, 14));
+    expect(sceneBudgetText()).not.toContain(sceneOverCap);
+    await choosePageView("read");
+    // Name matching can see text in markup even when the citation hash stays the same.
+    owner.firstMessage = "Welcome. <Orin>";
+    await settle();
+    expect(reads(sceneCountRoute)).toHaveLength(1);
+    await choosePageView("manage");
+    expect(sceneBudgetText()).toContain(sceneOverCap);
+    expect(reads(sceneCountRoute)).toHaveLength(2);
+
+    owner.firstMessage = "Waiting.";
+    await settle();
+    expect(query("[data-memory-scene-budget]")).toBeNull();
+    owner.firstMessage = "Welcome.";
+    await settle();
+    expect(reads(sceneCountRoute)).toHaveLength(4);
+    late.resolve(sceneCharge(revision, 18));
+    await settle();
+    expect(sceneBudgetText()).toContain(sceneTokens(8, 14));
+    expect(sceneBudgetText()).not.toContain(sceneOverCap);
+    await choosePageView("read");
+    await choosePageView("manage");
+    expect(sceneBudgetText()).not.toContain(sceneOverCap);
+    expect(reads(sceneCountRoute)).toHaveLength(4);
+});
+
+it("uses the pinned card's selected greeting for the scene count, ignoring head edits", async () => {
+    const owner = characterList()[0];
+    if (owner.type !== "character") throw new Error("Expected character");
+    owner.versions = [{ id: "v1", label: "V1", characterVersion: "v1", createdAt: 1 }];
+    owner.alternateGreetings = ["Head."];
+    setChatMeta(ref, { characterVersionId: "v1", fmIndex: 0 });
+    releases.push(resetCharacterVersions);
+    const { revision } = serveMemory();
+    let alternate = "Welcome.";
+    let cardRevision = "r1";
+    serveResponseAt("/api/resources/read", () =>
+        Response.json({
+            epoch: "",
+            items: [
+                {
+                    kind: "characterVersions",
+                    id: "v1",
+                    revision: cardRevision,
+                    data: { characterId: "c", card: { firstMessage: "Hi.", alternateGreetings: [alternate] } },
+                },
+            ],
+        }),
+    );
+    serveResponseAt(`/api/memory/structured/c/k/${sceneCountRoute}`, () =>
+        sceneCharge(revision, alternate.includes("Orin") ? 18 : 8),
+    );
+    await manageScene();
+    const { sceneOverCap, sceneTokens, sceneCountUnavailable } = language.structuredMemory.pages;
+    expect(sceneBudgetText()).toContain(sceneTokens(8, 14));
+    expect(sceneBudgetText()).not.toContain(sceneOverCap);
+    owner.alternateGreetings = ["Orin arrives."];
+    await settle();
+    expect(reads(sceneCountRoute)).toHaveLength(1);
+    alternate = "Orin arrives.";
+    cardRevision = "r2";
+    noteRemoteCharacterVersion("v1", cardRevision);
+    await settle();
+    expect(sceneBudgetText()).toContain(sceneOverCap);
+    expect(reads(sceneCountRoute)).toHaveLength(2);
+    noteRemoteCharacterVersion("v1", null);
+    await settle();
+    expect(query("[data-memory-scene-budget]")).toBeNull();
+    expect(target.textContent).toContain(sceneCountUnavailable);
+    expect(reads(sceneCountRoute)).toHaveLength(2);
 });

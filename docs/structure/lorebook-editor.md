@@ -73,6 +73,9 @@
 - See `exportLoreBook` for the unloaded-chat check (`localLoreExportNotLoaded`).
 - The `LoreBookSetting`, `LoreBookData` and `LoreOverrideList` contracts name the controls the fence locks (export stays
   available) and the `offOverrideIds` precedence.
+- `LoreOverrideList` resolves Turn Off All in owner order before assigning ids or appending copies. This avoids
+  rebuilding the owner and draft indexes for each new entry. The last remaining owner of a duplicate id keeps it. A
+  pinned chat skips new copies that would require changing its snapshot's ids.
 - A pinned chat offers local activation only for an entry whose id matches an entry in the loaded snapshot
   (`canActivateLocally`). The CHAT, folder and selection toggles skip `child` links. Activation skips a keyless link
   with `alwaysActive` off, so the checkbox shows it unchecked and checking it re-enables the link in place. The chat row

@@ -158,8 +158,8 @@ fact. The nine went to the inbox with 10 more entries for requests the sessions 
 - A Lua run that sets a chat variable and then calls `setFullChat` loses the rewrite every time. It is the finding most
   likely to reach users.
 - Plugin storage refuses a write after another device changed the key. An owner decision of 2026-11-17 had chosen not
-  to refuse such writes; the remediation plan added the check. The owner confirmed it as a defect, and it is filed
-  under [known issues](../../../backlog/known-issues.md#plugin-sandbox).
+  to refuse such writes; the remediation plan added the check. The owner confirmed it as a defect. The
+  [known issues queue](../../../backlog/known-issues.md) recorded it at `afd2f8489` and removed it at `68030c603`.
 - The plugin typings and the author guide do not declare the storage version check or the write-token contract.
 - The inbox also has one entry for source comments. Twenty-nine contradict the code and 41 omit a case.
   [Stale comments](structure-audit-2026-12-02/stale-comments.md)

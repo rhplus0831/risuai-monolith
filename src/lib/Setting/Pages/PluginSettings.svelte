@@ -87,6 +87,7 @@
      * sandbox. Custom links accept only HTTP/HTTPS and open without access to the opener.
      */
 
+    const pluginsOff = safeBootOff("plugins");
     const showParams = new SvelteSet<symbol>();
     let showPluginData = $state(false);
     let changingPermissions = $state(false);
@@ -316,9 +317,13 @@
 
     /** Names whose load for now this page started and that has not settled yet. */
     const loadingForNow = new SvelteSet<string>();
+    function canLoadForNow(name: string) {
+        return !pluginsOff && !loadingForNow.has(name);
+    }
+
     async function loadForNow(target: PluginRowTarget) {
         const { name } = target;
-        if (loadingForNow.has(name) || !resolvePlugin(target)) return;
+        if (!canLoadForNow(name) || !resolvePlugin(target)) return;
         loadingForNow.add(name);
         try {
             await loadPluginForNow(name);
@@ -426,7 +431,7 @@
         <p class="text-xs text-draculared">{language.pluginAllowPrivateNetworkWarning}</p>
     </div>
 
-    {#if safeBootOff("plugins")}
+    {#if pluginsOff}
         <!-- Safe boot: `loadPlugins` loads nothing in this page load, so the controls below only save. -->
         <span class="text-textcolor2 text-xs mb-4">{language.safeBootPluginsOff}</span>
     {/if}
@@ -707,7 +712,7 @@
                                 <button
                                     type="button"
                                     class="self-start rounded-md border border-darkborderc px-2 py-1 text-sm hover:bg-darkbutton disabled:opacity-50"
-                                    disabled={loadingForNow.has(plugin.name)}
+                                    disabled={!canLoadForNow(plugin.name)}
                                     onclick={() => void loadForNow(target)}
                                 >
                                     {language.devicePlugins.loadForNow}

@@ -173,6 +173,48 @@ describe("unsent inlay claim owners", () => {
         expect(ids.map(reads)).toEqual([0, 2, 0]);
     });
 
+    test("listing inlays preserves the renewal schedule of both older and recent claims", async () => {
+        const ids = ["attachment", "recent", "unowned"];
+        for (const id of ids)
+            fake.set("inlays", id, { name: id, ext: "png", type: "image", asset: `assets/${id}.png` });
+        I.setInlayClaimSource("composer-journal", async () => ["attachment"], { afterSeed: true });
+        I.seedInlays((await client.readKinds(["inlays"])).kinds.inlays);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ids.map(reads)).toEqual([1, 0, 0]);
+
+        // Open the explorer at minutes 20 and 45 of a 60-minute lease.
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 3);
+        I.holdInlayClaims("composer", ["recent"]);
+        await vi.advanceTimersByTimeAsync(0);
+        await I.listInlayAssets();
+        expect(ids.map(reads)).toEqual([1, 1, 0]);
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 6);
+        expect.soft(ids.map(reads)).toEqual([2, 1, 0]);
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 4);
+        await I.listInlayAssets();
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 4);
+        expect(ids.map(reads)).toEqual([3, 2, 0]);
+        expect(vi.getTimerCount()).toBe(1);
+    });
+
+    test("reconnect checks the age of the claim across a boot snapshot", async () => {
+        // Reconciliation only keeps a cached revision when it has a valid epoch.
+        fake.epoch = "00000000-0000-4000-8000-000000000001";
+        client.setResourceEpoch(fake.epoch);
+        const revision = fake.set("inlays", "owned", { name: "owned", ext: "json", type: "signature", text: "{}" });
+        const listed = new Map([["owned", revision]]);
+        I.holdInlayClaims("composer", ["owned"]);
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 3);
+        I.seedInlays((await client.readKinds(["inlays"])).kinds.inlays);
+        I.reconcileInlays(listed);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reads("owned")).toBe(1);
+        await vi.advanceTimersByTimeAsync(ASSET_LEASE_MS / 6);
+        I.reconcileInlays(listed);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reads("owned")).toBe(2);
+    });
+
     test("renews every owned id a half lease after the last response, even with a polled source", async () => {
         await write("fast");
         await write("late");

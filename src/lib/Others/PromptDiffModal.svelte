@@ -387,14 +387,26 @@
                         body: item.text || null,
                     });
                     break;
+                case "authornote": {
+                    // Label each default line so a multiline default can't be mistaken for the inner format.
+                    const label = `${language.defaultPrompt}: `;
+                    const defaultPrompt = String(item.defaultText ?? "").replaceAll("\n", `\n${label}`);
+                    cards.push({
+                        kind: "authorNote",
+                        name: item.name ?? item.type.toUpperCase(),
+                        role: item.role2 ?? "system",
+                        header: item.type,
+                        body: `${label}${defaultPrompt}\n${language.innerFormat}: ${item.innerFormat ?? ""}`,
+                    });
+                    break;
+                }
                 case "persona":
                 case "description":
                 case "memory":
-                case "authornote":
                 case "lorebook":
                 case "postEverything":
                     cards.push({
-                        kind: item.type === "authornote" ? "authorNote" : "typed",
+                        kind: "typed",
                         name: item.name ?? item.type.toUpperCase(),
                         role:
                             item.type === "lorebook" || item.type === "postEverything"
@@ -409,7 +421,7 @@
                         kind: "chat",
                         name: item.name ?? item.type.toUpperCase(),
                         header: item.type,
-                        body: `${item.rangeStart} - ${item.rangeEnd}`,
+                        body: `${item.rangeStart} - ${item.rangeEnd}\n${language.chatAsOriginalOnSystem}: ${!!item.chatAsOriginalOnSystem}`,
                     });
                     break;
             }

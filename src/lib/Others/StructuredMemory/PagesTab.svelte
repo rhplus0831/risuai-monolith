@@ -491,7 +491,8 @@
     const heldChat = $derived(findChat(chatRef));
     const messages = $derived(transcriptComplete ? (heldChat?.message ?? []) : []);
     // The greeting of the card the chat uses (a pinned chat's snapshot): the head's would mark its citations changed.
-    const greeting = $derived(memoryPanelGreeting(settledEffectiveCharacter(chatRef), heldChat));
+    const effectiveCard = $derived(settledEffectiveCharacter(chatRef));
+    const greeting = $derived(memoryPanelGreeting(effectiveCard, heldChat));
     // GreetingCitation compares the stored and current greetings directly. It only checks for retraction.
     const coverageEvents = $derived(new Map(coverage?.events.map((event) => [event.id, event])));
     const greetingEvents = (section: Pick<MemorySection, "provenance">) =>
@@ -1240,6 +1241,8 @@
         const page = copy;
         const ref = chatRef;
         if (effectiveView !== "manage" || sending || page?.data.type !== "scene") return;
+        // An unresolved pin makes the count unavailable. It may still have a greeting.
+        if (!effectiveCard) return null;
         const ids = chatDisplayIds(ref);
         const model = getModelInfoForMode("model", ids);
         const pluginModel =
@@ -1255,6 +1258,8 @@
             ref.chaId,
             ref.chatId,
             heldChatRevision(ref),
+            // Recent name matches use the greeting's stored text, which can change on the card alone.
+            greeting?.source ? greeting.text : null,
             page.data.id,
             page.revision,
             ids,
@@ -1268,11 +1273,11 @@
         ]);
         return { key, ref, id: page.data.id, revision: page.revision, pluginModel };
     });
-    const sceneKey = $derived(sceneQuery?.key);
+    const sceneKey = $derived(sceneQuery && sceneQuery.key);
     let countedScene: { key: string; budget: NonNullable<StructuredMemoryRecordAnswer["sceneBudget"]> } | undefined;
     $effect(() => {
         const key = sceneKey;
-        sceneBudget = undefined;
+        sceneBudget = key === null ? null : undefined;
         if (!key) return;
         if (countedScene?.key === key) {
             sceneBudget = countedScene.budget;
@@ -1282,7 +1287,7 @@
         const { ref, id, revision, pluginModel } = untrack(() => sceneQuery)!;
         const signal = getAbortSignal();
         void readStructuredMemorySceneBudget(ref, id, { pluginModel, signal }).then((result) => {
-            if (signal.aborted) return;
+            if (signal.aborted || sceneKey !== key) return;
             sceneBudget =
                 result.outcome === "ok" && result.value.revision === revision ? result.value.sceneBudget : null;
             if (sceneBudget) countedScene = { key, budget: sceneBudget };
@@ -4357,7 +4362,7 @@
                                 <button
                                     type="button"
                                     class="px-2 py-1 my-1 transition-colors border rounded-md border-darkborderc text-textcolor2 hover:text-textcolor"
-                                    onclick={() => (shownRows += ROWS_AT_ONCE)}
+                                    onclick={() => (shownRows = rowLimit + ROWS_AT_ONCE)}
                                 >
                                     {panelText.showMore(remainingRows)}
                                 </button>

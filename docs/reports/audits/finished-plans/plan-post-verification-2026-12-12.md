@@ -5,7 +5,8 @@ The comparison range is `2a49104bf..4f90b4852`. This report records 47 distinct 
 [Four P1s](#p1) affect saved work or what a user sends or receives. [Thirty P2s](#p2) affect correctness under specific conditions.
 [Thirteen P3s](#p3) have narrower effects. The counts include older defects as well as regressions.
 The [P1 recheck](#p1-recheck-on-2026-12-12) closed F01–F04. The [P2 recheck](#p2-recheck-on-2026-12-12)
-closed F05–F34 and the related F39. The [known issues queue](../../../backlog/known-issues.md) carries the twelve remaining P3s.
+closed F05–F34 and the related F39. The [P3 recheck](#p3-recheck-on-2026-12-12) closed the final twelve.
+All 47 findings from this review are closed. The [known issues queue](../../../backlog/known-issues.md) retains an unrelated chat performance issue.
 
 | First repairs                      | Observed consequence                                                      | Acceptance check                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -104,6 +105,47 @@ remount within the same page lifetime. A full reload loses that pending state.
 The repairs do not rewrite old packages in place. Earlier records can lack the fact IDs, merge redirects or
 location links needed for an exact rewind. An unknown previous location link clears on rewind. An older merge
 with no identifiable successor cannot supply a reliable redirect.
+
+## P3 recheck on 2026-12-12
+
+The remaining twelve findings were reproduced on `9a77d7cda` and checked again after the fixes. F39 had
+already closed with F15 in the [P2 recheck](#p2-recheck-on-2026-12-12).
+
+| Finding | Behavior verified after repair                                                                                                                                                                                                     |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F35     | Wrapped and single-line Bash commands produced identical guide reports with four reads and all three headings. A continuation inside single quotes stayed literal.                                                                 |
+| F36     | During plugins-off recovery, Load until reload stayed disabled and the row retained its withheld status. The saved switches remained editable.                                                                                     |
+| F37     | Dismissing fallback creator notes left the main card unchanged while a snapshot was loading, missing or unavailable. An unpinned dismissal still persisted across a remount.                                                       |
+| F38     | After a filter exposed page 401, Show more advanced from 401 to 405 in the original case. A longer list advanced from 401 to 601 and then 605.                                                                                     |
+| F40     | Cancel returned after an intervening dialog closed, including before the first chunk. A transfer that finished or failed behind a confirmation cleared its own wait and left the confirmation open.                                |
+| F41     | With a 60-minute lease and Explorer listings at minutes 20 and 45, targeted reads ran at minutes 0, 30, 60 and 90. Unowned items received no renewals.                                                                             |
+| F42     | Turning off folders with 40, 80 and 160 entries lacking IDs took 781, 1,541 and 3,061 owner reads respectively. The last case previously took 28,980. The checks also covered duplicate IDs and read-only snapshots.               |
+| F43     | Clearing the translation JSON restored the original pixels in Chromium, Firefox and WebKit, including after switching to Manual. Nonempty edits still applied on change.                                                           |
+| F44     | Card, Raw and Legacy showed changes to the Author's Note default and Chat original-role toggle. Missing values compared equal to empty text and false.                                                                             |
+| F45     | The Vibe picker and request agreed on zero and finite numeric strings. An unmatched explicit value sent neither reference nor strength. The original imported encodings stayed intact.                                             |
+| F46     | A captured touch starting on the backdrop and ending inside the panel left the dialog open. A genuine backdrop tap closed it once.                                                                                                 |
+| F47     | Manage recounted after an effective greeting edit without a chat revision. Pinned chats ignored unrelated head edits. Superseded responses could not replace the newer warning, and missing snapshots showed an unavailable count. |
+
+### P3 verification and limits
+
+The final default run passed 17,635 tests across 897 files. All 65 tests in the slow tier passed separately.
+Three existing explicit skips remain. The 13 changed suites passed 489 tests, included in those totals.
+The first integration run needed an isolated retry of the pinned greeting test. The final run passed directly
+and three further runs of its 38-test suite passed. All four type checks, the guide checks and the test
+inventory passed.
+
+All 22 browser tests across nine specs passed together on the final tree. During the first run the settings
+page reloaded while the test was waiting for its Files panel and the assertion timed out. The rerun used
+the same test and timeout with no concurrent source or guide edits.
+
+Seven checks from the earlier audit passed in a separate copy, including the original 405-page case,
+the SQLite scene-budget route and its mounted panel counterpart. The lore measurements count list accesses
+in mounted fixtures. The inlay renewal checks used controlled clocks. The media checks used synthetic data
+and emulated touch. No live model or physical touch device was used.
+
+A greeting edit can cause an extra recount in a long chat whose recent messages already fill the server's
+name-matching window. The panel keys counts on actual greeting text because a markup edit can change name
+matching while leaving the citation hash unchanged.
 
 ## Scope and method
 

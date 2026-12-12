@@ -313,14 +313,7 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-it("bounds owner lore reads across visible overrides and a closed folder when pinning an entry", () => {
-    const books = Array.from({ length: 40 }, (_, i) =>
-        entry(`Entry ${i}`, { id: String(i), folder: i < 20 ? "f" : undefined }),
-    );
-    install({
-        globalLore: [entry("Folder", { mode: "folder", key: "f", id: "f" }), ...books],
-        overrides: books.slice(0, 30).map((book) => ({ entry: book, off: false })),
-    });
+function withOwnerReadCount(run: (reads: () => number) => void) {
     let reads = 0;
     const globalLore = new Proxy(originals(), {
         get(list, key, receiver) {
@@ -333,20 +326,50 @@ it("bounds owner lore reads across visible overrides and a closed folder when pi
         character: { ...selectedCharacter()!, globalLore },
     });
     try {
-        render();
-        const mounted = reads;
-        expect(indicator("Folder")).toBe(strings.changed(20));
-        reads = 0;
-        setState("Entry 39", strings.off);
-        expect(pressed("Entry 39")).toBe(strings.off);
-        expect(indicator("Folder")).toBe(strings.changed(20));
-        const bound = globalLore.length * 16;
-        expect(mounted).toBeGreaterThanOrEqual(globalLore.length);
-        expect(mounted).toBeLessThan(bound);
-        expect(reads).toBeLessThan(bound);
+        run(() => reads);
     } finally {
         state.mockRestore();
     }
+}
+
+it("bounds owner lore reads across visible overrides and a closed folder when pinning an entry", () => {
+    const books = Array.from({ length: 40 }, (_, i) =>
+        entry(`Entry ${i}`, { id: String(i), folder: i < 20 ? "f" : undefined }),
+    );
+    install({
+        globalLore: [entry("Folder", { mode: "folder", key: "f", id: "f" }), ...books],
+        overrides: books.slice(0, 30).map((book) => ({ entry: book, off: false })),
+    });
+    withOwnerReadCount((reads) => {
+        render();
+        const mounted = reads();
+        expect(indicator("Folder")).toBe(strings.changed(20));
+        setState("Entry 39", strings.off);
+        expect(pressed("Entry 39")).toBe(strings.off);
+        expect(indicator("Folder")).toBe(strings.changed(20));
+        const bound = originals().length * 16;
+        expect(mounted).toBeGreaterThanOrEqual(originals().length);
+        expect(mounted).toBeLessThan(bound);
+        expect(reads() - mounted).toBeLessThan(bound);
+    });
+});
+
+it.each([40, 80, 160])("bounds owner lore reads when turning off %i entries without ids", (count) => {
+    const books = Array.from({ length: count }, (_, i) => entry(`Entry ${i}`, { folder: "f" }));
+    install({ globalLore: [entry("Folder", { mode: "folder", key: "f" }), ...books] });
+    withOwnerReadCount((reads) => {
+        render();
+        click(button("Folder"));
+        const before = reads();
+        click(turnOffAllButtons()[0]);
+        const delta = reads() - before;
+        const members = originals().slice(1);
+        expect(new Set(members.map((book) => book.id).filter(Boolean)).size).toBe(count);
+        expect(stored().loreOverrides).toEqual(members.map((entry) => ({ entry, off: true })));
+        expect(chatWrites).toHaveBeenCalledOnce();
+        expect(delta).toBeGreaterThanOrEqual(count);
+        expect(delta).toBeLessThan(originals().length * 24);
+    });
 });
 
 it.each(["missing", "duplicate"] as const)(
@@ -884,6 +907,38 @@ it("turns off every entry inside a folder on its own, keeping edits and leaving 
     expect(chatWrites).toHaveBeenCalledOnce();
     expect(characterWrites).toHaveBeenCalledOnce();
     expect(alertConfirm).not.toHaveBeenCalled();
+});
+
+it("keeps the last remaining owner id when turning off duplicates in one folder", () => {
+    const root = entry("Folder", { mode: "folder", key: "root" });
+    const books = ["A", "B", "C"].map((name) => entry(name, { id: "shared-id", folder: "root" }));
+    install({ globalLore: [root, ...books] });
+    render();
+    click(button("Folder"));
+    click(turnOffAllButtons()[0]);
+    const members = originals().slice(1);
+    expect(members[2].id).toBe("shared-id");
+    expect(new Set(members.map((book) => book.id)).size).toBe(3);
+    expect(stored().loreOverrides).toEqual(members.map((entry) => ({ entry, off: true })));
+    expect(characterWrites).toHaveBeenCalledTimes(2);
+});
+
+it("turns off only snapshot entries that can be pinned without assigning ids", async () => {
+    const root = entry("Folder", { mode: "folder", key: "root" });
+    const valid = entry("Unique", { id: "unique", folder: "root" });
+    const missing = entry("Missing", { folder: "root" });
+    const duplicates = ["A", "B"].map((name) => entry(name, { id: "shared-id", folder: "root" }));
+    install({ globalLore: [] });
+    listVersion();
+    readRefs.mockResolvedValueOnce({ epoch: "", items: [versionRecord("v1", [root, missing, valid, ...duplicates])] });
+    setChatMeta(ref, { characterVersionId: "v1" });
+    render();
+    await settle();
+    characterWrites.mockClear();
+    click(button("Folder"));
+    click(turnOffAllButtons()[0]);
+    expect(stored().loreOverrides).toEqual([{ entry: valid, off: true }]);
+    expect(characterWrites).not.toHaveBeenCalled();
 });
 
 it.each(["delete", "move"] as const)("resolves a windowed chat's orphan on the first confirmed %s", async (action) => {

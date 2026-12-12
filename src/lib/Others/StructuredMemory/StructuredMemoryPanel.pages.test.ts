@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
-import { settings } from "src/ts/storage/settingsViews.svelte";
 import { findChat, patchMessage, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -49,7 +48,6 @@ import {
     reads,
     ref,
     releases,
-    revision,
     sentEdits,
     serveMemory,
     servePageTools,
@@ -1232,6 +1230,15 @@ it("defaults to last-send usage and sorts pages within their existing groups", a
     expect(visiblePageIds()).toEqual(["scene", "cast", "last", "p", "target", "note"]);
 });
 
+function showMorePages(remaining: number) {
+    const button = [...target.querySelectorAll<HTMLButtonElement>("[data-memory-pane-list] button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.panel.showMore(remaining),
+    );
+    expect(button).toBeDefined();
+    button!.click();
+    flushSync();
+}
+
 it("budgets only open rows and renders through the selected page as the list changes", async () => {
     memoryPagesOrderPreference.set("contents");
     const state = servePageTools();
@@ -1255,12 +1262,7 @@ it("budgets only open rows and renders through the selected page as the list cha
     expectWindow(200, "archive-198");
     press(cast);
     expectWindow(200, "archive-199");
-    const showMore = [...target.querySelectorAll<HTMLButtonElement>("[data-memory-pane-list] button")].find(
-        (button) => button.textContent?.trim() === language.structuredMemory.panel.showMore(4),
-    );
-    expect(showMore).toBeDefined();
-    showMore!.click();
-    flushSync();
+    showMorePages(4);
     expectWindow(204, "last");
     press(cast);
 
@@ -1280,6 +1282,25 @@ it("budgets only open rows and renders through the selected page as the list cha
     changeSelect(pageOrderSelect, "name");
     expectSelected(203);
     expect(query('[data-memory-page="archive-201"]')).not.toBeNull();
+});
+
+it("shows another batch from the selected row after clearing a title filter", async () => {
+    memoryPagesOrderPreference.set("contents");
+    const state = servePageTools();
+    const page = state.pages[0];
+    state.pages = Array.from({ length: 605 }, (_, i) => ({ ...page, id: `place-${i + 1}`, title: `Place ${i + 1}` }));
+    await open();
+    filterPageTitles("Place 401");
+    press('[data-memory-page="place-401"]');
+    await settle();
+    press("[data-memory-pane-back]");
+    filterPageTitles("");
+    expect(visiblePageIds()).toHaveLength(401);
+    showMorePages(204);
+    expect(visiblePageIds()).toHaveLength(601);
+    showMorePages(4);
+    expect(visiblePageIds()).toHaveLength(605);
+    expect(query('[data-memory-page="place-401"]')?.getAttribute("aria-current")).toBe("true");
 });
 
 it("keeps the Evidence missing list grouped in contents order with plain headers", async () => {
@@ -1333,92 +1354,6 @@ it("follows live page links by title in both views and disables unknown page ids
         click('[data-memory-page="p"]');
         await settle();
     }
-});
-
-it("shows the saved scene charge and warns only above the required-page limit", async () => {
-    const state = serveMemory();
-    const scene = {
-        ...state.page,
-        id: "scene",
-        type: "scene",
-        contextMode: "always",
-        sections: [{ ...state.page.sections[0], heading: "place", body: "돌다리" }],
-    };
-    const fetch = io.authFetch.getMockImplementation()!;
-    const route = "/api/memory/structured/c/k/records/pages/scene";
-    let limit = 14;
-    const charges = new Map([
-        ["돌다리", limit],
-        ["돌다리 A", limit + 1],
-    ]);
-    let savedRevision = 1;
-    let data = scene;
-    io.authFetch.mockImplementation(async (url, init, options) => {
-        if (url === route) return Response.json({ revision: state.revision, data });
-        // The budget-only read answers the count and revision without the page.
-        if (url === `${route}?sceneBudget=only`) {
-            const tokens = charges.get(data.sections[0].body);
-            return Response.json({
-                revision: state.revision,
-                sceneBudget: tokens === undefined ? null : { tokens, requiredTokens: tokens, limit },
-            });
-        }
-        if (url.endsWith("/edits")) {
-            const { edit } = JSON.parse(init!.body as string);
-            data = { ...scene, sections: [{ ...scene.sections[0], body: edit.body }] };
-            state.revision = revision(++savedRevision);
-            return Response.json({ revision: state.revision, kind: "pages", data });
-        }
-        return fetch(url, init, options);
-    });
-    await open();
-    click('[data-memory-page="scene"]');
-    await settle();
-    await choosePageView("manage");
-
-    const budget = () => query("[data-memory-scene-budget]")?.textContent ?? "";
-    const pagesText = language.structuredMemory.pages;
-    const warning = pagesText.sceneOverCap;
-    expect(budget()).toContain(pagesText.sceneTokens(14, 14));
-    expect(budget()).not.toContain(warning);
-    const counts = () => reads("records/pages/scene?sceneBudget=only").length;
-    await choosePageView("read");
-    await choosePageView("manage");
-    const endSend = beginLocalSend(ref)!;
-    flushSync();
-    endSend();
-    await settle();
-    expect(counts()).toBe(1);
-    expect(budget()).toContain(pagesText.sceneTokens(14, 14));
-    click("[data-memory-panel-refresh]");
-    await settle();
-    expect(counts()).toBe(2);
-
-    const save = async (body: string) => {
-        press("[data-memory-section-edit]");
-        typeSection(body);
-        press("[data-memory-section-save]");
-        await settle();
-        expect(query("[data-memory-section-body]")?.textContent).toBe(body);
-    };
-    await save("돌다리 A");
-    expect(budget()).toContain(pagesText.sceneTokens(15, 14));
-    expect(budget()).toContain(warning);
-
-    await save("돌다리 B");
-    expect(query("[data-memory-scene-budget]")).toBeNull();
-    expect(target.textContent).toContain(pagesText.sceneCountUnavailable);
-    expect(counts()).toBe(4);
-    charges.set("돌다리 B", 10);
-    await choosePageView("read");
-    await choosePageView("manage");
-    expect(budget()).toContain(pagesText.sceneTokens(10, 14));
-    expect(counts()).toBe(5);
-    limit = 150;
-    settings.hypaV3Presets.items[0].settings.structured.requiredCap = limit;
-    await settle();
-    expect(budget()).toContain(pagesText.sceneTokens(10, limit));
-    expect(counts()).toBe(6);
 });
 
 it("shows the long scene field badge only above 600 characters while editing", async () => {

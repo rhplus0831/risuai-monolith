@@ -9,6 +9,7 @@
     import { selectSingleFile } from "src/ts/util";
     import { saveAsset } from "src/ts/globalApi.svelte";
     import { auxFetchJson } from "src/ts/network/auxFetch";
+    import { defaultVibeModel, vibeInformation } from "src/ts/process/naiVibe";
     import { auxSecretSet } from "src/ts/storage/auxSecrets";
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -110,8 +111,8 @@
     }
 
     function setVibeInfoExtracted(value: unknown) {
-        const infoExtracted = Number(value);
-        if (Number.isFinite(infoExtracted)) {
+        const infoExtracted = vibeInformation(value);
+        if (infoExtracted !== undefined) {
             settings.memoryTranslateMedia.NAIImgConfig.InfoExtracted = infoExtracted;
         }
     }
@@ -547,18 +548,8 @@
                         };
 
                         if (thumbnail) {
-                            // Set default model selection based on current model
-                            if (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-full")) {
-                                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = "v4full";
-                            } else if (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-curated")) {
-                                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = "v4curated";
-                            } else if (settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-full")) {
-                                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = "v4-5full";
-                            } else if (
-                                settings.memoryTranslateMedia.NAIImgModel.includes("nai-diffusion-4-5-curated")
-                            ) {
-                                settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = "v4-5curated";
-                            }
+                            const model = defaultVibeModel(settings.memoryTranslateMedia.NAIImgModel);
+                            if (model) settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection = model;
 
                             // Set InfoExtracted to the first value for the selected model
                             const selectedModel = settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection;
@@ -645,11 +636,10 @@
                 }
             >
                 {#if settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection && vibe.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]}
-                    {#each Object.entries(vibe.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]) as [key, value]}
-                        {#if Number.isFinite(value.params.information_extracted)}
-                            <OptionInput value={value.params.information_extracted}
-                                >{value.params.information_extracted}</OptionInput
-                            >
+                    {#each Object.values(vibe.encodings[settings.memoryTranslateMedia.NAIImgConfig.vibe_model_selection]) as entry}
+                        {@const info = vibeInformation(entry.params.information_extracted)}
+                        {#if info !== undefined}
+                            <OptionInput value={info}>{info}</OptionInput>
                         {/if}
                     {/each}
                 {/if}

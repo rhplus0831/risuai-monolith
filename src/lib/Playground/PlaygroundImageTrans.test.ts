@@ -168,6 +168,32 @@ it.each(["manual", "auto"] as const)(
     },
 );
 
+it("restores the source when clearing the result in manual mode without a change event", async () => {
+    const { succeed, switchMode, target, output, canvasContext } = await openPlayground("auto");
+    await succeed();
+    switchMode("manual");
+    const result = target.querySelectorAll("textarea")[1];
+    expect(result.value).toContain(row.translation);
+    const source = canvasContext.drawImage.mock.calls[0][0];
+    vi.clearAllMocks();
+
+    result.value = "[";
+    result.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(canvasContext.drawImage).not.toHaveBeenCalled();
+    expect(alertError).not.toHaveBeenCalled();
+
+    result.value = "";
+    result.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(output()).toBeUndefined();
+    expect(canvasContext.clearRect).toHaveBeenCalledExactlyOnceWith(0, 0, 400, 400);
+    expect(canvasContext.drawImage).toHaveBeenCalledExactlyOnceWith(source, 0, 0, 400, 400);
+    expect(canvasContext.fillRect).not.toHaveBeenCalled();
+    expect(canvasContext.fillText).not.toHaveBeenCalled();
+    expect(alertError).not.toHaveBeenCalled();
+});
+
 it("cancels an auto pick without encoding or submitting the previous image", async () => {
     const { succeed, output, button, settle } = await openPlayground("auto");
     await succeed();
@@ -196,7 +222,7 @@ it("reports a decode failure without submitting the canvas", async () => {
 });
 
 it("keeps prompt edits when changing the font and output after a mode switch", async () => {
-    const { succeed, switchMode, target, button, settle, output } = await openPlayground("auto");
+    const { succeed, switchMode, target, button, settle, output, canvasContext } = await openPlayground("auto");
     await succeed();
     const [prompt, result] = target.querySelectorAll("textarea");
     const previous = prompt.value;
@@ -212,7 +238,12 @@ it("keeps prompt edits when changing the font and output after a mode switch", a
     edit(prompt, "Custom prompt");
     edit(target.querySelectorAll("input")[1], "serif");
     expect.soft(prompt.value).toBe("Custom prompt");
-    edit(result, JSON.stringify([row]));
+    edit(result, JSON.stringify([{ ...row, translation: "Edited" }]));
+    expect(canvasContext.fillText).toHaveBeenCalledWith(
+        expect.stringContaining("Edited"),
+        expect.any(Number),
+        expect.any(Number),
+    );
     expect.soft(prompt.value).toBe("Custom prompt");
 
     button(language.image)!.click();

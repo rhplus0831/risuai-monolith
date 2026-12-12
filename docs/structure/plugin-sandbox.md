@@ -103,12 +103,11 @@ entrypoints.
 
 ### Off on this device
 
-- The `risu-plugins-off-here` preference (`preference.ts`, a JSON array of internal names in a string) lists the plugins
-  this device does not load. It is not synced; the tabs of one origin share it. A malformed value reads as empty, and a
-  name with no installed entry has no effect.
-- `loadPluginForNow` loads a plugin that is off here until the page reloads. Two page-memory sets mark it asked and,
-  once `pluginsStarted` settled after its load, ready, whatever the startup's outcome. `setPluginOffHere` for that name,
-  or the name leaving the list in another tab, ends it.
+- `risu-plugins-off-here` (`preference.ts`) stores disabled plugins' internal names as a JSON array string. Same-origin
+  tabs share it without sync. Malformed values read as empty. Uninstalled names have no effect.
+- `loadPluginForNow` loads a disabled plugin until reload. Its name joins `asked` and stays in `starting` until
+  `pluginsStarted` settles, even on failure. Calling `setPluginOffHere` for it or removing its name in another tab ends
+  the temporary load.
 - Withheld (`pluginWithheld`): an enabled API `3.0` entry that is off here and not loaded for now and ready. A plugin
   still starting is withheld. Callers read this only through `devicePlugins.ts`; the synced `enabled` flag keeps its
   meaning for import, the deferred compile, the unsupported report, grants and storage.
@@ -125,10 +124,11 @@ entrypoints.
   `loadSignature`) marks a plugin the tab's auxiliary LLM requests need. While one is withheld, `auxRequestRefusal`
   refuses [`requestChatData`](llm-requests.md#request-routing), the [OOC question](ooc-session.md#ooc-question) and Iris
   before they consume anything. A plugin's own `runLLMModel` is not refused.
-- `PluginSettings.svelte` gives each enabled API `3.0` row "Off on this device", "Load until reload" while it is
-  withheld, and the auxiliary switch, and shows a banner while a plugin is withheld; it follows `onWithheldChange` and
-  `onDeviceListChangedElsewhere`. `Suggestion.svelte` asks `auxRequestRefusal` before it reads or requests anything and
-  shows the message as one line until its next request, a chat change, or the refusal's end.
+- `PluginSettings.svelte` gives enabled API `3.0` rows "Off on this device", the auxiliary switch and, while withheld
+  locally, "Load until reload". Plugins-off [safe boot](app-shell.md#safe-boot) disables only the button. The withheld
+  banner follows `onWithheldChange` and `onDeviceListChangedElsewhere`.
+- `Suggestion.svelte` checks `auxRequestRefusal` before reads or requests and shows one line until the next request,
+  chat change or end of refusal.
 
 ### Uninstall
 
@@ -399,7 +399,7 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
   `pnpm --silent test:agent src/ts/plugins shared/plugins.test.ts src/ts/storage/tests/collectionStore.test.ts src/ts/network/generationJobsPluginWork.test.ts`.
   The storage store's tests are in [plugin storage](plugin-storage.md#tests).
 - Settings controls:
-  `pnpm --silent test:agent src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins}.test.ts`.
+  `pnpm --silent test:agent src/lib/Setting/Pages/PluginSettings.{permissions,radio,uninstall,devicePlugins,safeBoot}.test.ts`.
   `Suggestion.svelte.test.ts` covers the suggestion area's refusal line.
 - See [MCP tests](mcp.md#tests) for clients and tool dispatch.
 - `slow`: none.

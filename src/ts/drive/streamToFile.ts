@@ -42,6 +42,7 @@ export async function streamToFile(
                 installed = data;
             },
             cancel,
+            { keepAcrossDialogs: true },
         );
     let finished = false;
     try {

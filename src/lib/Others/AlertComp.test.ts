@@ -15,6 +15,8 @@ import {
 } from "src/ts/alert";
 import { saveOverUnseenMemory } from "src/ts/storage/tests/memoryEditorServer";
 import { NEXT_DIALOG_GAP_MS, type AlertDialog } from "src/ts/alertQueue";
+import { streamToFile } from "src/ts/drive/streamToFile";
+import { LocalWriter } from "src/ts/globalApi.svelte";
 import { initHotkey } from "src/ts/hotkey";
 import { noteGenerationFrame, resetGenerationProgress } from "src/ts/process/generationProgress.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -726,6 +728,68 @@ describe("alert dialog focus and keyboard answers", () => {
         await expect(dialog.closed).resolves.toBe(answer);
         await hideAlert();
         expect(document.activeElement).toBe(composer);
+    });
+});
+
+describe("streamed download waits", () => {
+    function download() {
+        const cancel = vi.fn();
+        const sink = { abort: vi.fn(), close: vi.fn() };
+        vi.spyOn(LocalWriter.prototype, "init").mockImplementation(async function () {
+            this.writer = new WritableStream<Uint8Array>(sink).getWriter();
+            return true;
+        });
+        let source: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                source = controller;
+            },
+            cancel,
+        });
+        const result = streamToFile(new Response(body), "Saving", "Archive");
+        return { source, result, cancel, sink };
+    }
+
+    it.each(["before", "after"])("restores Cancel when Escape closes an error %s the first chunk", async (when) => {
+        const { source, result, cancel, sink } = download();
+        if (when === "after") source.enqueue(new Uint8Array(1024));
+        await vi.advanceTimersByTimeAsync(0);
+        await showAlert();
+        const wait = get(alertStore);
+        expect(wait.msg).toBe(when === "after" ? "Saving... (1.0 KB)" : "Saving...");
+
+        open({ type: "error", msg: "Generation failed" });
+        await tick();
+        expect(dialogPanel().textContent).toContain("Generation failed");
+        stroke("Escape");
+        await tick();
+        // No new bytes arrive to refresh the wait after Escape's toast.
+        expect(get(alertStore)).toBe(wait);
+        const button = dialogPanel().querySelector("button");
+        expect(button?.textContent.trim()).toBe(language.cancel);
+        button!.click();
+        await expect(result).resolves.toBeNull();
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(sink.abort).toHaveBeenCalledOnce();
+        expect(sink.close).not.toHaveBeenCalled();
+        expect(alertStore.status()).toBeNull();
+    });
+
+    it.each(["completes", "fails"])("retires the hidden wait when a download %s behind a dialog", async (outcome) => {
+        const { source, result } = download();
+        const dialog = open({ type: "ask", msg: "Continue?" });
+        if (outcome === "completes") {
+            source.close();
+            await expect(result).resolves.toBe(true);
+        } else {
+            source.error(new Error("Disconnected"));
+            await expect(result).rejects.toThrow("Disconnected");
+        }
+        expect(alertStore.visibleHandle()).toBe(dialog);
+        expect(alertStore.status()).toBeNull();
+        alertStore.answer("yes");
+        await expect(dialog.closed).resolves.toBe("yes");
+        expect(get(alertStore).type).toBe("none");
     });
 });
 
