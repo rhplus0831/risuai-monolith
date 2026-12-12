@@ -32,6 +32,28 @@
     const visibleInlays = $derived(
         inlays.filter((item) => filter === "all" || cleanupAssetKind(item.asset) === filter).sort(compare),
     );
+    // Bound mounted rows and their previews. Select-all still uses the full filtered list.
+    const pageSize = 50;
+    function rowWindow<T>(items: () => T[]) {
+        let offset = $state(0);
+        const start = $derived(offset < items().length ? offset : 0);
+        const rows = $derived(items().slice(start, start + pageSize));
+        return {
+            get start() {
+                return start;
+            },
+            get rows() {
+                return rows;
+            },
+            get total() {
+                return items().length;
+            },
+            move: (by: number) => (offset = start + by),
+        };
+    }
+    const assetWindow = rowWindow(() => visibleAssets);
+    const inlayWindow = rowWindow(() => visibleInlays);
+
     const selectedKeys = $derived(new Set(controller.selectedKeys));
     const selectedInlays = $derived(new Set(controller.selectedInlays));
     const selectedInlayBytes = $derived(
@@ -52,6 +74,22 @@
             : controller.selectedInlays.filter((item) => item !== id);
     }
 </script>
+
+{#snippet navigation(list: ReturnType<typeof rowWindow>)}
+    {#if list.total > pageSize}
+        <div class="flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={!list.start} onclick={() => list.move(-pageSize)}
+                >{language.listWindow.previous}</Button
+            >
+            <span class="text-textcolor2 tabular-nums"
+                >{list.start + 1}–{list.start + list.rows.length} / {list.total}</span
+            >
+            <Button size="sm" disabled={list.start + pageSize >= list.total} onclick={() => list.move(pageSize)}
+                >{language.listWindow.next}</Button
+            >
+        </div>
+    {/if}
+{/snippet}
 
 {#snippet summary(
     count: number,
@@ -118,24 +156,27 @@
                 controller.deleteAssets,
                 language.storage.deleteAssets,
             )}
-            <div class="max-h-64 min-w-0 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
-                {#each visibleAssets as candidate (candidate.key)}
-                    <StorageCleanupRow
-                        assetKey={candidate.key}
-                        value={candidate.key}
-                        bytes={candidate.bytes}
-                        since={candidate.since}
-                        generatedAt={controller.report.generatedAt}
-                        checked={selectedKeys.has(candidate.key)}
-                        {disabled}
-                        onchange={(checked) => selectAsset(candidate.key, checked)}
-                    />
-                {:else}
-                    <p class="p-2 text-textcolor2">
-                        {assets.length ? language.storagePage.cleanup.noMatches : language.storage.emptyCandidates}
-                    </p>
-                {/each}
-            </div>
+            {#key assetWindow.start}
+                <div class="max-h-64 min-w-0 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
+                    {#each assetWindow.rows as candidate (candidate.key)}
+                        <StorageCleanupRow
+                            assetKey={candidate.key}
+                            value={candidate.key}
+                            bytes={candidate.bytes}
+                            since={candidate.since}
+                            generatedAt={controller.report.generatedAt}
+                            checked={selectedKeys.has(candidate.key)}
+                            {disabled}
+                            onchange={(checked) => selectAsset(candidate.key, checked)}
+                        />
+                    {:else}
+                        <p class="p-2 text-textcolor2">
+                            {assets.length ? language.storagePage.cleanup.noMatches : language.storage.emptyCandidates}
+                        </p>
+                    {/each}
+                </div>
+            {/key}
+            {@render navigation(assetWindow)}
             {#if controller.report.unreferenced.total > controller.report.unreferenced.candidates.length}
                 <p class="text-textcolor2">
                     {language.storage.showing(
@@ -181,25 +222,28 @@
                 controller.deleteInlays,
                 language.storage.deleteInlays,
             )}
-            <div class="max-h-64 min-w-0 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
-                {#each visibleInlays as inlay (inlay.id)}
-                    <StorageCleanupRow
-                        assetKey={inlay.asset}
-                        value={inlay.id}
-                        inlayId={inlay.id}
-                        bytes={inlay.bytes}
-                        since={inlay.since}
-                        generatedAt={controller.report.generatedAt}
-                        checked={selectedInlays.has(inlay.id)}
-                        {disabled}
-                        onchange={(checked) => selectInlay(inlay.id, checked)}
-                    />
-                {:else}
-                    <p class="p-2 text-textcolor2">
-                        {inlays.length ? language.storagePage.cleanup.noMatches : language.storage.emptyInlays}
-                    </p>
-                {/each}
-            </div>
+            {#key inlayWindow.start}
+                <div class="max-h-64 min-w-0 overflow-y-auto rounded-md border border-darkborderc bg-darkbg">
+                    {#each inlayWindow.rows as inlay (inlay.id)}
+                        <StorageCleanupRow
+                            assetKey={inlay.asset}
+                            value={inlay.id}
+                            inlayId={inlay.id}
+                            bytes={inlay.bytes}
+                            since={inlay.since}
+                            generatedAt={controller.report.generatedAt}
+                            checked={selectedInlays.has(inlay.id)}
+                            {disabled}
+                            onchange={(checked) => selectInlay(inlay.id, checked)}
+                        />
+                    {:else}
+                        <p class="p-2 text-textcolor2">
+                            {inlays.length ? language.storagePage.cleanup.noMatches : language.storage.emptyInlays}
+                        </p>
+                    {/each}
+                </div>
+            {/key}
+            {@render navigation(inlayWindow)}
             <p class="text-textcolor2">
                 {language.storage.showing(
                     controller.report.orphanInlays.records.length,

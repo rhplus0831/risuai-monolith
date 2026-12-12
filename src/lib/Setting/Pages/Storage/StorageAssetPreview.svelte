@@ -1,3 +1,30 @@
+<script module lang="ts">
+    // All cleanup previews use the same viewport. Drop each callback with its row and
+    // release the observer itself when the last image leaves.
+    const callbacks = new Map<Element, (visible: boolean) => void>();
+    let observer: IntersectionObserver | undefined;
+
+    function observePreview(anchor: Element, notify: (visible: boolean) => void) {
+        if (typeof IntersectionObserver === "undefined") {
+            notify(true);
+            return;
+        }
+        observer ??= new IntersectionObserver((entries) => {
+            for (const entry of entries) callbacks.get(entry.target)?.(entry.isIntersecting);
+        });
+        callbacks.set(anchor, notify);
+        observer.observe(anchor);
+        return () => {
+            observer?.unobserve(anchor);
+            callbacks.delete(anchor);
+            if (!callbacks.size) {
+                observer?.disconnect();
+                observer = undefined;
+            }
+        };
+    }
+</script>
+
 <script lang="ts">
     import { FileIcon, ImageIcon, MusicIcon, VideoIcon } from "@lucide/svelte";
     import { loadAssetPreview } from "src/ts/storage/assetLifecycleClient";
@@ -30,21 +57,12 @@
         ) {
             return;
         }
-        let visible = $state(typeof IntersectionObserver === "undefined");
+        let visible = $state(false);
         let failed = $state(false);
         let disposed = false;
         let attemptedAt: number | null | undefined;
         let preview: ReturnType<typeof loadAssetPreview> | undefined;
-        const observer =
-            typeof IntersectionObserver === "undefined"
-                ? undefined
-                : new IntersectionObserver(
-                      (entries) => {
-                          visible = entries.some((entry) => entry.isIntersecting);
-                      },
-                      { rootMargin: "0px" },
-                  );
-        observer?.observe(anchor);
+        const unobserve = observePreview(anchor, (shown) => (visible = shown));
 
         failPreview = () => {
             preview?.release();
@@ -73,7 +91,7 @@
 
         return () => {
             disposed = true;
-            observer?.disconnect();
+            unobserve?.();
             preview?.release();
             failPreview = undefined;
         };

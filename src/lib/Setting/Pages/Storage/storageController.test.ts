@@ -116,6 +116,27 @@ afterEach(() => {
 });
 
 describe("StorageController scan and snapshot requests", () => {
+    it("keeps read-only report rows plain while scan state changes", async () => {
+        const report = { ...runningReport(7), running: false };
+        report.unreferenced.candidates.push({ key: "assets/image.png", bytes: 9, since: 0 });
+        report.orphanInlays.records.push({ id: "inlay", asset: null, bytes: 3, since: null });
+        report.owners.push({ kind: "module", id: "id", name: "Owner", bytes: 12, count: 2 });
+        deps.readStorageReport.mockResolvedValueOnce(report);
+        await controller.load();
+        deps.startStorageScanCompact.mockResolvedValueOnce({ running: true, version: 7 });
+        expect(controller.running).toBe(false);
+        await controller.scan();
+        expect(controller.running).toBe(true);
+        expect(report.running).toBe(false);
+        const held = controller.report!;
+        const sameRows = [
+            Object.is(held.unreferenced.candidates[0], report.unreferenced.candidates[0]),
+            Object.is(held.orphanInlays.records[0], report.orphanInlays.records[0]),
+            Object.is(held.owners[0], report.owners[0]),
+        ];
+        expect(sameRows).toEqual([true, true, true]);
+    });
+
     it("starts a held report with a compact scan and keeps it until the version changes or the scan stops", async () => {
         deps.readStorageReport.mockResolvedValueOnce({ ...runningReport(7), running: false });
         await controller.load();

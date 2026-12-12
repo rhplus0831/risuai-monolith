@@ -31,7 +31,7 @@ import type { BackupSnapshotInfo } from "../../../../../shared/resources.ts";
  * and restores reload the app after a success or epoch-conflict notice. Unmount stops polling.
  */
 export class StorageController {
-    report: AssetLifecycleReport | null = $state(null);
+    report: AssetLifecycleReport | null = $state.raw(null);
     snapshots: Awaited<ReturnType<typeof listBackups>> = $state([]);
     loading = $state(true);
     busy = $state(true);
@@ -112,7 +112,18 @@ export class StorageController {
 
     private applyReport = (value: AssetLifecycleReport) => {
         if (this.disposed) return;
-        this.report = value;
+        // Only scan status changes on a held report. Keep the server's read-only rows plain,
+        // including across compact scan starts that leave the report version unchanged.
+        let running = $state(value.running);
+        this.report = {
+            ...value,
+            get running() {
+                return running;
+            },
+            set running(next) {
+                running = next;
+            },
+        };
         const keys = new Set(value.unreferenced.candidates.map((item) => item.key));
         const inlays = new Set(value.orphanInlays.records.map((item) => item.id));
         this.selectedKeys = this.selectedKeys.filter((key) => keys.has(key));

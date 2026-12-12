@@ -269,11 +269,17 @@ function mixedReport(): AssetLifecycleReport {
     return value;
 }
 
-function controlVisibility() {
+function controlVisibility(created?: () => void) {
     const observed = new Map<Element, (visible: boolean) => void>();
     globalThis.IntersectionObserver = class {
         private elements = new Set<Element>();
-        constructor(private callback: IntersectionObserverCallback) {}
+        constructor(private callback: IntersectionObserverCallback) {
+            created?.();
+        }
+        unobserve(element: Element) {
+            this.elements.delete(element);
+            observed.delete(element);
+        }
         observe(element: Element) {
             this.elements.add(element);
             observed.set(element, (isIntersecting) =>
@@ -528,6 +534,45 @@ describe("StorageSettings", () => {
         expect(deps.alertConfirm).toHaveBeenLastCalledWith(language.storage.deleteInlaysConfirm(1));
         expect(deps.sweepAssets).toHaveBeenCalledTimes(2);
         expect(deps.sweepAssets).toHaveBeenLastCalledWith({ keys: [], inlays: ["audio-inlay"] });
+    });
+
+    it("windows cleanup lists independently, sharing visibility tracking and selecting all matching pages", async () => {
+        const created = vi.fn();
+        const visible = controlVisibility(created);
+        const value = report();
+        const rows = Array.from({ length: 105 }, (_, i) => ({ key: `assets/${i}.png`, bytes: 1, since: i }));
+        value.unreferenced.candidates = rows;
+        value.orphanInlays.records = rows.map(({ key, bytes, since }) => ({
+            id: key.slice(7),
+            asset: key,
+            bytes,
+            since,
+        }));
+        deps.readStorageReport.mockResolvedValue(value);
+        await open();
+        const assets = cleanupList("assets");
+        const inlays = cleanupList("inlays");
+        expect([cleanupValues(assets).length, cleanupValues(inlays).length, created.mock.calls.length]).toEqual([
+            50, 50, 1,
+        ]);
+        expect(deps.loadAssetPreview).not.toHaveBeenCalled();
+        select("assets/0.png");
+        await click(language.listWindow.next, assets);
+        expect(cleanupValues(assets)[0]).toBe("assets/50.png");
+        expect(cleanupValues(inlays)[0]).toBe("0.png");
+        visible("assets/50.png");
+        expect(deps.loadAssetPreview).toHaveBeenCalledExactlyOnceWith("assets/50.png");
+        await click(language.listWindow.previous, assets);
+        expect(cleanupValues(assets, true)).toEqual(["assets/0.png"]);
+        await click(language.storagePage.cleanup.selectAll, inlays);
+        expect(inlays.textContent).toContain(language.storagePage.cleanup.selected(105, bytes(105)));
+        await click(language.listWindow.next, inlays);
+        await click(language.listWindow.next, inlays);
+        expect(cleanupValues(inlays, true)).toEqual(["100.png", "101.png", "102.png", "103.png", "104.png"]);
+        deps.readStorageReport.mockResolvedValue(report({ version: 2 }));
+        deps.startStorageScanCompact.mockResolvedValue({ running: false, version: 2 });
+        await click(language.storage.scan);
+        expect(cleanupValues(inlays)).toHaveLength(3);
     });
 
     it("loads visible images only, falls back to icons on load or image errors, and releases removed and unmounted previews", async () => {
