@@ -5,12 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LLMFormat } from "../../../shared/llm.ts";
-import type {
-    LlmRequestBody,
-    LlmRequestEvent,
-    StreamResponseChunk,
-    ToolDescriptor,
-} from "../../../shared/llm/request.ts";
+import type { LlmRequestBody, LlmRequestEvent, ToolDescriptor } from "../../../shared/llm/request.ts";
 import { normalizePersonas } from "../../../shared/personas.ts";
 import { normalizeModelPresets, normalizeModelProfiles, normalizePresets } from "../../../shared/presets.ts";
 import { normalizeLlmSecrets } from "../data/normalize/llmSecrets.ts";
@@ -32,7 +27,6 @@ import {
     type FetchLogEntry,
     STREAM_CAPTURE_BYTES,
 } from "../llm/transport.ts";
-import { sleep, waitFor } from "./testSupport.ts";
 import { fakeStore, kinds } from "./llmRequestsHarness.ts";
 
 // Every request the server request layer admits writes its row in the durable history through
@@ -248,37 +242,55 @@ const chat = (content: string, extra: Record<string, unknown> = {}) =>
     json({ choices: [{ message: { role: "assistant", content, ...extra } }] });
 const frame = (text: string) => JSON.stringify({ choices: [{ delta: { content: text } }] });
 const sseText = (frames: string[]) => frames.map((f) => `data: ${f}\n\n`).join("");
-/** An SSE upstream body; with `signal` it errors when the fetch is aborted, as a socket would. */
-const sse = (frames: string[], delayMs = 0, signal?: AbortSignal) =>
+/** An optional signal holds the stream open after its last frame, like an upstream still generating. */
+const sse = (frames: string[], untilAbort?: AbortSignal) =>
     new Response(
         new ReadableStream<Uint8Array>({
-            async start(controller) {
-                let ended = false;
-                let wake = () => {};
-                signal?.addEventListener("abort", () => {
-                    if (!ended) {
-                        ended = true;
-                        controller.error(new DOMException("aborted", "AbortError"));
-                        wake();
-                    }
-                });
-                for (const f of frames) {
-                    if (ended) {
-                        return;
-                    }
-                    controller.enqueue(encode(`data: ${f}\n\n`));
-                    if (delayMs) {
-                        await Promise.race([sleep(delayMs), new Promise<void>((resolve) => (wake = resolve))]);
-                    }
-                }
-                if (!ended) {
-                    ended = true;
-                    controller.close();
-                }
+            start(controller) {
+                for (const f of frames) controller.enqueue(encode(`data: ${f}\n\n`));
+                if (!untilAbort) controller.close();
+                else
+                    untilAbort.addEventListener(
+                        "abort",
+                        () => controller.error(new DOMException("aborted", "AbortError")),
+                        { once: true },
+                    );
             },
         }),
-        { status: 200, headers: { "content-type": "text/event-stream" } },
+        { headers: { "content-type": "text/event-stream" } },
     );
+
+function holdUpstream() {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    return {
+        entered,
+        release,
+        wait() {
+            enter();
+            return released;
+        },
+    };
+}
+
+/** Disable prefetch so only the consumer starting its read can enter the gate. */
+function bufferedJson(read: () => Promise<string>) {
+    return new Response(
+        new ReadableStream<Uint8Array>(
+            {
+                async pull(controller) {
+                    controller.enqueue(encode(await read()));
+                    controller.close();
+                },
+            },
+            { highWaterMark: 0 },
+        ),
+        { headers: { "content-type": "application/json" } },
+    );
+}
+
 /** A response whose body yields `chunks` one per pull and then ends as `end` says. */
 const chunked = (
     chunks: (string | Uint8Array)[],
@@ -486,54 +498,53 @@ describe("the transport's history sink (record, captures, teeBody)", () => {
 
         // Waiting for the headers: the attempt is recorded without a status; the answer that comes
         // later is neither teed nor recorded.
-        let release!: (response: Response) => void;
-        const waiting = transport(() => new Promise<Response>((resolve) => (release = resolve)));
-        const later = waiting.t.fetchStream(URL_, { body: '{"q":1}' });
-        await sleep(1);
-        expect(waiting.captures.size).toBe(1);
-        for (const flush of [...waiting.captures]) {
-            flush();
-        }
-        expect(waiting.records).toHaveLength(1);
-        expect(waiting.records[0].entry).toMatchObject({
-            response: "The request ended before its answer was read",
-            success: false,
-            status: undefined,
+        const headers = holdUpstream();
+        const waiting = transport(async () => {
+            await headers.wait();
+            return chunked(["late"]);
         });
-        expect(waiting.records[0].detail).toEqual({ requestBytes: 7, responseBytes: null });
-        release(chunked(["late"]));
+        const later = waiting.t.fetchStream(URL_, { body: '{"q":1}' });
+        try {
+            expect(await Promise.race([headers.entered, later])).toBeUndefined();
+            expect(waiting.captures.size).toBe(1);
+            for (const flush of [...waiting.captures]) flush();
+            expect(waiting.records).toHaveLength(1);
+            expect(waiting.records[0].entry).toMatchObject({
+                response: "The request ended before its answer was read",
+                success: false,
+                status: undefined,
+            });
+            expect(waiting.records[0].detail).toEqual({ requestBytes: 7, responseBytes: null });
+        } finally {
+            headers.release();
+        }
         expect(await (await later).text()).toBe("late");
         expect(waiting.records).toHaveLength(1);
         expect(waiting.captures.size).toBe(0);
 
         // A buffered answer still being read: recorded with its status, nothing read.
-        let open!: ReadableStreamDefaultController<Uint8Array>;
-        const buffered = transport(
-            () =>
-                new Response(
-                    new ReadableStream<Uint8Array>({
-                        start(controller) {
-                            open = controller;
-                        },
-                    }),
-                    { status: 200 },
-                ),
+        const reading = holdUpstream();
+        const buffered = transport(() =>
+            bufferedJson(async () => {
+                await reading.wait();
+                return '{"ok":true}';
+            }),
         );
         const answer = buffered.t.fetchBuffered(URL_, { body: { q: 1 } });
-        await sleep(1);
-        expect(buffered.captures.size).toBe(1);
-        for (const flush of [...buffered.captures]) {
-            flush();
+        try {
+            expect(await Promise.race([reading.entered, answer])).toBeUndefined();
+            expect(buffered.captures.size).toBe(1);
+            for (const flush of [...buffered.captures]) flush();
+            expect(buffered.records).toHaveLength(1);
+            expect(buffered.records[0].entry).toMatchObject({
+                response: "The request ended before its answer was read",
+                success: false,
+                status: 200,
+            });
+            expect(buffered.records[0].detail).toEqual({ requestBytes: utf8('{"q":1}'), responseBytes: null });
+        } finally {
+            reading.release();
         }
-        expect(buffered.records).toHaveLength(1);
-        expect(buffered.records[0].entry).toMatchObject({
-            response: "The request ended before its answer was read",
-            success: false,
-            status: 200,
-        });
-        expect(buffered.records[0].detail).toEqual({ requestBytes: utf8('{"q":1}'), responseBytes: null });
-        open.enqueue(encode('{"ok":true}'));
-        open.close();
         expect(await answer).toMatchObject({ ok: true, data: { ok: true }, status: 200 });
         expect(buffered.records).toHaveLength(1);
         expect(buffered.logs).toHaveLength(1);
@@ -1494,123 +1505,86 @@ describe("a request's row (over the request layer)", () => {
         await registry.dispose();
     });
 
-    it("a tab's request aborted while its fetch waits for the headers records that attempt before the end, without a status and without a duplicate", async () => {
-        vi.spyOn(console, "error").mockImplementation(() => {});
-        const { registry, calls, history } = harness(
-            makeRecords(),
-            (call) =>
-                new Promise<Response>((_, reject) =>
-                    call.signal.addEventListener("abort", () =>
-                        reject(new DOMException("This operation was aborted", "AbortError")),
-                    ),
-                ),
-        );
-        const controller = new AbortController();
-        const started = registry.start(body(), controller.signal);
-        if (!started.ok) {
-            throw new Error(started.error);
-        }
-        const events = readAll(started.stream);
-        await waitFor(() => calls.length === 1);
-        controller.abort();
-        expect(terminal(await events)).toEqual([{ type: "error", message: "The client went away" }]);
-        await waitFor(() => registry.liveCount() === 0);
-        // The fetch's rejection is processed after the end: it must not add a second exchange.
-        await sleep(10);
-        const row = history.get(started.id)!;
-        expect(row).toMatchObject({
-            status: "aborted",
-            error: "The client went away",
-            exchangeCount: 1,
-            httpStatus: null,
-            requestBytes: utf8(calls[0].body),
-            responseBytes: 0,
-        });
-        expect(row.exchanges![0]).toMatchObject({
-            url: PROVIDER,
-            response: "The request ended before its answer was read",
-            success: false,
-            status: null,
-        });
-        expect(JSON.parse(row.exchanges![0].header)).toMatchObject({ Authorization: "[redacted]" });
-        await registry.dispose();
-    });
+    it.each([
+        { phase: "waiting for headers", status: null },
+        { phase: "reading the buffered body", status: 200 },
+    ])(
+        "records one exchange when the tab aborts while $phase, even after a late failure",
+        async ({ phase, status }) => {
+            // Freeze the disposal fallback so only draining the provider work can resolve dispose().
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            vi.spyOn(console, "error").mockImplementation(() => {});
+            const gate = holdUpstream();
+            const fail = async () => {
+                await gate.wait();
+                throw new DOMException("aborted", "AbortError");
+            };
+            const respond = phase === "waiting for headers" ? fail : () => bufferedJson(fail);
+            const { registry, calls, history } = harness(makeRecords(), respond);
+            const controller = new AbortController();
+            const started = registry.start(body(), controller.signal);
+            if (!started.ok) throw new Error(started.error);
+            const events = readAll(started.stream);
+            try {
+                expect(await Promise.race([gate.entered, events])).toBeUndefined();
+                controller.abort();
+                expect(terminal(await events)).toEqual([{ type: "error", message: "The client went away" }]);
+                expect(calls[0].signal.aborted).toBe(true);
+                expect(registry.liveCount()).toBe(0);
+                const row = history.get(started.id)!;
+                expect(row).toMatchObject({
+                    status: "aborted",
+                    error: "The client went away",
+                    exchangeCount: 1,
+                    httpStatus: status,
+                    requestBytes: utf8(calls[0].body),
+                    responseBytes: 0,
+                });
+                expect(row.exchanges![0]).toMatchObject({
+                    url: PROVIDER,
+                    response: "The request ended before its answer was read",
+                    success: false,
+                    status,
+                });
+                expect(JSON.parse(row.exchanges![0].header)).toMatchObject({ Authorization: "[redacted]" });
+            } finally {
+                gate.release();
+                await registry.dispose();
+            }
+            const settled = history.get(started.id)!;
+            expect(settled.exchangeCount).toBe(1);
+            expect(settled.exchanges).toHaveLength(1);
+        },
+    );
 
-    it("a tab's request aborted while its buffered answer is being read records that exchange with its status before the end, once", async () => {
-        vi.spyOn(console, "error").mockImplementation(() => {});
-        const { registry, calls, history } = harness(
-            makeRecords(),
-            (call) =>
-                new Response(
-                    new ReadableStream<Uint8Array>({
-                        start(controller) {
-                            call.signal.addEventListener("abort", () =>
-                                controller.error(new DOMException("aborted", "AbortError")),
-                            );
-                        },
-                    }),
-                    { status: 200, headers: { "content-type": "application/json" } },
-                ),
-        );
-        const controller = new AbortController();
-        const started = registry.start(body(), controller.signal);
-        if (!started.ok) {
-            throw new Error(started.error);
-        }
-        const events = readAll(started.stream);
-        await waitFor(() => calls.length === 1);
-        await sleep(5);
-        controller.abort();
-        expect(terminal(await events)).toEqual([{ type: "error", message: "The client went away" }]);
-        await waitFor(() => registry.liveCount() === 0);
-        await sleep(10);
-        const row = history.get(started.id)!;
-        expect(row).toMatchObject({
-            status: "aborted",
-            exchangeCount: 1,
-            httpStatus: 200,
-            requestBytes: utf8(calls[0].body),
-            responseBytes: 0,
-        });
-        expect(row.exchanges![0]).toMatchObject({
-            response: "The request ended before its answer was read",
-            success: false,
-            status: 200,
-        });
-        await registry.dispose();
-    });
-
-    it("an aborted job's request ends aborted with the reason, its stream's capture flushed with what was read", async () => {
+    it.each([
+        { action: "the job aborts", reason: "stop" },
+        { action: "the reader cancels", reason: "enough" },
+    ])("flushes only the received frame when $action", async ({ reason, action }) => {
         const records = makeRecords({ providers: { useStreaming: true } });
-        const { registry, history } = harness(records, (call) => sse([frame("a"), frame("b")], 5000, call.signal));
+        const { registry, calls, history } = harness(records, (call) => sse([frame("a")], call.signal));
         const controller = new AbortController();
-        const open = await registry.runInJob(jobSpec(records, { streaming: true, signal: controller.signal }));
-        expect(open.type).toBe("streaming");
-        const reader = (open as { result: ReadableStream<StreamResponseChunk> }).result.getReader();
-        expect((await reader.read()).value).toEqual({ "0": "a" });
-        controller.abort(new Error("stop"));
-        await expect(reader.read()).rejects.toThrow("stop");
-        await waitFor(() => registry.liveCount() === 0);
-        await sleep(10);
+        try {
+            const open = await registry.runInJob(jobSpec(records, { streaming: true, signal: controller.signal }));
+            if (open.type !== "streaming") throw new Error(`Expected a stream, got ${open.type}`);
+            const reader = open.result.getReader();
+            expect((await reader.read()).value).toEqual({ "0": "a" });
+            if (action === "the job aborts") {
+                controller.abort(new Error(reason));
+                await expect(reader.read()).rejects.toThrow(reason);
+            } else {
+                await reader.cancel(new Error(reason));
+            }
+            expect(calls[0].signal.aborted).toBe(true);
+            expect(registry.liveCount()).toBe(0);
+        } finally {
+            await registry.dispose();
+        }
         const row = newest(history);
-        expect(row).toMatchObject({ status: "aborted", error: "stop", httpStatus: 200 });
+        expect(row).toMatchObject({ status: "aborted", error: reason, httpStatus: 200, exchangeCount: 1 });
         expect(row.firstByteAt).not.toBeNull();
-        const [exchange] = streamed(row);
-        expect(exchange).toMatchObject({ success: true, status: 200, response: sseText([frame("a")]) });
-        expect(streamed(row)).toHaveLength(1);
-        // The totals are those of the exchanges flushed before the end.
-        expect(row.responseBytes).toBe(row.exchanges!.reduce((sum, e) => sum + utf8(e.response), 0));
-
-        // A reader that cancels the stream ends the request aborted with its reason.
-        const cancelled = await registry.runInJob(jobSpec(records, { streaming: true }));
-        expect(cancelled.type).toBe("streaming");
-        const stream = (cancelled as { result: ReadableStream<StreamResponseChunk> }).result;
-        const second = stream.getReader();
-        expect((await second.read()).value).toEqual({ "0": "a" });
-        await second.cancel(new Error("enough"));
-        await waitFor(() => registry.liveCount() === 0);
-        expect(newest(history)).toMatchObject({ status: "aborted", error: "enough", httpStatus: 200 });
-        await registry.dispose();
+        expect(streamed(row)).toMatchObject([{ success: true, status: 200, response: sseText([frame("a")]) }]);
+        expect(row.responseBytes).toBe(utf8(sseText([frame("a")])));
     });
 });
 
