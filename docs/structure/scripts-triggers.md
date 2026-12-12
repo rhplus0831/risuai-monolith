@@ -136,6 +136,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `importRegex` and the regex JSON branch of `importModule` reject a malformed file as a whole. They give missing or
   null comments a blank name. For stored rows, `RegexList.svelte` keeps malformed entries removable and shows unnamed
   scripts without changing them. `runScriptTail` and `applyEdittransRegex` skip rows missing valid execution fields.
+- V2 JSON uploads reject the whole file if an effect lacks a nonempty string type or supplies a nonnumeric indent.
+  Stored rows without a usable type stay removable. The editor suspends effect moves and clipboard operations for that
+  trigger until those rows are removed. Summaries, closing rows and guides use `effectDisplayIndent`.
 - Runtime variables live under `chat.scriptstate["$" + key]`. See `chatVarText` in `server/src/lua/bindings.ts` for
   Lua's stored values and [reroll in place](server-generation.md#reroll-in-place) for variable restore and rollback. V2
   display and request setters write to temporary variables (`createTriggerRuntime`).

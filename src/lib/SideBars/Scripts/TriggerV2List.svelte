@@ -3,6 +3,7 @@
     import { settings } from "src/ts/storage/settingsViews.svelte";
     import { PlusIcon, ArrowLeftIcon, DownloadIcon, UploadIcon } from "@lucide/svelte";
     import { language } from "src/lang";
+    import { alertError } from "src/ts/alert";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import OptionInput from "src/lib/UI/GUI/OptionInput.svelte";
@@ -22,7 +23,12 @@
     } from "../../../../shared/triggers.ts";
     import { onDestroy, onMount } from "svelte";
     import { RISU_EFFECT_DRAG_TYPE, RISU_TRIGGER_DRAG_TYPE } from "src/ts/dragTypes";
-    import { effectDisplayText, formatEffectDisplay as formatDisplay } from "./triggerEffectDisplay";
+    import {
+        effectDisplayIndent,
+        effectDisplayText,
+        formatEffectDisplay as formatDisplay,
+        hasEffectType,
+    } from "./triggerEffectDisplay";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import { draftSnapshot, sameDraft, useEditorDraft } from "src/ts/gui/editorDrafts.svelte";
 
@@ -165,6 +171,19 @@
     onDestroy(() => (destroyed = true));
     let selectedIndex = $state(0);
     let selectedEffectIndex = $state(-1);
+    const selectedEffects = $derived.by(() => {
+        const rows = value?.[selectedIndex]?.effect;
+        return Array.isArray(rows) ? rows : [];
+    });
+    const selectedEffect = $derived(selectedEffects[selectedEffectIndex]);
+    const canDeleteEffect = $derived(
+        selectedEffectIndex >= 0 &&
+            selectedEffectIndex < selectedEffects.length &&
+            selectedEffect?.type !== "v2EndIndent" &&
+            selectedEffect?.type !== "v2Header",
+    );
+    // A move can touch every member of a block, including a damaged row. Leave those rows removable.
+    const canMoveRows = $derived(selectedEffects.every(hasEffectType));
     let selectedTriggerIndices = $state<number[]>([]);
     let lastSelectedTriggerIndex = $state(-1);
     let menuMode = $state(0);
@@ -222,7 +241,7 @@
         if (!effect) return null;
         if (!opensBlock(effect.type)) return start;
         const end = effects.findIndex(
-            (entry, index) => index > start && entry.type === "v2EndIndent" && entry.indent === effect.indent + 1,
+            (entry, index) => index > start && entry?.type === "v2EndIndent" && entry.indent === effect.indent + 1,
         );
         if (end === -1) return null;
         const next = effects[end + 1] as triggerEffectV2;
@@ -237,7 +256,7 @@
         const trigger = value[selectedIndex];
         if (selectedIndex <= 0 || !trigger) return false;
         const effect = mode === "append" ? undefined : trigger.effect[selectedEffectIndex];
-        if (mode !== "append" && (!effect || effect.type === "v2Header")) return false;
+        if (mode !== "append" && (!hasEffectType(effect) || effect.type === "v2Header")) return false;
         if (mode === "replace" && effect?.type === "v2EndIndent") return false;
         const end = mode === "append" ? -1 : affectedBlockEnd(trigger.effect, selectedEffectIndex);
         if (end === null) return false;
@@ -263,7 +282,7 @@
         if (editTrigger.type === "v2RunTrigger" && !isRunTriggerTarget(editTrigger.target)) editTrigger.target = "";
         const end = effects.findIndex(
             (entry, index) =>
-                index > selectedEffectIndex && entry.type === "v2EndIndent" && entry.indent === editTrigger.indent + 1,
+                index > selectedEffectIndex && entry?.type === "v2EndIndent" && entry.indent === editTrigger.indent + 1,
         );
         const next = effects[end + 1] as triggerEffectV2;
         addElse = isIf(editTrigger.type) && end !== -1 && next?.type === "v2Else" && next.indent === editTrigger.indent;
@@ -284,7 +303,9 @@
         const index =
             target.mode === "append"
                 ? trigger.effect.length
-                : trigger.effect.findIndex((entry) => recordValueIdentity(entry) === target.effect);
+                : trigger.effect.findIndex(
+                      (entry) => hasEffectType(entry) && recordValueIdentity(entry) === target.effect,
+                  );
         if (index < 0) return null;
         const end = target.mode === "append" ? index - 1 : affectedBlockEnd(trigger.effect, index);
         if (end === null) return null;
@@ -321,7 +342,7 @@
             replacement[0] = edited;
             if (isIf(edited.type)) {
                 const close = replacement.findIndex(
-                    (entry, at) => at > 0 && entry.type === "v2EndIndent" && entry.indent === edited.indent + 1,
+                    (entry, at) => at > 0 && entry?.type === "v2EndIndent" && entry.indent === edited.indent + 1,
                 );
                 if (!addElse) replacement = replacement.slice(0, close + 1);
                 else if (close === replacement.length - 1)
@@ -737,28 +758,32 @@
                 if (destroyed || !Object.is(owner, popupEditorContext) || list !== recordValueIdentity(value)) return;
                 const importedTriggers = JSON.parse(text);
 
-                if (!Array.isArray(importedTriggers)) {
+                if (
+                    !Array.isArray(importedTriggers) ||
+                    importedTriggers.some(
+                        (trigger) =>
+                            typeof trigger?.comment !== "string" ||
+                            typeof trigger.type !== "string" ||
+                            !Array.isArray(trigger.conditions) ||
+                            !Array.isArray(trigger.effect) ||
+                            !trigger.effect.every(
+                                (effect: unknown) =>
+                                    hasEffectType(effect) &&
+                                    (effect.indent === undefined || Number.isFinite(effect.indent)),
+                            ),
+                    )
+                ) {
+                    alertError(language.errors.noData);
                     return;
-                }
-
-                for (const trigger of importedTriggers) {
-                    if (
-                        !trigger.hasOwnProperty("comment") ||
-                        !trigger.hasOwnProperty("type") ||
-                        !trigger.hasOwnProperty("conditions") ||
-                        !trigger.hasOwnProperty("effect") ||
-                        !Array.isArray(trigger.conditions) ||
-                        !Array.isArray(trigger.effect)
-                    ) {
-                        return;
-                    }
                 }
 
                 for (const trigger of importedTriggers) {
                     value.push(trigger);
                 }
-            } catch (error) {
-                console.error("Import error:", error);
+            } catch {
+                if (!destroyed && Object.is(owner, popupEditorContext) && list === recordValueIdentity(value)) {
+                    alertError(language.errors.noData);
+                }
             }
         };
 
@@ -1746,24 +1771,15 @@
     };
 
     const deleteEffect = () => {
-        const effects = value[selectedIndex]?.effect;
-        const type = effects?.[selectedEffectIndex];
-        if (!effects || !type || type.type === "v2EndIndent" || type.type === "v2Header") {
-            return;
-        }
-        effects.splice(selectedEffectIndex, 1);
-        if (
-            type.type === "v2If" ||
-            type.type === "v2IfAdvanced" ||
-            type.type === "v2Loop" ||
-            type.type === "v2Else" ||
-            type.type === "v2LoopNTimes"
-        ) {
+        if (!canDeleteEffect) return;
+        const effects = selectedEffects;
+        const [removed] = effects.splice(selectedEffectIndex, 1);
+        if (opensBlock(removed?.type)) {
             let pointer = selectedEffectIndex;
-            let indent = (type as triggerEffectV2).indent;
+            const indent = (removed as triggerEffectV2).indent;
             while (pointer < effects.length) {
                 if (
-                    effects[pointer].type === "v2EndIndent" &&
+                    effects[pointer]?.type === "v2EndIndent" &&
                     (effects[pointer] as triggerEffectV2).indent === indent + 1
                 ) {
                     effects.splice(pointer, 1);
@@ -1774,7 +1790,7 @@
                         break;
                     }
                 }
-                (effects[pointer] as triggerEffectV2).indent -= 1;
+                if (hasEffectType(effects[pointer])) (effects[pointer] as triggerEffectV2).indent -= 1;
                 pointer += 1;
             }
         }
@@ -1788,6 +1804,7 @@
     };
 
     const copyEffect = () => {
+        if (!canMoveRows) return;
         const type = value[selectedIndex]?.effect?.[selectedEffectIndex];
         if (!type || type.type === "v2EndIndent" || type.type === "v2Header" || type.type === "v2Else") {
             return;
@@ -1867,7 +1884,7 @@
     };
 
     const pasteEffect = async () => {
-        if (clipboard?.type !== "effect") {
+        if (!canMoveRows || clipboard?.type !== "effect") {
             return;
         }
 
@@ -2126,6 +2143,7 @@
     };
 
     const canMoveEffect = (fromIndex: number, toIndex: number): boolean => {
+        if (!canMoveRows) return false;
         if (!value || !value[selectedIndex] || !value[selectedIndex].effect) return false;
         if (fromIndex === toIndex) return false;
         if (fromIndex < 0 || toIndex < 0) return false;
@@ -2321,7 +2339,7 @@
                 if (selectedEffectIndex > 0) {
                     selectedEffectIndex -= 1;
 
-                    if (e.altKey) {
+                    if (e.altKey && canMoveRows) {
                         const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
                         const after = value[selectedIndex].effect[selectedEffectIndex + 1] as triggerEffectV2;
                         if (
@@ -2348,7 +2366,7 @@
                 if (selectedEffectIndex < value[selectedIndex].effect.length - 1) {
                     selectedEffectIndex += 1;
 
-                    if (e.altKey) {
+                    if (e.altKey && canMoveRows) {
                         const before = value[selectedIndex].effect[selectedEffectIndex] as triggerEffectV2;
                         const after = value[selectedIndex].effect[selectedEffectIndex - 1] as triggerEffectV2;
                         if (
@@ -2460,7 +2478,7 @@
         e.stopPropagation();
     };
 
-    const formatEffectDisplay = (effect: triggerEffect) => formatDisplay(effect, checkSupported(effect.type));
+    const formatEffectDisplay = (effect: triggerEffect) => formatDisplay(effect, checkSupported(effect?.type));
 
     const updateGuideLines = () => {
         guideLineKey += 1;
@@ -2559,11 +2577,7 @@
                     {/if}
 
                     {#if selectMode === 1}
-                        {@const selectedEffect =
-                            selectedEffectIndex !== -1
-                                ? value[selectedIndex]?.effect?.[selectedEffectIndex]
-                                : undefined}
-                        {#if selectedEffect?.type && selectedEffect.type !== "v2EndIndent" && selectedEffect.type !== "v2Header"}
+                        {#if canDeleteEffect && hasEffectType(selectedEffect)}
                             <button
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {
@@ -2576,6 +2590,7 @@
 
                             <button
                                 class="text-textcolor2 hover:text-textcolor"
+                                disabled={!canMoveRows}
                                 onclick={(e) => {
                                     e.stopPropagation();
                                     copyEffect();
@@ -2584,7 +2599,8 @@
                             >
                                 {language.copy}
                             </button>
-
+                        {/if}
+                        {#if canDeleteEffect}
                             <button
                                 class="text-textcolor2 hover:text-textcolor"
                                 onclick={(e) => {
@@ -2599,6 +2615,7 @@
 
                         <button
                             class="text-textcolor2 hover:text-textcolor"
+                            disabled={!canMoveRows}
                             onclick={(e) => {
                                 e.stopPropagation();
                                 pasteEffect();
@@ -2961,18 +2978,13 @@
                             }}
                         >
                             {#key guideLineKey}
-                                {#each value && value[selectedIndex] && value[selectedIndex].effect ? value[selectedIndex].effect : [] as effect, i}
-                                    {#if effect.type === "v2If" || effect.type === "v2IfAdvanced" || effect.type === "v2Loop" || effect.type === "v2LoopNTimes" || effect.type === "v2Else"}
-                                        {@const blockIndent = (effect as triggerEffectV2).indent}
-                                        {@const endIndex =
-                                            value && value[selectedIndex] && value[selectedIndex].effect
-                                                ? value[selectedIndex].effect.findIndex(
-                                                      (e, idx) =>
-                                                          idx > i &&
-                                                          e.type === "v2EndIndent" &&
-                                                          (e as triggerEffectV2).indent === blockIndent + 1,
-                                                  )
-                                                : -1}
+                                {#each selectedEffects as effect, i}
+                                    {#if opensBlock(effect?.type)}
+                                        {@const blockIndent = effectDisplayIndent((effect as triggerEffectV2).indent)}
+                                        {@const endIndex = selectedEffects.findIndex(
+                                            (e, idx) =>
+                                                idx > i && e?.type === "v2EndIndent" && e.indent === blockIndent + 1,
+                                        )}
                                         {#if endIndex !== -1 && effectElements[i] && effectElements[endIndex] && menu0Container}
                                             {@const startElement = effectElements[i]}
                                             {@const endElement = effectElements[endIndex]}
@@ -3006,7 +3018,7 @@
                                 {/each}
                             {/key}
 
-                            {#each value && value[selectedIndex] && value[selectedIndex].effect ? value[selectedIndex].effect : [] as effect, i}
+                            {#each selectedEffects as effect, i}
                                 <div
                                     class="w-full h-0.5 min-h-0.5 transition-all duration-200"
                                     class:hover:bg-gray-600={!isMobileScreen && !isEffectDragging}
@@ -3069,7 +3081,11 @@
                                         class="flex-1 p-2 text-start text-purple-500 relative break-all whitespace-normal overflow-hidden"
                                         bind:this={effectElements[i]}
                                         onclick={() => {
-                                            if (selectedEffectIndex === i && lastClickTime + 500 > Date.now()) {
+                                            if (
+                                                hasEffectType(effect) &&
+                                                selectedEffectIndex === i &&
+                                                lastClickTime + 500 > Date.now()
+                                            ) {
                                                 if (selectedIndex > 0) {
                                                     selectedTriggerIndex = selectedIndex;
                                                     selectedEffectIndexSaved = selectedEffectIndex;
@@ -3083,8 +3099,11 @@
                                         }}
                                         oncontextmenu={(e) => handleContextMenu(e, 1, i, effect)}
                                     >
-                                        {#if effect.type === "v2EndIndent"}
-                                            <div class="text-textcolor" style:margin-left={effect.indent + "rem"}>
+                                        {#if effect?.type === "v2EndIndent"}
+                                            <div
+                                                class="text-textcolor"
+                                                style:margin-left={effectDisplayIndent(effect.indent) + "rem"}
+                                            >
                                                 ...
                                             </div>
                                         {:else}
@@ -3092,7 +3111,7 @@
                                         {/if}
                                     </button>
 
-                                    {#if effect.type !== "v2EndIndent" && effect.type !== "v2Else"}
+                                    {#if canMoveRows && effect.type !== "v2EndIndent" && effect.type !== "v2Else"}
                                         <div
                                             class="w-8 h-full flex items-center justify-center cursor-move opacity-30 hover:opacity-70 transition-opacity"
                                             draggable={!isMobileScreen}

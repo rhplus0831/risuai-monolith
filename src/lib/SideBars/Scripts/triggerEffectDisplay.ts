@@ -5,6 +5,22 @@
 import { language } from "src/lang";
 import type { triggerEffect, triggerEffectV2 } from "../../../../shared/triggers.ts";
 
+/** Older lists can contain invalid rows. Keep unknown string types for forward compatibility. */
+export function hasEffectType(effect: unknown): effect is { type: string; indent?: unknown } {
+    return (
+        effect !== null &&
+        typeof effect === "object" &&
+        "type" in effect &&
+        typeof effect.type === "string" &&
+        effect.type !== ""
+    );
+}
+
+export function effectDisplayIndent(indent: unknown): number {
+    const n = typeof indent === "string" ? Number(indent) : indent;
+    return typeof n === "number" && Number.isFinite(n) ? n : 0;
+}
+
 function escapeDisplayValue(value: any) {
     if (value === undefined || value === null || typeof value === "number" || typeof value === "boolean") {
         return value;
@@ -18,13 +34,12 @@ function escapeDisplayValue(value: any) {
 }
 
 export function formatEffectDisplay(effect: triggerEffect, supported: boolean): string {
-    const type = effect.type;
-
-    if (!supported) {
+    if (!supported || !hasEffectType(effect)) {
         return `<span class="text-red-500">${language.triggerDesc.v2UnsupportedTriggerDesc}</span>`;
     }
 
-    const indent = Number((effect as triggerEffectV2).indent) || 0;
+    const type = effect.type;
+    const indent = effectDisplayIndent((effect as triggerEffectV2).indent);
     const txt = ((language.triggerDesc[type + "Desc"] as string) || escapeDisplayValue(type)).replace(
         /{{(.+?)}}/g,
         (match, p1) => {

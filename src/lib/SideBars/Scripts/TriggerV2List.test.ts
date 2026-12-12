@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { reactiveProps } from "src/lib/UI/tests/reactiveProps.svelte";
 
@@ -7,6 +7,7 @@ vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globa
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { language } from "src/lang";
+import { alertError } from "src/ts/alert";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import type { triggerscript } from "../../../../shared/triggers.ts";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -18,6 +19,7 @@ afterEach(async () => {
     await unmount(instance);
     target.remove();
     for (const draft of [...editorDrafts.records]) discardEditorDraft(draft.id);
+    vi.restoreAllMocks();
     vi.useRealTimers();
 });
 const button = (text: string) =>
@@ -44,6 +46,94 @@ function openTriggerEditor(...triggers: triggerscript[]) {
     click(button(language.edit)!);
     return props;
 }
+
+async function uploadTriggers(rows: unknown[]) {
+    let picker: HTMLInputElement;
+    vi.spyOn(HTMLInputElement.prototype, "click").mockImplementationOnce(function (this: HTMLInputElement) {
+        picker = this;
+    });
+    click(document.querySelector<HTMLButtonElement>("button:has(.lucide-upload)")!);
+    Object.defineProperty(picker!, "files", { value: [new File([JSON.stringify(rows)], "triggers.json")] });
+    picker!.dispatchEvent(new Event("change"));
+    await tick();
+    flushSync();
+}
+
+it.each([
+    ["null", null],
+    ["missing type", { indent: 0 }],
+    ["numeric type", { type: 5, indent: 0 }],
+    ["non-numeric indentation", { type: "v2EndIndent", indent: "invalid" }],
+] as const)("refuses the whole trigger upload for an effect with %s", async (_, invalid) => {
+    const existing = { comment: "Existing", type: "manual", conditions: [], effect: [] } satisfies triggerscript;
+    const props = openTriggerEditor(existing);
+    vi.mocked(alertError).mockClear();
+    await uploadTriggers([
+        { ...existing, comment: "Valid" },
+        { ...existing, comment: "Invalid", effect: [invalid] },
+    ]);
+    expect(props.value.slice(1)).toEqual([existing]);
+    expect(alertError).toHaveBeenCalledWith(language.errors.noData);
+});
+
+it("loads well-formed effects, keeps unknown names, and preserves the closing row's indentation", async () => {
+    const props = openTriggerEditor({ comment: "Existing", type: "manual", conditions: [], effect: [] });
+    const uploaded = {
+        comment: "Imported",
+        type: "manual",
+        conditions: [],
+        effect: [
+            { type: "v2Loop", indent: 0 },
+            { type: "futureEffect", indent: 1 },
+            { type: "v2EndIndent", indent: 1, endOfLoop: true },
+        ],
+    };
+    await uploadTriggers([uploaded]);
+    expect(props.value[2]).toEqual(uploaded);
+    click(button("Imported")!);
+    const rows = document.querySelectorAll<HTMLButtonElement>("button.text-purple-500");
+    expect(rows[1].textContent).toContain("futureEffect");
+    expect(rows[2].querySelector("div")!.style.marginLeft).toBe("1rem");
+});
+
+it("uses zero spacing for a stored closing row with a malformed indent without rewriting it", () => {
+    const effect = { type: "v2EndIndent", indent: "invalid" };
+    const props = openTriggerEditor({
+        comment: "Old",
+        type: "manual",
+        conditions: [],
+        effect: [effect] as unknown as triggerscript["effect"],
+    });
+    const row = document.querySelector<HTMLElement>("button.text-purple-500 div")!;
+    expect(row.style.marginLeft).toBe("0rem");
+    expect(props.value[1].effect).toEqual([effect]);
+});
+
+it.each([null, { indent: 1 }, { type: 5, indent: 1 }])(
+    "keeps a malformed stored row %j removable inside a block",
+    (invalid) => {
+        const effects = [
+            { type: "v2Loop", indent: 0 },
+            invalid,
+            { type: "v2Comment", value: "Note", indent: 1 },
+            { type: "v2EndIndent", indent: 1, endOfLoop: true },
+        ];
+        const props = openTriggerEditor({
+            comment: "Old",
+            type: "manual",
+            conditions: [],
+            effect: effects as triggerscript["effect"],
+        });
+        const row = document.querySelectorAll<HTMLButtonElement>("button.text-purple-500")[1];
+        expect(row.textContent).toContain(language.triggerDesc.v2UnsupportedTriggerDesc);
+        expect(props.value[1].effect).toEqual(effects);
+        row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        flushSync();
+        expect(button(language.copy)).toBeUndefined();
+        click(button(language.remove)!);
+        expect(props.value[1].effect).toEqual([effects[0], effects[2], effects[3]]);
+    },
+);
 
 it("requires a named Run Trigger target and saves the selected name verbatim", () => {
     const props = openTriggerEditor(

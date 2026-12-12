@@ -10,6 +10,11 @@ function parseSummary(html: string) {
 }
 
 describe("formatEffectDisplay", () => {
+    it.each([null, {}, { type: 5 }])("labels an invalid stored effect %j as unsupported", (row) => {
+        const html = formatEffectDisplay(row as unknown as triggerEffect, true);
+        expect(parseSummary(html).textContent).toBe(language.triggerDesc.v2UnsupportedTriggerDesc);
+    });
+
     it("renders stored markup and ampersands as literal text", () => {
         const value = `<img src=x onerror=alert(1)> &lt;b&gt; & "double" 'single'`;
         // Imported fields can contain values outside their declared unions.
