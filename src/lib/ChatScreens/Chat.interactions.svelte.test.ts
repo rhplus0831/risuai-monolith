@@ -1333,7 +1333,20 @@ describe("actions from a historical message window", () => {
     }
 
     it("expands a bookmark and the full list during a local stream without replacing the window", async () => {
-        const { chat, resolve, read } = await windowedChat(["message"]);
+        const { chat, resolve, read } = await windowedChat(["message", "tail"]);
+        const detached = "A bookmarked reply beyond this window: {{chatindex}}";
+        read.mockResolvedValueOnce({
+            epoch: "epoch",
+            items: [],
+            chatRows: [
+                {
+                    characterId: ref.chaId,
+                    id: ref.chatId,
+                    revision: chat.heldChatRevision(ref)!,
+                    rows: [{ id: "tail", after: "after", message: { chatId: "tail", role: "char", data: detached } }],
+                },
+            ],
+        });
         expect(
             chat.applyServerGeneration(ref, {
                 jobId: "bookmark-job",
@@ -1353,9 +1366,12 @@ describe("actions from a historical message window", () => {
             click(element, button);
             await settle();
             click(element, `button[title="${language.expandAll}"]`);
-            await settle(10);
+            await settle(1000);
             expect(element.querySelector(".chattext")?.textContent).toContain("Saved 1");
-            expect(read).toHaveBeenCalledTimes(1);
+            expect(element.textContent).not.toContain("beyond this window: -1");
+            expect(element.textContent).toContain(detached);
+            expect(read).toHaveBeenCalledTimes(2);
+            expect(read.mock.calls[1][1]?.chatRows?.[0].messageIds).toEqual(["tail"]);
         } finally {
             await unmount(list);
             chat.endServerJob("bookmark-job");

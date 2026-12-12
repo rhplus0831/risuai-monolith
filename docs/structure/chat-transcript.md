@@ -86,7 +86,8 @@
   message, or this message and every later one. Before `removeMessages`, both paths recheck the row target, the chat
   owner, the message, locks, and `isChatBusy`.
 - Disable Message and Cut Messages for AI patch the held row by ID. During a local reply stream, bookmark previews use
-  their held rows and leave the window in place.
+  their held rows and leave the window in place. An expanded bookmark outside the window shows plain text until its
+  position is known, so CBS and row actions always have a valid message index.
 - Branching pins and loads the full source before copying through the target message. If this tab is streaming into a
   window, the branch uses a detached read so the source keeps its live text. It refuses unsaved changes or an older
   copy. SupaMemory and legacy HypaMemory resume at a message ID. The branch keeps only cursors through the cut,

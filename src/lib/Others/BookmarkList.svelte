@@ -241,26 +241,32 @@
 
                         {#if expandAll || expandedBookmarks.has(msg.chatId)}
                             <div class="p-1 border-t border-darkborderc">
-                                <Chat
-                                    chatRef={msg.chatRef}
-                                    bookmarkMessageId={msg.chatId}
-                                    streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
-                                    idx={msg.originalIndex}
-                                    absoluteChatIndex={msg.originalIndex < 0
-                                        ? undefined
-                                        : (chatWindow(msg.chatRef)?.startIndex ?? 0) + msg.originalIndex}
-                                    message={msg.message.data}
-                                    name={msg.message.role === "user" ? getUserName() : currentCharacter.name}
-                                    img={msg.message.role === "user"
-                                        ? getCharImage(getUserIcon(), "css", avatarThumb)
-                                        : getCharImage(currentCharacter.image, "css", avatarThumb)}
-                                    role={msg.message.role}
-                                    messageGenerationInfo={msg.message.generationInfo}
-                                    rerollIcon={false}
-                                    largePortrait={currentCharacter.largePortrait}
-                                    character={simpleChar}
-                                    isLastMemory={false}
-                                />
+                                {#if msg.originalIndex < 0}
+                                    <!-- A detached preview has no transcript position for CBS or row actions. -->
+                                    <div class="p-2 text-textcolor whitespace-pre-wrap break-words">
+                                        {msg.message.data}
+                                    </div>
+                                {:else}
+                                    <Chat
+                                        chatRef={msg.chatRef}
+                                        bookmarkMessageId={msg.chatId}
+                                        streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
+                                        idx={msg.originalIndex}
+                                        absoluteChatIndex={(chatWindow(msg.chatRef)?.startIndex ?? 0) +
+                                            msg.originalIndex}
+                                        message={msg.message.data}
+                                        name={msg.message.role === "user" ? getUserName() : currentCharacter.name}
+                                        img={msg.message.role === "user"
+                                            ? getCharImage(getUserIcon(), "css", avatarThumb)
+                                            : getCharImage(currentCharacter.image, "css", avatarThumb)}
+                                        role={msg.message.role}
+                                        messageGenerationInfo={msg.message.generationInfo}
+                                        rerollIcon={false}
+                                        largePortrait={currentCharacter.largePortrait}
+                                        character={simpleChar}
+                                        isLastMemory={false}
+                                    />
+                                {/if}
                             </div>
                         {/if}
                     </div>
