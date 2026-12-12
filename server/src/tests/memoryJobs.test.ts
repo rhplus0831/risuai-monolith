@@ -2,7 +2,6 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { sleep } from "./testSupport.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { messageSourceHash } from "../data/memoryStore.ts";
@@ -491,13 +490,15 @@ describe("HypaV3", () => {
             await patchSettings({ hypaV3: true });
             const chaId = await seedCharacter();
             const rowsBefore = cacheRows();
+            let abortRequest: ReturnType<typeof api> | undefined;
             state.holdSummary = async () => {
-                await api(`/api/generations/${currentJobId}?clientId=tab`, { method: "DELETE" });
+                abortRequest = api(`/api/generations/${currentJobId}?clientId=tab`, { method: "DELETE" });
+                await abortRequest;
             };
             const { terminal } = await job("send", chaId, { input: "Hello", userMessageId: "u1" });
             expect(terminal?.type, JSON.stringify(terminal)).toBe("error");
             expect((terminal as any).message).toMatch(/abort/i);
-            await sleep(300);
+            expect(await abortRequest).toMatchObject({ status: 200, body: { aborted: true } });
             expect(summaries()).toHaveLength(1);
             expect(mains()).toHaveLength(0);
             expect(embedCalls).toHaveLength(0);
@@ -1068,13 +1069,15 @@ describe("the no-memory trim question", () => {
             expect(chat.data.message.at(-1).data).toBe("Hi");
             expect((await readCharacter(invalid)).data.supaMemory).toBe(false);
             const aborted = await seedCharacter({ extra: { supaMemory: false } });
+            let abortRequest: ReturnType<typeof api> | undefined;
             const cancelled = await job(
                 "send",
                 aborted,
                 { input: "Hi", userMessageId: "u1" },
                 {
                     answer: async () => {
-                        await api(`/api/generations/${currentJobId}?clientId=tab`, { method: "DELETE" });
+                        abortRequest = api(`/api/generations/${currentJobId}?clientId=tab`, { method: "DELETE" });
+                        await abortRequest;
                         return NO_ANSWER;
                     },
                 },
@@ -1082,7 +1085,7 @@ describe("the no-memory trim question", () => {
             expect(cancelled.terminal?.type, JSON.stringify(cancelled.terminal)).toBe("error");
             expect((cancelled.terminal as any).message).toMatch(/abort/i);
             expect(questions(cancelled.events)).toHaveLength(1);
-            await sleep(300);
+            expect(await abortRequest).toMatchObject({ status: 200, body: { aborted: true } });
             expect(mains()).toHaveLength(0);
             chat = await readChat(aborted);
             expect([chat.data.lastMemory, chat.data.memoryTrimAck]).toEqual([undefined, undefined]);

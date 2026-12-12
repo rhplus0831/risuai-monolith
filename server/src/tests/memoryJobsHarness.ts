@@ -449,7 +449,7 @@ export async function job(
     options: {
         command?: Record<string, unknown>;
         observeStages?: boolean;
-        onEvent?: (event: any) => void;
+        onEvent?: (event: any) => void | Promise<void>;
         answer?: (event: any) => unknown | Promise<unknown>;
         hooks?: Record<string, unknown>;
         answerCallback?: (event: any) => Record<string, unknown> | Promise<Record<string, unknown>>;
@@ -460,7 +460,7 @@ export async function job(
     const ownerAttached = new Promise<void>((resolve) => {
         opened = resolve;
     });
-    const workers = server.context.scriptWorkers;
+    const { scriptWorkers: workers, generationJobs } = server.context;
     const runScripts = workers.runScripts.bind(workers);
     // When observing stages, the fixture's input regex reaches this worker while preparing, before
     // assembly can enter memory. Attach then replays preparing and sees later stages live.
@@ -476,65 +476,85 @@ export async function job(
             workerHold.mockRestore();
         });
     }
-    const created = await api("/api/generations", {
-        method: "POST",
-        body: JSON.stringify({
-            kind,
-            clientId: "tab",
-            ...(options.command ? { command: options.command } : {}),
-            ...(options.hooks ? { hooks: options.hooks } : {}),
-            context: {
-                characterId: chaId,
-                chatId: "k",
-                presetId,
-                modelPresetId,
-                personaId,
-                selectedPersonaId: personaId,
-                input: "",
-                chatRevision: chat.revision,
-                ...extra,
-            },
-        }),
-    });
-    if (created.status !== 200) {
-        opened();
-        return { ...created, events: [], terminal: undefined };
-    }
-    currentJobId = created.body.jobId as string;
-    const url =
-        `${base.replace("http", "ws")}/api/generations/${currentJobId}/ws` +
-        `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab&attach=${++attach}`;
-    const ws = new WebSocket(url);
-    ws.onopen = opened;
-    ws.onerror = opened;
+    let socket: WebSocket | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let jobId: string | undefined;
     const events: any[] = [];
-    await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 55_000);
-        ws.onmessage = async (message) => {
-            const event = JSON.parse(String(message.data));
-            if (event.type === "ping") {
-                return;
+    try {
+        const created = await api("/api/generations", {
+            method: "POST",
+            body: JSON.stringify({
+                kind,
+                clientId: "tab",
+                ...(options.command ? { command: options.command } : {}),
+                ...(options.hooks ? { hooks: options.hooks } : {}),
+                context: {
+                    characterId: chaId,
+                    chatId: "k",
+                    presetId,
+                    modelPresetId,
+                    personaId,
+                    selectedPersonaId: personaId,
+                    input: "",
+                    chatRevision: chat.revision,
+                    ...extra,
+                },
+            }),
+        });
+        if (created.status !== 200) {
+            return { ...created, events: [], terminal: undefined };
+        }
+        jobId = created.body.jobId as string;
+        currentJobId = jobId;
+        const url =
+            `${base.replace("http", "ws")}/api/generations/${jobId}/ws` +
+            `?risu-auth=${encodeURIComponent(await signer.jwt())}&clientId=tab&attach=${++attach}`;
+        const ws = new WebSocket(url);
+        socket = ws;
+        const terminal = await new Promise<GenerationTerminalEvent>((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error("Timed out waiting for the generation terminal")), 55_000);
+            ws.onopen = opened;
+            ws.onerror = () => reject(new Error("Generation owner socket failed"));
+            ws.onclose = () => reject(new Error("Generation owner socket closed before the terminal"));
+            // Process frames in order so a terminal cannot hide an earlier callback rejection.
+            let received = Promise.resolve();
+            ws.onmessage = (message) => {
+                received = received.then(async () => {
+                    const event = JSON.parse(String(message.data));
+                    if (event.type === "ping") return;
+                    events.push(event);
+                    await options.onEvent?.(event);
+                    if (event.type === "done" || event.type === "error") {
+                        resolve(event);
+                    } else if (event.type === "question" && options.answer) {
+                        const value = await options.answer(event);
+                        if (value !== NO_ANSWER) {
+                            ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
+                        }
+                    } else if (event.type === "callback" && options.answerCallback) {
+                        const answer = await options.answerCallback(event);
+                        ws.send(JSON.stringify({ type: "answer", id: event.id, ...answer }));
+                    }
+                });
+                void received.catch(reject);
+            };
+        });
+        return { ...created, events, terminal };
+    } catch (error) {
+        // Cancel unanswered requests and free the tab's callback lane even under a frozen clock.
+        if (jobId) {
+            generationJobs.abort(jobId, "tab");
+            for (const event of events) {
+                if (event.type === "callback") generationJobs.callbackDrained(jobId, "tab", event.id);
             }
-            events.push(event);
-            options.onEvent?.(event);
-            if (event.type === "done" || event.type === "error") {
-                clearTimeout(timer);
-                resolve();
-            }
-            if (event.type === "question" && options.answer) {
-                const value = await options.answer(event);
-                if (value !== NO_ANSWER) {
-                    ws.send(JSON.stringify({ type: "answer", id: event.id, outcome: "answered", value }));
-                }
-            }
-            if (event.type === "callback" && options.answerCallback) {
-                ws.send(JSON.stringify({ type: "answer", id: event.id, ...(await options.answerCallback(event)) }));
-            }
-        };
-    });
-    ws.close();
-    workerHold?.mockRestore();
-    return { ...created, events, terminal: events.find((event) => event.type === "done" || event.type === "error") };
+        }
+        throw error;
+    } finally {
+        clearTimeout(timer);
+        opened();
+        workerHold?.mockRestore();
+        socket?.close();
+    }
 }
 export const summaries = () => upstream.filter((entry) => entry.summary);
 export const mains = () => upstream.filter((entry) => !entry.summary);
