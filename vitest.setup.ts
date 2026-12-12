@@ -243,4 +243,5 @@ async function installTestNetworkGuard() {
 // Suppress warning
 vi.mock(import("katex"), () => ({}));
 
-vi.stubGlobal("safeStructuredClone", (v: unknown) => JSON.parse(JSON.stringify(v)));
+// Keep this file-wide default when a fixture removes its own stubs with vi.unstubAllGlobals().
+globalThis.safeStructuredClone = (value) => (value === undefined ? value : JSON.parse(JSON.stringify(value)));

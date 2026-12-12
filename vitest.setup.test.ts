@@ -1,5 +1,15 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import DOMPurify from "dompurify";
+
+it("keeps the shared clone available after a fixture restores its globals", () => {
+    vi.stubGlobal("safeStructuredClone", () => null);
+    vi.unstubAllGlobals();
+    expect(safeStructuredClone(undefined)).toBeUndefined();
+    const original = { messages: ["hello"] };
+    const copy = safeStructuredClone(original);
+    expect(copy).toEqual(original);
+    expect(copy.messages).not.toBe(original.messages);
+});
 
 // Pins the contract of the happy-dom `Node.prototype.nodeName` shim in vitest.setup.ts. DOMPurify
 // reads node names through the prototype getter, not through `node.nodeName`, so every assertion
