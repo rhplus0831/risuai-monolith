@@ -66,9 +66,8 @@ ties rounds together.
 - `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits`, `findEventHits` and
   `findFactHits` for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision
   change. Text search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current
-  transcript position and the newest threads and facts by storage order. Page lookup caps each kind separately. Its `more` flag
-  reports only omitted events.
-  [Pages and Timeline](panel.md#pages-timeline-and-threads)
+  transcript position and the newest threads and facts by storage order. Page lookup caps each kind separately. Its
+  `more` flag reports only omitted events. [Pages and Timeline](panel.md#pages-timeline-and-threads)
 
 - A round reads the revision alone and lists only its kinds: `/runs`, `/threads`, `/facts` and windowed event reads by
   `seq` cursor (`readKindPage`), the others by position. The byte budget is `RouteLimits.memoryPackageRoundBytes` in
