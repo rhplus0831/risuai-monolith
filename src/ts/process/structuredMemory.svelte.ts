@@ -2252,8 +2252,8 @@ export type StructuredMemoryFindResult = { hits: StructuredMemoryFindHit[]; more
  * Bounded hits at one revision; a changed round restarts with no hits or truncation state kept. A text
  * search stops at the cap. A page lookup reads every round, because the list is in storage order and
  * its cap must drop the oldest events, not the newest: it answers the newest `MEMORY_FIND_HITS_MAX`
- * events by `sourceIndex`, newest first with unknown positions last, then the newest that many threads
- * in storage order. `more` says a text search or a lookup's events were cut.
+ * events by `sourceIndex`, newest first with unknown positions last, then threads and facts, each capped
+ * separately at the newest in storage order. `more` says a text search or a lookup's events were cut.
  */
 export function findStructuredMemory(
     ref: ChatRef,
@@ -2285,9 +2285,7 @@ export function findStructuredMemory(
             const events = hits
                 .filter((hit) => hit.kind === "event")
                 .sort((a, b) => (b.sourceIndex ?? -Infinity) - (a.sourceIndex ?? -Infinity));
-            more =
-                events.length > MEMORY_FIND_HITS_MAX ||
-                hits.filter((hit) => hit.kind === "fact").length > MEMORY_FIND_HITS_MAX;
+            more = events.length > MEMORY_FIND_HITS_MAX;
             hits = [
                 ...events.slice(0, MEMORY_FIND_HITS_MAX),
                 ...hits.filter((hit) => hit.kind === "thread").slice(-MEMORY_FIND_HITS_MAX),

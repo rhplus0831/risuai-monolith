@@ -1479,6 +1479,23 @@ it("reads every round of a page lookup and keeps its newest 200 events, then its
     ]);
 });
 
+it("caps a page lookup's fact hits without reporting missing events", async () => {
+    const event = { kind: "event", id: "e", title: "Arrived", sourceIndex: 0 };
+    const facts = Array.from({ length: 201 }, (_, i) => ({
+        kind: "fact",
+        id: `fact-${i}`,
+        fact: "Lives at the port",
+        subjectPageId: "p",
+        visibility: "common",
+        holders: [],
+    }));
+    authFetch.mockResolvedValueOnce(Response.json({ revision: "r", hits: [event, ...facts], next: null }));
+    const result = await findStructuredMemory(ref, { page: "p" });
+    if (result.outcome !== "ok") throw new Error(JSON.stringify(result));
+    expect(result.value.hits.map(({ id }) => id)).toEqual([event.id, ...facts.slice(1).map(({ id }) => id)]);
+    expect(result.value.more).toBe(false);
+});
+
 it.each(["coverage", "log"])(
     "restarts the %s read from nothing and exports only the successful revision",
     async (kind) => {
