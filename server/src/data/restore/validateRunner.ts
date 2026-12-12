@@ -1,7 +1,7 @@
 import { type ResourceLimits, Worker } from "node:worker_threads";
 import type { ResourceKindRegistry } from "../kinds.ts";
 import { ResourceValidationError } from "../resourceStore.ts";
-import { type RestoreProgress, type StagedFileReport, stageValidatedSnapshot } from "./stageValidatedSnapshot.ts";
+import { type StagedFileReport, stageValidatedSnapshot } from "./stageValidatedSnapshot.ts";
 import type { RestoreWorkerData, RestoreWorkerMessage } from "./validateWorker.ts";
 
 /**
@@ -24,7 +24,6 @@ export type RestoreInput = { source: string; output: string };
 export type RestoreRunOptions = {
     /** Aborting it terminates the worker; the run then rejects with the signal's reason. */
     signal: AbortSignal;
-    onProgress: RestoreProgress;
 };
 
 /** What the backup routes stage a snapshot with: the worker by default, an in-process call for other kinds. */
@@ -32,8 +31,7 @@ export type RestoreRunner = (input: RestoreInput, options: RestoreRunOptions) =>
 
 /** Stages on the calling thread, with `kinds`: what a store with its own kinds needs, the worker has only the defaults. */
 export function inProcessRestoreRunner(kinds: ResourceKindRegistry): RestoreRunner {
-    return ({ source, output }, { signal, onProgress }) =>
-        stageValidatedSnapshot(source, output, kinds, onProgress, signal);
+    return ({ source, output }, { signal }) => stageValidatedSnapshot(source, output, kinds, undefined, signal);
 }
 
 /** The default runner: a new worker per restore, its old generation limited to `heapMb`. */
@@ -60,7 +58,7 @@ export function runRestoreWorker(
         onHeld?: () => void;
     },
 ): Promise<StagedFileReport> {
-    const { signal, onProgress } = options;
+    const { signal } = options;
     return new Promise((resolve, reject) => {
         if (signal.aborted) {
             reject(signal.reason);
@@ -97,9 +95,6 @@ export function runRestoreWorker(
             switch (message.type) {
                 case "held":
                     options.onHeld?.();
-                    break;
-                case "progress":
-                    onProgress(message.done, message.total);
                     break;
                 case "done":
                     settle({ report: message.report });

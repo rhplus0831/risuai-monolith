@@ -130,7 +130,7 @@ it("answers worker OOM with 400 naming RISU_RESTORE_HEAP_MB and removes staging 
     const output = path.join(tmp(s), "roomy.sqlite");
     const report = await workerRestoreRunner(256)(
         { source: snapshot.file, output },
-        { signal: new AbortController().signal, onProgress: () => {} },
+        { signal: new AbortController().signal },
     );
     expect(report.size).toBeGreaterThan(0);
     await fs.rm(output);

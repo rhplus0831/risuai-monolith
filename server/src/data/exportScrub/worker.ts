@@ -4,7 +4,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { selectPartialBackupAssets } from "../../../../shared/backups.ts";
 import { secretPaths, writeSecret } from "../../../../shared/llmSecrets.ts";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
-import { isAssetStorageKey } from "../../routes/storage.ts";
+import { isAssetStorageKey } from "../storageKey.ts";
 import { collectAssetReferences } from "../upstream/assetReferences.ts";
 import type { ExportScrubInput, ExportScrubResult } from "./runner.ts";
 

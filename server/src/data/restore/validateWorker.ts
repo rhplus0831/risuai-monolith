@@ -6,8 +6,7 @@ import type { RestoreInput } from "./validateRunner.ts";
 
 /**
  * The restore worker: one `worker_threads` thread per restore, started by `validateRunner.ts` under a
- * heap limit. It runs `stageValidatedSnapshot` over the default kinds and posts what the route needs,
- * never a row: progress, then one report or one error.
+ * heap limit. It runs `stageValidatedSnapshot` over the default kinds and posts one report or one error.
  */
 export type RestoreWorkerData = {
     input: RestoreInput;
@@ -20,7 +19,6 @@ export type RestoreWorkerData = {
 
 export type RestoreWorkerMessage =
     | { type: "held" }
-    | { type: "progress"; done: number; total: number }
     | { type: "done"; report: StagedFileReport }
     /** `known`: a refusal of the file (its message is for the user); otherwise an unexpected failure. */
     | { type: "error"; message: string; known: boolean };
@@ -34,12 +32,7 @@ if (latch) {
     Atomics.wait(latch, 0, 0);
 }
 try {
-    const report = await stageValidatedSnapshot(
-        input.source,
-        input.output,
-        createKindRegistry(DEFAULT_RESOURCE_KINDS),
-        (done, total) => post({ type: "progress", done, total }),
-    );
+    const report = await stageValidatedSnapshot(input.source, input.output, createKindRegistry(DEFAULT_RESOURCE_KINDS));
     post({ type: "done", report });
 } catch (error) {
     post({

@@ -257,10 +257,7 @@ export function registerBackupRoutes(
                 );
             }
             const stagedFile = path.join(staging, STAGED_STORE_FILE);
-            const stagedReport = await restoreRunner(
-                { source, output: stagedFile },
-                { signal: restoreSignal, onProgress: () => {} },
-            );
+            const stagedReport = await restoreRunner({ source, output: stagedFile }, { signal: restoreSignal });
             await verifyStagedFile(stagedFile, stagedReport, restoreSignal);
             const omittedRebuilds = omittedStagedRebuilds(stagedFile);
             restoreSignal.throwIfAborted();
@@ -549,10 +546,7 @@ export function registerBackupRoutes(
             await copyRecordToFile(handle, plan.database, databaseFile);
             const stagedFile = path.join(staging, STAGED_STORE_FILE);
             const stagedReport = await restoreQueue.run(() =>
-                restoreRunner(
-                    { source: databaseFile, output: stagedFile },
-                    { signal: NEVER_ABORTED, onProgress: () => {} },
-                ),
+                restoreRunner({ source: databaseFile, output: stagedFile }, { signal: NEVER_ABORTED }),
             );
             await verifyStagedFile(stagedFile, stagedReport);
             const omittedRebuilds = omittedStagedRebuilds(stagedFile);
