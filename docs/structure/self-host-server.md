@@ -262,7 +262,8 @@ message search, and the route module for its cap.
 - Finish reading a capped request before returning a response stream. `limitedBody` can check only the declared length
   when a route skips the body. See [snapshot restore](server-backups.md#limitations) for a route that skips it.
 - For partial batch writes and overflow handling, see the `registerStorageRoutes` module header. Batch storage and
-  [backup imports](server-backups.md#backup-routes) have different limits.
+  [backup imports](server-backups.md#backup-routes) have different limits. Batch writes reserve each record in full and
+  recheck disk space before writing beyond each 4 MiB interval.
 - Credential `PUT` requests to `/api/llm-secrets/*` and `/api/secrets/*` cap JSON at 128 KiB after authentication.
 
 ### Proxying

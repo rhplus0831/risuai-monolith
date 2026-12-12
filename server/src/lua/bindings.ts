@@ -339,9 +339,9 @@ function sha256Hex(bytes: Uint8Array): string {
 }
 
 /** The client's `mediaKey`: `assets/inlay_<sha256>.<ext>`. */
-function mediaKey(bytes: Uint8Array, ext: string): string {
+function mediaKey(hashHex: string, ext: string): string {
     const safeExt = ext.replace(/[^A-Za-z0-9]/g, "").slice(0, 16) || "bin";
-    return `assets/inlay_${sha256Hex(bytes)}.${safeExt}`;
+    return `assets/inlay_${hashHex}.${safeExt}`;
 }
 
 /** The client's `mimeOf` of an inlay. */
@@ -1282,10 +1282,11 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                         setAsset: async (asset) => {
                             const base64 = asset.data.slice(asset.data.indexOf(",") + 1);
                             const bytes = new Uint8Array(Buffer.from(base64, "base64"));
-                            const key = mediaKey(bytes, asset.ext);
+                            const hashHex = sha256Hex(bytes);
+                            const key = mediaKey(hashHex, asset.ext);
                             fence(ctx);
                             // The bytes are content-addressed: a file written as the job ends is inert.
-                            await writeStorageFile(deps.savePath, key, bytes);
+                            await writeStorageFile(deps.savePath, key, bytes, hashHex);
                             writeInlay(
                                 asset.id,
                                 { name: asset.name, ext: asset.ext, type: "audio", asset: key, size: bytes.byteLength },

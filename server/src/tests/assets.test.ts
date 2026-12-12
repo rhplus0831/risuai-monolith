@@ -26,10 +26,11 @@ import {
 
 let s: ResourceTestClient;
 let free: number;
+const statfs = vi.fn(async () => diskWithFree(free));
 beforeEach(async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     free = Number.MAX_SAFE_INTEGER;
-    s = await createResourceTestClient({ assetLifecycle: { statfs: async () => diskWithFree(free) } });
+    s = await createResourceTestClient({ assetLifecycle: { statfs } });
 });
 afterEach(async () => {
     await s?.close();
@@ -204,6 +205,35 @@ describe("batch asset routes", () => {
             expect(Buffer.from(await response.arrayBuffer())).toEqual(expected);
             expect(readFileSync(file(key.slice("assets/".length)))).toEqual(expected);
         }
+        expect(stagedFiles()).toEqual([]);
+    });
+
+    it("checks reserved batch space per 4 MiB even across small body chunks", async () => {
+        const bytes = Buffer.alloc(4 * 1024 ** 2 + 1, 7);
+        const batch = buildArchive([["assets/parts", bytes]]);
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (let i = 0; i < batch.length; i += 65536) controller.enqueue(batch.subarray(i, i + 65536));
+                controller.close();
+            },
+        });
+        statfs.mockClear();
+        expect((await writeBatch(body)).status).toBe(200);
+        expect(readFileSync(file("parts")).equals(bytes)).toBe(true);
+        expect(statfs).toHaveBeenCalledTimes(2);
+    });
+
+    it("rechecks space within a large batch chunk before continuing to write", async () => {
+        const interval = 4 * 1024 ** 2;
+        let stagedBytes = 0;
+        statfs.mockResolvedValueOnce(diskWithFree(free)).mockImplementationOnce(async () => {
+            stagedBytes = syncFs.statSync(path.join(s.savePath, ".tmp", stagedFiles()[0])).size;
+            return diskWithFree(0);
+        });
+        const response = await writeBatch(buildArchive([["assets/large", Buffer.alloc(interval + 1)]]));
+        expect(response.status).toBe(507);
+        expect(stagedBytes).toBe(interval);
+        expect(existsSync(file("large"))).toBe(false);
         expect(stagedFiles()).toEqual([]);
     });
 

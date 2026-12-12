@@ -1,4 +1,4 @@
-import { cleanupStaging, spool } from "../http/spool.ts";
+import { cleanupStaging, SPACE_CHECK_BYTES, spool } from "../http/spool.ts";
 import { createStagingBudget, type StagingBudget } from "../http/stagingBudget.ts";
 import { InsufficientStorageError } from "../http/diskSpace.ts";
 import { createHash, type Hash, randomUUID } from "node:crypto";
@@ -250,14 +250,6 @@ function* hashedChunks(bytes: Uint8Array, hash: Hash): Generator<Uint8Array> {
         const chunk = bytes.subarray(offset, offset + 1024 * 1024);
         hash.update(chunk);
         yield chunk;
-    }
-}
-
-/** Writes every byte of `bytes` at the handle's current position. */
-async function writeAll(out: FileHandle, bytes: Uint8Array): Promise<void> {
-    let done = 0;
-    while (done < bytes.byteLength) {
-        done += (await out.write(bytes, done, bytes.byteLength - done)).bytesWritten;
     }
 }
 
@@ -862,6 +854,7 @@ export function registerStorageRoutes(
             expectedHex: string | null;
             hash: Hash | null;
             reservation: ReturnType<StagingBudget["create"]>;
+            writeAllowance: number;
         } | null = null;
         /** The first failure: the answer, or the error that becomes a 500, once the body is read. */
         let failure: { response: Response } | { error: unknown } | null = null;
@@ -904,6 +897,7 @@ export function registerStorageRoutes(
                     file,
                     out,
                     reservation,
+                    writeAllowance: SPACE_CHECK_BYTES,
                     expectedHex,
                     hash: expectedHex === null ? null : createHash("sha256"),
                 };
@@ -911,10 +905,24 @@ export function registerStorageRoutes(
             }
             const current = staged!;
             if (event.type === "data") {
-                await current.reservation.reserve(0, c.req.raw.signal);
+                // The header reserved the entire record. Recheck disk space at the same byte
+                // boundaries as spool, independent of how the request was chunked.
+                const signal = c.req.raw.signal;
+                signal.throwIfAborted();
                 current.hash?.update(event.bytes);
-                await writeAll(current.out, event.bytes);
-                current.reservation.written(event.bytes.byteLength);
+                let offset = 0;
+                while (offset < event.bytes.byteLength) {
+                    if (current.writeAllowance === 0) {
+                        await current.reservation.reserve(0, signal);
+                        current.writeAllowance = SPACE_CHECK_BYTES;
+                    }
+                    signal.throwIfAborted();
+                    const length = Math.min(event.bytes.byteLength - offset, current.writeAllowance);
+                    const { bytesWritten } = await current.out.write(event.bytes, offset, length);
+                    current.reservation.written(bytesWritten);
+                    current.writeAllowance -= bytesWritten;
+                    offset += bytesWritten;
+                }
                 return null;
             }
             const stat = current.hash ? await current.out.stat({ bigint: true }) : null;

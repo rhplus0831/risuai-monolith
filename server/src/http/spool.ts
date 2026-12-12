@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
+export const SPACE_CHECK_BYTES = 4 * 1024 * 1024;
 
 /**
  * Upload bodies spooled to disk and streamed answers, for the routes that take a whole file as the
