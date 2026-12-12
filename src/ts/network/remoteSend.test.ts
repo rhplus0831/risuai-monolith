@@ -662,7 +662,7 @@ it("keeps an uncertain frame uncertain when its status read or a later frame say
     expect(stubs.local).not.toHaveBeenCalled();
 });
 
-it("settles frame-only outcomes directly with zero status GETs and coalesces concurrent done reads", async () => {
+it("settles frame-only outcomes directly, backs off polling on a current feed and coalesces done reads", async () => {
     for (const outcome of ["expired", "refused", "forgotten", "cancelled"] as const) {
         clearCalls();
         remote.remoteSendFallback.set(false);
@@ -701,21 +701,32 @@ it("settles frame-only outcomes directly with zero status GETs and coalesces con
         });
         await drain();
         expect(feed.liveFeedCurrent()).toBe(true);
-        const statusReply = deferred<Response>();
-        statusAnswer = () => statusReply.promise;
         const sending = start();
         await drain();
-        expect(statusReads()).toHaveLength(0);
-        // Backed-off poll does not fire at a single pickup interval while the feed is current.
-        await vi.advanceTimersByTimeAsync(REMOTE_COMMAND_PICKUP_MS);
-        expect(statusReads()).toHaveLength(0);
+        const expectPoll = async (delay: number, count: number) => {
+            // Keep the feed current without sending command progress, which resets the backoff.
+            for (let at = 15_000; at < delay; at += 15_000) setTimeout(() => socket.frame({ type: "ping" }), at);
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            expect(feed.liveFeedCurrent()).toBe(true);
+            expect(statusReads()).toHaveLength(count - 1);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(statusReads()).toHaveLength(count);
+        };
+        await expectPoll(60_000, 1);
+        await expectPoll(120_000, 2);
+        await expectPoll(120_000, 3);
+        frame("running");
+        await expectPoll(60_000, 4);
+
+        const statusReply = deferred<Response>();
+        statusAnswer = () => statusReply.promise;
         frame("done");
         frame("done");
         await drain();
-        expect(statusReads()).toHaveLength(1);
+        expect(statusReads()).toHaveLength(5);
         statusReply.resolve(Response.json(state("done", success)));
         await ended(sending, true, endSuccess);
-        expect(statusReads()).toHaveLength(1);
+        expect(statusReads()).toHaveLength(5);
     } finally {
         stopFeed();
         vi.unstubAllGlobals();
