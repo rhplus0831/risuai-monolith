@@ -418,6 +418,7 @@ describe("the guest bridge's data copies", () => {
             const pending: Promise<SafeElement> = root.createElement('div');
             const element: SafeElement = await pending;
             await element.setAttribute('title', String(buffered.status));
+            const rects: DOMRect[] = await element.getClientRects();
         }`;
         const options: ts.CompilerOptions = {
             noEmit: true,

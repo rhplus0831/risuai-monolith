@@ -765,6 +765,21 @@ describe("v3 DOM listener targets and cleanup", () => {
         }
     });
 
+    it("returns client rectangles as a cloneable array in layout order", async () => {
+        const root = await (await makeApi()).getRootDocument();
+        const rects = [new DOMRect(0, 0, 20, 5), new DOMRect(0, 5, 10, 5)];
+        // Give the list a non-cloneable item method to model the browser's DOMRectList.
+        vi.spyOn(element, "getClientRects").mockReturnValue({
+            ...rects,
+            length: rects.length,
+            item: (index) => rects[index] ?? null,
+            [Symbol.iterator]: () => rects.values(),
+        });
+        const result = root.querySelector("#plugin-event-target").getClientRects();
+        expect(result).toStrictEqual(rects);
+        expect(() => structuredClone(result)).not.toThrow();
+    });
+
     async function listenToInput(input: HTMLInputElement) {
         input.id = "plugin-key-input";
         element.append(input);

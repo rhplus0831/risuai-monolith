@@ -127,6 +127,7 @@ import { hasPermissionGrant, revokePermissionGrants, StalePermissionListError } 
 import { hasher } from "src/ts/parser/parser.svelte";
 import { alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
+import { getFetchLogs } from "src/ts/globalApi.svelte";
 import { endJobChannel, handleChannelEvent } from "src/ts/network/jobChannel";
 import { requestChatData } from "src/ts/process/request/request";
 import * as resourceSync from "src/ts/storage/resourceSync.svelte";
@@ -232,6 +233,19 @@ describe("grants", () => {
         );
         expect(await api.getFetchLogs()).toHaveLength(1);
         expect(confirm).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the fetch log readable when one request has no absolute URL", async () => {
+        const { api } = await makeApi();
+        const common = { body: "", response: "", header: "", date: "", success: false };
+        vi.mocked(getFetchLogs).mockReturnValueOnce([
+            { ...common, url: "/relative?q=1", body: "first" },
+            { ...common, url: "https://example.com/path?q=2#section", response: "second", status: 200 },
+        ]);
+        expect(await api.getFetchLogs()).toEqual([
+            { url: "", body: "first", response: "", status: undefined },
+            { url: "https://example.com/path", body: "", response: "second", status: 200 },
+        ]);
     });
 
     it("caches a denial per permission and keeps asking for other permissions", async () => {

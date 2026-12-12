@@ -162,7 +162,9 @@ still belongs to that instance.
 
 Access this tab's recent logged requests with `getFetchLogs()`. It requires `fetchLogs` and resolves to
 `null` on denial. Entries expose `url` (origin and pathname only), `body`, `status`, and `response`.
-Streaming entries can contain a placeholder response.
+If a logged URL cannot be parsed as an absolute URL, the entry keeps its other fields and `url` is
+an empty string. A request without a body can have `body` set to `undefined`. Streaming entries
+can contain a placeholder response.
 
 ```javascript
 const logs = await Risuai.getFetchLogs();

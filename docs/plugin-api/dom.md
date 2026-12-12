@@ -174,10 +174,11 @@ const top = await element.clientTop();
 const left = await element.clientLeft();
 
 const rect = await element.getBoundingClientRect();
+const rects = await element.getClientRects();
 ```
 
-`getClientRects()` returns a host `DOMRectList`, which Chromium cannot clone across the iframe bridge.
-Use `getBoundingClientRect()` for the overall bounds.
+`getClientRects()` returns an array of `DOMRect` objects in layout order. Use
+`getBoundingClientRect()` for the overall bounds.
 
 ### Event Listeners
 

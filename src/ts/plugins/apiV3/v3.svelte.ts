@@ -497,8 +497,9 @@ class SafeElement {
     public getElementsByClassName(className: string): SafeClassArray<SafeElement> {
         return this.querySelectorAll("." + className);
     }
-    public getClientRects(): DOMRectList {
-        return this.#element.getClientRects();
+    public getClientRects(): DOMRect[] {
+        // Only the individual DOMRects can be cloned across postMessage.
+        return Array.from(this.#element.getClientRects());
     }
     public getBoundingClientRect(): DOMRect {
         return this.#element.getBoundingClientRect();
@@ -1443,6 +1444,16 @@ const assertPluginUrlAllowed = (url: string) => {
         }
     }
 };
+
+/** The tab can log a request before URL validation. Keep the entry without exposing an unparsed URL. */
+function pluginFetchLogUrl(value: string): string {
+    try {
+        const url = new URL(value);
+        return url.origin + url.pathname;
+    } catch {
+        return "";
+    }
+}
 
 function resolvePluginFetchUrl(url: string): URL {
     try {
@@ -2652,9 +2663,10 @@ function applyPluginCharacter(
  * whole (nothing changes) when an entry is malformed, or when two entries share a `chaId` or are one
  * object (they would become two characters sharing one set of chats). Then characters matched by
  * `chaId` go through `applyPluginCharacter`, new ones are appended (prepared by `prepareNewCharacter`
- * before the list changes, their chats saved with them), and missing ones removed
- * (`removeCharacter`), except a character that is generating a reply: it stays (with a console
- * warning). Membership and existing positions are indexed once; new characters append in one batch
+ * before the list changes, their chats saved with them). Omitted characters stay unless the plugin
+ * has `allowLegacyUnsafeWrites`. Even then, `removeCharacters` only receives non-generating characters
+ * whose owner token still matches the one captured at entry. Archived groups always stay.
+ * Membership and existing positions are indexed once. New characters append in one batch
  * after existing updates, repairing the order once when any were added. The mirror keeps its order.
  * Entries marked as having unchanged chats still pass all validation and apply their character
  * fields and numeric `chatPage`, without reconciling chats.
@@ -4671,15 +4683,12 @@ export const makeRisuaiAPIV3 = (
             if (!conf) {
                 return null;
             }
-            return unsafeFetchLog.map((log) => {
-                const url = new URL(log.url);
-                return {
-                    url: url.origin + url.pathname,
-                    body: log.body,
-                    status: log.status,
-                    response: log.response,
-                };
-            });
+            return unsafeFetchLog.map((log) => ({
+                url: pluginFetchLogUrl(log.url),
+                body: log.body,
+                status: log.status,
+                response: log.response,
+            }));
         },
 
         // A chat instance opens no dialog: its messages go to the console, and a confirmation is declined.

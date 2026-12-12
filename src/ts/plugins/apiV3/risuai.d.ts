@@ -837,9 +837,9 @@ interface SafeElement {
 
     /**
      * Gets all client rectangles
-     * @returns DOMRectList object
+     * @returns Array of DOMRect objects in layout order
      */
-    getClientRects(): Promise<DOMRectList>;
+    getClientRects(): Promise<DOMRect[]>;
 
     // ========== Node Information ==========
 
