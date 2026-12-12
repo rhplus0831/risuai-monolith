@@ -910,8 +910,7 @@ export class HypaProcesser {
         throw new Error(`Unsupported model: ${this.model}`);
     }
 
-    /** Loads cached documents into this processor without embedding; returns unique missing texts. */
-    loadCachedDocuments(texts: readonly string[]): string[] {
+    private documentKeys(texts: readonly string[]) {
         checkAborted(this.env);
         const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
         // Callers also mutate `vectors` directly, so rebuild membership for each admission.
@@ -920,6 +919,19 @@ export class HypaProcesser {
         for (const text of texts) {
             if (!loaded.has(text) && !keys.has(text)) keys.set(text, `${text}|${space}`);
         }
+        return keys;
+    }
+
+    /** Cache warmers need only the unique misses, in document order. */
+    missingDocuments(texts: readonly string[]): string[] {
+        const keys = this.documentKeys(texts);
+        const cached = this.env.cache.hasMany([...keys.values()]);
+        return [...keys.keys()].filter((_, index) => !cached[index]);
+    }
+
+    /** Loads cached documents into this processor without embedding; returns unique missing texts. */
+    loadCachedDocuments(texts: readonly string[]): string[] {
+        const keys = this.documentKeys(texts);
         const cached = loadVectors(this.env, keys);
         const missing: string[] = [];
         for (const text of keys.keys()) {

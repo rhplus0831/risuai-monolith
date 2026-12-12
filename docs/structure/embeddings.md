@@ -33,7 +33,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)).
 - `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
   `getMany` returns independent vectors in input order, with null for each miss. The cache keeps recently used decoded
-  vectors by key digest and batches SQLite reads and overdue `used_at` updates. Its header documents both bounds.
+  vectors by key digest and batches SQLite reads and overdue `used_at` updates. Its header documents both bounds. The
+  Structured Memory warmer finds missing documents with `hasMany`, which checks keys without loading vector contents or
+  updating recency.
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
   define queue, loading, and memory limits. The worker reuses one pipeline across consecutive calls with the same task
   and model. It disposes the pipeline on a switch or inference failure. Its `none` network mode preserves cache reads

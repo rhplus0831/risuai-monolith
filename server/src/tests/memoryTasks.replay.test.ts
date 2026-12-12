@@ -795,6 +795,7 @@ describe("structured memory tasks", () => {
         expect(remaining.length).toBeGreaterThan(50);
         expect(selected.deferredRecordTexts).toBe(remaining.length);
         const beforeWarm = t.embeddings.bodies.length;
+        const reads = vi.spyOn(host.embeddings.cache, "getMany");
         const status = t.service.status(ref("k1"));
         expect(status).toBeNull();
 
@@ -803,6 +804,7 @@ describe("structured memory tasks", () => {
         await turns(1);
         await t.service.drain();
         const batches = t.embeddings.bodies.slice(beforeWarm).map(({ input }) => input);
+        expect(reads.mock.results.flatMap(({ value }) => value).filter(Boolean)).toHaveLength(0);
         expect(batches.flat().sort()).toEqual([...remaining].sort());
         expect(batches.map((batch) => batch.length)).toEqual(
             Array.from({ length: Math.ceil(remaining.length / 50) }, (_, index) =>

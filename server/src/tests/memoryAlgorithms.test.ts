@@ -62,6 +62,7 @@ function worldCache(world: World): VectorCache {
         getMany(keys) {
             return keys.map((key) => this.get(key));
         },
+        hasMany: (keys) => keys.map((key) => world.cache.get(key) != null),
         set: (key, vector) => world.cache.set(key, vector),
         generation: () => 0,
         sync: () => {},

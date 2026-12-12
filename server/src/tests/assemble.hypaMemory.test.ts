@@ -926,6 +926,7 @@ describe("the context report", () => {
                 getMany(keys) {
                     return keys.map((key) => this.get(key));
                 },
+                hasMany: (keys) => keys.map((key) => vectors.has(key)),
                 set: (key, vector) => vectors.set(key, vector),
                 generation: () => 0,
                 sync: () => {},

@@ -44,6 +44,8 @@ export type VectorCache = {
     get(key: string): CachedVector | null;
     /** One independent answer per key in input order, including repetitions and null misses. */
     getMany(keys: readonly string[]): (CachedVector | null)[];
+    /** Membership in input order, without reading vector contents or refreshing recency. */
+    hasMany(keys: readonly string[]): boolean[];
     /**
      * Stores `vector` under `key`. `generation` is the value of `generation()` the caller read when
      * its work began: a write of work that outlived a `clear` (a restore, an import) or the `close`
@@ -122,6 +124,7 @@ export function createVectorCache(options: {
     let db: DatabaseSync | null = null;
     let statements: {
         read: StatementSync;
+        present: StatementSync;
         touch: StatementSync;
         bytesOf: StatementSync;
         put: StatementSync;
@@ -166,6 +169,7 @@ export function createVectorCache(options: {
             read: db.prepare(
                 "SELECT key, kind, vector, used_at FROM vectors WHERE key IN (SELECT value FROM json_each(?))",
             ),
+            present: db.prepare("SELECT key FROM vectors WHERE key IN (SELECT value FROM json_each(?))"),
             touch: db.prepare("UPDATE vectors SET used_at = ? WHERE key IN (SELECT value FROM json_each(?))"),
             bytesOf: db.prepare("SELECT bytes FROM vectors WHERE key = ?"),
             put: db.prepare(
@@ -290,20 +294,8 @@ export function createVectorCache(options: {
         decodedBytes = 0;
     }
 
-    function getMany(keys: readonly string[]): (CachedVector | null)[] {
-        const answers = new Array<CachedVector | null>(keys.length).fill(null);
-        if (!keys.length || !statements || !usable()) return answers;
-
+    function keyPositions(keys: readonly string[]) {
         const positions = new Map<string, number[]>();
-        const cold: string[] = [];
-        const due: string[] = [];
-        const at = now();
-        function hit(hash: string, entry: Decoded): void {
-            remember(hash, entry);
-            if (at - entry.usedAt > TOUCH_AFTER_MS) due.push(hash);
-            for (const index of positions.get(hash)!) answers[index] = entry.vector.slice();
-        }
-
         keys.forEach((key, index) => {
             let hash: string;
             try {
@@ -316,6 +308,46 @@ export function createVectorCache(options: {
             if (indexes) indexes.push(index);
             else positions.set(hash, [index]);
         });
+        return positions;
+    }
+
+    function hasMany(keys: readonly string[]): boolean[] {
+        const answers = new Array<boolean>(keys.length).fill(false);
+        if (!keys.length || !statements || !usable()) return answers;
+        const positions = keyPositions(keys);
+        const cold: string[] = [];
+        function hit(hash: string) {
+            for (const index of positions.get(hash)!) answers[index] = true;
+        }
+        for (const hash of positions.keys()) {
+            if (decoded.has(hash)) hit(hash);
+            else cold.push(hash);
+        }
+        for (let i = 0; i < cold.length; i += READ_BATCH) {
+            try {
+                const rows = statements.present.iterate(JSON.stringify(cold.slice(i, i + READ_BATCH)));
+                for (const row of rows) hit(String(row.key));
+            } catch (error) {
+                warn(error);
+            }
+        }
+        return answers;
+    }
+
+    function getMany(keys: readonly string[]): (CachedVector | null)[] {
+        const answers = new Array<CachedVector | null>(keys.length).fill(null);
+        if (!keys.length || !statements || !usable()) return answers;
+
+        const at = now();
+        const positions = keyPositions(keys);
+        const cold: string[] = [];
+        const due: string[] = [];
+        function hit(hash: string, entry: Decoded): void {
+            remember(hash, entry);
+            if (at - entry.usedAt > TOUCH_AFTER_MS) due.push(hash);
+            for (const index of positions.get(hash)!) answers[index] = entry.vector.slice();
+        }
+
         // Serve all resident rows before any cold read can displace them.
         for (const hash of positions.keys()) {
             const entry = decoded.get(hash);
@@ -360,6 +392,7 @@ export function createVectorCache(options: {
     return {
         get: (key) => getMany([key])[0],
         getMany,
+        hasMany,
         set(key, vector, writeGeneration) {
             if (!db || !statements || writeGeneration !== generation) {
                 return;

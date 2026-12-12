@@ -1782,16 +1782,17 @@ export function createMemoryTasks(deps: {
         try {
             host.fence();
             const processor = new HypaProcesser(host.embeddings, host.db.hypaModel);
-            const missing = processor.loadCachedDocuments([...texts.events, ...texts.pages]);
+            const missing = processor.missingDocuments([...texts.events, ...texts.pages]);
             for (let index = 0; index < missing.length; index += 50) {
                 host.fence();
                 // Each add saves its batch: a later failure keeps all earlier batches warm.
                 await processor.addText(missing.slice(index, index + 50));
+                // The warmer never searches these vectors. Keep only the shared cache's bounded copies.
+                processor.vectors.length = 0;
                 host.fence();
             }
         } catch (error) {
             if (host.signal.aborted || error instanceof MemoryHostFailure) throw error;
-            host.recoverLocalModelFailure?.();
             console.warn("[memory] warming stored record vectors failed");
         }
     }

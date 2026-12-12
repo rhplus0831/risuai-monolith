@@ -259,6 +259,25 @@ describe("the rows", () => {
         expect(cache.stats()).toEqual({ bytes: 80, rows: 5 });
     });
 
+    it("checks membership in input order without decoding or touching vectors", () => {
+        const file = tempFile();
+        const seed = open({ file, now: () => 0 });
+        seed.set("cold", [1], seed.generation());
+        seed.close();
+        const cache = open({ file, now: () => 90_000 });
+        cache.set("resident", [2], cache.generation());
+        const keys = ["cold", "missing", "resident", "cold"];
+        const db = new DatabaseSync(file);
+        try {
+            expect(cache.hasMany(keys)).toEqual([true, false, true, true]);
+            expect(db.prepare("SELECT MIN(used_at) AS oldest FROM vectors").get()).toEqual({ oldest: 0 });
+            cache.clear();
+            expect(cache.hasMany(keys)).toEqual([false, false, false, false]);
+        } finally {
+            db.close();
+        }
+    });
+
     it("returns independent answers in key order, touching only overdue hits and retrying a failed touch", () => {
         const file = tempFile();
         let now = 0;
