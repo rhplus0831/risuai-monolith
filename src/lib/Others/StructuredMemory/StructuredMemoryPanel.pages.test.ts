@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
 import { language } from "src/lang";
 import { characterList } from "src/ts/storage/characterStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { findChat, patchMessage, setChatMeta } from "src/ts/storage/chatStore.svelte";
 import { hypaV3ModalOpen } from "src/ts/stores.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
@@ -1344,7 +1345,7 @@ it("shows the saved scene charge and warns only above the required-page limit", 
     };
     const fetch = io.authFetch.getMockImplementation()!;
     const route = "/api/memory/structured/c/k/records/pages/scene";
-    const limit = 14;
+    let limit = 14;
     const charges = new Map([
         ["돌다리", limit],
         ["돌다리 A", limit + 1],
@@ -1379,6 +1380,18 @@ it("shows the saved scene charge and warns only above the required-page limit", 
     const warning = pagesText.sceneOverCap;
     expect(budget()).toContain(pagesText.sceneTokens(14, 14));
     expect(budget()).not.toContain(warning);
+    const counts = () => reads("records/pages/scene?sceneBudget=only").length;
+    await choosePageView("read");
+    await choosePageView("manage");
+    const endSend = beginLocalSend(ref)!;
+    flushSync();
+    endSend();
+    await settle();
+    expect(counts()).toBe(1);
+    expect(budget()).toContain(pagesText.sceneTokens(14, 14));
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(counts()).toBe(2);
 
     const save = async (body: string) => {
         press("[data-memory-section-edit]");
@@ -1394,6 +1407,17 @@ it("shows the saved scene charge and warns only above the required-page limit", 
     await save("돌다리 B");
     expect(query("[data-memory-scene-budget]")).toBeNull();
     expect(target.textContent).toContain(pagesText.sceneCountUnavailable);
+    expect(counts()).toBe(4);
+    charges.set("돌다리 B", 10);
+    await choosePageView("read");
+    await choosePageView("manage");
+    expect(budget()).toContain(pagesText.sceneTokens(10, 14));
+    expect(counts()).toBe(5);
+    limit = 150;
+    settings.hypaV3Presets.items[0].settings.structured.requiredCap = limit;
+    await settle();
+    expect(budget()).toContain(pagesText.sceneTokens(10, limit));
+    expect(counts()).toBe(6);
 });
 
 it("shows the long scene field badge only above 600 characters while editing", async () => {

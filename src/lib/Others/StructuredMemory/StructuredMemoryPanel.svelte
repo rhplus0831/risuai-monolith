@@ -158,7 +158,7 @@
     const receiptText = language.structuredMemory.receipt;
     const adoptText = language.structuredMemory.adopt;
     const rebuildText = language.structuredMemory.rebuild;
-    type TabProps = MemoryPanelTabProps & { beginContentsRead?: typeof beginContentsRead };
+    type TabProps = MemoryPanelTabProps & { beginContentsRead?: typeof beginContentsRead; manualRefresh?: number };
     const TABS: { value: keyof typeof tabLoaders; label: string }[] = [
         { value: "pages", label: text.pages },
         { value: "relationships", label: text.relationships },
@@ -182,6 +182,11 @@
 
     let tab = $state<string | number>(TABS[0].value);
     let refresh = $state(0);
+    let manualRefresh = $state(0);
+    function refreshPanel() {
+        manualRefresh++;
+        refresh++;
+    }
     let lastStoryTab = $state<keyof typeof tabLoaders>("pages");
     let lastToolTab = $state<keyof typeof tabLoaders | null>(null);
 
@@ -802,7 +807,7 @@
                         class="p-2 transition-colors text-textcolor2 hover:text-textcolor"
                         aria-label={text.refresh}
                         title={text.refresh}
-                        onclick={() => (refresh += 1)}
+                        onclick={refreshPanel}
                         data-memory-panel-refresh
                     >
                         <RefreshCcwIcon class="w-6 h-6" />
@@ -857,7 +862,7 @@
                 {:else if row === "contentsFailure" && contentsFailure}
                     <div class="flex items-center gap-2 text-sm text-textcolor2" data-memory-panel-read-failure>
                         <span role="status">{memoryReadFailureText(contentsFailure)}</span>
-                        <Button size="sm" styled="outlined" onclick={() => (refresh += 1)}>{text.refresh}</Button>
+                        <Button size="sm" styled="outlined" onclick={refreshPanel}>{text.refresh}</Button>
                     </div>
                 {:else if row === "busy" && (readOnly || taskLine || awaitingSync)}
                     <div class="flex flex-col gap-1 text-sm text-textcolor2">
@@ -1051,6 +1056,7 @@
                             transcriptComplete={transcript.complete}
                             {readOnly}
                             {refresh}
+                            {manualRefresh}
                             {focus}
                             {open}
                             {jump}

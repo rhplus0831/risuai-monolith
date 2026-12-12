@@ -121,8 +121,9 @@ renders through the selected row.
 
 Pages handles Read, Manage and history targets. For the saved scene's required-lane charge, Manage requests
 `sceneBudget=only` (`readStructuredMemorySceneBudget`), which answers the charge and revision without the page. The
-server counts with the bound model and uses the tab's matching descriptor for Plugin. Counting failure answers a null
-charge, shown as unavailable.
+server counts with the bound model and uses the tab's matching descriptor for Plugin. Pages reuses the last successful
+count while the saved chat, memory revision, model and tokenizer settings, and required cap agree. Pressing Refresh
+forces a new count. A failed count shows as unavailable and can be retried by reopening Manage.
 
 - Pages and Timeline Read call `findStructuredMemory` through `memoryTextSearch`, which checks chat, refresh and trimmed
   draft before installing results. Page hits open Pages, fact hits open Facts, and event hits open or reveal an event in

@@ -64,7 +64,10 @@
     import { chatDisplayIds } from "src/ts/storage/chatBinding.svelte";
     import { findCharacter } from "src/ts/storage/characterStore.svelte";
     import { settledEffectiveCharacter } from "src/ts/storage/characterVersions.svelte";
-    import { findChat, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatEntry, findChat, heldChatRevision, setChatMeta, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { tabTokenScope } from "src/ts/tokenizer";
+    import { chatHypaV3Preset } from "../../../../shared/chatMemory.ts";
     import { selectSingleFileHandle } from "src/ts/util";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
@@ -188,6 +191,7 @@
         transcriptComplete,
         readOnly,
         refresh,
+        manualRefresh,
         focus,
         open,
         jump,
@@ -197,6 +201,7 @@
     }: MemoryPanelTabProps & {
         beginContentsRead?: (ref: MemoryPanelTabProps["chatRef"]) => (value: StructuredMemoryContentsAnswer) => void;
         only?: "unsupported";
+        manualRefresh?: number;
     } = $props();
 
     /** The rows a list renders at once; a long chat stays cheap behind "show more". */
@@ -1236,21 +1241,58 @@
         openAskedEntry();
     }
 
-    $effect(() => {
+    // A copy replacement at the same revision can arrive while counting. Keep that request alive,
+    // and reuse one successful count across view switches. A Refresh press always asks again.
+    const sceneQuery = $derived.by(() => {
         const page = copy;
         const ref = chatRef;
-        sceneBudget = undefined;
         if (effectiveView !== "manage" || sending || page?.data.type !== "scene") return;
-        const signal = getAbortSignal();
-        const model = getModelInfoForMode("model", chatDisplayIds(ref));
+        const ids = chatDisplayIds(ref);
+        const model = getModelInfoForMode("model", ids);
         const pluginModel =
             model.id.startsWith("pluginmodel:::") && pluginHooks.providers.has(model.id.slice("pluginmodel:::".length))
                 ? model
                 : undefined;
-        void readStructuredMemorySceneBudget(ref, page.data.id, { pluginModel, signal }).then((result) => {
+        const preset = chatHypaV3Preset(
+            settings.hypaV3Presets.items,
+            settings.hypaV3Presets.selectedId,
+            chatEntry(ref),
+        );
+        const key = JSON.stringify([
+            ref.chaId,
+            ref.chatId,
+            heldChatRevision(ref),
+            page.data.id,
+            page.revision,
+            ids,
+            model.id,
+            tabTokenScope(ids, model),
+            pluginModel,
+            preset?.id,
+            preset?.settings.structured?.requiredCap,
+            // Wait for the refreshed page before counting against its revision.
+            untrack(() => manualRefresh ?? refresh),
+        ]);
+        return { key, ref, id: page.data.id, revision: page.revision, pluginModel };
+    });
+    const sceneKey = $derived(sceneQuery?.key);
+    let countedScene: { key: string; budget: NonNullable<StructuredMemoryRecordAnswer["sceneBudget"]> } | undefined;
+    $effect(() => {
+        const key = sceneKey;
+        sceneBudget = undefined;
+        if (!key) return;
+        if (countedScene?.key === key) {
+            sceneBudget = countedScene.budget;
+            return;
+        }
+        countedScene = undefined;
+        const { ref, id, revision, pluginModel } = untrack(() => sceneQuery)!;
+        const signal = getAbortSignal();
+        void readStructuredMemorySceneBudget(ref, id, { pluginModel, signal }).then((result) => {
             if (signal.aborted) return;
             sceneBudget =
-                result.outcome === "ok" && result.value.revision === page.revision ? result.value.sceneBudget : null;
+                result.outcome === "ok" && result.value.revision === revision ? result.value.sceneBudget : null;
+            if (sceneBudget) countedScene = { key, budget: sceneBudget };
         });
     });
 
