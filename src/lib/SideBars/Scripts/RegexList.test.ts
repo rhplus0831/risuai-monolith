@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { flushSync, mount, tick, unmount } from "svelte";
+import { get } from "svelte/store";
+import Sortable from "sortablejs";
 import { afterEach, expect, it, vi } from "vitest";
 
 const io = vi.hoisted(() => ({ selectSingleFile: vi.fn<typeof import("src/ts/util").selectSingleFile>() }));
@@ -10,6 +12,8 @@ vi.mock("src/ts/util", async (importOriginal) => ({
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
+import { ReloadGUIPointer } from "src/ts/stores.svelte";
+import * as sync from "src/ts/storage/resourceSync.svelte";
 import { language } from "src/lang";
 import { alertConfirm, alertError } from "src/ts/alert";
 import type { customscript } from "src/ts/storage/database.svelte";
@@ -46,6 +50,7 @@ afterEach(async () => {
     if (instance) await unmount(instance);
     instance = undefined;
     target.remove();
+    vi.restoreAllMocks();
 });
 
 function mountPreset(rows?: unknown[]) {
@@ -137,6 +142,103 @@ it.each([undefined, null, 42])("edits an existing row with comment %j and a miss
     flushSync();
     expect(activePreset.regex).toEqual([{ ...row, comment: "renamed", flag: "gi" }]);
 });
+
+it.each([false, true])(
+    "restores drag sorting after deleting a script (open = %s) and toggling its neighbor",
+    async (open) => {
+        mountPreset([regex("first"), regex("second")]);
+        const list = target.querySelector<HTMLElement>("[data-risu-idx]")!.parentElement!;
+        if (open) click("first");
+        vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+        list.querySelector<HTMLButtonElement>("button:has(.lucide-x)")!.click();
+        await tick();
+        flushSync();
+        expect(activePreset.regex).toEqual([regex("second")]);
+        expect(target.querySelector("textarea")).toBeNull();
+        expect(Sortable.get(list)).toBeTruthy();
+        click("second");
+        expect(Sortable.get(list)).toBeFalsy();
+        click("second");
+        expect(Sortable.get(list)).toBeTruthy();
+    },
+);
+
+it("keeps drag disabled while another open row survives a deletion", async () => {
+    mountPreset([regex("first"), regex("second")]);
+    const list = target.querySelector<HTMLElement>("[data-risu-idx]")!.parentElement!;
+    click("second");
+    vi.mocked(alertConfirm).mockResolvedValueOnce(true);
+    list.querySelector<HTMLButtonElement>("button:has(.lucide-x)")!.click();
+    await tick();
+    flushSync();
+    expect(target.querySelector("textarea")!.value).toBe("second");
+    expect(Sortable.get(list)).toBeFalsy();
+    click("second");
+    expect(Sortable.get(list)).toBeTruthy();
+});
+
+it.each([
+    ["g", 0, "g<order -2>"],
+    ["g<order NaN><cbs>", 0, "g<order -2><cbs>"],
+    ["g<order 7,cbs><no_end_nl>", 7, "g<order -2,cbs><no_end_nl>"],
+] as const)("keeps %s on an empty order and accepts a later integer", async (flag, order, expected) => {
+    mountPreset([{ ...regex("rule"), ableFlag: true, flag }]);
+    click("rule");
+    click("FLAGS");
+    const input = target.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const commit = async (value: string) => {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await tick();
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+    };
+    input.focus();
+    expect(input.value).toBe(String(order));
+    // The draft can pass through a valid number before being cleared.
+    input.value = "1";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    await commit("");
+    expect(activePreset.regex[0].flag).toBe(flag);
+    expect(input.value).toBe(String(order));
+    await commit("-2");
+    expect(activePreset.regex[0].flag).toBe(expected);
+});
+
+it.each(["output", "enable", "disable"])(
+    "refreshes a display regex %s edit only after the save settles",
+    async (edit) => {
+        mountPreset([{ ...regex("rule"), type: edit === "enable" ? "disabled" : "editdisplay" }]);
+        click("rule");
+        const reload = get(ReloadGUIPointer);
+        const saved = deferred<Awaited<ReturnType<typeof sync.flushResources>>>();
+        const flush = vi.spyOn(sync, "flushResources").mockReturnValueOnce(saved.promise);
+        if (edit === "output") {
+            const output = target.querySelector("textarea")!;
+            output.value = "replacement";
+            output.dispatchEvent(new Event("change", { bubbles: true }));
+            expect(activePreset.regex[0].out).toBe("replacement");
+        } else {
+            const select = target.querySelector("select")!;
+            // happy-dom does not match :checked on options.
+            const query = select.querySelector.bind(select);
+            vi.spyOn(select, "querySelector").mockImplementation((selector) =>
+                selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
+            );
+            const type = edit === "enable" ? "editdisplay" : "disabled";
+            select.value = type;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            expect(activePreset.regex[0].type).toBe(type);
+        }
+        await tick();
+        expect(get(ReloadGUIPointer)).toBe(reload);
+        expect(flush).toHaveBeenCalledTimes(1);
+        saved.resolve({ discarded: [], refused: [] });
+        await tick();
+        expect(get(ReloadGUIPointer)).toBe(reload + 1);
+    },
+);
 
 it("keeps invalid stored rows removable without losing neighboring scripts", async () => {
     mountPreset([null, regex("middle"), { ...regex("broken"), flag: 42 }, regex("last")]);

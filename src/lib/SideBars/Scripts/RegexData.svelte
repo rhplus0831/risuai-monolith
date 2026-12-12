@@ -4,6 +4,7 @@
     import { ReloadGUIPointer } from "src/ts/stores.svelte";
     import { alertConfirm } from "src/ts/alert";
     import type { customscript } from "src/ts/storage/database.svelte";
+    import { flushResources } from "src/ts/storage/resourceSync.svelte";
     import { recordValueIdentity } from "src/ts/storage/records.svelte";
     import Check from "../../UI/GUI/CheckInput.svelte";
     import TextInput from "../../UI/GUI/TextInput.svelte";
@@ -40,7 +41,10 @@
         popupEditorContext = undefined,
     }: Props = $props();
     let destroyed = false;
-    onDestroy(() => (destroyed = true));
+    onDestroy(() => {
+        destroyed = true;
+        if (open) onClose();
+    });
 
     // The owner alone cannot distinguish same-text scripts after a remote reorder.
     let cachedPopupEditorContext: { owner: unknown; row: symbol } | undefined;
@@ -71,21 +75,38 @@
         value.flag = tokens.includes(flag) ? tokens.filter((token) => token !== flag).join("") : currentFlag + flag;
     };
 
-    const getOrder = (flag: string) => {
-        const order = flag.match(/<order (-?\d+)>/)?.[1];
-        if (order === undefined || order === null) {
-            return 0;
+    // The last order action wins, even in a comma-separated block. An old <order NaN>
+    // stays untouched until the user supplies an integer.
+    const orderAction = $derived([...currentFlag.matchAll(/(?:<|,)\s*order +(-?\d+|NaN)(?=\s*[,>])/g)].at(-1));
+    const changeOrder = (order: number) => {
+        if (!Number.isSafeInteger(order)) return;
+        if (!orderAction) {
+            value.flag = currentFlag + `<order ${order}>`;
+            return;
         }
-        return parseInt(order);
+        const end = orderAction.index + orderAction[0].length;
+        value.flag = currentFlag.slice(0, end - orderAction[1].length) + order + currentFlag.slice(end);
     };
 
-    const changeOrder = (order: number) => {
-        if (currentFlag.includes("<order")) {
-            value.flag = currentFlag.replace(/<order (-?\d+)>/, `<order ${order}>`);
-        } else {
-            value.flag = currentFlag + `<order ${order}>`;
+    async function refreshScripts(affectsDisplay: boolean) {
+        if (affectsDisplay) {
+            // The server's display transform reads persisted scripts. Wait even when disabling one.
+            try {
+                await flushResources();
+            } catch {
+                // The save adapter reports failures. Keep the current render on a blocked save.
+                return;
+            }
         }
-    };
+        ReloadGUIPointer.update((pointer) => pointer + 1);
+    }
+
+    function changeMode(next: string | number) {
+        if (typeof next !== "string" || value.type === next) return;
+        const affectsDisplay = value.type === "editdisplay" || next === "editdisplay";
+        value.type = next;
+        void refreshScripts(affectsDisplay);
+    }
 
     const flags = [
         //Vanila JS flags
@@ -130,9 +151,6 @@
                 const context = rowPopupEditorContext;
                 const d = await alertConfirm(language.removeConfirm + name);
                 if (d && !destroyed && context === rowPopupEditorContext) {
-                    if (!open) {
-                        onClose();
-                    }
                     onRemove(context.row);
                 }
             }}
@@ -151,12 +169,7 @@
                 }}
             />
             <span class="text-textcolor mt-4">Modification Type</span>
-            <SelectInput
-                bind:value={value.type}
-                onchange={(e) => {
-                    $ReloadGUIPointer += 1;
-                }}
-            >
+            <SelectInput bind:value={() => value.type, changeMode}>
                 <OptionInput value="editinput">{language.editInput}</OptionInput>
                 <OptionInput value="editoutput">{language.editOutput}</OptionInput>
                 <OptionInput value="editprocess">{language.editProcess}</OptionInput>
@@ -172,9 +185,7 @@
                 size="sm"
                 bind:value={value.out}
                 popupEditorContext={rowPopupEditorContext}
-                onInput={(e) => {
-                    $ReloadGUIPointer += 1;
-                }}
+                onInput={() => refreshScripts(value.type === "editdisplay")}
             />
             {#if value.ableFlag}
                 <!-- <span class="text-textcolor mt-6">FLAG:</span>
@@ -201,11 +212,10 @@
                     </div>
 
                     <span class="text-textcolor mt-3">Order Flag</span>
+                    <!-- NumberInput keeps the draft while focused. Commit only the final number. -->
                     <NumberInput
-                        value={getOrder(currentFlag)}
-                        onChange={(e) => {
-                            changeOrder(parseInt(e.currentTarget.value));
-                        }}
+                        bind:value={() => Number(orderAction?.[1]) || 0, () => {}}
+                        onChange={(event) => changeOrder(event.currentTarget.valueAsNumber)}
                     />
                 </Accordion>
             {/if}

@@ -63,14 +63,14 @@
     };
     const onClose = () => {
         opened -= 1;
-        if (opened === 0) {
+        if (!destroyed && opened === 0) {
             createStb();
         }
     };
 
-    // Legacy lists can contain primitives. Only object rows have a backing record identity.
-    function rowIdentity(row: unknown) {
-        return row !== null && typeof row === "object" ? recordValueIdentity(row) : row;
+    // Compare legacy primitives by value on removal, but key them by position so duplicates can render.
+    function rowIdentity(row: unknown, fallback: unknown = row) {
+        return row !== null && typeof row === "object" ? recordValueIdentity(row) : fallback;
     }
 
     function removeAt(index: number) {
@@ -115,7 +115,7 @@
         {#if value.length === 0}
             <div class="text-textcolor2">No Scripts</div>
         {/if}
-        {#each value as customscript, i}
+        {#each value as customscript, i (rowIdentity(customscript, i))}
             {#if hasRegexFields(customscript)}
                 <RegexData
                     idx={i}
