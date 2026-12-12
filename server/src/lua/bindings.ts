@@ -72,7 +72,7 @@ import {
     writeStorageFile,
 } from "../routes/storage.ts";
 import { type EmbeddingEnv, type EmbeddingsService, HypaProcesser } from "../prompt/embeddings.ts";
-import type { HostContext, LuaHost } from "../scripts/workerPool.ts";
+import { type HostContext, type LuaHost, LuaRunEndedError } from "../scripts/workerPool.ts";
 import {
     createJobTools,
     type JobTools,
@@ -456,7 +456,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
     /**
      * Before every host function and every write: a latched failure raises again (a script that
-     * caught it gets no further effect), and an aborted job or host call is fatal.
+     * caught it gets no further effect). A successful Lua return stops only its unfinished calls.
      */
     const fence = (ctx?: HostContext) => {
         if (fatalError) {
@@ -468,6 +468,9 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             throw latch(error);
         }
         if (job.signal.aborted || ctx?.signal.aborted) {
+            if (!job.signal.aborted && ctx?.signal.reason instanceof LuaRunEndedError) {
+                throw ctx.signal.reason;
+            }
             throw latch(new LuaJobFatalError("request aborted"));
         }
     };
@@ -733,7 +736,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
             fence(ctx);
             return await processer.similaritySearch(source);
         } finally {
-            // An abort inside the search is the job's end, whatever the caller does with the error.
+            // Fence even a rejected search, so a script cannot swallow a job abort.
             fence(ctx);
         }
     };

@@ -68,6 +68,13 @@ const DEFAULT_RESOURCE_LIMITS: ResourceLimits = {
 
 export type LuaIdentity = LuaRunInput["identity"];
 
+/** A successful Lua return cancels any host calls the script left running. */
+export class LuaRunEndedError extends DOMException {
+    constructor() {
+        super("The Lua run has ended", "AbortError");
+    }
+}
+
 export type HostContext = {
     identity: LuaIdentity;
     /** What the call's first argument (the access key) grants in this run. */
@@ -400,7 +407,8 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         top.live = false;
         top.stopWatch?.();
         clearTimeout(top.abortTimer);
-        top.controller.abort();
+        const returned = result.error === undefined && !result.aborted && !top.signal?.aborted;
+        top.controller.abort(returned ? new LuaRunEndedError() : undefined);
         if (top.signal?.aborted && !result.aborted) {
             // An abort that raced the run's end still wins.
             result = { ...result, res: undefined, aborted: true, error: "request aborted" };
@@ -661,7 +669,7 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
             return;
         }
         const controller = new AbortController();
-        const onAbort = () => controller.abort();
+        const onAbort = () => controller.abort(top.controller.signal.reason);
         top.controller.signal.addEventListener("abort", onAbort, { once: true });
         slot.hostCalls.set(message.callId, controller);
         let reply: ToWorker;

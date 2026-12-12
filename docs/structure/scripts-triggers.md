@@ -88,6 +88,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `withChatReadView`), dispatching to the character's Lua scripts and then the modules' under one job budget.
   `runManualTrigger` runs `createTriggerRuntime` on a working chat copy. See the runner comments for handler failure,
   load failure and stop behavior.
+- When Lua returns successfully, the pool cancels unfinished host calls with `LuaRunEndedError`. The bindings stop their
+  continuations without ending the job. An explicit abort still ends the job.
 - `risu-id` travels in `context.triggerId` for the job's `{{trigger_id}}`. The row sets the browser's
   `CurrentTriggerIdStore` in `onStart` for display and defers clearing it for 100 ms after the follow. The owner token
   keeps an older job's cleanup from clearing a newer trigger's value (`handleButtonTriggerWithin`).

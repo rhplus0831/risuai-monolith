@@ -798,6 +798,39 @@ describe("Lua and command history during a reroll", () => {
 });
 
 describe("the bindings' fences", () => {
+    it("stops an unfinished host call on normal Lua return without failing the next handler", async () => {
+        const { bindings, ctx, deps, callbacks } = setup({ image: "assets/pic.png", inlay: true });
+        const check = gate<boolean>();
+        stat.impl = () => check.wait();
+        const image = vi.spyOn(bindings.host.async!, "getCharacterImageMain");
+        const pool = createScriptWorkerPool({
+            rootDir: deps.rootDir,
+            size: 1,
+            maxSize: 1,
+            ...UNHURRIED_SCRIPT_WORKERS,
+        });
+        const run = (body: string) =>
+            pool.runLua(
+                { identity: ctx.identity, mode: "onButtonClick", code: `function onButtonClick(id) ${body} end` },
+                { host: bindings.host },
+            );
+        try {
+            const result = await run('getCharacterImageMain(id) return "finished"');
+            expect(result.res).toBe("finished");
+            expect(check.waited()).toBe(true);
+            const { signal } = image.mock.calls[0][1];
+            expect(signal.aborted).toBe(true);
+            check.release(false);
+            await expect(image.mock.results[0].value).rejects.toBe(signal.reason);
+            expect(callbacks).toEqual([]);
+            expect(bindings.fatal()).toBeNull();
+            expect((await run("return getChatLength(id)")).res).toBe(1);
+        } finally {
+            check.release(false);
+            await pool.dispose();
+        }
+    });
+
     it("skips patchMessage on a message owned by a generation and permits it after release", () => {
         const lock = createGenerationLock();
         const ref = { characterId: "c", chatId: "k", messageId: "m1" };
