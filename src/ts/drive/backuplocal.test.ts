@@ -151,8 +151,9 @@ vi.mock("../globalApi.svelte", async () =>
         },
     }),
 );
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: async (path: string, init: RequestInit = {}, options: { beforeDispatch?: () => void } = {}) => {
+vi.mock("../storage/serverAuth", async () => {
+    const { createServerAuthMock } = await import("../storage/tests/serverAuthMock");
+    const authFetch: typeof import("../storage/serverAuth").authFetch = async (path, init = {}, options = {}) => {
         if (path === "/api/backups/import-upstream/commit") {
             upstream.beforeCommitDispatch();
         }
@@ -214,8 +215,9 @@ vi.mock("../storage/serverAuth", () => ({
             return upstreamExport.cancel(JSON.parse(init.body as string).token);
         }
         return Response.json({ error: "unexpected" }, { status: 500 });
-    },
-}));
+    };
+    return createServerAuthMock({ authFetch });
+});
 
 import {
     epochMismatch,

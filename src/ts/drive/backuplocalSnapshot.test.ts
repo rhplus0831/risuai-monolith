@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
         discarded: [],
         refused: [],
     })),
-    authFetch: vi.fn(),
+    authFetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
     inventory: { current: null as any },
     writer: {
         chunks: [] as Uint8Array[],
@@ -68,10 +68,12 @@ vi.mock("../storage/chatStore.svelte", async () =>
     (await import("../storage/tests/chatStoreMock")).createChatStoreMock(),
 );
 vi.mock("../storage/snapshots.svelte", () => ({ buildBackupInventory: () => mocks.inventory.current }));
-vi.mock("../storage/serverAuth", () => ({
-    authFetch: (path: string, init: RequestInit) => mocks.authFetch(path, init),
-    getNodeServerProxyAuth: async () => null,
-}));
+vi.mock("../storage/serverAuth", async () =>
+    (await import("../storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: mocks.authFetch,
+        getNodeServerProxyAuth: async () => null,
+    }),
+);
 vi.mock("../globalApi.svelte", async () =>
     (await import("../tests/globalApiMock")).createGlobalApiMock({
         LocalWriter: class {
