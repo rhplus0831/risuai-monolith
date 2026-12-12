@@ -527,8 +527,8 @@ function reportRootFields(db: Record<string, unknown>, report: UpstreamImportRep
 export type CredentialRegistry = {
     readonly entries: Credential[];
     readonly secrets: Record<string, { key: string }>;
-    /** The named key holding `key` (one per type and value), and whether this call created it. */
-    add(type: Exclude<CredentialType, "vertex">, name: string, key: string): { id: string; created: boolean };
+    /** The id of the named key holding `key` (one per type and value). */
+    add(type: Exclude<CredentialType, "vertex">, name: string, key: string): string;
 };
 
 function createCredentialRegistry(): CredentialRegistry {
@@ -543,13 +543,13 @@ function createCredentialRegistry(): CredentialRegistry {
             const valueKey = `${type}\u0000${key}`;
             const existing = byValue.get(valueKey);
             if (existing !== undefined) {
-                return { id: existing, created: false };
+                return existing;
             }
             const id = newId();
             entries.push({ id, name: uniqueName(name, names), type });
             secrets[id] = { key };
             byValue.set(valueKey, id);
-            return { id, created: true };
+            return id;
         },
     };
 }
@@ -602,8 +602,7 @@ function convertCustomModels(
         const { key, ...definition } = entry;
         let credentialId: string | undefined;
         if (isKey(key)) {
-            const credential = credentials.add("custom", `${name} key`, key);
-            credentialId = credential.id;
+            credentialId = credentials.add("custom", `${name} key`, key);
             addUpstreamReportEntry(report.converted, "custom-model-key-to-credential", name);
         }
         if (typeof entry.id !== "string" || typeof entry.internalId !== "string") {
@@ -862,8 +861,7 @@ function convertPresets(
         const proxyKey = effective.proxyKey;
         let proxyCredentialId: string | undefined;
         if (isKey(proxyKey)) {
-            const credential = credentials.add("custom", "Reverse proxy key", proxyKey);
-            proxyCredentialId = credential.id;
+            proxyCredentialId = credentials.add("custom", "Reverse proxy key", proxyKey);
             addUpstreamReportEntry(report.converted, "proxy-key-to-credential", label);
         }
         // Upstream reads only the root `openAIKey` (`setPreset` restores no preset's key since

@@ -17,8 +17,6 @@ export const UPSTREAM_EXPORT_CONVERTED_CODES = [
     "selection-fallback",
     /** A named key a chosen slot binds was written into the upstream field that model reads. */
     "named-key-to-field",
-    /** A translator preset's first enabled step became upstream's single prompt. */
-    "translator-steps-flattened",
     /** A trashed character's trash time was refreshed, so upstream's boot does not delete it at once. */
     "trash-time-refreshed",
     /** A list or entry upstream's boot would fail on was repaired in the export; the examples are paths. */

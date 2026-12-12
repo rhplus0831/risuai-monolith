@@ -90,8 +90,6 @@ export type ConvertedCharacters = {
     characters: { id: string; data: Record<string, unknown> }[];
     /** One create group per chat, each character's chats in upstream order. */
     chats: ChatGroup[];
-    /** The final ids of the kept characters. */
-    ids: ReadonlySet<string>;
     /** An upstream id rewritten to a new one (an invalid id held by one character). */
     renamed: ReadonlyMap<string, string>;
 };
@@ -203,8 +201,8 @@ export function convertCharacters(value: unknown, context: CharacterContext): Co
         }
         if (candidate.ttsKey) {
             const { key, type } = candidate.ttsKey;
-            const binding = context.credentials.add(type, `${nameOf(record, id)} TTS key`, key);
-            record.oaiTTSConfig = { ...(record.oaiTTSConfig as Record<string, unknown>), credentialId: binding.id };
+            const credentialId = context.credentials.add(type, `${nameOf(record, id)} TTS key`, key);
+            record.oaiTTSConfig = { ...(record.oaiTTSConfig as Record<string, unknown>), credentialId };
             candidate.notes.converted("character-tts-key-to-credential", nameOf(record, id));
         }
         const checked = tryNormalize(kindOf(RESOURCE_KIND.characters), record, id);
@@ -238,7 +236,7 @@ export function convertCharacters(value: unknown, context: CharacterContext): Co
         const op = group.ops[0];
         report.counts.messages += op.op === "create" ? op.chat.message.length : 0;
     }
-    return { characters, chats, ids, renamed };
+    return { characters, chats, renamed };
 }
 
 function nameOf(source: Record<string, unknown>, fallback: string): string {

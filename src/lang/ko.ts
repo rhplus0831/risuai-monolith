@@ -2456,7 +2456,6 @@ export const languageKorean = {
                 "현재 선택된 모델 프리셋으로 통합됨 (모든 프롬프트 프리셋이 선택된 모델 프리셋 설정을 사용)",
             "selection-fallback": "선택된 프리셋, 모델 프리셋 또는 페르소나가 존재하지 않아 첫 번째 항목으로 대체됨",
             "named-key-to-field": "이름 지정 API 키를 원본 RisuAI 호환 필드에 기입함",
-            "translator-steps-flattened": "다단계 번역 프리셋을 첫 번째 활성 단계로 축소함",
             "trash-time-refreshed": "휴지통에 있는 캐릭터가 복원 직후 자동 삭제되지 않도록 보관 시점을 갱신함",
             "shape-repaired": "원본 RisuAI에서 불러올 때 오류가 날 수 있는 목록 구조를 보정함",
             "memory-projected": "구조화 메모리 사건을 HypaV3 요약 형식으로 변환한 채팅",

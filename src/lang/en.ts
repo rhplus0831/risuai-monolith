@@ -1964,7 +1964,6 @@ export const languageEnglish = {
             "selection-fallback":
                 "A selected preset, model preset, or persona no longer existed; the first one is used",
             "named-key-to-field": "Named API keys written into the fields RisuAI reads",
-            "translator-steps-flattened": "Translator presets reduced to their first enabled step",
             "trash-time-refreshed": "Trashed characters kept, so RisuAI does not delete them at once",
             "shape-repaired": "Lists RisuAI could not load, repaired",
             "memory-projected": "Chats whose structured memory events became HypaV3 summaries",
