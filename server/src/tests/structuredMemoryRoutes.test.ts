@@ -2092,7 +2092,10 @@ it("keeps parsed patches and patch input in the export but omits them from Log s
         ...baseRun,
         eventId: "event",
         analysis: { event: { title: "Analysis title" } } as NonNullable<MemoryRun["analysis"]>,
-        patches: [{ pageId: "gate", heading: "State", op: "upsert" as const, body: "The gate opened" }],
+        patches: [
+            { pageId: "gate", heading: "State", op: "upsert" as const, body: "The gate opened" },
+            { pageId: "cara", heading: "condition", op: "delta" as const, delta: { add: ["- Lin: guide"] } },
+        ],
         patchInput: "Patch input",
         rawAnalysis: "Raw analysis",
         rawPatch: "Raw patch",
