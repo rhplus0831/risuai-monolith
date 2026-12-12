@@ -1130,15 +1130,18 @@ describe("batch sizing", () => {
         expect(sync.splitBatches(ops).map((batch) => batch.length)).toEqual([5000, 1]);
     });
 
-    it("sends the character records as UTF-8 within the cap", async () => {
-        const { fake, sync, characterList } = await boot();
-        // Each character is about 3 bytes per Hangul character; both fit only when measured correctly.
-        (characterList()[0] as any).desc = "가".repeat(1000);
-        (characterList()[1] as any).desc = "가".repeat(1000);
-        // Both writes queue their character's save (no mark).
+    it("packs character edits by their UTF-8 size up to the 4 MiB target", async () => {
+        const { fake, sync, characterStore } = await boot({
+            prepare: (server) => server.set("characters", "c", character("c", "Carol")),
+        });
+        // Each description takes 1.5 MiB in UTF-8. Counting UTF-16 units would pack all three together.
+        const desc = "가".repeat(512 * 1024);
+        const ids = ["a", "b", "c"];
+        for (const id of ids) characterStore.updateCharacter(id, { desc });
         await sync.flushResources();
-        expect(fake.batchCount()).toBe(1);
-        expect(fake.data("characters", "a").desc).toHaveLength(1000);
+
+        expect(fake.batchBodies().map(({ ops }) => ops.length)).toEqual([2, 1]);
+        for (const id of ids) expect(fake.data("characters", id).desc).toBe(desc);
     });
 });
 
