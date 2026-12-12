@@ -47,6 +47,7 @@ import type {
     StructuredMemoryContents,
     StructuredMemoryFileSummary,
     StructuredMemoryHealthEntry,
+    StructuredMemoryHealthFacts,
     StructuredMemoryRebuild,
     StructuredMemoryRebuildMode,
     StructuredMemoryRecordKind,
@@ -1437,19 +1438,17 @@ export function createMemoryTables(
     // `memorySectionOverBudget` counts UTF-16 units, so only a body with astral characters near its budget
     // can read differently here; the badge this feeds is advisory. Stored bytes of live pages, events,
     // facts and runs bound what one health request scans.
-    const countStaleEvents = db.prepare(
-        `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} WHERE chatSeq = ? AND status = 'stale'`,
-    );
-    const countPendingRepairs = db.prepare(
-        `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +
-            "WHERE chatSeq = ? AND status != 'retracted' " +
-            "AND CASE WHEN json_valid(data) THEN json_extract(data, '$.rerecord') = 1 END",
-    );
-    const countPendingPatches = db.prepare(
-        `SELECT COUNT(*) AS count FROM ${MEMORY_TABLES.events.table} ` +
-            "WHERE chatSeq = ? AND status = 'active' " +
-            "AND CASE WHEN json_valid(data) THEN json_type(data, '$.pendingPatch') = 'object' END",
-    );
+    // LIMIT -1 keeps SQLite from flattening the subqueries into their consumers. Each row yields
+    // one binary JSON value for all its paths, without materializing a whole chat's bodies.
+    const eventHealth = db.prepare(`
+        WITH events AS (
+            SELECT status, CASE WHEN status != 'retracted' AND json_valid(data) THEN jsonb(data) END AS body
+            FROM memory_events WHERE chatSeq = ? LIMIT -1
+        )
+        SELECT COUNT(*) FILTER (WHERE status = 'stale') AS storedStale,
+            COUNT(*) FILTER (WHERE json_extract(body, '$.rerecord') = 1) AS pendingRepairs,
+            COUNT(*) FILTER (WHERE status = 'active' AND json_type(body, '$.pendingPatch') = 'object') AS pendingPatches
+        FROM events`);
     const budgetCases = Object.entries(MEMORY_SECTION_BUDGETS)
         .map(([type, budget]) => `WHEN '${type}' THEN ${budget}`)
         .join(" ");
@@ -1457,26 +1456,18 @@ export function createMemoryTables(
         "SELECT COUNT(*) AS count FROM memory_facts WHERE chatSeq = ? AND CASE WHEN json_valid(data) THEN json_extract(data, '$.unsupported') = 1 ELSE 0 END",
     );
     // Native snapshots keep scalar elements verbatim. Only object elements can carry flags or bodies.
-    const countSectionFlags = db.prepare(
-        "SELECT COALESCE(SUM(s.value ->> '$.unsupported' = 1), 0) AS unsupported, " +
-            `COALESCE(SUM(length(s.value ->> '$.body') > CASE p.type ${budgetCases} ELSE 0 END), 0) AS overBudget ` +
-            `FROM ${MEMORY_TABLES.pages.table} p, json_each(p.data, '$.sections') s ` +
-            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' AND s.type = 'object'`,
-    );
-    const countRelationshipUnsupported = db.prepare(
-        "SELECT COALESCE(SUM(r.value ->> '$.unsupported' = 1), 0) AS unsupported " +
-            `FROM ${MEMORY_TABLES.pages.table} p, json_each(` +
-            "CASE WHEN json_valid(p.data) AND json_type(p.data, '$.relationships') = 'array' " +
-            `THEN p.data ELSE '{"relationships":[]}' END, '$.relationships') r ` +
-            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' AND r.type = 'object'`,
-    );
-    const countEntryUnsupported = db.prepare(
-        "SELECT COALESCE(SUM(CASE WHEN r.type = 'object' THEN r.value ->> '$.unsupported' = 1 ELSE 0 END), 0) AS unsupported " +
-            `FROM ${MEMORY_TABLES.pages.table} p, json_each(` +
-            "CASE WHEN json_valid(p.data) AND json_type(p.data, '$.entries') = 'array' " +
-            `THEN p.data ELSE '{"entries":[]}' END, '$.entries') r ` +
-            `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}'`,
-    );
+    const pageHealth = db.prepare(`
+        WITH pages AS (
+            SELECT seq, id, type, jsonb(data) AS body FROM memory_pages
+            WHERE chatSeq = ? AND type != '${TRASHED_PAGE_COLUMN}' ORDER BY seq LIMIT -1
+        ), fields(path) AS (VALUES ('$.sections'), ('$.relationships'), ('$.entries'))
+        SELECT COUNT(*) FILTER (WHERE item.value ->> '$.unsupported' = 1) AS unsupportedSections,
+            COUNT(*) FILTER (WHERE f.path = '$.sections' AND
+                length(item.value ->> '$.body') > CASE p.type ${budgetCases} ELSE 0 END) AS overBudgetSections,
+            json_group_array(DISTINCT p.id ORDER BY p.seq)
+                FILTER (WHERE ? AND item.value ->> '$.unsupported' = 1) AS ids
+        FROM pages p CROSS JOIN fields f CROSS JOIN json_each(p.body, f.path) item
+        WHERE item.type = 'object' AND (f.path = '$.sections' OR json_type(p.body, f.path) = 'array')`);
     const selectUnsupportedPages = db.prepare(
         `SELECT p.id FROM ${MEMORY_TABLES.pages.table} p ` +
             `WHERE p.chatSeq = ? AND p.type != '${TRASHED_PAGE_COLUMN}' ` +
@@ -1672,6 +1663,36 @@ export function createMemoryTables(
             staged.tables[kind].removeAll.run(seq);
         }
         deleteRun.run(seq);
+    }
+
+    function healthBytes(seq: number): number {
+        return Number(sumChatHealthBytes.get(seq, seq, seq, seq)!.bytes);
+    }
+
+    function liveHealth(seq: number, includePages: boolean) {
+        const { storedStale, pendingRepairs, pendingPatches } = eventHealth.get(seq) as {
+            storedStale: number;
+            pendingRepairs: number;
+            pendingPatches: number;
+        };
+        const { unsupportedSections, overBudgetSections, ids } = pageHealth.get(seq, Number(includePages)) as {
+            unsupportedSections: number;
+            overBudgetSections: number;
+            ids: string;
+        };
+        const runs = live.writerStatus(seq);
+        const unsupportedFacts = Number(countUnsupportedFacts.get(seq)!.count);
+        const health: StructuredMemoryHealthFacts = {
+            paused: writerPaused(runs),
+            lastRunFailed: writerFailing(runs),
+            storedStale,
+            pendingRepairs,
+            ...(pendingPatches > 0 ? { pendingPatches } : {}),
+            ...(unsupportedFacts > 0 ? { unsupportedFacts } : {}),
+            unsupportedSections,
+            overBudgetSections,
+        };
+        return { health, unsupportedPages: includePages ? (JSON.parse(ids) as string[]) : [] };
     }
 
     const chapters = createChapterTables(db, selectChat, revisionToken);
@@ -1887,7 +1908,7 @@ export function createMemoryTables(
                     facts.push(null);
                     continue;
                 }
-                const { bytes } = sumChatHealthBytes.get(chat.seq, chat.seq, chat.seq, chat.seq) as { bytes: number };
+                const bytes = healthBytes(chat.seq);
                 if (bytes > budgetBytes) {
                     facts.push("unavailable");
                     continue;
@@ -1896,26 +1917,18 @@ export function createMemoryTables(
                     break;
                 }
                 scanned += bytes;
-                const count = (statement: StatementSync) => (statement.get(chat.seq) as { count: number }).count;
-                const sections = countSectionFlags.get(chat.seq) as { unsupported: number; overBudget: number };
-                const entryUnsupported = countEntryUnsupported.get(chat.seq) as { unsupported: number };
-                const relationshipUnsupported = countRelationshipUnsupported.get(chat.seq) as { unsupported: number };
-                const runs = live.writerStatus(chat.seq);
-                const pendingPatches = count(countPendingPatches);
-                const unsupportedFacts = count(countUnsupportedFacts);
-                facts.push({
-                    paused: writerPaused(runs),
-                    lastRunFailed: writerFailing(runs),
-                    storedStale: count(countStaleEvents),
-                    pendingRepairs: count(countPendingRepairs),
-                    ...(pendingPatches > 0 ? { pendingPatches } : {}),
-                    ...(unsupportedFacts > 0 ? { unsupportedFacts } : {}),
-                    unsupportedSections:
-                        sections.unsupported + relationshipUnsupported.unsupported + entryUnsupported.unsupported,
-                    overBudgetSections: sections.overBudget,
-                });
+                facts.push(liveHealth(chat.seq, false).health);
             }
             return facts;
+        },
+
+        /** The contents route can still read page ids alone when the other records exceed the cap. */
+        readContentsHealth(characterId: string, chatId: string, budgetBytes: number) {
+            const chat = selectChat.get(characterId, chatId) as ChatRow | undefined;
+            if (!chat) return null;
+            return healthBytes(chat.seq) > budgetBytes
+                ? { health: "unavailable" as const, unsupportedPages: [] }
+                : liveHealth(chat.seq, true);
         },
 
         /** Live pages with flagged sections, in contents order; no record is parsed in JavaScript. */

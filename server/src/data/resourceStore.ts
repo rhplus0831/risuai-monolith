@@ -3234,6 +3234,10 @@ export function createResourceStore(options: {
                     visit(JSON.parse(data) as MemoryEvent);
                 }
             },
+            readContentsHealth(...args: Parameters<typeof memoryTables.readContentsHealth>) {
+                assertOpen();
+                return memoryTables.readContentsHealth(...args);
+            },
             readUnsupportedPages(...args: Parameters<typeof memoryTables.readUnsupportedPages>) {
                 assertOpen();
                 return memoryTables.readUnsupportedPages(...args);

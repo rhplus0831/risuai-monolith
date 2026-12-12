@@ -1209,7 +1209,11 @@ export function registerStructuredMemoryRoutes(
             }
             const { adoptionDeclined, ...listed } = contents;
             const recorded = contents.runs.findLast((run) => isWriterRun(run) && run.result === "recorded");
-            const health = store.memory.readHealth([{ characterId, chatId }], MEMORY_HEALTH_ROUND_BYTES)[0]!;
+            const { health, unsupportedPages } = store.memory.readContentsHealth(
+                characterId,
+                chatId,
+                MEMORY_HEALTH_ROUND_BYTES,
+            )!;
             const unsupportedPagesUnavailable =
                 contents.pages.reduce((bytes, page) => bytes + page.bytes, 0) > MEMORY_HEALTH_ROUND_BYTES;
             return compressedJson(c, {
@@ -1225,9 +1229,10 @@ export function registerStructuredMemoryRoutes(
                 rebuild: store.memory.rebuild.status(characterId, chatId),
                 recordedLanguage: (recorded && listedRecord(characterId, chatId, "runs", recorded.id).language) ?? null,
                 health,
-                unsupportedPages: unsupportedPagesUnavailable
-                    ? []
-                    : store.memory.readUnsupportedPages(characterId, chatId),
+                unsupportedPages:
+                    health === "unavailable" && !unsupportedPagesUnavailable
+                        ? store.memory.readUnsupportedPages(characterId, chatId)
+                        : unsupportedPages,
                 ...(unsupportedPagesUnavailable ? { unsupportedPagesUnavailable: true as const } : {}),
                 ...(health === "unavailable"
                     ? {}

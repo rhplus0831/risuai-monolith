@@ -81,16 +81,19 @@ walk reads them.
 - `memory_run_rollups` (`chatSeq` primary key, `data`) holds a chat's usage totals of evicted run receipts.
   `openMemoryRollups` creates it on first use. `pruneRunReceipts` rolls up older settled runs beyond `maxRunReceipts`
   (500). It protects pending runs, the latest writer retry and recorded writer run, the five latest recorded or failed
-  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`. TEMP triggers maintain
-  the patch candidates for the last chat checked over the cap. Switching chats or an external commit rebuilds them. One
-  metadata walk is reusable for identical stored text up to 64 KiB.
+  writer runs, `retryable` or `active` runs, and ids in chat metadata or a `pendingPatch.runId`.
+- TEMP triggers maintain patch candidates for the last chat checked over the cap. A chat switch or external commit
+  rebuilds them. One metadata walk is reusable for identical stored text up to 64 KiB.
 - Writes with runs, `appendRun`, a prompt prune and `replace` run the receipt prune. `replace`, and a clear or run
   removal that leaves the chat with no run, delete the rollup. The native snapshot walk validates and restores rollups.
 - `MEMORY_TABLE_COLUMNS` lists the columns of `memory_state`, `memory_pages`, `memory_events`, `memory_threads` and
   `memory_runs`. `walkMemoryFacts` checks the optional `memory_facts` layout separately. Each of the five record tables
   has an autoincrement `seq`, `chatSeq`, `id`, listed fields and `data` (the whole record as JSON), with a unique
-  `(chatSeq, id)` pair. `readHealth` and `readUnsupportedPages` scan the page's embedded `$.sections`, `$.relationships`
-  and `$.entries` for `unsupported` flags. `readHealth` also counts `unsupportedFacts` on `memory_facts`.
+  `(chatSeq, id)` pair.
+- `readHealth` and `readUnsupportedPages` scan the page's embedded `$.sections`, `$.relationships` and `$.entries` for
+  `unsupported` flags. `readHealth` also counts `unsupportedFacts` on `memory_facts`. `readContentsHealth` collects
+  flagged page IDs in the same scan as the counts. When the combined charge exceeds the cap but live pages alone fit,
+  contents uses `readUnsupportedPages` for those IDs.
 - `seq` is storage order, not message order; an update keeps it, because upserts never use `INSERT OR REPLACE`.
   `MEMORY_ROUND_INDEXES_SQL` and `createRecordSet` make the `(chatSeq, seq)` and partial run indexes on the live and
   staged tables at every open, outside the snapshot layout, so a cursor round sorts nothing. A new run kind changes the

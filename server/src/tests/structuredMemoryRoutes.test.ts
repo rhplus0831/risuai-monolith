@@ -1527,6 +1527,9 @@ it("returns compact ordered live health at the chat limit without messages or re
         const refs = ids.map((chatId) => ({ characterId, chatId }));
         const result = await answer(await s.json("/api/memory/structured/health", { chats: refs }));
         expect(result).toEqual({ health: Array.from({ length: 64 }, () => facts) });
+        const jsonReads = (table: string) =>
+            queries.filter((sql) => sql.includes(`FROM ${table}`) && /json_/.test(sql)).length;
+        expect.soft([jsonReads("memory_pages"), jsonReads("memory_events")]).toEqual([refs.length, refs.length]);
         const size = bytes(result);
         expect(size).toBeLessThan(8 * 1024);
         expect(queries.some((sql) => /\bmessages\b/.test(sql))).toBe(false);
@@ -1535,7 +1538,9 @@ it("returns compact ordered live health at the chat limit without messages or re
         s.store.memory.readContents(characterId, chatId);
         expect(bodies).toBe(0);
         expect(queries.some((sql) => /\bmessages\b/.test(sql))).toBe(false);
+        queries.length = 0;
         expect((await answer(await s.request(base))).health).toEqual(facts);
+        expect(jsonReads("memory_pages")).toBe(1);
         expect(
             await answer(
                 await s.json("/api/memory/structured/health", {
