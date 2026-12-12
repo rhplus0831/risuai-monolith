@@ -246,7 +246,11 @@ describe("structured memory tasks", () => {
             });
             expect(commit("pending").outcome).toBe("committed");
             writeMemory(t.store, "c", "k1", { remove: { facts: ids } });
-            expect(commit("recorded")).toEqual({ outcome: "refused", reason: "windowChanged" });
+            const held = contents(t);
+            for (const phase of ["pending", "recorded"] as const) {
+                expect(commit(phase), phase).toEqual({ outcome: "refused", reason: "windowChanged" });
+                expect(contents(t), phase).toEqual(held);
+            }
             writeMemory(t.store, "c", "k1", { adoptionDeclined: true });
             expect(commit("recorded").outcome).toBe("committed");
         });

@@ -1196,7 +1196,9 @@ describe("structured memory tasks", () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const t = structuredHarness({ invalidations: false });
         const { request, terminal } = await beginAnalysis(t);
+        const generationInfo = { model: "reply-model", inputTokens: 123, outputTokens: 45 };
         t.write("k1", [
+            { op: "patchMessage", id: "m2", set: { generationInfo } },
             {
                 op: "meta",
                 set: {
@@ -1208,10 +1210,11 @@ describe("structured memory tasks", () => {
         ]);
         const held = contents(t);
         request.answer(JSON.stringify(analysis()));
-        await terminal;
+        expect((await terminal).status).toMatchObject({ state: "skipped", reason: "windowChanged", done: 0 });
         await t.service.drain();
         expect(contents(t)).toEqual(held);
-        expect(t.chat("k1")?.message[2].generationInfo?.memory).toBeUndefined();
+        const reply = t.chat("k1")!.message.find(({ chatId }) => chatId === "m2");
+        expect(reply?.generationInfo).toEqual(generationInfo);
     });
 
     it.each(["rebuild", "fresh"] as const)(

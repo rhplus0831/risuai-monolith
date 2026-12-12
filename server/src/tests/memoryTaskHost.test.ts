@@ -535,7 +535,7 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
         ],
     ];
 
-    it("omits unused stage settings and fingerprints only recording connections", () => {
+    it("preserves queued fingerprints without stage overrides and tracks only recording connections", () => {
         const h = openStore();
         cleanups.push(() => h.dispose());
         h.replace("modelProfiles", () => [
@@ -552,25 +552,9 @@ describe("memorySettingsFingerprint Structured Memory settings", () => {
             },
         ]);
         const scope = () => freshScope(h, "c", "structuredMemory");
-        const baselineScope = scope();
-        const stringify = vi.spyOn(JSON, "stringify");
-        let baseline: string;
-        let projectionText: string | undefined;
-        try {
-            baseline = memorySettingsFingerprint(baselineScope);
-            const index = stringify.mock.calls.findIndex(
-                ([value]) => value !== null && typeof value === "object" && "memoryModel" in value,
-            );
-            const result = stringify.mock.results[index];
-            if (result?.type === "return") projectionText = result.value;
-        } finally {
-            stringify.mockRestore();
-        }
-        expect(projectionText).toBeDefined();
-        const projection: unknown = JSON.parse(projectionText!);
-        expect(projection).toHaveProperty("structuredMemory.settings");
-        expect(projection).not.toHaveProperty("structuredMemory.settings.stageProfiles");
-        expect(projection).not.toHaveProperty("structuredMemory.stageModels");
+        // A queued task captured for this scope without stage profiles must still match.
+        const baseline = "e8Gz4q1v4YMiwtFZc2inUTCJ8o4KR0r3R2-Xjolv8kc";
+        expect(memorySettingsFingerprint(scope())).toBe(baseline);
         for (const stage of ["patch", "compact", "chapter", "review"] as const) {
             const current = scope();
             const profiles = current.db.hypaV3Presets[1].settings.structured.stageProfiles;

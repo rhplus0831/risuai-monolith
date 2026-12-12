@@ -601,7 +601,7 @@ describe("structured memory tasks", () => {
         ]);
     });
 
-    it("leaves a historical delta run intact while rejecting active delta patches", async () => {
+    it("rejects new delta patches but preserves a recorded delta when settling the next run", async () => {
         const t = structuredHarness();
         const page = memoryRecords(["cara"], "Cara").pages[0];
         page.type = "character";
@@ -627,13 +627,18 @@ describe("structured memory tasks", () => {
                 sources: [],
             },
         ];
-        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         const delta = {
             pageId: "cara",
             heading: "condition",
-            op: "delta",
+            op: "delta" as const,
             delta: { replace: [{ match: "- Oren:", line: "- Oren: ally" }], add: ["- Lin: guide"] },
         };
+        const historical = {
+            ...memoryRecords(["earlier"]).runs[0],
+            patches: [{ ...delta, delta: { add: ["- Oren: friend"] } }],
+        };
+        writeMemory(t.store, "c", "k1", { runs: [historical] });
+        const { terminal, patchRequest } = await beginPagePatch(t, [page]);
         patchRequest.answer(JSON.stringify({ patches: [delta] }));
         await finishRecording(t, terminal);
         expect(runRecord(t)).toMatchObject({
@@ -642,6 +647,7 @@ describe("structured memory tasks", () => {
             receipt: { warnings: [{ kind: "malformed", detail: "patches: 1" }] },
         });
         expect(pageRecords(t).find(({ id }) => id === "cara")!.entries).toEqual(page.entries);
+        expect(t.store.memory.readRecord("c", "k1", "runs", historical.id)?.data.patches).toEqual(historical.patches);
     });
 
     it("records per-target relationships with custom soft/hard caps, zero compaction, labels, and vector warming", async () => {
