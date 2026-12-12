@@ -1407,6 +1407,13 @@ export function createMemoryTables(
         `SELECT COUNT(*) AS count, COALESCE(SUM(octet_length(data)), 0) AS trashBytes
         FROM memory_pages WHERE chatSeq = ? AND type = ?`,
     );
+    // The scene index selects at most one page. Keep its history in SQLite unless its JSON exceeds
+    // SQLite's nesting limit, which a native snapshot can preserve.
+    const selectSceneParticipants = db.prepare(
+        `SELECT CASE WHEN json_valid(data) THEN json_object('participants', data -> '$.participants')
+                     ELSE data END AS data
+         FROM memory_pages WHERE chatSeq = (SELECT seq FROM chats WHERE characterId = ? AND id = ?) AND type = 'scene'`,
+    );
     const selectRunSummary = prepareRunSummary(db);
     const hasRunRollups = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'memory_run_rollups'");
     function readRunRollup(seq: number): RunAggregate[] {
@@ -1857,6 +1864,18 @@ export function createMemoryTables(
                 return total?.runs ?? 0;
             }
             return (tables[kind].count.get(chat.seq) as { count: number }).count;
+        },
+
+        readSceneParticipants(characterId: string, chatId: string): string[] {
+            const row = selectSceneParticipants.get(characterId, chatId);
+            if (!row) return [];
+            try {
+                const { participants } = JSON.parse(String(row.data)) as Pick<MemoryPage, "participants">;
+                return Array.isArray(participants) ? participants.filter(isValidResourceId) : [];
+            } catch {
+                // An unreadable scene cannot prevent reading the chat's facts.
+                return [];
+            }
         },
 
         /** One record by id, as stored. Missing chat or record: null. */

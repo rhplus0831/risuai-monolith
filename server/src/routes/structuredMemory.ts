@@ -905,6 +905,7 @@ type RoundRead = {
  * - `GET /api/memory/structured/:characterId/:chatId/facts?cursor=N&revision=R` returns whole fact
  *   records and rebuild status (`StructuredMemoryFactsRound`). It uses the threads route's ascending
  *   seq cursor and byte budget, or a position cursor with 1 to 20 explicit `ids` as on story.
+ *   With `sceneParticipants=1`, cursor zero includes the current scene's participant IDs.
  * - `POST /api/memory/structured/revisions` `{ chats: { characterId, chatId }[] }`: at most
  *   `MEMORY_REVISION_CHATS_MAX` chats' memory revisions, answered `StructuredMemoryRevisionsAnswer`, by
  *   position. An entry is null unless the algorithm is selected, the chat exists, its stored `hypaV3Data`
@@ -1787,6 +1788,9 @@ export function registerStructuredMemoryRoutes(
             return {
                 revision,
                 facts: rows.map(({ id }) => read("facts", id)),
+                ...(cursor === 0 && c.req.query("sceneParticipants") === "1"
+                    ? { sceneParticipants: store.memory.readSceneParticipants(characterId, chatId) }
+                    : {}),
                 next,
                 rebuild,
             } satisfies StructuredMemoryFactsRound;

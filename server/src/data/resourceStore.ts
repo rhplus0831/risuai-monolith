@@ -3297,6 +3297,10 @@ export function createResourceStore(options: {
                 assertOpen();
                 return memoryTables.countKind(...args);
             },
+            readSceneParticipants(...args: Parameters<typeof memoryTables.readSceneParticipants>) {
+                assertOpen();
+                return memoryTables.readSceneParticipants(...args);
+            },
             readRecord<K extends MemoryRecordKind>(characterId: string, chatId: string, kind: K, id: string) {
                 assertOpen();
                 return memoryTables.readRecord(characterId, chatId, kind, id);

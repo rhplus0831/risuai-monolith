@@ -85,6 +85,7 @@
         if (question && !(await alertConfirm(question))) return;
         if (!mounted || !sameChat(ref) || controlsOff || before !== contents) return;
 
+        const atRefresh = refresh;
         sending = true;
         contentsController?.abort();
         try {
@@ -100,6 +101,8 @@
                     open({ tab: "pages", id: page.id });
                     return;
                 }
+                // Other actions change only held candidates. Honor a refresh skipped during the write.
+                if (refresh === atRefresh) return;
             }
             await readContents();
         } finally {

@@ -45,12 +45,17 @@ it("paginates /facts, reads specific ids, and rejects stale cursor revisions wit
         holders: [{ pageId: "ada", stance: "knows" }],
         updatedAt: 2,
     };
-    const revision = s.write({ pages: [charPage("ada", "Ada")], facts: [f1, f2] });
+    const scene = { ...page("place", "Scene body"), type: "scene" as const, participants: ["ada"] };
+    const revision = s.write({ pages: [charPage("ada", "Ada"), scene], facts: [f1, f2] });
 
     const first = await answer(await s.request(`${base}/facts`));
     expect(first).toEqual({ revision, facts: [f1], next: 2, rebuild: null });
+    const onStage = await answer(await s.request(`${base}/facts?sceneParticipants=1`));
+    expect(onStage).toEqual({ ...first, sceneParticipants: ["ada"] });
     const second = await answer(
-        await s.request(`${base}/facts?${new URLSearchParams({ cursor: String(first.next), revision })}`),
+        await s.request(
+            `${base}/facts?${new URLSearchParams({ cursor: String(first.next), revision, sceneParticipants: "1" })}`,
+        ),
     );
     expect(second).toEqual({ revision, facts: [f2], next: null, rebuild: null });
 
@@ -58,6 +63,19 @@ it("paginates /facts, reads specific ids, and rejects stale cursor revisions wit
 
     const byIds = await answer(await s.request(`${base}/facts?${new URLSearchParams({ ids: "f2" })}`));
     expect(byIds).toEqual({ revision, facts: [f2], next: null, rebuild: null });
+});
+
+it("keeps facts readable when the optional scene cannot be parsed", async () => {
+    const s = await server();
+    const revision = s.write({ pages: [{ ...page("scene", "Body"), type: "scene" }] });
+    const db = new DatabaseSync(path.join(s.savePath, "data", "resources.sqlite"));
+    try {
+        db.prepare("UPDATE memory_pages SET data = ? WHERE id = ?").run("invalid", "scene");
+    } finally {
+        db.close();
+    }
+    const result = await answer(await s.request(`${base}/facts?sceneParticipants=1`));
+    expect(result).toEqual({ revision, facts: [], sceneParticipants: [], next: null, rebuild: null });
 });
 
 it("applies all seven fact edit operations through /edits and updates health unsupportedFacts", async () => {

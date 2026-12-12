@@ -2187,6 +2187,8 @@ export type StructuredMemoryThreadsRound = {
 export type StructuredMemoryFactsRound = {
     revision: string;
     facts: MemoryFact[];
+    /** Scene participant page IDs when requested on the first round. */
+    sceneParticipants?: string[];
     next: number | null;
     rebuild: StructuredMemoryRebuild | null;
 };

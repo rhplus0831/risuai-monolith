@@ -99,7 +99,8 @@ Pressing submits `memoryFlush`, toasts the result and refreshes. The panel's hea
 count adds no badge or meter state.
 
 `HeldTab.svelte` lists active and dismissed [Held Candidates](records.md#held-candidates), refreshes the active count
-through `onContents`, opens Pages after promotion and opens Timeline for an event.
+through `onContents`, opens Pages after promotion and opens Timeline for an event. Other accepted actions install the
+returned list and revision. A failed action or a refresh during the write triggers a contents read.
 
 Coverage and Timeline reconcile route facts against the whole transcript without writes. `joinMemoryCoverage` sets row
 priority. Coverage, Timeline Manage and Pages share `GreetingCitation` jumps and repairs. Pages Manage reads coverage
@@ -249,7 +250,8 @@ advance it before rereads. Read-only keeps the draft and disables Save until a r
 An open fact edit lives in its row: when the row closes or leaves the rendered list, FactsTab calls
 `editDraft.preserve()` and clears `editing`, as a second press on Edit does, and Edit restores the draft while
 `fieldsOf(fact)` is unchanged. A reread that finds the edited fact changed still preserves it as a conflict with
-`text.changed`.
+`text.changed`. After a confirmed fact edit the tab updates that record and rereads contents for the panel counts. It
+reloads fact bodies and scene participants if the revision moved or the edit was unconfirmed.
 
 Timeline uses the coverage revision for text changes and repairs. Covered requests have a 30 s bound after sign-in
 through the response body. A timed-out edit rereads before enabling controls because it may have committed.

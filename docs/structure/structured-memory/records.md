@@ -56,7 +56,9 @@ ties rounds together.
   read-only parsed lines from legacy `relationships` sections and both page-linked and name-only targets). The client
   `readStructuredMemoryRelationshipStandings` collects all rounds at one revision.
 - `/facts` pages stored `MemoryFact` records in storage order by `seq` cursor (or up to 20 explicit `ids=`), charging
-  stored bytes; the client `readStructuredMemoryFacts` reads all rounds at one revision.
+  stored bytes. The client `readStructuredMemoryFacts` reads all rounds at one revision. The Facts tab requests
+  `sceneParticipants=1` when a scene is listed. The first round then includes the participant IDs from
+  `readSceneParticipants`, keeping the scene body and history off the wire.
 - Windowed reads keep a long chat's panel bounded: `/coverage` and `/story` take `direction` and `limit` (1 to 500,
   `windowOptions`) and page events by `seq` through `readKindPage`; windowed `/coverage` charges initial-window writer
   runs against the same stored-byte budget as events and pages overflow runs with `runsNext`/`runsCursor`. Timeline sets

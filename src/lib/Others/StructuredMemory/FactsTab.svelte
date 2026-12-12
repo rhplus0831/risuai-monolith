@@ -10,7 +10,6 @@
         memoryFactPeople,
         readStructuredMemoryContents,
         readStructuredMemoryFacts,
-        readStructuredMemoryRecord,
         type MemoryPanelTabProps,
     } from "src/ts/process/structuredMemory.svelte";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -227,7 +226,7 @@
     });
 
     /** Install contents and fact bodies together, retrying a moved revision without mixing reads. */
-    async function load() {
+    async function load(editedRevision?: string) {
         if (!mounted) return;
         const ref = { ...chatRef };
         const number = ++readNumber;
@@ -244,37 +243,28 @@
                 failure = memoryReadFailureText(listed);
                 break;
             }
-            const sceneRow = listed.value.pages.find(({ type }) => type === "scene");
-            const [read, sceneRead] = await Promise.all([
-                readStructuredMemoryFacts(ref, { revision: listed.value.revision, signal: request.signal }),
-                sceneRow
-                    ? readStructuredMemoryRecord(ref, "pages", sceneRow.id, { signal: request.signal })
-                    : undefined,
-            ]);
-            if (!current()) return;
-            if (read.outcome !== "ok") {
-                if (read.outcome === "refused" && read.reason === "changed" && attempt < 2) continue;
-                failure = memoryReadFailureText(read);
-                break;
+            // A revision-bound edit already supplied the only changed fact. Contents still owns panel counts.
+            if (listed.value.revision !== editedRevision) {
+                const read = await readStructuredMemoryFacts(ref, {
+                    revision: listed.value.revision,
+                    signal: request.signal,
+                    includeSceneParticipants: listed.value.pages.some(({ type }) => type === "scene"),
+                });
+                if (!current()) return;
+                if (read.outcome !== "ok") {
+                    if (read.outcome === "refused" && read.reason === "changed" && attempt < 2) continue;
+                    failure = memoryReadFailureText(read);
+                    break;
+                }
+                facts = read.value.facts;
+                stageIds = new Set(read.value.sceneParticipants);
             }
-            if (sceneRead?.outcome === "refused" && sceneRead.reason === "changed" && attempt < 2) continue;
-            if (
-                editing &&
-                JSON.stringify(read.value.facts.find(({ id }) => id === editing?.id)) !== JSON.stringify(editing)
-            ) {
+            if (editing && JSON.stringify(facts.find(({ id }) => id === editing?.id)) !== JSON.stringify(editing)) {
                 editDraft.preserve(true);
                 editing = null;
                 notice = text.changed;
             }
             contents = listed.value;
-            facts = read.value.facts;
-            const listedCharacterIds = new Set(
-                listed.value.pages.filter(({ type }) => type === "character").map(({ id }) => id),
-            );
-            stageIds =
-                sceneRead?.outcome === "ok"
-                    ? new Set((sceneRead.value.data.participants ?? []).filter((id) => listedCharacterIds.has(id)))
-                    : new Set();
             failure = null;
             if (pageFilter && !peopleEntries.some(({ id }) => id === pageFilter)) pageFilter = "";
             if (publish) publish(listed.value);
@@ -414,12 +404,19 @@
         readNumber++;
         const result = await editStructuredMemory(ref, before.revision, edit);
         if (!mounted || generation !== atGeneration || !sameChat(ref)) return false;
-        const ok = result.outcome === "ok" && result.value.kind === "facts";
-        if (result.outcome === "ok" && result.value.kind === "facts") {
-            const { data, revision } = result.value;
-            facts = data
-                ? [...facts.filter(({ id }) => id !== data.id), data]
-                : facts.filter(({ id }) => !("factId" in edit) || id !== edit.factId);
+        const answer = result.outcome === "ok" && result.value.kind === "facts" ? result.value : null;
+        let savedRevision: string | undefined;
+        if (
+            answer &&
+            (edit.kind === "factDelete"
+                ? answer.data === null
+                : answer.data && (edit.kind === "factAdd" || answer.data.id === edit.factId))
+        ) {
+            const { data, revision } = answer;
+            savedRevision = revision;
+            if (edit.kind === "factAdd" && data) facts = [...facts, data];
+            else if (edit.kind === "factDelete") facts = facts.filter(({ id }) => id !== edit.factId);
+            else if (data) facts = facts.map((fact) => (fact.id === data.id ? data : fact));
             contents = { ...before, revision };
             if (slot?.saved(submitted)) {
                 if (edit.kind === "factAdd") addOpen = false;
@@ -431,9 +428,9 @@
             else if (result.outcome === "failed" || result.reason !== "epoch")
                 alertError(memoryReadFailureText(result));
         }
-        await load();
+        await load(savedRevision);
         if (mounted && generation === atGeneration && sameChat(ref)) sending = false;
-        return ok;
+        return savedRevision !== undefined;
     }
     function saveNew() {
         if (!addFits) return;

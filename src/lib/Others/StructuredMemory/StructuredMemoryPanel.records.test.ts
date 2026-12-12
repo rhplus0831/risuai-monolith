@@ -840,9 +840,13 @@ it("keeps a rebuild abandoned when an unmounted Pages tab finishes its older rea
     expect(query("[data-memory-panel-read-only]")).toBeNull();
 });
 
-it.each(["held", "threads"] as const)(
-    "keeps the panel writable when an older %s contents read finishes after refresh",
-    async (tab) => {
+it.each([
+    { tab: "held", duringWrite: false },
+    { tab: "held", duringWrite: true },
+    { tab: "threads", duringWrite: false },
+] as const)(
+    "keeps the panel writable when an older $tab contents read finishes after refresh (refresh during write $duringWrite)",
+    async ({ tab, duringWrite }) => {
         const state = serveRebuildContents();
         state.heldCandidates = [
             {
@@ -859,6 +863,7 @@ it.each(["held", "threads"] as const)(
             },
         ];
         const stale = deferred<Response>();
+        const pending = deferred<void>();
         const fetch = io.authFetch.getMockImplementation()!;
         let holdNext = false;
         let held = false;
@@ -873,7 +878,9 @@ it.each(["held", "threads"] as const)(
                 if (held) refreshed = true;
             }
             if (url.endsWith("/held")) {
+                if (duringWrite) await pending.promise;
                 holdNext = true;
+                if (!duringWrite) return Response.json({ reason: "changed" }, { status: 409 });
                 state.heldCandidates = [];
                 return Response.json({ revision: "r2", heldCandidates: [] });
             }
@@ -893,6 +900,12 @@ it.each(["held", "threads"] as const)(
             [...target.querySelectorAll<HTMLButtonElement>("[data-memory-held] button")]
                 .find((button) => button.textContent?.trim() === language.structuredMemory.held.dismiss)!
                 .click();
+            if (duringWrite) {
+                await settle();
+                click("[data-memory-panel-refresh]");
+                await settle();
+                pending.resolve();
+            }
         } else {
             press("[data-memory-thread-add]");
             typePageField("[data-memory-thread-add-title] input", "Find the key");
@@ -1144,6 +1157,8 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
     expect(query('[data-memory-held-candidate="h1"]')?.textContent).toContain("Mossy Shrine");
 
     // Dismiss hides it from active count and moves it to the dismissed section.
+    const contentsReads = () => io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
+    const before = contentsReads();
     const buttonNamed = (label: string) =>
         [...target.querySelectorAll<HTMLButtonElement>("[data-memory-held] button")].find(
             (button) => button.textContent?.trim() === label,
@@ -1159,6 +1174,8 @@ it("shows held candidate count badge and supports dismiss, restore, and promote 
     expect(heldLabel()).toBe(`${language.structuredMemory.panel.held} (1)`);
     expect(toolsLabel()).toBe(`${language.structuredMemory.panel.tools} (1)`);
 
+    expect(contentsReads() - before).toBe(0);
+    expect(reads("held").map(([, init]) => JSON.parse(init!.body as string).revision)).toEqual(["r1", "r2"]);
     buttonNamed(language.structuredMemory.held.promote).click();
     await settle();
     expect(query('[data-memory-panel="pages"]')).not.toBeNull();

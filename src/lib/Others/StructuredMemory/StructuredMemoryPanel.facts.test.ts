@@ -178,7 +178,14 @@ function serveFactsAndPages(initialFacts?: MemoryFact[], options: { paused?: boo
             return Response.json(contents);
         }
         if (url.startsWith("/api/memory/structured/c/k/facts")) {
-            return Response.json({ revision: currentRev, facts: currentFacts, next: null, rebuild: null });
+            const stage = new URL(url, "http://localhost").searchParams.get("sceneParticipants") === "1";
+            return Response.json({
+                revision: currentRev,
+                facts: currentFacts,
+                next: null,
+                rebuild: null,
+                sceneParticipants: stage ? pages.find(({ type }) => type === "scene")?.participants : undefined,
+            });
         }
         if (url.startsWith("/api/memory/structured/c/k/records/pages/")) {
             const id = decodeURIComponent(url.split("/").pop()!);
@@ -327,6 +334,7 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     await chooseTab("facts");
     await settle();
     chooseFactFilter("all");
+    const factReads = reads("facts").length;
 
     click("[data-memory-fact-add-open]");
     typePageField("[data-memory-fact-add] input", "New watchtower signal");
@@ -395,6 +403,8 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     await settle();
     expect(sentEdits().at(-1)?.edit).toEqual({ kind: "factDelete", factId: "f-suppressed" });
     expect(query('[data-memory-fact-item="f-suppressed"]')).toBeNull();
+
+    expect(reads("facts").length - factReads).toBe(0);
 
     // readOnly mode disables fact mutation buttons
     click('[data-memory-fact-item="f-secret"] [data-memory-fact-toggle]');
@@ -851,6 +861,59 @@ it("shares the person select with the people list and resets All when a page lea
     expect(factIds()).toEqual(["ada-fact"]);
 });
 
+it("reuses fact bodies and the stage only while the accepted edit revision still matches", async () => {
+    const scene = { ...person("scene", "scene"), participants: ["ada"] };
+    const secret = fact("secret", { visibility: "secret", holders: [{ pageId: "cora", stance: "knows" }] });
+    const state = serveFactsAndPages([secret], {
+        pages: [person("ada"), person("bea"), person("cora"), scene],
+    });
+    requestMemoryPanelTarget(ref, { tab: "facts", id: "secret" });
+    await open();
+    const contentsReads = () => io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
+    const before = contentsReads();
+    const stage = (id: string) => query(`${factRow(id)} [data-memory-fact-unaware-stage]`)?.textContent;
+    expect(stage("secret")).toContain("ada");
+
+    const factReads = reads("facts").length;
+    const sceneReads = reads("records/pages/scene").length;
+    factAction("secret", language.structuredMemory.facts.lock);
+    await settle();
+    expect(contentsReads() - before).toBe(1);
+    expect([reads("facts").length - factReads, reads("records/pages/scene").length - sceneReads]).toEqual([0, 0]);
+    expect(stage("secret")).toContain("ada");
+
+    const serve = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation(async (url, init, options) => {
+        const answer = await serve(url, init, options);
+        if (url.endsWith("/edits")) {
+            scene.participants = ["bea"];
+            state.replaceFacts([{ ...secret, id: "replacement" }]);
+        }
+        return answer;
+    });
+    factAction("secret", language.structuredMemory.facts.unlock);
+    await settle();
+    expect(sentEdits().map(({ revision }) => revision)).toEqual(["rev-1", "rev-2"]);
+    expect(reads("facts")).toHaveLength(factReads + 1);
+    expect(factIds()).toEqual(["replacement"]);
+    expect(stage("replacement")).toContain("bea");
+});
+
+it.each(["refused", "missing body"])("rereads facts after an unconfirmed lock (%s)", async (reason) => {
+    serveFactsAndPages([fact("secret", { visibility: "secret" })]);
+    requestMemoryPanelTarget(ref, { tab: "facts", id: "secret" });
+    await open();
+    io.authFetch.mockResolvedValueOnce(
+        reason === "refused"
+            ? Response.json({ reason: "changed" }, { status: 409 })
+            : Response.json({ revision: "rev-1", kind: "facts", data: null }),
+    );
+    factAction("secret", language.structuredMemory.facts.lock);
+    await settle();
+    expect(reads("facts")).toHaveLength(2);
+    expect(factIds()).toEqual(["secret"]);
+});
+
 it("shows evidence and actions only for the pressed row and sends its fact edits", async () => {
     serveFactsAndPages([
         fact("secret", { visibility: "secret", quote: "The lantern holds the key.", provenance: ["e1"] }),
@@ -1082,9 +1145,10 @@ it("highlights unaware subjects and on-stage characters, role groups, and the re
         }),
     ];
     serveFactsAndPages(factsList, { pages });
+    requestMemoryPanelTarget(ref, { tab: "facts" });
     await open();
-    await chooseTab("facts");
 
+    expect(reads("records/pages/scene")).toHaveLength(0);
     // Default filter is asymmetric: shows secret + common-belief, omits plain common and suppressed secret.
     expect(factIds()).toEqual(["secret-unaware", "common-belief"]);
     expect(query(`${factRow("secret-unaware")} [data-memory-fact-unaware-subject]`)?.textContent).toContain("ada");

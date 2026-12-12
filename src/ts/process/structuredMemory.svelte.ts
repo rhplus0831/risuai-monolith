@@ -1176,6 +1176,9 @@ function parseFactsRound(body: AnswerBody, cursor: number): StructuredMemoryFact
         ? {
               revision,
               facts: facts as MemoryFact[],
+              ...(cursor === 0 && Array.isArray(body.sceneParticipants)
+                  ? { sceneParticipants: storedTexts(body.sceneParticipants) }
+                  : {}),
               next: next as number | null,
               rebuild: rebuild as StructuredMemoryRebuild | null,
           }
@@ -2058,34 +2061,38 @@ export async function readThreads(
     return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, threads, rebuild } } : read;
 }
 
+type FactReadOptions = RoundsOptions & { ids?: readonly string[]; includeSceneParticipants?: boolean };
+
 export async function readFacts(
     ref: ChatRef,
-    options?: RoundsOptions & { ids?: readonly string[] },
+    options?: FactReadOptions,
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
     const ids = options?.ids;
     if (ids?.length === 0) {
         return { outcome: "ok", value: { revision: options?.revision ?? "", facts: [], rebuild: null } };
     }
-    const query = ids ? `?${new URLSearchParams({ ids: ids.join(",") })}` : "";
-    const facts: MemoryFact[] = [];
-    let rebuild: StructuredMemoryRebuild | null = null;
+    const query = new URLSearchParams();
+    if (ids) query.set("ids", ids.join(","));
+    if (options?.includeSceneParticipants) query.set("sceneParticipants", "1");
+    const collected: Omit<StructuredMemoryFactsRound, "next" | "revision"> = { facts: [], rebuild: null };
     const read = await readRounds(
-        `${chatPath(ref)}/facts${query}`,
+        `${chatPath(ref)}/facts${query.size ? `?${query}` : ""}`,
         parseFactsRound,
         (round) => {
-            rebuild = round.rebuild;
+            if (round.sceneParticipants) collected.sceneParticipants = round.sceneParticipants;
+            collected.rebuild = round.rebuild;
             for (const fact of round.facts) {
-                facts.push(fact);
+                collected.facts.push(fact);
             }
         },
         { deadlineMs: CHAT_MEMORY_WRITE_DEADLINE_MS, ...options, maxRounds: ids?.length },
     );
-    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, facts, rebuild } } : read;
+    return read.outcome === "ok" ? { outcome: "ok", value: { revision: read.value, ...collected } } : read;
 }
 
 export function readStructuredMemoryFacts(
     ref: ChatRef,
-    options?: RoundsOptions & { ids?: readonly string[] },
+    options?: FactReadOptions,
 ): Promise<StructuredMemoryResult<Omit<StructuredMemoryFactsRound, "next">>> {
     return options?.revision !== undefined ? readFacts(ref, options) : readAtOneRevision(() => readFacts(ref, options));
 }

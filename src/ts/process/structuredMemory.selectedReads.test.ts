@@ -58,6 +58,19 @@ it.each(selections)("rejects a different revision in a selected $route continuat
     expect(authFetch).toHaveBeenCalledTimes(2);
 });
 
+it("keeps the first fact round's scene participants through continuations", async () => {
+    authFetch
+        .mockResolvedValueOnce(
+            Response.json({ revision, facts: [{ id: "first" }], sceneParticipants: ["ada"], next: 2 }),
+        )
+        .mockResolvedValueOnce(Response.json({ revision, facts: [{ id: "last" }], next: null }));
+
+    expect(await readStructuredMemoryFacts(ref, { revision, includeSceneParticipants: true })).toMatchObject({
+        outcome: "ok",
+        value: { revision, facts: [{ id: "first" }, { id: "last" }], sceneParticipants: ["ada"] },
+    });
+});
+
 it("limits selected story rounds to the number of requested IDs", async () => {
     authFetch.mockResolvedValueOnce(Response.json({ revision, events: [{ id: ids[0] }], next: 1 }));
 
