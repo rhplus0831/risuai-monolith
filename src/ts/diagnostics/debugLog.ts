@@ -14,7 +14,7 @@
  */
 
 /** The `localStorage` key of the switch; "1" is on. */
-export const DEBUG_LOG_ENABLED_KEY = "risu-debug-log";
+const DEBUG_LOG_ENABLED_KEY = "risu-debug-log";
 
 let enabled: boolean | null = null;
 

@@ -62,8 +62,8 @@ export const MAX_DIAGNOSTIC_REPORT_BYTES = 1024 * 1024;
 export const DIAGNOSTIC_REPORT_POLICY =
     "Content policy: no message or prompt text, bodies, headers, credentials, URLs, free-form error messages, Lua or plugin values, or names.";
 
-export const BROWSER_FAMILIES = ["Chrome", "Edge", "Firefox", "Safari", "Other"] as const;
-export const OS_FAMILIES = ["Android", "iOS", "Windows", "macOS", "Linux", "Other"] as const;
+const BROWSER_FAMILIES = ["Chrome", "Edge", "Firefox", "Safari", "Other"] as const;
+const OS_FAMILIES = ["Android", "iOS", "Windows", "macOS", "Linux", "Other"] as const;
 
 /** A saved report's file name in `reports/`: the save's UTC time to the millisecond and 8 random hex digits. */
 export const REPORT_FILE_PATTERN = /^\d{8}T\d{9}Z-[0-9a-f]{8}\.txt$/;
