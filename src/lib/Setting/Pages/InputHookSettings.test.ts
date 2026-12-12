@@ -14,6 +14,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: str
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 import { language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import PopupEditor from "src/lib/Others/PopupEditor.svelte";
 import { alertConfirm } from "src/ts/alert";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
@@ -85,19 +86,10 @@ function field<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElem
 }
 
 function edit(element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, value: string) {
-    element.value = value;
     if (element instanceof HTMLSelectElement) {
-        // happy-dom's :checked can retain the old option after assigning select.value.
-        // Svelte's binding reads :checked; selectedIndex reflects the browser selection.
-        const querySelector = element.querySelector.bind(element);
-        (element as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : querySelector(selector);
-        try {
-            element.dispatchEvent(new Event("change", { bubbles: true }));
-        } finally {
-            delete (element as { querySelector?: unknown }).querySelector;
-        }
+        changeSelect(element, value);
     } else {
+        element.value = value;
         element.dispatchEvent(new Event("input", { bubbles: true }));
     }
     flushSync();

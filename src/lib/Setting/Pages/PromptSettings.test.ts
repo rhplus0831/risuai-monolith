@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { installBootRecords } from "src/ts/bootstrap";
 import { RISU_PROMPT_DRAG_TYPE } from "src/ts/dragTypes";
 import * as prompt from "src/ts/process/prompt";
@@ -121,14 +122,8 @@ it("adds a prompt of the selected type with defaults and opens its editor", () =
         { type: "chatML", text: "" },
         { type: "cache", name: "", depth: 1, role: "all" },
     ];
-    // Svelte's select binding reads :checked, which happy-dom can leave on the old option.
-    const query = select.querySelector.bind(select);
-    vi.spyOn(select, "querySelector").mockImplementation((selector: string) =>
-        selector === ":checked" ? select.options[select.selectedIndex] : query(selector),
-    );
     for (const item of defaults) {
-        select.value = item.type;
-        select.dispatchEvent(new Event("change", { bubbles: true }));
+        changeSelect(select, item.type);
         add.click();
         flushSync();
         expect(editedPreset.promptTemplate?.at(-1)).toEqual(item);

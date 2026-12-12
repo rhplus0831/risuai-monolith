@@ -51,6 +51,7 @@ vi.mock("src/ts/alert", async () =>
 );
 
 import { changeLanguage, language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { ResourceEpochMismatchError, ResourceRequestError } from "src/ts/storage/resourceClient";
 import StorageSettings from "../StorageSettings.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
@@ -236,21 +237,6 @@ function cleanupRow(value: string) {
     );
     expect(checkbox, `cleanup row ${value}`).toBeDefined();
     return checkbox!.closest("label")!;
-}
-function chooseSort(element: HTMLSelectElement, value: string) {
-    element.value = value;
-    // happy-dom does not match :checked options, which Svelte's select binding reads.
-    const query = element.querySelector.bind(element);
-    const spy = vi
-        .spyOn(element, "querySelector")
-        .mockImplementation((selector: string) =>
-            selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : query(selector),
-        );
-    try {
-        element.dispatchEvent(new Event("change", { bubbles: true }));
-    } finally {
-        spy.mockRestore();
-    }
 }
 function mixedReport(): AssetLifecycleReport {
     const value = report();
@@ -461,7 +447,7 @@ describe("StorageSettings", () => {
         );
         expect(sorts).toHaveLength(1);
         const age = [...sorts[0].options].find((item) => item.textContent === language.storagePage.cleanup.sortAge)!;
-        chooseSort(sorts[0], age.value);
+        changeSelect(sorts[0], age.value);
         await settle();
         expect(cleanupValues(cleanupList("assets"))).toEqual([
             "assets/document.html",

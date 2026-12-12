@@ -15,6 +15,7 @@ vi.mock("src/ts/process/modules", async (original) => ({
 }));
 
 import { changeLanguage, language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import PopupEditor from "src/lib/Others/PopupEditor.svelte";
 import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
 import { writePopupEditorMonaco } from "src/ts/gui/popupEditorMode";
@@ -99,18 +100,10 @@ function selectWith(scope: ParentNode, option: string) {
 }
 
 function edit(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
-    element.value = value;
     if (element instanceof HTMLSelectElement) {
-        // Svelte reads :checked; happy-dom can retain the old option after select.value changes.
-        const querySelector = element.querySelector.bind(element);
-        (element as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? (element.options[element.selectedIndex] ?? null) : querySelector(selector);
-        try {
-            element.dispatchEvent(new Event("change", { bubbles: true }));
-        } finally {
-            delete (element as { querySelector?: unknown }).querySelector;
-        }
+        changeSelect(element, value);
     } else {
+        element.value = value;
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
     }

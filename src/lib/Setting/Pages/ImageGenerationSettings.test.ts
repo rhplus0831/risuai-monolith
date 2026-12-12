@@ -23,6 +23,7 @@ vi.mock("src/ts/storage/resourceSync.svelte", async () => {
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { changeLanguage, language } from "src/lang";
+import { changeSelect } from "src/lib/UI/tests/changeSelect";
 import { alertError } from "src/ts/alert";
 import * as globalApi from "src/ts/globalApi.svelte";
 import * as auxFetch from "src/ts/network/auxFetch";
@@ -114,16 +115,7 @@ async function render() {
             const select = [...target.querySelectorAll("select")].find((select) =>
                 [...select.options].some((option) => option.value === "with-loras"),
             )!;
-            select.value = model;
-            // happy-dom does not match options with :checked; Svelte's select binding reads it.
-            const querySelector = select.querySelector.bind(select);
-            (select as { querySelector: unknown }).querySelector = (selector: string) =>
-                selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector);
-            try {
-                select.dispatchEvent(new Event("change", { bubbles: true }));
-            } finally {
-                delete (select as { querySelector?: unknown }).querySelector;
-            }
+            changeSelect(select, model);
             flushSync();
         },
     };
@@ -426,16 +418,7 @@ it.each(["upload", "model change"] as const)(
                 const select = [...target.querySelectorAll("select")].find((node) =>
                     [...node.options].some((option) => option.value === "v4full"),
                 )!;
-                select.value = model;
-                // happy-dom does not match :checked, which Svelte's native select binding reads.
-                const querySelector = select.querySelector.bind(select);
-                (select as { querySelector: unknown }).querySelector = (selector: string) =>
-                    selector === ":checked" ? (select.options[select.selectedIndex] ?? null) : querySelector(selector);
-                try {
-                    select.dispatchEvent(new Event("change", { bubbles: true }));
-                } finally {
-                    delete (select as { querySelector?: unknown }).querySelector;
-                }
+                changeSelect(select, model);
             }
             flushSync();
             const config = settings.memoryTranslateMedia.NAIImgConfig;
@@ -490,16 +473,7 @@ it("offers finite Vibe information as numbers and refuses an injected invalid se
     expect(config.vibe_data.encodings.v4full.overflow.params.information_extracted).toBe(Infinity);
 
     function choose(value: string) {
-        select.value = value;
-        // Match the native selected option for Svelte's binding in happy-dom.
-        const querySelector = select.querySelector.bind(select);
-        (select as { querySelector: unknown }).querySelector = (selector: string) =>
-            selector === ":checked" ? select.options[select.selectedIndex] : querySelector(selector);
-        try {
-            select.dispatchEvent(new Event("change", { bubbles: true }));
-        } finally {
-            delete (select as { querySelector?: unknown }).querySelector;
-        }
+        changeSelect(select, value);
         flushSync();
     }
     choose("0");
