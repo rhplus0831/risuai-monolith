@@ -2784,7 +2784,7 @@ function messageAnchors<M extends Pick<Message, "chatId">>(
     hashOf: (message: M, like?: string) => string,
 ): MessageAnchors<M> {
     const positions = new Map<string, number>();
-    messages.forEach(({ chatId }, index) => {
+    messages.forEach(({ chatId }: M, index: number) => {
         if (chatId !== undefined) {
             positions.set(chatId, index);
         }
