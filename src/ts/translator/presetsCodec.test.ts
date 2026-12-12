@@ -275,10 +275,9 @@ describe(".risutl round trip through the real codecs", () => {
         );
     });
 
-    it("rejects a file whose payload is not a translator preset, after the real decryption", async () => {
+    it("rejects corrupted RPack bytes with the invalid preset error", async () => {
         const preset = createTranslatorPreset("P", { prompt: "x", maxResponse: 1 });
         const bytes = await encodeTranslatorPresetFile(preset);
-        // Corrupt the RPack-encoded bytes: the decryption or the msgpack decode must fail cleanly.
         const corrupt = new Uint8Array(bytes);
         corrupt[corrupt.length - 1] ^= 0xff;
         corrupt[Math.floor(corrupt.length / 2)] ^= 0xff;

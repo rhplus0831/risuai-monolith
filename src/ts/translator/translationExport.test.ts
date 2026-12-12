@@ -152,7 +152,12 @@ beforeEach(() => {
                             payload: { text: "{{char}} / {{user}}", chatRef: null },
                         });
                         finish = () => {
-                            send({ type: "result", response: { type: "success", result: "Translated for Pat" } });
+                            const entry = request.arg.formated[0].content.includes("Greeting") ? "greeting" : "reply";
+                            const name = request.context.personaId === ids.personaId ? "Pat" : "User";
+                            send({
+                                type: "result",
+                                response: { type: "success", result: `Translated ${entry} for ${name}` },
+                            });
                             controller.close();
                         };
                     },
@@ -187,6 +192,14 @@ afterEach(() => {
     resetCharacterVersions();
     vi.restoreAllMocks();
 });
+
+async function downloadedHtml() {
+    expect(downloadFile).toHaveBeenCalledTimes(1);
+    const [name, data] = vi.mocked(downloadFile).mock.calls[0];
+    expect(name).toMatch(/\.html$/);
+    if (typeof data === "string") return data;
+    return data instanceof Blob ? data.text() : new TextDecoder().decode(data);
+}
 
 it.each([
     ["saved bound", true, true, "export" as const, ids, "Pat"],
@@ -232,13 +245,14 @@ it.each([
         expect
             .soft(callbackAnswers.filter((answer) => answer.callbackId === "parse"))
             .toMatchObject(Array(2).fill({ outcome: "answered", value: `Snapshot / ${personaName}` }));
+        const html = await downloadedHtml();
+        expect(html).toContain("Translated greeting for ×××");
+        expect(html).toContain("Translated reply for ×××");
+        expect(html).not.toContain(personaName);
         if (bound) {
             selectChat("owner", "export");
             const keys = ["Reply", "Greeting"].map((text) => llmTranslationCacheKey(parseMarkdownSafe(text)));
             expect([read.mock.calls.map(([k]) => k), write.mock.calls.map(([k]) => k)]).toEqual([keys, keys]);
-            const html = String(vi.mocked(downloadFile).mock.calls[0][1]);
-            expect(html).toContain("Translated for ×××");
-            expect(html).not.toContain("Pat");
         }
     },
 );
@@ -261,5 +275,5 @@ it("sends combined paragraphs to the exported chat owner's display scripts", asy
             targets: [{ kind: "translation", sourceId: "owner", source: "Translated" }],
         });
     }
-    expect(String(vi.mocked(downloadFile).mock.calls[0][1])).toContain("Displayed Translated");
+    expect(await downloadedHtml()).toContain("Displayed Translated");
 });
