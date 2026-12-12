@@ -14,6 +14,23 @@ export function updateGuisize() {
     sideBarSize.set(settings.ui.sideBarSize);
     textAreaTextSize.set(settings.ui.textAreaTextSize);
     root.style.setProperty("--sidebar-size", 24 + 4 * settings.ui.sideBarSize + "rem");
+
+    const mode = settings.ui.heightMode;
+    switch (mode) {
+        case "auto":
+        case "percent":
+            root.style.setProperty("--risu-height-size", "100%");
+            break;
+        case "vh":
+        case "dvh":
+        case "lvh":
+        case "svh":
+            root.style.setProperty("--risu-height-size", `100${mode}`);
+            break;
+        default:
+            // Normal and unknown modes restore the stylesheet default after a viewport override.
+            root.style.removeProperty("--risu-height-size");
+    }
 }
 
 export function guiSizeText(num: number) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { languageEnglish } from "src/lang/en";
+import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
 import { COMPLETION_WAIT_MAX_SECONDS, CONTEXT_METER_FIXED_WARN } from "../../../shared/database.ts";
 import {
     accessibilitySettingsHeader,
@@ -29,7 +30,7 @@ import {
     translationSettingsSections,
 } from "./translationSettingsData";
 import type { SettingContext, SettingItem, SettingSection } from "./types";
-import { getFullSettingsData, resolveLanguageText } from "./utils";
+import { getFullSettingsData, resolveLanguageText, settingContext, updateSettingValue } from "./utils";
 import { voiceSettingsItems } from "./voiceSettingsData";
 
 // A sectioned page builds its sections by id from its leaf arrays, so every leaf item is placed
@@ -161,6 +162,24 @@ const DEPENDENT_PAIRS: [string, string][] = [
 const duplicates = (ids: string[]) => ids.filter((id, index) => ids.indexOf(id) !== index);
 
 describe("settings page sections", () => {
+    it("applies Height Mode immediately and restores the stylesheet default on Normal", () => {
+        installFlatDatabase({ characters: [], heightMode: "normal", sideBarSize: 0 });
+        const ctx = settingContext({ modelInfo: undefined, subModelInfo: undefined });
+        const item = displaySettingsItems.find((item) => item.id === "adv.heightMode")!;
+        const style = document.documentElement.style;
+        for (const [value, height] of [
+            ["vh", "100vh"],
+            ["percent", "100%"],
+            ["lvh", "100lvh"],
+            ["svh", "100svh"],
+            ["normal", ""],
+        ]) {
+            updateSettingValue(item, value, ctx);
+            expect(ctx.settings.ui.heightMode).toBe(value);
+            expect(style.getPropertyValue("--risu-height-size")).toBe(height);
+        }
+    });
+
     it("keeps the global lore token budget nonnegative with no obsolete upper limit", () => {
         const budget = memorySettingsItems.find((item) => item.bindKey === "loreBookToken")!;
         expect(budget.type).toBe("number");

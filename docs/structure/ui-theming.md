@@ -259,6 +259,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   plugin database write of a `ui` field (`applyPluginKey`) call `applyDisplaySettings`; the display settings and the
   plugin theme APIs call the applier they change. Every color-scheme writer also calls `updateTextThemeAndCSS`, whose
   font colors follow the scheme's `type`.
+- `updateGuisize` applies Height Mode at boot, on local changes to `adv.heightMode` and on display refreshes. Normal
+  clears the inline `--risu-height-size` so the stylesheet controls the page height.
 
 ## State
 

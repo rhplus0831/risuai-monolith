@@ -264,6 +264,7 @@ export const displaySettingsItems: SettingItem[] = [
         type: "select",
         labelKey: "heightMode",
         bindKey: "heightMode",
+        onChange: () => updateGuisize(),
         options: {
             selectOptions: [
                 { value: "normal", label: "Normal" },

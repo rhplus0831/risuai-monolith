@@ -357,6 +357,7 @@ describe("display settings synchronized between tabs", () => {
         customFont: "Remote Font",
         customCSS: ".chattext { letter-spacing: 2px; }",
         animationSpeed: 0.7,
+        heightMode: "dvh",
         textAreaSize: 2,
         sideBarSize: 3,
         textAreaTextSize: 1,
@@ -398,6 +399,7 @@ describe("display settings synchronized between tabs", () => {
         expect(css("--risu-font-family")).toBe("Remote Font");
         expect(get(CustomCSSStore)).toBe(".chattext { letter-spacing: 2px; }");
         expect(css("--risu-animation-speed")).toBe("0.7s");
+        expect(css("--risu-height-size")).toBe("100dvh");
         expect(css("--sidebar-size")).toBe("36rem");
         expect(get(sizes.textAreaSize)).toBe(2);
         expect(get(sizes.sideBarSize)).toBe(3);
