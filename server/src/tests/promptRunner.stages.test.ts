@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import type { ChatGroup } from "../../../shared/chats.ts";
 import type { Chat } from "../../../shared/database.ts";
 import { extractCardSnapshot } from "../../../shared/characterVersions.ts";
 import type { EventFeedFrame } from "../../../shared/events.ts";
@@ -157,6 +158,35 @@ describe("editprocess reuse across sends", () => {
         },
         { comment: "save processed source", in: "INJECT", out: "@@inject", type: "editprocess" },
     ];
+
+    it("removes every injected marker from the prompt but writes only changed history text", async () => {
+        const chaId = await seedCharacter({
+            name: "Script target",
+            extra: { firstMessage: "" },
+            messages: [
+                { role: "user", chatId: "A", data: "INJECTone" },
+                { role: "char", chatId: "B", data: "INJECTraw" },
+                { role: "user", chatId: "C", data: "INJECTtwo" },
+            ],
+            customscript: injectScripts.filter((script) => !script.out.startsWith("@@repeat_back")),
+        });
+        const writes = vi.spyOn(runnerStore, "applyChanges");
+        onTestFinished(() => writes.mockRestore());
+        const result = await job("send", chaId);
+        expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+        expect(bodies.at(-1).messages).toEqual(
+            expect.arrayContaining([
+                { role: "user", content: "one" },
+                { role: "assistant", content: "edited" },
+                { role: "user", content: "two" },
+            ]),
+        );
+        const edits = writes.mock.calls
+            .flatMap(([changes]) => (changes.chats ?? []) as ChatGroup[])
+            .filter((group) => group.characterId === chaId)
+            .flatMap((group) => group.ops.filter((op) => op.op === "setText" && ["A", "B", "C"].includes(op.id)));
+        expect(edits).toEqual([{ op: "setText", id: "B", text: "INJECTedited" }]);
+    });
 
     it.each([
         {

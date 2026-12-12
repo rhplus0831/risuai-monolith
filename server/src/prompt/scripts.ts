@@ -440,13 +440,11 @@ export function createScriptProcessor(deps: {
                 console.warn("[Script] @@inject skipped a message being generated");
                 return;
             }
-            services.writeChat(
-                (chat) =>
-                    chat.message.some((message) => message.chatId === injectMessageId)
-                        ? [{ op: "setText", id: injectMessageId, text: effect.text }]
-                        : null,
-                nativeCtx,
-            );
+            services.writeChat((chat) => {
+                const message = chat.message.find((entry) => entry.chatId === injectMessageId);
+                if (!message || message.data === effect.text) return null;
+                return [{ op: "setText", id: injectMessageId, text: effect.text }];
+            }, nativeCtx);
         };
         data = await runScriptTail(deps, char, data, mode, chatID, cbsConditions, applyEffect, capturedTarget);
         return { data, emoChanged };
