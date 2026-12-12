@@ -3,26 +3,19 @@ import { expectedTextEdit } from "./expectedTextEdit";
 import { describe, expect, it, vi } from "vitest";
 import { translationSourceHash } from "../../../../shared/translation/hash.ts";
 import { recoverOldDelete } from "./mutationStoresHarness";
-import { setupChatStoreTests, boot, clone, ids, m, texts } from "./chatStoreHarness";
+import { setupChatStoreTests, boot, clone, ids, m, texts, type ServerHolder } from "./chatStoreHarness";
 
 // The chat mutation module (`chatStore.svelte.ts`) on a fresh module graph per test, against the real
 // server store in memory. Covers conflict recovery, three-way result installation, and save work
 // recovered after pagehide.
 
-/** The server of the running test, for the chat module's own reads (a load of a chat held as its summary). */
-const { serverHolder } = vi.hoisted(() => ({ serverHolder: { current: null as any } }));
+const serverHolder = vi.hoisted<ServerHolder>(() => ({ current: null }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => serverHolder.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("../../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../serverAuth", async () =>
+    (await import("./chatStoreDependencyMocks")).createChatStoreAuthMock(serverHolder),
+);
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 

@@ -3,8 +3,8 @@
 import { flushSync } from "svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../process/modules", async () => (await import("./resourceSyncChatsHarness")).createModulesMock());
-vi.mock("../../parser/parser.svelte", async () => (await import("./resourceSyncChatsHarness")).createParserMock());
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 

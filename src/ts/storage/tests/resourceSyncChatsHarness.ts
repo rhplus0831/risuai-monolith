@@ -15,8 +15,6 @@ type Selection = typeof import("../selection.svelte");
 
 type LanguageModule = typeof import("../../../lang");
 type Language = LanguageModule["language"];
-type Modules = typeof import("../../process/modules");
-type Parser = typeof import("../../parser/parser.svelte");
 
 export function createLanguageMock() {
     return {
@@ -30,21 +28,6 @@ export function createLanguageMock() {
         },
         changeLanguage: vi.fn<LanguageModule["changeLanguage"]>(),
     };
-}
-
-export function createModulesMock() {
-    return {
-        moduleUpdate: vi.fn(),
-        getModules: vi.fn(() => []),
-        getModuleLorebooks: vi.fn(() => []),
-        getModuleAssets: vi.fn(() => []),
-    } satisfies Pick<Modules, "moduleUpdate" | "getModules" | "getModuleLorebooks" | "getModuleAssets">;
-}
-
-export function createParserMock() {
-    return {
-        risuChatParser: vi.fn((text: string) => text),
-    } satisfies Pick<Parser, "risuChatParser">;
 }
 
 /**

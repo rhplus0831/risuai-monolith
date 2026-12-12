@@ -18,24 +18,6 @@ export function createHydrationLanguageMock() {
     };
 }
 
-export function createHydrationModulesMock() {
-    return {
-        moduleUpdate: vi.fn(),
-        getModules: vi.fn(() => []),
-        getModuleLorebooks: vi.fn(() => []),
-        getModuleAssets: vi.fn(() => []),
-    } satisfies Pick<
-        typeof import("../../process/modules"),
-        "moduleUpdate" | "getModules" | "getModuleLorebooks" | "getModuleAssets"
-    >;
-}
-
-export function createHydrationParserMock() {
-    return {
-        risuChatParser: vi.fn((text: string) => text),
-    } satisfies Pick<typeof import("../../parser/parser.svelte"), "risuChatParser">;
-}
-
 export const B = { characterId: "c", chatId: "k", messageId: "b" };
 /** The same token `n` writes later (`<epoch>:<seq>:<revision>`). */
 export const bumped = (token: string, n: number) =>

@@ -7,26 +7,28 @@ import { storedTranslation } from "../../../../shared/translation/messageTransla
 import { SMALL_FEED_PATCH_BYTES } from "../../../../shared/resources.ts";
 import { textHash } from "../../../../shared/textHash.ts";
 import { StoreBackedServer } from "./storeBackedServer";
-import { setupChatStoreTests, boot, clone, ids, m, texts, type ChatModule } from "./chatStoreHarness";
+import {
+    setupChatStoreTests,
+    boot,
+    clone,
+    ids,
+    m,
+    texts,
+    type ChatModule,
+    type ServerHolder,
+} from "./chatStoreHarness";
 
 // The chat mutation module (`chatStore.svelte.ts`) on a fresh module graph per test, against the real
 // server store in memory. Covers streaming message identity and frame updates, map and field
 // merges, translations, and message positions.
 
-/** The server of the running test, for the chat module's own reads (a load of a chat held as its summary). */
-const { serverHolder } = vi.hoisted(() => ({ serverHolder: { current: null as any } }));
+const serverHolder = vi.hoisted<ServerHolder>(() => ({ current: null }));
 
-vi.mock("../serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => serverHolder.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("../../process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-}));
-vi.mock("../../parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: string) => text) }));
+vi.mock("../serverAuth", async () =>
+    (await import("./chatStoreDependencyMocks")).createChatStoreAuthMock(serverHolder),
+);
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 

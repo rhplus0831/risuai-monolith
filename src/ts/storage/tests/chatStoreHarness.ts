@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
-type ServerHolder = { current: StoreBackedServer | null };
+export type ServerHolder = { current: StoreBackedServer | null };
 let serverHolder: ServerHolder;
 
 export type ChatModule = typeof import("../chatStore.svelte");

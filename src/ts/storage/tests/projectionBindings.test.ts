@@ -25,8 +25,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The module mocks are the forwarding binding suite's (`forwardingBindings.test.ts`):
 // `stores.svelte.ts` wires module updates into a module-level effect, and the settings registry reaches
 // the alert module.
-vi.mock("../../process/modules", async () => (await import("./resourceSyncChatsHarness")).createModulesMock());
-vi.mock("../../parser/parser.svelte", async () => (await import("./resourceSyncChatsHarness")).createParserMock());
+vi.mock("../../process/modules", async () => (await import("./chatStoreDependencyMocks")).createModulesMock());
+vi.mock("../../parser/parser.svelte", async () => (await import("./chatStoreDependencyMocks")).createParserMock());
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
