@@ -1005,7 +1005,7 @@ describe("taking chat work", () => {
 
     const emptyChat = (id: string) => ({ id, name: id, message: [], note: "", localLore: [] });
 
-    it("reuses the journal serialization for an unchanged create and defers replay comparison", async () => {
+    it("keeps the sent create and its recovery snapshot detached from later chat and journal edits", async () => {
         const { chat, take } = await boot();
         const ref = { chaId: "c", chatId: "j" };
         chat.createChat("c", { ...emptyChat("j"), message: [m("new", "draft")] });
