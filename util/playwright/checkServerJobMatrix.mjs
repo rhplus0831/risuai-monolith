@@ -23,9 +23,17 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
+import { waitForApp } from "./tests/smoke.mjs";
 import { llmSecretSiblings } from "../../shared/llmSecrets.ts";
 import { SECTION_FIELDS } from "../../shared/sections.ts";
-import { chromePath, isolateContext, openCharacterChat, startStack, unexpectedEgress } from "./stack.mjs";
+import {
+    chromePath,
+    clearSafeBootAttempts,
+    isolateContext,
+    openCharacterChat,
+    startStack,
+    unexpectedEgress,
+} from "./stack.mjs";
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -135,6 +143,7 @@ const longText = (i) =>
 try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     // Only the app and the local mocks: anything else is refused and counted (`stack.mjs`).
+    await clearSafeBootAttempts(context);
     const blocked = await isolateContext(context);
     const page = await context.newPage();
     const pageErrors = [];
@@ -204,25 +213,7 @@ try {
     // Opens the app in `p` (the password prompt of a fresh volume answered) until it has signed in.
     const openApp = async (p) => {
         await p.goto(base);
-        await waitReady(p);
-    };
-    // Waits for the app in `p` to sign in (answering the password prompt of a fresh volume), without
-    // navigating: after the app's own reload too.
-    const waitReady = async (p) => {
-        for (let i = 0; i < 240; i++) {
-            const input = p.locator("input:visible").first();
-            const ok = p.getByRole("button", { name: "OK", exact: true });
-            if ((await ok.count()) > 0 && (await input.count()) > 0) {
-                await input.fill(password);
-                await ok.first().click();
-            }
-            if (auth && (await ok.count()) === 0) {
-                await p.waitForTimeout(2500);
-                return;
-            }
-            await p.waitForTimeout(500);
-        }
-        throw new Error("the app did not load");
+        await waitForApp(p, password);
     };
     // Whether `p`'s send in the selected chat is running: the chat input shows the cancel button meanwhile.
     const busy = async (p = page) => (await p.locator('button[aria-labelledby="cancel"]').count()) > 0;
@@ -687,7 +678,7 @@ try {
         });
         // The app's own reload: wait for it to sign in again. It keeps the URL (`/chat/:chaId/:chatId`),
         // so the chat is open again without a selection or a navigation.
-        await waitReady(page);
+        await waitForApp(page, password);
         await page.waitForTimeout(3000);
         const after = await storedChat();
         check(

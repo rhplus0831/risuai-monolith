@@ -19,6 +19,7 @@ import { chatBindingFixture, modelFixtureOps, promptFixture } from "./modelProfi
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
+import { waitForApp } from "./tests/smoke.mjs";
 import {
     chromePath,
     clearSafeBootAttempts,
@@ -82,6 +83,7 @@ try {
     const run = async () => {
         const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
         // Only the app and the local mocks: anything else is refused and counted (`stack.mjs`).
+        await clearSafeBootAttempts(context);
         const blocked = await isolateContext(context);
         const page = await context.newPage();
         const pageErrors = [];
@@ -102,20 +104,7 @@ try {
         const open = async () => {
             auth = null;
             await page.goto(base);
-            for (let i = 0; i < 240; i++) {
-                const input = page.locator("input:visible").first();
-                const ok = page.getByRole("button", { name: "OK", exact: true });
-                if ((await ok.count()) > 0 && (await input.count()) > 0) {
-                    await input.fill(password);
-                    await ok.first().click();
-                }
-                if (auth && (await ok.count()) === 0) {
-                    await page.waitForTimeout(2500);
-                    return;
-                }
-                await page.waitForTimeout(500);
-            }
-            throw new Error("the app did not load");
+            await waitForApp(page, password);
         };
         const api = async (p, init = {}) => {
             const r = await fetch(base + p, {
@@ -349,8 +338,6 @@ try {
             last,
         );
         // A reload in the middle of a slow stream: the checkpointed text, then the whole reply.
-        // The rapid loads in these two cases must not trigger safe boot's notice dialog.
-        await clearSafeBootAttempts(context);
         mode = { chunks: ["Part A. ", "Part B. ", "Part C. ", "Part D. ", "Part E. ", "Part F."], delayMs: 900 };
         await input.fill("Tell me slowly");
         await input.press("Enter");

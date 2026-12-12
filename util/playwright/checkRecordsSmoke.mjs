@@ -8,7 +8,8 @@
 // Usage: node util/playwright/checkRecordsSmoke.mjs --base http://localhost:6232 --password docker-pw
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
-import { chromePath, isolateContext, unexpectedEgress } from "./stack.mjs";
+import { waitForApp } from "./tests/smoke.mjs";
+import { chromePath, clearSafeBootAttempts, isolateContext, unexpectedEgress } from "./stack.mjs";
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -47,6 +48,7 @@ let epoch = null;
 /** A client: its own context (its own browser storage) on the same server. */
 async function client(label) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await clearSafeBootAttempts(context);
     blockedAll.push(await isolateContext(context));
     const page = await context.newPage();
     page.on("pageerror", (e) => pageErrors.push(`${label}: ${String(e).slice(0, 300)}`));
@@ -56,29 +58,9 @@ async function client(label) {
         if (h["x-resource-epoch"]) epoch = h["x-resource-epoch"];
     });
     const settingsButton = page.locator("button:has(svg.lucide-settings)").first();
-    const welcome = page.getByText("Welcome to Risuai!");
     const open = async () => {
         await page.goto(base);
-        const deadline = Date.now() + 120_000;
-        while (Date.now() < deadline) {
-            if (await settingsButton.isVisible().catch(() => false)) return;
-            if (
-                await page
-                    .locator("button:has(svg.lucide-list)")
-                    .isVisible()
-                    .catch(() => false)
-            )
-                return;
-            if (auth && (await welcome.isVisible().catch(() => false))) return;
-            const input = page.locator("input:visible").first();
-            const ok = page.getByRole("button", { name: "OK", exact: true });
-            if ((await ok.count()) > 0 && (await input.count()) > 0) {
-                await input.fill(password);
-                await ok.first().click();
-            }
-            await page.waitForTimeout(300);
-        }
-        throw new Error(`${label}: the app did not load`);
+        await waitForApp(page, password);
     };
     return { page, open, settingsButton };
 }
