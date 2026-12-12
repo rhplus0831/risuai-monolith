@@ -617,21 +617,24 @@ it("blocks reverts of redirected and joined relationships while leaving unrelate
     const titles = new Map(pages.map(({ id, title }) => [id, title]));
     const changes: PageChanges = new Map();
     let seq = 0;
-    const write = (from: string, to: string, standing: string) => {
+    const write = (from: string, to: string, standing: string, kind: "create" | "change" = "create") => {
         changeRelationship(
             changes,
             changes.get(from)?.page ?? character(from),
-            { kind: "create", target: { kind: "page", pageId: to }, standing },
+            { kind, target: { kind: "page", pageId: to }, standing },
             { eventId: "e", sources: [], at: 1, newId: () => `id-${++seq}` },
             pages,
             titles,
         );
         return changes.get(from)!.page.history.at(-1)!;
     };
-    const bob = write("Ada", "Bob", "Stranger");
+    const first = write("Ada", "Bob", "Stranger");
+    const bob = write("Ada", "Bob", "Acquaintance", "change");
     const robert = write("Ada", "Robert", "Old friend");
     const other = write("Ada", "Cora", "Colleague");
-    const redirected = write("Cora", "Robert", "Cousin");
+    write("Cora", "Robert", "Neighbor");
+    const redirected = write("Cora", "Robert", "Cousin", "change");
+    expect(redirected.relationshipBefore?.target).toMatchObject({ pageId: "Robert" });
     const revision = s.write({ pages: pages.map((p) => changes.get(p.id)?.page ?? p), events: [event("e")] });
     const locked = await answer(
         await s.json(`${base}/edits`, {
@@ -648,7 +651,7 @@ it("blocks reverts of redirected and joined relationships while leaving unrelate
     const before = memorySnapshot(s, chatId);
     const revert = (pageId: string, historyId: string) =>
         s.json(`${base}/revert`, { revision: merged.revision, pageId, historyId });
-    for (const row of [bob, robert]) {
+    for (const row of [bob, robert, first]) {
         expect(await answer(await revert("Ada", row.id), 409)).toMatchObject({ reason: "superseded" });
     }
     expect(await answer(await revert("Cora", redirected.id), 409)).toMatchObject({ reason: "superseded" });
