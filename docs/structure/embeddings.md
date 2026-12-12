@@ -40,10 +40,11 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   define queue, loading, and memory limits. The worker reuses one pipeline across consecutive calls with the same task
   and model. It disposes the pipeline on a switch or inference failure. Its `none` network mode preserves cache reads
   and restricts fetches to loopback without redirects for the send probe.
-- `createTransformers` `evictModelCache` runs after each task and in storage maintenance (`server/src/app.ts`). It skips
-  loaded, running and queued models. Model directories that individually fit the LRU budget
-  (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`, default 2 GiB) compete for that space. For larger models it keeps only the most
-  recent one used successfully since service start, outside the budget, to avoid downloading it after every send.
+- `createTransformers` `evictModelCache` runs in storage maintenance (`server/src/app.ts`) and after tasks unless a
+  successful task reused a pipeline and the cache was within budget after the last load. Eviction skips loaded, running
+  and queued models. Model directories that individually fit the LRU budget (`RISU_TRANSFORMERS_MAX_CACHE_BYTES`,
+  default 2 GiB) compete for that space. For larger models it keeps only the most recent one used successfully since
+  service start, outside the budget, to avoid downloading it after every send.
 
 ### UI
 

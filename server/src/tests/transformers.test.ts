@@ -175,6 +175,62 @@ afterEach(async () => {
     await disposing;
 });
 
+it("skips a cache walk on pipeline reuse under budget but still checks new loads and maintenance", async () => {
+    const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
+    const { service, workers } = harness({ cacheDir, maxCacheBytes: 20 });
+    const reads = vi.spyOn(fs, "readdir");
+    const scans = () => reads.mock.calls.filter(([directory]) => directory === cacheDir).length;
+    async function embed(model: string, reusedPipeline: boolean) {
+        const result = service.runEmbedding(["text"], model);
+        const worker = workers[0];
+        worker.listeners.message!({
+            id: worker.sent.at(-1)!.id,
+            ok: true,
+            vectors: [Float32Array.of(1)],
+            loadedModels: [model],
+            reusedPipeline,
+        });
+        await expect(result).resolves.toEqual([Float32Array.of(1)]);
+    }
+    try {
+        mkdirSync(path.join(cacheDir, "Org", "first"), { recursive: true });
+        writeFileSync(path.join(cacheDir, "Org", "first", "model.onnx"), Buffer.alloc(15));
+        await embed("Org/first", false);
+        expect(scans()).toBe(1);
+        await service.evictModelCache();
+        await embed("Org/first", true);
+        expect(scans()).toBe(1);
+        await service.evictModelCache();
+        expect(scans()).toBe(2);
+
+        mkdirSync(path.join(cacheDir, "Org", "second"), { recursive: true });
+        writeFileSync(path.join(cacheDir, "Org", "second", "model.onnx"), Buffer.alloc(15));
+        await embed("Org/second", false);
+        expect(scans()).toBe(3);
+        await expect(service.evictModelCache()).resolves.toEqual({ bytes: 15, evicted: ["Org/first"] });
+
+        // A fresh load finishes while the older maintenance scan is waiting on readdir.
+        const maintenance = service.evictModelCache();
+        await embed("Org/second", false);
+        await maintenance;
+        expect(scans()).toBe(4);
+        await embed("Org/second", true);
+        expect(scans()).toBe(5);
+    } finally {
+        reads.mockRestore();
+        await service.dispose();
+        rmSync(cacheDir, { recursive: true, force: true });
+    }
+});
+
+async function cachedModelSizes(cacheDir: string) {
+    const sizes: Record<string, number> = {};
+    for (const model of await fs.readdir(path.join(cacheDir, "Org"))) {
+        sizes[model] = (await fs.stat(path.join(cacheDir, "Org", model, "onnx", "model.onnx"))).size;
+    }
+    return sizes;
+}
+
 it("reuses one oversized generation model alongside the ordinary cache and replaces it on a successful switch", async () => {
     const cacheDir = mkdtempSync(path.join(tmpdir(), "risu-model-cache-"));
     const { service, workers } = harness({ cacheDir, maxCacheBytes: 20 });
@@ -192,7 +248,7 @@ it("reuses one oversized generation model alongside the ordinary cache and repla
         }
         const worker = workers[0];
         const id = worker.sent.at(-1)!.id;
-        // The generation pipeline is disposed before the worker replies.
+        // Report no resident model so retention depends only on successful use.
         worker.listeners.message!(
             ok
                 ? { id, ok: true, text: "answer", loadedModels: [] }
@@ -209,13 +265,11 @@ it("reuses one oversized generation model alongside the ordinary cache and repla
         await generate("Org/first");
         expect(downloads).toEqual(["Org/first"]);
         await generate("Org/failed", false);
-        await expect(service.cacheStats()).resolves.toMatchObject({ bytes: 45 });
+        expect(await cachedModelSizes(cacheDir)).toEqual({ first: 30, small: 15 });
         await generate("Org/first");
         expect(downloads).toEqual(["Org/first", "Org/failed"]);
         await generate("Org/second");
-        const stats = await service.cacheStats();
-        expect(stats.models.map(({ model }) => model).sort()).toEqual(["Org/second", "Org/small"]);
-        expect(stats.bytes).toBe(45);
+        expect(await cachedModelSizes(cacheDir)).toEqual({ second: 30, small: 15 });
     } finally {
         await service.dispose();
         rmSync(cacheDir, { recursive: true, force: true });
@@ -246,7 +300,7 @@ it("keeps a model that finished generating while maintenance was removing older 
         const maintenance = await service.evictModelCache();
         await expect(result).resolves.toBe("answer");
         expect(maintenance.evicted).toEqual(["Org/old"]);
-        await expect(service.cacheStats()).resolves.toMatchObject({ bytes: 30 });
+        expect(await cachedModelSizes(cacheDir)).toEqual({ used: 30 });
     } finally {
         remove.mockRestore();
         await service.dispose();

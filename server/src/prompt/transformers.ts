@@ -43,18 +43,18 @@ export type TransformersRequest = { id: number; task: TransformersTask };
 
 export type TransformersResponse = (
     { id: number; ok: true; vectors?: Float32Array[]; text?: string } | { id: number; ok: false; error: string }
-) & { loadedModels?: string[] };
+) & { loadedModels?: string[]; reusedPipeline?: boolean };
+
+type ModelCacheStats = { bytes: number; models: { model: string; bytes: number; lastUsed: number }[] };
 
 /** The local models as the server's embeddings, memory, captions, and generation use them. */
-export type ModelCacheStats = { bytes: number; models: { model: string; bytes: number; lastUsed: number }[] };
 export type TransformersService = {
-    cacheStats?(): Promise<ModelCacheStats>;
     evictModelCache?(): Promise<{ bytes: number; evicted: string[] }>;
     /** `runEmbedding`: one normalized, mean-pooled vector per text. */
     runEmbedding(texts: string[], model: string, signal?: AbortSignal): Promise<Float32Array[]>;
     /** `runSummarizer` (`Xenova/distilbart-cnn-6-6`). */
     runSummarizer(text: string, signal?: AbortSignal): Promise<string>;
-    /** `runImageEmbedding` (`Xenova/vit-gpt2-image-captioning`): the caption of an image data URI. */
+    /** The caption of an image data URI from `Xenova/vit-gpt2-image-captioning`. */
     runImageCaption(dataUrl: string, signal?: AbortSignal): Promise<string>;
     /** `runTransformers`: the generated text (the prompt included, as the pipeline returns it). */
     runTextGeneration(
@@ -255,7 +255,6 @@ export function createTransformers(options: {
     queueWaitMs?: number;
     spawn?: (cacheDir: string) => TransformersWorkerLike;
 }): TransformersService & {
-    cacheStats(): Promise<ModelCacheStats>;
     evictModelCache(): Promise<{ bytes: number; evicted: string[] }>;
 } {
     const maxCacheBytes = queueLimit(
@@ -267,6 +266,9 @@ export function createTransformers(options: {
     const lastUsed = new Map<string, number>();
     let cacheDeleting = false;
     let cacheWork: Promise<{ bytes: number; evicted: string[] }> | undefined;
+    // A load (even a failed one) can add files during a sweep. Only trust a scan of the same revision.
+    let cacheRevision = 0;
+    let withinBudgetAt: number | undefined;
     const modelOf = (task: TransformersTask) =>
         "model" in task
             ? task.model
@@ -366,10 +368,18 @@ export function createTransformers(options: {
         return { bytes, evicted };
     }
     function evictModelCache() {
-        cacheWork ??= trimModelCache([]).finally(() => {
-            cacheWork = undefined;
-            pump();
-        });
+        if (cacheWork) return cacheWork;
+        const revision = cacheRevision;
+        withinBudgetAt = undefined;
+        cacheWork = trimModelCache([])
+            .then((result) => {
+                if (result.bytes <= maxCacheBytes) withinBudgetAt = revision;
+                return result;
+            })
+            .finally(() => {
+                cacheWork = undefined;
+                pump();
+            });
         return cacheWork;
     }
     const idleMs = options.idleMs ?? TRANSFORMERS_IDLE_MS;
@@ -496,7 +506,10 @@ export function createTransformers(options: {
                 for (const model of message.loadedModels) loadedModels.add(model);
             }
             settle((pending) => (message.ok ? pending.resolve(message) : pending.reject(new Error(message.error))));
-            void evictModelCache().catch((error) => console.error("Model cache cleanup failed:", error));
+            if (!message.ok || !message.reusedPipeline) cacheRevision++;
+            if (withinBudgetAt !== cacheRevision) {
+                void evictModelCache().catch((error) => console.error("Model cache cleanup failed:", error));
+            }
             pump();
         });
         created.onEnd((reason) => {
@@ -620,7 +633,6 @@ export function createTransformers(options: {
         });
 
     return {
-        cacheStats,
         evictModelCache,
         runEmbedding: async (texts, model, signal) =>
             (await run({ kind: "embed", texts, model }, signal)).vectors ?? [],
