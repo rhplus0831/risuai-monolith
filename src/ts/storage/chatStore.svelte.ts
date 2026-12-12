@@ -4919,8 +4919,21 @@ async function removeAfterAsking(ref: ChatRef, ids: readonly string[]): Promise<
         if (citing > 0 && !(await alertConfirm(language.structuredMemory.removeRetracts(citing)))) {
             return;
         }
-        const chat = lifetimeOf(ref.chaId) === owner && findCharacter(ref.chaId) ? heldChat(ref) : undefined;
-        const present = chat ? ids.filter((id) => indexOfMessage(ref, chat, id) !== -1) : [];
+        const target = () =>
+            lifetimeOf(ref.chaId) === owner && findCharacter(ref.chaId) && isActiveChat(ref)
+                ? heldChat(ref)
+                : undefined;
+        let chat = target();
+        if (!chat) return;
+        // A jump can move a confirmed id outside the pinned window. Only a complete transcript can
+        // distinguish that case from a concurrent deletion and supply the journal's original row.
+        if (chatCoordinates(ref)?.partial && ids.some((id) => indexOfMessage(ref, chat, id) === -1)) {
+            await ensureFullChatLoaded(ref);
+            chat = target();
+            if (!chat) return;
+            if (chatCoordinates(ref)?.partial) throw new Error(language.chatUnavailable);
+        }
+        const present = ids.filter((id) => indexOfMessage(ref, chat, id) !== -1);
         if (present.length === 0) {
             return;
         }
@@ -10182,9 +10195,12 @@ export async function loadChats(chaId: string, activeOnly = false): Promise<read
                 (id) => !isLoaded({ chaId, chatId: id }),
             );
             if (missing.length === 0) {
-                for (const id of activeOnly ? activeIds(chaId) : memberIds(chaId))
+                for (const id of activeOnly ? activeIds(chaId) : memberIds(chaId)) {
                     await loadFullChat({ chaId, chatId: id });
-                return chatsOf(chaId, activeOnly);
+                    if (lifetimeOf(chaId) !== lifetime) return [];
+                }
+                if (chatsLoaded(chaId, activeOnly)) return chatsOf(chaId, activeOnly);
+                continue;
             }
             await readUnloaded(chaId, missing, lifetime);
         }

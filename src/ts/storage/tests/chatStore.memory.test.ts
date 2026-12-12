@@ -93,6 +93,49 @@ describe("deleting cited messages", () => {
         server.close();
     });
 
+    it("removes every confirmed id when a jump moves one outside the held rows", async () => {
+        const { server, chat, ref, commit } = await boot();
+        const { settings } = await import("../settingsViews.svelte");
+        settings.ui.memoryAlgorithmType = "structuredMemory";
+        const { alertConfirm } = await import("../../alert");
+        const fetch = server.fetch.bind(server);
+        vi.spyOn(server, "fetch").mockImplementation((path, init) =>
+            path.includes("/coverage")
+                ? Promise.resolve(
+                      Response.json({
+                          revision: "memory-revision",
+                          next: null,
+                          runs: [],
+                          events: [{ id: "e", status: "active", messageIds: ["c"] }],
+                      }),
+                  )
+                : fetch(path, init),
+        );
+        const question = deferred<void>();
+        const decision = deferred<boolean>();
+        vi.mocked(alertConfirm).mockImplementationOnce(() => {
+            question.resolve();
+            return decision.promise;
+        });
+        const removed = deferred<readonly string[]>();
+        const stop = chat.onMessagesRemoved((removal) => {
+            if ("ids" in removal) removed.resolve(removal.ids);
+        });
+        try {
+            chat.removeMessages(ref, ["b", "c"]);
+            await question.promise;
+            expect(await chat.loadChatWindow(ref, { startIndex: 0, limit: 2 })).toBe(true);
+            expect(ids(chat.findChat(ref))).toEqual(["a", "b"]);
+            decision.resolve(true);
+            expect(await removed.promise).toEqual(["b", "c"]);
+            expect(commit().work.groups[0].ops).toEqual([{ op: "remove", ids: ["b", "c"], retract: true }]);
+            expect(server.texts("c", "k")).toEqual(["A"]);
+        } finally {
+            stop();
+            server.close();
+        }
+    });
+
     it("asks before deleting cited messages, preserves a declined delete, and deletes unmarked when coverage fails", async () => {
         for (const answer of ["confirmed", "declined", "failed read"] as const) {
             const { server, chat, ref, take } = await boot();

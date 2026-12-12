@@ -156,6 +156,35 @@ describe("loading chat summaries", () => {
         expect(read).toHaveBeenCalledTimes(2);
     });
 
+    it.each(["reset", "added member"])("rechecks the list after completing a held window (%s)", async (change) => {
+        const { chat, server, ref, character } = await boot();
+        onTestFinished(() => server.close());
+        expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 2 })).toBe(true);
+        const { read, release } = holdChatRead(server);
+        const loading = chat.loadChats("c", true);
+        expect(read).toHaveBeenCalledOnce();
+        const added = { id: "j", name: "Other", message: [m("n", "New")], note: "", localLore: [] };
+        if (change === "reset") {
+            chat.installCharacterChats("c", [added], character());
+        } else {
+            server.chatBatch([
+                { characterId: "c", chatId: "j", baseRevision: null, ops: [{ op: "create", chat: added }] },
+            ]);
+            chat.acceptRemoteCollection(
+                server.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0],
+            );
+        }
+        release();
+        const all = await loading;
+        if (change === "reset") {
+            expect(all).toEqual([]);
+        } else {
+            expect(all.map(({ id }) => id)).toEqual(["k", "j"]);
+            expect(all.map(texts)).toEqual([["A", "B", "C"], ["New"]]);
+            expect(chat.chatsLoaded("c", true)).toBe(true);
+        }
+    });
+
     it("retries a missing body reply overtaken by a newer trash revision without dropping the member", async () => {
         const { chat, server, ref, commit } = await boot();
         onTestFinished(() => server.close());
