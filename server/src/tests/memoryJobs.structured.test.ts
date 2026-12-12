@@ -920,12 +920,19 @@ describe("structured memory job hand-offs", () => {
                 expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
                 expect(questions(result.events).map((q) => q.kind)).toEqual(["memoryGap"]);
                 const contents = store.memory.readContents(chaId, "k")!;
-                expect(contents.runs.length).toBeGreaterThan(0);
-                const recordedIds = contents.runs.flatMap(({ id }) =>
+                const ordinary = contents.events.find(({ title }) => title === "New ordinary event 0");
+                expect(ordinary?.status).toBe("active");
+                const event = store.memory.readRecord(chaId, "k", "events", ordinary!.id)!.data;
+                expect(contents.runs.find(({ id }) => id === event.writerRun)?.result).toBe("recorded");
+                const sourceIds = event.sources.map(({ messageId }) => messageId);
+                expect(sourceIds).toEqual(expect.arrayContaining(["m2", "m3"]));
+                const attemptedIds = contents.runs.flatMap(({ id }) =>
                     store.memory.readRecord(chaId, "k", "runs", id)!.data.window.map((source) => source.messageId),
                 );
-                expect(recordedIds).not.toContain(original[0].chatId);
-                expect(recordedIds).not.toContain(original[1].chatId);
+                for (const id of [original[0].chatId, original[1].chatId]) {
+                    expect(attemptedIds).not.toContain(id);
+                    expect(sourceIds).not.toContain(id);
+                }
                 expect(store.memory.readRecord(chaId, "k", "events", "repair")!.data).toEqual(old);
             } finally {
                 store.close();
