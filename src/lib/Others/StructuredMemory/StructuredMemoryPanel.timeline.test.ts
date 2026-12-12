@@ -1438,6 +1438,7 @@ it("waits for the pinned full transcript and retries a failed load before offeri
             await firstLoad.promise;
             throw new Error("Transcript unavailable");
         })
+        .mockResolvedValueOnce(undefined)
         .mockReturnValueOnce(retryLoad.promise);
     const releasePin = vi.fn();
     const pin = vi.spyOn(chatStore, "pinChat").mockReturnValue(releasePin);
@@ -1467,13 +1468,15 @@ it("waits for the pinned full transcript and retries a failed load before offeri
     await settle();
     expect(target.textContent).toContain(language.chatLoadFailed.replace("{0}", "Transcript unavailable"));
     expect(query("[data-memory-remove-orphans]")).toBeNull();
-    const retry = [...target.querySelectorAll("button")].find(
-        (button) => button.textContent?.trim() === language.chatLoadRetry,
-    )!;
-    expect(retry).toBeDefined();
-    retry.click();
+    const retry = () =>
+        [...target.querySelectorAll("button")].find((button) => button.textContent?.trim() === language.chatLoadRetry)!;
+    retry().click();
     await settle();
-    expect(load).toHaveBeenCalledTimes(2);
+    expect(target.textContent).toContain(language.chatLoadFailed.replace("{0}", language.chatLoadPendingWrites));
+    expect(query("[data-memory-remove-orphans]")).toBeNull();
+    retry().click();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(3);
     expect(load).toHaveBeenLastCalledWith(ref);
     expect(query("[data-memory-remove-orphans]")).toBeNull();
 

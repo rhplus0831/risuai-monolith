@@ -7,7 +7,7 @@ import { LLMFormat, LLMProvider, LLMTokenizer, type LLMModel } from "../../../sh
 import { strFromU8, strToU8, zipSync, unzipSync } from "fflate";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { memoryEntityResolver, memoryTimestampText, storyTimeText } from "src/lib/Others/StructuredMemory/memoryText";
-import { language } from "src/lang";
+import { changeLanguage, language } from "src/lang";
 import { RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
 import {
     greetingCited,
@@ -764,6 +764,29 @@ it("aborts stalled contents at the read deadline even if transport ignores abort
     } finally {
         transport.resolve(contentsAnswer("late"));
         await pending;
+    }
+});
+
+it("uses the selected language for memory read, write, contents and file deadlines", async () => {
+    await changeLanguage("ko");
+    vi.useFakeTimers();
+    const transport = deferredResponse();
+    authFetch.mockReturnValue(transport.promise);
+    try {
+        const pending = Promise.all([
+            readStructuredMemoryChapters(ref),
+            removeStructuredMemoryChapters(ref, ["chapter"]),
+            readStructuredMemoryContents(ref),
+            readStructuredMemoryFile(ref),
+        ]);
+        await vi.runAllTimersAsync();
+        const { readTimedOut, writeTimedOut } = language.structuredMemory.panel;
+        expect(await pending).toEqual(
+            [readTimedOut, writeTimedOut, readTimedOut, readTimedOut].map((error) => ({ outcome: "failed", error })),
+        );
+    } finally {
+        transport.resolve(contentsAnswer("late"));
+        await changeLanguage("en");
     }
 });
 

@@ -1,3 +1,4 @@
+import { language } from "src/lang";
 import type { MessageJumpTarget } from "src/lib/ChatScreens/messageJump";
 import { greetingText } from "../../../shared/greetings.ts";
 import { Sha256 } from "@aws-crypto/sha256-js";
@@ -187,9 +188,9 @@ import { authFetch, ensureAuth } from "../storage/serverAuth";
  * What a send reported is read here too: `memoryStatusWord` for the context meter's line,
  * `memoryItemsUsed` for the panel's badges, and `memoryBlockEntries` for a preview's block.
  *
- * Reads import no alert or language module; a chapter command's usage warning loads its alert lazily.
- * Otherwise the caller shows notices for the outcomes reads and edits return. It counts no tokens,
- * so it stays free of the tokenizer: the panel does that.
+ * The client localizes deadline and transcript errors. A chapter command's usage warning loads its
+ * alert lazily. Otherwise callers show notices for the outcomes reads and edits return. The panel
+ * counts tokens, keeping this module free of the tokenizer.
  */
 
 /**
@@ -380,7 +381,9 @@ async function readAnswer<T>(
                 ? await read()
                 : await readWithDeadline(
                       deadlineMs,
-                      write ? "The memory write timed out" : "The memory read timed out",
+                      write
+                          ? language.structuredMemory.panel.writeTimedOut
+                          : language.structuredMemory.panel.readTimedOut,
                       (deadlineSignal) => {
                           if (!callerSignal) return read(deadlineSignal);
                           callerSignal.throwIfAborted();
@@ -1435,7 +1438,7 @@ function startContentsRead(path: string, epoch: string): ContentsRead {
     };
     const deadline = setTimeout(() => {
         controller.abort();
-        entry.finish({ outcome: "failed", error: "The memory read timed out" });
+        entry.finish({ outcome: "failed", error: language.structuredMemory.panel.readTimedOut });
     }, CHAT_MEMORY_WRITE_DEADLINE_MS);
     contentsReads.set(path, entry);
     void readAnswer(path, parseContents, refusalOf, { signal: controller.signal }).then(entry.finish);
@@ -2417,7 +2420,7 @@ export async function readStructuredMemoryFile(
 ): Promise<StructuredMemoryResult<StructuredMemoryFileRead>> {
     let showedRecords = false;
     try {
-        return await readWithDeadline(FILE_READ_DEADLINE_MS, "The memory read timed out", (signal) =>
+        return await readWithDeadline(FILE_READ_DEADLINE_MS, language.structuredMemory.panel.readTimedOut, (signal) =>
             readAtOneRevision(async () => {
                 const contents = await readAnswer(chatPath(ref), parseContents, refusalOf, { signal });
                 if (contents.outcome === "refused" && contents.reason === "chatGone" && !showedRecords) {
@@ -2881,7 +2884,6 @@ export function memoryTranscriptGate(
         "chatInstallVersion" | "chatOwnerToken" | "chatWindow" | "ensureFullChatLoaded" | "findChat" | "pinChat"
     >,
 ) {
-    const incompleteDetail = "The complete chat is waiting for local writes to settle";
     const ref = $derived(getRef());
     const identity = $derived.by(() => {
         if (!ref) return null;
@@ -2922,12 +2924,7 @@ export function memoryTranscriptGate(
                     if (!current() || request !== attempt || complete) return;
                     failure = {
                         identity: atIdentity,
-                        message:
-                            error === undefined
-                                ? incompleteDetail
-                                : error instanceof Error
-                                  ? error.message
-                                  : String(error),
+                        message: error === undefined ? language.chatLoadPendingWrites : errorText(error),
                     };
                 };
                 void ensureFullChatLoaded(heldRef).then(() => settled(), settled);
@@ -4167,9 +4164,7 @@ export function memoryChaptersResultView(
         parsed = { kind, made, failed, left };
     }
     if (isNonnegativeCount(usageLogFailures) && usageLogFailures > 0) {
-        const warning =
-            storedText(result.warning) ||
-            "Chapter results are preserved, but some usage log entries could not be saved. The Memory log is incomplete.";
+        const warning = language.memoryTasks.countedReasons.usageLogFailed(usageLogFailures);
         // Keep ordinary reads and result parsing usable without the browser's alert/state dependencies.
         if (typeof window !== "undefined" && !warnedChapterResults.has(result)) {
             warnedChapterResults.add(result);
@@ -4177,7 +4172,7 @@ export function memoryChaptersResultView(
                 .then(({ alertError }) => alertError(warning, { log: false }))
                 .catch(() => console.warn(warning));
         }
-        return { ...parsed, usageLogFailures, warning };
+        return { ...parsed, usageLogFailures, warning: storedText(result.warning) || warning };
     }
     return parsed;
 }

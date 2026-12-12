@@ -172,6 +172,18 @@ describe("recovery of held chat windows", () => {
         return { ...h, rows };
     }
 
+    it("explains in the selected language why pending writes block loading the full chat", async () => {
+        const { chat, ref } = await windowed();
+        const locale = await import("src/lang");
+        await locale.changeLanguage("ko");
+        try {
+            chat.setChatMeta(ref, { note: "unsent" });
+            await expect(chat.ensureFullChatLoaded(ref)).rejects.toThrow(locale.language.chatLoadPendingWrites);
+        } finally {
+            await locale.changeLanguage("en");
+        }
+    });
+
     it("pages and loads the tail using the held body revision, keeping all held metadata", async () => {
         const meta = {
             name: "Held name",

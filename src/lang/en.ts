@@ -2055,6 +2055,7 @@ export const languageEnglish = {
     serverUpdateReload: "Reload",
     chatLoadFailed: "This chat could not be loaded: {0}",
     chatLoadTimedOut: "The chat request timed out. Try again.",
+    chatLoadPendingWrites: "Changes to this chat are still being saved. Try again in a moment.",
     chatLoadRetry: "Try again",
     chatExportIncomplete: "The full chat could not be loaded for export. Please try again.",
     selectChatToOpen: "Select a chat from the list to start.",
@@ -3547,6 +3548,8 @@ export const languageEnglish = {
                     "The character version this chat uses was deleted. Switch the chat to another version to continue.",
             },
             readFailed: (error: string) => `Could not load memory: ${error}`,
+            readTimedOut: "The memory read timed out",
+            writeTimedOut: "The memory write timed out",
         },
         flush: {
             pending: (count: number) =>

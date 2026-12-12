@@ -2547,6 +2547,7 @@ export const languageKorean = {
     serverUpdateReload: "새로고침",
     chatLoadFailed: "이 채팅을 불러오지 못했습니다: {0}",
     chatLoadTimedOut: "채팅 불러오기 요청 시간이 초과되었습니다. 다시 시도해 주세요.",
+    chatLoadPendingWrites: "채팅 변경 사항을 저장하고 있습니다. 잠시 후 다시 시도해 주세요.",
     chatLoadRetry: "다시 시도",
     chatExportIncomplete: "내보낼 채팅 전체를 불러오지 못했습니다. 다시 시도해 주세요.",
     maxSupaChunkSize: "SupaMemory 최대 청크 크기",
@@ -3422,6 +3423,8 @@ export const languageKorean = {
                     "이 채팅이 사용하는 캐릭터 버전이 삭제되었습니다. 채팅을 다른 버전으로 전환한 뒤 계속해 주세요.",
             },
             readFailed: (error: string) => `메모리를 불러오지 못했습니다: ${error}`,
+            readTimedOut: "메모리 불러오기 요청 시간이 초과되었습니다.",
+            writeTimedOut: "메모리 저장 요청 시간이 초과되었습니다.",
         },
         flush: {
             pending: (count: number) => `사건 ${count}개의 문서 업데이트가 대기 중입니다.`,

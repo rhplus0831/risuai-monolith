@@ -9748,8 +9748,7 @@ async function readFullChat(ref: ChatRef): Promise<DeepReadonly<Chat> | undefine
         if (state?.hasOlder || state?.hasNewer) {
             await loadChat(ref);
             const remaining = chatWindow(ref);
-            if (remaining?.hasOlder || remaining?.hasNewer)
-                throw new Error("The complete chat is waiting for local writes to settle");
+            if (remaining?.hasOlder || remaining?.hasNewer) throw new Error(language.chatLoadPendingWrites);
         }
         await ensureChatMetaLoaded(ref, ["memos", "oocLog"]);
         if (owner !== lifetimeOf(ref.chaId)) return undefined;
