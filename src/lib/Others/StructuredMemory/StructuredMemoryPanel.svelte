@@ -346,6 +346,7 @@
         );
     });
 
+    let lastJobRefresh: { chatKey: string | null } | undefined;
     // The chat the last check saw: another chat's tab reads on its own, as it mounts. A run holds read-only
     // up past its task's end, so that end reads the contents too, which is what lets read-only fall.
     let seen: {
@@ -365,6 +366,7 @@
                 (seen.jobRunning && !now.jobRunning) ||
                 runTaskEnded)
         ) {
+            if (seen.jobRunning && !now.jobRunning) lastJobRefresh = now;
             untrack(() => (refresh += 1));
         }
         seen = now;
@@ -438,7 +440,8 @@
     let contentsRefresh: number | undefined;
     $effect(() => {
         const atRefresh = refresh;
-        activeTab.value;
+        // A tab change cancels an outstanding read. A new count in the same tab's label keeps it.
+        activeTabValue;
         const identity = chatIdentity;
         if (contentsIdentity !== identity) {
             contentsIdentity = identity;
@@ -659,15 +662,20 @@
     }
 
     /** One command press, followed by a contents read to show its page changes or rebuild run. */
-    async function pressRun(run: (ref: ChatRef) => Promise<void>) {
+    async function pressRun(run: (ref: ChatRef) => Promise<void | "clear">) {
         const ref = chatRef;
         if (!ref || !findCharacter(ref.chaId) || pressing) {
             return;
         }
         pressing = true;
+        const before = lastJobRefresh;
         try {
-            await run(ref);
-            refresh += 1;
+            const action = await run(ref);
+            // A followed job normally triggers its own refresh before the command resolves. A direct
+            // clear can still write after a different job ended while confirmation was open.
+            if (action === "clear" || lastJobRefresh === before || lastJobRefresh?.chatKey !== chatStatusKey(ref)) {
+                refresh += 1;
+            }
         } finally {
             pressing = false;
         }

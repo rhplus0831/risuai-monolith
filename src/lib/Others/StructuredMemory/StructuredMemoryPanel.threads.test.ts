@@ -227,6 +227,24 @@ it.each(["done", "cancelled"] as const)(
     },
 );
 
+it("shares one contents read when the thread target updates the tab count", async () => {
+    const rows = [reviewRow("lost")];
+    const ready = deferred<void>();
+    serveReviewRows(rows, { ready: ready.promise });
+    requestMemoryPanelTarget(ref, { tab: "threads", view: "quiet" });
+    await open();
+    ready.resolve();
+    await settle();
+    const requests = () => io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
+    expect(threadTabLabel()).toBe("Threads (1)");
+    expect.soft(requests()).toBe(1);
+    rows.push(reviewRow("second"));
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(threadTabLabel()).toBe("Threads (2)");
+    expect(requests()).toBe(2);
+});
+
 it("selects Ended and expands the thread requested before the panel opens", async () => {
     const { thread } = serveMemory();
     thread.state = "done";

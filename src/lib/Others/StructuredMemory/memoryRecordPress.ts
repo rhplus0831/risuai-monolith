@@ -286,9 +286,9 @@ export async function pressMemoryRebuild(chatRef: ChatRef, mode: StructuredMemor
     if (cost.outcome === "ok" && cost.value.calls === 0 && folds === 0) {
         if (mode === "fresh") {
             await pressMemoryClear(chatRef);
-        } else {
-            alertToast(text.nothing);
+            return "clear" as const;
         }
+        alertToast(text.nothing);
         return;
     }
     let costText = cost.outcome === "ok" ? text.cost(cost.value.calls, cost.value.estimatedTokens) : text.costUnknown;

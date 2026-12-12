@@ -79,7 +79,8 @@ state changes, Timeline ages, re-record, keep, the orphan sweep and the writer l
 The contents route in `server/src/routes/structuredMemory.ts` is authoritative for `adoption`, `rebuild`,
 `recordedLanguage`, `health`, `unsupportedPages` and `heldCandidates`. [Rebuild controls](rebuild.md#a-run) keep the
 read-only fence after task end until contents rereads. Releasing read-only also catches record-now work inside a
-generation job.
+generation job. `activeTabValue` keeps the contents read alive across tab count changes. `pressRun` reuses the refresh
+when a followed job ends. A direct clear still refreshes after confirmation, even if a job ended during the question.
 
 The status rows between the tab bar and the tab are ordered by `rankMemoryStatusRows` over `MEMORY_STATUS_ROWS`:
 failures, the [adoption choice](lifecycle.md#the-adoption-choice) and a paused writer line, a rebuild run and the

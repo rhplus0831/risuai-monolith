@@ -716,9 +716,20 @@ it("starts over a chat with no turn to record by clearing its records, asking fi
     await settle();
     expect(confirm).toHaveBeenCalledExactlyOnceWith(text.confirmFreshEmpty);
     expect(cleared).toEqual([]);
-    confirm.mockResolvedValue(true);
+    const answer = deferred<boolean>();
+    confirm.mockReturnValueOnce(answer.promise);
     press('[data-memory-rebuild-action="fresh"]');
     await settle();
+    // A job ending while the question is open cannot refresh a later direct clear.
+    followedJobs.set(new Map([["unrelated", chatStatusKey(ref)]]));
+    await settle();
+    followedJobs.set(new Map());
+    await settle();
+    const reads = () => io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length;
+    const beforeClear = reads();
+    answer.resolve(true);
+    await settle();
+    expect(reads()).toBe(beforeClear + 1);
     expect(cleared).toEqual([{ revision: "r1" }]);
     expect(alertToast).toHaveBeenLastCalledWith(text.cleared);
     // A rebuild of the same chat still has nothing to do, and so has a start over once no record is left.
@@ -1239,6 +1250,35 @@ it("applies waiting updates once per press, reports every result count, and rere
     );
     expect(query("[data-memory-pending-patches]")?.textContent).toContain(language.structuredMemory.flush.pending(1));
     expect(query("[data-memory-pending-patches-action]")!.closest("button")!.disabled).toBe(false);
+});
+
+it("reads contents and the open tab once after the followed flush ends", async () => {
+    const contents = serveRebuildContents();
+    const health = contents.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">;
+    health.pendingPatches = 1;
+    const done = deferred<void>();
+    releases.push(() => done.resolve());
+    io.runServerJob.mockImplementationOnce(async () => {
+        followedJobs.set(new Map([["flush", chatStatusKey(ref)]]));
+        await done.promise;
+        health.pendingPatches = 0;
+        followedJobs.set(new Map());
+        return previewAnswer({});
+    });
+    await open();
+    await chooseTab("coverage");
+    press("[data-memory-pending-patches-action]");
+    await settle();
+    expect(query("[data-memory-panel-read-only]")).not.toBeNull();
+    io.authFetch.mockClear();
+    done.resolve();
+    await settle();
+    expect(query("[data-memory-pending-patches]")).toBeNull();
+    expect(query("[data-memory-panel-read-only]")).toBeNull();
+    expect({
+        contents: io.authFetch.mock.calls.filter(([url]) => url === "/api/memory/structured/c/k").length,
+        coverage: reads("coverage").length,
+    }).toEqual({ contents: 1, coverage: 1 });
 });
 
 it("disables applying waiting updates while read-only, a memory task is live, or a followed job runs", async () => {
