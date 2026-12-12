@@ -7,7 +7,12 @@ import { NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import type { triggerEffect } from "../../../shared/triggers.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
-import { GenerationJobEndedError, JobWriteConflictError, type RunningJob } from "../jobs/generationJobs.ts";
+import {
+    GenerationJobEndedError,
+    JobWriteConflictError,
+    type JobChanges,
+    type RunningJob,
+} from "../jobs/generationJobs.ts";
 import { createGenerationLock } from "../jobs/generationLock.ts";
 import {
     bindChatMetadata,
@@ -95,6 +100,7 @@ function setup() {
         input: "",
         chatRevision: store.chatRevision("c", "k")!,
     };
+    const writes: JobChanges[] = [];
     const job: RunningJob = {
         id: "job",
         kind: "command",
@@ -112,7 +118,11 @@ function setup() {
         emit() {},
         emitRecords: vi.fn(() => []),
         onClientMessage: () => () => {},
-        write: (build) => applyOwnWrite(store, build(), { epoch: store.epoch() }),
+        write: (build) => {
+            const input = build();
+            writes.push(input);
+            return applyOwnWrite(store, input, { epoch: store.epoch() });
+        },
     };
     const workers = { runLua: vi.fn(), regex: vi.fn() };
     const deps = {
@@ -160,6 +170,7 @@ function setup() {
     return {
         store,
         job,
+        writes,
         lock,
         abort,
         state,
@@ -228,14 +239,14 @@ describe("chat metadata coalescing", () => {
             { type: "v2SetAuthorNote", indent: 0, valueType: "value", value: "before" },
         ]);
         char.desc = "stale";
+        h.writes.length = 0;
         const invoke = () => h.run.runOnCopy(char, "manual", { manualName: "go" });
-        const writes = vi.spyOn(h.job, "write");
         vi.mocked(h.job.emitRecords).mockClear();
         h.resetCounts();
         const result = await invoke();
         expect(result?.chat.note).toBe("before");
         expect(h.counts.transactions).toBe(0);
-        expect(writes).not.toHaveBeenCalled();
+        expect(h.writes).toHaveLength(0);
         expect(h.job.emitRecords).not.toHaveBeenCalled();
         expect(h.state.effects.count).toBe(5);
 
@@ -477,21 +488,21 @@ describe("chat metadata coalescing", () => {
     it("writes pending variables as a scriptstate merge and the note as a set, never the whole map", () => {
         const h = setup();
         holdMicrotasks();
-        const writes = vi.spyOn(h.job, "write");
         h.set("a", "1");
         h.set("b", "2");
         h.set("a", "3");
         h.services.writeChat(() => [{ op: "meta", set: { note: "pending note" } }]);
         // Another tab's variable lands before the flush: the merge never carries the refreshed map.
         h.write([{ op: "meta", merge: { scriptstate: { $tab: "tab" } } }]);
+        const baseRevision = h.stored().revision;
         flushChatMetadata(h.job);
-        expect(writes).toHaveBeenCalledTimes(1);
-        // The builder reads the scope's revision when it runs; rebuilt here, only its ops are pinned.
-        expect(writes.mock.calls[0][0]()).toMatchObject({
+        expect(h.writes).toHaveLength(1);
+        expect(h.writes[0]).toEqual({
             chats: [
                 {
                     characterId: "c",
                     chatId: "k",
+                    baseRevision,
                     ops: [{ op: "meta", set: { note: "pending note" }, merge: { scriptstate: { $a: "3", $b: "2" } } }],
                 },
             ],
@@ -504,10 +515,11 @@ describe("chat metadata coalescing", () => {
         // Variables alone: no `set` at all; a note alone: no `merge`.
         h.set("c", "4");
         flushChatMetadata(h.job);
-        expect(writes.mock.calls[1][0]().chats![0].ops).toEqual([{ op: "meta", merge: { scriptstate: { $c: "4" } } }]);
+        expect(h.writes[1].chats![0].ops).toEqual([{ op: "meta", merge: { scriptstate: { $c: "4" } } }]);
         h.services.writeChat(() => [{ op: "meta", set: { note: "only" } }]);
         flushChatMetadata(h.job);
-        expect(writes.mock.calls[2][0]().chats![0].ops).toEqual([{ op: "meta", set: { note: "only" } }]);
+        expect(h.writes).toHaveLength(3);
+        expect(h.writes[2].chats![0].ops).toEqual([{ op: "meta", set: { note: "only" } }]);
         expect(h.stored().data).toMatchObject({
             note: "only",
             scriptstate: { $old: "kept", $tab: "tab", $a: "3", $b: "2", $c: "4" },
@@ -525,14 +537,13 @@ describe("chat metadata coalescing", () => {
             );
         }
         const before = h.stored().revision;
-        const writes = vi.spyOn(h.job, "write");
         h.set("x", "accepted");
         h.services.writeChat(() => [{ op: "setText", id: "m", text: "new message" }]);
         expect(h.stored()).toMatchObject({
             revision: revisionAfter(before, generating ? 1 : 2),
             data: { scriptstate: { $x: "accepted" } },
         });
-        expect(writes).toHaveBeenCalledTimes(generating ? 1 : 2);
+        expect(h.writes).toHaveLength(generating ? 1 : 2);
         expect(h.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0].data).toMatchObject({
             message: [{ data: generating ? "unchanged transcript" : "new message" }],
         });
@@ -594,11 +605,10 @@ describe("chat metadata coalescing", () => {
             ],
         });
         deleteChatThroughTrash(h.store, "c", "k");
-        const writes = vi.spyOn(h.job, "write");
         await Promise.resolve();
         expect(() => flushChatMetadata(h.job)).not.toThrow();
         expect(h.run.bindings.fatal()).toBeNull();
-        expect(writes).not.toHaveBeenCalled();
+        expect(h.writes).toHaveLength(0);
         expect(h.store.chatRevision("c", "k")).toBeNull();
     });
 

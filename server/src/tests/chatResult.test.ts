@@ -315,12 +315,16 @@ describe("applyTriggerChat", () => {
 
     it("sets the changed chat fields, unsets the removed ones, and removes a dropped map's entries, never `message` or `id`", () => {
         const s = setup();
+        s.external([{ op: "meta", set: { lastMemory: "stored" } }]);
         const base = s.baseline();
+        expect(base.chat.lastMemory).toBe("stored");
         const result = structuredClone(base.chat);
         result.note = "n1";
         result.fmIndex = 2;
+        delete result.lastMemory;
         delete result.scriptstate;
         s.apply(base, result);
+        expect(s.stored()).not.toHaveProperty("lastMemory");
         expect(s.stored()).toMatchObject({ id: "k", name: "K", note: "n1", fmIndex: 2 });
         expect(s.stored().scriptstate ?? {}).toEqual({});
         expect(s.texts()).toHaveLength(3);
