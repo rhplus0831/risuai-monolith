@@ -232,9 +232,12 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 
 ### Input translation
 
-See [chat pipeline](chat-pipeline.md#files) for `DefaultChatScreen`'s composer and `createInputTranslation` wiring. When
-typing in the translation box, the direct Google request takes its source from the translation language, including on
-experimental fallback. Forward requests to that endpoint use `translatorInputLanguage`.
+[Composer input](chat-pipeline.md#composer-and-drafts) in either box supersedes the previous timer or subscription.
+`createInputTranslation` waits 300 ms for Google. DeepL, DeepLX and LLM clear the translation box on forward edits and
+wait 1.5 s for reverse edits. New non-LLM producers share the rendered translation slots in `translateWithSlot`.
+
+When typing in the translation box, the direct Google request takes its source from the translation language, including
+on experimental fallback. Forward requests to that endpoint use `translatorInputLanguage`.
 
 ## State
 

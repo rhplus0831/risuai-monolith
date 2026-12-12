@@ -18,6 +18,7 @@ import { globalFetchFromResponse } from "src/ts/tests/globalApiMock";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { llmSecretState, setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
+import { createInputTranslation } from "src/ts/process/inputTranslation.svelte";
 import { translate, translateHTML } from "./translator";
 
 const provider = vi.fn<typeof fetch>();
@@ -121,6 +122,66 @@ afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe("composer provider requests", () => {
+    it.each([false, true])(
+        "translates only the final prefix and cancels superseded work (reverse=%s)",
+        async (reverse) => {
+            const source = reverse ? "translation" : "main";
+            const destination = reverse ? "main" : "translation";
+            const text = { main: "", translation: "" };
+            const runner = createInputTranslation({
+                translate,
+                isExperimental: () => false,
+                enabled: () => true,
+                getText: (field) => text[field],
+                setText: (field, value) => (text[field] = value),
+                getChatKey: () => "a",
+            });
+
+            for (const character of "draft") {
+                text[source] += character;
+                void runner.run(reverse);
+                await vi.advanceTimersByTimeAsync(50);
+            }
+            await vi.advanceTimersByTimeAsync(300);
+            expect(requestedTexts()).toEqual(["draft"]);
+            const [first] = open;
+            text[source] += "!";
+            void runner.run(reverse);
+            expect(provider.mock.calls[0][1]?.signal?.aborted).toBe(true);
+            first.answer();
+            await vi.advanceTimersByTimeAsync(300);
+            expect(text[destination]).toBe("");
+            expect(requestedTexts()).toEqual(["draft", "draft!"]);
+            const [last] = open;
+            last.answer();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(text[destination]).toBe("Translated draft!");
+        },
+    );
+
+    it("queues behind ten providers and leaves a joined render running when the composer cancels", async () => {
+        const blockers = paragraphs("Composer blockers", 10);
+        render(blockers);
+        await vi.advanceTimersByTimeAsync(0);
+        const source = "Shared composer text";
+        const controller = new AbortController();
+        const composer = observe(translate(source, false, controller.signal));
+        const joined = render([source]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(requestedTexts()).toEqual(blockers);
+        controller.abort();
+        const [first] = open;
+        first.answer();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(composer.error).toBe(controller.signal.reason);
+        expect(requestedTexts()).toEqual([...blockers, source]);
+        for (const request of [...open]) request.answer();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(joined).toEqual({ value: translated([source]) });
+    });
 });
 
 describe("provider request deadlines", () => {

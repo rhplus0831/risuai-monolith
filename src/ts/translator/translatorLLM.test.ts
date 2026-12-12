@@ -950,7 +950,9 @@ describe("Send Text As-Is", () => {
         await expect(runTranslator(SOURCE, false, "ko", "en")).resolves.toBe(reply);
         expect(request.requestChatData).toHaveBeenCalledTimes(2);
         request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "provider down" });
-        await expect(runTranslator("Other", false, "ko", "en")).resolves.toBe("Other");
+        const failure = { failed: false };
+        await expect(runTranslator("Other", false, "ko", "en", { failure })).resolves.toBe("Other");
+        expect(failure.failed).toBe(true);
         expect(alerts.alertError).toHaveBeenCalledWith("provider down");
         expect(await getLLMCache("Other")).toBeNull();
 

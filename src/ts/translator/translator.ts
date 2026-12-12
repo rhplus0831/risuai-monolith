@@ -125,16 +125,6 @@ let waitTrans = 0;
 const MAX_TRANSLATION_WORKERS = 10;
 const acquireTranslationSlot = createTranslationSlots(MAX_TRANSLATION_WORKERS);
 
-/** Cache hits and joins take no permit; a new rendered producer holds one until it settles. */
-function translateWithSlot(
-    text: string,
-    reverse: boolean,
-    signal?: AbortSignal,
-    onFailure?: (error: unknown) => void,
-): Promise<string> {
-    return translateShared(text, reverse, true, signal, onFailure);
-}
-
 /**
  * The tab's default translator preset: the selected chat's own, else the global selection
  * (`resolveTranslatorPreset`).
@@ -175,14 +165,18 @@ type TranslationProviderConfig = ReturnType<typeof memoryTranslationContext>["pr
 
 type MemoryTranslationFlight = {
     promise: Promise<string>;
+    failure: { failed: boolean };
     controller: AbortController;
     subscribers: Set<{ onFailure?: (error: unknown) => void }>;
 };
 const memoryInFlight = new Map<string, MemoryTranslationFlight>();
 
-/** Composer calls share the pair cache and producers with renders, but start new work without a permit. */
-export async function translate(text: string, reverse: boolean) {
-    return translateShared(text, reverse, false);
+/**
+ * Composer and suggestion calls share the pair cache, non-LLM provider slots and producers with renders.
+ * A caller about to send the result can distinguish an alerted source-text fallback via `failure`.
+ */
+export async function translate(text: string, reverse: boolean, signal?: AbortSignal, failure?: { failed: boolean }) {
+    return translateWithSlot(text, reverse, signal, undefined, failure);
 }
 
 /**
@@ -193,12 +187,12 @@ export async function translate(text: string, reverse: boolean) {
  * Provider configuration is read once per producer; only successful results populate its cache. Direct
  * `runTranslator` calls bypass both maps; LLM calls retain their separate cache and flights.
  */
-async function translateShared(
+async function translateWithSlot(
     text: string,
     reverse: boolean,
-    rendered: boolean,
     signal?: AbortSignal,
     onFailure?: (error: unknown) => void,
+    failure?: { failed: boolean },
 ): Promise<string> {
     signal?.throwIfAborted();
     const context = memoryTranslationContext();
@@ -217,6 +211,7 @@ async function translateShared(
         let resolve: (value: string) => void;
         let reject: (error: unknown) => void;
         const created: MemoryTranslationFlight = {
+            failure: { failed: false },
             promise: new Promise<string>((res, rej) => {
                 resolve = res;
                 reject = rej;
@@ -230,21 +225,20 @@ async function translateShared(
             const producerSignal = created.controller.signal;
             let release: (() => void) | undefined;
             try {
-                if (rendered) {
+                if (memoryCache) {
                     release = await acquireTranslationSlot(producerSignal);
                     producerSignal.throwIfAborted();
-                    const cached = memoryCache ? readMemoryCache(context.key, text, reverse) : undefined;
+                    const cached = readMemoryCache(context.key, text, reverse);
                     if (cached !== undefined) return cached;
                 }
-                const failure = { failed: false };
                 const result = await runTranslator(text, reverse, context.from, context.target, {
-                    failure,
+                    failure: created.failure,
                     provider: context.provider,
                     signal: producerSignal,
                 });
                 producerSignal.throwIfAborted();
                 // The cache key and every chunk's result come from the same provider snapshot.
-                if (memoryCache && !failure.failed) {
+                if (memoryCache && !created.failure.failed) {
                     writeMemoryCache(context.key, reverse ? result : text, reverse ? text : result);
                 }
                 return result;
@@ -281,7 +275,9 @@ async function translateShared(
         };
         shared.promise.then(
             (value) => {
-                if (leave()) resolve(value);
+                if (!leave()) return;
+                if (failure) failure.failed = shared.failure.failed;
+                resolve(value);
             },
             (error) => {
                 if (leave()) reject(error);
@@ -346,7 +342,7 @@ export async function runTranslator(
     // returned as it is (a failure already alerted and returned the text).
     const llm = provider.translatorType === "llm";
     if (llm && arg.preset.sendTextAsIs === true) {
-        return await translateMain(text, arg);
+        return await translateMain(text, { ...arg, failure: exarg?.failure });
     }
     // Exclude Chain-of-Thought: the reasoning blocks leave the whole text before it is cut
     // into lines (a block may span several), and the chunks go out as prepared, not stripped again.

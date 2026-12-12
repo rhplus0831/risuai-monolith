@@ -166,7 +166,8 @@ it("keeps the new chat's composer translation pending when an earlier /speak fin
     flushSync();
     await vi.advanceTimersByTimeAsync(0);
     enter("New draft");
-    expect(translate).toHaveBeenCalledExactlyOnceWith("New draft", false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(translate).toHaveBeenCalledExactlyOnceWith("New draft", false, expect.any(AbortSignal), expect.anything());
     finishSpeech();
     await vi.advanceTimersByTimeAsync(0);
     expect(isLocalSend(ref)).toBe(false);

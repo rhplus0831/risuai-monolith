@@ -1,12 +1,11 @@
 import type { SendKeyMode } from "../../../shared/database.ts";
 import { isImeComposing } from "../ime";
-import { sleep } from "../util";
 
 /**
  * Coordinates bidirectional composer translation and composer keyboard actions. A translation
  * may publish only while it still owns both drafts and the captured chat key; IME composition
- * protects the destination. Experimental forward translation clears its destination, while reverse
- * translation waits before translating. Keyboard dispatch uses `src/ts/ime.ts` to leave composing
+ * protects the destination. Both fields share one debounce and cancellation signal per run.
+ * Experimental forward translation only clears its destination. Keyboard dispatch leaves composing
  * keys untouched, and callers supply the send and reroll actions.
  */
 
@@ -14,23 +13,44 @@ import { sleep } from "../util";
 export type InputTranslationField = "main" | "translation";
 
 type InputTranslationDependencies = {
-    translate: (text: string, reverse: boolean) => Promise<string | null | undefined>;
+    translate: (
+        text: string,
+        reverse: boolean,
+        signal: AbortSignal,
+        failure: { failed: boolean },
+    ) => Promise<string | null | undefined>;
+    onError?: (error: unknown) => void;
     isExperimental: () => boolean;
     enabled: () => boolean;
-    wait?: (milliseconds: number) => Promise<unknown>;
     getText: (field: InputTranslationField) => string;
     setText: (field: InputTranslationField, text: string) => void;
     getChatKey: () => string | null;
 };
 
+type TranslationRun = {
+    controller: AbortController;
+    reverse: boolean;
+    flush?: () => void;
+    send?: () => unknown;
+};
+
 /** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
 export function createInputTranslation(deps: InputTranslationDependencies) {
-    let token = 0;
+    let active: TranslationRun | undefined;
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
-    const wait = deps.wait ?? sleep;
 
     function invalidate() {
-        token++;
+        const previous = active;
+        active = undefined;
+        previous?.flush?.();
+        previous?.controller.abort();
+    }
+
+    /** A translation-box send skips the remaining delay or joins the provider request already running. */
+    function sendTranslated(send: () => unknown) {
+        if (!active?.reverse) return send();
+        active.send ??= send;
+        active.flush?.();
     }
 
     function compositionStart(field: InputTranslationField) {
@@ -42,7 +62,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
     }
 
     async function run(reverse: boolean) {
-        const runToken = ++token;
+        invalidate();
         if (!deps.enabled()) {
             return;
         }
@@ -52,33 +72,46 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         const destination = deps.getText(destinationField);
         const chatKey = deps.getChatKey();
         const experimental = deps.isExperimental();
-        const ownsDraft = () =>
-            runToken === token &&
-            deps.enabled() &&
-            deps.getText(sourceField) === source &&
-            deps.getText(destinationField) === destination &&
-            deps.getChatKey() === chatKey &&
-            !composing[destinationField];
-
         if ((experimental && !reverse) || source === "") {
             if (!composing[destinationField]) {
                 deps.setText(destinationField, "");
             }
             return;
         }
-        if (experimental) {
-            await wait(1500);
-            if (!ownsDraft()) {
-                return;
+        const work: TranslationRun = { controller: new AbortController(), reverse };
+        active = work;
+        const ownsDraft = () =>
+            active === work &&
+            deps.enabled() &&
+            deps.getChatKey() === chatKey &&
+            deps.getText(sourceField) === source &&
+            deps.getText(destinationField) === destination &&
+            !composing[destinationField];
+
+        try {
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, experimental ? 1500 : 300);
+                work.flush = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+            });
+            work.flush = undefined;
+            if (!ownsDraft() || deps.isExperimental() !== experimental) return;
+            const failure = { failed: false };
+            const translated = await deps.translate(source, reverse, work.controller.signal, failure);
+            if (translated && ownsDraft()) {
+                deps.setText(destinationField, translated);
+                if (!failure.failed && !composing[sourceField]) work.send?.();
             }
-        }
-        const translated = await deps.translate(source, reverse);
-        if (translated && ownsDraft()) {
-            deps.setText(destinationField, translated);
+        } catch (error) {
+            if (ownsDraft()) deps.onError?.(error);
+        } finally {
+            if (active === work) active = undefined;
         }
     }
 
-    return { run, invalidate, compositionStart, compositionEnd };
+    return { run, invalidate, sendTranslated, compositionStart, compositionEnd };
 }
 
 type ComposerKeydownOptions = {

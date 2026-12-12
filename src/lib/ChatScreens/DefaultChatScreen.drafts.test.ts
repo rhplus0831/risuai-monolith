@@ -46,6 +46,61 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 
 setupComposerTests(io, transcript);
 
+it.each(["waiting", "in flight", "switch chat", "provider fallback"])(
+    "sends only the requested reverse translation on Enter (%s)",
+    async (stage) => {
+        const ui = await mountComposer();
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        const result = deferred<Response>();
+        const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
+        const translate = vi
+            .spyOn(await import("src/ts/globalApi.svelte"), "globalFetch")
+            .mockImplementation((url, arg) => globalFetchFromResponse(() => result.promise, url, arg));
+        io.createJob.mockImplementation(() => new Promise(() => {}));
+        ui.type("Older translation");
+        settings.ui.sendWithEnter = true;
+        settings.memoryTranslateMedia.useAutoTranslateInput = true;
+        if (stage === "provider fallback") settings.memoryTranslateMedia.translatorType = "deepl";
+        flushSync();
+        const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+        box.value = "새 초안";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        if (stage === "in flight") await vi.advanceTimersByTimeAsync(300);
+        for (let i = 0; i < 2; i++) {
+            box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(translate).toHaveBeenCalledOnce();
+        expect([ui.input().value, box.value]).toEqual(["Older translation", "새 초안"]);
+        expect(io.createJob).not.toHaveBeenCalled();
+        if (stage === "switch chat") {
+            selectChat("c", "b");
+            flushSync();
+            await until(() => ui.input().value === "B from a previous page");
+        }
+        if (stage === "provider fallback") {
+            result.resolve(Response.json({}, { status: 400 }));
+            await vi.advanceTimersByTimeAsync(0);
+            flushSync();
+            expect(io.alertError).toHaveBeenCalledOnce();
+            expect(box.value).toBe("새 초안");
+            expect(io.createJob).not.toHaveBeenCalled();
+            return;
+        }
+        result.resolve(Response.json([[["New draft"]]]));
+        await vi.advanceTimersByTimeAsync(0);
+        if (stage === "switch chat") {
+            expect(io.createJob).not.toHaveBeenCalled();
+            expect(ui.input().value).toBe("B from a previous page");
+        } else {
+            await until(() => io.createJob.mock.calls.length > 0);
+            expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
+            expect([ui.input().value, box.value]).toEqual(["", ""]);
+        }
+    },
+);
+
 it("keeps newer typing and refuses a second Send while a slash pipeline waits, appending its message once", async () => {
     const ui = await mountComposer();
     const { settings } = await import("src/ts/storage/settingsViews.svelte");

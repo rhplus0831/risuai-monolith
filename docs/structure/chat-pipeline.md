@@ -76,7 +76,9 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - `src/ts/process/composerDrafts.svelte.ts`: the screen's per-chat composer and browser journal (`createComposer`,
   `beginSend`, `settleSend`, `placeSend`, `restore`). See `ComposerDraft` and `textRevision` for hook invalidation.
 - `src/ts/process/inputTranslation.svelte.ts`: input auto-translation (`createInputTranslation`) and the composer keys
-  (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`).
+  (`handleMainComposerKeydown`, `handleTranslationComposerKeydown`). The translation box's send key calls
+  `sendTranslated` to flush or join a pending reverse translation. Only a successful result for the unchanged drafts in
+  the same displayed chat may trigger that send. See [input translation](translation.md#input-translation).
 - `sendsOnEnter` maps each `SendKeyMode`: `enter` sends on Enter without Shift or Alt, `ctrlEnter` on Ctrl or Cmd+Enter
   without Shift or Alt, `shiftEnter` on Shift+Enter without Ctrl, Cmd or Alt, and `buttonOnly` never. The main box uses
   `handleMainComposerKeydown`, the Draft and translation boxes `handleTranslationComposerKeydown`; both skip IME

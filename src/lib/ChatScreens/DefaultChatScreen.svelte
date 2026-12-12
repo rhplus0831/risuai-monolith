@@ -380,6 +380,7 @@
     });
     const inputTranslation = createInputTranslation({
         translate,
+        onError: (error) => alertError(error instanceof Error ? error : String(error)),
         isExperimental: isExpTranslator,
         enabled: () => settings.memoryTranslateMedia.useAutoTranslateInput,
         getText: (field) => (field === "main" ? composer.input : composer.translate),
@@ -391,7 +392,7 @@
     });
     onDestroy(() => inputTranslation.invalidate());
     $effect(() => {
-        if (!settings.memoryTranslateMedia.useAutoTranslateInput) {
+        if (!chatShown || !settings.memoryTranslateMedia.useAutoTranslateInput) {
             inputTranslation.invalidate();
         }
     });
@@ -963,6 +964,21 @@
 
     async function send() {
         return sendMain(false);
+    }
+    function sendTranslated() {
+        const ref = currentChatRef();
+        if (!ref || isScreenBusy(ref) || bindingIncomplete) return send();
+        const owner = chatOwnerToken(ref.chaId);
+        const display = displayGeneration;
+        inputTranslation.sendTranslated(() => {
+            if (
+                display === displayGeneration &&
+                chatShown &&
+                chatKey === chatKeyOf(ref) &&
+                chatOwnerToken(ref.chaId) === owner
+            )
+                return send();
+        });
     }
     async function sendContinue() {
         return sendMain(true);
@@ -3006,7 +3022,7 @@
                             handleTranslationComposerKeydown(e, {
                                 sendWithEnter: settings.ui.sendWithEnter,
                                 sendKeyMode: resolveSendKeyMode(settings.ui, isMobileDevice()),
-                                send,
+                                send: sendTranslated,
                                 reroll,
                             })}
                         oninput={() => {

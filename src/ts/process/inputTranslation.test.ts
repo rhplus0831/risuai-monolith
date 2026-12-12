@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSendKeyMode, type SendKeyMode } from "../../../shared/database.ts";
 import {
     createInputTranslation,
@@ -20,34 +20,22 @@ function draft(experimental: boolean) {
         chatKey: "character\u0000chat-a",
     };
     const translations: ReturnType<typeof deferred<string>>[] = [];
-    const waits: ReturnType<typeof deferred<void>>[] = [];
-    const translate = vi.fn((_text: string, _reverse: boolean) => {
+    const translate = vi.fn((_text: string, _reverse: boolean, _signal: AbortSignal, _failure: { failed: boolean }) => {
         const result = deferred<string>();
         translations.push(result);
-        return result.promise;
-    });
-    const wait = vi.fn((_milliseconds: number) => {
-        const result = deferred<void>();
-        waits.push(result);
         return result.promise;
     });
     const setText = vi.fn((field: InputTranslationField, text: string) => (state.text[field] = text));
     const runner = createInputTranslation({
         translate,
-        wait,
         isExperimental: () => experimental,
         enabled: () => state.enabled,
         getText: (field) => state.text[field],
         setText,
         getChatKey: () => state.chatKey,
     });
-    const finishDebounce = async () => {
-        const pending = waits.at(-1)!;
-        expect(wait).toHaveBeenLastCalledWith(1500);
-        pending.resolve();
-        await pending.promise;
-    };
-    return { state, runner, translate, wait, setText, translations, finishDebounce };
+    const finishDebounce = () => vi.advanceTimersByTimeAsync(experimental ? 1500 : 300);
+    return { state, runner, translate, setText, translations, finishDebounce };
 }
 
 const translatingModes = [
@@ -57,15 +45,42 @@ const translatingModes = [
 ];
 
 describe("input translation", () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("restarts the quiet period on each edit and clears an empty source immediately", async () => {
+        for (const { experimental, reverse } of translatingModes) {
+            const h = draft(experimental);
+            const source = reverse ? "translation" : "main";
+            const destination = reverse ? "main" : "translation";
+            const delay = experimental ? 1500 : 300;
+            const pending = h.runner.run(reverse);
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            h.state.text[source] += "!";
+            const newer = h.runner.run(reverse);
+            await vi.advanceTimersByTimeAsync(delay - 1);
+            expect(h.translate).not.toHaveBeenCalled();
+            h.state.text[source] = "";
+            await h.runner.run(reverse);
+            expect(h.state.text[destination]).toBe("");
+            expect(vi.getTimerCount()).toBe(0);
+            await Promise.all([pending, newer]);
+        }
+    });
+
     it("drops an older result when a newer overlapping run finishes first", async () => {
         for (const { experimental, reverse } of translatingModes) {
             const h = draft(experimental);
             const destination = reverse ? "main" : "translation";
             const original = h.state.text[destination];
             const a = h.runner.run(reverse);
-            if (experimental) await h.finishDebounce();
+            await h.finishDebounce();
             const b = h.runner.run(reverse);
-            if (experimental) await h.finishDebounce();
+            await h.finishDebounce();
 
             // Repeating a translation may produce the text already in the destination. That must
             // still supersede A, independently of the source/destination equality checks.
@@ -103,34 +118,34 @@ describe("input translation", () => {
         },
     ];
 
-    it.each(dropConditions)(
-        "drops work when $reason, including across the experimental debounce",
-        async ({ change }) => {
-            const stages = [
-                ...translatingModes.map((mode) => ({ ...mode, duringDebounce: false })),
-                { experimental: true, reverse: true, duringDebounce: true },
-            ];
-            for (const { experimental, reverse, duringDebounce } of stages) {
-                const h = draft(experimental);
-                const source = reverse ? "translation" : "main";
-                const destination = reverse ? "main" : "translation";
-                const pending = h.runner.run(reverse);
-                if (experimental && !duringDebounce) await h.finishDebounce();
-                change(h, source, destination);
-                const expectedDraft = { ...h.state.text };
+    it.each(dropConditions)("drops work when $reason, including during the debounce", async ({ change }) => {
+        const stages = [
+            ...translatingModes.map((mode) => ({ ...mode, duringDebounce: false })),
+            ...translatingModes.map((mode) => ({ ...mode, duringDebounce: true })),
+        ];
+        for (const { experimental, reverse, duringDebounce } of stages) {
+            const h = draft(experimental);
+            const source = reverse ? "translation" : "main";
+            const destination = reverse ? "main" : "translation";
+            const pending = h.runner.run(reverse);
+            if (!duringDebounce) await h.finishDebounce();
+            const send = vi.fn();
+            if (reverse && !duringDebounce) h.runner.sendTranslated(send);
+            change(h, source, destination);
+            const expectedDraft = { ...h.state.text };
 
-                if (duringDebounce) {
-                    await h.finishDebounce();
-                    expect(h.translate).not.toHaveBeenCalled();
-                } else {
-                    h.translations[0].resolve("Late translation");
-                }
-                await pending;
-                expect(h.setText).not.toHaveBeenCalled();
-                expect(h.state.text).toEqual(expectedDraft);
+            if (duringDebounce) {
+                await h.finishDebounce();
+                expect(h.translate).not.toHaveBeenCalled();
+            } else {
+                h.translations[0].resolve("Late translation");
             }
-        },
-    );
+            await pending;
+            expect(send).not.toHaveBeenCalled();
+            expect(h.setText).not.toHaveBeenCalled();
+            expect(h.state.text).toEqual(expectedDraft);
+        }
+    });
 
     it("publishes to the destination of an unchanged draft after composition ends", async () => {
         for (const { experimental, reverse } of translatingModes) {
@@ -142,13 +157,14 @@ describe("input translation", () => {
             h.runner.compositionEnd(destination);
             const pending = h.runner.run(reverse);
             expect(h.setText).not.toHaveBeenCalled();
-            if (experimental) {
-                expect(h.translate).not.toHaveBeenCalled();
-                await h.finishDebounce();
-            } else {
-                expect(h.wait).not.toHaveBeenCalled();
-            }
-            expect(h.translate).toHaveBeenCalledExactlyOnceWith(sourceText, reverse);
+            expect(h.translate).not.toHaveBeenCalled();
+            await h.finishDebounce();
+            expect(h.translate).toHaveBeenCalledExactlyOnceWith(
+                sourceText,
+                reverse,
+                expect.any(AbortSignal),
+                expect.anything(),
+            );
             h.translations[0].resolve("Current translation");
             await pending;
             expect(h.state.text[source]).toBe(sourceText);
@@ -161,14 +177,14 @@ describe("input translation", () => {
         const h = draft(true);
         h.runner.compositionStart("translation");
         const composing = h.runner.run(false);
-        expect(h.wait).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
         expect(h.translate).not.toHaveBeenCalled();
         await composing;
         expect(h.state.text).toEqual({ main: "Main draft", translation: "번역 초안" });
         expect(h.setText).not.toHaveBeenCalled();
         h.runner.compositionEnd("translation");
         const pending = h.runner.run(false);
-        expect(h.wait).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
         expect(h.translate).not.toHaveBeenCalled();
         await pending;
         expect(h.state.text).toEqual({ main: "Main draft", translation: "" });
