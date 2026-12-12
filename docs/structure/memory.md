@@ -40,6 +40,7 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   `resolveHypaV3Budget` ([State](#state)).
 - `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
 - `shared/taskRateLimiter.ts`: `TaskRateLimiter` and `TaskCanceledError` for server memory and the oracle.
+  `executeBatch` returns individual task results in input order, including errors for cancelled tasks.
 
 ### UI
 

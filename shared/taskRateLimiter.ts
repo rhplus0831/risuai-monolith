@@ -19,9 +19,6 @@ export interface TaskRateLimiterOptions {
 /** A batch's results, in the order of its tasks. */
 export interface BatchResult<TData> {
     results: TaskResult<TData>[];
-    successCount: number;
-    failureCount: number;
-    allSucceeded: boolean;
 }
 
 export interface TaskResult<TData> {
@@ -83,16 +80,7 @@ export class TaskRateLimiter {
     }
 
     public async executeBatch<TData>(tasks: Array<() => Promise<TData>>): Promise<BatchResult<TData>> {
-        const taskResults = await Promise.all(tasks.map((task) => this.executeTask(task)));
-        const successCount = taskResults.filter((r) => r.success).length;
-        const failureCount = taskResults.length - successCount;
-
-        return {
-            results: taskResults,
-            successCount,
-            failureCount,
-            allSucceeded: failureCount === 0,
-        };
+        return { results: await Promise.all(tasks.map((task) => this.executeTask(task))) };
     }
 
     public cancelPendingTasks(reason: string): void {

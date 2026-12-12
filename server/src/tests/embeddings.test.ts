@@ -1021,11 +1021,12 @@ describe("the memory limiter's retry lifecycle", () => {
             limiter.cancelPendingTasks("cancelled by user");
             limiter.cancelPendingTasks("cancel again");
             const result = await pending;
-            expect(result).toMatchObject({ successCount: 0, failureCount: 2, allSucceeded: false });
-            expect(result.results.map(({ error }) => error)).toEqual([
-                new TaskCanceledError("cancelled by user"),
-                new TaskCanceledError("cancelled by user"),
-            ]);
+            expect(result).toEqual({
+                results: [
+                    { success: false, error: new TaskCanceledError("cancelled by user") },
+                    { success: false, error: new TaskCanceledError("cancelled by user") },
+                ],
+            });
             expect(settled).toHaveBeenCalledTimes(1);
             expect(queued).not.toHaveBeenCalled();
             expect(vi.getTimerCount()).toBe(0);
@@ -1038,7 +1039,7 @@ describe("the memory limiter's retry lifecycle", () => {
             release("active completed");
             await expect(active).resolves.toEqual({ success: true, data: "active completed" });
             await vi.advanceTimersByTimeAsync(101);
-            expect(await next).toMatchObject({ successCount: 1, failureCount: 0 });
+            await expect(next).resolves.toEqual({ results: [{ success: true, data: "fresh" }] });
             expect(fresh).toHaveBeenCalledTimes(1);
             expect(queued).not.toHaveBeenCalled();
             expect(settled).toHaveBeenCalledTimes(1);
@@ -1073,8 +1074,12 @@ describe("the memory limiter's retry lifecycle", () => {
             reject(error);
             await expect(failed).resolves.toEqual({ success: false, error });
             const result = await pending;
-            expect(result.failureCount).toBe(2);
-            expect(result.results.every(({ error }) => error instanceof TaskCanceledError)).toBe(true);
+            expect(result).toEqual({
+                results: [
+                    { success: false, error: expect.any(TaskCanceledError) },
+                    { success: false, error: expect.any(TaskCanceledError) },
+                ],
+            });
             expect(vi.getTimerCount()).toBe(0);
             await vi.advanceTimersByTimeAsync(61_000);
             expect(queued).not.toHaveBeenCalled();
