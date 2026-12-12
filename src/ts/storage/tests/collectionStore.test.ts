@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, plain, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, plain, warmMutationGraph } from "./mutationStoresHarness";
 import { groupByFolder } from "../../../../shared/itemFolders.ts";
 
 // The settings, persona, module, plugin, order, OAuth, and preset mutations
@@ -60,12 +60,14 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
     Object.defineProperty(globalThis, "location", originalLocation);
     server.current?.close();
+    server.current = null;
 });
 
 describe("updateSettings", () => {

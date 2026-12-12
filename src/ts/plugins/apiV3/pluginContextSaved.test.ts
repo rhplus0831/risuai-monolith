@@ -1,7 +1,7 @@
 import type { TransformMode, TransformRequest, TransformContinueRequest } from "../../../../shared/transform.ts";
 import type { ChannelAnswer } from "../../../../shared/jobs.ts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bootMutations, refJ, refK, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, refJ, refK, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
 
 // The plugin call context against the real save adapter and the real server store
 // (`storeBackedServer.ts`, the `v3SavedWrites.test.ts` harness): what a hook writes for its own
@@ -59,16 +59,9 @@ vi.mock("src/ts/globalApi.svelte", async () =>
         saveAsset: vi.fn(async () => "assets/saved.png"),
     }),
 );
-vi.mock("./factory", () => ({
+vi.mock("./factory", async () => ({
+    ...(await import("./tests/capturedSandbox")).createCapturedSandbox(captured),
     hostCallSignal: hostSignal,
-    SandboxHost: class {
-        constructor(apiFactory: CapturedApi) {
-            captured.api = apiFactory;
-        }
-        run() {}
-        dispose() {}
-        terminate() {}
-    },
 }));
 // The listener registration asks for the replacer permission: granted, without a prompt.
 vi.mock("./permissionStore", async () =>
@@ -78,6 +71,8 @@ vi.mock("./permissionStore", async () =>
         recordPermissionGrants: vi.fn(async () => undefined),
     }),
 );
+
+let unloadGuests: (() => Promise<void>) | undefined;
 
 /**
  * Boots the harness (a fresh module graph), loads the host API on that graph, captures the API
@@ -93,6 +88,7 @@ async function boot(hook: (api: CapturedApi) => Promise<void> = async () => {}) 
         server.current = fake;
     });
     const v3: typeof import("./v3.svelte") = await import("./v3.svelte");
+    unloadGuests = () => v3.loadV3Plugins([]);
     const context: typeof import("./pluginContext") = await import("./pluginContext");
     const pluginHooks: typeof import("../pluginHooks") = await import("../pluginHooks");
     pluginHooks.clearPluginHooks();
@@ -191,7 +187,7 @@ async function boot(hook: (api: CapturedApi) => Promise<void> = async () => {}) 
         registerScript,
         startTransform,
         runJob,
-        unload: () => v3.loadV3Plugins([]),
+        unload: unloadGuests,
     };
 }
 
@@ -224,13 +220,21 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    vi.unstubAllGlobals();
-    server.current?.close();
+afterEach(async () => {
+    try {
+        await unloadGuests?.();
+    } finally {
+        unloadGuests = undefined;
+        captured.api = null;
+        mutationSync.stopAll();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+        server.current?.close();
+        server.current = null;
+    }
 });
 
 describe("a hook's writes reach the records its context names", () => {

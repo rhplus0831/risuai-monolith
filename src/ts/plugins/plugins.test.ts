@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { settleFlush } from "../storage/tests/flushRetry";
-import { bootMutations, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { bootMutations, mutationSync, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "../storage/tests/storeBackedServer";
 
 // Plugin API 2.0/2.1 was removed. Two contracts replaced it:
@@ -418,7 +418,6 @@ describe("plugin source replacement", () => {
 });
 
 describe("plugin import save confirmation", () => {
-    let sync: typeof import("../storage/resourceSync.svelte") | undefined;
     beforeAll(() => warmMutationGraph(), 60_000);
     beforeEach(() => {
         localStorage.clear();
@@ -428,7 +427,7 @@ describe("plugin import save confirmation", () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
     });
     afterEach(() => {
-        sync?.stopResourceSync();
+        mutationSync.stopAll();
         mocks.server?.releaseBatch?.();
         mocks.server?.close();
         mocks.server = null;
@@ -440,7 +439,6 @@ describe("plugin import save confirmation", () => {
     async function boot() {
         vi.resetModules();
         const h = await bootMutations((server) => (mocks.server = server));
-        sync = h.sync;
         return { ...h, plugins: await import("./plugins.svelte") };
     }
 
