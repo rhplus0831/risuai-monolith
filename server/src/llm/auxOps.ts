@@ -27,13 +27,13 @@ export type AuxCredential = { slot: CredentialSlotName | null; credential: Resol
  * The auxiliary operations of `/proxy2`: a `risu-aux-op` header names one row, and the server
  * sends the request with its stored credential. Rows cover speech synthesis and voice/model lists
  * (`tts.ts`, `CharConfig.svelte`), image generation (`stableDiff.ts`, `ImageGenerationSettings.svelte`),
- * translation (`translator.ts`), memory embeddings (`hypamemory.ts`, `contextualEmbedding.ts`), and
- * web search (`googlesearchclient.ts`), plus Whisper and model discovery, account, and token count
- * calls. The endpoint is fixed or resolved from stored settings; `src/ts/network/auxFetch.ts` is
- * the tab transport for credentialed auxiliary operations. The `openai-completions` row has no
- * tab caller: a job's memory completion posts to OpenAI directly with the stored key
- * (`server/src/prompt/runner.ts`). `google-count-tokens` also has no current tab caller;
- * token counts use the server token routes. Both rows retain their JSON response contract.
+ * translation (`translator.ts`), memory embeddings (`hypamemory.ts`, `contextualEmbedding.ts`),
+ * web search (`googlesearchclient.ts`), Whisper, model discovery and account calls.
+ * The tab uses `src/ts/network/auxFetch.ts` for these fixed or stored endpoints.
+ *
+ * `openai-completions` and `google-count-tokens` retain their JSON response contracts for
+ * compatibility. Jobs post memory completions directly (`server/src/prompt/runner.ts`).
+ * The tab uses `/api/tokens/count` and the server calls Google (`server/src/prompt/tokens.ts`).
  */
 export type AuxOpName =
     | "openai-tts-character"
@@ -41,9 +41,8 @@ export type AuxOpName =
     | "openai-dalle"
     | "openai-whisper"
     | "openai-embeddings"
-    | "openai-completions"
     | "google-imagen"
-    // The browser's model discovery, account, and count calls.
+    // The browser's model discovery and account calls.
     | "google-models"
     | "anthropic-models"
     | "openai-models"
@@ -55,7 +54,6 @@ export type AuxOpName =
     | "nanogpt-model-providers"
     | "nanogpt-models"
     | "ollama-cloud-tags"
-    | "google-count-tokens"
     | "elevenlabs-tts"
     | "elevenlabs-voices"
     | "novelai-tts"
@@ -75,7 +73,10 @@ export type AuxOpName =
     | "novelai-image"
     | "openai-compat-image"
     | "custom-embeddings"
-    | "deeplx-translate";
+    | "deeplx-translate"
+    // JSON operations retained for compatibility.
+    | "openai-completions"
+    | "google-count-tokens";
 
 /** Stored settings and optional character records, kept separate so provider fields cannot collide. */
 export type AuxRecords = {

@@ -484,9 +484,14 @@ describe("the response policy", () => {
         expect(broken.status).toBe(502);
         expect(await broken.json()).toEqual({ error: "The openrouter-models answer could not be read" });
         upstreamMode = "not-json";
-        const notJson = await aux("openrouter-models", "https://openrouter.ai/api/v1/models");
-        expect(notJson.status).toBe(502);
-        expect(await notJson.json()).toEqual({ error: "The openrouter-models answer is not valid JSON" });
+        for (const [name, url] of [
+            ["openrouter-models", "https://openrouter.ai/api/v1/models"],
+            ["google-count-tokens", "https://generativelanguage.googleapis.com/v1beta/models/gemini:countTokens"],
+        ] as const) {
+            const notJson = await aux(name, url);
+            expect(notJson.status, name).toBe(502);
+            expect(await notJson.json()).toEqual({ error: `The ${name} answer is not valid JSON` });
+        }
         upstreamMode = "vtt";
         const vtt = await aux("openai-whisper", "https://api.openai.com/v1/audio/transcriptions", {
             method: "POST",

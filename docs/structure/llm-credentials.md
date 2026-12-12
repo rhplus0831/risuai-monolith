@@ -58,9 +58,10 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 
 ## Flows
 
-- A keyed auxiliary call from the tab goes through `auxFetch` to `/proxy2`; see
-  [auxiliary credentials](network-jobs.md#auxiliary-credentials). A credential value is written through its own queue;
-  see [credential writes](resource-sync.md#credential-writes).
+- The tab sends [keyed auxiliary calls](network-jobs.md#auxiliary-credentials) through `auxFetch` to `/proxy2`. The
+  `openai-completions` and `google-count-tokens` operations retain their JSON response contracts for compatibility. The
+  tab uses the [server token route](tokenizers.md#flows) for Google counts.
+- [Credential writes](resource-sync.md#credential-writes) have their own queue.
 
 ## State
 
