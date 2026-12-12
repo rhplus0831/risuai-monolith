@@ -1,3 +1,4 @@
+import { captureCardAssets } from "./tests/importMocks";
 import { IDBDatabase, IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { language } from "src/lang";
@@ -33,10 +34,11 @@ const { server, alerts, picker, assets } = vi.hoisted(() => ({
     assets: { saved: [] as Uint8Array[] },
 }));
 
-vi.mock("./storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("./storage/serverAuth", async () =>
+    (await import("./storage/tests/serverAuthMock")).createServerAuthMockForFetch((path, init) =>
+        server.current.fetch(path, init),
+    ),
+);
 vi.mock("./alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -47,11 +49,7 @@ vi.mock("./alert", async () =>
         alertStore: alerts.store,
     }),
 );
-vi.mock("./parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("./parser/parser.svelte", async () => (await import("src/ts/tests/importMocks")).createImportParserMock());
 vi.mock("./process/index.svelte", () => ({}));
 vi.mock("./translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("./process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));
@@ -80,10 +78,7 @@ async function boot() {
     // the first graph's records); the asset store, `sleep` (a faked timer), and the file dialog are
     // spied on this graph's namespaces.
     const globalApi = await import("./globalApi.svelte");
-    vi.spyOn(globalApi, "saveAsset").mockImplementation((async (data: Uint8Array) => {
-        assets.saved.push(data);
-        return `asset-${assets.saved.length}`;
-    }) as any);
+    captureCardAssets(globalApi, assets.saved);
     const util = await import("./util");
     vi.spyOn(util, "sleep").mockResolvedValue(undefined);
     vi.spyOn(util, "selectFileByDom").mockImplementation(async () => picker.files);

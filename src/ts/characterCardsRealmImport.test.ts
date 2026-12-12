@@ -42,10 +42,11 @@ const { server, alerts } = vi.hoisted(() => {
     };
     return { server: { current: null as any }, alerts };
 });
-vi.mock("./storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("./storage/serverAuth", async () =>
+    (await import("./storage/tests/serverAuthMock")).createServerAuthMockForFetch((path, init) =>
+        server.current.fetch(path, init),
+    ),
+);
 vi.mock("./alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
@@ -59,11 +60,7 @@ vi.mock("./alert", async () =>
         alertRealmTerms: alerts.realmTerms,
     }),
 );
-vi.mock("./parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("./parser/parser.svelte", async () => (await import("src/ts/tests/importMocks")).createImportParserMock());
 vi.mock("./process/index.svelte", () => ({}));
 vi.mock("./translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("./process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));

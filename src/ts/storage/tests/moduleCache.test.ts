@@ -19,11 +19,7 @@ vi.mock("../../alert", async () =>
         alertConfirm: vi.fn(async () => true),
     }),
 );
-vi.mock("../../parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("../../parser/parser.svelte", async () => (await import("src/ts/tests/importMocks")).createImportParserMock());
 vi.mock("../../process/index.svelte", () => ({}));
 vi.mock("../../translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("../../process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));

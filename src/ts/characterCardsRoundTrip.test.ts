@@ -1,3 +1,4 @@
+import { captureCardAssets } from "./tests/importMocks";
 import crc32 from "crc/crc32";
 import * as fflate from "fflate";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -38,11 +39,7 @@ vi.mock("./alert", async () =>
         alertStore: alerts.store,
     }),
 );
-vi.mock("./parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-    parseMarkdownSafe: vi.fn(),
-}));
+vi.mock("./parser/parser.svelte", async () => (await import("src/ts/tests/importMocks")).createImportParserMock());
 vi.mock("./process/index.svelte", () => ({}));
 vi.mock("./translator/translator", () => ({ translateHTML: vi.fn() }));
 vi.mock("./process/inlayScreen", () => ({ updateInlayScreen: vi.fn() }));
@@ -63,10 +60,7 @@ async function boot() {
         server.current = fake;
     });
     const globalApi = await import("./globalApi.svelte");
-    vi.spyOn(globalApi, "saveAsset").mockImplementation((async (data: Uint8Array) => {
-        assets.saved.push(data);
-        return `asset-${assets.saved.length}`;
-    }) as any);
+    captureCardAssets(globalApi, assets.saved);
     const util = await import("./util");
     vi.spyOn(util, "sleep").mockResolvedValue(undefined);
     const media = await import("./media");
