@@ -7,10 +7,9 @@ import { serve } from "@hono/node-server";
 import webPush from "web-push";
 import { afterAll, beforeAll, expect, vi } from "vitest";
 import { type GenerationTerminalEvent, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
-import { llmSecretSiblings, secretSpec } from "../../../shared/llmSecrets.ts";
-import { SECTION_FIELDS } from "../../../shared/sections.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
 import type { PushTransport } from "../push/pushService.ts";
+import { boundChatBatch, settingsWriter } from "./promptResources.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, sleep, waitFor } from "./testSupport.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -30,7 +29,7 @@ const EMBED_VECTORS: Record<string, number[]> = {
 export const PUSH_ENDPOINT = "https://fcm.googleapis.com/fcm/send/tail-browser";
 
 /** The section homes of the settings used here (`shared/sections.ts`). */
-const SECTION_OF: Record<string, string> = {
+const SECTION_OF = {
     useStreaming: "providers",
     autoContinueChat: "providers",
     autoContinueMinTokens: "providers",
@@ -43,7 +42,7 @@ const SECTION_OF: Record<string, string> = {
     hypaModel: "memoryTranslateMedia",
     hypaCustomSettings: "secrets",
     notification: "ui",
-};
+} as const;
 
 /** The defaults restored after a settings override. */
 export const DEFAULT_SETTINGS = {
@@ -244,47 +243,7 @@ export function createPromptTailHarness() {
     const single = async (kind: string) => (await api(`/api/resources/${kind}/main`)).body;
     const batch = (body: unknown) => api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
 
-    /**
-     * Patches settings fields by section in one batch. `secrets` is write-only: the batch carries
-     * its readable fields only, and each credential leaf in the patch is then written through
-     * `/api/secrets/<path>`.
-     */
-    async function patchSettings(fields: Record<string, unknown>) {
-        const bySection = new Map<string, Record<string, unknown>>();
-        for (const [key, value] of Object.entries(fields)) {
-            const section = SECTION_OF[key];
-            expect(section, `the setting ${key} has a known section`).toBeDefined();
-            bySection.set(section, { ...(bySection.get(section) ?? {}), [key]: value });
-        }
-        const spec = secretSpec("secrets");
-        const credentials: [string, unknown][] = [];
-        const ops: unknown[] = [];
-        for (const [section, patch] of bySection) {
-            const current = await single(section);
-            let data = { ...current.data, ...patch };
-            if (section === "secrets") {
-                for (const [field, value] of Object.entries(patch)) {
-                    const leaf = spec.nested[field];
-                    if (spec.flat.includes(field)) credentials.push([field, value]);
-                    else if (leaf && value && typeof value === "object" && leaf in value) {
-                        credentials.push([`${field}/${leaf}`, (value as Record<string, unknown>)[leaf]]);
-                    }
-                }
-                data = llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets");
-            }
-            ops.push({ kind: section, id: "main", baseRevision: current.revision, data });
-        }
-        const res = await batch({ ops });
-        expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
-        for (const [secretPath, value] of credentials) {
-            const current = await single("secrets");
-            const put = await api(`/api/secrets/${secretPath}`, {
-                method: "PUT",
-                body: JSON.stringify({ value, baseRevision: current.revision }),
-            });
-            expect(put.status, `${secretPath}: ${JSON.stringify(put.body).slice(0, 300)}`).toBe(200);
-        }
-    }
+    const patchSettings = settingsWriter({ single, batch, api }, SECTION_OF);
 
     let seeded = 0;
     /** A character with one chat `k` holding `messages`. */
@@ -296,46 +255,22 @@ export function createPromptTailHarness() {
         extra?: Record<string, unknown>;
     }) {
         const chaId = `tail-${++seeded}`;
-        const res = await batch({
-            ops: [
-                {
-                    kind: "characters",
-                    id: chaId,
-                    baseRevision: null,
-                    data: {
-                        ...BLANK_CHARACTER,
-                        chaId,
-                        name: options.name,
-                        type: "character",
-                        triggerscript: options.triggerscript ?? [],
-                        customscript: options.customscript ?? [],
-                        ...(options.extra ?? {}),
-                    },
+        const res = await batch(
+            boundChatBatch({
+                chaId,
+                binding: { presetId, modelPresetId, personaId },
+                character: {
+                    ...BLANK_CHARACTER,
+                    chaId,
+                    name: options.name,
+                    type: "character",
+                    triggerscript: options.triggerscript ?? [],
+                    customscript: options.customscript ?? [],
+                    ...(options.extra ?? {}),
                 },
-            ],
-            chats: [
-                {
-                    characterId: chaId,
-                    chatId: "k",
-                    baseRevision: null,
-                    ops: [
-                        {
-                            op: "create",
-                            chat: {
-                                id: "k",
-                                name: "K",
-                                fmIndex: -1,
-                                // Bound to the ids the jobs send: a job runs on its chat's binding.
-                                modelPresetId,
-                                promptPresetId: presetId,
-                                bindedPersona: personaId,
-                                message: options.messages ?? [{ role: "user", data: "q", chatId: "u1" }],
-                            },
-                        },
-                    ],
-                },
-            ],
-        });
+                messages: options.messages ?? [{ role: "user", data: "q", chatId: "u1" }],
+            }),
+        );
         expect(res.status, JSON.stringify(res.body)).toBe(200);
         return chaId;
     }

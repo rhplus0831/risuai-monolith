@@ -14,6 +14,7 @@ import type { ChangeFeed } from "../data/changeFeed.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
 import * as resourceStores from "../data/resourceStore.ts";
 import * as localModels from "../prompt/transformers.ts";
+import { boundChatBatch } from "./promptResources.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json, sleep } from "./testSupport.ts";
 import { UNHURRIED_CBS, UNHURRIED_SCRIPT_WORKERS } from "./unhurriedLimits.ts";
 
@@ -327,57 +328,33 @@ export async function seedCharacter(
     write = batch,
 ) {
     const chaId = `send-${++seeded}`;
-    const res = await write({
-        ops: [
-            {
-                kind: "characters",
-                id: chaId,
-                baseRevision: null,
-                data: {
-                    ...BLANK_CHARACTER,
-                    chaId,
-                    name: options.name,
-                    type: options.type ?? "character",
-                    triggerscript: options.triggerscript ?? [],
-                    customscript: options.customscript ?? [],
-                    ...(options.type === "group"
-                        ? {
-                              characters: options.members,
-                              characterTalks: options.members!.map(() => 1),
-                              characterActive: options.members!.map(() => true),
-                              orderByOrder: true,
-                              firstMessage: "",
-                              desc: "",
-                          }
-                        : {}),
-                    ...(options.extra ?? {}),
-                },
+    const res = await write(
+        boundChatBatch({
+            chaId,
+            binding: { presetId, modelPresetId, personaId },
+            character: {
+                ...BLANK_CHARACTER,
+                chaId,
+                name: options.name,
+                type: options.type ?? "character",
+                triggerscript: options.triggerscript ?? [],
+                customscript: options.customscript ?? [],
+                ...(options.type === "group"
+                    ? {
+                          characters: options.members,
+                          characterTalks: options.members!.map(() => 1),
+                          characterActive: options.members!.map(() => true),
+                          orderByOrder: true,
+                          firstMessage: "",
+                          desc: "",
+                      }
+                    : {}),
+                ...(options.extra ?? {}),
             },
-        ],
-        chats: [
-            {
-                characterId: chaId,
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        // Bound to the ids the jobs send: a job runs on its chat's binding.
-                        chat: {
-                            id: "k",
-                            name: "K",
-                            fmIndex: -1,
-                            modelPresetId,
-                            promptPresetId: presetId,
-                            bindedPersona: personaId,
-                            message: options.messages ?? [],
-                            ...(options.chat ?? {}),
-                        },
-                    },
-                ],
-            },
-        ],
-    });
+            messages: options.messages ?? [],
+            chat: options.chat,
+        }),
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     return chaId;
 }

@@ -15,8 +15,7 @@ import {
     NO_GENERATION_HOOKS,
 } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
-import { llmSecretSiblings, secretSpec } from "../../../shared/llmSecrets.ts";
-import { SECTION_FIELDS } from "../../../shared/sections.ts";
+import { boundChatBatch, settingsWriter } from "./promptResources.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 import type { Message } from "../../../shared/database.ts";
 import * as localModels from "../prompt/transformers.ts";
@@ -184,7 +183,7 @@ export const single = async (kind: string) => (await api(`/api/resources/${kind}
 export const batch = (body: unknown) => api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
 
 /** The section homes of the settings used here. */
-const SECTION_OF: Record<string, string> = {
+const SECTION_OF = {
     memoryAlgorithmType: "ui",
     hypaV3: "memoryTranslateMedia",
     hypav2: "memoryTranslateMedia",
@@ -201,48 +200,9 @@ const SECTION_OF: Record<string, string> = {
     inlayErrorResponse: "providers",
     autoContinueChat: "providers",
     requestHistoryContent: "providers",
-};
-/**
- * Patches settings fields by section in one batch. `secrets` is write-only: the batch carries its
- * readable fields only, and each credential leaf in the patch is then written through
- * `/api/secrets/<path>`.
- */
-export async function patchSettings(fields: Record<string, unknown>) {
-    const bySection = new Map<string, Record<string, unknown>>();
-    for (const [key, value] of Object.entries(fields)) {
-        const section = SECTION_OF[key];
-        expect(section, `the setting ${key} has a known section`).toBeDefined();
-        bySection.set(section, { ...(bySection.get(section) ?? {}), [key]: value });
-    }
-    const spec = secretSpec("secrets");
-    const credentials: [string, unknown][] = [];
-    const ops: unknown[] = [];
-    for (const [section, patch] of bySection) {
-        const current = await single(section);
-        let data = { ...current.data, ...patch };
-        if (section === "secrets") {
-            for (const [field, value] of Object.entries(patch)) {
-                const leaf = spec.nested[field];
-                if (spec.flat.includes(field)) credentials.push([field, value]);
-                else if (leaf && value && typeof value === "object" && leaf in value) {
-                    credentials.push([`${field}/${leaf}`, (value as Record<string, unknown>)[leaf]]);
-                }
-            }
-            data = llmSecretSiblings(data, SECTION_FIELDS.secrets, "secrets");
-        }
-        ops.push({ kind: section, id: "main", baseRevision: current.revision, data });
-    }
-    const res = await batch({ ops });
-    expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
-    for (const [path, value] of credentials) {
-        const current = await single("secrets");
-        const put = await api(`/api/secrets/${path}`, {
-            method: "PUT",
-            body: JSON.stringify({ value, baseRevision: current.revision }),
-        });
-        expect(put.status, `${path}: ${JSON.stringify(put.body).slice(0, 300)}`).toBe(200);
-    }
-}
+} as const;
+export const patchSettings = settingsWriter({ single, batch, api }, SECTION_OF);
+
 /** Patches the selected prompt preset (`presets`), model preset (`modelPresets`), or its profile. */
 export async function patchPreset(kind: "presets" | "modelPresets" | "modelProfiles", patch: Record<string, unknown>) {
     const current = await single(kind);
@@ -364,46 +324,22 @@ export async function seedCharacter(
             chatId: `m${i}`,
             ...(i % 2 === 1 ? { saying: chaId } : {}),
         }));
-    const res = await batch({
-        ops: [
-            {
-                kind: "characters",
-                id: chaId,
-                baseRevision: null,
-                data: {
-                    ...BLANK_CHARACTER,
-                    chaId,
-                    name: "Mira",
-                    type: "character",
-                    triggerscript: [],
-                    customscript: [],
-                    ...(options.extra ?? {}),
-                },
+    const res = await batch(
+        boundChatBatch({
+            chaId,
+            binding: { presetId, modelPresetId, personaId },
+            character: {
+                ...BLANK_CHARACTER,
+                chaId,
+                name: "Mira",
+                type: "character",
+                triggerscript: [],
+                customscript: [],
+                ...(options.extra ?? {}),
             },
-        ],
-        chats: [
-            {
-                characterId: chaId,
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        // Bound to the ids the jobs send: a job runs on its chat's binding.
-                        chat: {
-                            id: "k",
-                            name: "K",
-                            fmIndex: -1,
-                            modelPresetId,
-                            promptPresetId: presetId,
-                            bindedPersona: personaId,
-                            message: messages,
-                        },
-                    },
-                ],
-            },
-        ],
-    });
+            messages,
+        }),
+    );
     expect(res.status, JSON.stringify(res.body).slice(0, 300)).toBe(200);
     return chaId;
 }

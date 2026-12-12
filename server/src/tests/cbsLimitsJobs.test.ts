@@ -6,6 +6,7 @@ import path from "node:path";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GenerationTerminalEvent } from "../../../shared/jobs.ts";
+import { boundChatBatch } from "./promptResources.ts";
 import { allowListenerOrigin, createSigner, createTestServer, json } from "./testSupport.ts";
 
 // A reached CBS limit ends the job, whatever evaluated the text, on a real listening server with the
@@ -131,47 +132,23 @@ async function seedCharacter(options: {
     globalLore?: unknown[];
 }) {
     const chaId = `limit-${++seeded}`;
-    const res = await batch({
-        ops: [
-            {
-                kind: "characters",
-                id: chaId,
-                baseRevision: null,
-                data: {
-                    ...BLANK_CHARACTER,
-                    chaId,
-                    name: options.name,
-                    type: "character",
-                    triggerscript: options.triggerscript ?? [],
-                    customscript: options.customscript ?? [],
-                    globalLore: options.globalLore ?? [],
-                    ...(options.desc !== undefined ? { desc: options.desc } : {}),
-                },
+    const res = await batch(
+        boundChatBatch({
+            chaId,
+            binding: { presetId, modelPresetId, personaId },
+            character: {
+                ...BLANK_CHARACTER,
+                chaId,
+                name: options.name,
+                type: "character",
+                triggerscript: options.triggerscript ?? [],
+                customscript: options.customscript ?? [],
+                globalLore: options.globalLore ?? [],
+                ...(options.desc !== undefined ? { desc: options.desc } : {}),
             },
-        ],
-        chats: [
-            {
-                characterId: chaId,
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        // Bound to the ids the jobs send: a job runs on its chat's binding.
-                        chat: {
-                            id: "k",
-                            name: "K",
-                            fmIndex: -1,
-                            modelPresetId,
-                            promptPresetId: presetId,
-                            bindedPersona: personaId,
-                            message: options.messages ?? [],
-                        },
-                    },
-                ],
-            },
-        ],
-    });
+            messages: options.messages ?? [],
+        }),
+    );
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     return chaId;
 }
