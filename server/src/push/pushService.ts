@@ -85,6 +85,8 @@ export type PushService = {
     remove(endpoint: unknown): Promise<boolean>;
     /**
      * Sends to every subscription in the background. Never rejects; resolves once delivered or dropped.
+     * Delivery serializes the queued notification once, including any final revision the runner
+     * added before delivery started.
      * `context.jobId` (the job that completed) goes only into the diagnostic events, never the payload.
      */
     send(notification: CompletionNotification, context?: { jobId?: string }): Promise<void>;

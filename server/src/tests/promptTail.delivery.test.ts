@@ -551,6 +551,37 @@ describe("held completion delivery", () => {
         badge: "/logo_192.png",
     });
 
+    it("includes the final write in an ordinary push but omits a revision when a tail callback is still pending", async () => {
+        await withSettings({ notification: true, useStreaming: false }, async () => {
+            const chaId = await seedCharacter({ name: "Ann" });
+            pushes.length = 0;
+            providerState.answers = [{ chunks: ["Finished reply."] }];
+            const { terminal } = await job("send", chaId);
+            expect(terminal?.type).toBe("done");
+            expect(JSON.parse(pushes[0].payload)).toEqual({
+                ...expectedPush(chaId, "Ann"),
+                revision: (await readChat(chaId)).revision,
+            });
+
+            const image = await seedCharacter({ name: "Bob", extra: { viewScreen: "imggen" } });
+            providerState.answers = [{ chunks: ["Waiting for an image."] }];
+            let earlyPush: string | undefined;
+            await job(
+                "send",
+                image,
+                {},
+                {
+                    answerCallback: (event) => {
+                        if (event.name === "imggen") earlyPush = pushes[1]?.payload;
+                        return { outcome: "answered", value: true };
+                    },
+                },
+            );
+            expect(JSON.parse(earlyPush ?? "null")).toEqual(expectedPush(image, "Bob"));
+            expect(pushes).toHaveLength(2);
+        });
+    });
+
     it("keeps Web Push held through a long tail callback while sending the tab notice, then delivers on release", async () => {
         await withSettings({ notification: true, useStreaming: false }, async () => {
             const chaId = await seedCharacter({ name: "Ann", extra: { viewScreen: "imggen" } });
@@ -595,7 +626,10 @@ describe("held completion delivery", () => {
             expect(await release(requestId)).toEqual({ status: 200, body: { released: true } });
             await vi.advanceTimersByTimeAsync(0);
             expect(pushes.map(({ endpoint, payload }) => ({ endpoint, payload: JSON.parse(payload) }))).toEqual([
-                { endpoint: PUSH_ENDPOINT, payload: expectedPush(chaId, "Ann") },
+                {
+                    endpoint: PUSH_ENDPOINT,
+                    payload: { ...expectedPush(chaId, "Ann"), revision: (await readChat(chaId)).revision },
+                },
             ]);
             expect(await release(requestId)).toEqual({ status: 200, body: { released: false } });
             await vi.advanceTimersByTimeAsync(holdMs);

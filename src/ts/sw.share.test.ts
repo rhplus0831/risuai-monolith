@@ -349,6 +349,21 @@ describe("completion push", () => {
         expect(shownTags(failing)).toEqual([tag, tag]);
     });
 
+    it("posts the revision with the checked route and keeps it out of notification click data", async () => {
+        const target = appWindow(false);
+        const sw = worker([target]);
+        const revision = "11111111-2222-4333-8444-555555555555:1:3";
+        await sw.push({ ...payload(completionNotificationTag("c", "a")), revision });
+        expect(target.postMessage).toHaveBeenCalledExactlyOnceWith({
+            type: "risu-push-completion",
+            url: "/chat/c/a",
+            revision,
+        });
+        expect(sw.shown[0].data).not.toHaveProperty("revision");
+        await sw.push({ ...payload(completionNotificationTag("c", "a")), revision: "unknown" });
+        expect(target.postMessage).toHaveBeenLastCalledWith({ type: "risu-push-completion", url: "/chat/c/a" });
+    });
+
     it("sounds and keeps the push when the app's windows are unfocused, foreign, or cannot be listed", async () => {
         const tag = completionNotificationTag("c", "a");
         for (const sw of [

@@ -13,6 +13,7 @@ import {
     MAX_PUSH_PAYLOAD_BYTES,
     NOTIFICATION_ICON,
     parseChatRoutePath,
+    stampCompletionRevision,
     truncateGraphemes,
 } from "../notifications.ts";
 
@@ -154,6 +155,24 @@ describe("completionNotification", () => {
         expect(notification.url).toBe("/");
         expect(notification.body).toBe(custom);
         expect(utf8(JSON.stringify(notification))).toBeLessThanOrEqual(MAX_PUSH_PAYLOAD_BYTES);
+    });
+
+    it("adds a revision only when it fits without changing the route or body", () => {
+        const revision = "11111111-2222-4333-8444-555555555555:1:3";
+        const small = completionNotification(base);
+        stampCompletionRevision(small, revision);
+        expect(small.revision).toBe(revision);
+
+        const full = completionNotification({ ...base, chaId: "가".repeat(200), customMessage: "x".repeat(1024) });
+        expect(utf8(JSON.stringify(full))).toBeLessThanOrEqual(MAX_PUSH_PAYLOAD_BYTES);
+        expect(utf8(JSON.stringify({ ...full, revision }))).toBeGreaterThan(MAX_PUSH_PAYLOAD_BYTES);
+        const copy = { ...full };
+        stampCompletionRevision(full, revision);
+        expect(full).toEqual(copy);
+
+        const noRoute = completionNotification({ ...base, chaId: "가".repeat(512) });
+        stampCompletionRevision(noRoute, revision);
+        expect(noRoute).not.toHaveProperty("revision");
     });
 
     it("keeps the serialized payload within the push budget: a body whose JSON escaping grows is cut further", () => {

@@ -500,6 +500,9 @@ function readPush(event){
         body: text(data && data.body, 'Chat processing complete.', 2000),
         url: safeRoute(data && data.url),
         tag: completionTag(data && data.tag),
+        // Bound what goes to windows. The page validates the token with shared/resources.ts.
+        revision: typeof data?.revision === 'string' && /^[0-9a-f-]{36}:\d{1,16}:\d{1,16}$/.test(data.revision)
+            ? data.revision : undefined,
     }
 }
 
@@ -535,16 +538,16 @@ function showPush(event){
  * Tells the app's windows (`windowState`'s list) which chat a completion push is for
  * (`risu-push-completion`), so a tab whose follow of that job was lost reads the chat again
  * (`pushNotifications.ts`). Sent before the display, whatever it does; a push for no chat says
- * nothing. Best effort: a window whose post fails is skipped, and nothing of the payload but the
- * checked route is sent.
+ * nothing. Best effort: a window whose post fails is skipped. Only the checked route and optional
+ * revision go to windows.
  */
-function announceCompletion(windows, route){
+function announceCompletion(windows, route, revision){
     if(route === '/'){
         return
     }
     for(const client of windows){
         try {
-            client.postMessage({ type: 'risu-push-completion', url: route })
+            client.postMessage({ type: 'risu-push-completion', url: route, ...(revision ? { revision } : {}) })
         } catch {}
     }
 }
@@ -563,7 +566,7 @@ function announceCompletion(windows, route){
 async function showPushNow(event, records){
     const push = readPush(event)
     const state = await windowState()
-    announceCompletion(state.windows, push.url)
+    announceCompletion(state.windows, push.url, push.revision)
     records[0].inFront = state.inFront
     records[0].focusedHidden = state.focusedHidden
     const inFront = state.inFront

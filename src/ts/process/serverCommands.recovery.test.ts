@@ -503,6 +503,39 @@ describe("the end read from the job's status, and the chat read after the follow
         expect(stubs.refresh).toHaveBeenCalledTimes(1);
     });
 
+    it("skips completion reads already covered by a finished follow or the feed", async () => {
+        const revision = `${EPOCH}:1:3`;
+        const end = commands.followJobToEnd("j", ref);
+        await whenAttached();
+        stubs.held.mockReturnValue(revision);
+        stubs.stale.mockReturnValue(false);
+        endWith(follows()[0], { type: "done", epoch: EPOCH, revision });
+        await end;
+        stubs.pin.mockClear();
+        commands.refreshChatAfterPush(ref, revision);
+        stubs.held.mockReturnValue(`${EPOCH}:1:4`);
+        commands.refreshChatAfterPush(ref, revision);
+        await drainContinuations();
+        expect(stubs.refresh).toHaveBeenCalledTimes(0);
+        expect(stubs.markStale).not.toHaveBeenCalled();
+        expect(stubs.pin).not.toHaveBeenCalled();
+        expect(links()).not.toContainEqual({ kind: "push", phase: "chatRefresh" });
+    });
+
+    it("rereads for a newer or incomparable push revision, or when the held revision is stale", async () => {
+        const revision = `${EPOCH}:1:3`;
+        stubs.held.mockReturnValue(revision);
+        stubs.stale.mockReturnValue(false);
+        for (const token of [`${EPOCH}:1:4`, `${EPOCH}:2:1`, "00000000-0000-4000-8000-000000000000:1:1", "unknown"]) {
+            commands.refreshChatAfterPush(ref, token);
+        }
+        stubs.stale.mockReturnValue(true);
+        commands.refreshChatAfterPush(ref, revision);
+        await drainContinuations();
+        expect(stubs.refresh).toHaveBeenCalledTimes(5);
+        expect(stubs.markStale).toHaveBeenCalledTimes(5);
+    });
+
     it("refreshChatAfterPush reads a chat again for a completion push, pinned meanwhile and recording `chatRefresh`, unless a follow of this tab covers it or the tab does not hold it", async () => {
         const quiet: GenerationTerminalEvent = { type: "done", epoch: EPOCH, revision: null };
         const end = commands.followJobToEnd("j", ref);

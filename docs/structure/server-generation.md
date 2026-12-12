@@ -326,9 +326,8 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 
 `server/src/push/completionHolds.ts` `createCompletionHolds` documents replacement, expiry and overflow.
 
-- `context.completionHoldMs` stays outside `requestFingerprint`, so a retry replays the admitted job with its original
-  hold. `notifyCompletion` can defer Web Push while sending the tab's `notification` notice at the usual point. Its
-  abort guard prevents a late hold.
+- `context.completionHoldMs` stays outside `requestFingerprint`, so retries keep the original hold. `notifyCompletion`
+  can defer [Web Push](network-jobs.md#push-delivery) while sending the tab notice. Its abort guard prevents late holds.
 - The registry calls `onJobEnded` from `finalize`, including forced ends. `app.ts` connects it to the hold's deadline
   and closes holds before `push.close()` in `beginShutdown`.
 - The release route uses `requestJob` for current-epoch in-memory ownership history. Any authenticated tab may release a

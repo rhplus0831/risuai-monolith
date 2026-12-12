@@ -255,9 +255,10 @@ PDF conversion in MCP tools see [MCP](mcp.md). OOC questions and their answer ro
 - Follow [prompt job execution](server-generation.md#prompt-job-execution) for detached translation and memory work,
   [generation channels](server-generation.md#generation-channels) and [job receipts](server-generation.md#job-receipts)
   for reply events and kept outcomes, and [chat store](chat-store.md#callback-hydration) for callback hydration.
-- A lost follow may still be writing. `serverCommands.ts` rereads the chat after loss or a completion push;
+- A lost follow may still be writing. `serverCommands.ts` rereads the chat after loss and for a
+  [completion push](network-jobs.md#push-delivery) the tab does not already cover. See
   [job recovery](network-jobs.md#job-recovery), [chat recovery](chat-store.md#job-hydration), and
-  [feed locks](live-updates.md#feed-locks) own those boundaries.
+  [feed locks](live-updates.md#feed-locks).
 
 ### Attachment and autopilot sends
 

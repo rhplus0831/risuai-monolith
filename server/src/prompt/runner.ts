@@ -26,7 +26,11 @@ import type {
 } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import { supaMemoryOnCount } from "../../../shared/characters.ts";
-import { completionNotification } from "../../../shared/notifications.ts";
+import {
+    completionNotification,
+    type CompletionNotification,
+    stampCompletionRevision,
+} from "../../../shared/notifications.ts";
 import {
     type AnyMemoryTaskInput,
     type CallbackPayloads,
@@ -1104,6 +1108,10 @@ async function runSpeaker(arg: {
     const { bindings, nativeCtx } = setup;
     const { services, evaluator } = bindings;
 
+    // Holds and the push queue keep this object until delivery serializes it. A synchronous final
+    // write can stamp it first. Delivery during an awaited tail callback gets no revision, so the
+    // page cannot mistake an intermediate copy for the finished reply.
+    let completion: CompletionNotification | undefined;
     /**
      * The completion notification: the tab's notice and Web Push, both naming the job's chat and its
      * owner. A requested hold delays only
@@ -1130,6 +1138,7 @@ async function runSpeaker(arg: {
                     tag: notification.tag,
                 },
             });
+            completion = notification;
             if (job.context.completionHoldMs !== undefined && deps.completionHolds && !job.signal.aborted) {
                 deps.completionHolds.hold(job.id, notification, job.context.completionHoldMs);
             } else {
@@ -1373,6 +1382,7 @@ async function runSpeaker(arg: {
         }
         generation.final = true;
         if (flushError !== undefined) throw flushError;
+        if (completion) stampCompletionRevision(completion, scope.chatRevision);
     };
 
     try {

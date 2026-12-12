@@ -144,6 +144,7 @@ describe("the streaming tail", () => {
                     tag: notification.tag,
                     icon: "/logo_192.png",
                     badge: "/logo_192.png",
+                    revision: chat.revision,
                 });
                 expect(pushes[0].payload).not.toContain("Hello there");
                 const editAt = indexOf(events, (e) => e.type === "callback" && e.name === "editoutput");

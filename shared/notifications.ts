@@ -42,6 +42,8 @@ export type CompletionNotification = {
     tag: string;
     icon: string;
     badge: string;
+    /** The final chat write, when it was available before Web Push delivery. */
+    revision?: string;
 };
 
 const ELLIPSIS = "…";
@@ -52,6 +54,16 @@ function graphemes(text: string): string[] {
 
 function utf8Bytes(text: string): number {
     return new TextEncoder().encode(text).byteLength;
+}
+
+/** A pending push can gain the final revision only if its original route and text still fit. */
+export function stampCompletionRevision(notification: CompletionNotification, revision: string): void {
+    if (
+        notification.url !== "/" &&
+        utf8Bytes(JSON.stringify({ ...notification, revision })) <= MAX_PUSH_PAYLOAD_BYTES
+    ) {
+        notification.revision = revision;
+    }
 }
 
 /** `text` cut to `max` graphemes, with `…` when it was cut. */

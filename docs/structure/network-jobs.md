@@ -276,9 +276,13 @@ send asks another browser to start the send and provide those callbacks.
 
 ### Push delivery
 
-- `src/ts/bootstrap.ts` calls `startPushNotifications` after `startRouter`. For a checked chat route the worker sends
-  `risu-push-completion` to pages before attempting display. The client checks the route with `parseChatRoutePath`; boot
-  wires `onCompletionPush` to `refreshChatAfterPush`, which reads the chat when a local follow does not cover it.
+- `src/ts/bootstrap.ts` calls `startPushNotifications` after `startRouter`. The worker sends `risu-push-completion` to
+  pages before display. The client checks the route with `parseChatRoutePath` and the optional revision with
+  `parseRevisionToken`. Boot wires `onCompletionPush` to `refreshChatAfterPush`. A local follow or a non-stale chat
+  already at or beyond that revision skips the read. Other held chats use the recovery read.
+- The runner's final write adds its revision to the pending push with `stampCompletionRevision`. A push serialized
+  earlier (during an image callback, for example) or without room for the revision keeps the original payload. Missing,
+  malformed and cross-epoch revisions cannot skip a recovery read.
 - `completionNotificationTag` in `shared/notifications.ts` keys shown notices by chat. `completionTopic` in
   `server/src/push/pushService.ts` uses the same chat hash to replace that chat's undelivered push.
 - For a [completion hold](server-generation.md#completion-holds), the host's `releaseCompletionHold` sends the request

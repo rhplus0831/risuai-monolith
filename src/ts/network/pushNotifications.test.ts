@@ -1363,4 +1363,15 @@ describe("the page shown and the worker's messages", () => {
         expect(onCompletionPush).toHaveBeenCalledTimes(1);
         expect(deps.openRoute).not.toHaveBeenCalled();
     });
+
+    it("passes the chat revision with a completion and treats an invalid revision as unknown", async () => {
+        const onCompletionPush = vi.fn();
+        await boot({ onCompletionPush });
+        const ref = { chaId: "a", chatId: "b" };
+        const revision = "11111111-2222-4333-8444-555555555555:1:3";
+        for (const token of [revision, null, 3, "unknown"]) {
+            container.emit({ data: { type: "risu-push-completion", url: "/chat/a/b", revision: token }, ports: [] });
+        }
+        expect(onCompletionPush.mock.calls).toEqual([[ref, revision], [ref], [ref], [ref]]);
+    });
 });

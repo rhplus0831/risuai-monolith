@@ -7,6 +7,7 @@ import {
     PUSH_REGISTRATION_REFRESH_MS,
     PUSH_SUBSCRIPTION_PATH,
 } from "../../../shared/notifications.ts";
+import { parseRevisionToken } from "../../../shared/resources.ts";
 import { language } from "../../lang";
 import { recordClientEvent } from "../diagnostics/collector";
 import { openRoute } from "../router/router.svelte";
@@ -678,13 +679,13 @@ export async function showCompletionNotification(payload: {
 
 /**
  * Starts this browser's push (once, after the router started): availability, the server key, the
- * worker's "open this chat" messages, its completion messages (`onCompletionPush` gets the chat of
- * every completion push the worker goes to show, announced before the display and so also when it
+ * worker's "open this chat" messages, its completion messages (`onCompletionPush` gets the chat and
+ * optional final revision of every completion push, announced before the display and so also when it
  * fails, from the payload's same-origin chat route; a push for no chat is not reported), the
  * foreground cleanup, and the first sync.
  */
 export function startPushNotifications(
-    options: { onCompletionPush?: (ref: { chaId: string; chatId: string }) => void } = {},
+    options: { onCompletionPush?: (ref: { chaId: string; chatId: string }, revision?: string) => void } = {},
 ) {
     if (started) {
         return;
@@ -701,7 +702,7 @@ export function startPushNotifications(
         // A notification's click (`public/sw.js`): open its chat here, and answer so the worker does
         // not navigate the window instead.
         navigator.serviceWorker.addEventListener("message", (event) => {
-            const data = event.data as { type?: unknown; url?: unknown } | null;
+            const data = event.data as { type?: unknown; url?: unknown; revision?: unknown } | null;
             if (typeof data?.url !== "string") {
                 return;
             }
@@ -712,9 +713,10 @@ export function startPushNotifications(
                 // A completion the worker goes to show (sent before the display, whether or not it
                 // works): the chat may have a reply this tab does not follow.
                 const ref = parseChatRoutePath(data.url);
-                if (ref) {
-                    options.onCompletionPush?.(ref);
-                }
+                if (!ref) return;
+                if (typeof data.revision === "string" && parseRevisionToken(data.revision)) {
+                    options.onCompletionPush?.(ref, data.revision);
+                } else options.onCompletionPush?.(ref);
             }
         });
     }

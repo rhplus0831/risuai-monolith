@@ -264,10 +264,9 @@ the import before starting the router, which rewrites the URL. For module shares
 
 - The server's chat tag comes from `shared/notifications.ts` `COMPLETION_NOTIFICATION_TAG`. In `public/sw.js`,
   `showPushNow` owns the display, sound and close rules, including the page's `playMessage` interaction.
-- Before the display, the app's windows are posted `risu-push-completion` with the checked chat route, and
-  `src/ts/network/pushNotifications.ts` passes the parsed route to `onCompletionPush`. `bootstrap.ts` wires that to
-  `refreshChatAfterPush` (`src/ts/process/serverCommands.ts`), which reads the chat again unless a followed job covers
-  it.
+- Before display the worker posts `risu-push-completion` with the checked chat route and optional revision to the app's
+  windows. `src/ts/network/pushNotifications.ts` checks both for `onCompletionPush`. See
+  [push delivery](network-jobs.md#push-delivery) for when `refreshChatAfterPush` rereads the chat.
 - `notificationclick` uses `openFromNotification` to focus an app window and, for a chat route, post `risu-open-route`.
   The page answers through a `MessageChannel`. Without a positive answer within 2 s, the worker navigates that window or
   opens one.

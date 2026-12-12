@@ -757,13 +757,15 @@ export function readChatAgain(ref: ChatRef): void {
 /**
  * A completion push for a chat (`pushNotifications.ts`): the job that ended may be one this tab lost
  * (its follow gave up while the page was away; a lost follow leaves `followedJobs` before its
- * recovery read) or another device's, so unless a follow of this tab covers the chat (its own
- * terminal brings the reply), the chat is read again (`readChatAgain`). Records `push` `chatRefresh`.
+ * recovery read) or another device's. A follow covers its own terminal. Otherwise skip the read
+ * only when the tab already holds the final write or a newer copy and the chat is not stale.
+ * An absent or incomparable revision still triggers `readChatAgain` and `push` `chatRefresh`.
  */
-export function refreshChatAfterPush(ref: ChatRef): void {
+export function refreshChatAfterPush(ref: ChatRef, revision?: string): void {
     if (followedJobsOf(get(followedJobs), ref).length > 0) {
         return;
     }
+    if (revision && holdsRevision(ref, revision) && !isChatStale(ref)) return;
     recordClientEvent({ kind: "push", phase: "chatRefresh" });
     readChatAgain(ref);
 }
