@@ -46,15 +46,15 @@ import Botpreset from "./botpreset.svelte";
 const mounted: ReturnType<typeof mount>[] = [];
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-const template = [{ type: "plain", type2: "main", text: "main", role: "system" }];
+const template = (text: string) => [{ type: "plain", type2: "main", text, role: "system" }];
 
 /** `p1` and `p3` active, `p2` and `p4` archived, in that list order. */
 function fixturePresets() {
     return [
-        { id: "p1", name: "Prompt One", temperature: 80, promptTemplate: template },
-        { id: "p2", name: "Prompt Two", temperature: 50, promptTemplate: template, archived: true },
-        { id: "p3", name: "Prompt Three", temperature: 30, promptTemplate: template },
-        { id: "p4", name: "Prompt Four", temperature: 20, promptTemplate: template, archived: true },
+        { id: "p1", name: "Prompt One", temperature: 80, promptTemplate: template("Amber") },
+        { id: "p2", name: "Prompt Two", temperature: 50, promptTemplate: template("Indigo"), archived: true },
+        { id: "p3", name: "Prompt Three", temperature: 30, promptTemplate: template("Teal") },
+        { id: "p4", name: "Prompt Four", temperature: 20, promptTemplate: template("Crimson"), archived: true },
     ];
 }
 
@@ -413,7 +413,7 @@ describe("reorder, comparison, and rename over the shown rows", () => {
         expect(written).toEqual([]);
     });
 
-    it("the comparison picks by id across the views, resolved when the modal opens, and a gone pick cancels", () => {
+    it("compares the chosen presets across views and reorders, and cancels a deleted pick", async () => {
         const list = render("prompt");
         list.icon(list.rowNamed("Prompt One"), "git-compare")!.click();
         flushSync();
@@ -426,9 +426,13 @@ describe("reorder, comparison, and rename over the shown rows", () => {
         expect(list.rowTexts()).toEqual(["Prompt Four", "Prompt Two"]);
         list.icon(list.rowNamed("Prompt Two"), "git-compare")!.click();
         flushSync();
-        expect(list.target.querySelector(".z-50")).not.toBeNull();
+        await vi.dynamicImportSettled();
+        flushSync();
+        const comparison = list.target.querySelector(".z-50")!;
+        expect(comparison.textContent).toMatch(/Amber[\s\S]*Indigo/);
+        expect(comparison.textContent).not.toContain("Crimson");
         expect(list.close).not.toHaveBeenCalled();
-        list.icon(list.target.querySelector(".z-50")!, "x")!.click();
+        list.icon(comparison, "x")!.click();
         flushSync();
         expect(list.target.querySelector(".z-50")).toBeNull();
 
