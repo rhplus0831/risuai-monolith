@@ -330,7 +330,7 @@
       "match": "server/src/tests/{{memoryStore{,.?*},restoreStage,structuredMemoryRoutes{,.?*}}.test,structuredMemoryRoutesHarness}.ts",
       "guide": "structured-memory"
     },
-    { "match": "server/src/tests/{plainNode,testSupport,unhurriedLimits}.ts", "guide": "test-harness" },
+    { "match": "server/src/tests/{plainNode,testSupport,unhurriedLimits,waitFor{,.test}}.ts", "guide": "test-harness" },
     { "match": "server/src/tests/fixtures/cbs-parity.json", "guide": "cbs-rendering/runtime" },
     { "match": "server/src/tests/fixtures/memoryPackage.json", "guide": "structured-memory" },
     { "match": "server/src/tests/fixtures/baseline/markdown.json", "guide": "cbs-rendering/transforms" },

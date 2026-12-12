@@ -267,9 +267,9 @@ Vitest guard routing is in `vitest.setup.ts` and `vitest.testNetwork.ts`. For br
 [Browser stack](playwright-harness.md#browser-stack).
 
 - See `classifyTestRequest` for allowed URLs and `vitest.setup.ts` for how refusals fail a test even if it catches them.
-- `vi.stubGlobal("fetch", ...)` replaces the guard and `vi.unstubAllGlobals()` restores it. That call also drops the
-  `safeStructuredClone` stub of `vitest.setup.ts` for the rest of the file, so a later test that reaches it fails with a
-  `ReferenceError`; in such a file restore only the global the test replaced.
+- `vi.stubGlobal("fetch", ...)` replaces the guard and `vi.unstubAllGlobals()` restores it. The file-wide
+  `safeStructuredClone` default survives that cleanup. It preserves `undefined` and otherwise copies JSON data. Use the
+  real clone in `src/ts/polyfill.ts` for function-valued locale entries.
 - A test that needs the network stubs `fetch` (or the module that fetches) or starts a loopback server and registers it:
   `allowTestLoopbackOrigin(origin)` returns the unregister function.
 - Server tests use `server/src/tests/testSupport.ts` `allowListenerOrigin` with a listening server. `startUpstream`
@@ -290,6 +290,10 @@ Vitest guard routing is in `vitest.setup.ts` and `vitest.testNetwork.ts`. For br
   ([Overload runner](#overload-runner)). That command uses the default tag filter and skips the slow tier.
 - Prefer awaiting the event. See `server/src/tests/testSupport.ts` `waitFor` for polling a condition under the Vitest
   hang guard and for the slow-tier deadline option.
+- `server/src/tests/waitFor.ts` gets the current Node test's cancellation signal from `vitest.setup.ts`. An `aroundEach`
+  scope keeps concurrent attempts separate across module resets and stops pending polls at teardown. A predicate's I/O
+  can finish later. Its late result cannot schedule another tick. The helper also loads in plain Node without Vitest.
+  See `server/src/tests/waitFor.test.ts`.
 
 ### Slow tests
 

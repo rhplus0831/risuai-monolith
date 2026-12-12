@@ -13,3 +13,11 @@ The rest were read against the later plans and the code on 2026-11-11: a questio
 ## RisuNest ([§3](../reports/surveys/risunest-ideas.md#3-open-questions))
 
 - Plugin storage isolation (item 11): does any plugin in use intentionally read another plugin's keys and need access after those keys become owned?
+
+## CBS compatibility
+
+- Should the Playground drop the [unrecognized colon alias](known-issues.md#cbs-renderingruntime), or should `{{:}}` start
+  producing a colon? Accepting it would change the output of cards that currently display the literal input.
+- Should `#when::3::tis::3::or::7::tis::7` keep evaluating from the right, or should both toggle comparisons run
+  before `or`? With the test toggles set to their names, the current grouping hides the body. The alternative shows
+  it. The proposed grouping remains skipped in `src/ts/parser/tests/cbs/conditionals.test.ts`.

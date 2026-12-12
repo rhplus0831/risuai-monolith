@@ -16,4 +16,11 @@ when the owner keeps the behavior. When a fix closes part of an entry, rewrite t
 
 ## Contents
 
-No open entries.
+- [cbs-rendering/runtime](#cbs-renderingruntime) (1)
+
+## cbs-rendering/runtime
+
+- The Playground lists `:` as an alias for `displayescapedcolon` in `shared/cbs/registry.ts`. Running the
+  [CBS evaluator](../structure/cbs-rendering/runtime.md) on `{{:}}` returned the literal input. A leading colon goes
+  through block handling. Both `{{displayescapedcolon}}` and `{{dec}}` produce a colon in
+  `src/ts/parser/tests/cbs/escapes.test.ts`. See the [compatibility question](open-decisions.md#cbs-compatibility).

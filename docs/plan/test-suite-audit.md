@@ -66,7 +66,7 @@ Track supporting files separately. Inventory checks alone establish neither exec
 | [Message positions](../../src/ts/storage/tests/chatStore.messages.test.ts) | Subscribe to a missing ID, insert in the middle and check the new position. Compare with tail insertion and repeat without the invalidation notification.                                 |
 | [Mixed batches](../../src/ts/storage/tests/resourceSyncChats.test.ts)      | Vary UTF-8 byte accounting and repeated serialization separately. Check the title against the assertions. Preserve any justified performance requirement with an appropriate measurement. |
 
-Recheck the [test tooling inbox](../backlog/found-issues.md#test-tooling) against the audit revision. Treat previous
+Recheck the Test tooling entries in the [issue inbox](../backlog/found-issues.md) at `1cff4f398`. Treat previous
 reports and preliminary experiments as leads. Record what the current tests actually detect.
 
 ## Standards for changes

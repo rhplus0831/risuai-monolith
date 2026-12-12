@@ -33,7 +33,7 @@ Words the entries use:
 - [CBS rendering](#cbs-rendering): 3
 - [Characters and modules](#characters-and-modules): 5
 - [Chat screen](#chat-screen): 4
-- [Client chat store](#client-chat-store): 2
+- [Client chat store](#client-chat-store): 1
 - [Client job channel](#client-job-channel): 1
 - [Draft recovery](#draft-recovery): 1
 - [Embeddings](#embeddings): 2
@@ -47,15 +47,14 @@ Words the entries use:
 - [Persistence](#persistence): 1
 - [Plugin data access](#plugin-data-access): 2
 - [Plugin sandbox](#plugin-sandbox): 1
-- [Plugin storage](#plugin-storage): 2
+- [Plugin storage](#plugin-storage): 1
 - [Scripts and triggers](#scripts-and-triggers): 1
 - [Self-host server](#self-host-server): 1
 - [Server backups](#server-backups): 1
 - [Server generation](#server-generation): 2
 - [Server resources](#server-resources): 1
-- [Settings and i18n](#settings-and-i18n): 4
+- [Settings and i18n](#settings-and-i18n): 3
 - [Structured Memory](#structured-memory): 9
-- [Test tooling](#test-tooling): 2
 - [UI and theming](#ui-and-theming): 2
 
 ## Assets
@@ -220,20 +219,6 @@ a mismatched base (`server/src/data/chatStore.ts:3604–3615`). Traced for origi
 before using a fresh expectation.
 
 ## Client chat store
-
-### `chatWindowFixture` answers anchored window requests with the wrong rows
-
-`src/ts/storage/tests/chatWindowFixture.ts:24-28` slices a `chatWindows` answer from `request.startIndex` or
-`request.beforeIndex` and `request.limit!`. `chatRefreshWindow` sends a live-tail refresh as `{ tailFromMessageId,
-omitMeta }` with no `limit`, and a detached refresh with `fromMessageId`, so a refresh driven through this fixture gets an
-empty or wrong slice instead of the server's anchored answer. Read only: no current test sends a refresh through it (its
-users are `Chat.controls.test.ts`, `ContextMeter.svelte.test.ts`, `DevTool.test.ts`, and `hostParity.test.ts`).
-
-**Why it matters:** a future test of refresh behavior on this fixture fails for the fixture's reason, or passes while
-asserting the wrong rows.
-
-**Suggested handling:** teach the fixture `tailFromMessageId` and `fromMessageId` as `planWindow`
-(`server/src/data/chatStore.ts`) answers them, when a test first needs it.
 
 ### A full chat load can return with metadata still missing
 
@@ -540,17 +525,6 @@ isolated class and in-memory storage, `setItem("", "test")` made `keys()` return
 
 **Suggested handling:** use `?? null` and test the empty key and an out-of-range index in `pluginSafeClass.test.ts`.
 
-### Tests skip write guards for instance-local keys
-
-`src/ts/plugins/apiV3/v3.svelte.ts:3565–3584,4857–4891` checks local values, versions and instance revisions.
-Clear checks the shared revision first. `pluginStorage.test.ts:80–138,373–454` exercises guards on persisted
-keys and unguarded operations on private keys. A reference search found no guarded private-key test.
-
-**Why it matters:** stale private writes or shared and private revision mix-ups can escape coverage.
-
-**Suggested handling:** test stale sets and removals, independent main and chat revisions, and a refused shared
-clear preserving private values.
-
 ## Scripts and triggers
 
 ### A stored null effect interrupts trigger execution
@@ -667,17 +641,6 @@ it from the row selector. Read the separate expectations in `PromptSettings.test
 **Suggested handling:** decide whether both selectors should gate creation alike. Test adding and reopening
 the row with the switch off.
 
-### A Parameters test comment names the wrong model profile
-
-`src/ts/setting/botSettingsParamsData.test.ts:39–42` describes a chat-bound profile for the context override.
-`src/lib/Setting/Pages/PromptPresetSettings.svelte:159` passes no profile. `SettingRenderer.svelte:50`
-uses `src/ts/setting/utils.ts:40–45`, which defaults to the tab's `editedMainProfile`
-(`src/ts/storage/settingsViews.svelte.ts:892–895`). Traced through `botSettingsParamsData.ts:33–34`.
-
-**Why it matters:** test authors may expect a chat's model to seed the override when the tab edits another model.
-
-**Suggested handling:** correct the comment and test a chat and tab with different main profiles.
-
 ## Structured Memory
 
 ### A newer Facts panel can lose scene participants after a server rollback
@@ -787,30 +750,6 @@ Traced in code without a two-tab run.
 
 **Suggested handling:** compare the current title with the one at rename start. Preserve the draft and ask
 before overwriting a changed title. Test two renames separated by a panel refresh.
-
-## Test tooling
-
-### The boot cache check expects a removed TTS key
-
-`util/playwright/checkBootCache.mjs:130–132,200` looks for a character with `oaiTTSConfig.apiKey`.
-In Node, `buildBootFixture("check", { cacheCheck: true })` (`util/playwright/measureBoot.mjs:128–161`) yielded six characters
-without that field. The first claim check threw reading `keyed.chaId`. Chrome was not run.
-
-**Why it matters:** the script can stop before checking warm boots and fallback.
-
-**Suggested handling:** update the header and assert claims for previously cached characters, including one with
-a TTS credential ID. Whole characters are cacheable (`shared/resources.ts:385`).
-
-### The HTTP diagnostics test overlooks slow successful responses
-
-`server/src/tests/diagnostics.wiring.test.ts:527–548` says successes never produce HTTP events and checks fast
-200s. The middleware records a success when the rounded duration exceeds 5,000 ms
-(`server/src/app.ts:207,908–919`). No test of that threshold surfaced in a source search.
-
-**Why it matters:** removing slow-success reporting can leave the test passing.
-
-**Suggested handling:** narrow the title to fast successes and use a controlled clock to check 200 responses at
-5,000 and 5,001 ms.
 
 ## UI and theming
 

@@ -154,11 +154,10 @@
   `serverCommands*.test.ts` and `remoteSend.test.ts`.
 - `util/playwright/checkChatInstances.mjs` runs a fixture plugin in Chrome. See the
   [browser probe and measurements](../reports/measurements/client/chat-instances-2026-11-25.md).
-- `src/ts/plugins/apiV3/pluginStorage.test.ts` compares private values and enumeration in main and chat instances. On a
-  listed key it writes with a current `expectedRevision` and removes with a current `expectedVersion`. It checks that a
-  stale version blocks a write and a stale revision blocks removal.
-- Coverage gaps include `expectedValue` on listed keys, an installed third-party bundle in a chat instance and
-  hidden-instance timer throttling.
+- `src/ts/plugins/apiV3/pluginStorage.test.ts` checks private values and enumeration in main and chat instances. It
+  checks `expectedValue`, `expectedVersion` and `expectedRevision` against listed keys and verifies that refusing a
+  clear on a stale shared revision preserves the private values.
+- Coverage gaps include an installed third-party bundle in a chat instance and hidden-instance timer throttling.
 
 ## Known Hazards
 

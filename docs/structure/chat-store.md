@@ -371,8 +371,8 @@
 - `src/ts/tests/moduleParserMocks.ts` supplies typed empty module readers and an identity parser.
 - `chatStore.messages.test.ts` observes subscribers to missing IDs after tail and middle insertions.
 - `src/ts/storage/tests/chatStoreMock.ts` provides the empty store for UI tests through `createChatStoreMock`.
-- In the same directory, `chatWindowFixture.ts` serves indexed slices and whole reads. Use the real store fixture for
-  anchored refreshes.
+- `chatWindowFixture.ts` serves one indexed slice or a full read. It rejects message anchors. Use `StoreBackedServer`
+  for anchored refreshes.
 - `observeMessagePositions.ts` counts index builds and lookups in the current module graph.
 - `expectNoChatWork.ts` checks for unsaved work, deferred reloads and idle refreshes without taking them.
 - Slow: `pnpm --silent test:agent --tags-filter=slow src/ts/storage/tests/chatStore*.test.ts resourceSyncHydration`. See

@@ -91,6 +91,9 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
 - `measureRecords.mjs` starts the drag in the prompt preset picker so the timed drop carries the preset ID.
   `measureChats.mjs` caps the initial window at `LONG_MESSAGES` and waits for held and pending rows to clear before
   timing the next scroll. The bottom trim check requires more than `CHAT_ROW_CAP` mounted rows.
+- `measureFileSources.mjs` opens the full character catalog for the thumbnail check. It verifies versioned 256-pixel
+  requests from the service worker or, without one, the page. The latter displays blob URLs. The original-size
+  comparison removes both the width and version parameters.
 - `measureBoot.mjs` supplies `buildBootFixture` and `seedBootFixture` and compares every record of `BOOT_CACHED_KINDS`
   to a plain read. Both it and the dev check `checkBootCache.mjs` use `BOOT_RESOURCE_KINDS` for that read, excluding
   `characterVersions`. The [boot cache](resource-sync.md#boot-cache) stores whole characters. The dev check verifies
