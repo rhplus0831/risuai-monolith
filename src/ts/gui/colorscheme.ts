@@ -232,6 +232,11 @@ export function updateCustomColorScheme() {
     } catch (error) {}
 }
 
+/** Older or imported schemes can have an unknown type. Match the default dark palette in every reader. */
+function schemeType(scheme: ColorScheme) {
+    return scheme.type === "light" ? "light" : "dark";
+}
+
 /**
  * Applies `settings.ui.colorScheme` to the page: the `--risu-theme-*` variables that the `src/styles.css` `@theme`
  * tokens read, and the root's inline `color-scheme`, so native controls follow the app's scheme instead of the OS
@@ -257,10 +262,9 @@ export function updateColorScheme() {
         document.documentElement.style.setProperty("--risu-theme-textcolor2", colorScheme.textcolor2);
         document.documentElement.style.setProperty("--risu-theme-darkborderc", colorScheme.darkBorderc);
         document.documentElement.style.setProperty("--risu-theme-darkbutton", colorScheme.darkbutton);
-        // Native controls (select popups, scrollbars) follow the type. A missing or unknown type
-        // reads as dark, the default scheme's type.
-        document.documentElement.style.colorScheme = colorScheme.type === "light" ? "light" : "dark";
-        ColorSchemeTypeStore.set(colorScheme.type);
+        const type = schemeType(colorScheme);
+        document.documentElement.style.colorScheme = type;
+        ColorSchemeTypeStore.set(type);
     } catch (error) {}
 }
 
@@ -314,7 +318,7 @@ export function updateTextThemeAndCSS() {
         return;
     }
     let textTheme = settings.ui.textTheme;
-    let colorScheme = (settings.ui.colorScheme ?? defaultColorScheme).type;
+    const colorScheme = schemeType(settings.ui.colorScheme ?? defaultColorScheme);
     switch (textTheme) {
         case "standard": {
             if (colorScheme === "dark") {

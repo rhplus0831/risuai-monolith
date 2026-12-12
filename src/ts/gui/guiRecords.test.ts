@@ -137,6 +137,23 @@ describe("updateColorScheme", () => {
 });
 
 describe("updateTextThemeAndCSS", () => {
+    it.each([
+        ["standard", "#fafafa"],
+        ["highcontrast", "#f8f8f2"],
+    ])(
+        "uses the same dark fallback for %s text, prose and native controls on an unknown scheme type",
+        (textTheme, color) => {
+            const colorScheme = { ...scheme("dark", "#111111"), type: "Dark" };
+            installFlatDatabase(database({ colorScheme, textTheme }));
+            updateColorScheme();
+            updateTextThemeAndCSS();
+            expect(css("--FontColorStandard")).toBe(color);
+            expect(document.documentElement.style.colorScheme).toBe("dark");
+            expect(get(ColorSchemeTypeStore)).toBe("dark");
+            expect(written).toEqual([]);
+        },
+    );
+
     it("applies the custom text theme, font, and CSS from the ui record, and follows its edits", () => {
         updateTextThemeAndCSS();
         expect(css("--FontColorStandard")).toBe("#aaaaaa");

@@ -233,6 +233,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   `src/ts/gui/animation.ts` `updateAnimationSpeed` and `src/ts/gui/guisize.ts` `updateGuisize` apply the other display
   values. Boot calls these together ([app shell](app-shell.md#boot)); `src/ts/gui/displayApply.ts`
   `applyDisplaySettings` runs all four for the writers named under Flows.
+- Native controls, prose inversion and built-in chat text colors share the dark fallback for an unknown palette type.
 
 ## Flows
 
