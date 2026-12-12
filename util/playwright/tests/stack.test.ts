@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -40,6 +40,13 @@ function child(error?: Error) {
     return process;
 }
 
+async function temporaryRoot() {
+    const root = await mkdtemp(path.join(tmpdir(), "risu-stack-test-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    for (const key of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(key, root);
+    return root;
+}
+
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -48,6 +55,7 @@ afterEach(() => {
 });
 
 it("returns the Vite spawn failure after stopping the server and removing its store", async () => {
+    await temporaryRoot();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const answered = Promise.withResolvers<void>();
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -60,7 +68,6 @@ it("returns the Vite spawn failure after stopping the server and removing its st
     spawn
         .mockImplementationOnce((_command, _args, options) => {
             workDir = options.cwd;
-            onTestFinished(() => rm(workDir, { recursive: true, force: true }));
             return (server = child());
         })
         .mockImplementationOnce(() => child(missing));
@@ -74,8 +81,8 @@ it("returns the Vite spawn failure after stopping the server and removing its st
 });
 
 it("waits for its production listener and temporary store before contacting a responsive port", async () => {
-    const dist = await mkdtemp(path.join(tmpdir(), "measurement-dist-"));
-    onTestFinished(() => rm(dist, { recursive: true, force: true }));
+    const dist = path.join(await temporaryRoot(), "build");
+    await mkdir(dist);
     await writeFile(path.join(dist, "index.html"), "test build");
     vi.stubEnv("RISU_DIST", path.relative(process.cwd(), dist));
     vi.stubEnv("RISU_SAVE_DIR", dist);
@@ -88,7 +95,6 @@ it("waits for its production listener and temporary store before contacting a re
     const spawned = Promise.withResolvers<{ server: ReturnType<typeof child>; cwd: string; env: NodeJS.ProcessEnv }>();
     spawn.mockImplementationOnce((_command, _args, { cwd, env }) => {
         const server = child();
-        onTestFinished(() => rm(cwd, { recursive: true, force: true }));
         spawned.resolve({ server, cwd, env });
         return server;
     });
