@@ -446,10 +446,7 @@ describe("selectMemory evidence from trimmed history", () => {
             settings: createHypaV3Preset("Evidence", {
                 budgetMode: "tokens",
                 memoryBudgetTokens: 1000,
-                structured: settings({
-                    windowTurns: 1,
-                    laneTargets: { flow: 0, pages: 0, events: 0, evidence: 1000, threads: 0 },
-                }),
+                structured: settings({ windowTurns: 1, laneSplit: "auto" }),
             }).settings,
             tokenizer: { tokenizeChat: async ({ content }) => content.length },
             chats,
@@ -658,11 +655,13 @@ describe("selectMemory evidence from trimmed history", () => {
         const withScene = { ...records, pages: [scene] };
         const request = selectionInput(messages);
         const evidenceOff = structuredClone(request.settings);
-        evidenceOff.structured!.laneTargets.evidence = 0;
+        evidenceOff.structured!.laneShares.evidence = 0;
         const first = await selectMemory({ ...request, settings: evidenceOff }, withScene);
         expect(first.type).toBe("selected");
         if (first.type !== "selected") throw new Error(JSON.stringify(first));
+        expect(first.lanes.find(({ lane }) => lane === "evidence")).toMatchObject({ target: 0, spent: 0 });
         expect(first.items).toEqual([expect.objectContaining({ id: "scene", lane: "required" })]);
+        expect(first.volatile?.content).toContain("At the vault.");
 
         // With more room in the protected tail, this same answer fits in the evidence lane.
         const room = await selectMemory(
@@ -675,12 +674,18 @@ describe("selectMemory evidence from trimmed history", () => {
         );
         expect(room.type).toBe("selected");
         if (room.type !== "selected") throw new Error(JSON.stringify(room));
+        const evidenceTarget = room.lanes.find(({ lane }) => lane === "evidence")!.target;
+        expect(evidenceTarget).toBeGreaterThan(0);
         expect(room.items).toContainEqual(expect.objectContaining({ id: "answer", lane: "evidence" }));
         expect(room.volatile?.content).toContain(`[m:answer] character: "${answer}"`);
 
         const result = await selectMemory(request, withScene);
         expect(result.type).toBe("selected");
         if (result.type !== "selected") throw new Error(JSON.stringify(result));
+        expect(result.lanes.find(({ lane }) => lane === "evidence")).toMatchObject({
+            target: evidenceTarget,
+            spent: 0,
+        });
         expect(result.items).toEqual(first.items);
         expect(result.chats).toEqual(first.chats);
         expect(result.volatile).toEqual(first.volatile);

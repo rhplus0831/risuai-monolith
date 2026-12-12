@@ -207,23 +207,29 @@ describe("structured character relationships retrieval", () => {
             "Older: relationships - Captain Sera: Harbor debt",
         ]);
 
+        // Both pages have only a visible relationship. The older page has the stronger match.
+        const olderMatch = page("older", {
+            title: "Older",
+            relationships: [rel("r1", { kind: "name", name: "Dockmaster" }, "Owes a favor", { updatedAt: 50 })],
+        });
         const settings = pageSettings();
-        const result = await retrieveLanes(
-            harness((text) => (text.includes("Dockmaster") || text.includes("query") ? [1, 0] : [0, 1])).host,
-            {
-                events: [],
-                threads: [],
-                pages: [older, newer],
-                entries: [entry("m1", "query Dockmaster")],
-                window: { start: 0, dropped: new Set() },
-                stage: [],
-                settings,
-                targets: settings.laneTargets,
-            },
-        );
-        const ranked = items(result, "pages").find(({ id }) => id === "newer");
-        expect(ranked?.reason).toBe("similarity");
-        expect(ranked?.line).toBe("[m:newer] Newer | relationships: - Dockmaster: Harbor debt");
+        const { host } = harness((text) => (text.includes("Newer:") ? [0.8, 0.6] : [1, 0]));
+        const result = await retrieveLanes(host, {
+            events: [],
+            threads: [],
+            pages: [olderMatch, newer],
+            entries: [entry("m1", "The Dockmaster arrived.")],
+            window: { start: 0, dropped: new Set() },
+            stage: [],
+            settings,
+            targets: settings.laneTargets,
+        });
+        const ranked = items(result, "pages");
+        expect(ranked).toMatchObject([
+            { id: "newer", reason: "similarity", line: "[m:newer] Newer | relationships: - Dockmaster: Harbor debt" },
+            { id: "older", reason: "similarity", line: "[m:older] Older | relationships: - Dockmaster: Owes a favor" },
+        ]);
+        expect(ranked[0].score).toBeLessThan(ranked[1].score);
     });
 
     it("keeps legacy plain-text relationshipBody filtering when relationships array is absent", async () => {
