@@ -563,6 +563,12 @@ export const ROUTE_TEMPLATES = [
 ] as const;
 
 const ROUTE_TEMPLATE_SET: ReadonlySet<string> = new Set(ROUTE_TEMPLATES);
+const ROUTE_PATTERNS = ROUTE_TEMPLATES.filter((t) => t !== "?" && t !== "/*").map((template) => {
+    const fixed = template.split("/");
+    const wildcard = fixed.at(-1) === "*";
+    if (wildcard) fixed.pop();
+    return { template, fixed, wildcard };
+});
 
 /** Whether a same-origin path is one the browser's collector records: the API, the proxies, the service worker's routes. */
 export function isApiPath(pathname: string): boolean {
@@ -575,13 +581,7 @@ export function isApiPath(pathname: string): boolean {
  */
 export function apiRouteTemplate(pathname: string): string {
     const segments = pathname.split("/");
-    for (const template of ROUTE_TEMPLATES) {
-        const parts = template.split("/");
-        if (template === "?" || template === "/*") {
-            continue;
-        }
-        const wildcard = parts[parts.length - 1] === "*";
-        const fixed = wildcard ? parts.slice(0, -1) : parts;
+    for (const { template, fixed, wildcard } of ROUTE_PATTERNS) {
         if (wildcard ? segments.length <= fixed.length : segments.length !== fixed.length) {
             continue;
         }
