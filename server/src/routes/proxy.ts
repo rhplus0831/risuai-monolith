@@ -31,7 +31,8 @@ import type { AuthStore } from "./auth.ts";
  * bytes. Binary successes stream unchecked with a media MIME type or a recognized binary signature.
  * A valid positive risu-timeout-ms covers the request-body read, fetch, and response body; downstream cancellation
  * also aborts fetch. Timeout/abort before headers answers 504; a later abort closes the body.
- * Reverse-proxy responses drop CSP, Clear-Site-Data, cache policy, and obsolete encoding/framing.
+ * All proxy responses strip upstream cookies, Clear-Site-Data, reporting policy, and obsolete
+ * encoding/framing. /proxy and /proxy2 also drop the upstream CSP and cache policy.
  *
  * GET /hub-proxy/* uses no auth and only the configured hub (default https://sv.risuai.xyz), forwarding
  * its suffix/query with the hub Origin and allowlisted content and x-risuai-info headers. The browser's
@@ -39,10 +40,9 @@ import type { AuthStore } from "./auth.ts";
  * 304 reaches the browser with no body. It follows at most one same-origin redirect, passing external
  * redirects back to the browser; the followed request carries no validator, because they name the copy
  * cached under the first URL and a match on the new target would answer 304 for another resource. Its
- * responses strip obsolete encoding/framing headers, Clear-Site-Data and all Set-Cookie fields, replace the
- * hub's CSP with the asset sandbox policy, and set nosniff. The sandbox and nosniff also cover the limiter's
- * 429 and request failures' 502; stream failures close the body. Content-Type is passed through only when
- * the hub sends it.
+ * responses replace the hub's CSP with the asset sandbox policy and set nosniff.
+ * The sandbox and nosniff also cover the limiter's 429 and request failures' 502. Stream failures
+ * close the body. Content-Type is passed through only when the hub sends it.
  */
 
 const DEFAULT_HUB_URL = "https://sv.risuai.xyz";
@@ -62,22 +62,23 @@ const hubRequestHeaders = [
 // requested without them.
 const hubValidatorHeaders = ["if-modified-since", "if-none-match"];
 
-// fetch() already decoded the body, so the upstream length/encoding/framing no longer apply.
-const strippedProxyResponseHeaders = [
-    "content-security-policy",
-    "content-security-policy-report-only",
-    "clear-site-data",
-    "cache-control",
+const strippedResponseHeaders = [
+    // fetch() already decoded the body.
     "content-encoding",
     "content-length",
     "transfer-encoding",
-];
-const strippedHubResponseHeaders = [
-    "content-encoding",
-    "content-length",
-    "transfer-encoding",
+    // Browsers would apply these upstream directives to the app's own origin.
     "set-cookie",
     "clear-site-data",
+    "nel",
+    "report-to",
+    "reporting-endpoints",
+];
+const strippedProxyResponseHeaders = [
+    ...strippedResponseHeaders,
+    "content-security-policy",
+    "content-security-policy-report-only",
+    "cache-control",
 ];
 // Hop-by-hop or recomputed by fetch(); authentication and resource epochs stay on this server.
 const strippedProxyRequestHeaders = [
@@ -692,7 +693,7 @@ export function registerProxyRoutes(
             }
             return new Response(body, {
                 status: response.status,
-                headers: filterHeaders(response.headers, strippedHubResponseHeaders),
+                headers: filterHeaders(response.headers, strippedResponseHeaders),
             });
         } catch (error) {
             console.error("[Hub Proxy] Error:", error);

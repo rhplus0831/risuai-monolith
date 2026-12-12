@@ -131,9 +131,10 @@ keeps bursts of asset reads and writes from starving resource sync. WebSocket up
 ### Proxy routes
 
 `server/src/routes/proxy.ts` `registerProxyRoutes` serves `GET`/`POST /proxy` and `/proxy2`, and `GET /hub-proxy/*`. Its
-header owns target, auth, and response policy; `/hub-proxy/*` passes the browser's validators to the hub on its first
-request, so a hub `304` reaches the browser without a body. `hubHeaders` and `assetHeaders` share
-`UNTRUSTED_CONTENT_CSP` from `server/src/http/securityHeaders.ts`. Stored-credential operations use
+header owns target, auth, and response policy. All three routes strip upstream `Set-Cookie`, `Clear-Site-Data`, `NEL`,
+`Report-To`, and `Reporting-Endpoints` so the app retains control of its origin. `/hub-proxy/*` passes the browser's
+validators to the hub on its first request, so a hub `304` reaches the browser without a body. `hubHeaders` and
+`assetHeaders` share `UNTRUSTED_CONTENT_CSP` from `server/src/http/securityHeaders.ts`. Stored-credential operations use
 `server/src/llm/auxOps.ts` ([auxiliary credentials](network-jobs.md#auxiliary-credentials)).
 
 `server/src/http/pluginProxyGuard.ts` (`PluginProxyBlockedError`, `PluginProxyGuardOptions`,

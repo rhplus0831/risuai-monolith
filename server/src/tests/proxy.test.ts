@@ -35,6 +35,44 @@ afterEach(async () => {
     upstream.requests.length = 0;
 });
 
+function upstreamPolicyHeaders() {
+    const headers = new Headers({
+        "Set-Cookie": "first=sample",
+        "Report-To": "{}",
+        NEL: "{}",
+        "Reporting-Endpoints": "sample",
+        "Clear-Site-Data": '"cache"',
+        "X-Upstream": "preserved",
+    });
+    headers.append("set-cookie", "second=sample");
+    return headers;
+}
+
+function expectFilteredPolicy(headers: Headers) {
+    expect(headers.get("x-upstream")).toBe("preserved");
+    expect.soft(headers.getSetCookie()).toEqual([]);
+    for (const name of ["set-cookie", "report-to", "nel", "reporting-endpoints", "clear-site-data"]) {
+        expect.soft(headers.get(name), name).toBeNull();
+    }
+}
+
+it.each(["/proxy", "/proxy2", "/hub-proxy/card"])(
+    "drops upstream cookies and reporting policy on %s",
+    async (route) => {
+        const auth = await serverWithJwt({ realm: { hubURL: "https://hub.invalid" } });
+        const fetching = vi
+            .spyOn(globalThis, "fetch")
+            .mockResolvedValue(new Response("sample", { headers: upstreamPolicyHeaders() }));
+        onTestFinished(() => fetching.mockRestore());
+        const response = await server.app.request(route, {
+            headers: { "risu-auth": auth, "risu-url": "https://upstream.invalid/" },
+        });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("sample");
+        expectFilteredPolicy(response.headers);
+    },
+);
+
 describe("/proxy and /proxy2", () => {
     it("rejects the stored password digest without contacting upstream and accepts a JWT registered with it on GET and POST", async () => {
         const passwordDigest = createHash("sha256").update("proxy-password").digest("hex");
@@ -690,6 +728,15 @@ describe("credentialed auxiliary proxy boundaries", () => {
             epoch,
         );
     }
+
+    it("drops upstream cookies and reporting policy on auxiliary responses", async () => {
+        const { client, fetching } = await fixture();
+        fetching.mockResolvedValueOnce(Response.json({ data: [] }, { headers: upstreamPolicyHeaders() }));
+        const response = await request(client, "/proxy2");
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ data: [] });
+        expectFilteredPolicy(response.headers);
+    });
 
     it("cancels an inspected auxiliary response above the 16 MiB decoded byte cap", async () => {
         const { client, fetching } = await fixture();
