@@ -32,7 +32,7 @@ import {
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { confirmExportChatMemos } from "../characters";
 import { streamToFile } from "../drive/streamToFile";
-import { alertClear, alertError } from "../alert";
+import { alertError } from "../alert";
 import { isArchivedGroup } from "../storage/archivedGroup";
 import { findCharacter } from "../storage/characterStore.svelte";
 import { readWithDeadline } from "../storage/readDeadline";
@@ -569,8 +569,6 @@ export async function saveCaptureFile(
         );
     } catch (error) {
         return { outcome: "failed", reason: "request", error: errorText(error) };
-    } finally {
-        alertClear();
     }
 }
 

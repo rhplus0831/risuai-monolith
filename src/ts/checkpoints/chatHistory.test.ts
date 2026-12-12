@@ -1,32 +1,35 @@
 // @vitest-environment happy-dom
+import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     CHAT_HISTORY_IMPORT_PATH,
     type ChatHistoryCaptureSummary,
     type ChatHistoryRestoreAnswer,
 } from "../../../shared/chatHistory.ts";
+import type { LocalWriter } from "../globalApi.svelte";
 import { bootMutations, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { deferred } from "./tests/checkpointServer";
 
 const mocks = vi.hoisted(() => ({
     fetch: vi.fn<typeof import("../storage/serverAuth").authFetch>(),
-    stream: vi.fn<typeof import("../drive/streamToFile").streamToFile>(),
-    error: vi.fn<typeof import("../alert").alertError>(),
-    clear: vi.fn<typeof import("../alert").alertClear>(),
-    select: vi.fn<typeof import("../alert").alertSelect>(),
+    init: vi.fn<LocalWriter["init"]>(async () => true),
+    write: vi.fn<LocalWriter["write"]>(async () => {}),
+    close: vi.fn<LocalWriter["close"]>(async () => {}),
+    abort: vi.fn<LocalWriter["abort"]>(async () => {}),
 }));
 vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.fetch }),
 );
-vi.mock("../alert", async () =>
-    (await import("../tests/alertMock")).createAlertMock({
-        alertSelect: mocks.select,
-        alertError: mocks.error,
-        alertClear: mocks.clear,
+vi.mock("../globalApi.svelte", async () =>
+    (await import("../tests/globalApiMock")).createGlobalApiMock({
+        LocalWriter: class {
+            init = mocks.init;
+            write = mocks.write;
+            close = mocks.close;
+            writer = { abort: mocks.abort };
+        },
     }),
 );
-vi.mock("../drive/streamToFile", () => ({ streamToFile: mocks.stream }));
-vi.mock("../globalApi.svelte", async () => (await import("../tests/globalApiMock")).createGlobalApiMock());
 vi.mock("../process/modules", () => ({
     moduleUpdate: vi.fn(),
     getModules: vi.fn(() => []),
@@ -62,7 +65,6 @@ beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.setSystemTime(new Date("2026-11-29T12:00:00Z"));
     vi.stubGlobal("location", { reload: vi.fn() });
-    mocks.stream.mockResolvedValue(true);
     answer = { characterId: "c", chatId: "new-chat", name: "Captured title", memoryOutcome: "restored" };
     b = await bootMutations((server) => {
         mocks.fetch.mockImplementation(async (path, init, options) => {
@@ -103,13 +105,17 @@ describe("chat history", () => {
     });
 
     it("reports skipped memory using the existing import notice", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
         answer.memoryOutcome = "skipped";
         expect(await client.newChatFromCapture(target, capture)).toMatchObject({
             outcome: "ok",
             memoryOutcome: "skipped",
         });
         const { language } = await import("src/lang");
-        expect(mocks.error).toHaveBeenCalledWith(language.structuredMemory.memoryFile.restoreFailed(answer.name));
+        expect(get(b.stores.alertStore)).toMatchObject({
+            type: "error",
+            msg: language.structuredMemory.memoryFile.restoreFailed(answer.name),
+        });
     });
 
     it.each(["characterGone", "groupArchived"] as const)(
@@ -140,38 +146,39 @@ describe("chat history", () => {
     ])(
         "prompts before fetching and streams the file with includeMemos=$includeMemos",
         async ({ choice, includeMemos }) => {
-            const prompt = deferred<string>();
-            mocks.select.mockReturnValueOnce(prompt.promise);
             mocks.fetch.mockClear();
             const pending = client.saveCaptureFile(target, { ...capture, hasMemos: true });
+            expect(get(b.stores.alertStore).type).toBe("select");
             expect(mocks.fetch).not.toHaveBeenCalled();
-            prompt.resolve(choice);
+            b.stores.alertStore.answer(choice);
             expect(await pending).toEqual({ outcome: "ok" });
             const [path, init] = mocks.fetch.mock.calls[0];
             expect(path).toBe("/api/chat-history/download");
             expect(JSON.parse(init!.body as string)).toEqual({ id: capture.id, includeMemos });
             expect(init?.signal).toBeUndefined();
-            expect(mocks.stream).toHaveBeenCalledWith(
-                expect.any(Response),
-                expect.any(String),
-                expect.stringMatching(/^C_.*_chat$/),
-                undefined,
-                "json",
-            );
-            expect(mocks.stream.mock.calls[0][0].bodyUsed).toBe(false);
-            expect(mocks.clear).toHaveBeenCalledOnce();
+            const [name, extensions] = mocks.init.mock.calls[0];
+            expect(name).toMatch(/^C_.*_chat$/);
+            expect(extensions).toEqual(["json"]);
+            const bytes = Uint8Array.from(mocks.write.mock.calls.flatMap(([chunk]) => [...chunk]));
+            expect(new TextDecoder().decode(bytes)).toBe('{"type":"risuChat"}');
+            expect(mocks.close).toHaveBeenCalledOnce();
+            expect(b.stores.alertStore.status()).toBeNull();
         },
     );
 
     it("keeps download cancellation separate from a failed file write", async () => {
-        mocks.stream.mockResolvedValueOnce(null);
+        mocks.write.mockImplementationOnce(async () => b.stores.alertStore.status()?.onCancel?.());
         expect(await client.saveCaptureFile(target, capture)).toEqual({ outcome: "cancelled" });
+        expect(mocks.abort).toHaveBeenCalledOnce();
+        expect(mocks.close).not.toHaveBeenCalled();
+        expect(b.stores.alertStore.status()).toBeNull();
     });
 
     it("downloads after the character is gone without a memo prompt", async () => {
-        expect(await client.saveCaptureFile({ ...target, characterId: "gone" }, capture)).toEqual({ outcome: "ok" });
-        expect(mocks.select).not.toHaveBeenCalled();
-        expect(mocks.stream).toHaveBeenCalledOnce();
+        const pending = client.saveCaptureFile({ ...target, characterId: "gone" }, capture);
+        expect(b.stores.alertStore.hasDialogs()).toBe(false);
+        expect(await pending).toEqual({ outcome: "ok" });
+        expect(mocks.close).toHaveBeenCalledOnce();
     });
 
     it.each(["download", "restore"])("waits beyond the read deadline for %s", async (action) => {
@@ -189,14 +196,35 @@ describe("chat history", () => {
     });
 
     it("returns a clean failure when writing a streamed file fails", async () => {
-        mocks.stream.mockRejectedValueOnce(new Error("disk full"));
+        mocks.write.mockRejectedValueOnce(new Error("disk full"));
         expect(await client.saveCaptureFile(target, capture)).toEqual({
             outcome: "failed",
             reason: "request",
             error: "disk full",
         });
-        expect(mocks.clear).toHaveBeenCalledOnce();
+        expect(mocks.abort).toHaveBeenCalledOnce();
+        expect(b.stores.alertStore.status()).toBeNull();
     });
+
+    it.each(["request", "write"])(
+        "preserves another operation's wait and Cancel action when the download %s fails",
+        async (stage) => {
+            const { alertWait } = await import("../alert");
+            const onCancel = vi.fn();
+            const fail = async () => {
+                alertWait("Uploading", undefined, onCancel, { keepAcrossDialogs: true });
+                throw new Error("interrupted");
+            };
+            if (stage === "request") mocks.fetch.mockImplementationOnce(fail);
+            else mocks.write.mockImplementationOnce(fail);
+            expect(await client.saveCaptureFile(target, capture)).toEqual({
+                outcome: "failed",
+                reason: "request",
+                error: "interrupted",
+            });
+            expect(get(b.stores.alertStore)).toMatchObject({ type: "wait", msg: "Uploading", onCancel });
+        },
+    );
 
     it("requests capture pages, pins and deletion for the specified lineage and capture ids", async () => {
         mocks.fetch.mockReset();
@@ -380,7 +408,7 @@ describe("chat history", () => {
             { path: "/api/chat-history/download", method: "POST", body: { id: capture.id, includeMemos: false } },
         ]);
         expect(b.chat.chatList("c").map((chat) => chat.id)).toEqual(["k", "j"]);
-        expect(mocks.stream).not.toHaveBeenCalled();
+        expect(mocks.init).not.toHaveBeenCalled();
         expect(b.serverText()).toBe(before);
     });
 });
