@@ -738,7 +738,9 @@ function handOffMemory(
             (memoryTask.due || tasks.pendingManual(memoryTask.input.chatRef))
         ) {
             const { input } = memoryTask;
-            tasks.handOff(input.kind === "structuredMemory" ? input : { ...input, sources: input.sources() });
+            tasks.handOff(input.kind === "structuredMemory" ? input : { ...input, sources: input.sources() }, {
+                transfer: true,
+            });
         }
     } catch (error) {
         // Memory never fails the send it follows.

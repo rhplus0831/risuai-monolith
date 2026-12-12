@@ -764,7 +764,8 @@ export type MemoryTaskRecordAnswer =
  */
 export interface MemoryTaskService {
     openJobStatus?(input: Pick<StructuredMemoryTaskInput, "epoch" | "chatRef">): JobMemoryTaskStatus | null;
-    handOff(input: AnyMemoryTaskInput): void;
+    /** Transfer a detached input only when the caller relinquishes it. Otherwise the service snapshots it. */
+    handOff(input: AnyMemoryTaskInput, options?: { transfer?: boolean }): void;
     record(input: StructuredMemoryTaskInput, options?: { through?: string }): MemoryTaskRecordAnswer;
     rebuild(input: StructuredMemoryTaskInput): MemoryTaskRecordAnswer;
     status(chatRef: MemoryChatRef): MemoryTaskStatus | null;

@@ -160,8 +160,9 @@ the [archive](../archived-plan/README.md).
 ### Background memory task
 
 `server/src/prompt/memory/memoryTasks.ts` `createMemoryTasks` runs detached on `memoryTaskHost.ts`. After the send's
-final writes and before `done`, `handOffMemory` submits fresh input for due work or a pending manual start. The task
-persists through the [chat store](chat-store.md#server-memory-writes) and warms saved vectors. See
+final writes and before `done`, `handOffMemory` transfers its detached input for due work or a pending manual start.
+Other `handOff` callers retain their input by default and the service queues a copy. The task persists through the
+[chat store](chat-store.md#server-memory-writes) and warms saved vectors. See
 [task routes](server-generation.md#translation-and-memory-routes) and the [live-update feed](live-update-feed.md). The
 other task kind is the [Structured Memory writer](structured-memory/writer.md#the-writer-task), which also runs
 [chat rebuilds](structured-memory/rebuild.md#a-run).

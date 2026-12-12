@@ -133,6 +133,43 @@ describe("a task's chat memory connection", () => {
 });
 
 describe("a hand-off's run", () => {
+    it("reads each binding record once and uses the transferred input and task chat without copying them", async () => {
+        const t = harness();
+        const input = t.input("k1", { entries: 2 });
+        const refs = vi.spyOn(t.store, "readRefs");
+        const kinds = vi.spyOn(t.store, "readKinds");
+        const source = vi.spyOn(t.store, "readChatSource");
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        try {
+            const terminal = t.nextTerminal("k1");
+            t.service.handOff(input, { transfer: true });
+            const request = await t.provider.request(0);
+            const reads = [
+                ...refs.mock.calls.flatMap(([items]) => items.map(({ kind }) => kind.name)),
+                ...kinds.mock.calls.flatMap(([items]) => items.map(({ name }) => name)),
+            ];
+            const bindings = ["modelPresets", "personas", "presets"];
+            expect(reads.filter((name) => bindings.includes(name)).sort()).toEqual(bindings);
+            const stored = source.mock.results[0].value.data;
+            expect(clone.mock.calls.filter(([value]) => value === stored || value === input)).toHaveLength(0);
+            request.answer("Summary 1");
+            expect((await terminal).status).toMatchObject({ state: "done", done: 1 });
+        } finally {
+            clone.mockRestore();
+        }
+    });
+
+    it("keeps a separate history for callers that retain their input", async () => {
+        const t = harness();
+        const terminal = t.nextTerminal("k1");
+        const input = handOff(t, "k1", { entries: 2 });
+        input.history[0].content = "Edited after hand-off";
+        const request = await t.provider.request(0);
+        expect(t.provider.asked(request)).toContain(GREETING);
+        request.answer("Summary 1");
+        expect((await terminal).status).toMatchObject({ state: "done", done: 1 });
+    });
+
     it.each([false, true])(
         "stops saving and requesting summaries when the chat turns memory off (experimental=%s)",
         async (useExperimentalImpl) => {

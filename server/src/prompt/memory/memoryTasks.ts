@@ -794,7 +794,10 @@ export function createMemoryTasks(deps: {
         };
         try {
             return {
-                scope: loadJobScope(store, kinds, context, { binding: input.effective.fromChain ? "chain" : "send" }),
+                scope: loadJobScope(store, kinds, context, {
+                    binding: input.effective.fromChain ? "chain" : "send",
+                    bindingRecords: binding.records,
+                }),
             };
         } catch (error) {
             // A chat pinned to a character version snapshot that is gone loads no scope either: the
@@ -1044,13 +1047,12 @@ export function createMemoryTasks(deps: {
         host: MemoryHost,
         tokenizer: MemoryTokenizer,
     ) {
-        const room = structuredClone(scopeChat(scope)) as Chat;
         const outcome = await prepareHypaV3(
             host,
             input.history,
             input.currentTokens,
             input.maxContext,
-            room,
+            scopeChat(scope)!,
             tokenizer,
             { cleanup: false, responseCorrection: false },
         );
@@ -1883,8 +1885,8 @@ export function createMemoryTasks(deps: {
      * `pendingManual`, whose manual mark the queued input takes. Answers the chat's entry, or what kept
      * the input out: the pending-chat limit or the retention cap.
      */
-    const enqueue = (input: AnyMemoryTaskInput): ChatEntry | "pendingChats" | "retention" => {
-        const owned = structuredClone(input);
+    const enqueue = (input: AnyMemoryTaskInput, transfer = false): ChatEntry | "pendingChats" | "retention" => {
+        const owned = transfer ? input : structuredClone(input);
         const size = Buffer.byteLength(JSON.stringify(owned));
         const entry = entryOf(owned.chatRef);
         if (!entry.pending && queue.size >= limits.maxPendingChats) {
@@ -2007,14 +2009,14 @@ export function createMemoryTasks(deps: {
          * epoch or source generation is no longer the chat's, past the pending-chat limit, or when the
          * retention cap cannot make room.
          */
-        handOff(input: AnyMemoryTaskInput): void {
+        handOff(input: AnyMemoryTaskInput, options: { transfer?: boolean } = {}): void {
             if (closed || paused) {
                 return;
             }
             if (!inputCurrent(input)) {
                 return;
             }
-            const queued = enqueue(input);
+            const queued = enqueue(input, options.transfer);
             if (queued === "pendingChats") {
                 console.warn("[memory] hand-off dropped: too many chats are queued");
             } else if (queued === "retention") {
