@@ -253,11 +253,17 @@ describe("snapshot files", () => {
         expect(existsSync(path.join(backups, `${snapshot.id}.sqlite`))).toBe(true);
     });
 
-    it("removes the temporary file when the copy fails", async () => {
-        const { store, manager, backups } = setup();
-        store.close();
-        await expect(manager.snapshotNow()).rejects.toThrow("Resource store is closed");
+    it("removes the temporary copy after a failed rename and accepts the next snapshot", async () => {
+        const { manager, backups } = setup();
+        vi.spyOn(fs, "rename").mockImplementationOnce(async (temporary) => {
+            expect(existsSync(temporary)).toBe(true);
+            throw new Error("rename interrupted");
+        });
+        await expect(manager.snapshotNow()).rejects.toThrow("rename interrupted");
         expect(readdirSync(backups)).toEqual([]);
+        expect(manager.list()).toEqual([]);
+        const retry = await manager.snapshotNow();
+        expect(manager.list()).toEqual([retry]);
     });
 
     it("sweeps only abandoned snapshot temporary regular files on startup and stays idempotent", async () => {

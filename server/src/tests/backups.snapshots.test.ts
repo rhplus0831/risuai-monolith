@@ -532,7 +532,7 @@ describe("staged restore admission", () => {
     it.each(["size", "mtime", "inode", "hash"] as const)(
         "refuses a changed staged %s before maintenance and removes its staging",
         async (changed) => {
-            vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+            vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
             const runner = testRestoreRunner();
             const s = await defaultServer({
                 snapshotIntervalMs: 30,
@@ -567,11 +567,16 @@ describe("staged restore admission", () => {
                 await s.create("characters", "before", character("before"));
                 const snapshot = await s.context.snapshots.snapshotNow();
                 await s.create("characters", "live", character("live"));
-                // Establish the periodic snapshot's write-count baseline after the live write.
-                await s.context.snapshots.snapshotNow();
+                const tick = async () => {
+                    vi.advanceTimersByTime(30);
+                    await s.context.snapshots.exclusive(async () => {});
+                };
+                s.context.snapshots.start();
+                await tick();
                 const before = await (await s.list("characters")).json();
                 const epoch = s.epoch;
                 const backups = await listBackups(s);
+                expect(backups).toHaveLength(2);
                 let maintenance = 0;
                 s.context.snapshots.onMaintenance(async () => {
                     maintenance++;
@@ -582,11 +587,11 @@ describe("staged restore admission", () => {
                 expect(await (await s.list("characters")).json()).toEqual(before);
                 expect(await s.readEpoch()).toBe(epoch);
                 expect(maintenance).toBe(0);
-                vi.advanceTimersByTime(30);
-                await s.context.snapshots.exclusive(async () => {});
+                await tick();
                 expect(await listBackups(s)).toEqual(backups);
                 expect(readdirSync(tmpDir(s))).toEqual([]);
             } finally {
+                await s.context.snapshots.stop();
                 vi.useRealTimers();
             }
         },
