@@ -77,7 +77,6 @@
             breadcrumb: [language.storagePage.title],
             target: { menu: STORAGE_SETTINGS_MENU, sectionId: "storage.snapshots" },
             available: true,
-            score: 0,
         } satisfies SettingHit)}
 >
     {language.storagePage.snapshots.backupsLink}

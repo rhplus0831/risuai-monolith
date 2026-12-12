@@ -120,7 +120,6 @@ export interface SettingHit {
     profileId?: string;
     available: boolean;
     reason?: SettingUnavailableReason;
-    score: number;
 }
 
 /** At most 50 hits from `searchSettings`, after ranking. */
@@ -355,7 +354,6 @@ export function searchSettings(query: string, ctx: SettingContext): SettingHit[]
                     breadcrumb: idPrefix === "tab" ? breadcrumb.slice(0, -1) : [],
                     target,
                     available: true,
-                    score: LABEL_RANK + score,
                 };
             },
         });
@@ -379,7 +377,6 @@ export function searchSettings(query: string, ctx: SettingContext): SettingHit[]
                     target,
                     available,
                     ...(available ? {} : { reason: "hidden" as const }),
-                    score: LABEL_RANK + score,
                 };
             },
         });
@@ -400,7 +397,7 @@ export function searchSettings(query: string, ctx: SettingContext): SettingHit[]
         );
         const score = labelScore > 0 ? LABEL_RANK + labelScore : otherScore;
         if (score === 0) continue;
-        candidates.push({ score, build: () => itemHit(item, location, section, label, score, ctx) });
+        candidates.push({ score, build: () => itemHit(item, location, section, label, ctx) });
     }
 
     // `sort` is stable, so equal scores keep the order above.
@@ -413,7 +410,6 @@ function itemHit(
     location: SettingLocation,
     section: SettingSection | undefined,
     label: string,
-    score: number,
     ctx: SettingContext,
 ): SettingHit {
     const target: SettingTarget = { menu: location.menu };
@@ -427,7 +423,6 @@ function itemHit(
         breadcrumb: breadcrumbOf(target),
         target,
         available: true,
-        score,
     };
     let itemCtx = ctx;
     if (location.menu === MODEL_PROFILES_SETTINGS_MENU) {

@@ -36,7 +36,6 @@
             target: { menu: DEVICE_LINK_SETTINGS_MENU, sectionId: "deviceLink.remoteHost" },
             // The section's first item (the remote send switch) has no condition.
             available: true,
-            score: 0,
         } satisfies SettingHit);
     }
 </script>

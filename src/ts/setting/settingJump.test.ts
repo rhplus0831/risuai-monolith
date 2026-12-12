@@ -32,7 +32,6 @@ function hit(overrides: Partial<SettingHit> & { menu: number; tab?: string | num
         breadcrumb: [],
         target: { menu, ...(tab !== undefined ? { tab } : {}), ...(sectionId !== undefined ? { sectionId } : {}) },
         available: true,
-        score: 1,
         ...rest,
     };
 }

@@ -102,7 +102,6 @@
                 ...(location?.opener !== undefined ? { opener: location.opener } : {}),
             },
             available: true,
-            score: 0,
         } satisfies SettingHit);
         request.resolve("changeLimit");
     }

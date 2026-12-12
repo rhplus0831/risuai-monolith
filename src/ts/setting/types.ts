@@ -99,10 +99,6 @@ export interface SettingOptions {
 
     // text, textarea
     placeholder?: string;
-    hideText?: boolean; // For password-like inputs
-    secret?: boolean; // Withhold plugin key events even when the credential is visible
-    inputClassName?: string;
-    marginBottom?: boolean;
 
     // button
     onClick?: () => void | Promise<void>;
@@ -180,9 +176,6 @@ export interface SettingItem {
     /** Custom CSS classes for the main container or label */
     classes?: string;
 
-    /** Custom CSS classes for wrapper around label + input controls */
-    containerClasses?: string;
-
     /**
      * Component ID for custom components (type: 'custom')
      * Must be registered by the page through setCustomComponents
@@ -233,15 +226,5 @@ export interface SettingSection {
     badgeKey?: string;
     /** Render as a closed accordion instead of a visible region */
     collapsible?: boolean;
-    items: SettingItem[];
-}
-
-/**
- * Category definition for grouping settings; currently unused.
- */
-export interface SettingCategory {
-    id: string;
-    labelKey: string;
-    icon?: string;
     items: SettingItem[];
 }

@@ -196,7 +196,6 @@ describe("SettingsSections with a search jump", () => {
             breadcrumb: [],
             target: { menu: MENU, sectionId: "test.legacy" },
             available: true,
-            score: 1,
             ...overrides,
         });
     const expanded = (target: HTMLElement, id: string) =>

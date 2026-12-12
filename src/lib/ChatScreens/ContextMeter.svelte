@@ -970,7 +970,6 @@
             target: { menu: INTERACTION_SETTINGS_MENU, sectionId: "interaction.contextMeter" },
             // The section's first item (the on/off switch) has no condition.
             available: true,
-            score: 0,
         } satisfies SettingHit);
     }
 
