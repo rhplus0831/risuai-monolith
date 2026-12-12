@@ -25,6 +25,12 @@ function deferred<T>() {
 
 let guestWindow: { postMessage: (data: any, origin: string, ports?: MessagePort[]) => void } | null;
 let posted: Posted[];
+const fixturePorts: NodeMessagePort[] = [];
+function guestChannel() {
+    const channel = new NodeMessageChannel();
+    fixturePorts.push(channel.port1, channel.port2);
+    return channel;
+}
 let host: SandboxHost;
 let guestHtml: string;
 let changed: ReturnType<typeof vi.fn<() => void>>;
@@ -82,6 +88,8 @@ beforeEach(() => {
     posted = [];
     guestWindow = {
         postMessage(data, _origin, ports = []) {
+            // Transfer lists can also carry ArrayBuffers.
+            for (const item of ports) if (item instanceof NodeMessagePort) fixturePorts.push(item);
             posted.push({ data, ports });
         },
     };
@@ -98,9 +106,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-    host.terminate();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+    try {
+        host.terminate();
+    } finally {
+        for (const port of fixturePorts.splice(0)) port.close();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    }
 });
 
 it("keeps direct binary results and nested callback buffers in the transfer list", async () => {
@@ -423,10 +435,15 @@ describe("SandboxHost activity", () => {
         settledScript();
         const headers = deferred<string>();
         api.nativeFetch = () => headers.promise;
-        send({ type: "CALL_ROOT", reqId: "fetch", method: "nativeFetch", args: ["https://example.test/"] });
+        const reply = callHost({
+            type: "CALL_ROOT",
+            reqId: "fetch",
+            method: "nativeFetch",
+            args: ["https://example.test/"],
+        });
         expect(host.isIdle()).toBe(false);
         headers.resolve("answer");
-        await vi.waitFor(() => expect(lastPosted().data).toMatchObject({ type: "RESPONSE", reqId: "fetch" }));
+        expect(await reply).toMatchObject({ type: "RESPONSE", reqId: "fetch", result: "answer" });
         expect(host.isIdle()).toBe(true);
         expect(changed).toHaveBeenCalled();
     });
@@ -505,8 +522,7 @@ describe("SandboxHost activity", () => {
     it("is busy while a host stream bridged to the guest is open", async () => {
         settledScript();
         api.body = async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new Uint8Array([1])) }));
-        send({ type: "CALL_ROOT", reqId: "body", method: "body", args: [] });
-        await vi.waitFor(() => expect(lastPosted().data).toMatchObject({ type: "RESPONSE", reqId: "body" }));
+        await callHost({ type: "CALL_ROOT", reqId: "body", method: "body", args: [] });
         expect(lastPosted().ports).toHaveLength(1);
         expect(host.isIdle()).toBe(false);
         changed.mockClear();
@@ -520,14 +536,13 @@ describe("SandboxHost activity", () => {
         await idle.promise;
         expect(host.isIdle()).toBe(true);
         expect(changed).toHaveBeenCalled();
-        port.close();
     });
 
     it("is busy while a guest stream rebuilt for the host is open", async () => {
         settledScript();
         const wrapper = await callbackFromGuest();
         const running = wrapper();
-        const { port1, port2 } = new NodeMessageChannel();
+        const { port1, port2 } = guestChannel();
         const received: unknown[] = [];
         const pulled = deferred<void>();
         port1.on("message", (message) => {
@@ -551,14 +566,13 @@ describe("SandboxHost activity", () => {
         port1.postMessage({ done: true });
         await expect(read).resolves.toEqual({ done: true, value: undefined });
         expect(host.isIdle()).toBe(true);
-        port1.close();
     });
 
     it("rejects a callback result whose streams cannot all be rebuilt, cancelling those built", async () => {
         settledScript();
         const wrapper = await callbackFromGuest();
         const running = wrapper();
-        const { port1, port2 } = new NodeMessageChannel();
+        const { port1, port2 } = guestChannel();
         const received: unknown[] = [];
         const firstMessage = deferred<void>();
         port1.on("message", (message) => {
@@ -580,7 +594,6 @@ describe("SandboxHost activity", () => {
         expect(host.isIdle()).toBe(true);
         await firstMessage.promise;
         expect(received).toEqual([{ cancel: true }]);
-        port1.close();
     });
 
     it("is idle once terminated, after one last notification", async () => {
