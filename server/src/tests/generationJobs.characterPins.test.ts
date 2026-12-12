@@ -43,6 +43,50 @@ function pinned() {
     return { ...s, ended: ended.promise, versionId, versionKind, lore };
 }
 
+it("parses the chat metadata and pinned card once across admission and scope loading", async () => {
+    const s = pinned();
+    const running = s.run(async (job) =>
+        loadJobScope(s.store, kinds, job.context, { admission: job.takeAdmissionSnapshot?.() }),
+    );
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+        s.create();
+        const scope = await running;
+        expect(scope.db.characters[0]).toMatchObject({ name: "Old", chats: [{ characterVersionId: s.versionId }] });
+        const rows = parse.mock.results.map((result) => (result.type === "return" ? result.value : null));
+        expect({
+            metadata: rows.filter((row) => row?.characterVersionId === s.versionId && row.localLore).length,
+            snapshots: rows.filter((row) => row?.id === s.versionId && row.card?.name === "Old").length,
+        }).toEqual({ metadata: 1, snapshots: 1 });
+    } finally {
+        parse.mockRestore();
+    }
+    await s.ended;
+});
+
+it("reloads a revised pinned card before using an admission snapshot", async () => {
+    const s = pinned();
+    const record = s.store.get(s.versionKind, s.versionId)!;
+    const running = s.run(async (job) =>
+        loadJobScope(s.store, kinds, job.context, { admission: job.takeAdmissionSnapshot?.() }),
+    );
+    s.create();
+    s.store.put(s.versionKind, s.versionId, { ...(record.data as object), card: { name: "Revised" } }, record.revision);
+    expect((await running).db.characters[0].name).toBe("Revised");
+    await s.ended;
+});
+
+it("checks the chat pin again if it changed after admission", async () => {
+    const s = pinned();
+    const running = s.run(async (job) =>
+        loadJobScope(s.store, kinds, job.context, { admission: job.takeAdmissionSnapshot?.() }),
+    );
+    s.create();
+    s.store.applyChanges({ chats: [group(s.revision(), [{ op: "meta", unset: ["characterVersionId"] }])] });
+    expect((await running).db.characters[0].name).toBe("Head");
+    await s.ended;
+});
+
 it("admits a v1 lore override after the head deleted that lore entry", async () => {
     const s = pinned();
     s.store.applyChanges({
@@ -102,7 +146,7 @@ it("ends an admitted job with characterVersionGone when its snapshot disappears 
     const release = withResolvers<void>();
     const running = s.run(async (job) => {
         await release.promise;
-        loadJobScope(s.store, kinds, job.context);
+        loadJobScope(s.store, kinds, job.context, { admission: job.takeAdmissionSnapshot?.() });
     });
     const outcome = running.catch(() => {});
     const jobId = s.create();

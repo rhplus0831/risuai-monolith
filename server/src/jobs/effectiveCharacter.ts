@@ -7,7 +7,7 @@ import {
 import type { Chat, character, groupChat } from "../../../shared/database.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
+import type { ResourceStore, StoredResource } from "../data/resourceStore.ts";
 
 /**
  * The effective character of a chat: the character whose card the chat uses. A chat that names no
@@ -48,7 +48,13 @@ type OwnerLike = { chaId?: unknown; type?: unknown; versions?: unknown };
  */
 export type EffectiveCharacter<T> =
     | { character: T; versionId?: undefined; versionRevision?: undefined; missingVersionId?: undefined }
-    | { character: T; versionId: string; versionRevision: string; missingVersionId?: undefined }
+    | {
+          character: T;
+          versionId: string;
+          versionRevision: string;
+          versionData: CharacterVersion;
+          missingVersionId?: undefined;
+      }
     | { character?: undefined; versionId?: undefined; versionRevision?: undefined; missingVersionId: string };
 
 /** The snapshot `chat` names, or undefined when it follows its owner's head. */
@@ -88,13 +94,14 @@ export type CharacterKinds = { characters: ResourceKind; versions: ResourceKind 
  * The effective character of `chat` over an owner already read (`owner`, a stored record or a
  * projection shell of it). An unpinned chat and a group owner answer `owner` itself with no store
  * read. A pinned chat costs one `get` of the snapshot record, after the membership check on
- * `owner.versions`; `versionsKind` is looked at only then.
+ * `owner.versions`, unless admission supplied the same snapshot at its checked revision.
  */
 export function overlayPinnedVersion<T extends OwnerLike>(
     store: Pick<ResourceStore, "get">,
     versionsKind: ResourceKind | undefined,
     owner: T,
     chat: PinnedChat,
+    cached?: StoredResource<unknown>,
 ): EffectiveCharacter<T> {
     const versionId = pinnedVersionId(chat);
     if (versionId === undefined || owner.type === "group") {
@@ -102,7 +109,8 @@ export function overlayPinnedVersion<T extends OwnerLike>(
     }
     const listed =
         Array.isArray(owner.versions) && owner.versions.some((version: { id?: unknown }) => version?.id === versionId);
-    const record = listed && versionsKind ? store.get(versionsKind, versionId) : null;
+    const record =
+        listed && versionsKind ? (cached?.id === versionId ? cached : store.get(versionsKind, versionId)) : null;
     const version = record?.data as CharacterVersion | undefined;
     if (
         !record ||
@@ -118,6 +126,7 @@ export function overlayPinnedVersion<T extends OwnerLike>(
         character: overlayCharacterVersion(owner as never, version.card) as T,
         versionId,
         versionRevision: record.revision,
+        versionData: version,
     };
 }
 

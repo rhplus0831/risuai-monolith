@@ -3025,7 +3025,8 @@ export function createGenerationJobs(options: {
         if (refusal) {
             return { ok: false, status: 409, body: refusal };
         }
-        const meta = store.chatMeta(characterId, chatId)?.data;
+        const metadata = store.chatMeta(characterId, chatId);
+        const meta = metadata?.data;
         const effective = owner ? overlayPinnedVersion(store, characterVersionsKind(kinds), owner, meta) : null;
         if (effective?.missingVersionId !== undefined) {
             return { ok: false, status: 409, body: characterVersionGoneBody(effective.missingVersionId) };
@@ -3047,13 +3048,25 @@ export function createGenerationJobs(options: {
         // The chat at the revision the owner named (checked above): the first patch's base, and
         // the state the job's own writes advance from.
         const messageTexts = new Map<string, string>();
-        const admittedSource = store.readChatSource(characterId, chatId, messageTexts);
+        const admittedSource = store.readChatSource(characterId, chatId, messageTexts, metadata);
         const admitted =
             admittedSource.revision !== null && admittedSource.data
                 ? chatBaseline(admittedSource.revision, admittedSource.data, messageTexts)
                 : null;
         const job: Job = {
-            admission: { epoch: store.epoch(), chat: admittedSource, records: [ownerRecord, ...binding.records] },
+            admission: {
+                epoch: store.epoch(),
+                chat: admittedSource,
+                records: [ownerRecord, ...binding.records],
+                pinnedVersion:
+                    effective?.versionId === undefined
+                        ? undefined
+                        : {
+                              id: effective.versionId,
+                              revision: effective.versionRevision,
+                              data: effective.versionData,
+                          },
+            },
             id: randomUUID(),
             clientId: body.clientId,
             ownerClientId: body.clientId,

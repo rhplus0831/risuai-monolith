@@ -1443,8 +1443,20 @@ export function createResourceStore(options: {
      */
     let publishingDepth = 0;
 
-    function readChatOrMissing(characterId: string, id: string, messageTexts?: Map<string, string>): ChatRead {
-        return chatTables.readChat(characterId, id, messageTexts) ?? { characterId, id, revision: null, data: null };
+    function readChatOrMissing(
+        characterId: string,
+        id: string,
+        messageTexts?: Map<string, string>,
+        metadata?: ChatRecord | null,
+    ): ChatRead {
+        return (
+            chatTables.readChat(characterId, id, messageTexts, metadata) ?? {
+                characterId,
+                id,
+                revision: null,
+                data: null,
+            }
+        );
     }
 
     function sourceGenerationOf(characterId: string, id: string): number {
@@ -3855,15 +3867,17 @@ export function createResourceStore(options: {
          * One chat (missing: revision and data null, as in `readRefs`) with its source generation,
          * read in one synchronous call: a snapshot of the chat and the generation it belongs to.
          * A job can supply an empty map to capture the same read's message JSON by id for its patch baseline.
+         * It may hand off a detached, unchanged chatMeta read from this operation to skip rereading the metadata.
          */
         readChatSource(
             characterId: string,
             id: string,
             messageTexts?: Map<string, string>,
+            metadata?: ChatRecord | null,
         ): ChatRead & { sourceGeneration: number } {
             assertOpen();
             return {
-                ...readChatOrMissing(characterId, id, messageTexts),
+                ...readChatOrMissing(characterId, id, messageTexts, metadata),
                 sourceGeneration: sourceGenerationOf(characterId, id),
             };
         },

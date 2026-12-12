@@ -229,6 +229,7 @@ export type AdmissionSnapshot = {
     epoch: string;
     chat: ReturnType<ResourceStore["readChatSource"]>;
     records: CharacterRead[];
+    pinnedVersion?: StoredResource<unknown>;
 };
 
 /** A character read as stored, including a missing one with a null revision. */
@@ -412,11 +413,14 @@ export function loadJobScope(
         throw new GenerationRunnerError(404, "The job's chat no longer exists");
     }
     // Before the request settings below, which take the owner's name.
+    const versions = characterVersionsKind(kinds);
+    const pinned = admission?.pinnedVersion;
     const effective = overlayPinnedVersion(
         store,
-        characterVersionsKind(kinds),
+        versions,
         characters[ownerIndex],
         chatRecord.data as Chat,
+        pinned && versions && store.revisionOf(versions, pinned.id) === pinned.revision ? pinned : undefined,
     );
     if (effective.missingVersionId !== undefined) {
         throw new CharacterVersionGoneError(effective.missingVersionId);

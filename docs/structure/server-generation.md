@@ -128,10 +128,9 @@ memory step recovered from or outlived replaces no later error.
   Structured Memory settings, the notification text) from the stored record. `overlayPinnedVersion` checks that the
   owner's `versions` lists the id, the record exists, and its `characterId` is the owner; otherwise it reports the id as
   missing, and no reader falls back to the head. An unpinned chat and a group owner read the stored record alone.
-- `loadJobScope` and the display loader project the owner as its effective character before the request settings take
-  its name; a missing snapshot fails the load with `CharacterVersionGoneError` (409, code `characterVersionGone`).
-  `JobScope.characterVersion` holds the snapshot and its revision. Other characters of the projection are their stored
-  records.
+- `loadJobScope` and display overlay only the owner's card before request settings take its name. A missing snapshot
+  raises `CharacterVersionGoneError` (409 `characterVersionGone`). `JobScope.characterVersion` tracks its id and
+  revision. `loadJobScope` reuses admission's snapshot only at the same epoch, pin and revision.
 - `refreshCharacter` reads the owner again when its revision, the scope chat's pin, or the snapshot's revision changed,
   using revision lookups only. A pin change reaches a running job at that refresh, as an owner edit does: objects the
   runner kept (the send owner, a round's character, request names) stay as loaded. A snapshot found gone mid-job leaves
@@ -270,8 +269,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 
 ### Job chat and barriers
 
-- Admission seeds `sentChat` and `workingChat` at the checked revision, reusing row JSON from `readChatSource`.
-  `committed` advances `workingChat`. `jobChatEvent` rereads the chat as needed.
+- Admission seeds `sentChat` and `workingChat` with checked metadata and row JSON from `readChatSource`. `committed`
+  advances `workingChat`. `jobChatEvent` rereads as needed.
 - A socket negotiates its chat view at upgrade, and a `resync` naming one replaces it (`parseChatView`, `socketViews`):
   `chatView=full` or none takes the job chat whole, `chatView=tail` only as `chatWindow` events. An unknown view at
   upgrade is legacy and in a `resync` keeps the view; an invalid `tailFromMessageId` or unknown `omitMeta` field is

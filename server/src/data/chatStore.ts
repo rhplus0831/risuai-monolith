@@ -4677,15 +4677,24 @@ export function createChatTables(
         },
 
         /** One chat, or null when it does not exist. */
-        readChat(characterId: string, id: string, messageTexts?: Map<string, string>): ChatRecord | null {
-            const row = selectChat.get(characterId, id) as ChatRow | undefined;
-            if (!row) {
-                return null;
+        readChat(
+            characterId: string,
+            id: string,
+            messageTexts?: Map<string, string>,
+            metadata?: ChatRecord | null,
+        ): ChatRecord | null {
+            const messages = (seq: number) =>
+                (selectChatMessages.all(seq) as { data: string }[]).map((entry) =>
+                    readMessage(entry.data, messageTexts),
+                );
+            if (metadata?.characterId === characterId && metadata.id === id) {
+                const row = selectChatRevision.get(characterId, id) as Pick<ChatRow, "seq" | "revision"> | undefined;
+                if (!row) return null;
+                if (tokens.token(row.seq, row.revision) === metadata.revision)
+                    return { ...metadata, data: { ...metadata.data, message: messages(row.seq) } };
             }
-            const messages = (selectChatMessages.all(row.seq) as { data: string }[]).map((entry) =>
-                readMessage(entry.data, messageTexts),
-            );
-            return chatRecord(characterId, { ...row, id }, messages);
+            const row = selectChat.get(characterId, id) as ChatRow | undefined;
+            return row ? chatRecord(characterId, { ...row, id }, messages(row.seq)) : null;
         },
 
         /** A character's order and every chat of it, or null when the character has no order. */
