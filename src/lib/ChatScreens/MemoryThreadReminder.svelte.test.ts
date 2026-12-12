@@ -10,6 +10,7 @@ import { takeMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
 import { findChat, patchMessage, selectChat } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { authFetch } from "src/ts/storage/serverAuth";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { alertStore, hypaV3ModalOpen } from "src/ts/stores.svelte";
 import type { ContextReport } from "../../../shared/contextReport.ts";
@@ -156,6 +157,32 @@ afterEach(async () => {
     document.body.replaceChildren();
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it("closes on an older window and only anchors Still going at the restored tail", async () => {
+    render();
+    const fixture = chatWindowFixture(ref);
+    fetch.mockResolvedValueOnce(threadRead([key]));
+    await open();
+    const still = button(labels.still);
+    await fixture.page(0, 1);
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(chip()).toBeNull();
+    still.click();
+    await settle();
+    expect(sentEdits()).toEqual([]);
+
+    await fixture.page(0, 3);
+    await settle();
+    fetch.mockResolvedValueOnce(threadRead([key], "fresh"));
+    await open();
+    fetch.mockResolvedValueOnce(saved({ ...key, reminder: { from } }));
+    button(labels.still).click();
+    await settle();
+    expect(sentEdits()).toEqual([
+        { method: "POST", revision: "fresh", edit: { kind: "thread", threadId: "key", reminder: { from } } },
+    ]);
 });
 
 it("counts listed threads and reads their current titles, states and quiet turns on opening", async () => {

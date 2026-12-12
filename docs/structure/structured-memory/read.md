@@ -139,8 +139,9 @@ For the cost preview's preset lookup, see [writer State](writer.md#state).
 ### The health badge
 
 `memoryHealthStates` documents badge priority for open and pinned Structured Memory chats with memory on, including the
-open chat's preset gap threshold. `watchChatVisibility` rereads health when an observed task ends in the open chat
-because tasks leave no report. `lastRunFailed` uses the send's `writerFailing` rule and only feeds
+open chat's preset gap threshold. A detached window (`hasNewer`) keeps the observed health facts and over-cap mark but
+omits report-based signals until the tail is loaded. `watchChatVisibility` rereads health when an observed task ends in
+the open chat because tasks leave no report. `lastRunFailed` uses the send's `writerFailing` rule and only feeds
 [the meter](#the-read-path). Contents' health feeds [the writer line](panel.md#the-writer-line). See the
 [health route](records.md#the-read-routes) and its
 [measurement](../../reports/measurements/server/structured-memory-health-read-2026-11-03.md).

@@ -50,7 +50,8 @@ records and send entries, and the `recordedMessages` set it gives `writerState`.
 ### Standing list and refreshes
 
 `memoryQuietThreads` starts with the list on the carrier chosen by `newestMemoryReport`. The list is empty when the
-chat's memory is off, uses another algorithm, or has reminders turned off.
+chat's memory is off, uses another algorithm, or has reminders turned off. A detached window (`hasNewer`) hides the
+list, closes the popover and cancels its record read. Returning to the tail refreshes the records for the current list.
 
 `noteMemoryThreadEdit` suppresses a successfully edited id at once. After an accepted record read, the standing list
 also drops ids whose thread is missing, on hold, ended, or set to `"never"`, or whose `reminder.from` is at or after the

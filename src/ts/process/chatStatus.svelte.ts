@@ -25,6 +25,7 @@ import { isArchivedGroup } from "src/ts/storage/archivedGroup";
 import { characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
 import {
     chatEntry,
+    chatWindow,
     activeChatList,
     currentChatRef,
     findChat,
@@ -318,7 +319,9 @@ function newestMemoryReport(messages: readonly DeepReadonly<Message>[]): MemoryR
     return null;
 }
 
-const reportFor = (ref: ChatRef) => newestMemoryReport(findChat(ref)?.message ?? []);
+// A search or bookmark can leave the chat open on a window before the newest report.
+const tailMessages = (ref: ChatRef) => (chatWindow(ref)?.hasNewer ? undefined : findChat(ref)?.message);
+const reportFor = (ref: ChatRef) => newestMemoryReport(tailMessages(ref) ?? []);
 
 type QuietAnchor = { messageId: string | undefined; earlierReportIds: ReadonlySet<string> };
 type QuietKnowledge = {
@@ -382,7 +385,7 @@ function expireQuietObservations(ref: ChatRef, report: MemoryReport | null) {
     const knowledge = quietKnowledge.get(key);
     if (knowledge && laterReport(ref, report, knowledge.anchor)) quietKnowledge.delete(key);
     const pending = pendingQuietReads.get(key);
-    if (pending && laterReport(ref, report, pending.anchor)) cancelQuietRead(key);
+    if (pending && (chatWindow(ref)?.hasNewer || laterReport(ref, report, pending.anchor))) cancelQuietRead(key);
 }
 
 function quietReport(ref: ChatRef) {
@@ -523,7 +526,7 @@ export function memoryHealthFacts(ref: ChatRef): StructuredMemoryHealthFacts | n
  * Returns the shared derived health states (`memoryHealthState`) by status key, current even outside
  * a reactive context: the pinned chats and the open chat whose own algorithm is Structured Memory and whose
  * memory switch is on. A chat not loaded is judged from its last read facts, so its stale
- * count is partial and it knows no gap; the open chat adds its newest report's gap against its own preset's
+ * count is partial and it knows no gap. At the tail the open chat adds its newest report's gap against its own preset's
  * `gapConfirmTokens`, its writer state, and its stale exclusions. An unavailable entry contributes no
  * facts, but those report inputs and the tab's required-over-cap mark still apply and take priority.
  */
@@ -533,7 +536,7 @@ export function memoryHealthStates(): ReadonlyMap<string, MemoryHealthState> {
 
 /**
  * Starts the tab's visibility and new-follow cleanup, health reads, and quiet reminder observation.
- * Quiet records are read on a loaded chat opening, panel close, and the health page-return interval.
+ * Quiet records are read on opening or returning to a chat's tail, panel close, and the health page-return interval.
  * A visible chat discovers foreign jobs on show, page recovery, and a feed write or end naming it.
  * Reads skip locked chats and chats this tab follows or sends in. Visible lockless marks are checked
  * every `FOREIGN_JOB_RECHECK_MS`; hiding the chat or disposing stops the timer. Reads leave effects
@@ -677,7 +680,7 @@ export function watchChatVisibility(): () => void {
             const open = playground
                 ? (playgroundView ??= fromStore(PlaygroundStore)).current === 2
                 : selection.chatOpen;
-            const key = ref && open && findChat(ref) ? chatStatusKey(ref) : null;
+            const key = ref && open && tailMessages(ref) ? chatStatusKey(ref) : null;
             if (key === lastOpenKey) return;
             lastOpenKey = null;
             // A playground route can open under a layer. Read only once its transcript is shown.

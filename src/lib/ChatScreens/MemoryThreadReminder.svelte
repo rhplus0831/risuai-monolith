@@ -16,7 +16,7 @@
     import { isLocalSend, localSends } from "src/ts/process/localSends";
     import { memoryTaskAwaitingSync, memoryTaskFenced, memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
     import { editStructuredMemory, requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
-    import { currentChatRef, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatWindow, currentChatRef, findChat, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { hypaV3ModalOpen } from "src/ts/stores.svelte";
     import { isValidResourceId } from "../../../shared/resources.ts";
     import type {
@@ -46,7 +46,9 @@
 
     const quiet = $derived(memoryQuietThreads(chatRef));
     const unlisted = $derived(memoryQuietUnlisted(chatRef));
+    const detached = $derived(chatWindow(chatRef)?.hasNewer === true);
     const from = $derived.by(() => {
+        if (detached) return undefined;
         const messages = findChat(chatRef)?.message ?? [];
         for (let i = messages.length - 1; i >= 0; i--) {
             const message = messages[i];
@@ -259,7 +261,7 @@
     $effect(() => {
         const key = chatStatusKey(chatRef);
         const current = currentChatRef();
-        if ((seenChatKey !== null && seenChatKey !== key) || !current || chatStatusKey(current) !== key) {
+        if (detached || (seenChatKey !== null && seenChatKey !== key) || !current || chatStatusKey(current) !== key) {
             untrack(() => close(false));
         }
         seenChatKey = key;

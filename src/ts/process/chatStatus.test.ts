@@ -1580,6 +1580,48 @@ describe("standing quiet threads", () => {
         view(a);
     });
 
+    it("uses report health and reminders only at the tail and reads records when returning there", async () => {
+        const { chatWindowFixture } = await import("../storage/tests/chatWindowFixture");
+        const fixture = chatWindowFixture(a);
+        const listed = [{ id: "promise", turns: 17 }];
+        const context = quietReport(listed, 3);
+        context.memory!.gapTokens = 11;
+        context.memory!.coverage = "gap";
+        for (const message of fixture.stored.message) message.generationInfo = { context };
+        const reads = serveQuietReads(threadsPath, [threadRecord("promise")]);
+        await fixture.page(0, 1);
+        watch();
+        await settleHealth();
+        expect(status.memoryHealthFacts(a)).toEqual(healthy);
+        expect(status.memoryHealthStates().get(keyA)).toBeUndefined();
+        expect(status.memoryQuietThreads(a)).toEqual([]);
+        expect(status.memoryQuietUnlisted(a)).toBe(0);
+        expect(await status.readMemoryQuietThreads(a)).toEqual({ outcome: "superseded" });
+        expect(reads()).toHaveLength(0);
+
+        await fixture.page(1, 1);
+        await settleHealth();
+        expect(status.memoryHealthStates().get(keyA)).toBe("gap");
+        expect(status.memoryQuietThreads(a)).toEqual(listed);
+        expect(status.memoryQuietUnlisted(a)).toBe(2);
+        expect(reads()).toHaveLength(1);
+
+        const { answer, pending } = holdThreadRead();
+        await settleHealth();
+        const signal = reads().at(-1)?.[1]?.signal;
+        expect(signal?.aborted).toBe(false);
+        await fixture.page(0, 1);
+        await settleHealth();
+        expect(signal?.aborted).toBe(true);
+        answer(threadRound([threadRecord("promise", "done")]));
+        expect(await pending).toEqual({ outcome: "superseded" });
+        await fixture.page(1, 1);
+        await settleHealth();
+        expect(reads()).toHaveLength(3);
+        expect(status.memoryQuietThreads(a)).toEqual(listed);
+        expect(fixture.fullReads()).toBe(0);
+    });
+
     it("shows the newest valid report without a read and honors the chat's memory mode, switch and preset", async () => {
         const listed = [{ id: "promise", turns: 17 }];
         chat.patchMessage(a, "m1", { generationInfo: { context: quietReport([{ id: "older", turns: 19 }]) } });
