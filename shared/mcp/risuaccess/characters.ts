@@ -1,7 +1,11 @@
 import type { character, loreBook } from "../../database.ts";
-import { pickHashRand } from "../../hashRand.ts";
 import type { DeepReadonly } from "../../readonly.ts";
+import { assetDisplayName, lorebookName, namedEntryIndex, scriptName } from "./entries.ts";
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
+
+type ReadCharacter = DeepReadonly<Omit<character, "chats" | "chatPage">>;
+
+const defaultInfoFields = ["id", "name", "description", "greeting"] as const;
 
 const characterNotFound = (id: string): RPCToolCallContent[] => [
     {
@@ -63,7 +67,8 @@ export class CharacterHandler extends MCPToolHandler {
         id: string,
         tool: string,
         action: (name: string) => string,
-        write: (char: DeepReadonly<Omit<character, "chats" | "chatPage">>) => RPCToolCallContent[],
+        write: (char: ReadCharacter, index: number) => RPCToolCallContent[],
+        locate?: (char: ReadCharacter) => number | RPCToolCallContent[],
     ): Promise<RPCToolCallContent[]> {
         const char = this.host.getCharacter(id);
         if (!char) {
@@ -73,6 +78,8 @@ export class CharacterHandler extends MCPToolHandler {
             return notACharacter();
         }
         const chaId = char.chaId;
+        const target = locate?.(char);
+        if (Array.isArray(target)) return target;
         if (!(await this.promptAccess(tool, action(char.name)))) {
             return [
                 {
@@ -88,7 +95,8 @@ export class CharacterHandler extends MCPToolHandler {
         if (current.type === "group") {
             return notACharacter();
         }
-        return write(current);
+        const index = locate?.(current) ?? -1;
+        return Array.isArray(index) ? index : write(current, index);
     }
 
     getTools(): MCPTool[] {
@@ -98,6 +106,7 @@ export class CharacterHandler extends MCPToolHandler {
                 inputSchema: {
                     properties: {
                         fields: {
+                            default: [...defaultInfoFields],
                             description: "Specific fields to include in the result.",
                             items: {
                                 enum: [
@@ -475,7 +484,7 @@ export class CharacterHandler extends MCPToolHandler {
         return null;
     }
 
-    async getCharacterInfo(id: string, fields: string[]): Promise<RPCToolCallContent[]> {
+    async getCharacterInfo(id: string, fields: readonly string[] = defaultInfoFields): Promise<RPCToolCallContent[]> {
         const char = this.host.getCharacter(id);
         if (!char) {
             return [
@@ -556,7 +565,7 @@ export class CharacterHandler extends MCPToolHandler {
             return {
                 alwaysActive: entry.alwaysActive,
                 keys: entry.key,
-                name: entry.comment || "Unnamed " + pickHashRand(5515, entry.content),
+                name: lorebookName(entry),
             };
         });
 
@@ -587,10 +596,7 @@ export class CharacterHandler extends MCPToolHandler {
             ];
         }
 
-        const entries = (char.globalLore ?? []).filter((entry) => {
-            const displayName = entry.comment || "Unnamed " + pickHashRand(5515, entry.content);
-            return entryNames.includes(displayName);
-        });
+        const entries = (char.globalLore ?? []).filter((entry) => entryNames.includes(lorebookName(entry)));
 
         if (entries.length === 0) {
             return [
@@ -605,7 +611,7 @@ export class CharacterHandler extends MCPToolHandler {
             alwaysActive: entry.alwaysActive,
             content: entry.content,
             keys: entry.key,
-            name: entry.comment || "Unnamed " + pickHashRand(5515, entry.content),
+            name: lorebookName(entry),
         }));
 
         return [
@@ -665,12 +671,8 @@ export class CharacterHandler extends MCPToolHandler {
             id,
             "risu-set-character-lorebook",
             (charName) => `add/modify character (${charName}) global lorebook (${name})`,
-            (char) => {
+            (char, entryIndex) => {
                 const lorebook = char.globalLore ?? [];
-                const entryIndex = lorebook.findIndex((entry) => {
-                    const displayName = entry.comment || "Unnamed " + pickHashRand(5515, entry.content);
-                    return displayName === name;
-                });
                 if (entryIndex === -1) {
                     const newEntry: loreBook = {
                         bookVersion: 2,
@@ -714,6 +716,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully updated lorebook entry "${name}" for character ${char.name || char.chaId}`,
                 );
             },
+            (char) => namedEntryIndex(name, char.globalLore, lorebookName),
         );
     }
 
@@ -722,12 +725,8 @@ export class CharacterHandler extends MCPToolHandler {
             id,
             "risu-delete-character-lorebook",
             (charName) => `delete character (${charName}) global lorebook (${name})`,
-            (char) => {
+            (char, entryIndex) => {
                 const lorebook = char.globalLore ?? [];
-                const entryIndex = lorebook.findIndex((entry) => {
-                    const displayName = entry.comment || "Unnamed " + pickHashRand(5515, entry.content);
-                    return displayName === name;
-                });
                 if (entryIndex === -1) {
                     return [
                         {
@@ -743,6 +742,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully deleted lorebook entry "${name}" from character ${char.name || char.chaId}`,
                 );
             },
+            (char) => namedEntryIndex(name, char.globalLore, lorebookName),
         );
     }
 
@@ -767,7 +767,7 @@ export class CharacterHandler extends MCPToolHandler {
 
         const organized = (char.customscript || []).map((script) => {
             return {
-                comment: script.comment || "Unnamed " + pickHashRand(5515, script.in + script.out),
+                comment: scriptName(script),
                 in: script.in,
                 out: script.out,
                 type: script.type,
@@ -798,12 +798,8 @@ export class CharacterHandler extends MCPToolHandler {
             id,
             "risu-set-character-regex-scripts",
             (charName) => `add/modify character (${charName}) regex script (${name})`,
-            (char) => {
+            (char, scriptIndex) => {
                 const scripts = char.customscript ?? [];
-                const scriptIndex = scripts.findIndex((script) => {
-                    const displayName = script.comment || "Unnamed " + pickHashRand(5515, script.in + script.out);
-                    return displayName === name;
-                });
                 if (scriptIndex === -1) {
                     const newScript = {
                         comment: newName || name,
@@ -836,6 +832,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully updated regex script "${name}" for character ${char.name || char.chaId}`,
                 );
             },
+            (char) => namedEntryIndex(name, char.customscript, scriptName),
         );
     }
 
@@ -844,12 +841,8 @@ export class CharacterHandler extends MCPToolHandler {
             id,
             "risu-delete-character-regex-scripts",
             (charName) => `delete character (${charName}) regex script (${name})`,
-            (char) => {
+            (char, scriptIndex) => {
                 const scripts = char.customscript ?? [];
-                const scriptIndex = scripts.findIndex((script) => {
-                    const displayName = script.comment || "Unnamed " + pickHashRand(5515, script.in + script.out);
-                    return displayName === name;
-                });
                 if (scriptIndex === -1) {
                     return [
                         {
@@ -865,6 +858,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully deleted regex script "${name}" from character ${char.name || char.chaId}`,
                 );
             },
+            (char) => namedEntryIndex(name, char.customscript, scriptName),
         );
     }
 
@@ -888,7 +882,7 @@ export class CharacterHandler extends MCPToolHandler {
         }
 
         const assets = (char.additionalAssets || []).map((asset) => ({
-            name: asset[0] || "Unnamed " + pickHashRand(5515, asset[1] + asset[2]),
+            name: assetDisplayName(asset),
             path: asset[1],
             ext: asset[2],
         }));
@@ -906,12 +900,8 @@ export class CharacterHandler extends MCPToolHandler {
             id,
             "risu-delete-character-additional-assets",
             (charName) => `delete character (${charName}) additional asset (${assetName})`,
-            (char) => {
+            (char, assetIndex) => {
                 const assets = char.additionalAssets ?? [];
-                const assetIndex = assets.findIndex((asset) => {
-                    const displayName = asset[0] || "Unnamed " + pickHashRand(5515, asset[1] + asset[2]);
-                    return displayName === assetName;
-                });
                 if (assetIndex === -1) {
                     return [
                         {
@@ -927,6 +917,7 @@ export class CharacterHandler extends MCPToolHandler {
                     `Successfully deleted additional asset "${assetName}" from character ${char.name || char.chaId}`,
                 );
             },
+            (char) => namedEntryIndex(assetName, char.additionalAssets, assetDisplayName),
         );
     }
 

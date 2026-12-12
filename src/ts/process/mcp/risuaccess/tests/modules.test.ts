@@ -5,6 +5,8 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { RPCToolCallTextContent } from "../../mcplib";
+import { parseToggleSyntax } from "src/ts/util";
+import { RisuAccessClient } from "../client";
 import { ModuleHandler } from "../modules";
 
 //#region module mocks
@@ -74,6 +76,12 @@ const makeToolResponse = (text: unknown): RPCToolCallTextContent[] => [
 
 beforeEach(() => {
     vi.resetAllMocks();
+});
+
+test("the layout examples in the client instructions form a collapsible toggle group", () => {
+    const instructions = new RisuAccessClient().serverInfo.instructions!;
+    const examples = Array.from(instructions.matchAll(/^ +- (=.*)$/gm), (match) => match[1]);
+    expect(parseToggleSyntax(examples.join("\n")).map((row) => row.type)).toEqual(["group", "divider", "groupEnd"]);
 });
 
 test("lists installed modules with pagination", async () => {

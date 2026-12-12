@@ -1,7 +1,9 @@
-import { pickHashRand } from "../../hashRand.ts";
 import type { RisuModule } from "../../modules.ts";
 import type { DeepReadonly } from "../../readonly.ts";
+import { lorebookName, namedEntryIndex, scriptName } from "./entries.ts";
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
+
+type ReadModule = DeepReadonly<RisuModule>;
 
 const moduleNotFound = (id: string): RPCToolCallContent[] => [
     {
@@ -78,12 +80,15 @@ export class ModuleHandler extends MCPToolHandler {
         id: string,
         tool: string,
         action: (name: string) => string,
-        write: (module: DeepReadonly<RisuModule>) => RPCToolCallContent[],
+        write: (module: ReadModule, index: number) => RPCToolCallContent[],
+        locate?: (module: ReadModule) => number | RPCToolCallContent[],
     ): Promise<RPCToolCallContent[]> {
         const module = this.host.findModule(id);
         if (!module || module.mcp) {
             return moduleNotFound(id);
         }
+        const target = locate?.(module);
+        if (Array.isArray(target)) return target;
         if (!(await this.promptAccess(tool, action(module.name)))) {
             return [
                 {
@@ -96,7 +101,8 @@ export class ModuleHandler extends MCPToolHandler {
         if (!current || current.mcp) {
             return moduleNotFound(id);
         }
-        return write(current);
+        const index = locate?.(current) ?? -1;
+        return Array.isArray(index) ? index : write(current, index);
     }
 
     getTools(): MCPTool[] {
@@ -568,7 +574,7 @@ export class ModuleHandler extends MCPToolHandler {
             return {
                 alwaysActive: entry.alwaysActive,
                 keys: entry.key,
-                name: entry.comment || "Unnamed " + pickHashRand(5515, entry.content),
+                name: lorebookName(entry),
             };
         });
 
@@ -586,10 +592,7 @@ export class ModuleHandler extends MCPToolHandler {
             return moduleNotFound(id);
         }
 
-        const entries = (module.lorebook || []).filter((l) => {
-            const displayName = l.comment || "Unnamed " + pickHashRand(5515, l.content);
-            return names.includes(displayName);
-        });
+        const entries = (module.lorebook || []).filter((entry) => names.includes(lorebookName(entry)));
 
         if (entries.length === 0) {
             return [
@@ -604,7 +607,7 @@ export class ModuleHandler extends MCPToolHandler {
             alwaysActive: entry.alwaysActive,
             content: entry.content,
             keys: entry.key,
-            name: entry.comment || "Unnamed " + pickHashRand(5515, entry.content),
+            name: lorebookName(entry),
         }));
 
         return [
@@ -627,12 +630,8 @@ export class ModuleHandler extends MCPToolHandler {
             id,
             "risu-set-module-lorebook",
             (moduleName) => `add/modify module (${moduleName}) lorebook (${name})`,
-            (module) => {
+            (module, index) => {
                 const lorebook = module.lorebook ?? [];
-                const index = lorebook.findIndex((l) => {
-                    const displayName = l.comment || "Unnamed " + pickHashRand(5515, l.content);
-                    return displayName === name;
-                });
 
                 if (index === -1) {
                     const newEntry = {
@@ -677,6 +676,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully updated lorebook entry "${name}" in module ${module.name}`,
                 );
             },
+            (module) => namedEntryIndex(name, module.lorebook, lorebookName),
         );
     }
 
@@ -685,12 +685,8 @@ export class ModuleHandler extends MCPToolHandler {
             id,
             "risu-delete-module-lorebook",
             (moduleName) => `delete module (${moduleName}) lorebook (${name})`,
-            (module) => {
+            (module, index) => {
                 const lorebook = module.lorebook ?? [];
-                const index = lorebook.findIndex((l) => {
-                    const displayName = l.comment || "Unnamed " + pickHashRand(5515, l.content);
-                    return displayName === name;
-                });
 
                 if (index === -1) {
                     return [
@@ -707,6 +703,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully deleted lorebook entry "${name}" from module ${module.name}`,
                 );
             },
+            (module) => namedEntryIndex(name, module.lorebook, lorebookName),
         );
     }
 
@@ -719,7 +716,7 @@ export class ModuleHandler extends MCPToolHandler {
 
         const organized = (module.regex || []).map((script) => {
             return {
-                comment: script.comment || "Unnamed " + pickHashRand(5515, script.in + script.out),
+                comment: scriptName(script),
                 in: script.in,
                 out: script.out,
                 type: script.type,
@@ -750,12 +747,8 @@ export class ModuleHandler extends MCPToolHandler {
             id,
             "risu-set-module-regex-script",
             (moduleName) => `add/modify module (${moduleName}) regex script (${name})`,
-            (module) => {
+            (module, index) => {
                 const regex = module.regex ?? [];
-                const index = regex.findIndex((r) => {
-                    const displayName = r.comment || "Unnamed " + pickHashRand(5515, r.in + r.out);
-                    return displayName === name;
-                });
 
                 if (index === -1) {
                     const newScript = {
@@ -788,6 +781,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully updated regex script "${name}" in module ${module.name}`,
                 );
             },
+            (module) => namedEntryIndex(name, module.regex, scriptName),
         );
     }
 
@@ -796,12 +790,8 @@ export class ModuleHandler extends MCPToolHandler {
             id,
             "risu-delete-module-regex-script",
             (moduleName) => `delete module (${moduleName}) regex script (${name})`,
-            (module) => {
+            (module, index) => {
                 const regex = module.regex ?? [];
-                const index = regex.findIndex((r) => {
-                    const displayName = r.comment || "Unnamed " + pickHashRand(5515, r.in + r.out);
-                    return displayName === name;
-                });
 
                 if (index === -1) {
                     return [
@@ -818,6 +808,7 @@ export class ModuleHandler extends MCPToolHandler {
                     `Successfully deleted regex script "${name}" from module ${module.name}`,
                 );
             },
+            (module) => namedEntryIndex(name, module.regex, scriptName),
         );
     }
 

@@ -48,7 +48,7 @@ Modules are independant packages of lorebooks and scripts. Fields:
     - booleanValue=Check Me
     - selectValue=Select Me=select=opt1,opt2,opt3
     - textValue=Type Me=text
-    - =Collapsible Group=groupStart
+    - =Collapsible Group=group
     - =Optional Label=divider
     - ==groupEnd
 

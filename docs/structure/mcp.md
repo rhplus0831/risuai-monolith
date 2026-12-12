@@ -50,6 +50,9 @@
 
 - `shared/mcp/risuaccess/` holds the shared `CharacterHandler`, `ChatHandler`, `ModuleHandler`, and `createRisuAccess`.
   See `RisuAccessHost` in `shared/mcp/risuaccess/host.ts` and the handlers' `writeConfirmed` for the write contract.
+  Character and module writers use `namedEntryIndex` in `shared/mcp/risuaccess/entries.ts` to refuse ambiguous display
+  names before asking for consent. They check the current list again before writing a lorebook entry, regex script or
+  character asset.
 - `src/ts/process/mcp/risuaccess/`: the tab's side. `tabRisuAccessHostFor(chatRef)` (which character and history a
   request's call names), `tabRisuAccessHost` (no request: the Playground), `RisuAccessClient`.
 
@@ -231,6 +234,8 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
   `fs_move_file`/`fs_copy_file` refusals over a mock `FileSystemDirectoryHandle`. Subdirectory tests cover duplicate
   names and contents, files with the same name at the root, and reading a search result. Image tests cover raw base64, a
   1 MiB read, the 5 MiB limit, SVG text, file signatures and mocked PDF and raster conversion.
+- `shared/mcp/risuaccess/index.test.ts` uses a local host to test read defaults, history limits and duplicate names,
+  including a duplicate added during confirmation.
 - `risuaccess/tests/{modules,moduleWriters}.test.ts` cover `lowLevelAccess` read-only enforcement. Not tested: real OS
   directory pickers and user-granted folders, PDF rendering, and cancellation while the job channel's dynamic MCP
   registry import is pending.

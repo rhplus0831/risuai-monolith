@@ -1,5 +1,8 @@
 import { type MCPTool, MCPToolHandler, type RisuAccessHost, type RPCToolCallContent } from "./host.ts";
 
+const defaultCount = 20;
+const maximumCount = 100;
+
 /** The chat tool of RisuAccess, over a `RisuAccessHost` (the tab's mirror, or a server job's store). */
 export class ChatHandler extends MCPToolHandler {
     private readonly host: RisuAccessHost;
@@ -24,8 +27,9 @@ export class ChatHandler extends MCPToolHandler {
                         },
                         count: {
                             type: "integer",
-                            description: "The number of chat history entries to retrieve. maximum and default is 20.",
-                            default: 20,
+                            description: `Number of messages to retrieve (default ${defaultCount}, maximum ${maximumCount}).`,
+                            default: defaultCount,
+                            maximum: maximumCount,
                         },
                         offset: {
                             type: "integer",
@@ -46,7 +50,7 @@ export class ChatHandler extends MCPToolHandler {
         return null;
     }
 
-    async getChatHistory(id: string, count: number = 20, offset: number = 0): Promise<RPCToolCallContent[]> {
+    async getChatHistory(id: string, count: number = defaultCount, offset: number = 0): Promise<RPCToolCallContent[]> {
         const char = this.host.getCharacter(id);
         if (!char) {
             return [
@@ -65,7 +69,7 @@ export class ChatHandler extends MCPToolHandler {
             ];
         }
 
-        if (count > 100) count = 100;
+        if (count > maximumCount) count = maximumCount;
         if (count < 1) count = 1;
         if (offset < 0) offset = 0;
 
