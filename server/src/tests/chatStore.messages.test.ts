@@ -1497,6 +1497,49 @@ describe("persisted reply candidates", () => {
         expect(lock.holder("c", "k", "r")).toBe(token);
     });
 
+    it.each([
+        { data: "Edited", generationId: "g", restore: true },
+        { data: "Different", generationId: "g", restore: false },
+        { data: "Edited", generationId: "other", restore: false },
+    ])(
+        "restores only the journaled translation for matching rollback text and generation ($data, $generationId)",
+        ({ data, generationId, restore }) => {
+            const lock = createGenerationLock();
+            const store = createResourceStore({ file: ":memory:", kinds, guard: lock });
+            stores.push(store);
+            init(store);
+            const saved = {
+                text: "둘째",
+                sourceHash: translationSourceHash("Second"),
+                targetLanguage: "ko",
+                translatedAt: 1,
+                edited: true,
+            };
+            write(store, [
+                { op: "setTranslation", id: "r", translation: saved },
+                { op: "setText", id: "r", text: "Edited" },
+            ]);
+            const token = "owner";
+            const control = { characterId: "c", chatId: "k", messageId: "r", generationId: "g" };
+            lock.addToken(token);
+            lock.acquire(control, { token, jobId: "job", generationId: "g" });
+            const changes = (ops: ChatOp[]) => ({ chats: [group("k", store.chatRevision("c", "k"), ops)] });
+            store.applyChanges(
+                changes([
+                    { op: "setTranslation", id: "r", translation: null },
+                    { op: "begin", id: "r", generationId: "g" },
+                ]),
+                { jobToken: token, rerollAttempt: { ...control, action: "begin" } },
+            );
+            const message = { ...reply(), data, translation: { ...saved, text: "not the journal" } };
+            store.applyChanges(changes([{ op: "setMessage", message, generation: { id: "g", seq: 1, final: true } }]), {
+                jobToken: token,
+                rerollAttempt: { ...control, generationId, action: "rollback" },
+            });
+            expect(row(store).translation).toEqual(restore ? saved : undefined);
+        },
+    );
+
     it("rolls back only attempt-owned variables, preserves intervening writes even when overwritten or removed, and discards rolled-back ledger entries", () => {
         const lock = createGenerationLock();
         const store = createResourceStore({ file: ":memory:", kinds, guard: lock });

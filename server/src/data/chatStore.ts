@@ -2977,6 +2977,11 @@ export function createChatTables(
             attemptDirty = true;
             (stagedAttempts ?? attempts).set(attemptKey(characterId, chatId), attempt);
         }
+        const rollback =
+            control?.action === "rollback" &&
+            attempt &&
+            control.generationId === attempt.generationId &&
+            control.messageId === attempt.messageId;
         let finishedAttempt = false;
         /** Messages this group inserted; a new generation may begin on them without the current revision. */
         const insertedHere = new Set<string>();
@@ -3397,6 +3402,7 @@ export function createChatTables(
                     }
                     targets.push("applied");
                     let admittedGeneration = false;
+                    let rollbackReply: Message | undefined;
                     if (op.op !== "patchMessage" && op.generation) {
                         const outcome = admitGeneration(chatSeq, id, existing!, op.generation);
                         checkpoints.push(outcome);
@@ -3410,8 +3416,10 @@ export function createChatTables(
                             attempt.token === jobToken &&
                             attempt.messageId === id &&
                             attempt.generationId === op.generation.id
-                        )
+                        ) {
                             finishedAttempt = true;
+                            if (rollback && op.op === "setMessage") rollbackReply = JSON.parse(attempt.message);
+                        }
                     } else {
                         closeFence(chatSeq, id, existing!);
                     }
@@ -3422,16 +3430,18 @@ export function createChatTables(
                     if (op.op === "setMessage") {
                         // The whole row, also on a stale revision: fields the sender has not seen are
                         // replaced (`patchMessage` changes only the fields it names).
-                        // A stored translation is the `setTranslation` op's: the sent message's own (an
-                        // older copy, or none) never replaces or removes it.
+                        // Never take a translation from the incoming message. A rollback restoring the
+                        // original text also restores the journaled translation, even if a source edit
+                        // had left it stale. A new setTranslation would reject that stale hash.
                         const stored = JSON.parse(existing!.data) as Record<string, unknown>;
                         const message = JSON.parse(op.message.text) as Record<string, unknown>;
+                        const source = rollbackReply && rollbackReply.data === message.data ? rollbackReply : stored;
                         speakerChanged = memorySourceSpeaker(message) !== memorySourceSpeaker(stored);
                         rewrites = message.role !== stored.role || message.data !== stored.data || speakerChanged;
-                        if (Object.hasOwn(message, "translation") || Object.hasOwn(stored, "translation")) {
+                        if (Object.hasOwn(message, "translation") || Object.hasOwn(source, "translation")) {
                             delete message.translation;
-                            if (Object.hasOwn(stored, "translation")) {
-                                message.translation = stored.translation;
+                            if (Object.hasOwn(source, "translation")) {
+                                message.translation = source.translation;
                             }
                             text = serialize(message).text;
                         } else {
@@ -3691,12 +3701,7 @@ export function createChatTables(
             }
         }
         if (finishedAttempt && attempt) {
-            if (
-                control?.action === "rollback" &&
-                control.generationId === attempt.generationId &&
-                control.messageId === attempt.messageId &&
-                row
-            ) {
+            if (rollback && row) {
                 if (patchBase && summaryBefore === undefined)
                     summaryBefore = freshSummaryText(row.seq, row.revision, { meta: row.meta });
                 const current = JSON.parse(row.meta) as Record<string, unknown>;
@@ -3968,7 +3973,6 @@ export function createChatTables(
                             message,
                             generation: { id: generationId, seq: (row.generationSeq ?? 0) + 1, final: true },
                         },
-                        { op: "setTranslation", id: messageId, translation: message.translation ?? null },
                     ],
                 },
                 rerollAttempt: { characterId, chatId, messageId, generationId, action: "rollback" },

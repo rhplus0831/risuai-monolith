@@ -8,6 +8,7 @@ import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { loreBook } from "../../../shared/database.ts";
 import { GENERATION_KINDS } from "../../../shared/jobs.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { storedTranslation } from "../../../shared/translation/messageTranslation.ts";
 import {
     failureOf,
     GenerationJobEndedError,
@@ -575,11 +576,11 @@ describe("the write capability", () => {
 
 describe("the end of a job", () => {
     it.each([
-        { reason: "aborted", partial: "", append: false },
-        { reason: "shutdown", partial: "Partial", append: true },
+        { reason: "aborted", partial: "", append: false, editSource: true },
+        { reason: "shutdown", partial: "Partial", append: true, editSource: false },
     ])(
         "rolls back a pending in-place reroll before the forced terminal ($reason)",
-        async ({ reason, partial, append }) => {
+        async ({ reason, partial, append, editSource }) => {
             vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             const s = setup();
             const read = () => s.store.readRefs([], { chats: [{ characterId: "c", id: "k" }] }).chats[0].data!;
@@ -593,11 +594,16 @@ describe("the end of a job", () => {
                     sourceHash: translationSourceHash("Original"),
                     targetLanguage: "ko",
                     translatedAt: 1,
+                    edited: true,
                 },
             };
             chat.message[1] = { ...original, scriptstateCheckpoint: checkpointBefore };
             chat.scriptstate = { $x: "1", $shared: "initial" };
             s.store.applyChanges({ chats: [group(s.revision(), [{ op: "replace", chat }])] });
+            if (editSource) {
+                s.store.applyChanges({ chats: [group(s.revision(), [{ op: "setText", id: "r", text: "Edited" }])] });
+            }
+            const before = read().message[1];
             const entered = withResolvers<void>();
             const finish = withResolvers<void>();
             const outcome = s.run(async (job) => {
@@ -657,8 +663,15 @@ describe("the end of a job", () => {
                 await s.jobs.drain();
                 expect(s.jobs.status(started.jobId, "tab")?.terminal).toMatchObject({ type: "error", reason });
                 expect(s.owner("r")).toBeNull();
-                expect(read().message[1]).toEqual(append ? original : chat.message[1]);
+                expect(read().message[1]).toEqual(append ? original : before);
                 expect(read().scriptstate).toEqual({ $x: "1", $shared: "foreign" });
+                if (editSource) {
+                    expect(storedTranslation(read().message[1])).toBeNull();
+                    s.store.applyChanges({
+                        chats: [group(s.revision(), [{ op: "setText", id: "r", text: original.data }])],
+                    });
+                    expect(storedTranslation(read().message[1])).toBe(original.translation.text);
+                }
                 const db = new DatabaseSync(path.join(s.dir, "data", "resources.sqlite"), { readOnly: true });
                 try {
                     expect(db.prepare("SELECT generationFinal FROM messages WHERE id = 'r'").get()).toEqual({

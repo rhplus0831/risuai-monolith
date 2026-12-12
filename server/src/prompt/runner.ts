@@ -1289,7 +1289,7 @@ async function runSpeaker(arg: {
 
     /**
      * Finalize from the stored row after the metadata flush. A failed reroll restores its previous
-     * candidate in this same final write, while the store rolls back attempt-owned variables.
+     * candidate in this same final write, while the store restores its translation and attempt-owned variables.
      * Closure is remembered only after admission succeeds, so a failed write can still recover.
      */
     const finalize = (text?: string, covers: number | undefined = coverSeq) => {
@@ -1347,11 +1347,8 @@ async function runSpeaker(arg: {
         if (!rollback) message = trimCandidates(message, notice);
         generation.seq += 1;
         const gen = { id: generation.generationId, seq: generation.seq, final: true };
-        const ops: ChatOp[] = [{ op: "setMessage", message, generation: gen }];
-        if (rollback)
-            ops.push({ op: "setTranslation", id: generation.messageId, translation: message.translation ?? null });
         const outcomes = writeOwn(
-            ops,
+            [{ op: "setMessage", message, generation: gen }],
             covers !== undefined
                 ? [{ messageId: generation.messageId, generationId: generation.generationId, seq: covers }]
                 : undefined,

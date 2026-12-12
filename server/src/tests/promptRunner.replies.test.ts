@@ -1316,6 +1316,18 @@ describe("in-place reply candidates", () => {
         expect(bodies).toHaveLength(before);
     });
 
+    it("preserves a hand-edited translation after a source edit and failed reroll", async () => {
+        const translation = { ...oldTranslation, edited: true };
+        const chaId = await seed({
+            messages: [{ role: "user", chatId: "u", data: "Question." }, carrier({ translation })],
+        });
+        expect(await clientSetText(chaId, "r", "Edited reply.")).toBe(200);
+        providerState.mode = { chunks: [], delayMs: 0, status: 400 };
+        const result = await job("reroll", chaId, { rerollMessageId: "r" });
+        expect(result.terminal).toMatchObject({ type: "error", reason: "failed" });
+        expect(await storedCarrier(chaId)).toMatchObject({ data: "Edited reply.", translation });
+    });
+
     it("restores the original row on stream abort and request failure while undoing only the attempt's variables", async () => {
         for (const failure of ["abort", "request"] as const) {
             const chaId = await seed({
