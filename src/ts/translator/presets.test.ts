@@ -22,21 +22,7 @@ import {
     translatorPresetImportExtensions,
     type TranslatorPresetStateLike,
 } from "./presets";
-
-/** `value` with every `id` removed, at any depth (the preset's and its steps' are generated on decode). */
-function withoutIds(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(withoutIds);
-    }
-    if (value && typeof value === "object") {
-        return Object.fromEntries(
-            Object.entries(value)
-                .filter(([key]) => key !== "id")
-                .map(([key, inner]) => [key, withoutIds(inner)]),
-        );
-    }
-    return value;
-}
+import { withoutIds } from "./tests/presetFields";
 
 // The list's defaults and the id's validity are the server `translatorPresets` normalizer's job
 // (`server/src/tests/normalizeCollections.test.ts`); the client only selects.
@@ -72,47 +58,15 @@ describe("getCurrentTranslatorPresetFromState", () => {
 });
 
 describe("translator preset file codec", () => {
-    it("only allows .risutl files in the import picker", () => {
+    it("limits the picker to .risutl files and sanitizes the preset name for downloads", () => {
         expect(translatorPresetImportExtensions).toEqual(["risutl"]);
-    });
-
-    it("round-trips the new encrypted .risutl file payload", async () => {
-        const preset = createTranslatorPreset("My Preset", {
-            prompt: "Translate into {{slot}}.",
-            maxResponse: 256,
-        });
-
-        const encoded = await encodeTranslatorPresetFile(preset);
-        const decoded = await decodeTranslatorPresetFile(encoded);
-
-        // The shared fields round-trip as the one step; neither the preset id nor the step id does,
-        // because the decoder always assigns fresh ones.
-        expect(withoutIds(decoded)).toEqual(withoutIds(preset));
-        expect(decoded.steps).toHaveLength(1);
-        expect(typeof decoded.id).toBe("string");
-        expect(decoded.id.length).toBeGreaterThan(0);
-        expect(decoded.id).not.toBe(preset.id);
-        expect(decoded.steps[0].id).not.toBe(preset.steps[0].id);
-
-        // The `.risutl` payload carries no id. The mocks make encryption and RPack identity
-        // transforms, so the container is just compressed msgpack and the inner preset plain msgpack.
-        const container = decodeMsgpack(fflate.decompressSync(encoded)) as { preset: Uint8Array };
-        const filePreset = decodeMsgpack(new Uint8Array(container.preset)) as Record<string, unknown>;
-        expect(filePreset).toEqual({
-            name: "My Preset",
-            prompt: "Translate into {{slot}}.",
-            maxResponse: 256,
-        });
-        expect(filePreset).not.toHaveProperty("id");
-
-        expect(() => JSON.parse(new TextDecoder().decode(encoded))).toThrow();
         expect(getTranslatorPresetDownloadName("My/Translator:Preset")).toBe(
             "translator_preset_My_Translator_Preset.risutl",
         );
     });
 
-    // Version 2 holds every step. The mocks make encryption and RPack identity transforms, so a
-    // file is compressed msgpack around a plain msgpack payload, in both directions.
+    // Identity codecs allow hand-built input and direct inspection of version and shape.
+    // presetsCodec.test.ts checks the full encrypted round trips.
     const fileOf = (encoded: Uint8Array) => {
         const container = decodeMsgpack(fflate.decompressSync(encoded)) as {
             translatorPresetVersion: number;
@@ -143,61 +97,13 @@ describe("translator preset file codec", () => {
         ...overrides,
     });
 
-    it("writes version 2 for a preset version 1 would lose, with every step's fields and no id, and reads it back as the same preset under fresh ids", async () => {
-        const preset = createTranslatorPreset("Steps", {
-            steps: [
-                { name: "Draft", enabled: true, prompt: "a {{slot::content}}", maxResponse: 7, outputKey: "draft" },
-                {
-                    name: "Polish",
-                    enabled: false,
-                    prompt: "b {{slot::out::draft}}",
-                    maxResponse: 8,
-                    model: { mode: "profile", profileId: "pr-1" },
-                },
-            ],
-        });
-        const encoded = await encodeTranslatorPresetFile(preset);
-        const file = fileOf(encoded);
-        expect(file.version).toBe(2);
-        expect(file.type).toBe("translator-preset");
-        expect(file.payload).toStrictEqual({
-            name: "Steps",
-            steps: [
-                {
-                    name: "Draft",
-                    enabled: true,
-                    prompt: "a {{slot::content}}",
-                    maxResponse: 7,
-                    model: { mode: "inherit" },
-                    outputKey: "draft",
-                },
-                {
-                    name: "Polish",
-                    enabled: false,
-                    prompt: "b {{slot::out::draft}}",
-                    maxResponse: 8,
-                    model: { mode: "profile", profileId: "pr-1" },
-                },
-            ],
-        });
-        expect(JSON.stringify(file.payload)).not.toContain('"id"');
-
-        const decoded = await decodeTranslatorPresetFile(encoded);
-        expect(withoutIds(decoded)).toStrictEqual(withoutIds(preset));
-        expect(decoded.id).not.toBe(preset.id);
-        expect(decoded.steps.map((step) => step.id)).not.toContain(preset.steps[0].id);
-        expect(decoded.steps.map((step) => step.id)).not.toContain(preset.steps[1].id);
-        expect(new Set(decoded.steps.map((step) => step.id)).size).toBe(2);
-        // The profile step keeps its profile id: it runs where that profile exists, else shows as missing.
-        expect(decoded.steps[1].model).toEqual({ mode: "profile", profileId: "pr-1" });
-        // A second cycle is a fixed point on the file.
-        expect(fileOf(await encodeTranslatorPresetFile(decoded)).payload).toStrictEqual(file.payload);
-    });
-
-    it("writes version 1 only for a preset it holds without loss: one enabled step on the translate slot, without an output key, named Step 1", async () => {
+    it("writes version 1 only for one enabled default step without a profile or output key", async () => {
         const v1 = createTranslatorPreset("One", { prompt: "a", maxResponse: 7 });
-        expect(fileOf(await encodeTranslatorPresetFile(v1))).toMatchObject({
+        const bytes = await encodeTranslatorPresetFile(v1);
+        expect(() => JSON.parse(new TextDecoder().decode(bytes))).toThrow();
+        expect(fileOf(bytes)).toStrictEqual({
             version: 1,
+            type: "translator-preset",
             payload: { name: "One", prompt: "a", maxResponse: 7 },
         });
         // Each of these would lose something in version 1.
@@ -270,46 +176,35 @@ describe("translator preset file codec", () => {
         await expect(decodeTranslatorPresetFile(fileWith(2, "not a record"))).rejects.toThrow(INVALID);
     });
 
-    // Version 2 carries Send Text As-Is as an optional boolean, written only when it is on; version
-    // 1 cannot hold it, so a version 1 payload carrying it is refused.
-    it("writes sendTextAsIs: true as version 2, even for the lone default step, reads it back, and writes nothing of it when off", async () => {
-        const on = createTranslatorPreset("On", { prompt: "a", maxResponse: 7, sendTextAsIs: true });
-        const encoded = await encodeTranslatorPresetFile(on);
-        const file = fileOf(encoded);
-        expect(file.version).toBe(2);
-        expect(file.payload).toStrictEqual({
-            name: "On",
-            steps: [{ name: "Step 1", enabled: true, prompt: "a", maxResponse: 7, model: { mode: "inherit" } }],
-            sendTextAsIs: true,
-        });
-        const decoded = await decodeTranslatorPresetFile(encoded);
-        expect(decoded.sendTextAsIs).toBe(true);
-        expect(withoutIds(decoded)).toStrictEqual(withoutIds(on));
-        expect(fileOf(await encodeTranslatorPresetFile(decoded)).payload).toStrictEqual(file.payload);
+    const flags = ["sendTextAsIs", "excludeThoughts"] as const;
 
-        // Off, a stray `false` included: the version 1 file of before for the default lone step, and
-        // no key at all in a version 2 payload.
-        const off = { ...createTranslatorPreset("Off", { prompt: "a", maxResponse: 7 }), sendTextAsIs: false };
-        expect(fileOf(await encodeTranslatorPresetFile(off))).toMatchObject({
-            version: 1,
-            payload: { name: "Off", prompt: "a", maxResponse: 7 },
-        });
-        const twoOff = createTranslatorPreset("Two", { steps: [{ prompt: "a" }, { prompt: "b" }] });
-        expect(Object.hasOwn(fileOf(await encodeTranslatorPresetFile(twoOff)).payload, "sendTextAsIs")).toBe(false);
+    it.each(flags)("omits %s from files when it is false or absent", async (flag) => {
+        const one = createTranslatorPreset("Off", { prompt: "a", maxResponse: 7 });
+        const off = fileOf(await encodeTranslatorPresetFile({ ...one, [flag]: false }));
+        expect(off.version).toBe(1);
+        expect(off.payload).toStrictEqual({ name: "Off", prompt: "a", maxResponse: 7 });
+
+        const two = createTranslatorPreset("Two", { steps: [{ prompt: "a" }, { prompt: "b" }] });
+        const absent = fileOf(await encodeTranslatorPresetFile(two));
+        expect(absent.version).toBe(2);
+        expect(absent.payload).not.toHaveProperty(flag);
     });
 
-    it("reads a version 2 flag only as a boolean (false is off), refuses an own undefined, null, or other value, and refuses a version 1 payload carrying it while tolerating other extra keys", async () => {
+    it("tolerates unrelated legacy fields in version 1 and assigns a fresh id", async () => {
+        const v1 = { name: "V1", prompt: "p", maxResponse: 1 };
+        const decoded = await decodeTranslatorPresetFile(fileWith(1, { ...v1, id: "old", extra: 1 }));
+        expect(withoutIds(decoded)).toStrictEqual(withoutIds(createTranslatorPreset("V1", v1)));
+        expect(decoded.id).not.toBe("old");
+    });
+
+    it.each(flags)("accepts only boolean %s in version 2 and rejects the field in version 1", async (flag) => {
         const valid = { name: "V2", steps: [stepPayload()] };
-        expect((await decodeTranslatorPresetFile(fileWith(2, { ...valid, sendTextAsIs: true }))).sendTextAsIs).toBe(
-            true,
-        );
-        const off = await decodeTranslatorPresetFile(fileWith(2, { ...valid, sendTextAsIs: false }));
-        expect(Object.hasOwn(off, "sendTextAsIs")).toBe(false);
+        expect((await decodeTranslatorPresetFile(fileWith(2, { ...valid, [flag]: true })))[flag]).toBe(true);
+        const off = await decodeTranslatorPresetFile(fileWith(2, { ...valid, [flag]: false }));
+        expect(Object.hasOwn(off, flag)).toBe(false);
         expect(withoutIds(off)).toStrictEqual(withoutIds(createTranslatorPreset("V2", { steps: valid.steps })));
-        // msgpack keeps an own key whose value is undefined: present, so not a boolean.
-        expect(Object.hasOwn(decodeMsgpack(encodeMsgpack({ ...valid, sendTextAsIs: undefined })), "sendTextAsIs")).toBe(
-            true,
-        );
+        // Msgpack preserves an own key with value undefined, so it must pass the same type check.
+        expect(Object.hasOwn(decodeMsgpack(encodeMsgpack({ ...valid, [flag]: undefined })), flag)).toBe(true);
         const invalid: Record<string, unknown> = {
             undefined: undefined,
             null: null,
@@ -318,90 +213,14 @@ describe("translator preset file codec", () => {
             object: {},
         };
         for (const [label, value] of Object.entries(invalid)) {
-            await expect(
-                decodeTranslatorPresetFile(fileWith(2, { ...valid, sendTextAsIs: value })),
-                label,
-            ).rejects.toThrow(INVALID);
-        }
-
-        // Version 1: an id or another extra key of an older writer is tolerated; the flag is not,
-        // whatever its value (the file would otherwise import with the option silently off).
-        const v1 = { name: "V1", prompt: "p", maxResponse: 1 };
-        expect(withoutIds(await decodeTranslatorPresetFile(fileWith(1, { ...v1, id: "old", extra: 1 })))).toStrictEqual(
-            withoutIds(createTranslatorPreset("V1", v1)),
-        );
-        for (const value of [true, false, undefined, null]) {
-            await expect(
-                decodeTranslatorPresetFile(fileWith(1, { ...v1, sendTextAsIs: value })),
-                String(value),
-            ).rejects.toThrow(INVALID);
-        }
-    });
-
-    // Exclude Chain-of-Thought rides in version 2 as Send Text As-Is does, written only when on and
-    // after it; version 1 cannot hold it.
-    it("writes excludeThoughts: true as version 2, even for the lone default step, after sendTextAsIs when both are on, reads it back, and writes nothing of it when off", async () => {
-        const on = createTranslatorPreset("On", { prompt: "a", maxResponse: 7, excludeThoughts: true });
-        const encoded = await encodeTranslatorPresetFile(on);
-        const file = fileOf(encoded);
-        expect(file.version).toBe(2);
-        expect(file.payload).toStrictEqual({
-            name: "On",
-            steps: [{ name: "Step 1", enabled: true, prompt: "a", maxResponse: 7, model: { mode: "inherit" } }],
-            excludeThoughts: true,
-        });
-        const decoded = await decodeTranslatorPresetFile(encoded);
-        expect(decoded.excludeThoughts).toBe(true);
-        expect(Object.hasOwn(decoded, "sendTextAsIs")).toBe(false);
-        expect(withoutIds(decoded)).toStrictEqual(withoutIds(on));
-        expect(fileOf(await encodeTranslatorPresetFile(decoded)).payload).toStrictEqual(file.payload);
-
-        const both = createTranslatorPreset("Both", {
-            prompt: "a",
-            maxResponse: 7,
-            sendTextAsIs: true,
-            excludeThoughts: true,
-        });
-        const bothEncoded = await encodeTranslatorPresetFile(both);
-        expect(Object.keys(fileOf(bothEncoded).payload)).toEqual(["name", "steps", "sendTextAsIs", "excludeThoughts"]);
-        expect(withoutIds(await decodeTranslatorPresetFile(bothEncoded))).toStrictEqual(withoutIds(both));
-
-        // Off, a stray `false` included: the version 1 file of before for the default lone step, and
-        // no key at all in a version 2 payload.
-        const off = { ...createTranslatorPreset("Off", { prompt: "a", maxResponse: 7 }), excludeThoughts: false };
-        expect(fileOf(await encodeTranslatorPresetFile(off))).toMatchObject({
-            version: 1,
-            payload: { name: "Off", prompt: "a", maxResponse: 7 },
-        });
-        const twoOff = createTranslatorPreset("Two", { steps: [{ prompt: "a" }, { prompt: "b" }] });
-        expect(Object.hasOwn(fileOf(await encodeTranslatorPresetFile(twoOff)).payload, "excludeThoughts")).toBe(false);
-    });
-
-    it("reads a version 2 excludeThoughts only as a boolean (false is off), refuses an own undefined, null, or other value, and refuses a version 1 payload carrying it", async () => {
-        const valid = { name: "V2", steps: [stepPayload()] };
-        expect(
-            (await decodeTranslatorPresetFile(fileWith(2, { ...valid, excludeThoughts: true }))).excludeThoughts,
-        ).toBe(true);
-        const off = await decodeTranslatorPresetFile(fileWith(2, { ...valid, excludeThoughts: false }));
-        expect(Object.hasOwn(off, "excludeThoughts")).toBe(false);
-        expect(withoutIds(off)).toStrictEqual(withoutIds(createTranslatorPreset("V2", { steps: valid.steps })));
-        const invalid: Record<string, unknown> = {
-            undefined: undefined,
-            null: null,
-            number: 1,
-            string: "true",
-            object: {},
-        };
-        for (const [label, value] of Object.entries(invalid)) {
-            await expect(
-                decodeTranslatorPresetFile(fileWith(2, { ...valid, excludeThoughts: value })),
-                label,
-            ).rejects.toThrow(INVALID);
+            await expect(decodeTranslatorPresetFile(fileWith(2, { ...valid, [flag]: value })), label).rejects.toThrow(
+                INVALID,
+            );
         }
         const v1 = { name: "V1", prompt: "p", maxResponse: 1 };
         for (const value of [true, false, undefined, null]) {
             await expect(
-                decodeTranslatorPresetFile(fileWith(1, { ...v1, excludeThoughts: value })),
+                decodeTranslatorPresetFile(fileWith(1, { ...v1, [flag]: value })),
                 String(value),
             ).rejects.toThrow(INVALID);
         }

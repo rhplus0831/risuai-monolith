@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 // `decodeTranslatorPresetFile` does, to pin the on-disk contract: the container
 // `{ translatorPresetVersion: 1 | 2, type: "translator-preset", preset }` and a preset payload of
 // exactly `name`, `prompt`, and `maxResponse` (version 1, the container from before steps) or
-// exactly `name` and `steps` (version 2), never an `id`.
+// `name`, `steps`, and any enabled flags (version 2). Preset and step ids stay out of the file.
 
 // As in the browser, the `buffer` polyfill is the global `Buffer` before msgpackr loads (see
 // `src/ts/storage/tests/presetIds.test.ts`).
@@ -31,21 +31,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({ risuChatParser: vi.fn((text: str
 import { decodeRPack } from "src/ts/rpack/rpack_js.js";
 import { decryptBuffer } from "src/ts/util";
 import { createTranslatorPreset, decodeTranslatorPresetFile, encodeTranslatorPresetFile } from "./presets";
-
-/** `value` with every `id` removed, at any depth (the preset's and its step's are fresh on decode). */
-function withoutIds(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(withoutIds);
-    }
-    if (value && typeof value === "object") {
-        return Object.fromEntries(
-            Object.entries(value)
-                .filter(([key]) => key !== "id")
-                .map(([key, inner]) => [key, withoutIds(inner)]),
-        );
-    }
-    return value;
-}
+import { withoutIds } from "./tests/presetFields";
 
 /** The preset payload a `.risutl` file of `version` carries, decoded the way `decodeTranslatorPresetFile` decodes it. */
 async function decodeRisutl(bytes: Uint8Array, version: 1 | 2 = 1): Promise<Record<string, unknown>> {
@@ -78,9 +64,9 @@ describe(".risutl round trip through the real codecs", () => {
         // The one step round-trips; the preset id and the step id are fresh on decode.
         expect(withoutIds(decoded)).toStrictEqual(withoutIds(preset));
         expect(decoded.steps).toHaveLength(1);
-        expect(decoded.id).toEqual(expect.any(String));
+        expect(decoded.id).toMatch(/\S/);
         expect(decoded.id).not.toBe(preset.id);
-        expect(decoded.steps[0].id).toEqual(expect.any(String));
+        expect(decoded.steps[0].id).toMatch(/\S/);
         expect(decoded.steps[0].id).not.toBe(preset.steps[0].id);
 
         // The decoded preset exports to the same payload (the codec is a fixed point on the file).
@@ -131,9 +117,12 @@ describe(".risutl round trip through the real codecs", () => {
         const decoded = await decodeTranslatorPresetFile(bytes);
         expect(withoutIds(decoded)).toStrictEqual(withoutIds(preset));
         expect(decoded.id).not.toBe(preset.id);
-        for (const [index, step] of decoded.steps.entries()) {
-            expect(step.id).toEqual(expect.any(String));
-            expect(step.id).not.toBe(preset.steps[index].id);
+        const originalIds = preset.steps.map((step) => step.id);
+        const decodedIds = decoded.steps.map((step) => step.id);
+        expect(new Set(decodedIds).size).toBe(2);
+        for (const id of decodedIds) {
+            expect(id).toMatch(/\S/);
+            expect(originalIds).not.toContain(id);
         }
         const again = await encodeTranslatorPresetFile(decoded);
         expect(await decodeRisutl(again, 2)).toStrictEqual(payload);
@@ -215,6 +204,7 @@ describe(".risutl round trip through the real codecs", () => {
         });
         const decoded = await decodeTranslatorPresetFile(bytes);
         expect(decoded.excludeThoughts).toBe(true);
+        expect(Object.hasOwn(decoded, "sendTextAsIs")).toBe(false);
         expect(withoutIds(decoded)).toStrictEqual(withoutIds(preset));
         const again = await encodeTranslatorPresetFile(decoded);
         expect(await decodeRisutl(again, 2)).toStrictEqual(payload);
