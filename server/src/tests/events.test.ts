@@ -47,7 +47,7 @@ type Client = {
     ws: WsClient;
 };
 
-function connect(url: string, headers: Record<string, string> = {}): Client {
+function createClient(url: string, headers: Record<string, string> = {}): Client {
     const ws = new WsClient(url, { headers });
     const frames: EventFeedFrame[] = [];
     let settleOpen!: (value: "open" | number) => void;
@@ -156,7 +156,7 @@ describe("the live-update socket on the server", () => {
     }
 
     async function open(query?: string, headers: Record<string, string> = {}) {
-        const client = connect(
+        const client = createClient(
             query === undefined ? `${wsBase}?risu-auth=${await signer.jwt()}` : `${wsBase}${query}`,
             headers,
         );
@@ -1086,10 +1086,21 @@ describe("the live-update socket on the server", () => {
 });
 
 describe("createEventSockets", () => {
-    const servers: http.Server[] = [];
+    const servers: { node: http.Server; sockets: ReturnType<typeof createEventSockets> }[] = [];
+    const connected: Client[] = [];
+
+    function connect(url: string) {
+        const client = createClient(url);
+        connected.push(client);
+        return client;
+    }
+
     afterEach(async () => {
+        // HTTP shutdown leaves upgraded connections open, including when a wire assertion failed.
+        for (const client of connected.splice(0)) client.ws.terminate();
+        for (const { sockets } of servers) sockets.close();
         vi.useRealTimers();
-        for (const node of servers.splice(0)) {
+        for (const { node } of servers.splice(0)) {
             node.closeAllConnections();
             await new Promise((resolve) => node.close(resolve));
         }
@@ -1121,7 +1132,7 @@ describe("createEventSockets", () => {
                 socket.destroy();
             }
         });
-        servers.push(node);
+        servers.push({ node, sockets });
         await new Promise<void>((resolve) => node.listen(0, "127.0.0.1", resolve));
         allowListenerOrigin(node);
         const { port } = node.address() as { port: number };
@@ -1563,11 +1574,14 @@ describe("createEventSockets", () => {
     it("terminates a socket whose `send` throws and still delivers the frame to the sockets after it", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         const { feed, sockets, url } = await host(async () => true);
-        const clients = [connect(url), connect(url), connect(url)];
-        for (const client of clients) {
+        // Finish each upgrade in order so the first send targets a known client.
+        const clients: Client[] = [];
+        for (let i = 0; i < 3; i++) {
+            const client = connect(url);
+            clients.push(client);
             expect(await client.opened).toBe("open");
+            await frameAt(client, 0);
         }
-        await waitFor(() => clients.every((client) => client.frames.length > 0));
         // Server sockets share the client class: the fan-out's first `send` (the first socket to
         // connect) throws, the others go through.
         const send = vi.spyOn(WsClient.prototype, "send").mockImplementationOnce(() => {
@@ -1579,9 +1593,9 @@ describe("createEventSockets", () => {
             send.mockRestore();
         }
         const [failed, ...others] = clients;
-        await waitFor(() => others.every((client) => client.frames.length > 1));
         for (const client of others) {
-            expect(client.frames[1]).toEqual({ type: "epoch", epoch: "F" });
+            await delivered(client);
+            expect(client.frames.slice(1)).toEqual([{ type: "epoch", epoch: "F" }]);
         }
         expect(await failed.closed).toBe(1006);
         expect(failed.frames).toEqual([
@@ -1688,38 +1702,27 @@ describe("createEventSockets", () => {
     it("sends an accepted feed frame larger than 64 KiB as one complete JSON message", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         const { feed, ws, cleanup } = await mockFeed(null);
+        const resources = ["a", "b"].map((id, index) => ({
+            kind: "notes",
+            id,
+            revision: `E:${index + 1}:2`,
+            patch: { baseRevision: `E:${index + 1}:1`, set: { text: "x".repeat(32 * 1024) }, remove: [] },
+        }));
         const frame: ChangeFeedEvent = {
             type: "change",
             epoch: "E",
-            changes: {
-                resources: [
-                    {
-                        kind: "notes",
-                        id: "n",
-                        revision: "r2",
-                        patch: { baseRevision: "r1", set: { text: "€한😀" }, remove: [] },
-                    },
-                ],
-                chats: [],
-                chatOrders: [],
-            },
+            changes: { resources, chats: [], chatOrders: [] },
         };
         const text = JSON.stringify(frame);
-        const byteLength = Buffer.byteLength;
-        // Control the measured size and transport, keeping real publication and serialization.
-        // This crosses the chunking threshold while remaining below socket admission, without a large allocation.
-        const measured = vi
-            .spyOn(Buffer, "byteLength")
-            .mockImplementation((data, encoding) => (data === text ? 64 * 1024 + 1 : byteLength(data, encoding)));
         try {
+            for (const { patch } of resources) expect(Buffer.byteLength(JSON.stringify(patch))).toBeLessThan(64 * 1024);
+            expect(Buffer.byteLength(text)).toBeGreaterThan(64 * 1024);
             feed.publish(frame);
-
-            expect(ws.send.mock.calls.map(([sent]) => sent)).toEqual([text]);
-            expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual(frame);
+            expect(ws.send).toHaveBeenCalledTimes(1);
+            expect(ws.send.mock.calls[0][0]).toBe(text);
             expect(ws.terminate).not.toHaveBeenCalled();
             expect(ws.readyState).toBe(WsClient.OPEN);
         } finally {
-            measured.mockRestore();
             cleanup();
         }
     });
@@ -1857,12 +1860,11 @@ describe("createEventSockets", () => {
     });
 
     it("pings every 15 s, publishes `epoch` frames, and forgets a closed socket and its timer", async () => {
-        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        vi.useFakeTimers({ now: 0, toFake: ["Date", "setInterval", "clearInterval"] });
         const { feed, sockets, url } = await host(async () => true);
         const client = connect(url);
         expect(await client.opened).toBe("open");
-        await waitFor(() => client.frames.length > 0);
-        expect(client.frames[0]).toEqual({
+        expect(await frameAt(client, 0)).toEqual({
             type: "hello",
             rerollInPlace: true,
             epoch: "E",
@@ -1871,11 +1873,14 @@ describe("createEventSockets", () => {
             clients: [],
         });
         vi.advanceTimersByTime(15_000);
-        await waitFor(() => client.frames.length > 1);
-        expect(client.frames[1]).toMatchObject({ type: "ping", ts: expect.any(Number) });
         feed.publish({ type: "epoch", epoch: "F" });
-        await waitFor(() => client.frames.length > 2);
-        expect(client.frames[2]).toEqual({ type: "epoch", epoch: "F" });
+        vi.advanceTimersByTime(15_000);
+        await delivered(client);
+        expect(client.frames.slice(1)).toEqual([
+            { type: "ping", ts: 15_000 },
+            { type: "epoch", epoch: "F" },
+            { type: "ping", ts: 30_000 },
+        ]);
         client.ws.close();
         await client.closed;
         await waitFor(() => vi.getTimerCount() === 0);
@@ -1883,12 +1888,13 @@ describe("createEventSockets", () => {
     });
 
     it("a frame published while another is being sent reaches every socket after it, as its own `memoryTask` frame", async () => {
-        const { feed, sockets, url } = await host(async () => true);
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const { feed, url } = await host(async () => true);
         const clients = [connect(url), connect(url)];
         for (const client of clients) {
             expect(await client.opened).toBe("open");
+            await frameAt(client, 0);
         }
-        await waitFor(() => clients.every((client) => client.frames.length > 0));
         const nested = {
             type: "memoryTask",
             epoch: "E",
@@ -1908,14 +1914,10 @@ describe("createEventSockets", () => {
         } finally {
             send.mockRestore();
         }
-        await waitFor(() => clients.every((client) => client.frames.length > 2));
         for (const client of clients) {
+            await delivered(client);
             expect(client.frames.slice(1)).toEqual([{ type: "epoch", epoch: "F" }, nested]);
         }
-        for (const client of clients) {
-            client.ws.terminate();
-        }
-        sockets.close();
     });
 
     it("omits a failed digest while keeping the hello snapshots and the socket usable", async () => {
