@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // Test the real server gate and the lightweight data entry. Starting the app and reading
 // storage are the boundaries. Neither side should have to wait for the other's result.
@@ -28,9 +28,18 @@ vi.mock("./ts/alert", () => {
     throw new Error("Boot data must not import the UI");
 });
 
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+        resolve = done;
+    });
+    return { promise, resolve };
+}
+
 beforeEach(() => {
     vi.resetModules();
-    vi.clearAllMocks();
+    read.mockReset();
+    start.mockReset();
     order.length = 0;
     vi.stubGlobal("__NODE__", true);
 });
@@ -42,32 +51,41 @@ afterEach(() => {
 
 describe("boot", () => {
     it("starts recorders before loading either branch and mounts while the snapshot is pending", async () => {
-        let finish!: () => void;
-        const pending = new Promise<void>((resolve) => {
-            finish = resolve;
-        });
+        const pending = deferred();
+        onTestFinished(pending.resolve);
         // Neither branch has finished when we check the call counts.
-        start.mockReturnValueOnce(pending);
-        read.mockReturnValueOnce(pending);
+        start.mockReturnValueOnce(pending.promise);
+        read.mockReturnValueOnce(pending.promise);
         await import("./main");
         await vi.dynamicImportSettled();
         expect(order.slice(0, 4)).toEqual(["collector module", "collector start", "log start", "meter start"]);
         expect(order.slice(4).sort()).toEqual(["data module", "startApp module"]);
         expect(read).toHaveBeenCalledOnce();
         expect(start).toHaveBeenCalledExactlyOnceWith(expect.any(Promise));
-        finish();
+        pending.resolve();
         await start.mock.calls[0][0];
     });
 
-    it("requests the app module independently of the boot module", async () => {
-        vi.doMock("./boot", () => ({ boot: () => new Promise<never>(() => {}) }));
-        try {
-            await import("./main");
+    it("starts the app while the boot module is still loading", async () => {
+        const loading = deferred();
+        const release = deferred();
+        const mounted = deferred();
+        vi.doMock("./boot", async () => {
+            loading.resolve();
+            await release.promise;
+            return { boot: read };
+        });
+        start.mockImplementationOnce(() => mounted.resolve());
+        onTestFinished(async () => {
+            release.resolve();
             await vi.dynamicImportSettled();
-            expect(start).toHaveBeenCalledOnce();
-        } finally {
             vi.doUnmock("./boot");
-        }
+        });
+
+        await import("./main");
+        await Promise.all([loading.promise, mounted.promise]);
+        expect(start).toHaveBeenCalledExactlyOnceWith(expect.any(Promise));
+        expect(read).not.toHaveBeenCalled();
     });
 
     it("loads neither branch and starts no recorder on a static page", async () => {
