@@ -81,6 +81,20 @@ type Decoded = { vector: CachedVector; bytes: number; usedAt: number };
 const KIND_FLOAT32 = 0;
 const KIND_FLOAT64 = 1;
 
+/** SQLite returns a separate buffer per blob. Copy only if the view spans part of a buffer. */
+function decodeVector(kind: number, bytes: Uint8Array): CachedVector {
+    const buffer =
+        bytes.byteLength === bytes.buffer.byteLength
+            ? bytes.buffer
+            : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    if (kind === KIND_FLOAT32) return new Float32Array(buffer);
+    // Keep API answers as plain arrays. Fill the final size directly without iterating via Array.from.
+    const values = new Float64Array(buffer);
+    const vector = new Array<number>(values.length);
+    for (let i = 0; i < values.length; i++) vector[i] = values[i];
+    return vector;
+}
+
 /** A row's key: the SHA-256 of the client's cache key, read as UTF-16. */
 export function vectorCacheKey(key: string): string {
     // UTF-16, not UTF-8: two different lone surrogates must not become the same replacement character.
@@ -315,14 +329,7 @@ export function createVectorCache(options: {
                 for (const row of rows) {
                     try {
                         const bytes = row.vector as Uint8Array;
-                        const buffer = bytes.buffer.slice(
-                            bytes.byteOffset,
-                            bytes.byteOffset + bytes.byteLength,
-                        ) as ArrayBuffer;
-                        const vector =
-                            Number(row.kind) === KIND_FLOAT32
-                                ? new Float32Array(buffer)
-                                : Array.from(new Float64Array(buffer));
+                        const vector = decodeVector(Number(row.kind), bytes);
                         hit(String(row.key), { vector, bytes: bytes.byteLength, usedAt: Number(row.used_at) });
                     } catch (error) {
                         warn(error);
@@ -415,7 +422,7 @@ export function createVectorCache(options: {
                 for (const hash of removed) forget(hash);
                 if (insertedAt !== undefined) {
                     remember(hashed, {
-                        vector: typed instanceof Float32Array ? typed.slice() : Array.from(typed),
+                        vector: vector.slice(),
                         bytes: bytes.byteLength,
                         usedAt: insertedAt,
                     });

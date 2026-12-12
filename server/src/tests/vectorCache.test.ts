@@ -167,6 +167,35 @@ describe("the rows", () => {
         expect(cache.stats()).toEqual({ bytes: 16, rows: 1 });
     });
 
+    it("reads API vectors directly from SQLite blobs and reuses the decoded numbers", () => {
+        const file = tempFile();
+        const seed = open({ file });
+        const keys = ["a", "b", "c"];
+        const original = [1 + 2 ** -40, -0, Math.PI];
+        const input = original.slice();
+        const copies = vi.spyOn(ArrayBuffer.prototype, "slice");
+        const conversions = vi.spyOn(Array, "from");
+        try {
+            for (const key of keys) seed.set(key, input, seed.generation());
+            input[0] = -1;
+            const resident = seed.getMany(keys);
+            seed.close();
+            const cache = open({ file });
+            const cold = cache.getMany(keys);
+            cold[0]![0] = -2;
+            const warm = cache.getMany(keys);
+            const blobCopies = copies.mock.calls.length;
+            const arrayConversions = conversions.mock.calls.filter(([source]) => source instanceof Float64Array).length;
+            expect({ blobCopies, arrayConversions }).toEqual({ blobCopies: 0, arrayConversions: 0 });
+            expect(resident).toEqual(keys.map(() => original));
+            expect(cold).toEqual([[-2, -0, Math.PI], original, original]);
+            expect(warm).toEqual(resident);
+        } finally {
+            copies.mockRestore();
+            conversions.mockRestore();
+        }
+    });
+
     it("accounts an overwrite once, skips an empty or oversize vector, and misses an unknown key", () => {
         const cache = open();
         cache.set("k", [1, 2], cache.generation());
