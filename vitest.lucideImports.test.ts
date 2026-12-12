@@ -1,7 +1,7 @@
-// @vitest-environment node
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { mount, unmount } from "svelte";
+import { describe, expect, it, vi } from "vitest";
 import { lucideIconFiles, rewriteLucideImports } from "./vitest.lucideImports";
 
 /**
@@ -11,6 +11,10 @@ import { lucideIconFiles, rewriteLucideImports } from "./vitest.lucideImports";
  */
 const files = lucideIconFiles();
 
+vi.mock("@lucide/svelte", () => {
+    throw new Error("Vitest loaded the Lucide barrel instead of individual icons");
+});
+
 function sourceFiles(dir: string): string[] {
     return readdirSync(dir, { withFileTypes: true, recursive: true })
         .filter((entry) => entry.isFile() && /\.(svelte|[cm]?[jt]s)$/.test(entry.name))
@@ -18,6 +22,14 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe("the lucide import rewrite", () => {
+    it("mounts a Svelte icon through the Vitest plugins without loading the barrel", async ({ onTestFinished }) => {
+        const { default: Alert } = await import("./src/lib/UI/GUI/Alert.svelte");
+        const target = document.createElement("div");
+        const alert = mount(Alert, { target, props: { showIcon: true } });
+        onTestFinished(() => unmount(alert));
+        expect(target.querySelector("svg")).not.toBeNull();
+    });
+
     it("maps the icons, their Lucide/Icon aliases, and the deprecated aliases to the icon files", () => {
         expect(files.get("X")).toBe("x");
         expect(files.get("LucideX")).toBe("x");
