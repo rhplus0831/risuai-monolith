@@ -455,7 +455,7 @@ export function createServerContext(options: {
         },
         cursor: () => resources.cursor(),
         build: () => formatBuildId(readServerBuildInfo(options.rootDir, readCheckoutBuild)),
-        authorize: auth.isAuthorizedToken,
+        authorize: auth.authorizeFeed,
         // The services are built below; a socket connects only once the context exists.
         streaming: () => generationJobs.streamingSnapshot(),
         handoffs: () => generationJobs.handoffSnapshot(),

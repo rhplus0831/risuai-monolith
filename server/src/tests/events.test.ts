@@ -565,6 +565,29 @@ describe("the live-update socket on the server", () => {
         expect(server.context.eventSockets.size()).toBe(2);
     });
 
+    it("retires a feed and its presence at the verified deadline and accepts a fresh connection", async () => {
+        await listen();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        vi.setSystemTime(new Date("2026-11-10T12:00:00Z"));
+        const exp = Date.now() / 1000 + 2;
+        const client = await open("", { "risu-auth": await signer.jwt({ exp }) });
+        const observer = await open();
+        await Promise.all([frameAt(client, 0), frameAt(observer, 0)]);
+        const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
+        client.ws.send(JSON.stringify({ type: "register", ...desk }));
+        expect(await frameAt(observer, 1)).toEqual({ type: "clients", clients: [desk] });
+
+        const sockets = server.context.eventSockets;
+        vi.advanceTimersByTime(1_999);
+        expect(sockets.isHost("desk")).toBe(true);
+        vi.advanceTimersByTime(1);
+        expect(sockets.size()).toBe(1);
+        expect(sockets.isHost("desk")).toBe(false);
+        expect(await frameAt(observer, 2)).toEqual({ type: "clients", clients: [] });
+        expect(await client.closed).toBe(1000);
+        expect(await frameAt(await open(), 0)).toMatchObject({ type: "hello", clients: [] });
+    });
+
     it("keeps reconnect digests stable until a commit while sampling live hello presence", async () => {
         vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         await listen({ resourceKinds: digestKinds });
@@ -990,7 +1013,7 @@ describe("createEventSockets", () => {
         const sockets = createEventSockets({
             feed,
             epoch: () => "E",
-            authorize,
+            authorize: async (token) => ((await authorize(token)) ? { expiresAt: null } : false),
             streaming: () => [],
             memoryTasks,
             digest,
@@ -1412,7 +1435,7 @@ describe("createEventSockets", () => {
         const sockets = createEventSockets({
             feed: createChangeFeed(),
             epoch: () => "E",
-            authorize: async () => true,
+            authorize: async () => ({ expiresAt: null }),
             streaming: () => [],
             memoryTasks: () => [],
         });
@@ -1474,13 +1497,14 @@ describe("createEventSockets", () => {
         sockets.close();
     });
 
-    it("sends an accepted feed frame larger than 64 KiB as one complete JSON message", async () => {
-        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    async function mockFeed(expiresAt: number | null) {
         const feed = createChangeFeed();
+        const onRegister = vi.fn();
         const sockets = createEventSockets({
             feed,
             epoch: () => "E",
-            authorize: async () => true,
+            authorize: async () => ({ expiresAt }),
+            onRegister,
             streaming: () => [],
             memoryTasks: () => [],
         });
@@ -1508,6 +1532,60 @@ describe("createEventSockets", () => {
                 callback(ws as unknown as WsClient, req);
                 attached.resolve();
             });
+        try {
+            expect(
+                sockets.handleUpgrade(
+                    { url: "/api/events/ws?risu-auth=t", headers: {} } as http.IncomingMessage,
+                    transport,
+                    Buffer.alloc(0),
+                ),
+            ).toBe(true);
+            await attached.promise;
+            ws.send.mockClear();
+        } finally {
+            upgrade.mockRestore();
+        }
+        const cleanup = () => {
+            sockets.close();
+            transport.destroy();
+        };
+        return { ws, sockets, feed, onRegister, cleanup };
+    }
+
+    it("checks the deadline even when a busy event loop delays the timer", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        const deadline = Date.now() + 1_000;
+        const { ws, sockets, feed, onRegister, cleanup } = await mockFeed(deadline);
+        const register = JSON.stringify({
+            type: "register",
+            clientId: "desk",
+            name: "Desk",
+            worker: false,
+            host: true,
+        });
+        try {
+            ws.emit("message", register, false);
+            expect(sockets.isHost("desk")).toBe(true);
+            ws.send.mockClear();
+
+            vi.setSystemTime(deadline);
+            const frame = { type: "epoch", epoch: "F" } satisfies ChangeFeedEvent;
+            feed.publish(frame);
+            ws.emit("message", register, false);
+            expect(sockets.isHost("desk")).toBe(false);
+            expect(sockets.clientName("desk")).toBeUndefined();
+            expect(sockets.sendToClient("desk", frame)).toBe(false);
+            expect(onRegister).toHaveBeenCalledTimes(1);
+            expect(ws.send).not.toHaveBeenCalled();
+        } finally {
+            cleanup();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("sends an accepted feed frame larger than 64 KiB as one complete JSON message", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const { feed, ws, cleanup } = await mockFeed(null);
         const frame: ChangeFeedEvent = {
             type: "change",
             epoch: "E",
@@ -1532,16 +1610,6 @@ describe("createEventSockets", () => {
             .spyOn(Buffer, "byteLength")
             .mockImplementation((data, encoding) => (data === text ? 64 * 1024 + 1 : byteLength(data, encoding)));
         try {
-            expect(
-                sockets.handleUpgrade(
-                    { url: "/api/events/ws?risu-auth=t", headers: {} } as http.IncomingMessage,
-                    transport,
-                    Buffer.alloc(0),
-                ),
-            ).toBe(true);
-            await attached.promise;
-            ws.send.mockClear();
-
             feed.publish(frame);
 
             expect(ws.send.mock.calls.map(([sent]) => sent)).toEqual([text]);
@@ -1550,9 +1618,7 @@ describe("createEventSockets", () => {
             expect(ws.readyState).toBe(WsClient.OPEN);
         } finally {
             measured.mockRestore();
-            upgrade.mockRestore();
-            sockets.close();
-            transport.destroy();
+            cleanup();
         }
     });
 

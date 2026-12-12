@@ -30,7 +30,8 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 /**
  * The live-update socket (`/api/events/ws`): every committed change the resource store
  * publishes goes to every connected client as refs and revisions (`shared/events.ts`). The handshake
- * needs a JWT (`risu-auth` query or header), never the raw password. Optional `proto` is a finite
+ * needs a JWT (`risu-auth` query or header), never the raw password. At expiry the socket loses its
+ * presence and closes so the tab reconnects with fresh authorization. Optional `proto` is a finite
  * non-negative integer recorded per socket and logged without content (absent or invalid: none);
  * the number never changes admission or behavior. On connect the socket sends
  * `hello` with the epoch, current generation locks (`streaming`), and every chat's memory task
@@ -58,7 +59,8 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 export function createEventSockets(options: {
     feed: ChangeFeed;
     epoch: () => string;
-    authorize: (token: string | undefined) => Promise<boolean>;
+    /** Absolute deadline in milliseconds, or null for the loopback bypass. */
+    authorize: (token: string | undefined) => Promise<{ expiresAt: number | null } | false>;
     /** Every chat's current generation locks, for `hello`, read synchronously. */
     streaming: () => ChatStreamingSnapshot[];
     /** Every chat's memory task status, for `hello`. */
@@ -78,11 +80,17 @@ export function createEventSockets(options: {
 }) {
     const { feed, epoch, authorize, streaming, memoryTasks, digest } = options;
     const wsServer = new WebSocketServer({ noServer: true, maxPayload: 4096 });
-    const sockets = new Set<WebSocket>();
+    const sockets = new Map<WebSocket, { expiresAt: number | null; drop: () => void }>();
     const protocols = new WeakMap<WebSocket, number | null>();
     const registrations = new Map<WebSocket, FeedClient>();
     let clients: FeedClient[] = [];
     let closed = false;
+
+    // Socket callbacks can run before a due timer, including after a process suspension.
+    function active(ws: WebSocket): boolean {
+        const entry = sockets.get(ws);
+        return !!entry && (entry.expiresAt === null || Date.now() < entry.expiresAt);
+    }
 
     /**
      * Sends a frame's text, or terminates the socket instead of queuing it when its `bufferedAmount`
@@ -91,7 +99,7 @@ export function createEventSockets(options: {
      * `bufferedAmount` is compared.
      */
     function send(ws: WebSocket, text: string, bytes = 0) {
-        if (ws.readyState !== ws.OPEN) {
+        if (ws.readyState !== ws.OPEN || !active(ws)) {
             return;
         }
         if (ws.bufferedAmount + bytes > MAX_BUFFERED_BYTES) {
@@ -148,7 +156,7 @@ export function createEventSockets(options: {
             while (outgoing.length > 0) {
                 const text = outgoing.shift()!;
                 const bytes = Buffer.byteLength(text);
-                for (const ws of sockets) {
+                for (const ws of sockets.keys()) {
                     send(ws, text, bytes);
                 }
             }
@@ -158,35 +166,44 @@ export function createEventSockets(options: {
     }
     const unsubscribe = feed.subscribe((event: ChangeFeedEvent) => broadcast(JSON.stringify(frameOf(event))));
 
-    function publishClients() {
+    function currentClients() {
         const newest = new Map<string, FeedClient>();
-        for (const client of [...registrations.values()].reverse()) {
+        for (const [ws, client] of [...registrations].reverse()) {
+            if (!active(ws)) continue;
             if (!newest.has(client.clientId)) newest.set(client.clientId, client);
             if (newest.size === MAX_FEED_CLIENTS) break;
         }
-        const next = [...newest.values()];
+        return [...newest.values()];
+    }
+
+    function publishClients() {
+        const next = currentClients();
         if (JSON.stringify(next) === JSON.stringify(clients)) return;
         clients = next;
         broadcast(JSON.stringify({ type: "clients", clients } satisfies EventFeedFrame));
     }
 
     function newestRegistration(clientId: string): [WebSocket, FeedClient] | undefined {
-        return [...registrations.entries()].reverse().find(([, client]) => client.clientId === clientId);
+        return [...registrations.entries()]
+            .reverse()
+            .find(([ws, client]) => client.clientId === clientId && active(ws));
     }
 
-    function attach(ws: WebSocket, proto: number | null) {
+    function attach(ws: WebSocket, proto: number | null, expiresAt: number | null) {
         protocols.set(ws, proto);
         console.debug(`[Live-update socket] proto=${proto ?? "none"}`);
         let ping: ReturnType<typeof setInterval> | undefined;
+        let expiry: ReturnType<typeof setTimeout> | undefined;
         const drop = () => {
             clearInterval(ping);
+            clearTimeout(expiry);
             sockets.delete(ws);
-            if (registrations.delete(ws)) publishClients();
+            if (registrations.delete(ws) && !closed) publishClients();
         };
         ws.on("close", drop);
         ws.on("error", drop);
         ws.on("message", (data, binary) => {
-            if (binary || !sockets.has(ws)) return;
+            if (binary || !active(ws)) return;
             let message: unknown;
             try {
                 message = JSON.parse(data.toString());
@@ -213,7 +230,7 @@ export function createEventSockets(options: {
             registrations.set(ws, client);
             publishClients();
             try {
-                options.onRegister?.(client);
+                if (active(ws)) options.onRegister?.(client);
             } catch (error) {
                 console.error(
                     "[Live updates] registration callback failed:",
@@ -229,7 +246,7 @@ export function createEventSockets(options: {
                 epoch: epoch(),
                 streaming: streaming(),
                 memoryTasks: memoryTasks(),
-                clients,
+                clients: currentClients(),
                 ...(options.handoffs ? { handoffs: options.handoffs() } : {}),
                 ...(options.generations ? { generations: options.generations() } : {}),
             };
@@ -263,7 +280,19 @@ export function createEventSockets(options: {
             ws.close(1011);
             return;
         }
-        sockets.add(ws);
+        if (expiresAt !== null) {
+            // Sampling hello can take the connection past its verified deadline.
+            const remaining = expiresAt - Date.now();
+            if (remaining <= 0) {
+                ws.close(1000);
+                return;
+            }
+            expiry = setTimeout(() => {
+                drop();
+                ws.close(1000);
+            }, Math.ceil(remaining));
+        }
+        sockets.set(ws, { expiresAt, drop });
         // Admitted on the queued bytes alone: the hello's snapshots are not bounded, and a hello that
         // could never be admitted would have its client reconnect forever.
         send(ws, hello);
@@ -294,7 +323,7 @@ export function createEventSockets(options: {
                     url.searchParams.get("risu-auth") || (Array.isArray(headerAuth) ? headerAuth[0] : headerAuth);
                 const authorized = await authorize(token);
                 if (socket.destroyed) return;
-                if (!authorized) {
+                if (!authorized || (authorized.expiresAt !== null && authorized.expiresAt <= Date.now())) {
                     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
                     socket.destroy();
                     return;
@@ -313,7 +342,7 @@ export function createEventSockets(options: {
                         ws.close(1001);
                         return;
                     }
-                    attach(ws, proto);
+                    attach(ws, proto, authorized.expiresAt);
                 });
             } catch {
                 if (socket.destroyed) return;
@@ -360,7 +389,8 @@ export function createEventSockets(options: {
             }
             closed = true;
             unsubscribe();
-            for (const ws of sockets) {
+            for (const [ws, entry] of sockets) {
+                entry.drop();
                 ws.close(1001);
             }
             sockets.clear();

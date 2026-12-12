@@ -46,6 +46,8 @@ const PASSWORD_KEY = "auth:password";
 const MAX_JWT_FUTURE_SECONDS = 24 * 60 * 60;
 
 type JwtFailure = "no_header" | "expired" | "unknown_key" | "unsupported_alg" | "invalid_signature";
+/** Verified absolute expiry in milliseconds. Only the loopback bypass has no deadline. */
+type Authorization = { expiresAt: number | null };
 
 /**
  * Every failed JWT check is a 400 with one of these errors; a malformed token (including a missing,
@@ -157,9 +159,9 @@ export function createAuthStore(
     }
     let knownPublicKeysHashes = readKnownPublicKeys(knownPublicKeysPath);
 
-    async function verifyJwt(token: string | undefined): Promise<JwtFailure | null> {
+    async function verifyJwt(token: string | undefined): Promise<JwtFailure | Authorization> {
         if (bypass) {
-            return null;
+            return { expiresAt: null };
         }
         if (!token) {
             return "no_header";
@@ -192,7 +194,7 @@ export function createAuthStore(
                 signature,
                 Buffer.from(`${jsonHeaderB64}.${jsonPayloadB64}`),
             );
-            return isValid ? null : "invalid_signature";
+            return isValid ? { expiresAt: jsonPayload.exp * 1000 } : "invalid_signature";
         } catch {
             return "invalid_signature";
         }
@@ -204,11 +206,11 @@ export function createAuthStore(
 
     /** Returns the error response for a failed JWT check, or null when authorized. */
     async function checkAuth(c: Context<AppEnv>): Promise<Response | null> {
-        const failure = await verifyJwt(c.req.header("risu-auth"));
-        if (!failure) {
+        const result = await verifyJwt(c.req.header("risu-auth"));
+        if (typeof result !== "string") {
             return null;
         }
-        const body = failureBodies[failure];
+        const body = failureBodies[result];
         if (body.log) {
             // Per request under repeated unauthorized calls: a debug line (`RISU_LOG_LEVEL=debug`).
             console.debug(body.log);
@@ -218,7 +220,13 @@ export function createAuthStore(
 
     /** `checkAuth`'s rule for a raw token (a WebSocket handshake): a valid JWT only. */
     async function isAuthorizedToken(token: string | undefined): Promise<boolean> {
-        return (await verifyJwt(token)) === null;
+        return typeof (await verifyJwt(token)) !== "string";
+    }
+
+    /** The feed also needs the deadline after the handshake. Retain no token or key. */
+    async function authorizeFeed(token: string | undefined): Promise<Authorization | false> {
+        const result = await verifyJwt(token);
+        return typeof result === "string" ? false : result;
     }
 
     function registerRoutes(
@@ -234,7 +242,7 @@ export function createAuthStore(
             if (password.state === "unset") {
                 return c.json({ status: "unset" });
             }
-            if (await verifyJwt(c.req.header("risu-auth"))) {
+            if (!(await isAuthorizedToken(c.req.header("risu-auth")))) {
                 return c.json({ status: "incorrect" });
             }
             return c.json({ status: "success" });
@@ -327,5 +335,5 @@ export function createAuthStore(
         });
     }
 
-    return { checkAuth, isAuthorizedToken, registerRoutes };
+    return { checkAuth, isAuthorizedToken, authorizeFeed, registerRoutes };
 }
