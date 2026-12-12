@@ -1162,6 +1162,108 @@ it("drops sealed projections from both loaded and detached chats after leaving s
     expect(b.chat.findChat(other)).toBeUndefined();
 });
 
+async function selectedCharacterWithColdChats() {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const ids = ["held", ...Array.from({ length: 12 }, (_, i) => `extra-${i}`)];
+    const b = await boot(await fixture({ c: ids.map((id) => chatData(id)) }));
+    await b.chat.ensureChatLoaded(held);
+    (await import("src/ts/storage/selection.svelte")).selectCharacter("c");
+    return { ...b, ids };
+}
+
+it.each(["getChar", "getCharacter", "getCharacterFromIndex"])(
+    "%s reuses complete histories after trimming and loads them in a hook",
+    async (method) => {
+        const b = await selectedCharacterWithColdChats();
+        const read = () => b.api[method](...(method === "getCharacterFromIndex" ? [0] : []));
+        const first = structuredClone(await read());
+        expect(first.chats.map(({ id }: Chat) => id)).toEqual(b.ids);
+        first.chats[1].message[0].data = "Only in the iframe";
+        b.chat.trimLoadedChats();
+        b.fake.requests.length = 0;
+        const second = await read();
+        expect(requestedChats(b.fake)).toHaveLength(0);
+        expect(second.chats[1].message[0].data).toBe("Saved extra-0");
+        expect(second.chats[1].__risuReadToken).not.toBe(first.chats[1].__risuReadToken);
+        expect(b.chat.findChat(ref("c", "extra-0"))).toBeUndefined();
+
+        await b.runHook(async () => {
+            expect(withoutReadTokens(await read())).toEqual(withoutReadTokens(second));
+            expect(b.chat.chatsLoaded("c")).toBe(true);
+        });
+    },
+);
+
+it.each([
+    { method: "getDatabase", inHook: true },
+    { method: "getDatabase", inHook: false },
+    { method: "getChats", inHook: false },
+])("$method copies held bodies once and keeps tokens off shared chats (hook $inHook)", async ({ method, inHook }) => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const b = await boot(await fixture({ c: [chatData("held"), chatData("other")] }));
+    await b.chat.ensureChatLoaded(held);
+    const get = async () =>
+        method === "getChats" ? b.api.getChats("c") : returnedCharacter(await b.api.getDatabase(["characters"]), "c");
+    const read = async () => {
+        const first = await get();
+        const parse = vi.spyOn(JSON, "parse");
+        const second = await get();
+        const copies = parse.mock.calls.filter(([json]) => json.includes("Saved "));
+        parse.mockRestore();
+        expect(copies.length).toBeLessThanOrEqual(inHook ? 2 : 1);
+        expectReadTokens(second);
+        expect(second.chats[1]).not.toBe(first.chats[1]);
+        if (!inHook) {
+            const { cachedDetachedChat } = await import("./detachedChatCache");
+            expect(cachedDetachedChat(other)!.entry.data).not.toHaveProperty("__risuReadToken");
+        }
+    };
+    if (inHook) await b.runHook(read);
+    else await read();
+});
+
+it("accepts an untouched cold message order baseline and refuses a concurrent change", async () => {
+    const chats = [chatData("held"), chatData("other")];
+    for (const chat of chats) chat.message.push({ chatId: "last", role: "user", data: "Last" });
+    const b = await boot(await fixture({ c: chats }));
+    const copy = structuredClone(await b.api.getCharacterFromIndex(0));
+    for (const chat of copy.chats) chat.message.reverse();
+    await b.chat.ensureChatLoaded(other);
+    b.chat.setMessageText(other, "message", "Concurrent edit");
+    const result = await b.api.setCharacterToIndex(0, copy, {});
+    expect(result.conflicts).toEqual([expect.stringContaining("message.order")]);
+    expect(b.chat.findChat(held)?.message.map(({ data }) => data)).toEqual(["Last", "Saved held"]);
+    expect(b.chat.findChat(other)?.message.map(({ data }) => data)).toEqual(["Concurrent edit", "Last"]);
+});
+
+it.each(["setChar", "setCharacter", "setCharacterToIndex"])(
+    "%s skips omitted and unchanged chats, even after a held chat is evicted",
+    async (method) => {
+        const b = await selectedCharacterWithColdChats();
+        const reconcile = vi.spyOn(b.chat, "reconcileCharacterChats");
+        const write = async (incoming: ReturnedCharacter | SummaryCharacter, name: string) => {
+            b.fake.requests.length = 0;
+            reconcile.mockClear();
+            const changed = { ...incoming, name };
+            const args = method === "setCharacterToIndex" ? [0, changed] : [changed];
+            expect(await b.api[method](...args, {})).toEqual({ applied: true, conflicts: [] });
+            await b.sync.flushResources();
+            expect(b.fake.record("characters", "c")!.data.name).toBe(name);
+            expect(requestedChats(b.fake)).toHaveLength(0);
+            expect(reconcile).not.toHaveBeenCalled();
+        };
+        const summary = await b.api.getDatabase(["characters"], { chats: "summaries" });
+        await write(summary.characters[0], "Omitted");
+        b.chat.trimLoadedChats();
+        await write(structuredClone(await b.api.getCharacter()), "Unchanged");
+        await b.chat.loadChats("c", true);
+        const heldCopy = await b.api.getCharacter();
+        b.chat.trimLoadedChats();
+        expect(b.chat.chatsLoaded("c", true)).toBe(false);
+        await write(heldCopy, "Evicted");
+    },
+);
+
 it("reuses unchanged unloaded chats on a current feed and returns the same database", async () => {
     boundary.liveFeedCurrent.mockReturnValue(true);
     const b = await boot(await fixture());

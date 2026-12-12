@@ -1840,6 +1840,8 @@ async function withHeldChatPage<T>(
     return undefined;
 }
 
+type DetachedRevisionOf = (ref: ChatRef) => string | undefined;
+
 type SharedDetachedRead = {
     read: DetachedChatRead;
     needsSnapshot: boolean;
@@ -1962,7 +1964,7 @@ async function readSharedDetachedChats(
  */
 async function withDetachedDatabaseChats<T>(
     chaIds: readonly (string | undefined)[],
-    run: (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>) => T,
+    run: (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>, revisionOf?: DetachedRevisionOf) => T,
     options: { selectMembers?: ChatMemberSelector; about?: ReadAbout; purpose?: "chatOutput" } = {},
 ): Promise<T> {
     const { selectMembers, about, purpose } = options;
@@ -2235,10 +2237,17 @@ async function withDetachedDatabaseChats<T>(
                     if (retry) return undefined;
                     for (const copies of detached.values()) {
                         for (const [id, chat] of copies) {
-                            copies.set(id, detachedPluginChat(chat));
+                            // Getter tokens belong to the RPC result alone. postMessage copies the
+                            // history for the guest. Output listeners get their own deep copy.
+                            const projected = detachedPluginChat(chat);
+                            copies.set(id, purpose === "chatOutput" || projected !== chat ? projected : { ...chat });
                         }
                     }
-                    return { value: run(detached) };
+                    const revisionOf: DetachedRevisionOf = ({ chaId, chatId }) => {
+                        const read = reads.get(chaId)?.get(chatId)?.read;
+                        return typeof read === "object" ? read.revision : undefined;
+                    };
+                    return { value: run(detached, revisionOf) };
                 },
                 prepared ? () => chatsOfRead(ids, about, (chaId) => prepared.get(chaId) ?? []) : refreshed,
             );
@@ -2311,7 +2320,7 @@ const unsafeWriteNotices = new Set<string>();
  * Retains `copy` as the chat's read baseline and puts its token on `copy`. The baseline aliases
  * `copy` until `rememberPluginRead` serializes it, so nothing may change `copy` before that.
  */
-function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
+function rememberChatRead(owner: object, ref: ChatRef, copy: Chat, detachedRevision?: string): string {
     // Detached server bodies have no installed version provenance. In particular, loading them
     // later must never make a stale order look current.
     const held = findChat(ref);
@@ -2336,30 +2345,29 @@ function rememberChatRead(owner: object, ref: ChatRef, copy: Chat): string {
         membershipVersion: chatMembershipVersion(ref.chaId),
         order: [],
         chat,
-        revision: held ? heldChatRevision(ref) : cachedDetachedChat(ref)?.entry.revision,
+        revision: held ? heldChatRevision(ref) : detachedRevision,
     });
     Object.assign(copy, { [PLUGIN_READ_TOKEN]: token });
     return token;
 }
 
 /**
- * Retains the character's read baseline and its chats' reads, and puts their tokens on `copy`. Pass
- * `chats: "owned"` only when every chat in `copy.chats` is a private copy no one else holds
- * (`withChatsCopy` without a `detached` map); otherwise each chat is copied before it gets a token.
+ * Held bodies from withChatsCopy and the top level of each detached body are private to this
+ * response. Retain each baseline before putting a read token on the corresponding copy.
  */
 function rememberCharacterReads<T extends { chaId: string; chats?: Chat[] }>(
     owner: object,
     copy: T,
     summaries = false,
-    chats: "shared" | "owned" = "shared",
+    revisionOf?: DetachedRevisionOf,
 ): T {
     const chatTokens: Record<string, string> = Object.create(null);
-    // A detached body can be shared with the read cache; tokens belong only to the RPC copy.
-    if (copy.chats && chats === "shared") copy.chats = copy.chats.map((chat) => plainClone(chat));
-    if (!summaries)
+    if (!summaries) {
         for (const chat of copy.chats ?? []) {
-            chatTokens[chat.id!] = rememberChatRead(owner, { chaId: copy.chaId, chatId: chat.id! }, chat);
+            const ref = { chaId: copy.chaId, chatId: chat.id! };
+            chatTokens[ref.chatId] = rememberChatRead(owner, ref, chat, revisionOf?.(ref));
         }
+    }
     const snapshot = Object.fromEntries(
         Object.entries(copy).filter(
             ([key]) => !["chats", "chatPage", "chatSummaries", "reloadKeys", PLUGIN_READ_TOKEN].includes(key),
@@ -2421,6 +2429,20 @@ function currentPluginRead(
         : undefined;
 }
 
+/**
+ * A detached single-character read can authorize message reordering only after the loaded
+ * body and its revision match the read exactly. Database and page reads supply no detached
+ * revision and cannot authorize a reorder of a chat the tab held only as a summary.
+ */
+function chatWriteBaseline(read: CapturedPluginRead | undefined) {
+    const baseline = read?.baseline.chat;
+    const revision = read?.baseline.revision;
+    if (!baseline || baseline.version !== -1 || !revision) return baseline;
+    const { ref, chat } = baseline;
+    if (heldChatRevision(ref) !== revision || isChatBehind(ref) || chatHasUnackedWork(ref)) return baseline;
+    return JSON.stringify(findChat(ref)) === JSON.stringify(chat) ? aliasedChatBaseline(ref, chat) : baseline;
+}
+
 /** Capture all submitted tokens before consent; subsequent reads cannot change this call's baselines. */
 function captureCharacterWrite(safety: PluginWriteSafety, char: any, options?: PluginWriteOptions) {
     if (!char || typeof char !== "object") return;
@@ -2457,48 +2479,39 @@ function captureCharacterWrite(safety: PluginWriteSafety, char: any, options?: P
 }
 
 /**
- * The context's character (a hook's, or a chat instance's own), else the selected one: a detached
- * copy in the legacy shape, with its chats (`withChatsCopy`). A context's character reports the
- * context's chat as its `chatPage`, so `chats[chatPage]` is the chat the hook or the chat instance
- * runs for. Retains bounded read baselines for its setters. `target` is read before anything
- * yields, and a target it refuses rejects this call.
+ * Compare the handed-back list with the reads the setter would merge against. Those reads
+ * survive chat eviction. A missing token, changed membership or edit needs ordinary reconciliation.
  */
-const getChar = async (target: () => PluginCallContext | undefined, owner: object) => {
-    const context = target();
-    const character = context ? contextMember(context).character : pluginCharacter(selection.characterId);
-    if (!character) return undefined;
-    const chaId = character.chaId;
-    return withChatsLoaded(
-        [chaId],
-        () => {
-            if (context) {
-                const { character } = contextTarget(context);
-                return rememberCharacterReads(
-                    owner,
-                    withChatsCopy($state.snapshot(character), context.chatRef.chatId),
-                    false,
-                    "owned",
-                );
-            }
-            const character = pluginCharacter(chaId);
-            return (
-                character && rememberCharacterReads(owner, withChatsCopy($state.snapshot(character)), false, "owned")
-            );
-        },
-        () => chatsOfRead([chaId], context),
-    );
-};
+function unchangedCharacterChats(safety: PluginWriteSafety, chaId: string, chats: unknown): boolean {
+    if (!Array.isArray(chats)) return false;
+    const captured = safety.characters.get(chaId);
+    const read = currentPluginRead(safety, captured?.read, "character", chaId, chaId)?.baseline;
+    if (!read) return !captured?.chats.size && safety.legacy() && pluginChatsMatch(chaId, chats, new Map());
+    if (read.summaries || read.membershipVersion !== chatMembershipVersion(chaId) || read.order.length !== chats.length)
+        return false;
+    try {
+        for (const [i, id] of read.order.entries()) {
+            if (chats[i]?.id !== id) return false;
+            const chat = currentPluginRead(safety, captured?.chats.get(id), "chat", chaId, id)?.baseline.chat;
+            if (!chat || JSON.stringify(chats[i]) !== JSON.stringify(chat.chat)) return false;
+        }
+        return true;
+    } catch {
+        // Validation still handles non-JSON values through the ordinary path.
+        return false;
+    }
+}
 
 /**
- * After dbWrite consent, applies to the character and owner captured at API entry, loading its chats
- * first. The caller also captures whether `chatPage` reported the hook's chat: that value is omitted
- * even if chats reorder during consent. Gone hook targets still throw after consent.
+ * After dbWrite consent, applies to the character and owner captured at API entry. Only chat
+ * reconciliation needs full bodies. The caller captures whether `chatPage` reported the hook's
+ * chat and omits that value even if chats reorder during consent. Gone hook targets still throw.
  */
 const setChar = async (
     context: PluginCallContext | undefined,
     char: any,
     safety: PluginWriteSafety,
-    chaId: string | undefined,
+    chaId: string,
     owners: ReadonlyMap<string, string>,
     reportedHookChatPage: boolean,
     archivedAtEntry: "target" | "payload" | undefined,
@@ -2515,13 +2528,12 @@ const setChar = async (
         char = rest;
     }
     try {
+        const skip = char.chats === undefined || unchangedCharacterChats(safety, chaId, char.chats);
         await withChatsLoaded(
-            [chaId],
+            skip ? [] : [chaId],
             () => {
-                if (context) contextTarget(context);
-                if (chaId === undefined) return;
                 const at = characterList().findIndex((entry) => entry?.chaId === chaId);
-                if (at !== -1) applyPluginCharacter(at, char, undefined, safety);
+                if (at !== -1) applyPluginCharacter(at, char, skip ? new Set([chaId]) : undefined, safety);
             },
             undefined,
             owners,
@@ -2654,8 +2666,9 @@ function applyPluginCharacter(
                 chats,
                 typeof chatPage === "number" ? chatPage : undefined,
                 (ref) =>
-                    currentPluginRead(safety, captured?.chats.get(ref.chatId), "chat", ref.chaId, ref.chatId)?.baseline
-                        .chat,
+                    chatWriteBaseline(
+                        currentPluginRead(safety, captured?.chats.get(ref.chatId), "chat", ref.chaId, ref.chatId),
+                    ),
                 pluginPreservedChatKeys,
                 {
                     strict: !legacy,
@@ -3472,6 +3485,38 @@ export const makeRisuaiAPIV3 = (
     };
     /** The chat a read is about, which only orders its projection refresh: the hook's, else a chat instance's own. */
     const readAbout = () => currentContext(contextOwner) ?? chat?.target;
+    /**
+     * Capture the visible id before yielding. Only a context-targeted read reports its own chat
+     * as chatPage. Index reads still use the context to prioritize projection refreshes.
+     */
+    const getChar = async (indexed?: { index: number }) => {
+        const context = indexed ? undefined : targetContext();
+        const hook = currentContext(contextOwner);
+        const about = hook ?? chat?.target;
+        const chaId = indexed
+            ? pluginCharacterList()[indexed.index]?.chaId
+            : context
+              ? contextMember(context).character.chaId
+              : pluginCharacter(selection.characterId)?.chaId;
+        const missing = indexed ? null : undefined;
+        if (chaId === undefined) return missing;
+        const read = (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>, revisionOf?: DetachedRevisionOf) => {
+            const character = context ? contextMember(context).character : pluginCharacter(chaId);
+            if (!character) return missing;
+            const copies = detached?.get(chaId);
+            const copy = withChatsCopy($state.snapshot(character), context?.chatRef.chatId, copies);
+            return rememberCharacterReads(readOwner, copy, false, revisionOf);
+        };
+        if (hook || chatsLoaded(chaId, true)) {
+            return withChatsLoaded([chaId], read, () => chatsOfRead([chaId], about));
+        }
+        touchDetachedChatCache();
+        try {
+            return await withDetachedDatabaseChats([chaId], read, { about });
+        } finally {
+            touchDetachedChatCache();
+        }
+    };
     let instanceStorageRevision = 0;
     const localStorageEntry = (key: string) => {
         const text = instanceLocalValues.get(key);
@@ -3725,7 +3770,7 @@ export const makeRisuaiAPIV3 = (
             // RequestInit is public; internal routing, logging and interceptor options are not.
             return fetchNative(url, { method, headers, body, signal: options.signal ?? callSignal });
         },
-        getChar: () => getChar(targetContext, readOwner),
+        getChar: () => getChar(),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
         setChar: (char: any, options?: PluginWriteOptions) =>
             setCharacterWithPermission("setChar", char, undefined, options),
@@ -4009,7 +4054,7 @@ export const makeRisuaiAPIV3 = (
                     if (held) return plainClone($state.snapshot(held)) as Chat;
                     const copy = detached?.get(chaId)?.get(id);
                     if (!copy) throw new Error(`The chat ${id} of ${chaId} is not loaded`);
-                    return plainClone(copy);
+                    return copy;
                 });
                 for (const chat of chats) rememberChatRead(readOwner, { chaId, chatId: chat.id! }, chat);
                 return { chats, total: activeChatCount(chaId) };
@@ -4127,24 +4172,8 @@ export const makeRisuaiAPIV3 = (
             warnRefused(`the argument ${key}`, () => setPluginArgument(plugin.name, key, value));
         },
         // The plugin index APIs address the character list by position (creation order).
-        getCharacterFromIndex: async (index: number) => {
-            const about = readAbout();
-            const chaId = pluginCharacterList()[index]?.chaId;
-            if (chaId === undefined) {
-                return null;
-            }
-            return withChatsLoaded(
-                [chaId],
-                () => {
-                    const character = pluginCharacter(chaId);
-                    return character === undefined
-                        ? null
-                        : rememberCharacterReads(readOwner, withChatsCopy($state.snapshot(character)), false, "owned");
-                },
-                () => chatsOfRead([chaId], about),
-            );
-        },
-        /** Captures the indexed character and owner before dbWrite consent, then loads and writes it. */
+        getCharacterFromIndex: (index: number) => getChar({ index }),
+        /** Captures the indexed character and owner before dbWrite consent. */
         setCharacterToIndex: (index: number, char: any, options?: PluginWriteOptions) =>
             setCharacterWithPermission("setCharacterToIndex", char, index, options),
         /** Captures one member's id before loading; a non-integer or negative chat index returns null. */
@@ -4315,7 +4344,7 @@ export const makeRisuaiAPIV3 = (
                 }
                 try {
                     const result = applyChatResult(
-                        read?.baseline.chat ?? captureChatBaseline(ref),
+                        chatWriteBaseline(read) ?? captureChatBaseline(ref),
                         chat,
                         pluginPreservedChatKeys,
                         {
@@ -4386,7 +4415,7 @@ export const makeRisuaiAPIV3 = (
             }
         },
         //New names for character APIs, to match API naming conventions
-        getCharacter: () => getChar(targetContext, readOwner),
+        getCharacter: () => getChar(),
         /** Requires dbWrite and keeps the character captured at entry; see `setChar`. */
         setCharacter: (char: any, options?: PluginWriteOptions) =>
             setCharacterWithPermission("setCharacter", char, undefined, options),

@@ -35,7 +35,9 @@
 - Character reads expose `oaiTTSConfig.credentialId`, never a TTS key. Character setters drop any incoming
   `oaiTTSConfig.apiKey` through `shared/characters.ts` `normalizeCharacter` in the tab and server.
 - Full `getDatabase` character reads use `withChatsLoaded` inside hooks and `withDetachedDatabaseChats` outside hooks.
-  Nonempty `getChats` pages use `withHeldChatPage` in loading mode inside hooks and `withDetachedDatabaseChats` with a
+  `getChar`, `getCharacter` and `getCharacterFromIndex` use the same paths for one character. If the tab already holds
+  every active chat in full, these three getters use `withChatsLoaded` without a flush.
+- Nonempty `getChats` pages use `withHeldChatPage` in loading mode inside hooks and `withDetachedDatabaseChats` with a
   page selector outside. A chat instance's fixed target outside a hook supplies context without switching the loading
   path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before reading detached
   bodies. Failed saves or detached reads fall back to loading while save admission still holds.
@@ -47,8 +49,9 @@
   `characterOrder` filtering.
 - Full character and chat copies carry a `__risuReadToken` from `rememberCharacterReads` or `rememberChatRead`. This
   covers `getDatabase`, `getChats`, `getChar`, `getCharacter`, `getCharacterFromIndex` and `getChatFromIndex`. A
-  character's baseline also maps its chats' tokens. A summaries read gets a character token that authorizes no chat
-  write.
+  character's baseline also maps its chats' tokens. Held copies receive tokens directly. Shared detached bodies get a
+  private top level for the token before sandbox RPC copies the result. A summaries read gets a character token that
+  authorizes no chat write.
 - The server projects each detached body using its saved memory mode or the saved global fallback. The tab checks that
   classification again before returning the copy. See `withDetachedDatabaseChats` for the retry and fallback rules and
   [structured memory](structured-memory/projection.md#a-plugins-read) for projection refreshes.
@@ -67,6 +70,10 @@
   during consent. See `applyPluginDatabaseWithChats` for the match recheck and loading fallback. Character fields still
   apply. For an unchanged list, `chatPage` names the supplied chat id. With no list, it names the current active
   position.
+- Single-character setters skip omitted chats and unchanged lists with the same membership and valid read baselines,
+  even after eviction. See `unchangedCharacterChats` for comparisons and the legacy fallback. A single-character getter
+  retains the server revision of each detached chat so `chatWriteBaseline` can allow message reordering after loading
+  only if the revision and body still match and there is no outstanding work.
 - Character setters refuse a payload whose `chaId` differs from the captured target, and `setChatToIndex` refuses a
   `chat.id` other than the captured member. No opt-in lifts this.
 - Setters capture supplied tokens before consent and strip them before validation. A token authorizes a write only when

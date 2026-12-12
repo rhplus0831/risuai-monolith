@@ -203,7 +203,13 @@ With `{ chats: "summaries" }`, each returned character has `chatSummaries` inste
 
 Without the option (or with `{ chats: "full" }`), `getDatabase()` keeps its existing behavior. It builds a fresh copy each time. When you ask for `characters` (or every key), the copy holds every active chat of every visible character (a chat in the Trash is left out): loaded chats as this tab holds them, and the others as the server holds them after this tab's queued changes were saved. Inside a hook, missing chats are loaded first. Detached reads use a few large requests and share a cache with `getChats()` (up to 64 MiB, cleared after five minutes without a full-chat read). Unchanged copies can be reused according to this tab's live updates. Returning every chat can take a while and use a lot of memory. With Enable Dev Tools on, a full all-keys call returning more than 200 chats logs a hint once per loaded plugin instance recommending scoped reads.
 
-`getCharacter()` and `getChar()` copy one character with all its active chats, loading them first. Every result is a snapshot: changing it changes nothing until you hand it back with a setter. Existing characters whose `chats` is absent or `undefined` keep their chats without loading them through `setDatabase`/`setDatabaseLite`; their other fields and any numeric `chatPage` still apply. `chatSummaries` is read-only metadata: character setters ignore it and never save it in a character record. `chats: null` or another non-array value is still invalid.
+`getCharacter()`, `getChar()` and `getCharacterFromIndex()` copy one character with all its active chats. Outside hooks,
+they share the detached chat cache with `getDatabase()`. Inside hooks, the host loads missing chats first. Each
+result is a snapshot. Changes take effect when you hand it back to a setter.
+
+Database and character setters keep an existing character's chats without loading them when `chats` is absent or
+`undefined`. Other fields and any numeric `chatPage` still apply. Character setters ignore the read-only
+`chatSummaries` field. Passing `null` or another non-array value for `chats` is invalid.
 
 Full chat snapshots expose stored `memos`. Setters preserve the stored memos and preset/persona bindings of
 existing chats and ignore plugin-supplied values for those fields when creating chats.
@@ -369,8 +375,8 @@ stale tokens cannot authorize existing-record writes. A read made during a permi
 the token captured when the setter was called.
 
 By default, character field writes and `setChatToIndex` are blocked without a valid token. Existing chats without
-their own valid read are skipped, and characters omitted from a database write stay in place. Database setters
-skip omitted or unchanged chat lists. New characters and new chat ids can still be added. Each token block logs
+their own valid read are skipped, and characters omitted from a database write stay in place. Database and character
+setters skip omitted or unchanged chat lists. New characters and new chat ids can still be added. Each token block logs
 a warning; the first for a plugin in a session also shows a toast.
 
 Pass an `options` object, including `{}`, to request a `PluginWriteResult`: `{ applied: boolean, conflicts: string[] }`.

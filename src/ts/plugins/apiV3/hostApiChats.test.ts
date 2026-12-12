@@ -4,7 +4,7 @@ import type { Chat } from "../../../../shared/database";
 import type { ResourceBatchOp } from "../../../../shared/resources";
 
 // The character records hold no chats, so the v3 host builds the legacy shape at the boundary and
-// the setters load first.
+// the setters load chats before reconciling changes.
 // - `getChar`/`getCharacterFromIndex`/`getDatabase` answer a detached character with its chats and
 //   `chatPage`; `getChatFromIndex` finds its chat again after the load (null once it is trashed or
 //   deleted).
@@ -1052,7 +1052,7 @@ describe("lazy loading", () => {
         expect(chatStore.isChatPinned("d")).toBe(false);
     });
 
-    it("a getter on a character whose chats are not loaded loads them first (one read), answers every chat complete, and releases the pins", async () => {
+    it("a cold character read answers every chat in full with one request and releases the pins", async () => {
         const api = await makeApi();
         unloadD();
         const got = await pastSaveWait(() => api.getCharacterFromIndex(1));
@@ -1061,7 +1061,7 @@ describe("lazy loading", () => {
         expect(got.chats[0].name).toBe("KD");
         expect(got.chatPage).toBe(0);
         expect(chatStore.isChatPinned("d")).toBe(false);
-        // `getDatabase` with characters loads `d` too (it was not loaded before): one read per character with unloaded chats.
+        // The full database read also needs just one request for the cold character.
         unloadD();
         const db = await pastSaveWait(() => api.getDatabase(["characters"]));
         expect(db.characters.map((entry: any) => entry.chats.map((c: any) => c.id))).toEqual([["k", "j"], ["kd"]]);

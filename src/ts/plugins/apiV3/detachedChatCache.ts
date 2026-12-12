@@ -93,7 +93,7 @@ function admitted(): boolean {
     }
 }
 
-/** Full-chat `getDatabase`, `getChats`, and detached output listener reads renew the idle timer. */
+/** Detached character, database, chat page and output listener reads renew the idle timer. */
 export function touchDetachedChatCache() {
     checkEpoch();
     clearTimeout(idleTimer);
