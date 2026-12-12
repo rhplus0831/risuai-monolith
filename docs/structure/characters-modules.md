@@ -4,7 +4,7 @@
 
 - Owns character CRUD (duplicate and favorites included), the group archive boundary, card import and export (PNG, JSON,
   CharX, V2/V3, off-spec Tavern), PNG tEXt chunks, CharX zip read and write, modules (the `.risum` codec, activation,
-  the effective-set getters), module/character/persona conversion, personas, the shared item folder reader, and the
+  the effective-set getters), module and character conversion, personas, the shared item folder reader, and the
   character editor UI.
 - Follow [Lore matching](chat-pipeline.md#lore-matching) for activation at prompt time,
   [asset sources](assets.md#asset-sources) for `saveAsset`, [Preset lists](settings-i18n.md#preset-lists) for
@@ -52,8 +52,7 @@ Read the module header or the named entrypoint with its code.
 
 ### Personas and conversion
 
-- `src/ts/interchangeability.ts`: module, character, and persona conversions (`convertModuleToCharacter`,
-  `convertCharacterToModule`, `convertPersonaToModule`, and the rest).
+- `src/ts/interchangeability.ts`: `convertModuleToCharacter` and `convertCharacterToModule`.
 - `src/ts/persona.ts`: `changeUserPersona`, `selectUserImg`, `exportUserPersona`, and `importUserPersona`.
 - `src/lib/Setting/Pages/PersonaSettings.svelte`: the tab's persona editor and grid (`editedPersonaRecord`,
   `openFolderId`). `src/lib/Setting/Pages/personaGrid.ts` owns `reorderShown`.

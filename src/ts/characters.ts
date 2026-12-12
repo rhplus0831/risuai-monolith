@@ -83,8 +83,6 @@ import { PngChunk } from "./pngChunk";
  * meanwhile.
  */
 
-export { isArchivedGroup };
-
 export function createNewCharacter() {
     return addCharacterRecord(createBlankChar());
 }

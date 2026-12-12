@@ -1,20 +1,13 @@
 import { v4 } from "uuid";
-import { newPersonaId } from "../../shared/presets.ts";
 import type { RisuModule } from "./process/modules.ts";
-import type { character, RisuPersona } from "./storage/database.svelte.js";
+import type { character } from "./storage/database.svelte.js";
 import { createBlankChar } from "src/ts/characters";
 
 /**
- * Conversions between modules, characters, and personas; each returns a detached copy. A character's description,
- * first messages, and global-note replacement travel through a module as constant lore entries marked
- * `@@indicator character_desc`, `character_first_message`, and `replace_global_note` (the old marker `phi` is read
- * too), and a persona's prompt as `@@indicator persona`; the reverse conversion takes them out of the lore again. An
- * MCP module converts to no character (it throws).
- *
- * Only `convertModuleToPersona` sets the embedded module's id to `$embedded`, the id `getModuleById`
- * (`src/ts/process/modules.ts`) resolves to the bound persona's embedded module. `convertCharacterToPersona` embeds a
- * module under a fresh id, and `convertPersonaToModule` keeps the embedded module's id (`$embedded` included), with
- * the persona prompt as its only lore entry.
+ * Detached conversions between modules and characters. The character's description, first messages and
+ * global-note replacement travel as constant lore entries marked `@@indicator character_desc`,
+ * `character_first_message` and `replace_global_note`. The reverse conversion extracts them and accepts
+ * the legacy `phi` marker. An MCP module cannot convert to a character.
  */
 
 export function convertModuleToCharacter(m: RisuModule): character {
@@ -131,67 +124,4 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
     }
 
     return safeStructuredClone(mod);
-}
-
-export function convertCharacterToPersona(c: character): RisuPersona {
-    const p: RisuPersona = {
-        id: newPersonaId(),
-        name: c.name,
-        icon: c.image,
-        personaPrompt: c.desc,
-        note: c.creatorNotes,
-        embeddedModule: convertCharacterToModule(c),
-    };
-    return safeStructuredClone(p);
-}
-
-export function convertPersonaToModule(p: RisuPersona): RisuModule {
-    let baseModule: RisuModule = {
-        name: "",
-        description: "",
-        id: v4(),
-    };
-
-    if (p.embeddedModule) {
-        baseModule = safeStructuredClone(p.embeddedModule);
-    }
-
-    baseModule.name = p.name;
-    baseModule.description = p.note || "";
-    baseModule.lorebook = [
-        {
-            key: "",
-            secondkey: "",
-            insertorder: 0,
-            comment: "From Persona Prompt",
-            content: `@@indicator persona\n\n${p.personaPrompt}`,
-            mode: "constant",
-            alwaysActive: true,
-            selective: false,
-        },
-    ];
-
-    return baseModule;
-}
-
-export function convertModuleToPersona(m: RisuModule): RisuPersona {
-    let basePersona: RisuPersona = {
-        id: newPersonaId(),
-        name: "",
-        icon: "",
-        personaPrompt: "",
-        embeddedModule: safeStructuredClone(m),
-    };
-
-    basePersona.name = m.name;
-    basePersona.embeddedModule.lorebook ??= [];
-    basePersona.embeddedModule.lorebook = basePersona?.embeddedModule?.lorebook?.filter((a) => {
-        if (a.content.startsWith("@@indicator persona")) {
-            basePersona.personaPrompt = a.content.replace("@@indicator persona", "").trim();
-            return false;
-        }
-        return true;
-    });
-    basePersona.embeddedModule.id = "$embedded";
-    return safeStructuredClone(basePersona);
 }

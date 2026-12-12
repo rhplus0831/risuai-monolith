@@ -626,6 +626,9 @@ describe("batched exports", () => {
         h.compress.mockResolvedValue(new Uint8Array([255]));
         await h.cards.exportCharacterCard(
             character({
+                emotionImages: [["smile", "assets/smile.png"]],
+                additionalAssets: [["note", "assets/note.txt", "txt"]],
+                extentions: { risuai: { emotions: [["smile", "assets/smile.png"]] } },
                 ttsMode: "vits",
                 vits: {
                     files: {
@@ -640,7 +643,10 @@ describe("batched exports", () => {
         const chunks = h.PngChunk.read(h.output(), ["chara", "chara-ext-asset_:1", "chara-ext-asset_:2"], {
             checkCrc: true,
         });
-        expect(JSON.parse(Buffer.from(chunks.chara, "base64").toString()).data.extensions.risuai.vits).toEqual({
+        const risuai = JSON.parse(Buffer.from(chunks.chara, "base64").toString()).data.extensions.risuai;
+        expect(risuai).not.toHaveProperty("emotions");
+        expect(risuai).not.toHaveProperty("additionalAssets");
+        expect(risuai.vits).toEqual({
             "model.onnx": "__asset:1",
             "config.json": "__asset:2",
         });

@@ -1746,13 +1746,11 @@ function createBaseV2(char: ClientCharacter) {
             character_version: cardVersionText(char.additionalData?.character_version),
             extensions: {
                 risuai: {
-                    // emotions: char.emotionImages,
                     bias: char.bias,
                     viewScreen: char.viewScreen,
                     customScripts: char.customscript,
                     utilityBot: char.utilityBot,
                     sdData: char.sdData,
-                    // additionalAssets: char.additionalAssets,
                     backgroundHTML: char.backgroundHTML,
                     license: char.license,
                     triggerscript: char.triggerscript,
@@ -1895,41 +1893,6 @@ export async function exportCharacterCard(
         let assetIndex = 0;
         if (spec === "v2") {
             const card = await createBaseV2(char);
-            if (card.data.extensions.risuai.emotions && card.data.extensions.risuai.emotions.length > 0) {
-                const keys = card.data.extensions.risuai.emotions.map((asset) => asset[1]);
-                for await (const { index: i, key, bytes } of loadAssetsInBatches(keys, { signal: controller.signal })) {
-                    setStatus({
-                        type: "progress",
-                        msg: "Loading... (Adding Emotions)",
-                        submsg: ((i / card.data.extensions.risuai.emotions.length) * 100).toFixed(2),
-                    });
-                    const rData = assetBytes(key, bytes);
-                    const b64encoded = Buffer.from(await compressExportImage(rData)).toString("base64");
-                    assetIndex++;
-                    card.data.extensions.risuai.emotions[i][1] = `__asset:${assetIndex}`;
-                    await writer.write("chara-ext-asset_:" + assetIndex, b64encoded);
-                }
-            }
-
-            if (
-                card.data.extensions.risuai.additionalAssets &&
-                card.data.extensions.risuai.additionalAssets.length > 0
-            ) {
-                const keys = card.data.extensions.risuai.additionalAssets.map((asset) => asset[1]);
-                for await (const { index: i, key, bytes } of loadAssetsInBatches(keys, { signal: controller.signal })) {
-                    setStatus({
-                        type: "progress",
-                        msg: "Loading... (Adding Additional Assets)",
-                        submsg: ((i / card.data.extensions.risuai.additionalAssets.length) * 100).toFixed(2),
-                    });
-                    const rData = assetBytes(key, bytes);
-                    const b64encoded = Buffer.from(await compressExportImage(rData)).toString("base64");
-                    assetIndex++;
-                    card.data.extensions.risuai.additionalAssets[i][1] = `__asset:${assetIndex}`;
-                    await writer.write("chara-ext-asset_:" + assetIndex, b64encoded);
-                }
-            }
-
             if (char.vits && char.ttsMode === "vits") {
                 const keys = Object.keys(char.vits.files);
                 const assetKeys = keys.map((key) => char.vits.files[key]);
