@@ -619,43 +619,51 @@ for (const viewportDependent of [false, true]) {
             context,
             baseURL!,
             {
-                messages: messages(100),
+                messages: messages(130),
                 scripts: viewportDependent ? [script("CONFIRMED size={{screenwidth}}x{{screenheight}}")] : [styled],
             },
             async ({ page, ref, open }) => {
+                const initialIds = ids(100, 130);
+                const prependedIds = ids(85, 100);
                 const observed = observeTransforms(page, ref.chatId);
                 await open();
-                await observed.wait(ids(70, 100));
+                await observed.wait(initialIds);
                 await expect(rows(page)).toHaveCount(30);
                 if (!viewportDependent)
-                    await expect(row(page, "m99").locator("b").filter({ hasText: "CONFIRMED" })).toHaveCSS(
+                    await expect(row(page, "m129").locator("b").filter({ hasText: "CONFIRMED" })).toHaveCSS(
                         "color",
                         "rgb(24, 96, 160)",
                     );
-                else await expect(row(page, "m99")).toContainText("size=1280x900");
+                else await expect(row(page, "m129")).toContainText("size=1280x900");
                 const before = observed.exchanges.length;
                 const oldNodes = await rows(page).elementHandles();
-                // Real scroll event on the reversed transcript drives its 15-row load-more path.
+                // One reversed scroll fetches 75 older rows, but mounts only the next 15.
                 await page.locator(".default-chat-screen").evaluate((element) => {
                     element.scrollTop = -element.scrollHeight;
                 });
                 await expect(rows(page)).toHaveCount(45);
-                await expect.poll(async () => (await held(page, ref)).startIndex).toBe(55);
+                await expect
+                    .poll(() => held(page, ref))
+                    .toMatchObject({
+                        startIndex: 25,
+                        hasOlder: true,
+                        ids: ids(25, 130),
+                    });
                 await expect
                     .poll(() =>
-                        ids(55, 70).every((id) =>
+                        prependedIds.every((id) =>
                             observed.answers(before).some(({ target }) => target.messageId === id),
                         ),
                     )
                     .toBe(true);
-                for (const id of ids(55, 70)) await expect(row(page, id)).toContainText("CONFIRMED");
+                for (const id of prependedIds) await expect(row(page, id)).toContainText("CONFIRMED");
                 await settle(page);
                 for (const node of oldNodes) {
                     expect(await node.evaluate((element) => element.isConnected)).toBe(true);
                     await node.dispose();
                 }
                 for (const { target, result, same } of observed.answers(before)) {
-                    if (!ids(70, 100).includes(target.messageId!)) continue;
+                    if (!initialIds.includes(target.messageId!)) continue;
                     expect(
                         !!same || (result?.ok && result.cached),
                         `No coordinate-only miss for ${target.messageId}`,
@@ -663,7 +671,7 @@ for (const viewportDependent of [false, true]) {
                 }
                 // Prepend itself must never ask the old rows to run again, including a digest-only miss.
                 for (const { request, body } of observed.exchanges.slice(before)) {
-                    const previous = request.targets.filter((target) => ids(70, 100).includes(target.messageId!));
+                    const previous = request.targets.filter((target) => initialIds.includes(target.messageId!));
                     for (const target of previous) {
                         expect(body.needSource ?? []).not.toContainEqual({ id: target.id });
                         expect(body.pending ?? []).not.toContainEqual(expect.objectContaining({ id: target.id }));
@@ -673,7 +681,7 @@ for (const viewportDependent of [false, true]) {
                 await page.setViewportSize({ width: 1100, height: 760 });
                 const resized = observed.exchanges.length;
                 await openCharacterChat(page, ref.chaId);
-                await observed.wait(ids(70, 100), resized);
+                await observed.wait(initialIds, resized);
                 if (viewportDependent) {
                     for (const { result, same } of observed.answers(resized)) {
                         expect(same).toBeUndefined();
@@ -683,7 +691,7 @@ for (const viewportDependent of [false, true]) {
                             text: expect.stringContaining("size=1100x760"),
                         });
                     }
-                    for (const id of ids(70, 100)) await expect(row(page, id)).toContainText("size=1100x760");
+                    for (const id of initialIds) await expect(row(page, id)).toContainText("size=1100x760");
                 } else expectHits(observed, resized, true);
             },
         );
