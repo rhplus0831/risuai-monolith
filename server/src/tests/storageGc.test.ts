@@ -812,35 +812,54 @@ describe("failed import-staging retry queue", () => {
 });
 
 describe("immediate enforcement of lowered checkpoint and request-history caps", () => {
-    it("prunes excess automatic checkpoints atomically when writePolicy lowers autoKeep", async () => {
+    it("prunes excess automatic checkpoints and lowers the policy in one transaction", async () => {
         const dir = await tempDir("risu-ckpt-cap-");
+        const file = path.join(dir, "resources.sqlite");
         const store = createResourceStore({
-            file: path.join(dir, "resources.sqlite"),
+            file,
             kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS),
         });
         cleanups.push(() => store.close());
         const { characterId, chatId } = createChatFixture(store);
 
+        const prior = { autoEvery: 2, autoKeep: 3, lastAutoTurns: 1 };
+        store.checkpoints.writePolicy(characterId, chatId, prior);
         store.checkpoints.save(characterId, chatId, "Auto 1", "auto");
         store.checkpoints.save(characterId, chatId, "Auto 2", "auto");
-        store.checkpoints.save(characterId, chatId, "Auto 3", "auto");
-        store.checkpoints.save(characterId, chatId, "Manual 1", "manual");
-        expect(store.checkpoints.list(characterId, chatId)?.filter((c) => c.kind === "auto")).toHaveLength(3);
+        const newest = store.checkpoints.save(characterId, chatId, "Auto 3", "auto");
+        const manual = store.checkpoints.save(characterId, chatId, "Manual 1", "manual");
+        const before = store.checkpoints.list(characterId, chatId);
+        expect(before).toHaveLength(4);
 
         const service = createCheckpointService({
             store,
             busy: () => false,
             memoryTasks: null,
         });
-        const res = service.writePolicy({
-            epoch: store.epoch(),
-            body: { characterId, chatId, autoEvery: 5, autoKeep: 1 },
-        });
-        expect(res.status).toBe(200);
+        const lower = () =>
+            service.writePolicy({
+                epoch: store.epoch(),
+                body: { characterId, chatId, autoEvery: 5, autoKeep: 1 },
+            });
+        const db = new DatabaseSync(file);
+        try {
+            db.exec(`CREATE TRIGGER failPrune BEFORE DELETE ON chatCheckpoints
+                     BEGIN SELECT RAISE(ABORT, 'prune failed'); END`);
+            expect(lower).toThrow("prune failed");
+            expect(store.checkpoints.readPolicy(characterId, chatId)).toEqual(prior);
+            expect(store.checkpoints.list(characterId, chatId)).toEqual(before);
+            db.exec("DROP TRIGGER failPrune");
+        } finally {
+            db.close();
+        }
 
-        const after = store.checkpoints.list(characterId, chatId)!;
-        expect(after.filter((c) => c.kind === "auto")).toHaveLength(1);
-        expect(after.filter((c) => c.kind === "manual")).toHaveLength(1);
+        expect(lower().status).toBe(200);
+        expect(store.checkpoints.readPolicy(characterId, chatId)).toEqual({
+            autoEvery: 5,
+            autoKeep: 1,
+            lastAutoTurns: 1,
+        });
+        expect(store.checkpoints.list(characterId, chatId)).toEqual([manual, newest]);
     });
 
     it("prunes requests and jobs when the configured limit drops and on reopen", async () => {
