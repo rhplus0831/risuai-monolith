@@ -157,6 +157,22 @@ describe("unsent inlay claim owners", () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] }));
     afterEach(() => vi.clearAllTimers());
 
+    test("uses aged metadata for plain reads while a new owner claims and renews on schedule", async () => {
+        const ids = ["render", "preview", "meta"];
+        for (const id of ids) fake.set("inlays", id, { name: id, ext: "json", type: "signature", text: id });
+        I.seedInlays((await client.readKinds(["inlays"])).kinds.inlays);
+        await halfLease();
+        expect(await I.getInlayMedia("render")).toEqual({ type: "signature" });
+        expect((await I.getInlayAsset("preview"))?.data).toBe("preview");
+        expect((await I.getInlayMetadata("meta"))?.text).toBe("meta");
+        expect(ids.map(reads)).toEqual([0, 0, 0]);
+        I.holdInlayClaims("composer", ["preview"]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ids.map(reads)).toEqual([0, 1, 0]);
+        await halfLease();
+        expect(ids.map(reads)).toEqual([0, 2, 0]);
+    });
+
     test("renews every owned id a half lease after the last response, even with a polled source", async () => {
         await write("fast");
         await write("late");
@@ -1155,6 +1171,18 @@ describe("live updates", () => {
         expect(metaReads("a")).toBe(2);
         // The newer copy is cached.
         expect((await I.getInlayMetadata("a"))?.text).toBe("two");
+        expect(metaReads("a")).toBe(2);
+    });
+
+    test("finishing a listing keeps a notice relevant to an older pending metadata read", async () => {
+        fake.set("inlays", "a", sig("one"));
+        gate.suffix = "/inlays/a";
+        const reading = I.getInlayMetadata("a");
+        await until(() => gate.release !== null);
+        I.noteRemoteInlay("a", fake.set("inlays", "a", sig("two")));
+        await I.listInlayAssets();
+        gate.release!();
+        expect((await reading)?.text).toBe("two");
         expect(metaReads("a")).toBe(2);
     });
 

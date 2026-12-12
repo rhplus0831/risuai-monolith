@@ -139,7 +139,7 @@ reports and prompt editing.
     and `reconcileInlays`. On a remote record or chat change, `watchRemoteRecords` clears only the missing markers
     (`clearMissingInlayCache`); cached metadata and media URLs stay.
   - Rendering and MIME types: [CBS rendering](cbs-rendering/display.md#inlays) `parseInlayAssets`.
-  - Attachment leases follow the [inlay claim ownership rule](assets.md#inlay-claims).
+  - [Claim renewals](assets.md#inlay-claims) check metadata age. Ordinary reads reuse cached records until invalidated.
 
 ## Flows
 
@@ -358,10 +358,11 @@ reports and prompt editing.
 ### Lore matching
 
 `shared/lore/activation.ts` defines matching and flag writes at `searchRows`, `activateLore`, and `LoreBudget`.
-Activation drops orphaned overrides; [admission](#invariants) refuses them. Child entries and keep or don't-activate
-decorators use matched-entry identities. See `searchMatch` for plain keys and CBS comments. Each activation caches
-normalized text and regex results per unchanged row. A failed test ends its query on every pass. `@@inject_replace`
-inserts literal text at the first match in a lore entry or prompt card.
+Activation snapshots matching fields and skips empty editor folder markers. It drops orphaned overrides, which
+[admission](#invariants) refuses. Child entries and keep or don't-activate decorators use matched-entry identities. See
+`searchMatch` for plain keys and CBS comments. Each activation caches normalized text and regex results per unchanged
+row. A failed test ends its query on every pass. `@@inject_replace` inserts literal text at the first match in a lore
+entry or prompt card.
 
 Server `preview` and `previewPrompt` jobs keep lore activation flags in a detached bindings-local overlay; repeated
 activations read those flags without writing chat metadata. The tab's `loadLoreBookV3Prompt` uses a fresh overlay per

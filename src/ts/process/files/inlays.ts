@@ -1,5 +1,4 @@
 import { ASSET_LEASE_MS } from "../../../../shared/assetLifecycle.ts";
-import { activePreset } from "../../storage/settingsViews.svelte";
 import { v4 } from "uuid";
 import { getImageType } from "src/ts/media";
 import { language } from "src/lang";
@@ -89,6 +88,7 @@ const writeQueues = new Map<string, Promise<unknown>>();
 const claimOwners = new Map<string, Set<string>>();
 const claimCounts = new Map<string, number>();
 const provisionalClaims = new Map<string, number>();
+/** Before the first listing only. Afterward the listing itself records absences. */
 const absentClaims = new Set<string>();
 let listedClaims: Set<string> | undefined;
 type ClaimSource = { read: () => Promise<Iterable<string> | null>; ready: boolean; pending?: Promise<boolean> };
@@ -129,7 +129,11 @@ export function inlayClaimIds(value: {
 }
 
 function claimPresent(id: string) {
-    return !absentClaims.has(id) && (!listedClaims || listedClaims.has(id));
+    return listedClaims ? listedClaims.has(id) : !absentClaims.has(id);
+}
+function markClaimPresent(id: string) {
+    if (listedClaims) listedClaims.add(id);
+    else absentClaims.delete(id);
 }
 function renewing(id: string) {
     return claimPresent(id) && (claimCounts.has(id) || (provisionalClaims.get(id) ?? 0) > Date.now());
@@ -144,13 +148,12 @@ function trimProvisionalClaims() {
 }
 function dropCreatedClaim(id: string) {
     provisionalClaims.delete(id);
-    absentClaims.add(id);
-    listedClaims?.delete(id);
+    if (listedClaims) listedClaims.delete(id);
+    else absentClaims.add(id);
     scheduleClaims();
 }
 function renewCreatedInlay(id: string) {
-    absentClaims.delete(id);
-    listedClaims?.add(id);
+    markClaimPresent(id);
     provisionalClaims.delete(id);
     provisionalClaims.set(id, Date.now() + ASSET_LEASE_MS);
     trimProvisionalClaims();
@@ -249,7 +252,9 @@ async function renewClaims(ids: Iterable<string>, claim = false): Promise<void> 
             for (const id of queue) {
                 if (!renewing(id)) continue;
                 try {
-                    await getMeta(id, claim);
+                    const lastClaim = metaCache.get(id)?.claimedAt;
+                    if (!claim && lastClaim !== undefined && Date.now() - lastClaim < ASSET_LEASE_MS / 2) continue;
+                    await getMeta(id, true);
                 } catch {
                     /* Retry after transient disconnection at the next renewal. */
                 }
@@ -294,8 +299,7 @@ export function seedInlays(records: readonly ResourceRecord[]) {
     listedClaims = new Set(records.map((record) => record.id));
     if (claimTimer !== undefined) clearTimeout(claimTimer);
     claimTimer = undefined;
-    changeCount += 1;
-    reconciledAt = changeCount;
+    invalidateMetaReads();
     clearMetaCaches();
     for (const record of records) {
         metaCache.set(record.id, {
@@ -315,7 +319,19 @@ export function seedInlays(records: readonly ResourceRecord[]) {
  */
 let changeCount = 0;
 let reconciledAt = 0;
+// Only an overlapping metadata read, fallback URL load or listing can need the previous version.
 const changedAt = new Map<string, number>();
+const loadingUrls = new Map<string, number>();
+let pendingListings = 0;
+
+function invalidateMetaReads() {
+    reconciledAt = ++changeCount;
+    changedAt.clear();
+}
+
+function watching(id: string): boolean {
+    return pendingListings > 0 || pendingMeta.has(id) || loadingUrls.has(id);
+}
 
 /** Whether a read issued at `issuedAt` may still fill the cache for `id`. */
 function stillCurrent(id: string, issuedAt: number): boolean {
@@ -324,8 +340,7 @@ function stillCurrent(id: string, issuedAt: number): boolean {
 
 /** Records that `id`'s cached metadata changed now (a live update, or this tab's own write or delete). */
 function markChanged(id: string) {
-    changeCount += 1;
-    changedAt.set(id, changeCount);
+    if (watching(id)) changedAt.set(id, ++changeCount);
 }
 
 /**
@@ -341,8 +356,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
         return false;
     }
     metaCache.set(id, { ...meta, claimedAt: Date.now() });
-    absentClaims.delete(id);
-    listedClaims?.add(id);
+    markClaimPresent(id);
     scheduleClaims();
     if (cached?.data.asset !== meta.data.asset) releaseUnusedMediaUrl(cached?.data.asset);
     return true;
@@ -354,10 +368,7 @@ function fillMeta(id: string, meta: Meta, issuedAt: number): boolean {
  */
 export function noteRemoteInlay(id: string, revision: string | null) {
     if (revision === null) dropCreatedClaim(id);
-    else {
-        absentClaims.delete(id);
-        listedClaims?.add(id);
-    }
+    else markClaimPresent(id);
     const cached = metaCache.get(id);
     if (revision !== null && cached && (compareRevision(cached.revision, revision) ?? -1) >= 0) {
         return;
@@ -376,13 +387,12 @@ export function noteRemoteInlay(id: string, revision: string | null) {
  * remembered as missing; reads in flight do not fill the cache.
  */
 export function reconcileInlays(listed: ReadonlyMap<string, string>) {
-    changeCount += 1;
-    reconciledAt = changeCount;
+    invalidateMetaReads();
     listedClaims = new Set(listed.keys());
     for (const id of [...provisionalClaims.keys()]) {
         if (!listed.has(id)) provisionalClaims.delete(id);
     }
-    for (const id of listed.keys()) absentClaims.delete(id);
+    absentClaims.clear();
     for (const [id, meta] of [...metaCache]) {
         const revision = listed.get(id);
         if (revision === undefined || (compareRevision(meta.revision, revision) ?? -1) < 0) {
@@ -413,8 +423,7 @@ export function clearMissingInlayCache() {
  * content-addressed bytes can still be reused.
  */
 export function invalidateInlayCaches() {
-    changeCount += 1;
-    reconciledAt = changeCount;
+    invalidateMetaReads();
     clearMetaCaches();
 }
 
@@ -433,7 +442,7 @@ function mimeOf(meta: InlayResource): string {
 
 async function getMeta(id: string, claim = false): Promise<Meta | null> {
     const cached = metaCache.get(id);
-    if (!claim && cached && Date.now() - (cached.claimedAt ?? 0) < ASSET_LEASE_MS / 2) {
+    if (!claim && cached) {
         return cached;
     }
     const missingUntil = missingIds.get(id);
@@ -487,6 +496,7 @@ async function getMeta(id: string, claim = false): Promise<Meta | null> {
         pending = Promise.race([read(), deadline]).finally(() => {
             clearTimeout(timer);
             if (pendingMeta.get(id) === pending) pendingMeta.delete(id);
+            if (!watching(id)) changedAt.delete(id);
         });
         pendingMeta.set(id, pending);
     }
@@ -953,14 +963,23 @@ export async function getInlayObjectUrl(id: string): Promise<string | null> {
     if (known) return known;
     const issuedAt = changeCount;
     const generation = mediaUrlGeneration;
-    const blob = await getBlob(meta.data);
-    if (
-        !blob ||
-        generation !== mediaUrlGeneration ||
-        !stillCurrent(id, issuedAt) ||
-        metaCache.get(id)?.data.asset !== key
-    ) {
-        return null;
+    loadingUrls.set(id, (loadingUrls.get(id) ?? 0) + 1);
+    let blob: Blob | null;
+    try {
+        blob = await getBlob(meta.data);
+        if (
+            !blob ||
+            generation !== mediaUrlGeneration ||
+            !stillCurrent(id, issuedAt) ||
+            metaCache.get(id)?.data.asset !== key
+        ) {
+            return null;
+        }
+    } finally {
+        const remaining = loadingUrls.get(id)! - 1;
+        if (remaining) loadingUrls.set(id, remaining);
+        else loadingUrls.delete(id);
+        if (!watching(id)) changedAt.delete(id);
     }
     const concurrent = reuseMediaUrl(key);
     if (concurrent) return concurrent;
@@ -999,16 +1018,23 @@ export async function getInlayAssetBlob(id: string): Promise<(InlayAsset & { dat
 /** Every inlay's metadata (read fresh from the server; no media bytes). The listing replaces the cached view. */
 export async function listInlayAssets(): Promise<[id: string, InlayResource][]> {
     const issuedAt = changeCount;
-    const result = await readKinds([RESOURCE_KIND.inlays]);
-    const records = result.kinds[RESOURCE_KIND.inlays] ?? [];
-    if (reconciledAt <= issuedAt) {
-        clearMetaCaches();
+    pendingListings++;
+    try {
+        const result = await readKinds([RESOURCE_KIND.inlays]);
+        const records = result.kinds[RESOURCE_KIND.inlays] ?? [];
+        if (reconciledAt <= issuedAt) {
+            clearMetaCaches();
+        }
+        for (const record of records) {
+            // A live update or a write that landed during the read keeps that id's newer state.
+            fillMeta(record.id, { revision: record.revision, data: record.data as InlayResource }, issuedAt);
+        }
+        return records.map((record) => [record.id, record.data as InlayResource]);
+    } finally {
+        if (--pendingListings === 0) {
+            for (const id of changedAt.keys()) if (!watching(id)) changedAt.delete(id);
+        }
     }
-    for (const record of records) {
-        // A live update or a write that landed during the read keeps that id's newer state.
-        fillMeta(record.id, { revision: record.revision, data: record.data as InlayResource }, issuedAt);
-    }
-    return records.map((record) => [record.id, record.data as InlayResource]);
 }
 
 function toBytes(data: string | Blob): Promise<Uint8Array> | Uint8Array {
