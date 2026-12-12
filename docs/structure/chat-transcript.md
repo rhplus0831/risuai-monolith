@@ -84,10 +84,10 @@
   `data-memo-source`, and passes the chat ref, message ID, and text to `MemoPanel`. `messageSelectionSource` keys the
   selection by character, chat, and message because branches can share message IDs.
 - `rm` passes every remove to `removeFromMessage`, which pins the chat and captures the later IDs first (its comment).
-  Shift-click removes the message and every later one without a prompt. Otherwise `settings.ui.askRemoval` asks to
-  confirm, and with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this
-  message, or this message and every later one. Before `removeMessages`, both paths recheck the row target, the chat
-  owner, the message, locks, and `isChatBusy`.
+  Only a window missing newer rows needs a full read to capture the suffix. Shift-click removes the message and every
+  later one without a prompt. Otherwise `settings.ui.askRemoval` asks to confirm, and with `instantRemove`, a long
+  press, or a comment's remove button, `alertSelect` offers cancel, this message, or this message and every later one.
+  Before `removeMessages`, both paths recheck the row target, the chat owner, the message, locks, and `isChatBusy`.
 - Disable Message and Cut Messages for AI patch the held row by ID. During a local reply stream, bookmark previews use
   their held rows and leave the window in place. An expanded bookmark outside the window shows plain text until its
   position is known, so CBS and row actions always have a valid message index.
@@ -114,7 +114,8 @@
 ## State
 
 - `Chats.svelte` keeps row heights (`rowHeights`), holds, locks, and anchors per mount. The row remount counters
-  (`ReloadChatPointer`, `reloadChatKey`) are under [UI state](ui-theming.md#state).
+  (`ReloadChatPointer`, `reloadChatKey`) are under [UI state](ui-theming.md#state). The row pre-pass runs on mount and
+  on GUI refresh. A chat switch leaves the departing row's reload counters in place until teardown.
 - On the rendered translation path, `Chat` retains an explicit toggle or retranslation across body remounts and window
   index changes. A different character, chat, message (index for an unidentified row), or auto-translate flag resets the
   choice. Automatic cache checks stay with the body. See [rendered translation](translation.md#rendered-translation).
@@ -210,9 +211,9 @@
 
 ### Gotchas
 
-- An append can rerender older messages. For non-plain display CBS, `Chat.displayParseArg` tracks
-  [chat coordinates](chat-store.md#selection), so an append reruns the pre-pass and changes output such as
-  `{{lastmessageid}}`. Plain text skips that dependency.
+- The pre-pass uses the row's role and [absolute position](chat-store.md#selection). A local offset shift alone leaves
+  its output in place. Appends can still rerender older messages that read history or the total count, including
+  `{{lastmessageid}}` and seeded picks.
 - The reader lock covers eligible near rows above the view at its first pass. Near rows are those the containment
   observer sees within two viewport heights. A row that crosses above it later can still grow during the scroll. A
   scrollbar drag takes no lock. Growth within an in-view row moves content below the growth point, for example when

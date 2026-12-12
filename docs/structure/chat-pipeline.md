@@ -482,9 +482,9 @@ lore.
 - While `hasNewer` holds, `Chats.svelte` hides the tail-only reroll controls and the screen disables Continue;
   `sendMain` and `sendChatMain` load the authoritative tail before reading its role (`useSayNothing`) or capturing the
   send anchor, and stop without consuming the composer when it cannot load. `Remove subsequent` (`removeFromMessage` in
-  `Chat.svelte`) hydrates a windowed chat before capturing the suffix. Draft/BTW history (`runInputHook`) and
-  suggestions read held rows or detached server pages and hydrate only when paging cannot supply them. A complete chat
-  keeps the synchronous path.
+  `Chat.svelte`) hydrates only if newer messages are missing. Draft/BTW history (`runInputHook`) and suggestions read
+  held rows or detached server pages and hydrate only when paging cannot supply them. A complete chat keeps the
+  synchronous path.
 - `ContextMeter.svelte` takes the newest structured report from the held rows only when they prove it newest: with
   `hasNewer`, or with `hasOlder` and no structured report held (a legacy count included), it shows that the report is
   not loaded instead of a figure or "No reply yet". `DevTool.svelte` labels its chat token count "Loaded Messages" while

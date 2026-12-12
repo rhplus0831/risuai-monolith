@@ -21,6 +21,7 @@ import { alertInput, alertSelect, alertToast, doingAlert } from "src/ts/alert";
 import { chatFoldedStateMessageIndex, foldChatToMessage } from "src/ts/globalApi.svelte";
 import { displaySettingsItems } from "src/ts/setting/displaySettingsData.svelte";
 import { captureTransform, rerenderMessage, serverProcessScript } from "src/ts/parser/transformClient";
+import * as parser from "src/ts/parser/parser.svelte";
 import * as popupEditorMode from "src/ts/gui/popupEditorMode";
 import * as serverAuth from "src/ts/storage/serverAuth";
 import * as diagnostics from "src/ts/diagnostics/collector";
@@ -419,7 +420,11 @@ describe("chat message interactions", () => {
             await settle();
         }
         expect((await open()).value).toBe("My opening");
+        const parse = vi.spyOn(parser, "risuChatParserForDisplay");
         click(document.body, ".partial-edit-modal .partial-edit-save-btn");
+        await instance.whenRendered();
+        expect(element.querySelector(".chattext")?.textContent).toContain("My opening");
+        expect(parse).toHaveBeenCalledOnce();
         expect(findChat(ref)?.message[0].data).toBe("My opening\n\nEnding");
     });
 
@@ -1245,7 +1250,7 @@ describe("actions from a historical message window", () => {
         });
     });
 
-    async function windowedChat(bookmarks: string[] = []) {
+    async function windowedChat(bookmarks: string[] = [], startIndex = 1, limit = 1) {
         const chat = await import("src/ts/storage/chatStore.svelte");
         const client = await import("src/ts/storage/resourceClient");
         const reply = (chatId: string) => ({
@@ -1294,26 +1299,33 @@ describe("actions from a historical message window", () => {
                 {
                     characterId: ref.chaId,
                     id: ref.chatId,
-                    revision: "11111111-2222-4333-8444-555555555555:1:1",
-                    data: { ...full, message: [full.message[1]] },
+                    revision: "11111111-2222-4333-8444-555555555555:1:2",
+                    data: { ...full, message: full.message.slice(startIndex, startIndex + limit) },
                     trashedAt: null,
                     totalMessages: 4,
-                    startIndex: 1,
-                    hasOlder: true,
-                    hasNewer: true,
+                    startIndex,
+                    hasOlder: startIndex > 0,
+                    hasNewer: startIndex + limit < full.message.length,
                     omittedMeta: ["memos", "oocLog"],
                     memoCount: 0,
                     oocCount: 0,
                 },
             ],
         });
-        expect(await chat.loadChatWindow(ref, { startIndex: 1, limit: 1 })).toBe(true);
+        expect(await chat.loadChatWindow(ref, { startIndex, limit })).toBe(true);
         let resolve!: () => void;
         const gate = new Promise<void>((done) => {
             resolve = done;
         });
-        read.mockImplementation(async () => {
+        read.mockImplementation(async (_refs, options) => {
             await gate;
+            const revision = "11111111-2222-4333-8444-555555555555:1:2";
+            if (options?.chatRows)
+                return {
+                    epoch: "epoch",
+                    items: [],
+                    chatRows: [{ characterId: ref.chaId, id: ref.chatId, revision, rows: [] }],
+                };
             return {
                 epoch: "epoch",
                 items: [],
@@ -1321,7 +1333,7 @@ describe("actions from a historical message window", () => {
                     {
                         characterId: ref.chaId,
                         id: ref.chatId,
-                        revision: "11111111-2222-4333-8444-555555555555:1:1",
+                        revision,
                         data: full,
                         trashedAt: null,
                     },
@@ -1376,6 +1388,22 @@ describe("actions from a historical message window", () => {
             chat.endServerJob("bookmark-job");
             resolve();
         }
+    });
+
+    it.each([0, 1])("removes a held suffix without fetching metadata or history from start %i", async (start) => {
+        const { chat, resolve, read } = await windowedChat([], start, 4);
+        const row = renderChat("second reply", { idx: 1 - start });
+        await settle(16);
+        await row.instance.whenRendered();
+        expect(chat.chatWindow(ref)).toMatchObject({ hasNewer: false, omittedMeta: ["memos", "oocLog"] });
+        read.mockClear();
+        resolve();
+        row.element
+            .querySelector(".button-icon-remove")!
+            .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+        await settle();
+        expect(read).not.toHaveBeenCalled();
+        expect(findChat(ref)?.message.map((m) => m.chatId)).toEqual(start === 0 ? ["before"] : []);
     });
 
     it.each(["shift", "dialog"] as const)(

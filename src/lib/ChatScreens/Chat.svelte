@@ -130,7 +130,6 @@
         popupEditorSessionValue,
     } from "src/ts/popupEditorSession.svelte";
     import { onDestroy, onMount, untrack } from "svelte";
-    import { type Unsubscriber } from "svelte/store";
     import { v4 as uuidv4, v4 } from "uuid";
     import { language } from "../../lang";
     import { isChatBusy } from "src/ts/process/chatStatus.svelte";
@@ -449,7 +448,6 @@
 
     let msgDisplay = $state("");
     let translated = $state(false);
-    let partialEditEnabled = $state(true);
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit);
     /** The chat this message is shown in (a branched or copied chat shares its source's message ids). */
     let displayedChat = $derived(chatRef);
@@ -1012,14 +1010,14 @@
     type MessageRemovalChoice = "cancel" | "one" | "suffix";
 
     /**
-     * Pins the chat and captures its suffix before asking. Windowed suffixes hydrate first; a
-     * complete chat's Shift-delete stays synchronous. Messages appended during a dialog survive.
+     * Pins the chat and captures its suffix before asking. Only a window missing newer rows needs
+     * hydration. Messages appended during a dialog survive.
      */
     async function removeFromMessage(target: { ref: ChatRef; id: string }, chooseSuffix: boolean, immediate = false) {
         const owner = chatOwnerToken(target.ref.chaId);
         const release = pinChat(target.ref);
         try {
-            if (chooseSuffix && chatWindow(target.ref)) {
+            if (chooseSuffix && chatWindow(target.ref)?.hasNewer) {
                 const loaded = await ensureFullChatLoaded(target.ref);
                 if (
                     popupEditorsDestroyed ||
@@ -1249,7 +1247,6 @@
         if (target) {
             setMessageText(target.ref, target.id, e.detail.newData, e.detail.textExpectation);
         }
-        displaya(e.detail.newData);
     }
 
     async function updateTranslationCache(key: string, data: string) {
@@ -1293,19 +1290,9 @@
         return { key, data };
     }
 
-    function getCbsCondition() {
-        try {
-            const cbsConditions: CbsConditions = {
-                firstmsg: firstMessage ?? false,
-                chatRole: currentChat?.message?.[idx]?.role ?? null,
-            };
-            return cbsConditions;
-        } catch (e) {
-            return {
-                firstmsg: firstMessage ?? false,
-                chatRole: null,
-            };
-        }
+    function getCbsCondition(): CbsConditions {
+        // Chats remounts on role changes. Paging can replace the selected message array without changing this row.
+        return { firstmsg: firstMessage ?? false, chatRole: role ?? currentChat?.message?.[idx]?.role ?? null };
     }
 
     /**
@@ -1434,32 +1421,45 @@
     type DisplayPrePassResult = { text: string; ready: boolean; current: () => boolean };
     let historyAdmission: { scope: string; stamp: string; flight: Promise<void> | null } | undefined;
 
-    /** Local offsets address rows; whole-chat coordinates answer index and seeded-pick macros. */
+    // On the stored path the stored translation goes through the normal display path in place of the text.
+    let displayMessage = $derived(
+        isOptimizedStreamingMessage ? rawStreamingText : storedShown && storedFresh ? storedFresh.text : message,
+    );
+
+    // A page can shift the held offset without changing what {{chatindex}} should display.
+    const displayIndex = $derived.by(() => {
+        if (idx < 0) return undefined;
+        const ref = displayedChat;
+        if (!ref || !messageId) return absoluteChatIndex ?? (chatCoordinates(ref)?.startIndex ?? 0) + idx;
+        const position = messagePositionOf(ref, messageId);
+        return position < 0 ? undefined : (chatCoordinates(ref)?.startIndex ?? 0) + position;
+    });
+    const partialHistory = $derived(!!chatCoordinates(displayedChat)?.partial);
+
+    /** Use the live local offset at evaluation time. The parser tracks total length only for macros that read it. */
     function displayParseArg(includeCoordinates: boolean): ClientCbsParseArg {
         const ref = displayedChat;
-        const arg: ClientCbsParseArg = {
+        return {
             chara: untrack(() => name),
             chatRef: ref,
-            chatID: idx,
+            chatID: untrack(() =>
+                includeCoordinates && idx >= 0 && ref && messageId ? messagePositionOf(ref, messageId) : idx,
+            ),
+            absoluteChatIndex: includeCoordinates ? displayIndex : undefined,
             rmVar: true,
             visualize: true,
             cbsConditions: getCbsCondition(),
         };
-        if (!includeCoordinates) return arg;
-        const coordinates = chatCoordinates(ref);
-        const position = idx < 0 ? idx : ref && messageId ? messagePositionOf(ref, messageId) : idx;
-        return {
-            ...arg,
-            chatID: position,
-            absoluteChatIndex:
-                position < 0
-                    ? undefined
-                    : ref && messageId
-                      ? (coordinates?.startIndex ?? 0) + position
-                      : absoluteChatIndex,
-            totalMessages: coordinates?.totalMessages,
-        };
     }
+
+    // Paging may change whether the same text needs history. Track that decision separately so an
+    // unchanged answer leaves the row alone unless the parser's own inputs change.
+    function displayAdmission(text: string) {
+        if (isCbsPlainText(text)) return "plain";
+        return partialHistory && !isDisplayCbsHistoryFree(text, displayParseArg(true)) ? "history" : "ready";
+    }
+    const textAdmission = $derived(displayAdmission(displayMessage));
+    const bilingualAdmission = $derived(displayAdmission(storedBilingual?.source ?? ""));
 
     /**
      * Pre-pass for displayed text, the stored bilingual source and raw-stream copy. Complete chats, plain
@@ -1475,13 +1475,14 @@
         source: DisplaySource = "display",
     ): DisplayPrePassResult | undefined | Promise<DisplayPrePassResult | undefined> {
         const run = ++prePassRuns[source];
-        const plain = isCbsPlainText(text);
+        const mode =
+            source === "display" ? textAdmission : source === "bilingual" ? bilingualAdmission : displayAdmission(text);
+        const plain = mode === "plain";
         const ref = displayedChat;
         const id = messageId;
         const rowText = message;
         const displayedText = displayMessage;
         const owner = ref ? chatOwnerToken(ref.chaId) : null;
-        const arg = displayParseArg(!plain);
         const current = () =>
             !popupEditorsDestroyed &&
             prePassRuns[source] === run &&
@@ -1493,7 +1494,7 @@
             displayedChat?.chaId === ref?.chaId &&
             displayedChat?.chatId === ref?.chatId &&
             (!ref || chatOwnerToken(ref.chaId) === owner);
-        const historyFree = plain || (ref && chatCoordinates(ref)?.partial && isDisplayCbsHistoryFree(text, arg));
+        const admitted = mode !== "history";
         const evaluate = (afterLoad = false) => {
             if (!current()) return undefined;
             const latest = displayParseArg(!plain);
@@ -1510,8 +1511,7 @@
                         id,
                         latest.chatID,
                         latest.absoluteChatIndex,
-                        latest.totalMessages,
-                        plain ? undefined : chatCoordinates(ref)?.partial,
+                        plain ? undefined : partialHistory,
                         latest.chara,
                         source,
                     ]),
@@ -1521,9 +1521,9 @@
                 streamingPrePass = undefined;
                 parsed = parse(text);
             }
-            return { text: parsed, ready: !!historyFree || !ref || !chatCoordinates(ref)?.partial, current };
+            return { text: parsed, ready: admitted || !partialHistory, current };
         };
-        if (historyFree || !ref || !chatCoordinates(ref)?.partial) return evaluate();
+        if (admitted || !ref) return evaluate();
 
         const scope = JSON.stringify([ref.chaId, ref.chatId, owner]);
         const admissionState = () => {
@@ -1564,7 +1564,7 @@
         return flight.then(() => {
             if (!current()) return undefined;
             const settled = admissionState();
-            if (chatCoordinates(ref)?.partial && !settled.busy && historyAdmission?.stamp !== settled.stamp) {
+            if (partialHistory && !settled.busy && historyAdmission?.stamp !== settled.stamp) {
                 return displayPrePass(text, source);
             }
             // Re-read completeness and local position at evaluation. If a stream/write or a new
@@ -1660,10 +1660,6 @@
     let blankMessage = $derived(
         ((message === "{{none}}" || message === "{{blank}}" || message === "") && idx === -1) || isComment,
     );
-    // On the stored path the stored translation goes through the normal display path in place of the text.
-    let displayMessage = $derived(
-        isOptimizedStreamingMessage ? rawStreamingText : storedShown && storedFresh ? storedFresh.text : message,
-    );
     let renderRawStreaming = $derived(isOptimizedStreamingMessage && streamingOptimizationMode === "strong");
 
     function updateDisplayedMessage() {
@@ -1678,20 +1674,26 @@
         displaya(displayMessage);
     }
 
+    // A GUI reset also clears the row counters. Keep both values for the outgoing chat until Chats retires
+    // its rows. Only GUI resets rerun the pre-pass, while a row counter replaces just the body.
+    let guiReload = $state(0);
+    let chatReloadPointer = $state(0);
     $effect.pre(() => {
+        const gui = $ReloadGUIPointer;
+        const row = chatRowReload(reloadChatKey(messageId, idx));
+        const ref = displayedChat;
+        const selected = untrack(currentChatRef);
+        if (ref && (ref.chaId !== selected?.chaId || ref.chatId !== selected?.chatId)) return;
+        guiReload = gui;
+        chatReloadPointer = gui + row;
+    });
+
+    $effect.pre(() => {
+        void guiReload;
         updateDisplayedMessage();
     });
 
-    const unsubscribers: Unsubscriber[] = [];
-
-    onMount(() => {
-        trackMessageSelection();
-        unsubscribers.push(
-            ReloadGUIPointer.subscribe((v) => {
-                updateDisplayedMessage();
-            }),
-        );
-    });
+    onMount(trackMessageSelection);
 
     onDestroy(() => {
         clearSettledRender();
@@ -1713,7 +1715,6 @@
             closePopupEditorSession(activeAutoPopupTranslationSessionId, "unmount");
             activeAutoPopupTranslationSessionId = null;
         }
-        unsubscribers.forEach((u) => u());
     });
 
     function RenderGUIHtml(html: string) {
@@ -2187,7 +2188,6 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = $ReloadGUIPointer + chatRowReload(reloadChatKey(messageId, idx))}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span
@@ -2241,7 +2241,7 @@
                 />
             {/key}
         </span>
-        {#if idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && !locked && partialEditEnabled && storedBilingual === null && (settings.ui.enableBlockPartialEdit || settings.ui.enableDragPartialEdit)}
+        {#if idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && !locked && storedBilingual === null && (settings.ui.enableBlockPartialEdit || settings.ui.enableDragPartialEdit)}
             {#key [editorReply, storedShown ? storedFresh?.text : message]}
                 <PartialEditController
                     messageData={message}

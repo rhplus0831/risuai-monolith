@@ -12,8 +12,10 @@ describe("message selection for memos", () => {
     let outside: Node;
 
     function select(anchorNode: Node, focusNode: Node, text: string, isCollapsed = false) {
-        selection = { anchorNode, focusNode, isCollapsed, toString: () => text };
+        const serialize = vi.fn(() => text);
+        selection = { anchorNode, focusNode, isCollapsed, toString: serialize };
         doc.dispatchEvent(new Event("selectionchange"));
+        return serialize;
     }
 
     beforeEach(() => {
@@ -38,6 +40,7 @@ describe("message selection for memos", () => {
     it("returns a selection inside one message body only once", () => {
         expect(tracker.take("first")).toBe("");
         select(start, end, "Remember this");
+        select(start, end, "");
         expect(tracker.take("first")).toBe("Remember this");
         expect(tracker.take("first")).toBe("");
     });
@@ -46,8 +49,11 @@ describe("message selection for memos", () => {
         "replaces an older record when a selection %s",
         (location) => {
             select(start, end, "Remember this");
-            if (location === "spans two messages") select(start, other, "Remember this Another reply");
-            else select(outside, outside, "Outside the messages");
+            const serialize =
+                location === "spans two messages"
+                    ? select(start, other, "Remember this Another reply")
+                    : select(outside, outside, "Outside the messages");
+            expect(serialize).not.toHaveBeenCalled();
             expect(tracker.take("first")).toBe("");
             expect(tracker.take("second")).toBe("");
         },

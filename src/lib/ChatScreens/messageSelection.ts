@@ -27,11 +27,15 @@ export function createMessageSelectionTracker({
     function selectionChanged() {
         const selection = document.getSelection();
         if (!selection || selection.isCollapsed) return;
-        const text = selection.toString();
-        if (!text) return;
         const body = bodyOf(selection.anchorNode);
         const source = body?.getAttribute("data-memo-source");
-        record = body && body === bodyOf(selection.focusNode) && source ? { source, text, seenAt: now() } : null;
+        if (!source || body !== bodyOf(selection.focusNode)) {
+            record = null;
+            return;
+        }
+        const text = selection.toString();
+        if (!text) return;
+        record = { source, text, seenAt: now() };
     }
 
     document.addEventListener("selectionchange", selectionChanged);

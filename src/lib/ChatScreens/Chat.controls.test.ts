@@ -35,7 +35,7 @@ import {
 } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { alertStore, createSimpleCharacter } from "src/ts/stores.svelte";
+import { alertStore, createSimpleCharacter, ReloadGUIPointer, ReloadChatPointer } from "src/ts/stores.svelte";
 import Chat from "./Chat.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 
@@ -148,6 +148,34 @@ async function render(
     await instance.whenRendered();
     flushSync();
 }
+
+it("runs the display pre-pass once on mount and once per GUI reload", async () => {
+    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    await render();
+    expect(parse).toHaveBeenCalledOnce();
+    const body = target.querySelector(".chattext p")!;
+    expect(body).not.toBeNull();
+    parse.mockClear();
+    ReloadGUIPointer.update((value) => value + 1);
+    await finishDisplay();
+    expect(parse).toHaveBeenCalledOnce();
+    expect(body.isConnected).toBe(false);
+});
+
+it("leaves the departing row intact when switching chats and bumping the GUI twice", async () => {
+    const next = chatStore.createChat(ref.chaId, { ...findChat(ref)!, id: "other", message: [] });
+    ReloadChatPointer.set({ "m:message": 1 });
+    await render();
+    const body = target.querySelector(".chattext p")!;
+    expect(body).not.toBeNull();
+    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    selectChat(ref.chaId, next.id!);
+    ReloadGUIPointer.update((value) => value + 1);
+    ReloadGUIPointer.update((value) => value + 1);
+    await finishDisplay();
+    expect.soft(parse).not.toHaveBeenCalled();
+    expect(body.isConnected).toBe(true);
+});
 
 it("switches a mounted row between comment and normal presentation through updateRow", async () => {
     await render("off", { isComment: false });
@@ -444,6 +472,51 @@ async function finishDisplay() {
     await instance.whenRendered();
     flushSync();
 }
+
+it("keeps plain row and custom GUI parses when newer history joins the window", async () => {
+    const fixture = await windowedRow("Hello");
+    await fixture.page(1, 1);
+    settings.ui.theme = "customHTML";
+    settings.ui.guiHTML = '<div class="kept">Template</div>';
+    await render("off", { messageId: "older-char", message: "Older answer." });
+    const gui = target.querySelector(".kept")!;
+    expect(gui).not.toBeNull();
+    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    const template = vi.spyOn(parser, "risuChatParser");
+    await fixture.page(2, 1, true);
+    await finishDisplay();
+    expect.soft(parse).not.toHaveBeenCalled();
+    expect.soft(template).not.toHaveBeenCalled();
+    expect(gui.isConnected).toBe(true);
+});
+
+it.each(["Hello", "{{role}}|{{chatindex}}"])("keeps the pre-pass on a local offset shift for %s", async (source) => {
+    const fixture = await windowedRow(source);
+    await render("off", { message: source, idx: 1, absoluteChatIndex: 3 });
+    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    for (const start of [1, 0]) {
+        await fixture.page(start, 1, true);
+        instance.updateRow({ idx: 3 - start });
+        await finishDisplay();
+        expect(parse).not.toHaveBeenCalled();
+    }
+    expect(target.querySelector(".chattext")?.textContent?.trim()).toBe(source === "Hello" ? source : "char|3");
+});
+
+it("refreshes scalar CBS only when its absolute position changes", async () => {
+    await render("off", { message: "{{char}}|{{chatindex}}|{{role}}" });
+    const body = () => target.querySelector(".chattext")?.textContent?.trim();
+    expect(body()).toBe("Owner|0|char");
+    const parse = vi.spyOn(parser, "risuChatParserForDisplay");
+    chatStore.appendMessage(ref, { role: "char", chatId: "later", data: "New" });
+    await finishDisplay();
+    expect.soft(parse).not.toHaveBeenCalled();
+    expect(body()).toBe("Owner|0|char");
+    chatStore.appendMessage(ref, { role: "user", chatId: "earlier", data: "Earlier" }, { anchor: { start: true } });
+    instance.updateRow({ idx: 1, absoluteChatIndex: 1 });
+    await finishDisplay();
+    expect(body()).toBe("Owner|1|char");
+});
 
 it("leaves plain and scalar display text windowed while giving the row its absolute index", async () => {
     const fixture = await windowedRow("Hello");
@@ -966,7 +1039,7 @@ it("finishes rich copy after image decode failure and still embeds the next imag
 });
 
 it.each(["body", "portrait", "persona"])("bounds %s image reads even when the fetch ignores abort", async (kind) => {
-    if (kind === "portrait") updateCharacter(ref.chaId, { image: "/portrait" });
+    if (kind !== "body") updateCharacter(ref.chaId, { image: "/portrait" });
     if (kind === "persona") {
         settings.personas = [{ id: "me", name: "Persona", personaPrompt: "", icon: "/persona" }];
         setChatMeta(ref, { personaId: "me" });
@@ -980,6 +1053,7 @@ it.each(["body", "portrait", "persona"])("bounds %s image reads even when the fe
     clickCopy();
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchImage).toHaveBeenCalledOnce();
+    expect(fetchImage.mock.calls[0][0]).toBe(window.location.origin + "/" + kind);
     expect(alertStore.status()?.type).toBe("wait");
     await vi.advanceTimersByTimeAsync(10_001);
     expect(alertStore.status()).toBeNull();
