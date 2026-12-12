@@ -296,7 +296,7 @@
       "guide": "memory"
     },
     {
-      "match": "server/src/tests/{{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime{,.?*}}.test,triggerRuntimeHarness,warmScriptWorkers,promptRunner.scriptCache.test}.ts",
+      "match": "server/src/tests/{{chatMetadataCoalescing,chatResult,commandExecutor,commandRunner,luaBindings,luaBindingsFences,luaRuntime,luaRuntimeCharge,manualTriggerMetadata,manualTriggers,regex,regexScriptsTask,scriptWorker,scriptWorkerOptions,triggerRuntime{,.?*}}.test,commandSocket,triggerRuntimeHarness,triggerWait,warmScriptWorkers,promptRunner.scriptCache.test}.ts",
       "guide": "scripts-triggers"
     },
     {
@@ -440,7 +440,7 @@
       "guide": "assets"
     },
     {
-      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness,DependencyMocks},chatLazyLoading.test,chatLock.svelte.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
+      "match": "src/ts/storage/tests/{chatStore{.test,.?*.test,Mock,Harness,Save,DependencyMocks},chatLazyLoading.test,chatLock.svelte.test,chatWindowClient.test,chatWindowFixture,expectNoChatWork,observeMessagePositions,networkDeltaClient.test}.ts",
       "guide": "chat-store"
     },
     {
