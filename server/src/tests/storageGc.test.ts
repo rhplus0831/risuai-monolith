@@ -314,7 +314,6 @@ describe("SQLite incremental compaction and WAL maintenance", () => {
                 chaId: null,
                 chatId: null,
                 messageId: null,
-                provider: "mock",
                 content: true,
             });
             reqHistory.setPrompt(`req-${i}`, JSON.stringify({ payload: "y".repeat(6000) }));
@@ -843,10 +842,11 @@ describe("immediate enforcement of lowered checkpoint and request-history caps",
         expect(after.filter((c) => c.kind === "manual")).toHaveLength(1);
     });
 
-    it("prunes both requests and jobs immediately on requestHistory.setLimits and on reopen", async () => {
+    it("prunes requests and jobs when the configured limit drops and on reopen", async () => {
         const dir = await tempDir("risu-req-cap-");
         const file = path.join(dir, "requests.sqlite");
-        const history = createRequestHistory({ file, limit: () => 50 });
+        let limit = 50;
+        const history = createRequestHistory({ file, limit: () => limit });
         for (let i = 0; i < 15; i++) {
             history.begin({
                 id: `r-${i}`,
@@ -856,7 +856,6 @@ describe("immediate enforcement of lowered checkpoint and request-history caps",
                 chaId: "c1",
                 chatId: "k1",
                 messageId: null,
-                provider: "mock",
                 content: false,
             });
             history.beginJob({ id: `j-${i}`, kind: "chat", chaId: "c1", chatId: "k1" });
@@ -864,7 +863,8 @@ describe("immediate enforcement of lowered checkpoint and request-history caps",
         expect(history.stats().rows).toBe(15);
         expect(history.listJobs({ limit: 50 }).items).toHaveLength(15);
 
-        history.setLimits({ limit: 10 });
+        limit = 10;
+        history.pruneNow();
         expect(history.stats().rows).toBe(10);
         expect(history.listJobs({ limit: 50 }).items).toHaveLength(10);
         history.close();

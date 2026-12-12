@@ -11,10 +11,10 @@ import type { LlmRequestEvent } from "../../../shared/llm/request.ts";
 import {
     REQUEST_HISTORY_DEFAULT_LIMIT,
     REQUEST_HISTORY_MIN_LIMIT,
-    type RequestHistoryBegin,
     type RequestHistoryRecord,
     type RequestHistorySummary,
 } from "../data/requestHistory.ts";
+import { readProviders, row, setProviders, type RequestHistoryBegin } from "./requestHistoryFixture.ts";
 import { REQUEST_HISTORY_PATH } from "../routes/requestHistory.ts";
 import { createResourceTestClient, createSigner, TEST_INDEX_HTML, type ResourceTestClient } from "./testSupport.ts";
 
@@ -57,21 +57,6 @@ async function server(options: Parameters<typeof createResourceTestClient>[0] = 
     const s = await createResourceTestClient(options);
     servers.push(s);
     return s;
-}
-
-/** A begin with every optional field absent and content on, overridable. */
-function row(id: string, overrides: Partial<RequestHistoryBegin> = {}): RequestHistoryBegin {
-    return {
-        id,
-        jobId: null,
-        source: "send",
-        mode: "main",
-        chaId: null,
-        chatId: null,
-        messageId: null,
-        content: true,
-        ...overrides,
-    };
 }
 
 /** Begins `ids` on the server's own store, in order. */
@@ -117,25 +102,6 @@ const unavailable = async (res: Response) => {
 };
 /** The list route's answer, unread. */
 const listRaw = (s: ResourceTestClient) => s.request(REQUEST_HISTORY_PATH);
-
-type Providers = { revision: string; data: Record<string, unknown> };
-
-async function readProviders(s: ResourceTestClient): Promise<Providers> {
-    const res = await s.get("providers", "main");
-    expect(res.status).toBe(200);
-    return (await res.json()) as Providers;
-}
-
-/** Writes the providers record with `patch` over its current data (an `undefined` field is left out). */
-async function setProviders(s: ResourceTestClient, patch: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const current = await readProviders(s);
-    const res = await s.put("providers", "main", {
-        baseRevision: current.revision,
-        data: { ...current.data, ...patch },
-    });
-    expect(res.status, await res.clone().text()).toBe(200);
-    return ((await res.json()) as Providers).data;
-}
 
 /**
  * A tab request that the layer admits (its row begun) and refuses at its settings load (the preset
@@ -334,7 +300,8 @@ describe("GET /api/request-history/:id", () => {
     it("answers the row with its content, decodes the id, and answers 404 for an unknown one", async () => {
         const s = await server();
         const history = s.context.requestHistory;
-        history.begin(row("r1", { prompt: [{ role: "user", content: "hi" }], chaId: "c", chatId: "k" }));
+        history.begin(row("r1", { chaId: "c", chatId: "k" }));
+        history.setPrompt("r1", JSON.stringify([{ role: "user", content: "hi" }]));
         history.exchange("r1", {
             url: "https://api.example/v1",
             header: '{"Authorization":"[redacted]"}',
@@ -540,7 +507,8 @@ describe("the settings", () => {
         expect(history.get(fresh)).toMatchObject({ content: false, prompt: null, exchanges: null });
 
         expect(await setProviders(s, { requestHistoryContent: true })).toMatchObject({ requestHistoryContent: true });
-        history.begin(row("old", { prompt: "p" }));
+        history.begin(row("old"));
+        history.setPrompt("old", JSON.stringify("p"));
         const on = await admittedRequest(s);
         expect(history.get(on)).toMatchObject({ content: true, status: "error", source: "tab" });
 
@@ -667,7 +635,8 @@ describe("GET /api/request-history/:id compression", () => {
     it("encodes large details one exchange at a time from the read's original snapshot", async () => {
         const s = await server();
         const history = s.context.requestHistory;
-        history.begin(row("many", { prompt: "input" }));
+        history.begin(row("many"));
+        history.setPrompt("many", JSON.stringify("input"));
         const body = "x".repeat(384 * 1024);
         for (let i = 0; i < 3; i++) {
             history.exchange("many", { body, response: String(i), url: "", header: "", success: true, date: "" });
@@ -698,7 +667,8 @@ describe("GET /api/request-history/:id compression", () => {
     it("negotiates zstd, gzip, and identity for large detail responses while preserving no-store and 404s", async () => {
         const s = await server();
         const largePrompt = "p".repeat(COMPRESS_MIN_BYTES + 1024);
-        s.context.requestHistory.begin(row("large-detail", { prompt: largePrompt }));
+        s.context.requestHistory.begin(row("large-detail"));
+        s.context.requestHistory.setPrompt("large-detail", JSON.stringify(largePrompt));
         s.context.requestHistory.finish("large-detail", { status: "success", httpStatus: 200 });
 
         const plain = await s.request(`${REQUEST_HISTORY_PATH}/large-detail`, {

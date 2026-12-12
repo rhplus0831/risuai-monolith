@@ -103,11 +103,11 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 
 ## Flows
 
-- `createHistoryObserver` gives each admitted `start`/`runInJob` attempt its own row, including retries. With capture
-  off, `begin` skips prompt and exchange writes. After 32 stored exchanges, history only counts further ones. Both paths
-  track HTTP status and sizes and check the last response for a provider code only on failure, after redaction. `finish`
-  writes history before the content-free `request` event. Tab requests also emit separate `log` events. See
-  [tab log state](network-jobs.md#state) for the popup and plugin views.
+- `createHistoryObserver` records each admitted `start`/`runInJob` attempt, including retries. `begin` stores admission
+  metadata and `describe` adds model and interception details. Capture adds the redacted JSON via `setPrompt` and the
+  first 32 exchanges, counting later ones. Both modes track HTTP status and sizes and check the last response for a
+  provider code only on failure, after redaction. `finish` writes history before the content-free `request` event. Tab
+  requests also emit [tab log events](network-jobs.md#state) for the popup and plugin views.
 - The registry writes a `running` history row before it starts the runner. `createGenerationRunner` in
   `server/src/jobs/commandRunner.ts` wraps the runner's script, token, and embedding services with `meteredDeps`. The
   registry records stage changes and finalizes timing before writing the job row and journaling the terminal event.
@@ -240,7 +240,8 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - Server Vitest:
   `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestCapture,requestHistory,requestHistoryRoutes,requestHistoryJobs,jobTiming,requestShare,diagnostics,diagnostics.wiring,logEvent,push}.test.ts`.
   See [ordered writer tests](self-host-server.md#tests) for the shared scheduler.
-- Request history tests use real SQLite.
+- Request history tests use real SQLite. `server/src/tests/requestHistoryFixture.ts` builds admission metadata and
+  updates the providers record through the resource routes.
 - Journal tests use temporary directories and injected filesystem and writer behavior to control I/O failures and
   ordering.
 - `server/src/tests/promptRunner*.test.ts` checks timing through the real send runner.

@@ -29,7 +29,8 @@ import {
     type RequestHistoryShareResult,
 } from "../../../shared/requestHistory.ts";
 import { createOrderedWriter } from "../data/orderedWriter.ts";
-import { createRequestHistory, type RequestHistory, type RequestHistoryBegin } from "../data/requestHistory.ts";
+import { row as requestRow, setProviders, type RequestHistoryBegin } from "./requestHistoryFixture.ts";
+import { createRequestHistory, type RequestHistory } from "../data/requestHistory.ts";
 import type { DiagnosticEvent } from "../../../shared/diagnostics.ts";
 import { createDiagnosticsJournal, type SaveReportResult, type JournalFs } from "../diagnostics/journal.ts";
 import { createRequestShares, SHARE_FORMAT } from "../diagnostics/share.ts";
@@ -161,17 +162,7 @@ function shareApp({ root, history, shares }: ReturnType<typeof open>) {
 }
 
 function row(id: string, overrides: Partial<RequestHistoryBegin> = {}): RequestHistoryBegin {
-    return {
-        id,
-        jobId: JOB,
-        source: "send",
-        mode: "main",
-        chaId: null,
-        chatId: null,
-        messageId: null,
-        content: true,
-        ...overrides,
-    };
+    return requestRow(id, { jobId: JOB, ...overrides });
 }
 
 /** Two finished rows of `JOB` (the second with content off), each a second apart, plus a standalone one. */
@@ -272,7 +263,8 @@ describe("the share module: the copy", () => {
         const { history, shares, shared } = open({ secrets: () => [SECRET] });
         const id = REQ(1);
         const profileName = `Main ${SECRET}`;
-        history.begin(row(id, { content: false, profileName }));
+        history.begin(row(id, { content: false }));
+        history.describe(id, { profileName });
         expect(history.get(id)?.profileName).toBe(profileName);
 
         expect(shares.share({ jobId: JOB }).ok).toBe(true);
@@ -672,7 +664,6 @@ describe("the share module: the protocol", () => {
         for (let i = 16; i < 28; i++) {
             history.begin(row(REQ(i), { jobId: null }));
         }
-        history.prune(10);
         expect(history.get(REQ(1))).toBeNull();
         expect(journal.listShares()).toEqual([{ jobId: JOB, requestId: null, sharedAt: clock }]);
         // The server's fallback for a request whose row is gone: its own (empty) share, not the job's.
@@ -948,7 +939,8 @@ describe("the store's share reads", () => {
         const history = createRequestHistory({ file: path.join(tempDir(), "h.sqlite"), now: () => clock });
         cleanups.push(() => history.close());
         const requestId = REQ(1);
-        history.begin(row(requestId, { jobId: null, prompt: [1] }));
+        history.begin(row(requestId, { jobId: null }));
+        history.setPrompt(requestId, "[1]");
         history.finish(requestId, { status: "error", error: "failed" });
         const { bytes } = history.stats();
         const get = vi.spyOn(StatementSync.prototype, "get");
@@ -1108,7 +1100,7 @@ describe("the routes", () => {
         for (let i = 16; i < 28; i++) {
             s.context.requestHistory.begin(row(REQ(i), { jobId: null }));
         }
-        s.context.requestHistory.prune(10);
+        await setProviders(s, { requestHistoryLimit: 10 });
         expect(s.context.requestHistory.get(REQ(1))).toBeNull();
         expect((await listShares(s)).body.items).toHaveLength(1);
         const withdrawn = await share(s, { jobId: JOB, shared: false });

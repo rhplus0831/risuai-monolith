@@ -1040,6 +1040,26 @@ describe("a request's row (over the request layer)", () => {
         await registry.dispose();
     });
 
+    it("keeps a job running without a stored prompt when capture cannot serialize it", async () => {
+        const records = makeRecords();
+        const { registry, history } = harness(records, () => chat("ok"));
+        const cyclic: Record<string, unknown> = {};
+        cyclic.self = cyclic;
+        try {
+            for (const value of [1n, cyclic, undefined]) {
+                // Capture serializes the original array. The adapter uses its messages.
+                const toJSON = vi.fn(() => value);
+                const formated = Object.assign([{ role: "user", content: "hi" }], { toJSON });
+                const result = await registry.runInJob(jobSpec(records, { formated }));
+                expect(toJSON).toHaveBeenCalled();
+                expect(result).toMatchObject({ type: "success", result: "ok" });
+                expect(newest(history)).toMatchObject({ prompt: null, truncation: {}, truncated: false });
+            }
+        } finally {
+            await registry.dispose();
+        }
+    });
+
     it("a summary-only job sends the prompt without formatting or submitting content to history", async () => {
         const records = makeRecords();
         const { registry, calls, history } = harness(records, () => chat("héllo"), { content: false });

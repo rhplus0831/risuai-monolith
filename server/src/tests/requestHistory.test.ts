@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -16,8 +16,8 @@ import {
     REQUEST_HISTORY_MIN_LIMIT,
     REQUEST_HISTORY_ROW_OVERHEAD,
     type RequestHistory,
-    type RequestHistoryBegin,
 } from "../data/requestHistory.ts";
+import { row, type RequestHistoryBegin } from "./requestHistoryFixture.ts";
 import type { FetchLogEntry } from "../llm/transport.ts";
 
 // The durable LLM request history (`server/src/data/requestHistory.ts`). The rows: a `pending` row
@@ -31,7 +31,7 @@ import type { FetchLogEntry } from "../llm/transport.ts";
 // counted. The accounting: a row's bytes are the fixed overheads plus every stored text, the totals
 // match a sum after every write and after a reopen, a cleared field drops its truncation record. The
 // caps: the oldest rows by begin order go first, a pending one included, under the count cap and the
-// byte cap, after every write (the limit getter read then), an oversized row evicting itself, and no
+// byte cap, after every write (the limit getter read then), an oversized row evicting itself, and a
 // prune at open. The lifecycle: a reopen sweeping `pending` to `interrupted`, an unsupported version
 // leaving the file byte-identical and the store inert, an unopenable file inert, a locked database
 // skipping the write with one warning, injected callbacks that throw never escaping (a throwing
@@ -61,21 +61,6 @@ function open(options: Partial<Parameters<typeof createRequestHistory>[0]> = {})
     const store = createRequestHistory({ file: options.file ?? tempFile(), ...options });
     stores.push(store);
     return store;
-}
-
-/** A begin with every optional field absent and content on, overridable. */
-function row(id: string, overrides: Partial<RequestHistoryBegin> = {}): RequestHistoryBegin {
-    return {
-        id,
-        jobId: null,
-        source: "send",
-        mode: "main",
-        chaId: null,
-        chatId: null,
-        messageId: null,
-        content: true,
-        ...overrides,
-    };
 }
 
 function entry(overrides: Partial<FetchLogEntry> = {}): FetchLogEntry {
@@ -110,19 +95,9 @@ function beginBytes(
         chaId: summary.chaId,
         chatId: summary.chatId,
         messageId: summary.messageId,
-        modelId: summary.modelId,
-        profileId: summary.profileId,
-        profileName: summary.profileName,
-        provider: summary.provider,
         ...stored.fields,
     };
-    const prompt =
-        stored.prompt !== undefined
-            ? stored.prompt
-            : summary.content && summary.prompt !== undefined
-              ? JSON.stringify(summary.prompt)
-              : null;
-    let bytes = REQUEST_HISTORY_ROW_OVERHEAD + utf8(summary.id) + utf8(prompt) + utf8(stored.truncation);
+    let bytes = REQUEST_HISTORY_ROW_OVERHEAD + utf8(summary.id) + utf8(stored.prompt) + utf8(stored.truncation);
     for (const value of Object.values(fields)) {
         bytes += utf8(value);
     }
@@ -175,9 +150,9 @@ describe("the rows", () => {
                 chatId: "chat1",
                 messageId: "msg1",
                 startedAt: 500,
-                prompt: [{ role: "user", content: "hi" }],
             }),
         );
+        store.setPrompt("r1", JSON.stringify([{ role: "user", content: "hi" }]));
         const pending = store.get("r1");
         expect(pending).toMatchObject({
             id: "r1",
@@ -287,7 +262,7 @@ describe("the rows", () => {
     it("ignores a duplicate begin, an empty id, and an id over 256 bytes; a finish with an unknown status", () => {
         const store = open();
         store.begin(row("r1", { source: "send" }));
-        store.begin(row("r1", { source: "memory", jobId: "late", prompt: [1] }));
+        store.begin(row("r1", { source: "memory", jobId: "late" }));
         expect(store.get("r1")).toMatchObject({ source: "send", jobId: null, prompt: null });
         expect(store.stats().rows).toBe(1);
         store.begin(row(""));
@@ -305,8 +280,9 @@ describe("the rows", () => {
 
     it("keeps a summary row with content off: no prompt, no exchanges, an exchange not counted, the error kept", () => {
         const store = open();
-        const summary = row("off", { content: false, prompt: { big: "x".repeat(1000) } });
+        const summary = row("off", { content: false });
         store.begin(summary);
+        store.setPrompt("off", JSON.stringify({ big: "x".repeat(1000) }));
         const bytes = beginBytes(summary);
         expect(store.stats()).toEqual({ rows: 1, bytes });
         store.exchange("off", entry({ body: "x".repeat(500) }));
@@ -330,18 +306,30 @@ describe("the rows", () => {
         expect(store.stats()).toEqual({ rows: 1, bytes: bytes + utf8("invalid_api_key") + utf8("bad key") });
     });
 
-    it("stores no prompt for an absent, null-content, or unserializable one, and `[]` exchanges with none", () => {
+    it("records only admission metadata until the prompt and model arrive", () => {
         const store = open();
-        store.begin(row("none"));
-        store.begin(row("bigint", { prompt: { n: 1n } }));
-        const cyclic: Record<string, unknown> = {};
-        cyclic.self = cyclic;
-        store.begin(row("cyclic", { prompt: cyclic }));
-        store.begin(row("undef", { prompt: undefined }));
-        for (const id of ["none", "bigint", "cyclic", "undef"]) {
-            expect(store.get(id)).toMatchObject({ prompt: null, exchanges: [], truncation: {}, truncated: false });
-            expect(store.get(id)?.bytes).toBe(beginBytes(row(id), { prompt: null }));
-        }
+        const admission = {
+            ...row("r"),
+            prompt: [1],
+            modelId: "m",
+            provider: "p",
+            profileId: "i",
+            profileName: "n",
+            interceptions: 1,
+        };
+        store.begin(admission);
+        expect(store.get("r")).toMatchObject({
+            prompt: null,
+            modelId: null,
+            provider: null,
+            profileId: null,
+            profileName: null,
+            interceptions: null,
+            exchanges: [],
+            truncation: {},
+            truncated: false,
+            bytes: beginBytes(row("r")),
+        });
         expect(warn).not.toHaveBeenCalled();
     });
 
@@ -407,8 +395,9 @@ describe("the bounds", () => {
         // The JSON is a quote, 700,000 three-byte characters, and a quote: 2,100,002 bytes. The cut
         // at 2 MiB lands on the second byte of a character, so it backs up one byte.
         const text = "한".repeat(700_000);
-        const summary = row("p", { prompt: text });
+        const summary = row("p");
         store.begin(summary);
+        store.setPrompt("p", JSON.stringify(text));
         const record = store.get("p")!;
         const expectedPrompt = '"' + "한".repeat(699_050);
         expect(utf8(expectedPrompt)).toBe(REQUEST_HISTORY_BOUNDS.prompt - 1);
@@ -424,7 +413,8 @@ describe("the bounds", () => {
         expect(store.stats()).toEqual({ rows: 1, bytes: record.bytes });
         // Exactly the bound is kept whole.
         const exact = "x".repeat(REQUEST_HISTORY_BOUNDS.prompt - 2);
-        store.begin(row("exact", { prompt: exact }));
+        store.begin(row("exact"));
+        store.setPrompt("exact", JSON.stringify(exact));
         expect(store.get("exact")?.truncation).toEqual({});
         expect(store.get("exact")?.prompt).toBe(JSON.stringify(exact));
     });
@@ -435,8 +425,9 @@ describe("the bounds", () => {
         const chatId = "한".repeat(512); // a resource id's longest form: 1,536 bytes
         const chaId = "x".repeat(REQUEST_HISTORY_BOUNDS.identity + 1);
         const jobId = "x".repeat(REQUEST_HISTORY_BOUNDS.identity);
-        const summary = row("ids", { modelId, chatId, chaId, jobId, messageId: "한".repeat(683) });
+        const summary = row("ids", { chatId, chaId, jobId, messageId: "한".repeat(683) });
         store.begin(summary);
+        store.describe("ids", { modelId });
         const record = store.get("ids")!;
         expect(record.modelId).toBe("한".repeat(341));
         expect(utf8(record.modelId)).toBe(1023);
@@ -607,14 +598,13 @@ describe("the accounting", () => {
             chaId: "cha",
             chatId: "chat",
             messageId: "msg",
-            modelId: "m",
-            profileId: "p",
-            profileName: "Prof",
-            provider: "Anthropic",
-            prompt: { messages: [{ role: "system", content: "héllo" }] },
         });
+        const model = { modelId: "m", profileId: "p", profileName: "Prof", provider: "Anthropic" };
+        const prompt = JSON.stringify({ messages: [{ role: "system", content: "héllo" }] });
         store.begin(summary);
-        let bytes = beginBytes(summary);
+        store.setPrompt("a", prompt);
+        store.describe("a", model);
+        let bytes = beginBytes(summary, { prompt, fields: model });
         expect(store.stats()).toEqual({ rows: 1, bytes });
         // A longer name replaces the shorter one.
         store.describe("a", { profileName: "Longer name", provider: null });
@@ -640,8 +630,9 @@ describe("the accounting", () => {
 
     it("drops a field's truncation record when the field is cleared, and keeps an omitted field", () => {
         const store = open();
-        store.begin(row("d", { modelId: "m" }));
-        const base = beginBytes(row("d", { modelId: "m" }));
+        store.begin(row("d"));
+        store.describe("d", { modelId: "m" });
+        const base = beginBytes(row("d"), { fields: { modelId: "m" } });
         const long = "n".repeat(REQUEST_HISTORY_BOUNDS.short + 100);
         store.describe("d", { profileName: long });
         let record = store.get("d")!;
@@ -704,15 +695,28 @@ describe("the caps", () => {
     });
 
     it.each(["count", "bytes"])("reads only the evicted row's size when one request exceeds the %s cap", (cap) => {
-        const store = open();
-        const prompt = "x".repeat(8 * KIB);
-        for (let i = 0; i < 65; i++) store.begin(row(String(i), { prompt }));
-        const before = store.stats();
-        const oldest = store.get("0")!;
+        const file = tempFile();
+        const initial = open({ file });
+        const prompt = JSON.stringify("x".repeat(8 * KIB));
+        for (let i = 0; i < 65; i++) {
+            initial.begin(row(String(i)));
+            initial.setPrompt(String(i), prompt);
+        }
+        const before = initial.stats();
+        const oldest = initial.get("0")!;
+        initial.close();
+        // Defer the startup prune until the settings are readable so we can measure it alone.
+        const limit = vi
+            .fn(() => (cap === "count" ? 64 : 65))
+            .mockImplementationOnce(() => {
+                throw new Error("settings unavailable");
+            });
+        const store = open({ file, limit, maxBytes: cap === "bytes" ? before.bytes - 1 : undefined });
+        expect(store.stats()).toEqual(before);
         const all = vi.spyOn(StatementSync.prototype, "all");
         const get = vi.spyOn(StatementSync.prototype, "get");
         try {
-            store.setLimits(cap === "count" ? { limit: 64 } : { maxBytes: before.bytes - 1 });
+            store.pruneNow();
             // Count SQLite result rows for this prune alone, including DELETE ... RETURNING.
             const rows = [...all.mock.results, ...get.mock.results].flatMap(({ value }) => value ?? []);
             expect(rows).toHaveLength(1);
@@ -722,7 +726,7 @@ describe("the caps", () => {
         }
         expect(store.stats()).toEqual({ rows: 64, bytes: before.bytes - oldest.bytes });
         expect(store.get("0")).toBeNull();
-        expect(store.get("1")?.prompt).toBe(JSON.stringify(prompt));
+        expect(store.get("1")?.prompt).toBe(prompt);
     });
 
     it("removes the oldest rows under the byte cap, an exchange or an oversized row pushing them out", () => {
@@ -744,7 +748,8 @@ describe("the caps", () => {
         expect(ids(store)).toEqual(["b5"]);
         expect(store.stats()).toEqual({ rows: 1, bytes: each + 564 });
         // A row over the cap on its own evicts everything, itself included, and the store goes on.
-        store.begin(row("huge", { prompt: "x".repeat(2000) }));
+        store.begin(row("huge"));
+        store.setPrompt("huge", JSON.stringify("x".repeat(2000)));
         expect(store.stats()).toEqual({ rows: 0, bytes: 0 });
         expect(store.get("huge")).toBeNull();
         expect(ids(store)).toEqual([]);
@@ -771,7 +776,7 @@ describe("the caps", () => {
         expect(store.stats()).toEqual({ rows: 1, bytes: beginBytes(newer) + utf8(error) });
     });
 
-    it("reads the limit at every write, prunes explicitly, and does not prune at open", () => {
+    it("reads the configured limit at every write, on explicit pruning, and on reopen", () => {
         const file = tempFile();
         let limit = 20;
         const store = open({ file, limit: () => limit });
@@ -788,20 +793,26 @@ describe("the caps", () => {
         limit = 11;
         store.firstByte("r14", 5);
         expect(store.stats().rows).toBe(11);
-        store.prune(10);
+        limit = 10;
+        store.pruneNow();
         expect(store.stats().rows).toBe(10);
-        // Below the floor is the floor; a non-number is the default.
-        store.prune(1);
+        // Below the floor is the floor. An invalid number selects the default.
+        limit = 1;
+        store.pruneNow();
         expect(store.stats().rows).toBe(10);
-        store.prune();
+        limit = Number.NaN;
+        store.pruneNow();
         expect(store.stats().rows).toBe(10);
+        store.begin(row("r16"));
+        expect(store.stats().rows).toBe(11);
         store.close();
         limit = 5;
         const reopened = open({ file, limit: () => limit });
         expect(reopened.stats().rows).toBe(10);
-        reopened.begin(row("r16"));
-        expect(reopened.stats().rows).toBe(10);
         expect(ids(reopened)).toEqual(["r16", "r15", "r14", "r13", "r12", "r11", "r10", "r09", "r08", "r07"]);
+        reopened.begin(row("r17"));
+        expect(reopened.stats().rows).toBe(10);
+        expect(ids(reopened)).toEqual(["r17", "r16", "r15", "r14", "r13", "r12", "r11", "r10", "r09", "r08"]);
         expect(warn).not.toHaveBeenCalled();
     });
 
@@ -816,18 +827,23 @@ describe("the caps", () => {
         expect(clampRequestHistoryLimit(1e9)).toBe(REQUEST_HISTORY_MAX_LIMIT);
         expect(REQUEST_HISTORY_MAX_BYTES).toBe(512 * MIB);
         // `maxBytes: NaN` is the default: a 100 KiB row stays.
+        const prompt = JSON.stringify("x".repeat(100 * KIB));
         const store = open({ maxBytes: Number.NaN });
-        store.begin(row("big", { prompt: "x".repeat(100 * KIB) }));
+        store.begin(row("big"));
+        store.setPrompt("big", prompt);
         expect(store.stats().rows).toBe(1);
         const zero = open({ maxBytes: 0 });
-        zero.begin(row("big", { prompt: "x".repeat(100 * KIB) }));
+        zero.begin(row("big"));
+        zero.setPrompt("big", prompt);
         expect(zero.stats().rows).toBe(1);
         const fraction = open({ maxBytes: 1000.5 });
-        fraction.begin(row("big", { prompt: "x".repeat(100 * KIB) }));
+        fraction.begin(row("big"));
+        fraction.setPrompt("big", prompt);
         expect(fraction.stats().rows).toBe(1);
         // A valid one applies.
         const small = open({ maxBytes: 1000 });
-        small.begin(row("big", { prompt: "x".repeat(100 * KIB) }));
+        small.begin(row("big"));
+        small.setPrompt("big", prompt);
         expect(small.stats().rows).toBe(0);
     });
 });
@@ -861,7 +877,7 @@ describe("the lifecycle", () => {
                     "INSERT INTO requests (id, job_id, source, mode, started_at, completed_at, status, content, prompt, bytes) " +
                         "VALUES ('old', 'j', 'send', 'main', 100, 200, 'success', 1, '[1]', ?)",
                 )
-                .run(beginBytes(row("old", { jobId: "j", prompt: [1] })));
+                .run(beginBytes(row("old", { jobId: "j" }), { prompt: "[1]" }));
         } finally {
             legacy.close();
         }
@@ -920,7 +936,8 @@ describe("the lifecycle", () => {
     it("sweeps pending rows to interrupted at reopen and keeps the totals", () => {
         const file = tempFile();
         const store = open({ file, now: () => 100 });
-        store.begin(row("pending", { prompt: "p" }));
+        store.begin(row("pending"));
+        store.setPrompt("pending", '"p"');
         store.exchange("pending", entry());
         store.firstByte("pending", 150);
         store.begin(row("done"));
@@ -974,7 +991,7 @@ describe("the lifecycle", () => {
         expect(store.available()).toBe(false);
         expect(store.deleteAll()).toBeNull();
         expect(store.setShared(["r1"], 1)).toBe(0);
-        store.prune(10);
+        store.pruneNow();
         store.close();
         expect(sha256(file)).toBe(hash);
         expect(existsSync(`${file}-wal`)).toBe(false);
@@ -1022,7 +1039,7 @@ describe("the lifecycle", () => {
         expect(inert.available()).toBe(false);
         expect(inert.deleteAll()).toBeNull();
         expect(inert.setShared(["r1"], 1)).toBe(0);
-        inert.prune();
+        inert.pruneNow();
         inert.close();
         inert.close();
         expect(inert.available()).toBe(false);
@@ -1058,7 +1075,7 @@ describe("the lifecycle", () => {
             // A failed delete is null, not a count, and the store stays open for the next one.
             expect(store.deleteAll()).toBeNull();
             expect(store.available()).toBe(true);
-            store.prune(10);
+            store.pruneNow();
             // The reads go on (WAL), and nothing changed.
             expect(ids(store)).toEqual(["r1"]);
             expect(store.get("r1")).toMatchObject({ status: "pending", firstByteAt: null, exchangeCount: 0 });
@@ -1097,7 +1114,7 @@ describe("the lifecycle", () => {
         limitThrows = poisoned;
         expect(() => store.finish("r1", { status: "success" })).not.toThrow();
         expect(store.get("r1")?.status).toBe("success");
-        expect(() => store.prune()).not.toThrow();
+        expect(() => store.pruneNow()).not.toThrow();
         expect(warn).toHaveBeenCalledTimes(1);
         // A read of the cap that throws skips the prune: no row is removed on a fallback cap.
         for (let i = 2; i <= REQUEST_HISTORY_MIN_LIMIT + 2; i++) {
@@ -1228,7 +1245,8 @@ describe("the reads and the bulk writes", () => {
         const file = tempFile();
         const store = open({ file });
         store.beginJob({ id: "job", kind: "send", chaId: "c", chatId: "k" });
-        store.begin(row("r", { jobId: "job", prompt: ["prompt"] }));
+        store.begin(row("r", { jobId: "job" }));
+        store.setPrompt("r", '["prompt"]');
         store.exchange("r", entry());
         const before = store.stats();
         const record = store.get("r");
@@ -1253,9 +1271,11 @@ describe("the reads and the bulk writes", () => {
     it("prunes prompts and exchanges with their rows and clears retained content on deleteAll", () => {
         const file = tempFile();
         const store = open({ file, limit: () => REQUEST_HISTORY_MIN_LIMIT });
-        store.begin(row("first", { prompt: [1] }));
+        store.begin(row("first"));
+        store.setPrompt("first", "[1]");
         store.exchange("first", entry());
-        store.begin(row("r2", { prompt: [2] }));
+        store.begin(row("r2"));
+        store.setPrompt("r2", "[2]");
         for (let i = 3; i <= 11; i++) {
             store.begin(row(`r${i}`));
         }
@@ -1297,7 +1317,7 @@ describe("the reads and the bulk writes", () => {
 
 describe("setPrompt", () => {
     // The request layer writes the prompt after the row began (its redactor exists only then):
-    // a pending row with content on and no prompt takes it once, bounded like `begin`'s prompt
+    // a pending row with content on and no prompt takes it once, bounded to 2 MiB
     // and counted in the row's bytes; every other row ignores it; the write prunes.
     it("sets a pending row's prompt once, bounded at a character boundary with the cut recorded and its bytes counted; a row with a prompt, content off, a finished row, a missing row, and a non-string are ignored", () => {
         const store = open();
@@ -1308,7 +1328,8 @@ describe("setPrompt", () => {
         store.setPrompt("r", "[2]");
         expect(store.get("r")?.prompt).toBe("[1]");
 
-        store.begin(row("p", { prompt: [0] }));
+        store.begin(row("p"));
+        store.setPrompt("p", "[0]");
         store.setPrompt("p", "[9]");
         expect(store.get("p")?.prompt).toBe("[0]");
 
@@ -1346,12 +1367,13 @@ describe("setPrompt", () => {
 
     it("writes the same WAL bytes for later request updates regardless of prompt size", () => {
         function updateBytes(length: number) {
-            const store = open({ now: () => 100 });
+            const file = tempFile();
+            const store = open({ file, now: () => 100 });
             const prompt = "x".repeat(length);
             store.begin(row("r"));
             store.setPrompt("r", prompt);
             store.checkpointWal();
-            expect(store.storageMetrics()?.walBytes).toBe(0);
+            expect(statSync(`${file}-wal`).size).toBe(0);
             store.describe("r", { modelId: "m", provider: "p" });
             store.firstByte("r", 200);
             store.exchange("r", entry());
@@ -1364,7 +1386,9 @@ describe("setPrompt", () => {
                 exchangeCount: 2,
                 status: "success",
             });
-            return store.storageMetrics()!.walBytes;
+            const bytes = statSync(`${file}-wal`).size;
+            expect(bytes).toBeGreaterThan(0);
+            return bytes;
         }
         expect(updateBytes(512 * KIB)).toBe(updateBytes(1));
     });

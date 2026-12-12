@@ -241,7 +241,8 @@ describe("the store's job rows", () => {
             check(["j3", "j2"]);
             store.beginJob(job("j4"));
             check(["j4", "j3"]);
-            store.setLimits({ maxBytes: 400 });
+            store.close();
+            store = open({ file, maxBytes: 400, now: () => 1200 });
             check(["j4"]);
             store.pruneNow();
             check(["j4"]);
@@ -250,7 +251,7 @@ describe("the store's job rows", () => {
             expect(store.listJobs().items).toEqual([]);
             store.beginJob(job("j5"));
             store.beginJob(job("j6"));
-            store.prune();
+            store.pruneNow();
             expect(store.listJobs().items.map((item) => item.id)).toEqual(["j6"]);
             expect(store.stats()).toEqual(
                 sql.prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM requests").get(),

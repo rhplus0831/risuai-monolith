@@ -1,11 +1,4 @@
-import {
-    initializeAutoVacuum,
-    storageMetrics,
-    checkpointWal,
-    incrementalVacuum,
-    type VacuumOptions,
-    type StorageMetrics,
-} from "./sqliteMaintenance.ts";
+import { initializeAutoVacuum, checkpointWal, incrementalVacuum, type VacuumOptions } from "./sqliteMaintenance.ts";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -82,7 +75,7 @@ export type {
 export type RequestHistoryEndStatus = "success" | "error" | "aborted";
 
 /** Admission metadata; content capture is fixed for this row when it begins. */
-export type RequestHistoryBegin = {
+type RequestHistoryBegin = {
     /** The request id (`RequestBegin.requestId`); at most 256 bytes, else the row is not begun. */
     id: string;
     jobId: string | null;
@@ -94,12 +87,10 @@ export type RequestHistoryBegin = {
     startedAt?: number;
     /** Whether content (prompt, exchanges) is stored (the `requestHistoryContent` setting). */
     content: boolean;
-    /** The `formated` the request layer received, stored as its JSON text. */
-    prompt?: unknown;
-} & RequestHistoryModel;
+};
 
 /** The model a request runs on; a tab's request knows it only after it began (`describe`). */
-export type RequestHistoryModel = {
+type RequestHistoryModel = {
     modelId?: string | null;
     profileId?: string | null;
     profileName?: string | null;
@@ -183,10 +174,7 @@ export type RequestHistoryShareRead =
 export type RequestHistory = {
     /** Begins a pending row once per id; a duplicate id leaves the existing row unchanged. */
     begin(summary: RequestHistoryBegin): void;
-    /**
-     * Sets the prompt of a pending row with content on and no prompt yet, as the given text (the
-     * request layer's redacted JSON text), bounded like `begin`'s.
-     */
+    /** Bounds and stores the redacted JSON prompt once on a pending row with capture enabled. */
     setPrompt(id: string, text: string): void;
     /** Fills the model of a pending row (fields given only). */
     describe(id: string, model: RequestHistoryModel): void;
@@ -232,11 +220,8 @@ export type RequestHistory = {
     shareTargetOf(requestId: string): RequestHistoryShareTarget | null;
     /** Clears `sharedAt` on a share's rows (a job's, or a lone request's); the ids cleared, or null when it failed. */
     clearShared(target: RequestHistoryShareTarget): string[] | null;
-    /** Removes the oldest rows until both caps hold (`limit` defaults to the `limit` option). */
-    prune(limit?: number): void;
+    /** Re-reads the row limit and removes the oldest requests and jobs until both caps hold. */
     pruneNow(): void;
-    setLimits(limits: { limit?: number; maxBytes?: number }): void;
-    storageMetrics(): StorageMetrics | null;
     checkpointWal(): void;
     incrementalVacuum(options?: VacuumOptions): Promise<{ pagesFreed: number }>;
     /** Logical stored bytes and rows, both zero when the store is unavailable. */
@@ -513,11 +498,9 @@ export function createRequestHistory(options: {
     /** The count cap, read at every prune (the `requestHistoryLimit` setting). */
     limit?: () => number;
 }): RequestHistory {
-    let maxBytes =
+    const maxBytes =
         Number.isSafeInteger(options.maxBytes) && options.maxBytes! > 0 ? options.maxBytes! : REQUEST_HISTORY_MAX_BYTES;
     const now = options.now ?? Date.now;
-    let explicitLimit: number | undefined;
-    const limitOf = () => explicitLimit ?? options.limit?.() ?? REQUEST_HISTORY_DEFAULT_LIMIT;
     let db: DatabaseSync | null = null;
     let statements: ReturnType<typeof prepare> | null = null;
     let totalRows = 0;
@@ -643,10 +626,9 @@ export function createRequestHistory(options: {
         }
         return {
             insert: open.prepare(
-                "INSERT INTO requests (id, job_id, source, mode, cha_id, chat_id, message_id, model_id, profile_id, profile_name, provider, " +
-                    "interceptions, started_at, status, content, truncation, bytes) " +
-                    "VALUES (:id, :jobId, :source, :mode, :chaId, :chatId, :messageId, :modelId, :profileId, :profileName, :provider, " +
-                    ":interceptions, :startedAt, 'pending', :content, :truncation, :bytes) ON CONFLICT(id) DO NOTHING",
+                "INSERT INTO requests (id, job_id, source, mode, cha_id, chat_id, message_id, started_at, status, content, truncation, bytes) " +
+                    "VALUES (:id, :jobId, :source, :mode, :chaId, :chatId, :messageId, :startedAt, 'pending', :content, :truncation, :bytes) " +
+                    "ON CONFLICT(id) DO NOTHING",
             ),
             row: open.prepare(
                 "SELECT seq, status, content, exchange_count, exchanges_stored, truncation, bytes, " +
@@ -870,9 +852,6 @@ export function createRequestHistory(options: {
 
     /** Removes the oldest rows until both caps hold; the totals change only once it committed. */
     function pruneTo(limit: number): void {
-        if (!db) {
-            return;
-        }
         const requestsOver = totalRows > limit || totalBytes > maxBytes;
         const jobsOver = totalJobRows > limit || totalJobBytes > maxBytes;
         if (!requestsOver && !jobsOver) {
@@ -916,13 +895,9 @@ export function createRequestHistory(options: {
         totalJobBytes = after.jobBytes;
     }
 
-    /** Prunes after a write, with its own failure: the write itself already committed. */
-    function pruneAfterWrite(): void {
-        try {
-            pruneTo(clampRequestHistoryLimit(limitOf()));
-        } catch (error) {
-            warn(error);
-        }
+    /** Pruning runs separately so a failed limit read leaves committed writes intact. */
+    function pruneNow(): void {
+        guard(undefined, () => pruneTo(clampRequestHistoryLimit(options.limit?.())));
     }
 
     type StateRow = {
@@ -989,14 +964,14 @@ export function createRequestHistory(options: {
         };
     }
 
-    pruneAfterWrite();
+    pruneNow();
 
     return {
         begin(summary) {
-            const inserted = guard(false, () => {
+            guard(undefined, () => {
                 const id = String(summary.id);
                 if (id === "" || Buffer.byteLength(id, "utf8") > REQUEST_HISTORY_BOUNDS.id) {
-                    return false;
+                    return;
                 }
                 const truncation: RequestHistoryTruncation = {};
                 const fields = {
@@ -1006,57 +981,28 @@ export function createRequestHistory(options: {
                     chaId: identity(summary.chaId, "chaId", truncation),
                     chatId: identity(summary.chatId, "chatId", truncation),
                     messageId: identity(summary.messageId, "messageId", truncation),
-                    modelId: short(summary.modelId, "modelId", truncation),
-                    profileId: identity(summary.profileId, "profileId", truncation),
-                    profileName: short(summary.profileName, "profileName", truncation),
-                    provider: short(summary.provider, "provider", truncation),
                 };
-                let prompt: string | null = null;
-                if (summary.content && summary.prompt !== undefined) {
-                    let json: string | undefined;
-                    try {
-                        json = JSON.stringify(summary.prompt);
-                    } catch {
-                        json = undefined;
-                    }
-                    if (json !== undefined) {
-                        const bounded = bound(json, REQUEST_HISTORY_BOUNDS.prompt);
-                        prompt = bounded.text;
-                        if (bounded.cut) {
-                            truncation.prompt = bounded.cut;
-                        }
-                    }
-                }
                 const truncationJson = truncationText(truncation);
-                let bytes = REQUEST_HISTORY_ROW_OVERHEAD + utf8(id) + utf8(prompt) + utf8(truncationJson);
+                let bytes = REQUEST_HISTORY_ROW_OVERHEAD + utf8(id) + utf8(truncationJson);
                 for (const value of Object.values(fields)) {
                     bytes += utf8(value);
                 }
                 const startedAt = int(summary.startedAt) ?? int(now()) ?? 0;
-                const created = transaction((s) => {
-                    const { changes, lastInsertRowid } = s.insert.run({
-                        id,
-                        ...fields,
-                        interceptions: size(summary.interceptions),
-                        startedAt,
-                        content: summary.content ? 1 : 0,
-                        truncation: truncationJson,
-                        bytes,
-                    });
-                    if (Number(changes) !== 1) return false;
-                    if (prompt !== null) s.insertPrompt.run(lastInsertRowid, prompt);
-                    return true;
+                const { changes } = statements!.insert.run({
+                    id,
+                    ...fields,
+                    startedAt,
+                    content: summary.content ? 1 : 0,
+                    truncation: truncationJson,
+                    bytes,
                 });
-                if (!created) {
-                    return false;
+                if (Number(changes) !== 1) {
+                    return;
                 }
                 totalRows++;
                 totalBytes += bytes;
-                return true;
+                pruneNow();
             });
-            if (inserted) {
-                pruneAfterWrite();
-            }
         },
         setPrompt(id, text) {
             const added = guard(null as number | null, () =>
@@ -1079,7 +1025,7 @@ export function createRequestHistory(options: {
             );
             if (added !== null) {
                 totalBytes += added;
-                pruneAfterWrite();
+                pruneNow();
             }
         },
         describe(id, model) {
@@ -1133,7 +1079,7 @@ export function createRequestHistory(options: {
             );
             if (typeof changed === "number") {
                 totalBytes += changed;
-                pruneAfterWrite();
+                pruneNow();
             }
         },
         firstByte(id, at) {
@@ -1142,7 +1088,7 @@ export function createRequestHistory(options: {
                 return time !== null && Number(statements!.firstByte.run(time, id).changes) > 0;
             });
             if (changed) {
-                pruneAfterWrite();
+                pruneNow();
             }
         },
         countOverflow(id) {
@@ -1150,7 +1096,7 @@ export function createRequestHistory(options: {
                 false,
                 () => Number(statements!.countOverflow.run(id, REQUEST_HISTORY_BOUNDS.exchanges).changes) > 0,
             );
-            if (changed) pruneAfterWrite();
+            if (changed) pruneNow();
         },
         exchange(id, entry, cuts) {
             const result = guard(null, () =>
@@ -1225,7 +1171,7 @@ export function createRequestHistory(options: {
             );
             if (!result) return false;
             totalBytes += result.added;
-            pruneAfterWrite();
+            pruneNow();
             return result.stored >= REQUEST_HISTORY_BOUNDS.exchanges;
         },
         finish(id, outcome) {
@@ -1271,7 +1217,7 @@ export function createRequestHistory(options: {
             });
             if (added !== null) {
                 totalBytes += added;
-                pruneAfterWrite();
+                pruneNow();
             }
         },
         list(query = {}) {
@@ -1323,7 +1269,7 @@ export function createRequestHistory(options: {
                 if (inserted) {
                     totalJobRows++;
                     totalJobBytes += Number(inserted.bytes);
-                    pruneAfterWrite();
+                    pruneNow();
                 }
             });
         },
@@ -1350,7 +1296,7 @@ export function createRequestHistory(options: {
                     return Number(after.bytes) - Number(before!.bytes);
                 });
                 totalJobBytes += added;
-                pruneAfterWrite();
+                pruneNow();
             });
         },
         listJobs(query = {}) {
@@ -1412,7 +1358,7 @@ export function createRequestHistory(options: {
                 });
             });
             if (changed > 0) {
-                pruneAfterWrite();
+                pruneNow();
             }
             return changed;
         },
@@ -1470,19 +1416,9 @@ export function createRequestHistory(options: {
                 }),
             );
         },
-        storageMetrics: () => guard(null, () => storageMetrics(db!, options.file)),
         checkpointWal: () => guard(undefined, () => checkpointWal(db!)),
         incrementalVacuum: (vacuumOptions) => incrementalVacuum(() => db, vacuumOptions),
-        pruneNow: () => guard(undefined, () => pruneTo(clampRequestHistoryLimit(limitOf()))),
-        setLimits(limits) {
-            if (limits.limit !== undefined) explicitLimit = clampRequestHistoryLimit(limits.limit);
-            if (limits.maxBytes !== undefined && Number.isSafeInteger(limits.maxBytes) && limits.maxBytes > 0)
-                maxBytes = limits.maxBytes;
-            guard(undefined, () => pruneTo(clampRequestHistoryLimit(limitOf())));
-        },
-        prune(limit) {
-            guard(undefined, () => pruneTo(clampRequestHistoryLimit(limit ?? limitOf())));
-        },
+        pruneNow,
         stats() {
             return guard({ rows: 0, bytes: 0 }, () => ({ rows: totalRows, bytes: totalBytes }));
         },
