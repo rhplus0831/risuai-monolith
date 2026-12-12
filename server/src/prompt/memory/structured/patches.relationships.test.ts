@@ -432,6 +432,43 @@ it("commits structured relationship creates, updates, deletes, disputed joins, u
     });
 });
 
+it("refuses only the affected page when a shown relationship changes before commit", () => {
+    const ally = relationship("r-mira", { kind: "page", pageId: "mira" }, "Ally");
+    const ada = characterPage("ada", "Ada", { relationships: [ally] });
+    const mira = characterPage("mira", "Mira");
+    const shown = showTargets(
+        [ada, mira].map((page) => ({ page, candidate: { targetId: page.id, confidence: 1, reason: "Reunion" } })),
+        { pages: [ada, mira] },
+    );
+    expect(shown.rows.find(({ id }) => id === "ada")?.relationships).toMatchObject([
+        { targetPageId: "mira", standing: "Ally" },
+    ]);
+
+    const freshAda = { ...ada, relationships: [{ ...ally, standing: "Sibling", updatedAt: 2 }] };
+    const changes: PageChanges = new Map();
+    const warnings = applyPatches({
+        changes,
+        pages: new Map([freshAda, mira].map((page) => [page.id, page])),
+        patches: [
+            { pageId: "ada", heading: "identity", op: "upsert", body: "Captain" },
+            { pageId: "ada", heading: "relationships", targetPageId: "mira", op: "upsert", body: "Rival" },
+            { pageId: "mira", heading: "identity", op: "upsert", body: "Navigator" },
+        ],
+        seen: shown.seen,
+        seenRelationships: shown.seenRelationships,
+        stamp: stamp(),
+    });
+
+    const kept = changes.get("ada")?.page ?? freshAda;
+    expect(kept.relationships).toMatchObject([{ standing: "Sibling" }]);
+    expect(changes.has("ada")).toBe(false);
+    expect(changes.get("mira")?.page.sections).toMatchObject([{ heading: "identity", body: "Navigator" }]);
+    expect(warnings).toMatchObject([
+        { pageId: "ada", heading: "identity", kind: "pageRefused" },
+        { pageId: "ada", heading: "relationships", kind: "unseenSection" },
+    ]);
+});
+
 it("refuses invalid targets, filtered/locked/duplicate/over-cap relationships, and keeps siblings on relationshipTooLong", () => {
     const mira = characterPage("mira", "Mira");
     const trashed = { ...characterPage("trashed", "Trashed"), trashedAt: 10 };

@@ -754,31 +754,39 @@ it("rewinds structured relationships per relationshipId, maps dropped target pag
     });
     const reshapedAda = reshapedResult.pages!.find(({ id }) => id === "ada")!;
     expect(reshapedAda.relationships?.find(({ id }) => id === "rel-b")?.unsupported).toBe(true);
+});
 
-    // scene.placePageId clears on a branch cut or when the linked location was dropped.
-    const sceneWithPlace: MemoryPage = {
-        ...droppedPage,
-        id: "scene",
-        type: "scene",
-        contextMode: "always",
-        participants: ["ada"],
-        placePageId: "ghost",
-        sections: [
-            { heading: "place", body: "Harbor", provenance: ["e0"], sources: e0.sources, locked: false, updatedAt: 1 },
-        ],
-        history: [
-            { id: "h-scene", heading: null, before: null, kind: "create", highlighted: false, eventId: "e0", at: 1 },
-        ],
-    };
-    const branchScene = inheritedRecords({
-        pages: [sceneWithPlace, ada, droppedPage],
-        events,
-        threads: [],
-        sourceMessages,
-        messages: sourceMessages.slice(0, 1),
-        hashOf,
-    }).pages!.find(({ id }) => id === "scene")!;
-    expect(branchScene.placePageId).toBeUndefined();
+it("keeps only live location links when branching and reverting an inherited scene", () => {
+    const sourceMessages = [message("arrival", "Harbor"), message("move", "Tavern")];
+    const events = sourceMessages.map((m, i) => event(m.chatId!, [anchor(m, i)]));
+    const arrival = { ...change(newScenePage("scene"), "place", "Harbor", events[0], 1), placePageId: "harbor" };
+    const moved = { ...change(arrival, "place", "Tavern", events[1], 2), placePageId: "tavern" };
+
+    const inherit = (messages: Message[], locations: string[]) =>
+        inheritedRecords({
+            pages: [moved, ...locations.map(page)],
+            events,
+            threads: [],
+            sourceMessages,
+            messages,
+            hashOf,
+        }).pages!.find(({ id }) => id === "scene")!;
+    const intact = inherit(sourceMessages, ["harbor", "tavern"]);
+    expect(intact.history.at(-1)?.placePageIdBefore).toBe("harbor");
+
+    // After Harbor's page is gone, its name still survives in place history.
+    const branch = inherit(sourceMessages.slice(0, 1), ["tavern"]);
+    expect(branch.sections).toMatchObject([{ heading: "place", body: "Harbor" }]);
+    expect(branch.placePageId).toBeUndefined();
+
+    const copy = inherit(sourceMessages, ["tavern"]);
+    expect(copy.placePageId).toBe("tavern");
+    const move = copy.history.at(-1)!;
+    expect.soft(move.placePageIdBefore).toBeNull();
+    const restored = revertChange(copy, move.id, { now: 3, newId: () => "undo" })!.page;
+    expect(restored.sections).toMatchObject([{ heading: "place", body: "Harbor" }]);
+    expect(restored.placePageId).toBeUndefined();
+    expect(moved.history.at(-1)?.placePageIdBefore).toBe("harbor");
 });
 
 it("drops post-branch holder acquisitions unless protected or re-granted by crossing events and flags orphaned facts", () => {
