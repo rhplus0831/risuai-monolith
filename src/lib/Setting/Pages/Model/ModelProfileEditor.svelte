@@ -265,14 +265,15 @@
             }}
         />
     {:else}
-        {#await (nanogptKey.keyVersion, Promise.all([getNanoGPTModels(record), getNanoGPTSubscriptionModels(record)]))}
+        {@const loadModels = settings.providers.nanogptUseSubscriptionEndpoint
+            ? getNanoGPTSubscriptionModels
+            : getNanoGPTModels}
+        {#await (nanogptKey.keyVersion, loadModels(record))}
             <ModelGrid bind:value={profile.nanogptRequestModel} loading={true} />
-        {:then [regular, sub]}
+        {:then models}
             <ModelGrid
                 bind:value={profile.nanogptRequestModel}
-                items={settings.providers.nanogptUseSubscriptionEndpoint
-                    ? (sub ?? []).map(ngToGridItem)
-                    : (regular ?? []).map(ngToGridItem)}
+                items={models.map(ngToGridItem)}
                 showSubBadge={settings.providers.nanogptUseSubscriptionEndpoint}
                 selectedLabelOverride={profile.nanogptRequestModel && !profile.nanogptRequestModelName
                     ? profile.nanogptRequestModel

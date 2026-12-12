@@ -205,6 +205,41 @@ describe("the Model page", () => {
 });
 
 describe("the Connections tab", () => {
+    it("loads only the selected NanoGPT list on mount, endpoint change and key replacement", async () => {
+        settings.modelProfiles[0].modelId = "nanogpt";
+        settings.providers.nanogptSubscriptionState = "active";
+        settings.providers.nanogptUseSubscriptionEndpoint = false;
+        setMaskedSecrets(maskLlmSecrets({ nanogptKey: "fixture" }), "all");
+        const read = vi.spyOn(nanogpt, "getNanoGPTSubscriptionModels");
+        const aux = vi
+            .spyOn(auxRequests, "auxFetch")
+            .mockImplementation(async (operation) =>
+                Response.json(
+                    operation === "nanogpt-subscription" ? { state: "active" } : { data: [{ id: operation }] },
+                ),
+            );
+        const lists = () => aux.mock.calls.map(([op]) => op).filter((op) => op.endsWith("-models"));
+        const page = render(ModelProfilesSettings);
+        page.querySelector<HTMLElement>("[data-profile-id=echo]")!.click();
+        flushSync();
+        expect(lists()).toEqual(["nanogpt-models"]);
+
+        const endpoint = page.querySelector<HTMLInputElement>(
+            `input[alt="${language.nanoGPTUseSubscriptionEndpoint}"]`,
+        )!;
+        endpoint.click();
+        flushSync();
+        expect(lists()).toEqual(["nanogpt-models", "nanogpt-subscription-models"]);
+
+        setMaskedSecrets(maskLlmSecrets({ nanogptKey: "replacement" }), "all");
+        flushSync();
+        expect(lists()).toEqual(["nanogpt-models", "nanogpt-subscription-models", "nanogpt-subscription-models"]);
+        await read.mock.results[1].value;
+        await tick();
+        expect(page.textContent).toContain("nanogpt-subscription-models");
+        expect(page.textContent).not.toContain("nanogpt-models");
+    });
+
     it.each(["inactive", "unavailable"] as const)(
         "keeps an enabled NanoGPT subscription endpoint editable after an %s account read",
         async (result) => {

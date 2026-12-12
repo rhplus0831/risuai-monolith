@@ -116,8 +116,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   `src/lib/UI/NanoGPTProviderPicker.svelte`: pickers that write only their bindable `value`; slot writes are
   `src/lib/Setting/Pages/Model/ProfileSlotSelect.svelte`'s (see `Coupling`).
 - `src/lib/UI/NanoGPTDashboard.svelte`: the edited profile's account panel. See its header for the stale-answer guard.
-  An active or grace subscription enables opting in. `ModelProfileEditor.svelte` keeps an enabled endpoint editable even
-  after an inactive or failed account read.
+  Active or grace subscriptions enable opting in. `ModelProfileEditor.svelte` fetches only the list selected by the
+  endpoint toggle and allows opting out even after an inactive or failed account read.
 
 ## Flows
 
@@ -240,8 +240,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
     `localNetworkTimeoutSec`; at root, the main profile's values.
   - Custom model definitions live in `customModels`. Additional parameters live in `providers.additionalParams` or the
     custom model's `params`. See `getAdditionalParameters` for which source an adapter reads.
-  - Provider settings include the `dynamicModelRegistry` toggle. `registerModelDynamic` adds discovered descriptors to
-    the tab's in-memory `LLMModels` list.
+  - With `dynamicModelRegistry` on, `registerModelDynamic` adds descriptors to the tab's `LLMModels`. Each provider
+    reuses one pending or successful nonempty discovery for a minute. Binding changes, key writes and empty or failed
+    results cause a fresh lookup on the next open.
   - Prompt insertion and response thresholds are global `providers` fields edited on the
     [Request Rules page](settings-i18n.md#pages). The server's `normalizeProviders` normalizes the
     `requestInterceptions` list, `banCharacterset` and each minimum on write. The minimum fields merge independently

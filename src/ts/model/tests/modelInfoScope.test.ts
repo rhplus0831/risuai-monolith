@@ -10,10 +10,11 @@ vi.mock("src/ts/network/auxFetch", async (importOriginal) => {
     const original = await importOriginal<typeof import("src/ts/network/auxFetch")>();
     return { ...original, auxFetch: vi.fn<typeof original.auxFetch>() };
 });
-vi.mock("src/ts/storage/llmSecrets.svelte", () => ({ isSecretSet: () => true }));
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 
 import { getModelInfo, getModelList, LLMFlags, LLMFormat, LLMModels, registerModelDynamic } from "../modellist";
+import { maskLlmSecrets } from "../../../../shared/llmSecrets.ts";
+import { setMaskedSecrets } from "src/ts/storage/llmSecrets.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { selectModelPreset, selection } from "src/ts/storage/selection.svelte";
 import { trackedRecord } from "src/ts/storage/records.svelte";
@@ -52,6 +53,14 @@ function boot() {
 
 beforeEach(() => {
     boot();
+    setMaskedSecrets(
+        maskLlmSecrets({
+            google: { accessToken: "fixture" },
+            claudeAPIKey: "fixture",
+            openAIKey: "fixture",
+        }),
+        "all",
+    );
 });
 
 describe("getModelInfo with a request's captured scope", () => {
@@ -104,6 +113,46 @@ afterEach(() => {
 });
 
 describe("dynamic registry discovery", () => {
+    it("shares default discovery with the picker and refreshes on binding, key version and expiry", async () => {
+        const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+        settings.providers.dynamicModelRegistry = true;
+        settings.modelProfiles[0].modelId = "claude-opus-5";
+        settings.credentials = [{ id: "named", name: "Named", type: "anthropic" }];
+        const mask = maskLlmSecrets({ claudeAPIKey: "fixture", credentials: { named: { key: "fixture" } } });
+        setMaskedSecrets(mask, "all");
+        vi.mocked(auxFetch).mockImplementation(async () => Response.json({ data: [{ id: "claude-fixture" }] }));
+
+        await registerModelDynamic();
+        await registerModelDynamic("flagged");
+        await registerModelDynamic("flagged");
+        expect(auxFetch).toHaveBeenCalledTimes(1);
+
+        settings.modelProfiles[0].credentialId = "named";
+        await Promise.all([registerModelDynamic("flagged"), registerModelDynamic("flagged")]);
+        await registerModelDynamic("flagged");
+        expect(auxFetch).toHaveBeenCalledTimes(2);
+
+        setMaskedSecrets(mask, [{ kind: "entry", field: "credentials", id: "named" }]);
+        await registerModelDynamic("flagged");
+        expect(auxFetch).toHaveBeenCalledTimes(3);
+        clock.mockReturnValue(61_000);
+        await registerModelDynamic("flagged");
+        expect(auxFetch).toHaveBeenCalledTimes(4);
+    });
+
+    it("retries failed and empty discovery on the next open", async () => {
+        vi.spyOn(Date, "now").mockReturnValue(1000);
+        settings.providers.dynamicModelRegistry = true;
+        settings.modelProfiles[0].modelId = "gpt-5.5";
+        vi.mocked(auxFetch)
+            .mockResolvedValueOnce(Response.json({ data: [{ id: "gpt-unavailable" }] }, { status: 503 }))
+            .mockResolvedValueOnce(Response.json({ data: [] }))
+            .mockResolvedValueOnce(Response.json({ data: [{ id: "gpt-available" }] }));
+        for (let i = 0; i < 4; i++) await registerModelDynamic("flagged");
+        expect(auxFetch).toHaveBeenCalledTimes(3);
+        expect(LLMModels.some((model) => model.id === "gpt-available")).toBe(true);
+    });
+
     it("discovers only the edited profile's provider, with all default keys set, once the registry is enabled", async () => {
         settings.modelProfiles.push(
             normalizeModelProfile({ id: "edited", modelId: "claude-opus-5", credentialId: "named" }),

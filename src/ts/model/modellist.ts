@@ -23,7 +23,7 @@ import type { ModelProfile } from "../../../shared/database.ts";
 import type { ModelModeExtended } from "../../../shared/llm/request.ts";
 import { presetFieldValue } from "../../../shared/presets.ts";
 import { auxFetch } from "../network/auxFetch";
-import { isSecretSet } from "../storage/llmSecrets.svelte";
+import { secretStatus, secretVersion } from "../storage/llmSecrets.svelte";
 import { customV3ProviderMetaStore } from "../plugins/apiV3/providerMeta";
 
 /**
@@ -45,10 +45,19 @@ export type { LLMModel };
  */
 export const LLMModels: LLMModel[] = structuredClone(BASE_LLM_MODELS) as LLMModel[];
 
+const discoveryDefaults = {
+    google: { kind: "nested", field: "google" },
+    anthropic: { kind: "flat", field: "claudeAPIKey" },
+    openai: { kind: "flat", field: "openAIKey" },
+} as const;
+type DiscoverySlot = keyof typeof discoveryDefaults;
+const discoveries = new Map<DiscoverySlot, { binding: string; expires: number; task: Promise<boolean> }>();
+
 /**
  * When `dynamicModelRegistry` is on, fetches the Google (models with `generateContent` only), Anthropic, and OpenAI
  * (`gpt-` ids only) model lists. With `profileId`, only that stored profile's credential slot is discovered, using
  * its binding (including the server's default/refusal rules); otherwise each provider needs its default key set.
+ * Keeps one pending or successful nonempty discovery per provider for a minute, keyed by binding and key version.
  * Appends to `LLMModels` every model whose id or `internalID` is not already listed. Every descriptor field comes from
  * `shared/llm/models.ts` `dynamicModelOf` except the display names and recommendations; an OpenAI model also gets its
  * `-response-api` twin. A failed list is logged (OpenAI's silently dropped) and the others still register.
@@ -62,10 +71,38 @@ export async function registerModelDynamic(profileId?: string) {
     const profileSlot = profile
         ? credentialSlotOf(profile.modelId, getModelInfo(profile.modelId, undefined, profile))?.slot
         : undefined;
-    //google
+    for (const slot of Object.keys(discoveryDefaults) as DiscoverySlot[]) {
+        if (profile && profileSlot !== slot) continue;
+        const id = profile && Object.hasOwn(profile, "credentialId") ? profile.credentialId : undefined;
+        const path =
+            typeof id === "string" ? ({ kind: "entry", field: "credentials", id } as const) : discoveryDefaults[slot];
+        const status = secretStatus(path);
+        if (!profile && !status.set) continue;
+
+        // An unbound profile can reuse discovery from boot. A pending key write bypasses reuse until saved.
+        const binding = JSON.stringify([
+            id === undefined ? null : profileId,
+            id,
+            id === undefined ? null : settings.credentials?.find((entry) => entry.id === id)?.type,
+            status.set,
+            secretVersion(path),
+        ]);
+        const recent = discoveries.get(slot);
+        if (!status.pending && recent?.binding === binding && recent.expires > Date.now()) {
+            await recent.task;
+            continue;
+        }
+
+        const task = loadModels(slot, profileId);
+        if (status.pending) discoveries.delete(slot);
+        else discoveries.set(slot, { binding, expires: Date.now() + 60_000, task });
+        if (!(await task) && discoveries.get(slot)?.task === task) discoveries.delete(slot);
+    }
+}
+
+async function loadModels(slot: DiscoverySlot, profileId?: string): Promise<boolean> {
     try {
-        // The three lists use the stored keys on the server (`auxFetch`).
-        if (profile ? profileSlot === "google" : isSecretSet({ kind: "nested", field: "google" })) {
+        if (slot === "google") {
             const res = await auxFetch("google-models", "https://generativelanguage.googleapis.com/v1beta/models", {
                 method: "GET",
                 profileId,
@@ -93,14 +130,10 @@ export async function registerModelDynamic(profileId?: string) {
                     });
                 }
             }
+            return res.ok && models.length > 0;
         }
-    } catch (error) {
-        console.error("Error fetching Google models", error);
-    }
 
-    //Anthropic
-    try {
-        if (profile ? profileSlot === "anthropic" : isSecretSet({ kind: "flat", field: "claudeAPIKey" })) {
+        if (slot === "anthropic") {
             const res = await auxFetch("anthropic-models", "https://api.anthropic.com/v1/models", {
                 method: "GET",
                 profileId,
@@ -128,13 +161,10 @@ export async function registerModelDynamic(profileId?: string) {
                     });
                 }
             }
+            return res.ok && models.length > 0;
         }
-    } catch (error) {
-        console.error("Error fetching Anthropic models", error);
-    }
 
-    try {
-        if (profile ? profileSlot === "openai" : isSecretSet({ kind: "flat", field: "openAIKey" })) {
+        if (slot === "openai") {
             const res = await auxFetch("openai-models", "https://api.openai.com/v1/models", {
                 method: "GET",
                 profileId,
@@ -168,8 +198,13 @@ export async function registerModelDynamic(profileId?: string) {
                     recommended: false,
                 });
             }
+            return res.ok && json.data.length > 0;
         }
-    } catch (error) {}
+    } catch (error) {
+        if (slot === "google") console.error("Error fetching Google models", error);
+        if (slot === "anthropic") console.error("Error fetching Anthropic models", error);
+    }
+    return false;
 }
 
 //testing purpose only, not used in production
