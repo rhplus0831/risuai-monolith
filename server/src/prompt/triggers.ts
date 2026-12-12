@@ -56,6 +56,7 @@ export type AdditionalSysPrompt = { start: string; historyend: string; promptend
 export type TriggerArg = {
     /** The chat the run starts from: copied (shallowly in display mode), never edited. */
     chat: Chat;
+    /** Number of `v2RunTrigger` and `/trigger` steps from the initial run. */
     recursiveCount?: number;
     additonalSysPrompt?: AdditionalSysPrompt;
     stopSending?: boolean;
@@ -104,8 +105,8 @@ export type TriggerHost = {
     selectedPersonaPrompt: string;
     /** `v2SetPersonaDesc`: the job's effective persona (a bound persona wins). */
     effectivePersonaId: string | null;
-    /** `v2Command`: a command line on the job's chat, with the initiating trigger's grant. */
-    runCommand(line: string, lowLevelAccess: boolean): Promise<unknown>;
+    /** `v2Command`: a command line on the job's chat, with the initiating trigger's grant and depth. */
+    runCommand(line: string, lowLevelAccess: boolean, triggerDepth: number): Promise<unknown>;
     /** Every effect the job ran, across nested runs and `/trigger`. */
     effects: { count: number };
     /** A monotonic clock in milliseconds for the effect loop's yield (default `performance.now`). */
@@ -117,6 +118,9 @@ export const MAX_TRIGGER_EFFECTS = 100_000;
 
 // Allow as much text as one CBS result. Match the worker's part limit for literal splits and array growth.
 const DEFAULT_TRIGGER_VALUE_LIMITS = { valueChars: DEFAULT_CBS_MAX_WORK, arrayItems: 100_000 };
+
+/** Every nested run holds its caller's chat and character copies until it returns. */
+export const MAX_TRIGGER_DEPTH = 10;
 
 /** The job's native effect limit was reached: never a script's own failure (`requestChatData`'s request-trigger fallback does not take it). */
 export class TriggerEffectLimitError extends Error {
@@ -433,9 +437,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
         mode: TriggerMode,
         arg: TriggerArg,
     ): Promise<TriggerResult | null | undefined> {
-        arg.recursiveCount ??= 0;
-        // Every run (a nested `v2RunTrigger`, a `/trigger` inside `v2Command`) starts on a turn of
-        // its own: a privileged recursion has no depth limit, so the effect limit ends it, not the stack.
+        // Give cancellation and pending I/O a turn before copying the character and chat.
         await yieldTurn();
         lastEffectYieldAt = now();
         services.fence(ctx);
@@ -451,17 +453,14 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
             }
         });
         try {
-            return await run(char, mode, arg as TriggerArg & { recursiveCount: number });
+            return await run(char, mode, arg);
         } finally {
             unobserve();
         }
     }
 
-    async function run(
-        char: character,
-        mode: TriggerMode,
-        arg: TriggerArg & { recursiveCount: number },
-    ): Promise<TriggerResult | null | undefined> {
+    async function run(char: character, mode: TriggerMode, arg: TriggerArg): Promise<TriggerResult | null | undefined> {
+        const triggerDepth = arg.recursiveCount ?? 0;
         let varChanged = false;
         let stopSending = arg.stopSending ?? false;
         const CharacterlowLevelAccess = char.lowLevelAccess ?? false;
@@ -961,11 +960,10 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                     case "v2RunTrigger": {
                         // An unnamed manual run would select every manual trigger, including the caller.
                         if (!isRunTriggerTarget(effect.target)) break;
-                        if (arg.recursiveCount < 10 || trigger.lowLevelAccess) {
-                            arg.recursiveCount++;
+                        if (triggerDepth < MAX_TRIGGER_DEPTH) {
                             const r = await runTrigger(char, "manual", {
                                 chat,
-                                recursiveCount: arg.recursiveCount,
+                                recursiveCount: triggerDepth + 1,
                                 additonalSysPrompt,
                                 stopSending,
                                 manualName: effect.target,
@@ -1042,7 +1040,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         const value = operand(effect.valueType, effect.value);
                         // Commands read live storage; settle earlier copy edits, then follow their newer writes.
                         chat = arg.syncChat?.(chat) ?? chat;
-                        await host.runCommand(value, trigger.lowLevelAccess ?? false);
+                        await host.runCommand(value, trigger.lowLevelAccess ?? false, triggerDepth);
                         services.fence(ctx);
                         chat = arg.syncChat?.(chat) ?? chat;
                         break;

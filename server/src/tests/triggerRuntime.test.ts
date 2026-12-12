@@ -561,7 +561,7 @@ describe("triggerlua", () => {
 
 describe("recursion and the effect limit", () => {
     it.each(["", undefined, "  "])(
-        "skips a blank Run Trigger target %j without consuming the last nested call",
+        "skips a blank Run Trigger target %j and keeps the exact name of the next call",
         async (target) => {
             const h = harness({
                 triggers: [
@@ -620,34 +620,39 @@ describe("recursion and the effect limit", () => {
         expect(h.varWrites).toEqual([]);
     });
 
-    it(
-        "ends a privileged self-recursion with the job's effect limit, not a stack overflow",
-        { tags: ["slow"], timeout: 30_000 },
-        async () => {
-            const h = harness({ triggers: [trig([ef("v2RunTrigger", { target: "go" })])] });
-            await expect(h.run()).rejects.toThrow(`more than ${MAX_TRIGGER_EFFECTS} trigger effects`);
-            expect(h.effects.count).toBe(MAX_TRIGGER_EFFECTS + 1);
+    it.each([false, true])(
+        "limits calls to ten levels and restores depth for siblings (lowLevelAccess %s)",
+        async (lowLevelAccess) => {
+            const h = harness({
+                char: { lowLevelAccess },
+                triggers: [
+                    trig([ef("v2RunTrigger", { target: "child" }), ef("v2RunTrigger", { target: "sibling" })]),
+                    trig([ef("v2RunTrigger", { target: "too deep" }), say("char", "child")], { comment: "child" }),
+                    trig([say("char", "skipped")], { comment: "too deep" }),
+                    trig([say("char", "sibling")], { comment: "sibling" }),
+                ],
+            });
+            const result = await h.run("manual", { recursiveCount: 9 });
+            expect(texts(result?.chat).slice(2)).toEqual(["char:child", "char:sibling"]);
         },
     );
 
-    it(
-        "ends `/trigger` recursion through the real command executor with the same shared limit",
-        { tags: ["slow"], timeout: 30_000 },
-        async () => {
-            const h = harness({ triggers: [trig([ef("v2Command", v("/trigger go"))])] });
-            const executor = createCommandExecutor({
-                services: h.services,
-                ctx: h.ctx,
-                character: () => h.stored,
-                runManualTrigger: async (name) => {
-                    await h.runtime.runTrigger(h.stored, "manual", { chat: structuredClone(h.live), manualName: name });
-                },
-            });
-            h.state.command = (line) => executor.processMultiCommand(line);
-            await expect(h.run()).rejects.toThrow(`more than ${MAX_TRIGGER_EFFECTS} trigger effects`);
-            expect(h.effects.count).toBe(MAX_TRIGGER_EFFECTS + 1);
-        },
-    );
+    it.each(["v2RunTrigger", "v2Command"])("charges a nested %s call to the same job effect limit", async (kind) => {
+        const call = kind === "v2Command" ? ef(kind, v("/trigger child")) : ef(kind, { target: "child" });
+        const h = harness({ triggers: [trig([call]), trig([say("char", "over budget")], { comment: "child" })] });
+        const executor = createCommandExecutor({
+            services: h.services,
+            ctx: h.ctx,
+            character: () => h.stored,
+            runManualTrigger: async (name) => {
+                await h.runtime.runTrigger(h.stored, "manual", { chat: structuredClone(h.live), manualName: name });
+            },
+        });
+        h.state.command = (line) => executor.processMultiCommand(line);
+        h.effects.count = MAX_TRIGGER_EFFECTS - 1;
+        await expect(h.run()).rejects.toThrow(`more than ${MAX_TRIGGER_EFFECTS} trigger effects`);
+        expect(h.effects.count).toBe(MAX_TRIGGER_EFFECTS + 1);
+    });
 
     it("ends an endless loop with the limit", async () => {
         const h = harness({

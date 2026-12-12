@@ -18,6 +18,7 @@ import type { TokenCounter } from "../prompt/tokens.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
 import {
     createTriggerRuntime,
+    MAX_TRIGGER_DEPTH,
     type TriggerArg,
     TriggerEffectLimitError,
     type TriggerMode,
@@ -463,13 +464,14 @@ export function createRunSetup(
     };
 
     /** `/trigger`: a manual run of the chat's character, as stored now (none in a group chat). */
-    const runManual = async (triggerName: string) => {
+    const runManual = async (triggerName: string, parentDepth: number) => {
+        if (parentDepth >= MAX_TRIGGER_DEPTH) return;
         const owner = storedCharacter();
         if (!owner || owner.type === "group") {
             services.fence(nativeCtx);
             return;
         }
-        await runOnCopy(owner, "manual", { manualName: triggerName });
+        await runOnCopy(owner, "manual", { manualName: triggerName, recursiveCount: parentDepth + 1 });
     };
 
     const executor = createCommandExecutor({
@@ -501,7 +503,7 @@ export function createRunSetup(
         templateDefaultVariables: scope.db.templateDefaultVariables,
         selectedPersonaPrompt: scope.db.personaPrompt ?? "",
         effectivePersonaId: scope.effectivePersona.id ?? null,
-        runCommand: (line, lowLevelAccess) => executor.processMultiCommand(line, lowLevelAccess),
+        runCommand: executor.processMultiCommand,
         effects: state.effects,
         ...(deps.effectClock ? { now: deps.effectClock } : {}),
     });

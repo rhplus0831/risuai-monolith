@@ -861,6 +861,33 @@ describe("manual trigger command boundaries", () => {
         return chat.data;
     }
 
+    it.each([false, true])(
+        "shares ten nested levels with /trigger and continues the command pipeline (lowLevelAccess %s)",
+        async (lowLevelAccess) => {
+            const chaId = await seedCharacter({
+                lowLevelAccess,
+                triggers: [
+                    ...Array.from({ length: 10 }, (_, i) => {
+                        const target = `level${i + 1}`;
+                        const call =
+                            lowLevelAccess && i % 2 === 1
+                                ? ef("v2RunTrigger", { target })
+                                : ef("v2Command", v(`/trigger ${target}`));
+                        return trig(`level${i}`, [call]);
+                    }),
+                    trig("level10", [
+                        ef("v2RunTrigger", { target: "extra" }),
+                        ef("v2Command", v("/trigger extra|/sendas finished")),
+                    ]),
+                    trig("extra", [say("char", "too deep")]),
+                ],
+            });
+            const { terminal } = await runManual(chaId, "level0");
+            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+            expect(texts(await readChat(chaId))).toEqual(["char:greeting", "user:second", "char:finished"]);
+        },
+    );
+
     it("keeps a slash command's variable value after an earlier trigger setter", async () => {
         const chat = await run([setVar("x", "=", "first"), ef("v2Command", v("/setvar key=x second"))]);
         expect(chat.scriptstate?.$x).toBe("second");

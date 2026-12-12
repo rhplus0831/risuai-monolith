@@ -205,8 +205,10 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   expanded patterns to the shared `editprocess` cache key (`sharedScriptKey` in `server/src/prompt/scripts.ts`). The
   job-local key is one JSON tuple (text, mode, chat, message index, and per script its pattern, replacement, flag,
   enabled flag and literally-empty source), so no field can run into the next.
-- The job's `MAX_TRIGGER_EFFECTS` limit of 100,000 applies across nested runs and ends privileged recursion. The effect
-  loop in `createTriggerRuntime` fences cancellation and yields after 50 ms so aborts and pending I/O can run.
+- `v2RunTrigger` and `/trigger` share `MAX_TRIGGER_DEPTH` of ten nested calls after the initial run, including with
+  low-level access. A deeper call is skipped. Siblings and later commands still run. The job's `MAX_TRIGGER_EFFECTS`
+  limit of 100,000 covers all runs. The effect loop in `createTriggerRuntime` fences cancellation and yields after 50 ms
+  so aborts and pending I/O can run.
 - Lua chat getters expose the stored message id as both `id` and `chatId`. Live and working-copy `setFullChat` use
   `fullChatMessages` in `server/src/lua/bindings.ts` to retain stored metadata when matching rows. Before matching, a
   role other than `user` becomes `char` and missing data becomes empty text, as for `addChat`. A positional match

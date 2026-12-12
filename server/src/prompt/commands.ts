@@ -13,7 +13,7 @@ export type CommandHost = {
     /** The job's history view of stored `chat` (carrier hidden during reroll assembly); absent: `chat.message`. */
     historyMessages?(chat: Chat): readonly Message[];
     /** `/trigger`: a manual trigger on the job's chat as stored now, its result applied after. */
-    runManualTrigger(name: string): Promise<void>;
+    runManualTrigger(name: string, parentDepth: number): Promise<void>;
 };
 
 /** The client's `/?` text. */
@@ -87,6 +87,7 @@ export function createCommandExecutor(host: CommandHost) {
     async function processMultiCommand(
         command: string,
         lowLevelAccess = ctx.access === "lowLevel",
+        triggerDepth = 0,
     ): Promise<string | false | undefined> {
         let pipe: string | undefined = "";
         const splited: string[] = [];
@@ -110,7 +111,7 @@ export function createCommandExecutor(host: CommandHost) {
                 // The chat went away while an earlier command waited: the line is consumed, not sent.
                 return "";
             }
-            const result = await processCommand(splited[i].trim(), pipe as string, lowLevelAccess);
+            const result = await processCommand(splited[i].trim(), pipe as string, lowLevelAccess, triggerDepth);
             if (result === false) {
                 return false;
             } else {
@@ -124,6 +125,7 @@ export function createCommandExecutor(host: CommandHost) {
         command: string,
         pipe: string,
         lowLevelAccess: boolean,
+        triggerDepth: number,
     ): Promise<false | string | undefined> {
         const currentChar = host.character();
         if (currentChar?.type !== "character") {
@@ -314,7 +316,7 @@ export function createCommandExecutor(host: CommandHost) {
                 return JSON.stringify(p);
             }
             case "trigger": {
-                await host.runManualTrigger(arg);
+                await host.runManualTrigger(arg, triggerDepth);
                 services.fence(ctx);
                 return undefined;
             }
