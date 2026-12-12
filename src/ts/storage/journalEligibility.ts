@@ -27,9 +27,8 @@ export type JournalSubject =
 
 const HEADER_MARKER = "header::";
 /**
- * Whether `text` holds a `\u` escape. JSON can spell any character of a name that way, so a text with
- * one is parsed; one without is decided from the text alone (a large character is checked on every
- * journal write). A `\\u` is an escaped backslash before a plain `u`, as regex scripts often hold.
+ * A JSON `\u` escape can spell part of a header marker. An escaped backslash before a plain
+ * `u` (`\\u`) does not require parsing.
  */
 function hasUnicodeEscape(text: string): boolean {
     for (let at = text.indexOf("\\u"); at !== -1; at = text.indexOf("\\u", at + 1)) {
@@ -84,11 +83,9 @@ function customModelsHoldHeader(data: unknown): boolean {
 }
 
 /**
- * Whether `subject` may be written to the journal (see the module comment). Pure. A record text of a
- * checked kind that is not JSON is refused once it has to be parsed.
- * Characters avoid parsing unless a non-empty `"apiKey"` string member or a real Unicode escape
- * could hide a credential. An escaped backslash before `u` does not trigger parsing, keeping large
- * script-bearing characters cheap to check on every write.
+ * Whether `subject` may be written to the journal (see the module comment). Only `providers` and
+ * `customModels` texts containing `header::` or a Unicode escape require parsing. Invalid JSON
+ * fails that check. Character records are eligible without parsing.
  */
 export function isJournalEligible(subject: JournalSubject): boolean {
     if (subject.scope !== "record") {
