@@ -12,7 +12,7 @@ vi.mock("src/ts/alert", async () =>
             onInstall?.(status);
             alerts.queue.set(status);
         }),
-        alertClear: () => alerts.queue.clearStatus(),
+        alertClear: (expected) => alerts.queue.clearStatus(expected),
         alertSelect: vi.fn(async () => "0"),
     }),
 );

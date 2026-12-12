@@ -4,6 +4,7 @@ import { get } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { alertData } from "src/ts/alert";
 import { createAlertQueue, type AlertQueue } from "src/ts/alertQueue";
+import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 
 // The share button awaits the exporter and clears a wait the export left behind (the status the
 // exporter handed back through `onInstall`). The exporters themselves
@@ -43,8 +44,8 @@ vi.mock("src/ts/alert", async () =>
     (await import("src/ts/tests/alertMock")).createAlertMock({
         alertError: alerts.error,
         alertSelect: alerts.select,
-        // As the real one: the status only, never a dialog.
-        alertClear: () => store.alertStore.clearStatus(),
+        // Clear only the matching status, including behind a dialog.
+        alertClear: (expected) => store.alertStore.clearStatus(expected),
     }),
 );
 
@@ -55,6 +56,7 @@ let target: HTMLDivElement;
 let instance: ReturnType<typeof mount>;
 
 beforeEach(() => {
+    vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
     store.alertStore = createAlertQueue({ type: "none", msg: "" }, { gapMs: 0 });
     target = document.createElement("div");
@@ -67,26 +69,20 @@ afterEach(async () => {
     target.remove();
     vi.clearAllMocks();
     vi.restoreAllMocks();
+    vi.useRealTimers();
 });
 
 const WAIT = { type: "wait", msg: "Loading... (Adding Assets 3 / 10)" } as const;
-const share = () => target.querySelector<HTMLButtonElement>(`button[data-tip="${language.download}"]`)!;
+async function share() {
+    target.querySelector<HTMLButtonElement>(`button[data-tip="${language.download}"]`)!.click();
+    await vi.advanceTimersByTimeAsync(0);
+}
 const alert = () => get(store.alertStore);
 /** Sets a status as the exporters do, handing it to the share button that owns the export. */
 function install(arg: { onInstall?: (status: alertData) => void } | undefined, status: alertData) {
     arg?.onInstall?.(status);
     store.alertStore.set(status);
 }
-function deferred() {
-    let resolve!: () => void;
-    let reject!: (reason: unknown) => void;
-    const promise = new Promise<void>((res, rej) => {
-        resolve = res;
-        reject = rej;
-    });
-    return { promise, resolve, reject };
-}
-
 describe("module share button", () => {
     it.each([
         ["CharX", "0", "exportModule"],
@@ -98,15 +94,15 @@ describe("module share button", () => {
             install(arg, WAIT);
             await gate.promise;
         });
-        share().click();
-        await vi.waitFor(() => expect(exporters[name]).toHaveBeenCalledOnce());
+        await share();
+        expect(exporters[name]).toHaveBeenCalledOnce();
         expect(exporters[name].mock.calls[0][0]).toMatchObject({ id: "module-id" });
-        await Promise.resolve();
         // The export is still running: its wait alert stays.
         expect(alert()).toEqual(WAIT);
         gate.resolve();
+        await vi.advanceTimersByTimeAsync(0);
         // An exporter that failed without replacing its wait (an `alertError` it ignored).
-        await vi.waitFor(() => expect(alert().type).toBe("none"));
+        expect(alert().type).toBe("none");
         expect(alerts.error).not.toHaveBeenCalled();
     });
 
@@ -117,19 +113,18 @@ describe("module share button", () => {
             install(arg, { type: type as "wait" | "progress", msg: "Loading..." });
             throw failure;
         });
-        share().click();
-        // The alert starts as "none": wait for the failure to be caught before reading it.
-        await vi.waitFor(() => expect(console.error).toHaveBeenCalledWith(failure));
-        await vi.waitFor(() => expect(alert().type).toBe("none"));
+        await share();
+        expect(console.error).toHaveBeenCalledWith(failure);
+        expect(alert().type).toBe("none");
         expect(alerts.error).not.toHaveBeenCalled();
 
         // The row stays usable: the next share runs a new export.
         exporters.exportModuleLegacy.mockImplementation(async () => {
             store.alertStore.set({ type: "normal", msg: language.successExport });
         });
-        share().click();
-        await vi.waitFor(() => expect(exporters.exportModuleLegacy).toHaveBeenCalledTimes(2));
-        await vi.waitFor(() => expect(alert()).toEqual({ type: "normal", msg: language.successExport }));
+        await share();
+        expect(exporters.exportModuleLegacy).toHaveBeenCalledTimes(2);
+        expect(alert()).toEqual({ type: "normal", msg: language.successExport });
     });
 
     it.each([
@@ -141,9 +136,8 @@ describe("module share button", () => {
             store.alertStore.set(WAIT);
             store.alertStore.set(final);
         });
-        share().click();
-        await vi.waitFor(() => expect(exporters.exportModule).toHaveBeenCalledOnce());
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await share();
+        expect(exporters.exportModule).toHaveBeenCalledOnce();
         expect(alert()).toEqual(final);
         // The dialog is still open for its caller: the status clear did not answer it.
         expect(store.alertStore.dialogVisible()).toBe(true);
@@ -158,9 +152,8 @@ describe("module share button", () => {
             store.alertStore.set(final);
             install(arg, WAIT);
         });
-        share().click();
-        await vi.waitFor(() => expect(exporters.exportModule).toHaveBeenCalledOnce());
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await share();
+        expect(exporters.exportModule).toHaveBeenCalledOnce();
         expect(alert()).toEqual(final);
         expect(store.alertStore.status()).toBeNull();
         store.alertStore.answer("");
@@ -171,9 +164,8 @@ describe("module share button", () => {
         "ignores non-exact selection %j without calling either exporter",
         async (answer) => {
             alerts.select.mockResolvedValue(answer);
-            share().click();
-            await vi.waitFor(() => expect(alerts.select).toHaveBeenCalledOnce());
-            await new Promise((resolve) => setTimeout(resolve, 0));
+            await share();
+            expect(alerts.select).toHaveBeenCalledOnce();
             expect(exporters.exportModule).not.toHaveBeenCalled();
             expect(exporters.exportModuleLegacy).not.toHaveBeenCalled();
             expect(alerts.error).not.toHaveBeenCalled();
