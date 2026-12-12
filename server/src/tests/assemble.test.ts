@@ -9,6 +9,7 @@ import { type ContextReport, historyDigest } from "../../../shared/contextReport
 import type { Chat } from "../../../shared/database.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
+import { LLMFormat } from "../../../shared/llm/types.ts";
 import type { PromptItem } from "../../../shared/prompt.ts";
 import { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
 import { normalizePresetCollection } from "../data/normalize/presets.ts";
@@ -371,6 +372,27 @@ describe("the prompt golden (the browser capture)", () => {
         SLOW,
     );
 });
+
+it.each([
+    ["ollama-cloud", "Nimbus", "Ollama Cloud Nimbus"],
+    ["ollama-cloud", "", "Ollama Cloud cloud-id"],
+    ["ollama-hosted", "Nimbus", "Ollama Local Desktop"],
+])(
+    "labels the assembled reply for %s before the provider responds (%#)",
+    async (aiModel, ollamaCloudModelName, expected) => {
+        const { run } = contextAssembly({
+            messages: [{ chatId: "u", data: "Question" }],
+            db: {
+                aiModel,
+                ollamaRequestFormat: LLMFormat.OpenAICompatible,
+                ollamaCloudModelName,
+                ollamaCloudModel: "cloud-id",
+                ollamaModelName: "Desktop",
+            },
+        });
+        expect((await run()).generationInfo.model).toBe(expected);
+    },
+);
 
 it("assembles the valid Bias pairs from a preset saved with malformed rows", async () => {
     const [preset] = normalizePresetCollection([

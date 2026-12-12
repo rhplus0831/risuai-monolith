@@ -432,13 +432,9 @@ export function getGenerationModelString(db: Database, name?: string): string {
             return "NanoGPT " + modelLabel + (db.nanogptUseSubscriptionEndpoint ? " [SUB]" : "");
         }
         case "ollama-hosted":
-        case "ollama-cloud": {
-            const modelLabel =
-                name === "ollama-cloud"
-                    ? db.ollamaCloudModelName || db.ollamaCloudModel
-                    : db.ollamaModelName || db.ollamaModel;
-            return `Ollama ${name === "ollama-cloud" ? "Cloud" : "Local"} ${modelLabel}`;
-        }
+            return `Ollama Local ${db.ollamaModelName || db.ollamaModel}`;
+        case "ollama-cloud":
+            return `Ollama Cloud ${db.ollamaCloudModelName || db.ollamaCloudModel}`;
         default:
             return name ?? db.aiModel;
     }
