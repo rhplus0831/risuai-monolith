@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import {
     allowTestLoopbackOrigin,
@@ -33,7 +33,16 @@ function deferred<T>() {
 let child: ChildProcess | undefined;
 let rootDir: string | undefined;
 let unregisterMain: (() => void) | undefined;
+beforeEach(() => {
+    // The import case also starts an in-process source server. Isolate both from the caller's paths and settings.
+    for (const key of Object.keys(process.env)) {
+        const name = key.toUpperCase();
+        if (name.startsWith("RISU_REPORT_")) continue;
+        if (name.startsWith("RISU_") || name === "TRUST_PROXY" || name === "PORT") vi.stubEnv(key, undefined);
+    }
+});
 afterEach(async () => {
+    vi.unstubAllEnvs();
     unregisterMain?.();
     unregisterMain = undefined;
     if (child && child.exitCode === null) {
@@ -60,12 +69,20 @@ async function startMain() {
     rootDir = mkdtempSync(path.join(os.tmpdir(), "risu-shutdown-"));
     mkdirSync(path.join(rootDir, "dist"));
     writeFileSync(path.join(rootDir, "dist", "index.html"), TEST_INDEX_HTML);
-    mkdirSync(path.join(rootDir, "save", "server"), { recursive: true });
-    writeFileSync(path.join(rootDir, "save", "server", "password"), "pw");
+    const savePath = path.join(rootDir, "save");
+    mkdirSync(path.join(savePath, "server"), { recursive: true });
+    writeFileSync(path.join(savePath, "server", "password"), "pw");
     const port = await freePort();
     child = spawn(process.execPath, [MAIN], {
         cwd: rootDir,
-        env: { ...process.env, PORT: String(port) },
+        env: {
+            ...process.env,
+            PORT: String(port),
+            RISU_HOST: "127.0.0.1",
+            RISU_LOG_LEVEL: "info",
+            RISU_SAVE_DIR: savePath,
+            RISU_DIAGNOSTICS_DIR: path.join(savePath, "diagnostics"),
+        },
         stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -89,7 +106,7 @@ async function startMain() {
             epoch: string;
         }
     ).epoch;
-    return { port, base, headers, epoch, exited, output: () => output, savePath: path.join(rootDir!, "save") };
+    return { port, base, headers, epoch, exited, output: () => output, savePath };
 }
 
 describe("main.ts graceful shutdown", () => {
