@@ -860,6 +860,19 @@ describe("Structured Memory settings", () => {
         }
     });
 
+    it("preserves earlier screening phrases in storage while bounding the effective lists", () => {
+        const refusal = Array.from({ length: 65 }, (_, i) => `Phrase ${i}`);
+        const format = ["x".repeat(257), "Keep"];
+        const settings = { structured: { screening: { refusal, format } } };
+        const { items } = normalizeHypaV3Presets({ items: [{ id: "stored", settings }], selectedId: "stored" });
+        const saved = items[0].settings.structured;
+        expect(saved.screening).toEqual({ refusal, format });
+        expect(normalizeStructuredMemorySettings(saved).screening).toEqual({
+            refusal: refusal.slice(0, 64),
+            format: ["Keep"],
+        });
+    });
+
     it("validates each lane and screening list without resetting its siblings", () => {
         const lanes = structuredCustom.laneTargets;
         for (const key of ["flow", "pages", "events", "evidence", "threads"] as const) {

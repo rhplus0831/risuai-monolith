@@ -130,6 +130,12 @@ stays visible during best-effort title lookup for existing-page refusals. See `p
 
 ### Reply screening
 
+`readScreeningList` checks up to 64 entries per list and keeps whole phrases of at most 256 UTF-16 code units. Memory
+settings reject an oversized preset import and keep an oversized edit as a draft until corrected. The preset collection
+and editor use `storedStructuredMemorySettings` to retain older lists in full, with a warning in the editor. For runtime
+reads, `normalizeStructuredMemorySettings` skips excess entries and overlong phrases. A shortened phrase could match
+additional replies.
+
 `memoryScreenReason` filters stored message text from writer windows without changing history or existing event
 coverage. `WriterCadence` carries its lists, and the ceiling is found before screening, so pressing a screened reply
 still confirms earlier text; a manual re-record can include screened sources while an automatic start leaves the mark.

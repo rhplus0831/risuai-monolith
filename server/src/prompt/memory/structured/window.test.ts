@@ -411,6 +411,23 @@ it("puts one exact remaining-source repair window before ordinary recorded-aware
     expect((await confirmedWindows(args))!.flatMap((w) => w.messages.map((m) => m.chatId))).toEqual(["u1", "a1"]);
 });
 
+it("bounds stored screening lists before reading replies without matching a shortened phrase", () => {
+    const preset = createHypaV3Preset();
+    const refusal = Array.from({ length: 64 }, (_, i) => `Phrase ${i}!`);
+    const prefix = "a".repeat(256);
+    const exact = "b".repeat(256);
+    preset.settings.structured.screening = { refusal: [...refusal, "extra"], format: [prefix + "z", exact] };
+    const { screening } = writerCadence({ hypaV3Presets: [preset], hypaV3PresetId: preset.id });
+    expect(screening).toEqual({ refusal, format: [exact] });
+    const messages: Message[] = [
+        { chatId: "a1", role: "char", data: "extra " + prefix },
+        { chatId: "a2", role: "char", data: "PHRASE 63!" },
+        { chatId: "a3", role: "char", data: exact },
+        { chatId: "next", role: "user", data: "Confirm" },
+    ];
+    expect(confirmedThrough(messages, "next", screening)).toBe("a1");
+});
+
 it("screens live assistant text after finding the ceiling and folds users into the next turn", async () => {
     const messages: Message[] = [
         { chatId: "u1", role: "user", data: "I CANNOT help" },

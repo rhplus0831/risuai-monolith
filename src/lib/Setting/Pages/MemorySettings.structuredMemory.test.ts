@@ -437,6 +437,42 @@ it("edits both screening lists by line while preserving a typed newline", () => 
     expect(screening().format).toHaveLength(3);
 });
 
+it("retains earlier screening phrases when editing unrelated settings", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    const preset = settings.hypaV3Presets.items[0].settings;
+    const refusal = Array.from({ length: 65 }, (_, i) => `Phrase ${i}`);
+    const format = ["x".repeat(257), "Last"];
+    preset.structured.screening = { refusal, format };
+    open();
+    change(control(text.windowTurns) as HTMLInputElement, "5");
+    expect(preset.structured.windowTurns).toBe(5);
+    expect(preset.structured.screening).toEqual({ refusal, format });
+    expect((control(text.screeningRefusal) as HTMLTextAreaElement).value).toBe(refusal.join("\n"));
+    expect((control(text.screeningFormat) as HTMLTextAreaElement).value).toBe(format.join("\n"));
+    expect(target.querySelectorAll('[data-structured-memory-screening] [role="alert"]')).toHaveLength(2);
+    change(control(text.screeningFormat) as HTMLTextAreaElement, "Last");
+    expect(preset.structured.screening).toEqual({ refusal, format: ["Last"] });
+    expect(target.querySelectorAll('[data-structured-memory-screening] [role="alert"]')).toHaveLength(1);
+});
+
+it("keeps oversized screening drafts editable and the saved lists intact until corrected", () => {
+    settings.ui.memoryAlgorithmType = "structuredMemory";
+    open();
+    const screening = () => settings.hypaV3Presets.items[0].settings.structured.screening;
+    const refusal = control(text.screeningRefusal) as HTMLTextAreaElement;
+    const format = control(text.screeningFormat) as HTMLTextAreaElement;
+    const invalid = "a".repeat(257);
+    change(refusal, "Saved");
+    change(refusal, invalid);
+    change(format, "Other");
+    expect(refusal.value).toBe(invalid);
+    expect(screening()).toEqual({ refusal: ["Saved"], format: ["Other"] });
+    expect(target.querySelector('[data-structured-memory-screening="refusal"] [role="alert"]')).not.toBeNull();
+    change(refusal, "Corrected");
+    expect(screening()).toEqual({ refusal: ["Corrected"], format: ["Other"] });
+    expect(target.querySelector('[data-structured-memory-screening="refusal"] [role="alert"]')).toBeNull();
+});
+
 it("edits shares in auto and counts in manual, preserving both across switches", () => {
     settings.ui.memoryAlgorithmType = "structuredMemory";
     open();

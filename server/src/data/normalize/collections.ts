@@ -265,6 +265,7 @@ export const normalizeHypaV3Presets: (input: unknown) => CollectionResource<"hyp
             typeof entry.name === "string" && entry.name ? entry.name : `Preset ${index + 1}`,
             isPlainObject(entry.settings) ? entry.settings : {},
             id,
+            "stored",
         ),
     () => createHypaV3Preset("Default", { budgetMode: "tokens" }),
 );

@@ -85,6 +85,7 @@ beforeEach(() => {
         structured: {
             eventsPerGroup: 17,
             threadReminderTurns: 37,
+            screening: { refusal: ["Cannot answer"], format: ["b".repeat(256)] },
             stageProfiles,
             patchBatchEvents: 7,
             patchFlushImportant: false,
@@ -137,6 +138,30 @@ describe("the HypaV3 preset export", () => {
         expect(file.data.settings).toMatchObject({ memoryTokensRatio: 0.35, queryChatCount: 7, gapConfirmTokens: 0 });
     });
 
+    it.each([{ refusal: Array.from({ length: 65 }, (_, i) => `Phrase ${i}`) }, { format: ["x".repeat(257)] }])(
+        "refuses an oversized screening list without adding or selecting a preset",
+        async (screening) => {
+            const page = render();
+            const { items, selectedId } = settings.hypaV3Presets;
+            const ids = items.map((preset) => preset.id);
+            const file = {
+                type: "risu",
+                ver: 1,
+                data: { name: "Over limit", settings: { structured: { screening } } },
+            };
+            mocks.selectSingleFile.mockResolvedValueOnce({
+                name: "import.json",
+                data: Buffer.from(JSON.stringify(file)),
+            });
+            page.importButton().click();
+            await settle();
+            expect(mocks.alertError).toHaveBeenCalledWith(expect.stringMatching(/64.*256/));
+            expect(mocks.alertNormal).not.toHaveBeenCalled();
+            expect(settings.hypaV3Presets.items.map((preset) => preset.id)).toEqual(ids);
+            expect(settings.hypaV3Presets.selectedId).toBe(selectedId);
+        },
+    );
+
     it("imports its own export as a new preset with a fresh id and selects it", async () => {
         const page = render();
         page.exportButton().click();
@@ -162,6 +187,10 @@ describe("the HypaV3 preset export", () => {
         expect(imported.settings.gapConfirmTokens).toBe(0);
         expect(imported.settings.structured.eventsPerGroup).toBe(17);
         expect(imported.settings.structured.threadReminderTurns).toBe(37);
+        expect(imported.settings.structured.screening).toEqual({
+            refusal: ["Cannot answer"],
+            format: ["b".repeat(256)],
+        });
         expect(imported.settings.structured.stageProfiles).toEqual(stageProfiles);
         expect(imported.settings.structured).toMatchObject({ patchBatchEvents: 7, patchFlushImportant: false });
         expect(JSON.parse(JSON.stringify(imported.settings))).toStrictEqual(

@@ -4410,6 +4410,10 @@ export const languageKorean = {
             screeningRefusal: "기록에서 제외할 거절 응답 문구",
             screeningFormat: "기록에서 제외할 서식 오류 문구",
             screeningPlaceholder: "한 줄에 하나씩 입력",
+            screeningLimit: (count: number, chars: number) =>
+                `변경 사항을 저장하지 못했습니다. 기록에서 제외할 문구는 목록마다 ${count}개까지, 문구마다 ${chars}자까지 입력하세요.`,
+            screeningStoredLimit: (count: number, chars: number) =>
+                `목록의 처음 ${count}개 항목만 확인하며, ${chars}자를 넘는 문구는 건너뜁니다.`,
             screeningHelp:
                 "입력한 문구가 포함된 응답(대소문자 무시)은 메모리에 기록하지 않습니다. 대화 내역에는 그대로 남습니다.",
         },

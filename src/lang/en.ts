@@ -4543,6 +4543,10 @@ export const languageEnglish = {
             screeningRefusal: "Refusal phrases to skip",
             screeningFormat: "Format-error phrases to skip",
             screeningPlaceholder: "One phrase per line",
+            screeningLimit: (count: number, chars: number) =>
+                `Changes weren't saved. Use up to ${count} screening phrases per list and ${chars} characters per phrase.`,
+            screeningStoredLimit: (count: number, chars: number) =>
+                `Screening checks the first ${count} entries and skips phrases longer than ${chars} characters.`,
             screeningHelp:
                 "Replies containing any listed phrase (case-insensitive) are excluded from memory while staying in chat history.",
         },

@@ -37,7 +37,8 @@
         type HypaV3Settings,
     } from "../../../../shared/memory.ts";
     import {
-        normalizeStructuredMemorySettings,
+        storedStructuredMemorySettings,
+        readScreeningList,
         defaultRelationshipStandingHardCap,
         resolveLaneTargets,
         STRUCTURED_MEMORY_ALGORITHM,
@@ -276,7 +277,7 @@
      * fills field by field, so a change starts from that reading and stores it whole.
      */
     function setStructured(target: HypaV3Settings, change: (structured: StructuredMemorySettings) => void) {
-        const structured = normalizeStructuredMemorySettings(target.structured);
+        const structured = storedStructuredMemorySettings(target.structured);
         change(structured);
         target.structured = structured;
     }
@@ -301,7 +302,7 @@
         if (input.value.trim() === "") return;
         const value = input.valueAsNumber;
         if (!Number.isFinite(value)) return;
-        const next = normalizeStructuredMemorySettings({ ...preset.structured, [field]: value });
+        const next = storedStructuredMemorySettings({ ...preset.structured, [field]: value });
         // Keep unfinished digits in the box until change, e.g. the 8 in an 8000-token limit.
         if (next[field] === value) preset.structured = next;
     }
@@ -311,14 +312,14 @@
         if (!currentHypaV3 || currentHypaV3.id !== input.dataset.presetId) return;
         const preset = currentHypaV3.settings;
         const value = input.valueAsNumber;
-        const next = normalizeStructuredMemorySettings(
+        const next = storedStructuredMemorySettings(
             Number.isFinite(value) ? { ...preset.structured, [field]: value } : preset.structured,
         );
         if (Number.isFinite(value)) preset.structured = next;
         input.value = String(next[field]);
     }
 
-    /** A whole number as `normalizeStructuredMemorySettings` keeps it; an empty or invalid entry writes nothing. */
+    /** A whole number as `storedStructuredMemorySettings` keeps it; an empty or invalid entry writes nothing. */
     function setStructuredCount(
         target: HypaV3Settings,
         value: number | null | undefined,
@@ -341,24 +342,31 @@
         });
     }
 
-    type ScreeningKind = keyof StructuredMemorySettings["screening"];
+    const screeningKinds = ["refusal", "format"] as const;
+    type ScreeningKind = (typeof screeningKinds)[number];
+    type ScreeningDraft = { presetId: string; stored: string; value: string; exceeded: boolean };
+    const screeningLimit = $derived(
+        language.structuredMemory.settings.screeningLimit(
+            STRUCTURED_MEMORY_LIMITS.screeningPhrasesPerList,
+            STRUCTURED_MEMORY_LIMITS.screeningPhraseChars,
+        ),
+    );
+    // Preserve blank lines and edits over the limit while the same preset still holds the saved list.
+    let screeningDrafts = $state<Partial<Record<ScreeningKind, ScreeningDraft>>>({});
 
-    /** The entries of a screening box, one per line, the blank lines dropped: what the preset stores. */
-    const screeningLines = (value: string) => value.split("\n").filter((line) => line.trim() !== "");
-
-    /**
-     * The screening boxes' text as typed, per preset, so a new line is not dropped under the typist: the
-     * stored list has no blank entry, and a box showing the stored list alone would lose it at once.
-     */
-    let screeningDrafts = $state<{ presetId: string | undefined; refusal: string; format: string } | null>(null);
-
-    /** A box's text: its draft while that still reads as the stored list, else the stored list. */
-    function screeningText(structured: StructuredMemorySettings, kind: ScreeningKind): string {
+    function screeningField(structured: StructuredMemorySettings, kind: ScreeningKind) {
         const stored = structured.screening[kind].join("\n");
-        const draft = screeningDrafts;
-        return draft && draft.presetId === currentHypaV3?.id && screeningLines(draft[kind]).join("\n") === stored
-            ? draft[kind]
-            : stored;
+        const draft = screeningDrafts[kind];
+        if (draft && draft.presetId === currentHypaV3?.id && draft.stored === stored) {
+            return { value: draft.value, warning: draft.exceeded ? screeningLimit : "" };
+        }
+        const warning = readScreeningList(structured.screening[kind]).exceeded
+            ? language.structuredMemory.settings.screeningStoredLimit(
+                  STRUCTURED_MEMORY_LIMITS.screeningPhrasesPerList,
+                  STRUCTURED_MEMORY_LIMITS.screeningPhraseChars,
+              )
+            : "";
+        return { value: stored, warning };
     }
 
     function setScreening(
@@ -367,15 +375,12 @@
         kind: ScreeningKind,
         value: string,
     ) {
-        const presetId = currentHypaV3?.id;
-        const held = screeningDrafts?.presetId === presetId ? screeningDrafts : null;
-        screeningDrafts = {
-            presetId,
-            refusal: held?.refusal ?? structured.screening.refusal.join("\n"),
-            format: held?.format ?? structured.screening.format.join("\n"),
-            [kind]: value,
-        };
-        setStructured(target, (next) => (next.screening[kind] = screeningLines(value)));
+        if (!currentHypaV3) return;
+        const lines = value.split("\n").filter((line) => line.trim() !== "");
+        const { phrases, exceeded } = readScreeningList(lines);
+        const stored = (exceeded ? structured.screening[kind] : phrases).join("\n");
+        screeningDrafts[kind] = { presetId: currentHypaV3.id, stored, value, exceeded };
+        if (!exceeded) setStructured(target, (next) => (next.screening[kind] = phrases));
     }
     const memoryAlgorithm = $derived(legacyMemoryAlgorithm(chatMemorySettings()));
 </script>
@@ -511,6 +516,12 @@
 
                     if (objImport.type !== "risu" || !objImport.data) return;
 
+                    const screening = objImport.data.settings?.structured?.screening;
+                    if (screeningKinds.some((kind) => readScreeningList(screening?.[kind]).exceeded)) {
+                        alertError(screeningLimit);
+                        return;
+                    }
+
                     const newPreset = createHypaV3Preset(
                         objImport.data.name || "Imported Preset",
                         objImport.data.settings || {},
@@ -605,7 +616,7 @@
         {min}
         {max}
         bind:value={
-            () => read(normalizeStructuredMemorySettings(preset.structured)),
+            () => read(storedStructuredMemorySettings(preset.structured)),
             (value) => setStructuredCount(preset, value, min, write, max)
         }
     />
@@ -890,7 +901,7 @@
 {#if currentHypaV3?.settings}
     {@const text = language.structuredMemory.settings}
     {@const preset = currentHypaV3.settings}
-    {@const structured = normalizeStructuredMemorySettings(preset.structured)}
+    {@const structured = storedStructuredMemorySettings(preset.structured)}
     {@const autoHardCap = defaultRelationshipStandingHardCap(structured.relationshipStandingSoftChars)}
 
     {@render sectionTitle("recording", text.sections.recording, true)}
@@ -1087,7 +1098,7 @@
                     aria-describedby="structured-memory-relationshipStandingHardChars-help"
                     oninput={({ currentTarget }) => {
                         if (currentTarget.value.trim() === "") {
-                            preset.structured = normalizeStructuredMemorySettings({
+                            preset.structured = storedStructuredMemorySettings({
                                 ...preset.structured,
                                 relationshipStandingHardChars: null,
                             });
@@ -1096,7 +1107,7 @@
                             currentTarget.valueAsNumber >= structured.relationshipStandingSoftChars &&
                             currentTarget.valueAsNumber <= STRUCTURED_MEMORY_LIMITS.relationshipStandingHardMax
                         ) {
-                            preset.structured = normalizeStructuredMemorySettings({
+                            preset.structured = storedStructuredMemorySettings({
                                 ...preset.structured,
                                 relationshipStandingHardChars: currentTarget.valueAsNumber,
                             });
@@ -1104,7 +1115,7 @@
                     }}
                     onchange={({ currentTarget }) => {
                         if (currentTarget.value.trim() === "") {
-                            preset.structured = normalizeStructuredMemorySettings({
+                            preset.structured = storedStructuredMemorySettings({
                                 ...preset.structured,
                                 relationshipStandingHardChars: null,
                             });
@@ -1117,7 +1128,7 @@
                                     Math.round(currentTarget.valueAsNumber),
                                 ),
                             );
-                            const next = normalizeStructuredMemorySettings({
+                            const next = storedStructuredMemorySettings({
                                 ...preset.structured,
                                 relationshipStandingHardChars: clamped,
                             });
@@ -1284,29 +1295,21 @@
     <span class="mb-4 text-xs text-textcolor2" data-structured-memory-omit-user-messages-help
         >{text.omitUserMessagesHelp}</span
     >
-    <span class="text-textcolor">{text.screeningRefusal}</span>
-    <div class="mb-2" data-structured-memory-screening="refusal">
-        <TextAreaInput
-            size="sm"
-            placeholder={text.screeningPlaceholder}
-            popupEditorContext={currentHypaV3?.id}
-            bind:value={
-                () => screeningText(structured, "refusal"),
-                (value) => setScreening(preset, structured, "refusal", value)
-            }
-        />
-    </div>
-    <span class="text-textcolor">{text.screeningFormat}</span>
-    <div class="mb-2" data-structured-memory-screening="format">
-        <TextAreaInput
-            size="sm"
-            placeholder={text.screeningPlaceholder}
-            popupEditorContext={currentHypaV3?.id}
-            bind:value={
-                () => screeningText(structured, "format"), (value) => setScreening(preset, structured, "format", value)
-            }
-        />
-    </div>
+    {#each screeningKinds as kind}
+        {@const field = screeningField(structured, kind)}
+        <span class="text-textcolor">{kind === "refusal" ? text.screeningRefusal : text.screeningFormat}</span>
+        <div class="mb-2" data-structured-memory-screening={kind}>
+            <TextAreaInput
+                size="sm"
+                placeholder={text.screeningPlaceholder}
+                popupEditorContext={currentHypaV3?.id}
+                bind:value={() => field.value, (value) => setScreening(preset, structured, kind, value)}
+            />
+            {#if field.warning}
+                <span role="alert" class="text-xs text-warning-500">{field.warning}</span>
+            {/if}
+        </div>
+    {/each}
     <span class="mb-4 text-xs text-textcolor2" data-structured-memory-screening-help>{text.screeningHelp}</span>
     <StructuredMemoryPrompts {structured} presetId={currentHypaV3.id} setStructured={setStructuredForPreset} />
     {@render sectionTitle("display", text.sections.display)}

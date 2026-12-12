@@ -1,6 +1,6 @@
 import { isRecordId, newId } from "./ids.ts";
 import type { HypaV3Preset, HypaV3Settings } from "./memory.ts";
-import { normalizeStructuredMemorySettings } from "./structuredMemory.ts";
+import { normalizeStructuredMemorySettings, storedStructuredMemorySettings } from "./structuredMemory.ts";
 
 /**
  * HypaV3 presets, shared by the tab, the server's algorithms, and the server's normalizer
@@ -36,9 +36,15 @@ const TOKEN_AMOUNT_KEYS: ReadonlySet<string> = new Set([
  * `"ratio"` or `"tokens"`. Invalid values take their defaults; `budgetMode`'s is `"ratio"`, so a
  * stored or imported preset without one keeps its ratios. `structured` is filled field by field
  * (`normalizeStructuredMemorySettings`). `id` is kept when it is a valid record id, otherwise a new
- * one is assigned (a copy or an import passes none, so it gets a fresh id).
+ * one is assigned (a copy or an import passes none, so it gets a fresh id). Rebuilding a stored
+ * collection preserves earlier screening phrases for editing, including those the writer skips.
  */
-export function createHypaV3Preset(name = "New Preset", existingSettings = {}, id?: unknown): HypaV3Preset {
+export function createHypaV3Preset(
+    name = "New Preset",
+    existingSettings = {},
+    id?: unknown,
+    source: "new" | "stored" = "new",
+): HypaV3Preset {
     const settings: HypaV3Settings = {
         summarizationModel: "subModel",
         summarizationPrompt: "",
@@ -75,7 +81,10 @@ export function createHypaV3Preset(name = "New Preset", existingSettings = {}, i
         for (const [key, value] of Object.entries(existingSettings)) {
             // `typeof` would let null and arrays past the object default.
             if (key === "structured") {
-                settings.structured = normalizeStructuredMemorySettings(value);
+                settings.structured =
+                    source === "stored"
+                        ? storedStructuredMemorySettings(value)
+                        : normalizeStructuredMemorySettings(value);
                 continue;
             }
             // Own keys only: `in` also matches `__proto__`, whose assignment would swap the prototype.

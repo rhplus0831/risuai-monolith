@@ -328,6 +328,9 @@ export const STRUCTURED_MEMORY_LIMITS = {
     knowledgePerEvent: 8,
     promptFacts: 40,
     factsPerChat: 256,
+    /** Each list is checked against every eligible reply during window planning. */
+    screeningPhrasesPerList: 64,
+    screeningPhraseChars: 256,
     relationshipShiftsPerEvent: 8,
     /** Each of an event's thread lists: added, closed, and moved. */
     threadsPerEvent: 8,
@@ -2938,6 +2941,22 @@ function textList(value: unknown): string[] {
     return Array.isArray(value) ? value.filter((entry) => typeof entry === "string" && entry !== "") : [];
 }
 
+/** Inspect a bounded prefix even for a damaged preset. Shortening a phrase would exclude more replies. */
+export function readScreeningList(value: unknown): { phrases: string[]; exceeded: boolean } {
+    const phrases: string[] = [];
+    if (!Array.isArray(value)) return { phrases, exceeded: false };
+    const { screeningPhrasesPerList, screeningPhraseChars } = STRUCTURED_MEMORY_LIMITS;
+    let exceeded = value.length > screeningPhrasesPerList;
+    const length = Math.min(value.length, screeningPhrasesPerList);
+    for (let i = 0; i < length; i++) {
+        const entry = value[i];
+        if (typeof entry !== "string" || !entry) continue;
+        if (entry.length > screeningPhraseChars) exceeded = true;
+        else phrases.push(entry);
+    }
+    return { phrases, exceeded };
+}
+
 function finiteIn(value: unknown, fallback: number, max: number): number {
     return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(value, max)) : fallback;
 }
@@ -3001,6 +3020,15 @@ export function normalizeHeldCandidates(raw: unknown): MemoryHeldCandidate[] {
  * result.
  */
 export function normalizeStructuredMemorySettings(input: unknown): StructuredMemorySettings {
+    return memorySettings(input, (value) => readScreeningList(value).phrases);
+}
+
+/** Keep legacy phrases available for editing and export, even when they are outside the screening limits. */
+export function storedStructuredMemorySettings(input: unknown): StructuredMemorySettings {
+    return memorySettings(input, textList);
+}
+
+function memorySettings(input: unknown, screeningList: (value: unknown) => string[]): StructuredMemorySettings {
     const source = isPlainObject(input) ? input : {};
     const stageProfiles = isPlainObject(source.stageProfiles) ? source.stageProfiles : {};
     const profileId = (stage: StructuredMemoryStage) => {
@@ -3091,7 +3119,10 @@ export function normalizeStructuredMemorySettings(input: unknown): StructuredMem
             threads: share("threads"),
         },
         requiredCap: integerIn(source.requiredCap, 1500, 1),
-        screening: { refusal: textList(screening.refusal), format: textList(screening.format) },
+        screening: {
+            refusal: screeningList(screening.refusal),
+            format: screeningList(screening.format),
+        },
         instructions: typeof source.instructions === "string" ? source.instructions : "",
         keyLineGuidance: typeof source.keyLineGuidance === "boolean" ? source.keyLineGuidance : false,
         omitUserMessages: typeof source.omitUserMessages === "boolean" ? source.omitUserMessages : false,
