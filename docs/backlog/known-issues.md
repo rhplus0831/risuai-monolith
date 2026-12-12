@@ -16,10 +16,4 @@ when the owner keeps the behavior. When a fix closes part of an entry, rewrite t
 
 ## Contents
 
-- [chat-transcript](#chat-transcript) (1)
-
-## chat-transcript
-
-Guide: [Chat transcript](../structure/chat-transcript.md#known-hazards).
-
-- A warm `A → B → A` chat switch over 101 cached rows still sometimes runs one main-thread Long Task on Vite dev while `startDeferredArming` in `src/lib/ChatScreens/Chats.svelte` mounts deferred rows in `DEFERRED_MOUNT_CHUNK` chunks per animation frame. A CDP trace of 10 warm returns per fixture at `4503619cc` ([measurement](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#warm-chat-switch)) keeps the longest task at 41.61 ms median (plain styled rows) and 39.87 ms (auto-translated), but 4 of 20 returns had one task of 51.56 to 64.22 ms, 68 to 220 ms after the click: one Svelte `run_micro_tasks` flush of 28.96 to 43.92 ms for the rows armed in that frame, 6.38 to 12.59 ms of garbage collection and up to 5.96 ms of `UpdateLayoutTree`. Markdown formatting and DOMPurify stay at 0 (all 101 bodies hit `finishedRows`). Bringing the worst frame under 50 ms means less work per frame: a smaller chunk, or less work per mounted `Chat.svelte` row.
+No open entries.

@@ -6,7 +6,8 @@ The comparison range is `2a49104bf..4f90b4852`. This report records 47 distinct 
 [Thirteen P3s](#p3) have narrower effects. The counts include older defects as well as regressions.
 The [P1 recheck](#p1-recheck-on-2026-12-12) closed F01–F04. The [P2 recheck](#p2-recheck-on-2026-12-12)
 closed F05–F34 and the related F39. The [P3 recheck](#p3-recheck-on-2026-12-12) closed the final twelve.
-All 47 findings from this review are closed. The [known issues queue](../../../backlog/known-issues.md) retains an unrelated chat performance issue.
+All 47 findings from this review are closed. The separate chat performance issue was measured in the
+[warm switch follow-up](../../measurements/client/warm-chat-switch-2026-12-12.md).
 
 | First repairs                      | Observed consequence                                                      | Acceptance check                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |

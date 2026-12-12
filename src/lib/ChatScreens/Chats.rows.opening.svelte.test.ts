@@ -317,11 +317,13 @@ describe("opening staged mounting", () => {
         await vi.advanceTimersByTimeAsync(ms);
         flushSync();
     }
-    // Deferred rows mount in animation frames: also runs the next frame, which mounts these twelve-row openings' rest.
-    async function flushMountFrame(ms = 0) {
+    // The nine older rows in these twelve-row openings take two frames after the first three settle.
+    async function flushMountFrames(ms = 0) {
         await flushWaits(ms);
-        vi.advanceTimersToNextFrame();
-        await flushWaits();
+        for (let frame = 0; frame < 2; frame++) {
+            vi.advanceTimersToNextFrame();
+            await flushWaits();
+        }
     }
     function staged() {
         const ui = render(longMessages(), 12, { suspendTrim: false, scrollTop: -90 });
@@ -335,8 +337,8 @@ describe("opening staged mounting", () => {
     it.each([
         { label: "exact viewport", length: 260, height: 400, count: 12, expected: 4 }, // 4 * 100
         { label: "minimum three", length: 2400, height: 400, count: 12, expected: 3 },
-        { label: "maximum eight", length: 0, height: 1000, count: 12, expected: 8 },
-        { label: "zero-height scroller", length: 2400, height: 0, count: 12, expected: 8 },
+        { label: "maximum six", length: 0, height: 1000, count: 12, expected: 6 },
+        { label: "zero-height scroller", length: 2400, height: 0, count: 12, expected: 6 },
         { label: "short window", length: 2400, height: 400, count: 2, expected: 2 },
     ])("mounts the newest viewport estimate: $label", ({ length, height, count, expected }) => {
         const input = messages(count).map((message) => ({ ...message, data: "x".repeat(length) }));
@@ -376,7 +378,7 @@ describe("opening staged mounting", () => {
         await flushWaits();
         expect(mountedIds()).toEqual(["m11", "m10", "m9"]);
         first[2].settle();
-        await flushMountFrame();
+        await flushMountFrames();
         expect(ui.ids()).toEqual(
             longMessages()
                 .map((message) => message.chatId)
@@ -416,7 +418,7 @@ describe("opening staged mounting", () => {
         await flushWaits();
         expect(mountedIds()).toHaveLength(3);
         latest("m11").settle();
-        await flushMountFrame();
+        await flushMountFrames();
         expect(mountedIds()).toHaveLength(12);
     });
 
@@ -432,7 +434,7 @@ describe("opening staged mounting", () => {
         flushSync();
         await flushWaits(1799);
         expect(mountedIds()).toHaveLength(3);
-        await flushMountFrame(1);
+        await flushMountFrames(1);
         expect(mountedIds()).toHaveLength(12);
         expect(latest("m0").props.message).toBe("edited after visibility release");
         expect(latest("m0").updates).toEqual([]);
@@ -450,7 +452,7 @@ describe("opening staged mounting", () => {
         expect(mountedIds()).toEqual(["m11", "m10", "m9"]);
         latest("m10").settle();
         latest("m9").settle();
-        await flushMountFrame();
+        await flushMountFrames();
         expect(mountedIds()).toHaveLength(12);
     });
 
@@ -477,7 +479,7 @@ describe("opening staged mounting", () => {
         expect(ui.scrollRead).not.toHaveBeenCalled();
         expect(ui.scrollWrite.mock.calls).toEqual([[0]]);
         first.forEach((row) => row.settle());
-        await flushMountFrame();
+        await flushMountFrames();
         expect(latest("m0").props).toMatchObject({ message: "latest chunk", rawStreamingText: "latest chunk" });
         expect(latest("m0").updates).toEqual([]);
         expect(state.rows).toHaveLength(12);
@@ -520,7 +522,7 @@ describe("opening staged mounting", () => {
             if (change === "image context") expect(latest("m10").updates).toEqual([{ img: "image:new.png" }]);
             expect(ui.props.revealing).toBe(true);
             first.forEach((row) => row.settle());
-            await flushMountFrame();
+            await flushMountFrames();
             expect(mountedIds()).toHaveLength(12);
             if (change === "name context") expect(latest("m1").props.name).toBe("New user");
             if (change === "image context") expect(latest("m0").props).toMatchObject({ img: "image:new.png" });
@@ -624,12 +626,12 @@ describe("opening staged mounting", () => {
                 .map((element) => element.dataset.messageId ?? "unmounted");
         const touch = (type: string, fingers: number) =>
             Object.assign(new Event(type), { touches: Array.from({ length: fingers }, () => ({})) });
-        // Showing takes three frames: the scroll gate's commit, the rows, then lifting the gate.
-        const releaseFrames = () => flushWaits(48);
-        // Settles the first stage, runs the frame that mounts the older rows it arms, then settles those.
+        // The scroll gate's commit, up to two batches of six rows, then lifting the gate.
+        const releaseFrames = () => flushWaits(64);
+        // Settle the first stage, mount the remaining rows, then settle those.
         async function renderAll() {
             state.rows.forEach((row) => row.settle());
-            await flushMountFrame();
+            await flushMountFrames();
             state.rows.forEach((row) => row.settle());
             await flushWaits();
         }
@@ -708,14 +710,38 @@ describe("opening staged mounting", () => {
 
         it("checks for a scroll again in the frame that would show the rows", async () => {
             const ui = await revealedStaged();
-            await renderAll();
-            // A wheel dispatched after the release frame was requested and before it runs.
+            state.rows.forEach((row) => row.settle());
+            await flushWaits(16);
+            // The release is scheduled but has not run. The wheel also mounts the last three rows.
+            expect(mountedIds()).toHaveLength(9);
             ui.scroller.dispatchEvent(new Event("wheel"));
+            flushSync();
+            expect(mountedIds()).toHaveLength(12);
+            state.rows.forEach((row) => row.settle());
             await releaseFrames();
             expect(held(ui)).toHaveLength(11);
             ui.scroller.dispatchEvent(new Event("scrollend"));
             await releaseFrames();
             expect(held(ui)).toEqual([]);
+        });
+
+        it("pauses the next layout batch if the reader scrolls after the first six rows appear", async () => {
+            const ui = await revealedStaged();
+            ui.scroller.dispatchEvent(new Event("wheel"));
+            flushSync();
+            state.rows.forEach((row) => row.settle());
+            await flushWaits();
+            ui.scroller.dispatchEvent(new Event("scrollend"));
+            await flushWaits(32);
+            expect(held(ui)).toEqual(["m4", "m3", "m2", "m1", "m0"]);
+            ui.scroller.dispatchEvent(new Event("wheel"));
+            await flushWaits(64);
+            expect(held(ui)).toHaveLength(5);
+            expect(ui.props.holding).toBe(true);
+            ui.scroller.dispatchEvent(new Event("scrollend"));
+            await releaseFrames();
+            expect(held(ui)).toEqual([]);
+            expect(ui.props.holding).toBe(false);
         });
 
         it("makes new scrolls wait for the main thread from a frame before the rows show to a frame after", async () => {
@@ -732,12 +758,17 @@ describe("opening staged mounting", () => {
             const gate = add.mock.calls.find(
                 ([, , options]) => (options as AddEventListenerOptions)?.passive === false,
             )![1];
-            // The gate's commit frame also mounts the older rows.
+            // The gate's commit frame mounts the first six older rows.
             vi.advanceTimersToNextFrame();
             await flushWaits();
             state.rows.forEach((row) => row.settle());
             await flushWaits();
             expect(held(ui)).toHaveLength(11);
+            await flushWaits(16);
+            // Two rendered rows and three just mounted wait for the next layout batch.
+            expect(held(ui)).toEqual(["m4", "m3", "m2", "m1", "m0"]);
+            expect(remove.mock.calls.filter(([, listener]) => listener === gate)).toEqual([]);
+            state.rows.slice(9).forEach((row) => row.settle());
             await flushWaits(16);
             expect(held(ui)).toEqual([]);
             expect(remove.mock.calls.filter(([, listener]) => listener === gate)).toEqual([]);
@@ -979,11 +1010,11 @@ describe("deferred transcript mount frames", () => {
         state.rows.forEach((row) => row.settle());
         await flushSettles();
         await nextFrame();
-        expect(mountIds()).toEqual(newestFirst(34).slice(0, 15));
+        expect(mountIds()).toEqual(newestFirst(34).slice(0, 9));
         return ui;
     }
 
-    it("mounts twelve older rows per frame, newest first, after the newest rows settle on a warm return", async () => {
+    it("mounts six older rows per frame, newest first, after the newest rows settle on a warm return", async () => {
         const input = transcript(101);
         const ui = render(input);
         const initialRender = ui.instance.whenRendered();
@@ -1005,9 +1036,9 @@ describe("deferred transcript mount frames", () => {
         first.at(-1)!.settle();
         await flushSettles();
         expect(mountIds(since)).toEqual(expected.slice(0, 3));
-        for (let mounted = 3; mounted < expected.length; mounted += 12) {
+        for (let mounted = 3; mounted < expected.length; mounted += 6) {
             await nextFrame();
-            expect(mountIds(since)).toEqual(expected.slice(0, mounted + 12));
+            expect(mountIds(since)).toEqual(expected.slice(0, mounted + 6));
         }
         expect(ui.ids()).toEqual(expected);
     });
@@ -1021,7 +1052,7 @@ describe("deferred transcript mount frames", () => {
         flushSync();
         expect(mountIds()).toEqual(expected.slice(0, 3));
 
-        for (const count of [15, 27, 34]) {
+        for (const count of [9, 15, 21, 27, 33, 34]) {
             await nextFrame();
             expect(mountIds()).toEqual(expected.slice(0, count));
         }
@@ -1105,13 +1136,16 @@ describe("deferred transcript mount frames", () => {
         const ui = await startChunking();
         flushSync(() => {
             const input = ui.props.messages;
-            [input[0], input[18]] = [input[18], input[0]];
+            [input[0], input[24]] = [input[24], input[0]];
         });
-        expect(mountIds()).toHaveLength(15);
+        expect(mountIds()).toHaveLength(9);
 
         await nextFrame();
-        expect(mountIds(15)).toEqual(["m0", ...newestFirst(18).slice(0, 11)]);
-        await nextFrame();
-        expect(mountIds(27)).toEqual(["m6", "m5", "m4", "m3", "m2", "m1", "m18"]);
+        expect(mountIds(9)).toEqual(["m0", "m23", "m22", "m21", "m20", "m19"]);
+        for (const count of [21, 27, 33, 34]) {
+            await nextFrame();
+            expect(mountIds()).toHaveLength(count);
+        }
+        expect(mountIds(15)).toEqual([...newestFirst(19).slice(0, -1), "m24"]);
     });
 });

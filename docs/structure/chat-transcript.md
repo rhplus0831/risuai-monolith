@@ -67,13 +67,15 @@
   are under [chat screen flows](chat-screen.md#flows).
 - `Chats` mounts the `loadPages` rows that end at `windowEnd`, or at the newest row when it is null.
   [UI chat screen](chat-screen.md#chat-screen) sets both for paging and message jumps.
-- An opening mounts its newest rows first (`firstStage`) and stages the older ones (`mountBatch`). Once those have
-  rendered, or after 3 s, `startDeferredArming` arms `DEFERRED_MOUNT_CHUNK` rows per animation frame, nearest the view
-  first, so a warm switch over many cached rows paints between chunks. A render wait, the reader's first wheel, touch or
-  press, a capture, and a diff that changes the shown rows (those it keeps) arm the rest at once (`armDeferredRowsNow`).
-  A replacement opening and teardown drop them unmounted (`cancelDeferredRows`).
-- With per-frame chunks a warm switch over 101 cached rows runs no task near 250 ms, though one frame's chunk can still
-  pass 50 ms ([measured](../reports/measurements/client/windowed-chat-completion-2026-12-09.md#warm-chat-switch)).
+- An opening mounts the newest rows first (`firstStage`), estimating the viewport with up to `ROW_BATCH_SIZE` messages
+  (six). After these render or after 3 s, `startDeferredArming` mounts up to six older rows from `mountBatch` per
+  animation frame, nearest the view first. A render wait, the reader's first wheel, touch move or press, a capture, and
+  a diff that changes the shown rows arm the remaining relevant rows at once (`armDeferredRowsNow`). A replacement
+  opening or teardown discards them unmounted (`cancelDeferredRows`).
+- Several batches can finish together. After the opening reveal, `scheduleRelease` also limits normal layout to six
+  ready held rows per frame. The scroll gate stays through the last batch's layout commit. Scrolling pauses the next
+  batch until the reader stops. See the
+  [warm switch measurements](../reports/measurements/client/warm-chat-switch-2026-12-12.md).
 - `Chats.whenRendered` ends the staged mount and reveal and lays out held rows before awaiting the bodies' render.
   Screenshot capture awaits every mounted row. A message jump passes its index and awaits only that row's body. See
   [screenshot export](chat-screen.md#screenshot-export) for the screen's window and capture flags.
@@ -179,7 +181,7 @@
   for remount retention and outside writes, and `messageSelection.test.ts` for selection capture and consumption.
   `Chat.controls.test.ts` covers the windowed display pre-pass, `finishedRows` admission, clipboard timing and
   cancellation, and icon markup parity with the `@lucide/svelte` components. `Chats.rows.opening.svelte.test.ts` covers
-  the per-frame arming of deferred rows.
+  per-frame mounting, layout and scroll interruption between batches.
 - `util/playwright/measureChats.mjs` measures production row counts, memory, and streaming cost.
 - `docs/reports/surveys/fork-chat-scroll/probeChatScroll.mjs` prints positions through openings, writes and streams.
   `probeEditorOpen.mjs` and `probePopupSave.mjs` in that directory assert position through inline and automatic popup

@@ -157,12 +157,13 @@
     let mountBatch: MountBatch | undefined;
     let mountTimer: ReturnType<typeof setTimeout>;
     let deferredFrame: number | undefined;
-    /** The most deferred rows one animation frame arms, so the browser paints between chunks of a long opening. */
-    const DEFERRED_MOUNT_CHUNK = 12;
+    // Svelte mounts armed rows in one flush before paint. Bound both mounting and the later
+    // layout of ready rows, since several frames' worth of renders can finish together.
+    const ROW_BATCH_SIZE = 6;
 
     /**
      * Mounts an opening's deferred older rows. An opening mounts its newest rows first (`firstStage`); once those
-     * have rendered (`settleFirstStageRow`) or after 3 s, the rest are armed `DEFERRED_MOUNT_CHUNK` per animation
+     * have rendered (`settleFirstStageRow`) or after 3 s, the rest are armed up to `ROW_BATCH_SIZE` per animation
      * frame, nearest the view first (`deferred` keeps the shown order, newest first), so a warm switch over many
      * cached rows does not mount them all in one task. Calling it while a frame is scheduled changes nothing.
      */
@@ -177,7 +178,7 @@
         const batch = mountBatch;
         if (!batch) return;
         let armed = 0;
-        while (armed < DEFERRED_MOUNT_CHUNK && batch.deferred.length) {
+        while (armed < ROW_BATCH_SIZE && batch.deferred.length) {
             const row = batch.deferred.shift();
             if (!rowElements.has(row.element)) continue;
             row.armed = true;
@@ -355,19 +356,26 @@
                 step();
             });
         };
-        frame(() =>
-            frame(() => {
-                if (!readerScrolling) {
-                    for (const row of [...heldRows]) if (rendered(row)) showRow(row);
-                    unlockRows();
-                    holding = heldRows.size > 0;
-                }
-                frame(() => {
-                    setScrollGate(false);
-                    scheduleRelease();
-                });
-            }),
-        );
+        const finish = () => {
+            setScrollGate(false);
+            scheduleRelease();
+        };
+        // Keep the gate through the last batch's commit. A new scroll pauses the release
+        // even between batches, leaving settleScrolling to resume it.
+        const showReadyRows = () => {
+            if (readerScrolling) return frame(finish);
+            unlockRows();
+            let shown = 0;
+            for (const row of heldRows) {
+                if (!rendered(row)) continue;
+                if (shown === ROW_BATCH_SIZE) return frame(showReadyRows);
+                showRow(row);
+                shown++;
+            }
+            holding = heldRows.size > 0;
+            frame(finish);
+        };
+        frame(() => frame(showReadyRows));
     }
 
     async function settleRowRender(row: Row, instance: Row["instance"]) {
@@ -1380,7 +1388,11 @@
             const height = chatBody.parentElement?.clientHeight ?? 0;
             firstStage = 0;
             let estimated = 0;
-            while (firstStage < inputs.length && firstStage < 8 && (firstStage < 3 || !height || estimated < height)) {
+            while (
+                firstStage < inputs.length &&
+                firstStage < ROW_BATCH_SIZE &&
+                (firstStage < 3 || !height || estimated < height)
+            ) {
                 // Cheap opening-only estimate: 48px shell plus text, capped at 480px per row.
                 estimated += Math.min(480, 48 + inputs[firstStage].input.message.data.length * 0.2);
                 firstStage++;
