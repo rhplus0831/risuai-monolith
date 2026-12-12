@@ -2,7 +2,7 @@
 import zlib from "node:zlib";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ResourceRevisionListing } from "../../../shared/resources.ts";
+import type { ResourceBatchResult, ResourceRevisionListing } from "../../../shared/resources.ts";
 import type { ResourceKind } from "../data/kinds.ts";
 import { COMPRESS_MIN_BYTES, compressedJson, pickEncoding } from "../http/compressedJson.ts";
 import { createResourceTestClient, type ResourceTestClient } from "./testSupport.ts";
@@ -25,7 +25,6 @@ const docs: ResourceKind = { name: "docs", schemaVersion: 1, normalize: (input) 
 async function serverWithLargeDoc() {
     const s = await createResourceTestClient({ resourceKinds: [docs], epochKind: "docs" });
     servers.push(s);
-    await s.readEpoch();
     const created = await s.put("docs", "big", { baseRevision: null, data: { text: "x".repeat(COMPRESS_MIN_BYTES) } });
     expect(created.status).toBe(200);
     return s;
@@ -102,15 +101,17 @@ describe("resource read compression", () => {
     it("GET /api/resources/revisions negotiates compression without changing the listing", async () => {
         const s = await createResourceTestClient({ resourceKinds: [docs], epochKind: "docs" });
         servers.push(s);
-        await s.readEpoch();
-        const resources: { kind: string; id: string; revision: string }[] = [];
-        for (let index = 0; index < Math.ceil(COMPRESS_MIN_BYTES / 40); index++) {
-            const id = `doc-${index}`;
-            const response = await s.put("docs", id, { baseRevision: null, data: { text: "not in the listing" } });
-            expect(response.status).toBe(200);
-            const { revision } = (await response.json()) as { revision: string };
-            resources.push({ kind: "docs", id, revision });
-        }
+        const ops = Array.from({ length: Math.ceil(COMPRESS_MIN_BYTES / 40) }, (_, index) => ({
+            kind: "docs",
+            id: `doc-${index}`,
+            baseRevision: null,
+            data: { text: "not in the listing" },
+        }));
+        const batch = await s.batch(ops);
+        expect(batch.status).toBe(200);
+        const { results } = (await batch.json()) as ResourceBatchResult;
+        expect(results).toHaveLength(ops.length);
+        const resources = ops.map(({ kind, id }, index) => ({ kind, id, revision: results[index].revision }));
         const expected = { epoch: s.epoch, resources, chats: [], chatOrders: [] };
         expect(Buffer.byteLength(JSON.stringify(expected))).toBeGreaterThan(COMPRESS_MIN_BYTES);
         for (const [accept, encoding] of [
@@ -159,7 +160,6 @@ describe("resource read compression", () => {
     it("sends a body under the threshold uncompressed, still varying on Accept-Encoding", async () => {
         const s = await createResourceTestClient({ resourceKinds: [docs], epochKind: "docs" });
         servers.push(s);
-        await s.readEpoch();
         await s.put("docs", "small", { baseRevision: null, data: { text: "short" } });
         const res = await s.request("/api/resources/docs/small", { headers: { "accept-encoding": "zstd, gzip" } });
         expect(res.status).toBe(200);
