@@ -301,6 +301,7 @@ function liveDatabase(includeGroup = false) {
         banCharacterset: [],
     };
     installFlatDatabaseWithChats(raw);
+    chatStore.initializeChats();
 }
 
 let counter = 0;
