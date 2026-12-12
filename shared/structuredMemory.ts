@@ -1120,6 +1120,8 @@ export interface MemoryPageHistoryEntry {
     heading: string | null;
     /** The content replaced; null when nothing was replaced. */
     before: MemoryHistorySnapshot | null;
+    /** The scene's prior place link. Null means unlinked. Older place changes omit it. */
+    placePageIdBefore?: string | null;
     entryId?: string;
     entryBefore?: MemoryPageEntryHistorySnapshot | null;
     relationshipId?: string;

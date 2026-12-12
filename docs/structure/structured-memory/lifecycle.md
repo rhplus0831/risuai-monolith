@@ -19,6 +19,7 @@
   `flagUnsupportedSections`. Other edits: [records](records.md#files).
 - `server/src/prompt/memory/structured/inherit.ts`: copy and branch record builder, and the heading restore a confirmed
   delete shares; `inheritedRecords`, `MemoryInheritance`, `rewindPageHeadings`, `historyIntroducesEvents`.
+- `server/src/prompt/memory/structured/facts.ts` replays knowledge for affected facts through `rewindFact`.
 - `server/src/prompt/memory/structured/restore.ts`: chat-file record admission; `parseRestoredRecords`,
   `RestoredRecords`.
 - `server/src/prompt/memory/structured/adopt.ts`: HypaV3 summary conversion; `adoptedEvents`, `HypaV3Adoption`.
@@ -85,6 +86,18 @@ unsupported sections. A thread whose opening event is retracted retires when no 
 state still matches the replay of its events, unless it holds a reminder preference: then it stays open without
 `openedBy` (`withReconciledThreads`). A thread whose state a person changed is left alone. Panel retractions and
 re-records use the rules in [Limitations](#limitations).
+
+On deletion, panel retraction or a branch cut, `rewindFact` replays affected writer facts from surviving events in
+transcript order. It uses the fact's bounded provenance and each holder's acquisition id. A later promotion can change
+certainty or make a secret common without changing that id. Replay restores the surviving wording, quote, subject,
+scores, visibility and holder stances. Locked and user-corrected facts keep their values. A writer re-record uses its
+own replacement and evidence checks. The writer saves the resolved `factId` on each accepted knowledge item and a
+backfill redirects staged ids to matching live facts. On older events, replay can match by wording or an unambiguous
+acquisition. It cannot recover a renamed value from multiple indistinguishable items without ids, or changes whose
+evidence has aged out. A branch can recover a crossing holder's acquisition even when all recent evidence falls after
+the cut. A trashed primary holder still supplies the original wording for surviving co-holders. Merging a believer and a
+knower preserves the stronger stance in the event and the fact. A fact left with no surviving evidence on retraction
+keeps its values for evidence review.
 
 When every window records, a recording task looks for standing events reading `changed` or `missing` with no `rerecord`
 mark (`unmarkedRepairGaps`), the trace of a lost by-ID notice. [The writer task](writer.md#the-writer-task) owns the
@@ -276,6 +289,11 @@ import with adoptable summaries and no records asks for a choice. The restore ro
   from `inherit`, `restore`, or `adopt`, respectively.
 
 ## Invariants
+
+- A branch or confirmed tail deletion that rewinds a converted character's legacy `relationships` section restores the
+  earlier standings as structured rows. `rewindPageHeadings` matches targets using live titles and aliases, preserves
+  matching IDs and controls, and respects surviving per-target edits and deletions. Restore rejects a page with both the
+  prose section and the structured list.
 
 - Entry history uses `entryId`/`entryBefore` independently of prose and relationships. Branch and confirmed-tail rewinds
   restore entry content, and retraction flags entry evidence just like section evidence. Inherited entries and their

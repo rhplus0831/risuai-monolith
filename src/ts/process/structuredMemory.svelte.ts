@@ -2806,7 +2806,7 @@ export type MemoryPanelTarget =
     | { tab: "timeline" | "pages"; id: string; historyId?: string; relationshipId?: string }
     | { tab: "threads"; id?: string; view?: "quiet"; review?: true }
     | { tab: "relationships"; id?: string }
-    | { tab: "facts"; id?: string };
+    | { tab: "facts"; id?: string; filter?: "unsupported" };
 
 /** What a press asked of a panel that was not mounted yet, for the chat it was pressed in. */
 let pendingPanelTarget: { ref: ChatRef; target: MemoryPanelTarget } | null = null;

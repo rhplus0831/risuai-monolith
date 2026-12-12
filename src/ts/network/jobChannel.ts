@@ -1971,9 +1971,9 @@ export function endJobChannel(jobId: string, reason: "release" | "detach" = "rel
     resumeHeldChild();
     for (const [id, state] of requests) {
         if (state.jobId !== jobId) continue;
-        delete state.providerSnapshot;
         if (reason === "release") {
-            // Keep the id to suppress late duplicates without holding the prompt or request body.
+            // Keep only the id on release. A detached follow still needs both the text and its final sequence.
+            delete state.providerSnapshot;
             state.answer = null;
             state.retired = true;
         } else if (!state.answer && !outstanding.some((entry) => entry.id === id)) {

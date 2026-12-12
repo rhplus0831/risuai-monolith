@@ -304,6 +304,27 @@ it("waits for the full transcript before enabling summary reroll or showing the 
     );
 });
 
+it("shows the next uncovered message after a nonadjacent merge and removal of the middle source", async () => {
+    chatStore.replaceChat(withData, {
+        ...findChat(withData)!,
+        message: ["m0", "m1", "m2", "m3"].map((chatId) => ({ role: "user", chatId, data: "Story " + chatId })),
+        hypaV3Data: {
+            summaries: [
+                { text: "Merged", chatMemos: ["m0", "m2"], isImportant: false },
+                { text: "Middle", chatMemos: ["m1"], isImportant: false },
+            ],
+        },
+    });
+    const { target } = open(withData);
+    const next = () => target.querySelector<HTMLTextAreaElement>("textarea[readonly]")?.value;
+    await tick();
+    expect(next()).toBe("Story m3");
+    chatStore.removeMessages(withData, ["m1"]);
+    flushSync();
+    await tick();
+    expect(next()).toBe("Story m3");
+});
+
 it("checks covered messages through one shared index and follows missing or removed IDs", async () => {
     const messages = Array.from({ length: 16 }, (_, i) => ({ role: "user" as const, data: "test", chatId: "m" + i }));
     const rows = Array.from({ length: 4 }, (_, i) => ({

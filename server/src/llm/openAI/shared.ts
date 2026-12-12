@@ -36,8 +36,16 @@ export function isResponsesPdf(modal: MultiModal): boolean {
 
 /** Never ask the model to answer an earlier turn after omitting the user's only input. */
 export function unsupportedMediaFailure(formated: OpenAIChat[], api: "chat" | "responses") {
-    const turn = formated.findLast((entry) => entry.role === "user" || entry.role === "assistant");
-    if (turn?.role !== "user" || typeof turn.content !== "string" || turn.content.trim()) return;
+    // Send Chat as System marks the current media-only turn before adding its speaker label.
+    const turn = formated.findLast(
+        (entry) => entry.role === "user" || entry.role === "assistant" || entry.attr?.includes("mediaOnlyUserTurn"),
+    );
+    if (!turn) return;
+    if (
+        !turn.attr?.includes("mediaOnlyUserTurn") &&
+        (turn.role !== "user" || typeof turn.content !== "string" || turn.content.trim())
+    )
+        return;
     const media = turn.multimodals;
     if (!media?.some((modal) => modal.type === "audio" || modal.type === "video")) return;
     if (media.some((modal) => modal.type === "image" || (api === "responses" && isResponsesPdf(modal)))) return;

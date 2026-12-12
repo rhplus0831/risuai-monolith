@@ -163,6 +163,8 @@ export const languageKorean = {
     },
     errors: {
         onnxZipInvalid: "읽을 수 있는 zip 파일이 아닙니다.",
+        irisContextTooSmall:
+            "질문과 아이리스 도구가 모델의 컨텍스트 한도를 초과합니다. 질문을 줄이거나 컨텍스트가 더 큰 보조 모델을 선택해 주세요.",
         toomuchtoken: "오류: 요청에 필요한 최소 토큰 수가 최대 컨텍스트 크기보다 큽니다.",
         unknownModel: "오류: 알 수 없는 모델이 선택되었습니다.",
         httpError: "요청 오류:",
@@ -863,6 +865,7 @@ export const languageKorean = {
     globalNote: "글로벌 노트",
     autoSuggest: "자동 제안",
     tokens: "토큰",
+    irisHistoryOmitted: "이전 대화가 컨텍스트 한도를 초과해 아이리스에게 이번 질문만 보냅니다.",
     maxContextSize: "최대 컨텍스트 크기",
     maxContextOverride: "최대 컨텍스트 크기 덮어쓰기",
     maxResponseSize: "최대 응답 크기",

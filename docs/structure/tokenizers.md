@@ -112,7 +112,10 @@
   tokenizer (translation sends none). Google supplies only counts. With `googleCloud` selected, `encode` uses the local
   `gemmaSentencePiece` fallback for token ids, including biases and strong bans.
 - For supported images, `ChatTokenCounter` charges OpenAI Chat formats for user images only. Responses formats also
-  count system images. `imageTokenModel` follows the adapter selected on reverse proxy and Ollama Cloud profiles.
+  count system images. `imageTokenModel` follows the adapter selected on reverse proxy and Ollama Cloud profiles. The
+  final prompt budget uses the role after `reformater` applies the profile's system-role replacement. With
+  `hasFirstSystemPrompt` alone, only the first message of the leading system block keeps its media. Assembly accounts
+  for start interceptions and updates this block as it trims history.
 
 ## Recipes
 

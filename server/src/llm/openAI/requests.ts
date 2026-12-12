@@ -126,8 +126,11 @@ function supportsStreamingUsage(url: string, provider: LLMProvider, localNetwork
  * Mistral always takes the buffered branch. Other models refuse multi-generation with tools before sending;
  * `arg.useStreaming` sets their final `stream` field after additional parameters and selects the response path.
  */
-export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
-    const failure = unsupportedMediaFailure(arg.formated, "chat");
+export async function requestOpenAI(
+    arg: RequestDataArgumentExtended,
+    sourcePrompt = arg.formated,
+): Promise<requestDataResponse> {
+    const failure = unsupportedMediaFailure(sourcePrompt, "chat");
     if (failure) return failure;
     let formatedChat: OpenAIChatExtra[] = [];
     const formated = arg.formated;

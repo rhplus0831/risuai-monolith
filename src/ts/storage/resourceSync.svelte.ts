@@ -36,6 +36,7 @@ import {
     parseRevisionToken,
     RESOURCE_KIND,
     type ChangeSet,
+    type ChatWindowReadResult,
     type RecordPatch,
     type ResourceBatchResult,
     type ResourceReadKindsResult,
@@ -5187,6 +5188,10 @@ type ChatRefreshRead = ResourceReadRefsResult & {
     windowContext(chat: { characterId: string; id: string }): ChatWindowRefreshContext;
 };
 
+function displacedWindow(window: ChatWindowReadResult) {
+    return "totalMessages" in window && window.totalMessages > 0 && window.data.message.length === 0 ? window : null;
+}
+
 /**
  * Reads held windows as windows (`chatRefreshWindow`: a live tail from its first held row, a detached
  * older window in place) and complete chats whole. A detached window's rows end before the transcript
@@ -5229,14 +5234,43 @@ async function readChatRefreshes(
         [...(read.chats ?? []), ...(read.chatWindows ?? [])].map((ref) => `${ref.characterId}\u0000${ref.id}`),
     );
     const missing = windows.filter((ref) => !answered.has(`${ref.characterId}\u0000${ref.id}`));
-    if (missing.length) {
+    // A cut or checkpoint can remove the detached anchor and leave its fallback index past the
+    // new end. Read the surviving tails once under the same deadline and original slice fences.
+    const tails = (read.chatWindows ?? []).flatMap((answer) => {
+        const window = displacedWindow(answer);
+        if (!window) return [];
+        const { characterId, id, revision, omittedMeta } = window;
+        return [{ characterId, id, limit: 80, omitMeta: omittedMeta, metaIfNotRevision: revision }];
+    });
+    if (missing.length || tails.length) {
         const fallback = await readRefs([], {
             chats: missing.map(({ characterId, id }) => ({ characterId, id })),
+            ...(tails.length ? { chatWindows: tails } : {}),
             signal,
         });
         signal.throwIfAborted();
         if (fallback.epoch !== read.epoch) throw epochMismatch(fallback.epoch);
         read = { ...read, chats: [...(read.chats ?? []), ...(fallback.chats ?? [])] };
+        if (tails.length) {
+            const answers = new Map(
+                (fallback.chatWindows ?? []).map((tail) => [`${tail.characterId}\u0000${tail.id}`, tail]),
+            );
+            read.chatWindows = read.chatWindows?.map((answer) => {
+                const window = displacedWindow(answer);
+                if (!window) return answer;
+                const tail = answers.get(`${window.characterId}\u0000${window.id}`);
+                if (!tail || displacedWindow(tail) || ("hasNewer" in tail && tail.hasNewer))
+                    throw new ResourceRequestError(502, "Missing chat tail");
+                if (!("metaOmitted" in tail) || !tail.metaOmitted) return tail;
+                if (tail.revision !== window.revision) throw new ResourceRequestError(502, "Missing chat metadata");
+                return {
+                    ...tail,
+                    metaOmitted: false,
+                    omittedMeta: window.omittedMeta,
+                    data: { ...window.data, message: tail.data.message },
+                };
+            });
+        }
     }
     const summaries = read.chatSummaries;
     return {

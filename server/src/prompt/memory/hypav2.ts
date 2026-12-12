@@ -1,4 +1,5 @@
 import type { Chat, character } from "../../../../shared/database.ts";
+import { visibleResponseText } from "../../../../shared/llm/responseChecks.ts";
 import {
     type HypaV2Data,
     readableChatMemos,
@@ -459,7 +460,10 @@ export async function hypaMemoryV2(
         // Summarize the accumulated chunk
         const summaryData = await summary(host, model, stringlizedChat);
 
-        if (!summaryData.success || !summaryData.data.trim()) {
+        // A reasoning-only answer retries this window even when the model's minimum length is zero.
+        const visible = summaryData.success ? visibleResponseText(summaryData.data) : "";
+        const trimmed = visible.trim();
+        if (!trimmed) {
             summarizationFailures++;
             if (summarizationFailures >= maxSummarizationFailures) {
                 return {
@@ -475,9 +479,11 @@ export async function hypaMemoryV2(
 
         summarizationFailures = 0; // Reset on success
 
+        // Preserve plain answer spacing, dropping line breaks around provider reasoning.
+        const text = visible === summaryData.data ? visible : trimmed;
         const summaryDataToken = await tokenizer.tokenizeChat({
             role: "system",
-            content: summaryData.data,
+            content: text,
         });
 
         // Update lastMainChunkID and create a new mainChunk
@@ -489,14 +495,14 @@ export async function hypaMemoryV2(
 
         data.mainChunks.push({
             id: newMainChunkId,
-            text: summaryData.data,
+            text,
             chatMemos: chatMemos,
             lastChatMemo: lastChatMemo,
         });
 
         // Split the summary into chunks
         data.chunks.push(
-            ...summaryParagraphs(summaryData.data).map((text) => ({
+            ...summaryParagraphs(text).map((text) => ({
                 mainChunkID: newMainChunkId,
                 text,
             })),

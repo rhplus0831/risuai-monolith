@@ -23,6 +23,8 @@
   list pane and a detail body that scroll apart, a pinned header, the body's scroll reset on `resetKey`, and below `sm`
   either the `pane` switch with Back (`narrow="switch"`) or the detail alone (`narrow="detail"`). Its root is
   `data-memory-two-pane`, with the shown pane in `data-pane`.
+- `src/lib/Others/StructuredMemory/focusNewMemoryForm.ts` scrolls the New page and Add fact forms into view when they
+  mount and focuses the first field.
 - `src/lib/Others/StructuredMemory/panelStyles.ts`: class strings shared by the page reader and editor and the Facts
   tab: the section heading, the gaps between and inside sections, the divided list and its row, and the prose line
   height.
@@ -241,6 +243,9 @@ page the facts show as secrets, then common facts (`data-memory-fact-group`), ea
 coloured left edge. Only the open row (`detailsId`) shows links, evidence (`data-memory-fact-evidence`), buttons and the
 edit form.
 
+The evidence review status button opens the list with the Missing evidence filter selected. It clears the person and
+search filters so the list covers the same facts as the chat-wide count, even from the matrix.
+
 ### Panel edits
 
 Pages serializes revision-bound [edits](records.md#the-edit-route). `sendChange` owns the optimistic copy and refusal
@@ -326,11 +331,10 @@ current name, then the saved one, with a localized label for missing custom mode
   `rankMemoryStatusRows` have their own cases in `src/ts/process/structuredMemory.test.ts`.
 - A test that reads a status row behind the count calls the harness's `expandStatusRows` first, and the browser spec
   presses `data-memory-status-more`.
-- Browser: `e2e/structuredMemoryUi.spec.ts` checks the two-pane scrolling, the body's return to its top when another
-  page is chosen, the narrow switch with Back and the short-viewport fallback at the default and a 390 px width, that
-  Timeline still scrolls in the panel's container, and that a Read section heading's computed font size is not below its
-  body's, that the jump bar's Facts button brings the facts heading into view below the pinned header, and that Facts'
-  people list and facts scroll apart with the bar pinned at a wide and a 390 px width; component tests see no layout.
+- `e2e/structuredMemoryUi.spec.ts` checks independent scrolling, pinned headers, page scroll reset, narrow Back
+  navigation, the short-viewport fallback and Timeline's container scroll. It checks Read heading size and the jump to
+  Facts below the pinned header. At wide and 390 px widths it checks that New page and Add fact reveal and focus the
+  first field from the bottom of a long list.
 - Focused: the tab command under [read's tests](read.md#tests) runs the panel's test files.
 
 ## Known Hazards

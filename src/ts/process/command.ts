@@ -1,4 +1,5 @@
 import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
+import { isRunTriggerTarget } from "../../../shared/triggers.ts";
 import { language } from "src/lang";
 import { selectedCharacter } from "../storage/characterStore.svelte";
 import { resolveEffectiveCharacterOrAlert } from "../storage/characterVersions.svelte";
@@ -235,7 +236,7 @@ async function processCommand(command: string, pipe: string, ref: ChatRef | null
             return JSON.stringify(p);
         }
         case "trigger": {
-            if (!ref) {
+            if (!ref || !isRunTriggerTarget(arg)) {
                 return;
             }
             await runServerManualTrigger(currentChar, arg, ref);

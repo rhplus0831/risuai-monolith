@@ -194,10 +194,14 @@ Look for component contracts in their `<script>` headers and module contracts in
   `Settings.svelte`, and the playground menu mount rarely used screens through it.
 - `src/lib/Others/SavePopupIcon.svelte`: the save status, including the
   [unconfirmed-save warning](resource-sync.md#state).
-- `src/lib/ChatScreens/Suggestion.svelte`: suggestions per chat around its `localSends` reservations. A reservation it
-  sees begin records the prompt's inputs for that chat (last ten rows, character and persona names, bound prompt and
-  submodel) in module state that outlives a remount. At the end, unchanged inputs keep the stored list with no write or
-  request; changed ones clear it and request. A reservation without that record clears at its start.
+- `src/lib/ChatScreens/Suggestion.svelte` records each chat's prompt inputs (last ten rows, character and persona names,
+  bound prompt and submodel) across remounts when it sees a `localSends` reservation begin. Without that record it
+  clears suggestions at the start. At the end, unchanged inputs cost no write or request. Changed inputs clear any
+  remaining list and request suggestions.
+- The [server runner](server-generation.md#prompt-job-execution) clears stored suggestions in the same write that
+  appends the input or reply, even if the sending tab closes. A tab observing the job through the
+  [generation badge](chat-pipeline.md#state) waits for completion and any pending chat refresh before requesting
+  suggestions. A request interrupted by that job is queued for the same chat.
 - Both suggestion prompt formats omit paired `<Thoughts>` blocks while retaining the original rows for comparison.
   `suggestionBatch` numbers short, single-line options for one translation. If numbering or line boundaries change, the
   strip translates the options separately. Each button sends the original text.

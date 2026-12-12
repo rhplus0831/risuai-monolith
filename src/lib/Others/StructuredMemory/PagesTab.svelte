@@ -2,6 +2,7 @@
     import MemoryEntryList from "./MemoryEntryList.svelte";
     import MemoryPageShifts from "./MemoryPageShifts.svelte";
     import MemoryTwoPane from "./MemoryTwoPane.svelte";
+    import { focusNewMemoryForm } from "./focusNewMemoryForm";
     import {
         ChevronDownIcon,
         ChevronRightIcon,
@@ -2967,6 +2968,7 @@
             class="flex flex-col min-w-0 gap-2 p-2 border rounded-md border-darkborderc"
             disabled={controlsOff}
             data-memory-new-note-form
+            {@attach focusNewMemoryForm}
         >
             <legend>{toolText.newPage}</legend>
             <label class="flex flex-col min-w-0 gap-1">

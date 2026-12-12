@@ -12,7 +12,13 @@ import { isImeComposing } from "../ime";
 /** One of the two composer text fields coordinated by input translation. */
 export type InputTranslationField = "main" | "translation";
 
+/** Only data survives a composer remount. An absent language means the pair still needs a translation. */
+export type ReverseDraft = { source: string; destination: string; fileTags: string; language?: string };
+
+type InputFields = { input: string; translate: string };
+
 type InputTranslationDependencies = {
+    reverseDrafts?: Map<string | null, ReverseDraft>;
     translate: (
         text: string,
         reverse: boolean,
@@ -31,7 +37,7 @@ type InputTranslationDependencies = {
 
 type TranslationRun = {
     controller: AbortController;
-    reverse: boolean;
+    reverse?: ReverseDraft;
     flush?: () => void;
     send?: () => unknown;
 };
@@ -39,9 +45,7 @@ type TranslationRun = {
 /** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
-    // Keep one pair per composer until its next edit or send. An unfinished pair can be retried
-    // after a chat switch. A completed one records the language it translated from instead.
-    const reverseDrafts = new Map<string | null, { source: string; destination: string; language?: string }>();
+    const reverseDrafts = deps.reverseDrafts ?? new Map<string | null, ReverseDraft>();
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
 
     function cancel() {
@@ -56,11 +60,40 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         reverseDrafts.delete(deps.getChatKey());
     }
 
-    function forget(matches: (key: string) => boolean) {
-        const current = deps.getChatKey();
-        if (current && matches(current)) cancel();
-        for (const key of reverseDrafts.keys()) {
-            if (key && matches(key)) reverseDrafts.delete(key);
+    /** Consume only submitted values. A newer reverse edit may still be waiting to fill the main box. */
+    function consume(draft: InputFields, snapshot: InputFields) {
+        const key = deps.getChatKey();
+        const pair = reverseDrafts.get(key);
+        if (draft.input === snapshot.input) {
+            draft.input = "";
+            if (pair && pair.source === draft.translate && pair.destination === snapshot.input) {
+                pair.destination = "";
+                pair.fileTags = "";
+            }
+        }
+        if (draft.translate === snapshot.translate) {
+            draft.translate = "";
+            invalidate();
+            // An attachment added during the send's wait still belongs to the next draft.
+            if (pair?.fileTags && pair.destination === draft.input && pair.source === snapshot.translate)
+                reverseDrafts.set(key, { ...pair, source: "", language: "" });
+        }
+    }
+
+    /** An inline attachment belongs after the translation. Adding it withdraws an earlier send. */
+    function appendFile(key: string, draft: InputFields, marker: string) {
+        const pair = reverseDrafts.get(key);
+        const before = draft.input;
+        const after = before + marker;
+        draft.input = after;
+        if (draft.input !== after) return; // The originating composer closed.
+        if (pair && pair.source === draft.translate && pair.destination === before) {
+            pair.destination = after;
+            pair.fileTags += marker;
+            if (active?.reverse === pair) active.send = undefined;
+        } else {
+            // The user may attach the file before typing in the translation box.
+            reverseDrafts.set(key, { source: draft.translate, destination: after, fileTags: marker, language: "" });
         }
     }
 
@@ -70,7 +103,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         if (
             !active &&
             retry &&
-            !retry.language &&
+            retry.language === undefined &&
             deps.getText("translation") === retry.source &&
             deps.getText("main") === retry.destination
         ) {
@@ -81,15 +114,16 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         active.flush?.();
     }
 
-    function matchesOriginal(key: string, input: string, original: string): boolean {
+    function matchingOriginal(key: string, input: string, original: string): string | undefined {
         const pair = reverseDrafts.get(key);
-        return (
-            !!pair?.language &&
+        if (
+            pair?.language &&
             deps.enabled() &&
             pair.language === deps.getStoredLanguage?.() &&
             pair.destination === input &&
             pair.source === original
-        );
+        )
+            return original + pair.fileTags;
     }
 
     function compositionStart(field: InputTranslationField) {
@@ -101,6 +135,8 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
     }
 
     async function run(reverse: boolean) {
+        const chatKey = deps.getChatKey();
+        const previous = reverseDrafts.get(chatKey);
         invalidate();
         if (!deps.enabled()) {
             return;
@@ -109,23 +145,26 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         const destinationField = reverse ? "main" : "translation";
         const source = deps.getText(sourceField);
         const destination = deps.getText(destinationField);
-        const chatKey = deps.getChatKey();
+        const pair: ReverseDraft | undefined = reverse
+            ? { source, destination, fileTags: previous?.destination === destination ? previous.fileTags : "" }
+            : undefined;
         const experimental = deps.isExperimental();
         if ((experimental && !reverse) || source === "") {
             if (!composing[destinationField]) {
-                deps.setText(destinationField, "");
+                deps.setText(destinationField, pair?.fileTags ?? "");
+                if (pair?.fileTags) reverseDrafts.set(chatKey, { ...pair, destination: pair.fileTags, language: "" });
             }
             return;
         }
-        const work: TranslationRun = { controller: new AbortController(), reverse };
+        const work: TranslationRun = { controller: new AbortController(), reverse: pair };
         active = work;
         const unchanged = () =>
             deps.enabled() &&
             deps.getChatKey() === chatKey &&
             deps.getText(sourceField) === source &&
-            deps.getText(destinationField) === destination;
+            deps.getText(destinationField) === (pair?.destination ?? destination);
         const ownsDraft = () => active === work && unchanged() && !composing[destinationField];
-        if (reverse) reverseDrafts.set(chatKey, { source, destination });
+        if (pair) reverseDrafts.set(chatKey, pair);
 
         try {
             await new Promise<void>((resolve) => {
@@ -141,9 +180,12 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             const language = reverse ? deps.getStoredLanguage?.() : undefined;
             const translated = await deps.translate(source, reverse, work.controller.signal, failure);
             if (translated && !failure.failed && ownsDraft()) {
-                if (language) reverseDrafts.set(chatKey, { source, destination: translated, language });
-                else reverseDrafts.delete(chatKey);
-                deps.setText(destinationField, translated);
+                const result = translated + (pair?.fileTags ?? "");
+                if (pair && (language || pair.fileTags)) {
+                    pair.destination = result;
+                    pair.language = language ?? "";
+                } else reverseDrafts.delete(chatKey);
+                deps.setText(destinationField, result);
                 if (!composing[sourceField]) work.send?.();
             }
         } catch (error) {
@@ -153,7 +195,17 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
     }
 
-    return { run, cancel, invalidate, forget, sendTranslated, matchesOriginal, compositionStart, compositionEnd };
+    return {
+        run,
+        cancel,
+        invalidate,
+        consume,
+        appendFile,
+        sendTranslated,
+        matchingOriginal,
+        compositionStart,
+        compositionEnd,
+    };
 }
 
 type ComposerKeydownOptions = {

@@ -14,6 +14,8 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.
 import { messageSourceHash } from "../../../data/memoryStore.ts";
 import { createResourceStore } from "../../../data/resourceStore.ts";
 import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
+import { inheritedRecords } from "./inherit.ts";
+import { castSlice, newScenePage, type PageChanges, revertChange, rewriteScene } from "./pages.ts";
 import {
     automaticRerecords,
     unmarkedRepairGaps,
@@ -716,6 +718,54 @@ it("trashes tail-created pages intact, rewinds the scene and clears attendance, 
     expect(read("reshaped")).toEqual({ ...reshaped, sections: [{ ...reshaped.sections[0], unsupported: true }] });
     expect(read("trash")).toEqual(trash);
     expect(store.memory.readContents("c", "k")!.trash.map(({ id }) => id)).toEqual(["place", "trash"]);
+});
+
+it.each<[string, string | undefined, string, string | undefined]>([
+    ["Harbor", "harbor", "Tavern", "tavern"],
+    ["Harbor", "harbor", "Open road", undefined],
+    ["Open road", undefined, "Tavern", "tavern"],
+    ["Downtown", "harbor", "Downtown", "tavern"],
+])("restores the previous place and writer cast after leaving %s (%s) for %s (%s)", (from, origin, to, destination) => {
+    const messages: Message[] = [from, to].map((data, i) => ({ role: "char", chatId: "m" + i, data }));
+    const store = messageStore(messages);
+    const locations = memoryRecords(["harbor", "tavern"]).pages;
+    const events = memoryRecords(["arrival", "move"]).events.map((event, index) => ({
+        ...event,
+        createdRevision: index + 1,
+        sources: [{ messageId: "m" + index, hash: messageSourceHash(messages[index]), index }],
+    }));
+    let scene = newScenePage("scene");
+    for (const [i, { id, sources }] of events.entries()) {
+        const changes: PageChanges = new Map();
+        rewriteScene(
+            changes,
+            scene,
+            { participants: [], place: messages[i].data, placePageId: i ? destination : origin, time: "", state: "" },
+            { eventId: id, sources, at: i, newId: () => "h" + i },
+        );
+        scene = changes.get("scene")!.page;
+    }
+    const records = parseRestoredRecords({ pages: [scene, ...locations], events, threads: [] })!;
+    writeMemory(store, "c", "k", records);
+    const read = () => store.memory.readRecord("c", "k", "pages", "scene")!.data;
+    const moved = read();
+    expect(moved.placePageId).toBe(destination);
+    const check = (page: MemoryPage) => {
+        expect.soft(page.sections.find(({ heading }) => heading === "place")?.body).toBe(from);
+        expect.soft(page.placePageId).toBe(origin);
+        expect.soft(castSlice([page, ...locations], []).map(({ id }) => id)).toEqual(origin ? [origin] : []);
+    };
+    const branch = inheritedRecords({
+        ...records,
+        events,
+        sourceMessages: messages,
+        messages: messages.slice(0, 1),
+        hashOf: messageSourceHash,
+    });
+    check(branch.pages!.find(({ id }) => id === "scene")!);
+    deleteRecorded(store, ["m1"]);
+    check(read());
+    check(revertChange(moved, "h1", { now: 3, newId: () => "undo" })!.page);
 });
 
 it("keeps page text and history when a tail event is retracted by a repair or retired by a re-record", () => {

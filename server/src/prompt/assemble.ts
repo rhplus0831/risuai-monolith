@@ -27,6 +27,7 @@ import {
     summarizesLocally,
 } from "../../../shared/hypaV3Presets.ts";
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
+import { interceptionMessages } from "../../../shared/llm/interception.ts";
 import type { LoreActivation } from "../../../shared/lore/activation.ts";
 import type {
     GenerationErrorCode,
@@ -42,6 +43,7 @@ import { mergeHypaV2Write, mergeHypaV3SelectionWrite, type SerializableHypaV3Dat
 import type { MultiModal, OpenAIChat } from "../../../shared/openai.ts";
 import type { PromptItem, PromptItemPlain, PromptItemTyped } from "../../../shared/prompt.ts";
 import type { ChatTokenCounter } from "../../../shared/prompt/chatTokens.ts";
+import { imageTokenModel, openAIImageAdapter } from "../../../shared/prompt/imageTokens.ts";
 import {
     parseToggleSyntax,
     resolveGlobalChatVar,
@@ -125,6 +127,51 @@ const TOO_MUCH_TOKEN = "Error: The minimum required token is greater than the ma
 
 /** Whether a prompt entry has text or multimodals, so it counts in the final recheck and the no-memory trim question. */
 const keptEntry = (chat: OpenAIChat) => chat.content !== "" || (chat.multimodals?.length ?? 0) > 0;
+
+/**
+ * With only first-system support, `reformater` folds the leading system block into its first
+ * message, retaining only that message's media. Discount the replacement-role charges in that
+ * block and restore the first message's system image cost. Trimming can expose a new leading
+ * block, so advance both boundaries as entries disappear, including repeated history entries.
+ */
+function leadingSystemImageDiscount(
+    chats: readonly OpenAIChat[],
+    start: readonly OpenAIChat[],
+    tokenizer: ChatTokenCounter,
+    replacement: "user" | "assistant",
+) {
+    if (start.some((chat) => chat.role !== "system")) return;
+    const images = (chat: OpenAIChat, role: OpenAIChat["role"]) =>
+        chat.multimodals?.reduce(
+            (n, media) => n + (media.type === "image" ? tokenizer.tokenizeMultiModal(media, role) : 0),
+            0,
+        ) ?? 0;
+    const charges = new Map<OpenAIChat, number>();
+    let first = 0;
+    let firstCost: number | undefined;
+    let end = 0;
+    let total = 0;
+    return (trimming: boolean, removed?: OpenAIChat) => {
+        if (removed) total -= charges.get(removed) ?? 0;
+        while (end < chats.length) {
+            const chat = chats[end];
+            if (!trimming || keptEntry(chat)) {
+                if (chat.role !== "system") break;
+                const cost = images(chat, replacement);
+                if (cost) charges.set(chat, (charges.get(chat) ?? 0) + cost);
+                total += cost;
+            }
+            end++;
+        }
+        while (trimming && first < end && !keptEntry(chats[first])) {
+            first++;
+            firstCost = undefined;
+        }
+        if (start.length || first === end) return total;
+        firstCost ??= images(chats[first], "system");
+        return total - firstCost;
+    };
+}
 
 /** Default image instructions for characters with `prebuiltAssetCommand` enabled. */
 const PREBUILT_ASSET_COMMAND = `
@@ -2527,6 +2574,17 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                                 const cached = systemizedEntries.get(original);
                                 if (cached) return cached;
                                 const [copy] = systemizeChat([copyHistoryEntry(original)]);
+                                // The generated speaker label must not count as a caption for the current send.
+                                if (
+                                    original === lastHistory &&
+                                    original === latestUserHistory &&
+                                    !original.content.trim() &&
+                                    original.multimodals?.some(
+                                        (media) => media.type === "audio" || media.type === "video",
+                                    )
+                                ) {
+                                    (copy.attr ??= []).push("mediaOnlyUserTurn");
+                                }
                                 systemizedEntries.set(original, copy);
                                 const source = sourceOf.get(original);
                                 if (source) sourceOf.set(copy, source);
@@ -2669,8 +2727,29 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     /** Each entry's count in the recheck, before any removal. */
     const recheckTokens = new Map<OpenAIChat, number>();
     const recheckCleared = new Set<OpenAIChat>();
+    // OpenAI image support depends on the role after request formatting. Keep the assembled
+    // role intact for the request, which still has to apply the system content replacement.
+    const rewriteSystemImages =
+        modelinfo.flags.includes(LLMFlags.hasImageInput) &&
+        !modelinfo.flags.includes(LLMFlags.hasFullSystemPrompt) &&
+        openAIImageAdapter(imageTokenModel(modelinfo, db).format) &&
+        formated.some((chat) => chat.role === "system" && chat.multimodals?.some((media) => media.type === "image"));
+    const replacement = db.systemRoleReplacement || "user";
+    const leadingDiscount =
+        rewriteSystemImages && modelinfo.flags.includes(LLMFlags.hasFirstSystemPrompt)
+            ? leadingSystemImageDiscount(
+                  formated,
+                  interceptionMessages(db.requestInterceptions, "model").start,
+                  tokenizer,
+                  replacement,
+              )
+            : undefined;
     for (const chat of formated) {
-        const tokens = await tokenizeChat(chat);
+        const tokens = await tokenizeChat(
+            rewriteSystemImages && chat.role === "system" && chat.multimodals?.length
+                ? { ...chat, role: replacement }
+                : chat,
+        );
         inputTokens += tokens;
         recheckTokens.set(chat, tokens);
     }
@@ -2678,7 +2757,8 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
     // inserts free. This also frees HypaV2's legacy response reservation, which earlier counts
     // omit (its last two chats are protected).
     const promptBudget = maxContextTokens - db.maxResponse - reservedTokens;
-    if (inputTokens > promptBudget) {
+    let discount = leadingDiscount?.(false) ?? 0;
+    if (inputTokens - discount > promptBudget) {
         // Overlapping ranges can share an entry: clearing it removes every occurrence from the prompt.
         const occurrences = new Map<OpenAIChat, number>();
         inputTokens = 0;
@@ -2687,15 +2767,16 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             occurrences.set(chat, (occurrences.get(chat) ?? 0) + 1);
             inputTokens += recheckTokens.get(chat)!;
         }
+        discount = leadingDiscount?.(true) ?? 0;
         let pointer = 0;
-        while (inputTokens > promptBudget) {
+        while (inputTokens - discount > promptBudget) {
             if (pointer >= formated.length) {
                 return {
                     type: "error",
                     error:
                         TOO_MUCH_TOKEN +
                         "\n\nAt token rechecking. Required Tokens: " +
-                        (inputTokens + reservedTokens + db.maxResponse),
+                        (inputTokens - discount + reservedTokens + db.maxResponse),
                 };
             }
             const chat = formated[pointer++];
@@ -2717,9 +2798,11 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
             chat.content = "";
             delete chat.multimodals;
             inputTokens -= recheckTokens.get(chat)! * occurrences.get(chat)!;
+            discount = leadingDiscount?.(true, chat) ?? 0;
         }
         formated = formated.filter((v) => v.content !== "" || (v.multimodals && v.multimodals.length > 0));
     }
+    inputTokens -= discount;
 
     if (automaticCachePoints) {
         const occurrences = new Map<OpenAIChat, number>();

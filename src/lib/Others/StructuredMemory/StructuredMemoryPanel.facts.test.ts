@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
-import { alertConfirm } from "src/ts/alert";
+import { alertConfirm, alertSelect } from "src/ts/alert";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { createChat, currentChatRef } from "src/ts/storage/chatStore.svelte";
 import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte";
@@ -20,6 +20,7 @@ import {
     chooseTab,
     click,
     deferred,
+    expandStatusRows,
     open,
     press,
     query,
@@ -328,6 +329,60 @@ it("opens directly to a requested fact target when opened via requestMemoryPanel
     expect(query('[data-memory-fact-item="f-suppressed"]')?.getAttribute("aria-current")).toBe("true");
 });
 
+it("opens the evidence review from Pages and clears a previous person, search and matrix view on Facts", async () => {
+    serveFactsAndPages([
+        fact("ferry", { unsupported: true, provenance: ["gone"], subjectPageId: "harbor" }),
+        fact("key", { visibility: "secret", holders: [{ pageId: "ada", stance: "knows" }] }),
+    ]);
+    await open();
+    await expandStatusRows();
+    const review = async () => {
+        press("[data-memory-unsupported-facts]");
+        await settle();
+        expect(query('[data-memory-fact-filter="unsupported"]')).not.toBeNull();
+        expect(factIds()).toEqual(["ferry"]);
+        expect(document.activeElement).toBe(query(factHead("ferry")));
+    };
+    await review();
+
+    chooseFactFilter("asymmetric");
+    click('[data-memory-fact-person="ada"]');
+    typePageField(factSearch, "key");
+    expect(factIds()).toEqual(["key"]);
+    const matrix = [...target.querySelectorAll<HTMLButtonElement>("[data-memory-fact-view] button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.facts.views.matrix,
+    );
+    matrix!.click();
+    flushSync();
+    expect(query("[data-memory-fact-matrix]")).not.toBeNull();
+    await review();
+    expect(personSelect().value).toBe("");
+    expect(target.querySelector<HTMLInputElement>(factSearch)!.value).toBe("");
+});
+
+it("keeps a new fact draft when leaving it to review the only common fact", async () => {
+    serveFactsAndPages([fact("ferry", { unsupported: true, provenance: ["gone"] })]);
+    await open();
+    await chooseTab("facts");
+    await expandStatusRows();
+    expect(factIds()).toEqual([]);
+    press("[data-memory-fact-add-open]");
+    const input = "[data-memory-fact-add] input";
+    typePageField(input, "Unfinished fact");
+    vi.mocked(alertSelect).mockResolvedValueOnce("0");
+    press("[data-memory-unsupported-facts]");
+    await settle();
+    expect(query(input)).not.toBeNull();
+    expect(factIds()).toEqual([]);
+    vi.mocked(alertSelect).mockResolvedValueOnce("1");
+    press("[data-memory-unsupported-facts]");
+    await settle();
+    expect(query(input)).toBeNull();
+    expect(factIds()).toEqual(["ferry"]);
+    press("[data-memory-fact-add-open]");
+    expect(target.querySelector<HTMLInputElement>(input)!.value).toBe("Unfinished fact");
+});
+
 it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes facts and respects readOnly", async () => {
     serveFactsAndPages();
     await open();
@@ -337,6 +392,7 @@ it("creates, edits, reveals, locks, suppresses, keeps, releases, and deletes fac
     const factReads = reads("facts").length;
 
     click("[data-memory-fact-add-open]");
+    expect(document.activeElement).toBe(query("[data-memory-fact-add] input"));
     typePageField("[data-memory-fact-add] input", "New watchtower signal");
     const addSelects = [...target.querySelectorAll<HTMLSelectElement>("[data-memory-fact-add] select")];
     chooseSelectElement(addSelects[0], "secret");

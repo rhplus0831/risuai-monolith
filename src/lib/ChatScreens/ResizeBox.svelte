@@ -29,7 +29,7 @@
         event.preventDefault();
 
         const deltaX = initialX - event.clientX;
-        const deltaY = initialY - event.clientY;
+        const deltaY = event.clientY - initialY;
 
         const newWidth = Math.min(initialWidth + deltaX, window.innerWidth * 0.8);
         const newHeight = Math.min(initialHeight + deltaY, window.innerHeight * 0.8);

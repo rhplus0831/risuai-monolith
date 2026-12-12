@@ -1003,8 +1003,11 @@ function wrapResponsesToolStream(
     });
 }
 
-export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
-    const failure = unsupportedMediaFailure(arg.formated, "responses");
+export async function requestOpenAIResponseAPI(
+    arg: RequestDataArgumentExtended,
+    sourcePrompt = arg.formated,
+): Promise<requestDataResponse> {
+    const failure = unsupportedMediaFailure(sourcePrompt, "responses");
     if (failure) return failure;
     const db = arg.ctx.db;
     const aiModel = arg.aiModel;

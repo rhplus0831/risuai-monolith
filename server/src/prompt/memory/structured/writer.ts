@@ -1645,7 +1645,7 @@ export function createStructuredWriter(
                           now: now(),
                           newId: randomUUID,
                       })
-                    : { changed: [], warnings: [] };
+                    : { changed: [], warnings: [], knowledge: admission.event.knowledge };
             const titles = new Map(
                 [...pages, ...plan.created]
                     .filter(({ contextMode }) => contextMode !== "never")
@@ -1692,7 +1692,10 @@ export function createStructuredWriter(
                 newId: randomUUID,
             });
             return {
-                events: [admission.event, ...settlePendingTargets(earlier, fresh, shown.seen)],
+                events: [
+                    { ...admission.event, knowledge: factChanges.knowledge },
+                    ...settlePendingTargets(earlier, fresh, shown.seen),
+                ],
                 threads: admission.threads,
                 ...(factChanges.changed.length > 0 ? { facts: factChanges.changed } : {}),
                 pages: written.pages,

@@ -66,7 +66,9 @@ aux-model selector, and playground tools.
 | `ToolConversion`          | SillyTavern prompt JSON → presets (`promptConvertion`)          |
 
 `PlaygroundImageTrans` sends a newly picked image in auto mode, or the selected source pixels at their original
-dimensions in manual mode. Cancelling the picker preserves the current image and sends no request.
+dimensions in manual mode. Cancelling the picker preserves the current image and sends no request. The manual canvas
+reserves one-finger drags for cropping and allows pinch zoom. Only releasing the pointer that started the crop makes it
+ready to translate. Cancellation or loss of capture during the drag clears the selection.
 
 `PlaygroundInlayExplorer` resolves the current image key through `getInlayMedia` and uses `LazyFileSrc` near the
 viewport. It requests a 256-pixel thumbnail in direct mode and holds the original in the
@@ -217,8 +219,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
 - Playground: `pnpm --silent test:agent src/lib/Playground` (CBS docs search, single and bulk translation direction,
-  inlay explorer previews, Whisper cache selection, windowing and errors, MP3 headers, subtitle preview, downloads,
-  cleanup and abort).
+  image crop selection and cancellation, inlay explorer previews, Whisper cache selection, windowing and errors, MP3
+  headers, subtitle preview, downloads, cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
   guide's playground tools beyond CBS docs search, image-preview retry, inlay preview and deletion, and the translation
   and subtitle paths above.

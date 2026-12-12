@@ -154,7 +154,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   suffices, else page it from the server tail at one revision, restarting when it moves, and fall back to
   `ensureFullChatLoaded`.
 - A partial window takes a patch only when every removed row is held and each anchor is held or inserted earlier in the
-  patch (`localWindowPatch`); otherwise the patch misses and recovery runs.
+  patch (`localWindowPatch`). A checked feed patch that removes the entire held tail while older messages survive
+  retires the removed rows' drafts and requests the surviving tail before advancing the revision.
 - Quarantine blocks the read that would complete a window, so a refused windowed chat never builds a whole-chat
   snapshot: an edit or Retry replays the retained ops (`releaseChatRefusal`), and a `gone` capture keeps op layers
   without a `createSnapshot` (`captureChatConflict`).
@@ -192,6 +193,8 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   first held row through the newest, a detached older window in place with its named summary beside it. Complete chats
   are read whole, and so is every chat when a server without `chatWindows` answers 400. `windowRefreshCopy` decides what
   `finishIdleChatWindowRefresh` and `finishDeferredChatWindowReload` install.
+- If a cut or checkpoint leaves a detached window past the end of a nonempty chat, the refresh requests its bounded tail
+  once under the same deadline. The original window and revision checks still apply.
 - Whole copies the feed, deferred, job or conflict paths install over a tail window keep it from a surviving first held
   row (`projectChatTail`); `loadChat` installs whole, so `ensureFullChatLoaded` completes.
 - The refresh queue in `resourceSync.svelte.ts` reads summary lists for live list updates, for characters a recovery

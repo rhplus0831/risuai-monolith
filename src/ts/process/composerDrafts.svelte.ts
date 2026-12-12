@@ -9,6 +9,7 @@ import {
     type ComposerMatch,
     type DraftJournal,
 } from "../storage/draftJournal";
+import type { ReverseDraft } from "./inputTranslation.svelte";
 import { composerSendText, sameComposerSnapshot, type ComposerRetry, type SendDraft } from "./sendDraft";
 import {
     getInlayMetadata,
@@ -111,6 +112,8 @@ const composers = new Set<{
 }>();
 // A send can outlive its screen; a remount must still leave its hand-off alone.
 const sending = new Map<string, Set<string>>();
+// Keep translation pairs on this page through Settings and catalog visits. The screen owns requests and sends.
+const reverseDrafts = new Map<string | null, ReverseDraft>();
 let watchingVisibility = false;
 
 function watchVisibility() {
@@ -151,14 +154,10 @@ setInlayClaimSource(
 );
 
 onChatRemoved((removal) => {
-    for (const key of sending.keys()) {
-        if (
-            removal.chatId === null
-                ? key.startsWith(`${removal.chaId}\u0000`)
-                : key === `${removal.chaId}\u0000${removal.chatId}`
-        ) {
-            sending.delete(key);
-        }
+    for (const drafts of [sending, reverseDrafts]) {
+        if (removal.chatId === null) {
+            for (const key of drafts.keys()) if (key?.startsWith(removal.chaId + "\u0000")) drafts.delete(key);
+        } else drafts.delete(removal.chaId + "\u0000" + removal.chatId);
     }
     const journals = new Set([pageDraftJournal()]);
     for (const composer of composers) {
@@ -711,6 +710,6 @@ export function createComposer({
 
     return Object.assign(
         view(() => shown),
-        { switchTo, at, flush, beginSend, settleSend, placeSend, restore, destroy, textRevision },
+        { switchTo, at, flush, beginSend, settleSend, placeSend, restore, destroy, textRevision, reverseDrafts },
     );
 }

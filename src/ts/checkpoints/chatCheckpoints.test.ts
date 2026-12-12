@@ -541,6 +541,34 @@ describe("chat checkpoints over the server store", () => {
         expect(checkpointRequests("load")).toHaveLength(1);
     });
 
+    it("shows the restored tail when the historical window starts past the checkpoint's end", async () => {
+        const checkpoint = await checkpointThenChange();
+        tab.chat.appendMessage(
+            ref,
+            Array.from({ length: 220 }, (_, i) => ({ role: "user" as const, data: "Row", chatId: `m${i}` })),
+        );
+        await tab.sync.flushResources();
+        tab = await bootTab({ summaries: true });
+        await tab.chat.ensureChatWindowLoaded(ref);
+        expect(await tab.chat.loadChatWindow(ref, { messageId: "m100", limit: 30 })).toBe(true);
+        expect(tab.chat.chatWindow(ref)).toMatchObject({ hasOlder: true, hasNewer: true });
+        server.resources.requests.length = 0;
+
+        const result = await tab.checkpoints.loadCheckpoint(ref, checkpoint.id);
+        expect(result).toMatchObject({ status: "loaded", chatRevision: loadAnswer().body.chatRevision });
+        expect(tab.chat.isChatBehind(ref)).toBe(false);
+        expect(texts()).toEqual(["At the fork"]);
+        expect(tab.chat.findChat(ref)?.note).toBe(savedStory.note);
+        expect(tab.chat.chatWindow(ref)).toMatchObject({
+            startIndex: 0,
+            totalMessages: 1,
+            hasOlder: false,
+            hasNewer: false,
+            omittedMeta: ["memos", "oocLog"],
+        });
+        expect(server.resources.requests.flatMap(({ body }) => body?.chats ?? [])).toEqual([]);
+    });
+
     it.each(["answer first", "feed read first", "feed read settled", "feed read superseded"])(
         "shares a window read for the restored tail while its feed notice is current (%s)",
         async (order) => {

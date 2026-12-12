@@ -178,13 +178,26 @@ describe("importModule converts an old-format lorebook on every file kind", () =
         expect(external.module.lorebook[0].bookVersion).toBe(2);
     });
 
-    it("CharX", async () => {
+    it("upgrades legacy CharX lore while preserving the card's literal prompts", async () => {
         const { imported } = await boot();
-        const card = cardV3("Mod", { character_book: characterBook("Mod lore", OLD) });
+        const { convertModuleToCharacter } = await import("../interchangeability");
+        const card = cardV3("Mod", {
+            character_book: characterBook("Mod lore", OLD),
+            description: "Literal <char>",
+            first_mes: "Hello <user>",
+            alternate_greetings: ["Hello <bot>"],
+            post_history_instructions: "Literal @@end",
+        });
         const { module } = await imported({ name: "mod.charx", data: charx(card) });
         expect(module.lorebook[0].comment).toBe("Mod lore");
         expect(module.lorebook[0].content).toBe(UPGRADED);
         expect(module.lorebook.every((entry: any) => entry.bookVersion === 2)).toBe(true);
+        expect(convertModuleToCharacter(module)).toMatchObject({
+            desc: card.data.description,
+            firstMessage: card.data.first_mes,
+            alternateGreetings: card.data.alternate_greetings,
+            replaceGlobalNote: card.data.post_history_instructions,
+        });
     });
 
     it("keeps an entry already at version 2 as it is (the conversion is idempotent)", async () => {

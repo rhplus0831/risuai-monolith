@@ -938,29 +938,49 @@ describe("what the server adds to the algorithms", () => {
         const coldOverflow = scenarios.find(({ name }) => name === "v2-cold-overflow")!;
         const blank = " \n\t ";
         const blanks = [blank, blank, blank];
+        const thoughts = "<Thoughts>\nPlanning <Thoughts>detail</Thoughts> the answer\n</Thoughts>\n";
 
-        it.each([
-            { provider: "subModel", calls: "requests", answers: { summaries: blanks } },
-            { provider: "distilbart", calls: "summarizer", answers: { summarizer: blanks } },
-            {
-                provider: "instruct35",
-                calls: "completions",
-                answers: { completions: blanks.map((text) => ({ ok: true, data: { choices: [{ text }] } })) },
-            },
-        ] as const)("keeps the same messages uncovered after three blank $provider summaries", async (row) => {
-            const outcome = await runServer({
+        it("retries a reasoning-only reply and stores only the visible answer in the card and chunks", async () => {
+            const scenario = {
                 ...coldOverflow,
-                settings: { supaModelType: row.provider, hypaChunkSize: 160, hypaModel: "MiniLM" },
-                ...row.answers,
-            });
+                settings: { hypaChunkSize: 160, hypaModel: "MiniLM" },
+                maxContextTokens: 572,
+            };
+            const visible = "They crossed the river.";
+            const plain = await runServer({ ...scenario, summaries: [visible] });
+            const retried = await runServer({ ...scenario, summaries: [thoughts, thoughts + visible] });
+            expect(plain.result).toMatchObject({ memory: { mainChunks: [{ text: visible, lastChatMemo: "m5" }] } });
+            expect(retried.requests).toEqual([plain.requests[0], plain.requests[0]]);
+            expect(retried.result).toEqual(plain.result);
+        });
 
-            expect(outcome.result).toMatchObject({
-                error: "[HypaV2] Summarization failed multiple times. Aborting to prevent infinite loop.",
-                chats: coldOverflow.chats,
+        describe.each([
+            { kind: "blank", replies: blanks },
+            { kind: "no visible text", replies: [thoughts, thoughts + blank, thoughts + "{{inlayeddata::signature}}"] },
+        ])("$kind", ({ replies }) => {
+            it.each([
+                { provider: "subModel", calls: "requests", answers: { summaries: replies } },
+                { provider: "distilbart", calls: "summarizer", answers: { summarizer: replies } },
+                {
+                    provider: "instruct35",
+                    calls: "completions",
+                    answers: { completions: replies.map((text) => ({ ok: true, data: { choices: [{ text }] } })) },
+                },
+            ] as const)("keeps the same messages uncovered after three unusable $provider summaries", async (row) => {
+                const outcome = await runServer({
+                    ...coldOverflow,
+                    settings: { supaModelType: row.provider, hypaChunkSize: 160, hypaModel: "MiniLM" },
+                    ...row.answers,
+                });
+
+                expect(outcome.result).toMatchObject({
+                    error: "[HypaV2] Summarization failed multiple times. Aborting to prevent infinite loop.",
+                    chats: coldOverflow.chats,
+                });
+                expect(outcome.result).not.toHaveProperty("memory");
+                const [first] = outcome[row.calls];
+                expect(outcome[row.calls]).toEqual([first, first, first]);
             });
-            expect(outcome.result).not.toHaveProperty("memory");
-            const [first] = outcome[row.calls];
-            expect(outcome[row.calls]).toEqual([first, first, first]);
         });
 
         it("records the failed window when its next summary succeeds and leaves later messages in the prompt", async () => {

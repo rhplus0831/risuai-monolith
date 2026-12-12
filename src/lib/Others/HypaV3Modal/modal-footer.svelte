@@ -6,9 +6,8 @@
     import { getFirstMessage, processRegexScript, summaryMemos } from "./utils";
 
     /**
-     * The next summarization target: the message after the last summary's last message; without one,
-     * the greeting, or the first message when there is no greeting. Regex-processed when the preset's
-     * `processRegexScript` is on. Read-only.
+     * Show the message after the furthest covered source in transcript order. Without one, show
+     * the greeting or the first message. Apply the preset's optional regex processing.
      */
 
     interface Props {
@@ -28,33 +27,30 @@
         }
         const shouldProcess = getCurrentHypaV3Preset(chat).settings.processRegexScript;
 
-        // Summaries exist
-        if (hypaV3Data.summaries.length > 0) {
-            const lastSummary = hypaV3Data.summaries.at(-1);
-            const lastMemo = summaryMemos(lastSummary).at(-1);
-            const lastMessageIndex = lastMemo == null ? -1 : messagePositionOf(ref, lastMemo);
-
-            if (lastMessageIndex !== -1) {
-                const next = chat.message[lastMessageIndex + 1] ?? null;
-
-                return next && shouldProcess ? await processRegexScript(next, lastMessageIndex + 1) : next;
+        // A merge can put the latest source in any row. Start at the end so a fully
+        // covered transcript usually takes a single lookup in the chat's message index.
+        let nextIndex = -1;
+        for (let row = hypaV3Data.summaries.length - 1; row >= 0; row--) {
+            const memos = summaryMemos(hypaV3Data.summaries[row]);
+            for (let i = memos.length - 1; i >= 0; i--) {
+                const memo = memos[i];
+                const position = memo == null ? -1 : messagePositionOf(ref, memo);
+                if (memo != null && position === -1) continue;
+                nextIndex = Math.max(nextIndex, position + 1);
+                if (nextIndex === chat.message.length) return null;
             }
         }
 
-        // When no summaries exist OR couldn't find last connected message,
-        // check if first message is available
-        const firstMessage = getFirstMessage();
-
-        if (!firstMessage) {
-            const next = chat.message[0] ?? null;
-
-            return next && shouldProcess ? await processRegexScript(next, 0) : next;
+        if (nextIndex < 0) {
+            const firstMessage = getFirstMessage();
+            if (firstMessage) {
+                const greeting: Message = { role: "char", chatId: "first", data: firstMessage };
+                return shouldProcess ? await processRegexScript(greeting) : greeting;
+            }
+            nextIndex = 0;
         }
-
-        // Will summarize first message
-        const next: Message = { role: "char", chatId: "first", data: firstMessage };
-
-        return shouldProcess ? await processRegexScript(next) : next;
+        const next = chat.message[nextIndex] ?? null;
+        return next && shouldProcess ? await processRegexScript(next, nextIndex) : next;
     }
 </script>
 

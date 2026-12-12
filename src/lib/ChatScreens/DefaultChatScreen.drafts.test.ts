@@ -46,7 +46,7 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 
 setupComposerTests(io, transcript);
 
-async function reverseComposer(provider: "google" | "deepl" = "google") {
+async function reverseComposer(provider: "google" | "deepl" = "google", main = "Older translation") {
     const ui = await mountComposer();
     const { settings } = await import("src/ts/storage/settingsViews.svelte");
     const { globalFetchFromResponse } = await import("src/ts/tests/globalApiMock");
@@ -57,7 +57,7 @@ async function reverseComposer(provider: "google" | "deepl" = "google") {
         return globalFetchFromResponse(() => result.promise, url, arg);
     });
     io.createJob.mockImplementation(() => new Promise(() => {}));
-    ui.type("Older translation");
+    ui.type(main);
     settings.ui.sendWithEnter = true;
     settings.memoryTranslateMedia.useAutoTranslateInput = true;
     settings.memoryTranslateMedia.translatorType = provider;
@@ -109,7 +109,7 @@ it.each(["waiting", "in flight", "button", "main"] as const)(
     },
 );
 
-it.each(["send", "already translated", "attachment", "bot only", "off", "changed language"] as const)(
+it.each(["send", "already translated", "attachment", "text file", "bot only", "off", "changed language"] as const)(
     "passes the matching input original only for user messages that would auto-translate (%s)",
     async (stage) => {
         const ui = await mountComposer({
@@ -134,18 +134,19 @@ it.each(["send", "already translated", "attachment", "bot only", "off", "changed
         const original = `  안녕 ${stage}  `;
         box.value = original;
         box.dispatchEvent(new Event("input", { bubbles: true }));
+        const file = stage === "text file" ? await attachTextFile(ui) : "";
         if (stage !== "send") {
             await vi.advanceTimersByTimeAsync(1500);
-            await until(() => ui.input().value === "hi you");
+            await until(() => ui.input().value === "hi you" + file);
         }
         if (stage === "changed language") settings.memoryTranslateMedia.translator = "ja";
-        const tag = stage === "attachment" ? `{{inlayed::${(await attachHookAudio(ui))[0]}}}` : "";
+        const tag = stage === "attachment" ? `{{inlayed::${(await attachHookAudio(ui))[0]}}}` : file;
         ui.click(ui.target.querySelector(".button-icon-send"));
         await until(() => io.createJob.mock.calls.length > 0);
         expect(requests).toHaveBeenCalledOnce();
         const context = io.createJob.mock.calls[0][0].context;
         expect(context.input).toBe("hi you" + tag);
-        if (stage === "send" || stage === "already translated" || stage === "attachment")
+        if (stage === "send" || stage === "already translated" || stage === "attachment" || stage === "text file")
             expect(context.inputOriginal).toBe(original + tag);
         else expect(context).not.toHaveProperty("inputOriginal");
     },
@@ -188,6 +189,98 @@ it.each(["pending", "failed", "main edit"])(
         ]);
     },
 );
+
+it.each(["in flight", "failed"])(
+    "retries an unfinished reverse draft only on explicit Send after remount (%s)",
+    async (stage) => {
+        const { ui, press, finish, replies } = await reverseComposer();
+        await press();
+        if (stage === "failed") {
+            replies[0].resolve(Response.json({}, { status: 400 }));
+            await vi.advanceTimersByTimeAsync(0);
+            expect(io.alertError).toHaveBeenCalledOnce();
+        }
+        await ui.remount();
+        if (stage === "in flight") await finish();
+        await until(() => ui.input().value === "Older translation");
+        const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+        await vi.advanceTimersByTimeAsync(300);
+        expect(box.value).toBe("새 초안");
+        expect(replies).toHaveLength(1);
+        expect(io.createJob).not.toHaveBeenCalled();
+        await press();
+        expect(replies).toHaveLength(2);
+        expect(io.createJob).not.toHaveBeenCalled();
+        await finish();
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft"]);
+    },
+);
+
+async function attachTextFile(ui: Awaited<ReturnType<typeof mountComposer>>) {
+    io.selectFiles.mockResolvedValue([new File(["Rain falls at dusk."], "notes.txt")]);
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await until(() => ui.input().value.startsWith("{{file::notes.txt::"));
+    return ui.input().value;
+}
+
+it("keeps a TXT file already in the main box when entering a reverse draft", async () => {
+    const { ui, box, press, finish } = await reverseComposer("google", "");
+    box.value = "";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const marker = await attachTextFile(ui);
+    box.value = "새 질문";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await press();
+    await finish();
+    await until(() => io.createJob.mock.calls.length > 0);
+    expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft" + marker]);
+});
+
+it.each(["before Send", "after Send", "then remount"])(
+    "keeps a TXT file picked during reverse translation (%s)",
+    async (stage) => {
+        const { ui, press, finish, replies } = await reverseComposer("google", "");
+        if (stage === "after Send") await press();
+        else await vi.advanceTimersByTimeAsync(300);
+        const marker = await attachTextFile(ui);
+        if (stage === "then remount") {
+            await ui.remount();
+            await until(() => ui.input().value === marker);
+        }
+        await finish();
+        expect(io.createJob).not.toHaveBeenCalled();
+        await press("button");
+        expect(replies).toHaveLength(stage === "then remount" ? 2 : 1);
+        if (stage === "then remount") await finish();
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(io.createJob.mock.calls.map(([job]) => job.context.input)).toEqual(["New draft" + marker]);
+    },
+);
+
+it.each(["same reply", "new user turn"])("checks Continue after reverse translation (%s)", async (stage) => {
+    const { ui, box, finish } = await reverseComposer("deepl");
+    await vi.advanceTimersByTimeAsync(1500);
+    ui.menu();
+    ui.click(ui.menuItem(language.continueResponse));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(io.createJob).not.toHaveBeenCalled();
+    expect(box.value).toBe("새 초안");
+    if (stage === "new user turn") {
+        const { appendMessage } = await import("src/ts/storage/chatStore.svelte");
+        appendMessage({ chaId: "c", chatId: "a" }, { role: "user", data: "A later turn" });
+        flushSync();
+        expect((ui.menuItem(language.continueResponse) as HTMLButtonElement).disabled).toBe(true);
+        await finish();
+        expect(ui.input().value).toBe("New draft");
+        expect(io.createJob).not.toHaveBeenCalled();
+        return;
+    }
+    await finish();
+    await until(() => io.createJob.mock.calls.length > 0);
+    expect(io.createJob.mock.calls.map(([job]) => [job.kind, job.context.input])).toEqual([["continue", "New draft"]]);
+});
 
 it.each(["switch chat", "change persona", "add attachment"])(
     "drops a deferred send after a user change (%s)",
@@ -1811,6 +1904,84 @@ it("leaves the draft and attachments unsent when the screen remounts during the 
     });
     expect(await drive(ui.journal.readComposerSend(a))).toBeNull();
     expect(io.createJob).not.toHaveBeenCalled();
+});
+
+it.each(["empty Send", "Send Draft"])("keeps a TXT file added during %s for the next translation", async (action) => {
+    const { ui, chat, ref, read } = await detachedDraftComposer();
+    const gate = deferred();
+    const original = read.getMockImplementation()!;
+    read.mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return original(...args);
+    });
+    const send = vi
+        .spyOn(await import("src/ts/process/index.svelte"), "sendChat")
+        .mockReturnValue(new Promise(() => {}));
+    Object.assign(ui.settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "llm",
+        translator: "ko",
+    });
+    vi.spyOn(await import("src/ts/process/request/request"), "requestChatData").mockResolvedValue({
+        type: "success",
+        result: "Next main",
+    });
+    if (action === "empty Send") {
+        ui.settings.ui.useSayNothing = true;
+        io.confirm.mockResolvedValueOnce(true);
+        ui.sendKey();
+    } else {
+        ui.enter(ui.draft()!, "Reviewed draft");
+        ui.click(ui.sendDraft());
+    }
+    await until(() => read.mock.calls.length > 0);
+    const marker = await attachTextFile(ui);
+    gate.resolve();
+    await until(() => send.mock.calls.length === 1);
+    if (action === "empty Send") {
+        expect(io.confirm).toHaveBeenCalledWith(language.sayNothingConfirm);
+        expect(chat.findChat(ref)?.message.at(-1)?.data).toBe("*says nothing*");
+    } else expect(send.mock.calls[0][1].input).toBe("Reviewed draft");
+    expect(ui.input().value).toBe(marker);
+    const box = ui.translation()!;
+    box.value = "새 초안";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(1500);
+    await until(() => ui.input().value.includes("Next main"));
+    expect(ui.input().value).toBe("Next main" + marker);
+});
+
+it("keeps a reverse edit started while Send Draft waits for the live tail", async () => {
+    const { ui, read } = await detachedDraftComposer();
+    const gate = deferred();
+    const original = read.getMockImplementation()!;
+    read.mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return original(...args);
+    });
+    io.createJob.mockImplementation(() => new Promise(() => {}));
+    ui.type("Original main");
+    ui.enter(ui.draft()!, "Reviewed draft");
+    Object.assign(ui.settings.memoryTranslateMedia, {
+        useAutoTranslateInput: true,
+        translatorType: "llm",
+        translator: "ko",
+    });
+    vi.spyOn(await import("src/ts/process/request/request"), "requestChatData").mockResolvedValue({
+        type: "success",
+        result: "Next main",
+    });
+    ui.click(ui.sendDraft());
+    await until(() => read.mock.calls.length > 0);
+    const box = ui.translation()!;
+    box.value = "새 초안";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    gate.resolve();
+    await until(() => io.createJob.mock.calls.length === 1);
+    expect(io.createJob.mock.calls[0][0].context.input).toBe("Reviewed draft");
+    await vi.advanceTimersByTimeAsync(1500);
+    await until(() => ui.input().value === "Next main");
+    expect(ui.boxes()).toEqual(["Next main", "", "새 초안"]);
 });
 
 it.each([false, true])(

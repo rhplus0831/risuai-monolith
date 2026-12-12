@@ -71,9 +71,10 @@ selected records and in-hand repair marks. The stage reports `due`. After final 
 [Threads](threads.md#prompt-visibility-and-quiet-turns) for `on-hold` exclusions and the quiet list.
 
 `readBudget` derives targets from the applied maximum (`resolveLaneTargets`). `flowItems`, `spendLanes`, and
-`pageKnowledge` render recent timeline/events and structured `MemoryFact` records (showing on-stage/subject facts while
-hiding `suppressed` facts and `contextMode === "never"` subjects/holders; unassigned common facts fall back to `scene`).
-Warming lanes follow `structuredMemoryEmbeddingLanes`.
+`pageKnowledge` render recent timeline/events and structured `MemoryFact` records. A subject page can show a common fact
+even when the subject also holds it offstage. Only on-stage holders show their stance. Unassigned common facts fall back
+to `scene`. Retrieval hides `suppressed` facts and `contextMode === "never"` subjects and holders. Warming lanes follow
+`structuredMemoryEmbeddingLanes`.
 
 The `retrieve.ts` header owns the story date and its distance labels (`prepareRetrieval`, `storyDateDistance`). The
 default `volatileBeforeLastUser` puts all lanes and the anchor in the volatile part. The rule header alone stays in the
@@ -204,8 +205,8 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
 - `structuredMemoryRoutes*.test.ts` uses a second connection to poison a stored run body that a route must skip.
   `structuredMemory.test.ts` covers tab adapters and revision restarts. [The panel guide](panel.md#tests) lists the
   panel's component tests.
-- `structured/facts.test.ts` covers `applyEventFacts`, `promptFacts`, and holderless fact retrieval.
-  `MemoryReceiptLine.svelte.test.ts`, `ContextMeter.memory.svelte.test.ts`, `memoryStore.test.ts`,
+- `structured/facts.test.ts` covers `applyEventFacts`, `promptFacts`, and common fact retrieval with and without
+  holders. `MemoryReceiptLine.svelte.test.ts`, `ContextMeter.memory.svelte.test.ts`, `memoryStore.test.ts`,
   `structuredMemoryRoutes*.test.ts`, and `chatStatus.test.ts` cover receipts, meter, and health.
 - `MemorySettings.structuredMemory.test.ts` checks the preset control allowlist. Selection and openers are covered in
   `shared/tests/chatMemory.test.ts`, `ChatMemoryPanel.test.ts`, `DefaultChatScreen.controls.test.ts` and

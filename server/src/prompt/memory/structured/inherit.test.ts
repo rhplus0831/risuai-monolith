@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import type { Message } from "../../../../../shared/database.ts";
 import {
+    normalizeStructuredMemorySettings,
     reconcileMemoryEvents,
     type MemoryEvent,
     type MemoryPage,
@@ -13,7 +14,17 @@ import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { applyPageEdit } from "./edits.ts";
 import { writerGreeting } from "./window.ts";
 import { inheritedRecords } from "./inherit.ts";
-import { addPage, changeSection, newScenePage, type PageChanges, type PageStamp } from "./pages.ts";
+import {
+    addPage,
+    applyPageTool,
+    changeRelationship,
+    changeSection,
+    newScenePage,
+    revertChange,
+    type PageChanges,
+    type PageStamp,
+} from "./pages.ts";
+import { prepareRetrieval } from "./retrieve.ts";
 
 const message = (chatId: string, data: string, role: Message["role"] = "char"): Message => ({ chatId, data, role });
 const hashOf = ({ role, data }: Message) => JSON.stringify([role, data]);
@@ -35,6 +46,82 @@ function change(p: MemoryPage, heading: string, body: string | null, e: MemoryEv
     changeSection(changes, p, { heading, body, kind: "change" }, stamp(e, at));
     return changes.get(p.id)!.page;
 }
+
+it("rewinds a writer-converted relationship across both per-target and legacy changes", () => {
+    const sourceMessages = [
+        message("first", "An introduction"),
+        message("later", "Friends"),
+        message("last", "Allies"),
+    ];
+    const events = sourceMessages.map((m, index) => event(m.chatId!, [anchor(m, index)]));
+    const ada: MemoryPage = { ...page("ada"), type: "character" };
+    const first = change(ada, "relationships", "- Ben: Stranger", events[0], 1);
+    const later = change(first, "relationships", "- Ben: Friend", events[1], 2);
+    let n = 0;
+    const changes: PageChanges = new Map();
+    changeRelationship(
+        changes,
+        later,
+        { kind: "change", target: { kind: "name", name: "Ben" }, standing: "Ally" },
+        { ...stamp(events[2], 3), newId: () => `rel-${++n}` },
+        [later],
+        new Map(),
+    );
+    const converted = changes.get(ada.id)!.page;
+    const branch = (length: number) =>
+        inheritedRecords({
+            pages: [converted],
+            threads: [],
+            events,
+            sourceMessages,
+            messages: sourceMessages.slice(0, length),
+            hashOf,
+        }).pages![0];
+    expect(branch(2).relationships).toMatchObject([{ standing: "Friend", provenance: ["later"] }]);
+    const early = branch(1);
+    expect(early.sections).toEqual([]);
+    expect(early.relationships).toMatchObject([{ standing: "Stranger", provenance: ["first"] }]);
+    expect(branch(0).relationships).toEqual([]);
+    expect(converted.relationships).toMatchObject([{ standing: "Ally" }]);
+});
+
+it("keeps independent edits and deletions when a branch rewinds converted relationships", () => {
+    const sourceMessages = [message("early", "Arrival"), message("late", "Reunion")];
+    const events = sourceMessages.map((m, index) => event(m.chatId!, [anchor(m, index)]));
+    const ada: MemoryPage = { ...page("ada"), type: "character" };
+    const early = change(ada, "relationships", "- Ben: Guide\n- Cora: Driver", events[0], 1);
+    const late = change(early, "relationships", "- Ben: Friend\n- Cora: Partner", events[1], 2);
+    let id = 0;
+    const edit = { now: 3, newId: () => `id-${++id}` };
+    const added = applyPageEdit(
+        late,
+        { kind: "relationshipAdd", pageId: ada.id, target: { kind: "name", name: "Lee" }, standing: "Pilot" },
+        edit,
+    )!;
+    const [ben, cora] = added.relationships!;
+    const edited = applyPageEdit(
+        added,
+        { kind: "relationshipEdit", pageId: ada.id, relationshipId: ben.id, standing: "Brother" },
+        edit,
+    )!;
+    const deleted = applyPageEdit(
+        edited,
+        { kind: "relationshipDelete", pageId: ada.id, relationshipId: cora.id },
+        edit,
+    )!;
+    const branch = inheritedRecords({
+        pages: [deleted],
+        events,
+        threads: [],
+        sourceMessages,
+        messages: sourceMessages.slice(0, 1),
+        hashOf,
+    });
+    expect(branch.pages![0].relationships).toMatchObject([
+        { id: ben.id, standing: "Brother", userCorrected: true },
+        { standing: "Pilot", userCorrected: true },
+    ]);
+});
 
 it("maps ids before positions, requires identical role and text, and never borrows another source message", () => {
     const sourceMessages = [
@@ -453,6 +540,103 @@ it("preserves a shared batch across a branch and rewinds a later pure-behind cha
     ]);
     expect(pages).toEqual(before);
 });
+
+it.each(["change", "delete", "older merge", "delete then replace"] as const)(
+    "keeps the merged target when a branch rewinds a relationship (%s)",
+    async (scenario) => {
+        const sourceMessages = [message("m0", "Meet"), message("m1", "Friends"), message("m2", "Rivals")];
+        const events = sourceMessages.map((m, i) => event("e" + i, [anchor(m, i)]));
+        const pages = ["Ada", "Robert", "Bob"].map((id): MemoryPage => ({
+            ...page(id),
+            title: id,
+            type: "character",
+            contextMode: "always",
+        }));
+        let seq = 0;
+        const newId = () => `id-${++seq}`;
+        const write = (index: number, name: string, standing: string | null, kind: "create" | "change" | "delete") => {
+            const changes: PageChanges = new Map();
+            changeRelationship(
+                changes,
+                pages[0],
+                {
+                    kind,
+                    target: { kind: "page", pageId: name, fallbackName: name },
+                    standing,
+                },
+                { ...stamp(events[index], index + 1), newId },
+                pages,
+                new Map(),
+            );
+            pages[0] = changes.get("Ada")!.page;
+            return pages[0].history.at(-1)!;
+        };
+        write(0, "Robert", "Acquaintances", "create");
+        write(1, "Robert", "Friends", "change");
+        const change = scenario.startsWith("delete")
+            ? write(2, "Robert", null, "delete")
+            : write(2, "Robert", "Rivals", "change");
+        if (scenario === "delete then replace") write(2, "Bob", "Rivals", "create");
+        const { changes } = applyPageTool(
+            {
+                page: (id) => pages.find((p) => p.id === id),
+                pages: () => pages,
+                events: () => events,
+                threads: () => [],
+            },
+            { kind: "merge", sourceId: "Robert", targetId: "Bob" },
+            { now: 4, newId },
+        );
+        let ada = changes.pages!.find(({ id }) => id === "Ada") ?? pages[0];
+        const bob = changes.pages!.find(({ id }) => id === "Bob")!;
+        if (scenario === "older merge") {
+            // Older stores kept the original target on the writer snapshot followed by a merge marker.
+            ada = { ...ada, history: [...pages[0].history, ada.history.at(-1)!] };
+            // A later removal leaves only the next snapshot to identify the merge destination.
+            ada = applyPageEdit(
+                ada,
+                { kind: "relationshipDelete", pageId: ada.id, relationshipId: change.relationshipId! },
+                { now: 5, newId },
+            )!;
+        } else {
+            expect(ada.history.find(({ id }) => id === change.id)?.relationshipBefore?.target).toMatchObject({
+                pageId: "Bob",
+            });
+        }
+        const copy = (messages: Message[]) =>
+            inheritedRecords({ pages: [ada, bob], events, threads: [], sourceMessages, messages, hashOf }).pages!;
+        expect(copy(sourceMessages)[0].relationships).toEqual(ada.relationships);
+        if (scenario === "delete then replace") {
+            expect(() => revertChange(ada, change.id, { now: 5, newId })).toThrow(
+                expect.objectContaining({ reason: "superseded" }),
+            );
+        }
+        const branch = copy(sourceMessages.slice(0, 2));
+        expect(branch[0].relationships).toMatchObject([
+            {
+                standing: "Friends",
+                target: { kind: "page", pageId: "Bob", fallbackName: "Bob" },
+                provenance: ["e1"],
+                sources: events[1].sources,
+            },
+        ]);
+        expect(branch[0].history.at(-1)?.relationshipBefore).toMatchObject({
+            standing: "Acquaintances",
+            target: { pageId: "Bob" },
+        });
+        const { required } = await prepareRetrieval({
+            pages: branch,
+            events: [],
+            threads: [],
+            stage: [],
+            entries: [],
+            window: { start: 0, dropped: new Set() },
+            targets: { pages: 1000, flow: 0, events: 0, threads: 0, evidence: 0 },
+            settings: normalizeStructuredMemorySettings({}),
+        });
+        expect(required.items.find(({ id }) => id === "Ada")?.line).toContain("Bob: Friends");
+    },
+);
 
 it("rewinds structured relationships per relationshipId, maps dropped target pages to names, and flags behind provenance", () => {
     const sourceMessages = ["m0", "m1", "m2"].map((id) => message(id, id));

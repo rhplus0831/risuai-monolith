@@ -418,8 +418,14 @@ export function createScriptWorkerPool(options: ScriptWorkerPoolOptions) {
         top.live = false;
         top.stopWatch?.();
         clearTimeout(top.abortTimer);
-        const returned = result.error === undefined && !result.aborted && !top.signal?.aborted;
-        top.controller.abort(returned ? new LuaRunEndedError() : undefined);
+        // A dispatch error can be logged and followed by another handler in the same job.
+        // Stop this handler's pending calls without turning their cleanup into a job abort.
+        const handlerEnded =
+            !top.signal?.aborted &&
+            !result.aborted &&
+            !result.timedOut &&
+            (result.error === undefined || result.failedAt === "dispatch");
+        top.controller.abort(handlerEnded ? new LuaRunEndedError() : undefined);
         if (top.signal?.aborted && !result.aborted) {
             // An abort that raced the run's end still wins.
             result = { ...result, res: undefined, aborted: true, error: "request aborted" };

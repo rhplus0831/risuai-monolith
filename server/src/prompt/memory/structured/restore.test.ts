@@ -217,6 +217,17 @@ it("keeps text or a deletion saved across a history gap and rejects a malformed 
     expect(parseRestoredRecords(records(false))).toBeNull();
 });
 
+it("admits old and unlinked place history and refuses invalid location links", () => {
+    const { pages, events, threads } = memoryRecords(["scene"]);
+    const entry = { id: "h", heading: "place", kind: "change", before: null, at: 1, highlighted: false };
+    const read = (history: object[], type = "scene") =>
+        parseRestoredRecords({ pages: [{ ...pages[0], type, history }], events, threads });
+    expect(read([entry, { ...entry, id: "unlinked", placePageIdBefore: null }])).not.toBeNull();
+    expect(read([{ ...entry, placePageIdBefore: " " }])).toBeNull();
+    expect(read([{ ...entry, placePageIdBefore: "harbor", heading: "time" }])).toBeNull();
+    expect(read([{ ...entry, placePageIdBefore: "harbor" }], "location")).toBeNull();
+});
+
 it("validates every optional history snapshot mark as a boolean while preserving valid marks", () => {
     const records = memoryRecords(["saved"]);
     const marks = ["userCorrected", "disputed", "unsupported", "pinned", "suppressed"] as const;

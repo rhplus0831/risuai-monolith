@@ -140,6 +140,7 @@
     import { requestChatData } from "src/ts/process/request/request";
     import { type OpenAIChat } from "../../ts/process/index.svelte";
     import { isLocalSend, localSends } from "src/ts/process/localSends";
+    import { generatingBadgeKeys } from "src/ts/process/chatStatus.svelte";
     import { translate } from "src/ts/translator/translator";
     import { chatAutoTranslate } from "src/ts/translator/chatTranslation.svelte";
     import { CopyIcon, LanguagesIcon, RefreshCcwIcon } from "@lucide/svelte";
@@ -208,11 +209,20 @@
         const selected = currentChatRef();
         return selected !== null && isLocalSend(selected, sends);
     });
+    // A different tab's send can have appended its input before the reply gets a lock.
+    const generatingSelectedChat = $derived.by(() => {
+        const ref = currentChatRef();
+        return ref !== null && generatingBadgeKeys().has(chatKeyOf(ref));
+    });
 
     const finishSuggestionRequest = () => {
         // A switch may unmount the strip or the answer may settle before the selection effect.
         // A new send owns its own request when it ends.
-        if (progressChatRef && !isSelectedChat(progressChatRef) && !isLocalSend(progressChatRef, sends)) {
+        if (
+            progressChatRef &&
+            (!isSelectedChat(progressChatRef) || generatingSelectedChat) &&
+            !isLocalSend(progressChatRef, sends)
+        ) {
             pendingChatOwners.set(chatKeyOf(progressChatRef), progressChatRef.owner);
         }
         progress = false;
@@ -241,6 +251,10 @@
         if (!requestChatRef) return;
         const currentChat = findChat(requestChatRef);
         if (!currentChat) return;
+        if (generatingSelectedChat || isChatBehind(requestChatRef)) {
+            pendingChatOwners.set(chatKeyOf(requestChatRef), chatOwnerToken(requestChatRef.chaId));
+            return;
+        }
         // Refused while a plugin these requests need is withheld here: show why instead of requesting.
         refusedChatRef = null;
         if (auxRequestRefusal() !== null) {
@@ -273,6 +287,7 @@
             stillCurrentRequest() &&
             sameChat() &&
             !sendingSelectedChat &&
+            !generatingSelectedChat &&
             JSON.stringify(findChat(requestChatRef)?.suggestMessages ?? []) === stored;
         const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
         // A missing or cancelled chat ends the request. Unavailable pages can fall back to a full
@@ -606,14 +621,17 @@
             )
                 refusedChatRef = null;
         });
-        if (progressChatRef && !isSelectedChat(progressChatRef)) cancelSuggestionRequest();
+        const generating = generatingSelectedChat;
+        if (progressChatRef && (!isSelectedChat(progressChatRef) || generating)) cancelSuggestionRequest();
         suggestMessages = selectedChat()?.suggestMessages;
-        // Wait for the selected chat to load, and for the save of a clear of its stored suggestions,
-        // before consuming its deferred request.
+        // The last lock can leave before the completed reply is loaded. Wait for the refresh
+        // and any pending clear before consuming the deferred request.
         if (
             ref &&
             selectedChat() &&
             pendingChatOwners.get(chatKeyOf(ref)) === chatOwnerToken(ref.chaId) &&
+            !generating &&
+            !isChatBehind(ref) &&
             !awaitsClearSave(ref)
         ) {
             untrack(requestForSelectedChat);

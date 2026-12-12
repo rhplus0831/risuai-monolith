@@ -78,6 +78,7 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
     };
     mod.lorebook = safeStructuredClone(mod.lorebook || []);
 
+    // Mark generated entries as current so imports preserve literal tags. Copied lore keeps its version.
     if (c.desc) {
         mod.lorebook.push({
             key: "",
@@ -86,6 +87,7 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
             comment: "From Character Description",
             content: `@@indicator character_desc\n\n${c.desc}`,
             mode: "constant",
+            bookVersion: 2,
             alwaysActive: true,
             selective: false,
         });
@@ -105,6 +107,7 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
             comment: "From First Messages",
             content: `@@indicator character_first_message\n\n${firstMessages}`,
             mode: "constant",
+            bookVersion: 2,
             alwaysActive: false,
             selective: false,
         });
@@ -118,6 +121,7 @@ export function convertCharacterToModule(c: Omit<character, "chats" | "chatPage"
             comment: "From Global Note Replacement",
             content: `@@indicator replace_global_note\n\n${c.replaceGlobalNote}`,
             mode: "constant",
+            bookVersion: 2,
             alwaysActive: true,
             selective: false,
         });

@@ -654,13 +654,15 @@ export async function requestChatDataMain(
             db.ollamaRequestFormat === LLMFormat.Anthropic);
     targ.formated = reformater(targ.formated, targ.modelInfo, db, { preserveLeadingSystemMessages: claudeMessages });
 
+    // OpenAI adapters check the caller's turn before any end rule or role merge can hide a media-only send.
     switch (format) {
         case LLMFormat.OpenAICompatible:
         case LLMFormat.Mistral:
         case LLMFormat.NanoGPT:
-            return requestOpenAI(targ);
+            return requestOpenAI(targ, arg.formated);
+        case LLMFormat.OpenAIResponseAPI:
         case LLMFormat.NanoGPTResponses:
-            return requestOpenAIResponseAPI(targ);
+            return requestOpenAIResponseAPI(targ, arg.formated);
         case LLMFormat.NanoGPTMessages:
             return requestClaude(targ);
         case LLMFormat.NanoGPTLegacy:
@@ -681,15 +683,13 @@ export async function requestChatDataMain(
         case LLMFormat.NovelList:
             return requestNovelList(targ);
         case LLMFormat.Ollama:
-            return requestOllama(targ);
+            return requestOllama(targ, arg.formated);
         case LLMFormat.Anthropic:
         case LLMFormat.AnthropicLegacy:
         case LLMFormat.AWSBedrockClaude:
             return requestClaude(targ);
         case LLMFormat.Horde:
             return requestHorde(targ);
-        case LLMFormat.OpenAIResponseAPI:
-            return requestOpenAIResponseAPI(targ);
         case LLMFormat.Echo:
             return requestEcho(targ);
         case LLMFormat.WebLLM:
@@ -1477,7 +1477,10 @@ async function requestNovelList(arg: RequestDataArgumentExtended): Promise<reque
     };
 }
 
-async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestDataResponse> {
+async function requestOllama(
+    arg: RequestDataArgumentExtended,
+    sourcePrompt: OpenAIChat[],
+): Promise<requestDataResponse> {
     const formated = arg.formated;
     const db = arg.ctx.db;
     const isCloud = arg.aiModel === "ollama-cloud";
@@ -1498,14 +1501,14 @@ async function requestOllama(arg: RequestDataArgumentExtended): Promise<requestD
         arg.customURL = "https://ollama.com/v1/chat/completions";
         arg.key ??= defaultCredentialKey(arg.aiModel, db.ollamaApiKey);
         arg.modelInfo.internalID = ollamaModel;
-        return requestOpenAI(arg);
+        return requestOpenAI(arg, sourcePrompt);
     }
 
     if (isCloud && requestFormat === LLMFormat.OpenAIResponseAPI) {
         arg.customURL = "https://ollama.com/v1/responses";
         arg.key ??= defaultCredentialKey(arg.aiModel, db.ollamaApiKey);
         arg.modelInfo.internalID = ollamaModel;
-        return requestOpenAIResponseAPI(arg);
+        return requestOpenAIResponseAPI(arg, sourcePrompt);
     }
 
     if (isCloud && requestFormat === LLMFormat.Anthropic) {

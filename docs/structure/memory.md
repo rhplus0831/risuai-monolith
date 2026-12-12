@@ -137,11 +137,11 @@ chunks exactly match the beginning of a newer full row can store `hypaPrefix` an
 that many entries from the nearest newer full row. A branch restores a lost source before trimming cursors. The text
 editor, chat files and compatible database exports expand these prefixes into independent arrays.
 
-SupaMemory strips provider `<Thoughts>` blocks from `subModel` answers before checking or storing a chunk or a
-consolidation. A blank answer, either format refusal, or an exhausted HypaV2 retry returns an error before assembly
-persists memory. See `hypaMemoryV2` for same-window retries after errors and blank answers and `supaMemory` for cursor
-handling. Algorithm errors go through the job's `throwError`. Hanurai's alert raises `SendError` without an inlay error
-message.
+SupaMemory strips provider `<Thoughts>` blocks from `subModel` answers before checking or storing summaries. HypaV2
+removes `<Thoughts>` blocks, tool records and inlay markers from each provider's answer. It retries the same window
+after an error or a reply without visible text. A blank SupaMemory answer, either format refusal, or an exhausted HypaV2
+retry returns an error before assembly persists memory. Algorithm errors go through the job's `throwError`. Hanurai's
+alert raises `SendError` without an inlay error message.
 
 ### HypaV3 parts
 
@@ -294,9 +294,10 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
 - Job and task writes merge against the stored chat. The HypaV2 merge uses chunk identity. SupaMemory gives priority to
   the job's returned summary and cursor, falling back to stored fields. Jobs remove orphaned V3 summaries unless
   `preserveOrphanedMemory` is on. Tasks prepare without cleanup.
-- With `preserveOrphanedMemory`, HypaV3 keeps the original summary and its message ids. The cursor resumes after the
-  last surviving source across those summaries, or at the start of history if none survive. Only the stored chat can
-  establish deletion. A shorter task input missing an eligible boundary still goes stale.
+- HypaV3 resumes after the furthest covered message in transcript order, including after nonadjacent merges. The modal
+  uses this order to show the next summarization target. With `preserveOrphanedMemory`, it keeps each summary and its
+  original ids, resuming at the start of history if no sources survive. Only the stored chat can establish deletion. A
+  shorter task input missing an eligible boundary still goes stale.
 - A checkpoint counts as `committed` only if raw stored `hypaV3Data` keeps the merge. A
   [projection](structured-memory/projection.md#the-tabs-mirror) refusal returns `skipped`. The job reselects from stored
   memory. A task stops saving and reports `writeSkipped`.

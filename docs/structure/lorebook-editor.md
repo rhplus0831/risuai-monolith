@@ -62,7 +62,9 @@
   import checks string content, keys and comment before writing. Missing keys and comments default to empty text.
 - The character, chat and module editors set `bookVersion` 2 when creating entries, including entries inside folders.
   [Page export](structured-memory/pages.md#files), MCP module info and [RisuAccess](mcp.md#risuaccess) also set it on
-  new entries. This preserves literal `<user>`, `<char>` and `@@end` text through export and re-import.
+  new entries. [Character conversion](characters-modules.md#personas-and-conversion) sets it on the module entries
+  generated from the description, greetings and global note replacement to preserve literal `<user>`, `<char>` and
+  `@@end` text through export and re-import. Copied lore keeps its original version.
 - V2/V3 card writers carry each lore entry's `bookVersion` in `extensions.risu_bookVersion`; `convertCharbook` restores
   numeric versions before creation's legacy text migration. Missing or nonnumeric versions retain that migration.
 - Whole-list writes of `localLore` or `loreOverrides` must honor the [lore fence](chat-store.md#whole-chat-writers).

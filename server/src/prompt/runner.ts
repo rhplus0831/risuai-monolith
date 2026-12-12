@@ -432,6 +432,11 @@ async function runSend(
     ) => {
         if (!options?.metadataFlushed) flushChatMetadata(job);
         refreshChat(store, scope);
+        // The sending tab may close before it sees the result. Clear the previous turn's
+        // suggestions in the same commit as the new input or reply.
+        if (ops.some((op) => op.op === "append") && scopeChat(scope)?.suggestMessages?.length) {
+            ops.push({ op: "meta", set: { suggestMessages: [] } });
+        }
         const applied = job.write(
             () => ({
                 chats: [{ characterId, chatId, baseRevision: scope.chatRevision, ops }],

@@ -201,6 +201,7 @@ const isHistoryEntry = shaped<MemoryPageHistoryEntry>({
     id: isText,
     heading: nullable(isText),
     before: nullable(shaped<MemoryHistorySnapshot>({ ...contentChecks, ...markChecks })),
+    placePageIdBefore: optional(nullable((value) => typeof value === "string" && value.trim() !== "")),
     entryId: optional(isText),
     entryBefore: optional(nullable(isEntrySnapshot)),
     relationshipId: optional(isText),
@@ -237,6 +238,12 @@ const isPage: Check = (value) => {
     if (!isPageShape(value)) return false;
     const page = value as MemoryPage;
     if (page.type !== "scene" && page.placePageId !== undefined) return false;
+    if (
+        page.history.some(
+            (entry) => entry.placePageIdBefore !== undefined && (page.type !== "scene" || entry.heading !== "place"),
+        )
+    )
+        return false;
     if (!PAGE_SLOT_SCHEMAS[page.type].hasRelationships && page.relationships !== undefined) return false;
     if (allowedEntrySlots(page.type).length === 0 && page.entries !== undefined) return false;
     if (!page.history.every((entry) => !entry.entryBefore || isPageEntrySlot(page.type, entry.entryBefore.slot)))

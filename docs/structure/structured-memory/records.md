@@ -238,8 +238,11 @@ counts bound text that holds headings, fences or `---`.
   legacy headings on non-character typed pages restorable.
 - `MemoryPage.relationships` holds optional per-target relationship entries (`MemoryRelationship`) on character pages
   instead of a legacy `"relationships"` section; `MemoryPageHistoryEntry.relationshipId` and `relationshipBefore` track
-  per-relationship changes independently in history and revert. `MemoryPage.placePageId` links a `scene` page to a
-  location page.
+  per-relationship changes independently in history and revert.
+- `MemoryPage.placePageId` links a `scene` page to a location. A change to the place text or link stores the prior link
+  in `MemoryPageHistoryEntry.placePageIdBefore`. Revert, branch and confirmed tail deletion restore both together. A
+  null link or an older snapshot without a link clears it. Merging locations redirects these snapshots. A manual link
+  edit blocks reverting an older writer move.
 - `prunePageHistory` retains up to `pageHistoryEntries` (80) entries while protecting `pageHistoryMinPerTarget` (2)
   newest entries plus `merge`/`split` blockers per target. When pruning removes the next change for a retained blocker,
   `afterText` saves that change's previous text (or `null` for absence) for the diff. Without this field, the panel

@@ -709,9 +709,12 @@ function threadItems(
 function pageKnowledge(
     page: MemoryPage,
     reading: PageReading,
+    onStage: boolean,
     best: ReadonlyMap<string, number> | null,
 ): PageKnowledge[] {
     const similarity = (fact: MemoryFact) => best?.get(factVectorText(fact, reading.titles)) ?? 0;
+    const onStageHolder = (fact: MemoryFact) =>
+        onStage ? fact.holders.find(({ pageId }) => pageId === page.id) : undefined;
     return reading.facts
         .filter((fact) => {
             if (page.type === "scene") {
@@ -725,8 +728,9 @@ function pageKnowledge(
                         (!reading.cast.has(fact.subjectPageId) && subjectPage?.contextMode !== "never"))
                 );
             }
-            const held = fact.holders.some(({ pageId }) => pageId === page.id);
-            return held ? reading.stage.has(page.id) : fact.visibility === "common" && fact.subjectPageId === page.id;
+            return (
+                (fact.visibility === "common" && fact.subjectPageId === page.id) || onStageHolder(fact) !== undefined
+            );
         })
         .toSorted(
             (a, b) =>
@@ -738,7 +742,7 @@ function pageKnowledge(
         .slice(0, RETRIEVAL_LIMITS.knowledgePerPage)
         .map((fact) => ({
             fact: fact.fact,
-            stance: fact.holders.find(({ pageId }) => pageId === page.id)?.stance ?? "common",
+            stance: onStageHolder(fact)?.stance ?? "common",
             ...(fact.visibility === "secret"
                 ? {
                       privateTo: [
@@ -1031,7 +1035,7 @@ function shownLine(
         ...(entry.disputed ? { disputed: true } : {}),
     }));
     const onStage = reading.stage.has(page.id);
-    const knowledge = pageKnowledge(page, reading, best);
+    const knowledge = pageKnowledge(page, reading, onStage, best);
     const unaware = onStage && page.type === "character" ? unawareFacts(page, reading, best) : [];
     return present.length +
         sections.length +

@@ -14,6 +14,7 @@ import {
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore, type ResourceStore } from "../data/resourceStore.ts";
+import { createGenerationRunner } from "../jobs/commandRunner.ts";
 import type { RunningJob } from "../jobs/generationJobs.ts";
 import { createGenerationLock, type MessageGuard } from "../jobs/generationLock.ts";
 import { flushChatMetadata, loadJobScope, refreshChat, scopeChat } from "../jobs/jobScope.ts";
@@ -88,6 +89,7 @@ function setup(
         rerollHistoryMessageId?: string;
         jobId?: string;
         hooks?: GenerationHooks;
+        buttonHandlers?: string[];
     } = {},
 ) {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-lua-fences-"));
@@ -115,6 +117,11 @@ function setup(
                 name: "C",
                 firstMessage: "hello",
                 globalLore: options.lore ?? [],
+                triggerscript: options.buttonHandlers?.map((body) => ({
+                    type: "manual",
+                    conditions: [],
+                    effect: [{ type: "triggerlua", code: `onButtonClick = async(function(id) ${body} end)` }],
+                })),
                 ...(options.image ? { image: options.image } : {}),
             },
         },
@@ -819,17 +826,19 @@ describe("Lua and command history during a reroll", () => {
 });
 
 describe("the bindings' fences", () => {
+    const pool = createScriptWorkerPool({
+        rootDir: path.resolve(import.meta.dirname, "../../.."),
+        size: 1,
+        maxSize: 1,
+        ...UNHURRIED_SCRIPT_WORKERS,
+    });
+    afterAll(() => pool.dispose());
+
     it("stops an unfinished host call on normal Lua return without failing the next handler", async () => {
-        const { bindings, deps, callbacks } = setup({ image: "assets/pic.png", inlay: true });
+        const { bindings, callbacks } = setup({ image: "assets/pic.png", inlay: true });
         const check = gate<boolean>();
         stat.impl = () => check.wait();
         const image = vi.spyOn(bindings.host.async!, "getCharacterImageMain");
-        const pool = createScriptWorkerPool({
-            rootDir: deps.rootDir,
-            size: 1,
-            maxSize: 1,
-            ...UNHURRIED_SCRIPT_WORKERS,
-        });
         const run = (body: string) =>
             pool.runLua(
                 { mode: "onButtonClick", code: `function onButtonClick(id) ${body} end` },
@@ -848,9 +857,52 @@ describe("the bindings' fences", () => {
             expect((await run("return getChatLength(id)")).res).toBe(1);
         } finally {
             check.release(false);
-            await pool.dispose();
         }
     });
+
+    it.each([false, true])(
+        "isolates a delayed count after a button handler error while honoring job cancellation (cancel=%s)",
+        async (cancel) => {
+            const { deps, job, jobController, tokens, chat } = setup({
+                buttonHandlers: [
+                    'getTokens(id, "intro") error("no selection")',
+                    'local n = getTokens(id, "next"):await() setChatVar(id, "count", tostring(n))',
+                ],
+            });
+            // Finish the first count only when the second handler has started its own.
+            const count = vi.spyOn(deps.tokens, "count").mockImplementation(async (text) => {
+                if (text === "intro") return tokens.wait();
+                if (cancel) jobController.abort();
+                tokens.release(2);
+                return 3;
+            });
+            const run = createGenerationRunner({
+                store: deps.store,
+                kinds: deps.kinds,
+                rootDir: deps.rootDir,
+                savePath: deps.savePath,
+                llm: deps.llm,
+                tokens: deps.tokens,
+                lock: createGenerationLock(),
+                scriptWorkers: pool,
+                embeddings: {} as never,
+                transformers: {} as never,
+            });
+            const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+            try {
+                if (cancel) await expect(run(job)).rejects.toThrow("request aborted");
+                else await run(job);
+                expect(logged).toHaveBeenCalledWith("[Lua]", expect.stringContaining("no selection"));
+                expect(count.mock.calls.map(([text]) => text)).toEqual(["intro", "next"]);
+                expect(job.signal.aborted).toBe(cancel);
+                expect(chat().scriptstate?.$count).toBe(cancel ? undefined : "3");
+            } finally {
+                tokens.release(2);
+                count.mockRestore();
+                logged.mockRestore();
+            }
+        },
+    );
 
     it("skips patchMessage on a message owned by a generation and permits it after release", () => {
         const lock = createGenerationLock();

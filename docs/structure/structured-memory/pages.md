@@ -94,13 +94,21 @@ addition past `sectionsPerPage`, `entriesPerPage` or `relationshipsPerPage` stop
 
 Entry merges preserve evidence and marks and leave `entryId`/`entryBefore` history. Page links to the source remap on
 every live page. Self-links on the target clear. The merge also updates `entryBefore.targetPageId` snapshots on the
-target and other live pages so a later revert cannot reconnect an entry to the trashed source.
+target and other live pages so a later revert cannot reconnect an entry to the trashed source. On linked pages it
+redirects `relationshipBefore` snapshots too, including deleted standings. A branch restores the earlier standing
+against the surviving page. For older merges, `redirectedHistory` in `inherit.ts` follows a merge marker only when the
+same relationship's next snapshot or live row identifies its new target without a gap.
 
 Entries and relationships follow the same conflict rules, including relationships on other pages that now point to the
 same target. A sole locked or user-corrected side wins a text conflict and retains its lock setting. If both or neither
 side is protected, the join keeps both texts as disputed and unlocks the result. Equal texts retain either side's lock.
 On a linked page, each redirected relationship gets a `merge` history entry. A join records both original relationship
 ids so older reverts cannot undo the join on either side. Unrelated relationships keep their own revert history.
+
+When only one entry is locked or user-corrected, its page and thread links stay with its text, even if both texts match
+or a link is absent. A moved relationship or entry keeps its id unless the destination already uses it. In that case the
+moved row and its merge history use a new id, so both rows remain independently editable after restoring and merging a
+source again.
 
 Split can move all entries of any typed page's entry slot and must leave at least one section, relationship group, or
 entry slot on the original page. The editor exposes these slots alongside prose headings.

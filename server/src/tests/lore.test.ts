@@ -518,6 +518,26 @@ describe("activation and the result", () => {
         const result = await run([lore("hidden", "secret", "h")], [user("{{// secret}} and {{comment: secret}} only")]);
         expect(sources(result)).toEqual([]);
     });
+
+    it.each(["comment::", "comment:", "//", " comment ::", "CoM_ment-:"])(
+        "skips nested calls through the end of a {{%s}} comment",
+        async (prefix) => {
+            const data = `Morning. {{${prefix}Do not tell {{user}} about\nHidden Vale yet.}} At the gate.`;
+            const result = await run(
+                [lore("hidden", "Hidden Vale", "valley"), lore("visible", "gate", "gate")],
+                [char(data)],
+            );
+            expect(sources(result)).toEqual(["visible"]);
+            expect(result.matchLog.map(({ prompt }) => prompt)).toEqual(["\x01{{bot}}:morning.  at the gate.\x01"]);
+            expect(sources(await run([regex("raw", "/Hidden Vale/")], [char(data)]))).toEqual(["raw"]);
+        },
+    );
+
+    it("keeps an unfinished comment searchable while skipping complete nested comments", async () => {
+        const reply = char("{{comment::Hidden Vale awaits {{user}} {{comment::at the gate}}");
+        const entries = [lore("vale", "Hidden Vale", "valley"), lore("hidden", "gate", "gate")];
+        expect(sources(await run(entries, [reply]))).toEqual(["vale"]);
+    });
 });
 
 describe("the scan depth", () => {

@@ -126,16 +126,19 @@ function removeToolCallRecords(text: string): string {
 }
 
 /**
- * The length of an answer for the minimum: its Unicode code points after the parts that are not the visible answer
- * are taken out of a copy, in this order: `<Thoughts>` blocks, `<tool_call>` records, and inlay markers
- * (`{{inlay::…}}`, `{{inlayed::…}}`, `{{inlayeddata::…}}`: a thought signature, an image), and the rest is trimmed.
+ * The text used for minimum response length and HypaV2 summaries. Remove `<Thoughts>` blocks, `<tool_call>`
+ * records and inlay markers (`{{inlay::…}}`, `{{inlayed::…}}`, `{{inlayeddata::…}}`) in that order.
  * The answer may already be escaped (`risuEscape`), so a marker is recognized in both spellings; the text is not
  * unescaped as a whole, which would turn other private-use characters into longer text. An answer that is only an
  * image therefore measures 0.
  */
+export function visibleResponseText(text: string): string {
+    return removeToolCallRecords(removeThoughtsBlocks(text)).replace(INLAY_MARKER, "");
+}
+
+/** The visible answer's length in Unicode code points after trimming. */
 export function measureResponseLength(text: string): number {
-    const visible = removeToolCallRecords(removeThoughtsBlocks(text)).replace(INLAY_MARKER, "").trim();
-    return [...visible].length;
+    return [...visibleResponseText(text).trim()].length;
 }
 
 /**

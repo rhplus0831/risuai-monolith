@@ -348,6 +348,15 @@ describe("the command executor", () => {
         expect(await s.run("/trigger greet | /getvar key=old")).toBe("old");
     });
 
+    it("skips blank resolved /trigger names and continues the pipeline", async () => {
+        const s = setup();
+        expect(await s.run("/trigger Setup | /trigger {{pipe}} | /pass [{{slot}}]")).toBe("[]");
+        s.state.answer = async () => "  ";
+        expect(await s.run("/input Choose a trigger | /trigger")).toBeUndefined();
+        expect(await s.run('/pass " Next " | /trigger')).toBeUndefined();
+        expect(s.manualRuns).toEqual(["Setup", " Next "]);
+    });
+
     it("keeps /test_lorebook output on the debug channel while returning and displaying the activation", async () => {
         const s = setup({
             globalLore: [

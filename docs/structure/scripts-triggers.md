@@ -24,7 +24,7 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `server/src/lua/runtime.ts`: the Lua engine in a worker (`createLuaRuntime`, `LUA_PRELUDE`, `declareBuiltins`,
   including `request` and `logMain`). Check `installValueGuard` and `installHook` when upgrading wasmoon.
   `server/src/lua/bindings.ts`: a job's Lua and trigger host functions (`createLuaBindings`, `LuaJobFatalError`).
-  `server/src/lua/runEnded.ts`: `LuaRunEndedError` tells host calls and their model requests that Lua returned.
+  `server/src/lua/runEnded.ts`: `LuaRunEndedError` tells host calls and their model requests that the handler ended.
   `server/src/lua/egress.ts` owns `request` admission, address pinning and limits (`serverLuaRequest`,
   `validateEgressUrl`).
 - `server/src/prompt/scripts.ts`: job and transform adapters for the script worker (`runScriptTail`,
@@ -103,8 +103,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   `withChatReadView`), dispatching to the character's Lua scripts and then the modules' under one job budget.
   `runManualTrigger` runs `createTriggerRuntime` on a working chat copy. See the runner comments for handler failure,
   load failure and stop behavior.
-- When Lua returns successfully, the pool cancels unfinished host calls with `LuaRunEndedError`. The bindings stop their
-  continuations without ending the job. An explicit abort still ends the job.
+- When Lua returns or a handler raises a recoverable dispatch error, the pool cancels that handler's unfinished host
+  calls with `LuaRunEndedError`. Later handlers can still run. An explicit abort or timeout still ends the job.
 - `risu-id` travels in `context.triggerId` for the job's `{{trigger_id}}`. The row sets the browser's
   `CurrentTriggerIdStore` in `onStart` for display and defers clearing it for 100 ms after the follow. The owner token
   keeps an older job's cleanup from clearing a newer trigger's value (`handleButtonTriggerWithin`).
@@ -135,7 +135,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `createTriggerRuntime` caps each variable string (including local and temporary values) and each written lore text
   field at 10,000,000 UTF-16 code units. Array growth and literal splits allow 100,000 entries. The runtime checks the
   size of lore slot substitutions before expansion. In `v2ModifyLorebookByIndex`, `{{slot}}` inserts the stored name,
-  key or content literally. Exceeding a limit throws `TriggerEffectLimitError` and preserves earlier writes.
+  key or content literally. The order slot keeps zero and defaults to 100 only for a missing order. Exceeding a limit
+  throws `TriggerEffectLimitError` and preserves earlier writes.
 - `runOnCopy` snapshots the live chat as a detached baseline. `triggerChatCopy` gives the trigger its own chat object
   and message list. Native effects and Lua setters replace changed rows and nested metadata so `applyTriggerChat` can
   skip shared values and compare only replacements. A new message id applies only to its occurrence in the write.
@@ -220,8 +221,9 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   owner/list replacement or editor destruction.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
   `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
-- `isRunTriggerTarget` requires a nonblank name for `v2RunTrigger` Save and dispatch. Named calls match exactly. Index
-  fields also require a nonblank entry on Save. Explicit zero, variable names and CBS expressions stay intact.
+- `isRunTriggerTarget` requires nonblank names for `v2RunTrigger` Save and dispatch and for `/trigger` after pipe and
+  CBS expansion. Names match exactly. Save requires nonblank indexes and accepts zero, variable names and CBS
+  expressions.
 - Regex deletion captures owner and row identity before confirmation and resolves that row again before removal;
   `RegexList.svelte` imports call `importRegex([])`, abort on cancel or changed owner/`recordValueIdentity`, and append
   to the current list.

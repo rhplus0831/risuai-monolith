@@ -450,7 +450,7 @@ describe("the provider callback", () => {
         const events: GenerationChannelEvent[] = [];
         const frames: string[] = [];
         const chunks: string[] = [];
-        const delivery = { dropChunks: false };
+        const delivery = { dropChunks: false, disconnected: false };
         const hub = createChannelHub({ now: () => 1_000 });
         const link = hub.open({
             jobId: "J",
@@ -459,7 +459,7 @@ describe("the provider callback", () => {
             targets,
             hooks: await channel.registeredHooks(),
             hydrate: () => [],
-            ownerAttached: () => true,
+            ownerAttached: () => !delivery.disconnected,
             send: (event) => {
                 events.push(JSON.parse(JSON.stringify(event)));
                 return true;
@@ -469,6 +469,7 @@ describe("the provider callback", () => {
             send(message: Parameters<ChannelTransport["send"]>[0]) {
                 const frame = JSON.stringify(message);
                 frames.push(frame);
+                if (delivery.disconnected) return false;
                 if (!delivery.dropChunks || message.type !== "chunk") link.handleMessage(JSON.parse(frame));
                 return true;
             },
@@ -586,16 +587,18 @@ describe("the provider callback", () => {
         channel.endJobChannel("J");
     });
 
-    it("replays a finished stream's retained snapshot before its cached answer so the server can complete", async () => {
+    it.each(["chunk loss", "detach"])("replays a finished stream before its answer after %s", async (loss) => {
+        const jobs = await import("./generationJobs");
         const text = source<string>();
         const run = vi.fn(async () => ({ success: true, content: text.stream }));
         hooks.providers.set("p", run);
         const h = await providerRoundTrip();
-        channel.handleChannelEvent("J", h.event, h.connect());
+        jobs.applyGenerationEvent("J", targets.chatRef, h.event, h.connect());
         await pump(0);
         text.push("Hello");
         await pump(50);
-        h.delivery.dropChunks = true;
+        h.delivery.dropChunks = loss === "chunk loss";
+        h.delivery.disconnected = loss === "detach";
         text.push(" world");
         text.close();
         await pump(0);
@@ -607,23 +610,57 @@ describe("the provider callback", () => {
         expect(settled).toBe(false);
         expect(h.chunks).toEqual(["", "Hello"]);
         expect(text.stream.locked).toBe(false);
-        expect(h.events.at(-1)).toEqual({ type: "chunkResync", epoch: EPOCH, id: h.event.id });
+        if (h.delivery.disconnected) {
+            // Both the last chunk and the answer failed to leave the tab before the follow gave up.
+            jobs.detachGenerationJob("J");
+            await pump(0);
+        } else {
+            // The answer arrived but the resync request was lost.
+            expect(h.events.at(-1)).toEqual({ type: "chunkResync", epoch: EPOCH, id: h.event.id });
+        }
 
-        // The resync request was lost too. Reattachment must repair the finished stream before replaying success.
+        h.delivery.disconnected = false;
         h.delivery.dropChunks = false;
         h.link.handleAttach();
         const replay = h.events.at(-1)!;
         expect(replay).toMatchObject({ type: "callback", id: h.event.id, replay: true, chunks: "append" });
         h.frames.length = 0;
-        channel.handleChannelEvent("J", replay, h.connect());
+        jobs.applyGenerationEvent("J", targets.chatRef, replay, h.connect());
+        await pump(0);
         expect(h.frames.map((frame) => JSON.parse(frame))).toEqual([
             { type: "chunk", id: h.event.id, seq: 3, text: "Hello world" },
             { type: "answer", id: h.event.id, outcome: "answered", value: { success: true, streamed: true, seq: 3 } },
         ]);
         expect(await h.pending).toEqual({ outcome: "answered", value: { success: true, streamed: true, seq: 3 } });
         expect(h.chunks).toEqual(["", "Hello", "Hello world"]);
+        // Once the job ends, even a late replay must send neither the text nor the answer.
+        h.frames.length = 0;
+        jobs.applyGenerationEvent("J", targets.chatRef, { type: "done", epoch: EPOCH, revision: null });
+        jobs.applyGenerationEvent("J", targets.chatRef, replay, h.connect());
+        await pump(0);
+        expect(h.frames).toEqual([]);
         expect(run).toHaveBeenCalledTimes(1);
-        channel.endJobChannel("J");
+    });
+
+    it("drops the detached stream's snapshot when the next callback arrives for another job", async () => {
+        const text = source<string>();
+        hooks.providers.set("p", async () => ({ success: true, content: text.stream }));
+        send({ ...provider("prior"), chunks: "append" });
+        await pump(0);
+        text.push("Done");
+        text.close();
+        await pump(0);
+        channel.endJobChannel("J", "detach");
+
+        const resync = { type: "chunkResync", epoch: EPOCH, id: "prior" } as const;
+        const reconnected = transport();
+        send(resync, "J", reconnected);
+        expect(reconnected.answers).toEqual([{ type: "chunk", id: "prior", seq: 2, text: "Done" }]);
+
+        send({ ...callback("next"), jobId: "K" }, "K");
+        await pump(0);
+        send(resync, "J", reconnected);
+        expect(reconnected.answers).toHaveLength(1);
     });
 
     it("calls the provider with the server's argument, the job's targets, and an abort signal; a text answers `{ success, content }`, no answer `{ none: true }`; a throw, a text over the cap, and an unloaded provider are hook failures", async () => {

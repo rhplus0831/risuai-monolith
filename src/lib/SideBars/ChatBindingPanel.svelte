@@ -41,15 +41,12 @@
      * list entry only, so it works for a chat that is not loaded; a chat that is not a member shows
      * nothing.
      *
-     * When the chat's owner is a character with stored version snapshots (`versions`), a "Character
-     * version" row shows which card the chat uses: the latest (the head), a snapshot by label, or
-     * deleted when its pin names a snapshot that is gone. The row opens an inline picker; switching
-     * holds the chat's pin throughout and loads the chat only when the tab does not hold it, keeps
-     * the greeting the chat showed by its text
-     * (`transitionGreetingIndex`; a gone snapshot's card is unknown, so the stored index stays), and
-     * removes lore overrides the target card has no entry for only after a confirmation. It writes the
-     * pin, the greeting index, and the pruned overrides in one `setChatMeta`, and writes nothing when
-     * the chat's pin changed, the chat went to the trash, or the overrides changed meanwhile.
+     * The Character version row shows Latest, a stored version's label, or Deleted. A pinned chat
+     * can still switch back to Latest after the owner loses its last snapshot. The inline picker
+     * holds the chat throughout, loading it only if needed. It keeps the greeting by text through
+     * `transitionGreetingIndex` or keeps the stored index if the previous snapshot is gone.
+     * It confirms any orphaned lore overrides before pruning and rechecks the destination, pin,
+     * trash status and affected overrides before writing all changes in one `setChatMeta`.
      */
     let { chatRef }: Props = $props();
     const ids = $derived(chatBindingIds(chatRef));
@@ -162,34 +159,29 @@
                     return;
                 }
             }
-            let snapshotCard: GreetingLoreCard | null = null;
-            if (targetId !== null) {
-                let record: Awaited<ReturnType<typeof loadCharacterVersion>>;
+            const readSnapshot = async (id: string) => {
                 try {
-                    record = await loadCharacterVersion(targetId);
+                    const record = await loadCharacterVersion(id);
+                    if (record?.characterId === ref.chaId) return record.card;
+                    alertError(versionStrings.versionDeleted);
                 } catch (error) {
                     console.error("[CharacterVersions]", error);
                     alertError(versionStrings.loadFailed);
-                    return;
                 }
-                const head = ownerOf(ref.chaId);
-                if (
-                    !record ||
-                    record.characterId !== ref.chaId ||
-                    !head?.versions?.some((version) => version.id === targetId)
-                ) {
-                    alertError(versionStrings.versionDeleted);
-                    return;
-                }
-                snapshotCard = record.card;
-            }
+                return null;
+            };
 
             /** The write as the chat and its owner are now; null when the switch must stop. */
-            const plan = () => {
+            const plan = (snapshotCard: GreetingLoreCard | null) => {
+                if (targetId !== null && !snapshotCard) return null;
                 const chat = findChat(ref);
                 const entry = chatEntry(ref);
                 const head = ownerOf(ref.chaId);
                 if (!chat || !entry || entry.trashedAt !== undefined || !head || chatVersionPin(ref) !== previous) {
+                    return null;
+                }
+                if (targetId !== null && !head.versions?.some((version) => version.id === targetId)) {
+                    alertError(versionStrings.versionDeleted);
                     return null;
                 }
                 const from = previous === undefined ? head : source;
@@ -200,7 +192,7 @@
                 return { chat, to, fmIndex, overrides, orphans };
             };
 
-            let next = plan();
+            let next = plan(targetId === null ? null : await readSnapshot(targetId));
             if (!next) return;
             if (next.orphans.length > 0) {
                 const named = orphanedOverrideEntries(next.to.globalLore ?? [], next.overrides);
@@ -212,7 +204,8 @@
                     versionStrings.switchQuestion,
                 ].join("\n");
                 if (!(await alertConfirm(asked))) return;
-                next = plan();
+                // A deletion can reach the snapshot cache before the updated owner arrives.
+                next = plan(targetId === null ? null : await readSnapshot(targetId));
                 if (!next) return;
                 if (next.orphans.some((override) => !confirmed.has(overrideKey(override)))) {
                     alertError(versionStrings.switchChanged);
@@ -281,7 +274,7 @@
                 <ChevronRightIcon size={16} class="shrink-0 text-textcolor2" />
             </button>
         {/each}
-        {#if versions.length > 0}
+        {#if versions.length > 0 || pin !== undefined}
             <button
                 class="flex items-center gap-2 p-2 text-left border-t border-darkborderc hover:bg-selected cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                 data-chat-binding-version

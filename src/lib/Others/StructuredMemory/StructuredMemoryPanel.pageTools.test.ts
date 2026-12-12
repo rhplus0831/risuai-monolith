@@ -142,6 +142,7 @@ it("creates a page of the chosen type, a character under one of its fixed slots"
     });
     await open();
     press("[data-memory-new-note]");
+    expect(document.activeElement).toBe(query("[data-memory-new-note-type]"));
     const types = [...target.querySelectorAll<HTMLOptionElement>("[data-memory-new-note-type] option")];
     expect(types.map(({ value }) => value)).toEqual(["character", "location", "faction", "item", "concept", "note"]);
     changeSelect("[data-memory-new-note-type]", "item");

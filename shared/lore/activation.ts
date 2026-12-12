@@ -1,4 +1,5 @@
 import { CCardLib } from "@risuai/ccardlib";
+import { plainMatchText } from "../cbs/comments.ts";
 import type { Chat, Message, character, groupChat, loreBook } from "../database.ts";
 import { eligibleHistory } from "../eligibleHistory.ts";
 import type { DeepReadonly } from "../readonly.ts";
@@ -177,13 +178,6 @@ type ScanRow = {
     regex?: Map<string, boolean | null>;
 };
 
-function plainText(text: string): string {
-    return text
-        .toLocaleLowerCase()
-        .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
-        .replace(/\{\{comment:([\s\S]*?)\}\}/g, "");
-}
-
 /**
  * Whether `arg.keys` match the last `searchDepth` of `messages` and, unless `dontSearchWhenRecursive`,
  * `recursivePrompt`. A plain key matches lower-cased text without `{{//...}}` and `{{comment:...}}`,
@@ -283,14 +277,14 @@ function searchRows(
     let allMatched = arg.all ?? false;
     for (let i = start; i < end; i++) {
         const row = rows[i];
-        const data = (row.plainData ??= plainText(row.data));
+        const data = (row.plainData ??= plainMatchText(row.data));
         const haystack = arg.fullWordMatching
             ? (row.words ??= new Set(data.split(" ")))
             : (row.compact ??= data.replace(/ /g, ""));
         for (let k = 0; k < keys.length; k++) {
             const matched = typeof haystack === "string" ? haystack.includes(needles[k]) : haystack.has(needles[k]);
             if (matched) {
-                row.plainPrompt ??= row.prompt === row.data ? data : plainText(row.prompt);
+                row.plainPrompt ??= row.prompt === row.data ? data : plainMatchText(row.prompt);
                 log(i, keys[k], row.plainPrompt);
                 if (!arg.all) {
                     return true;

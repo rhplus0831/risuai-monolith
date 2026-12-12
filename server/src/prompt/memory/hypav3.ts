@@ -473,7 +473,14 @@ export async function prepareHypaV3(
         ? survivingMemos.findLast((memos) => memos.length > 0)
         : lastSummary && [...lastSummary.chatMemos];
     if (lastMemos) {
-        const lastMemo = lastMemos.at(-1);
+        // A merge keeps the earliest row and appends the other rows' memos there. Neither
+        // the last row nor the last memo in a second merge necessarily ends coverage.
+        let lastMemo = lastMemos.at(-1);
+        if (durablePositions) {
+            for (const { chatMemos } of data.summaries) {
+                lastMemo = furthestStoredMemo(chatMemos, durablePositions, lastMemo);
+            }
+        }
         const lastHistoryIndex =
             lastMemos.length > 0 ? chats.findIndex((chat) => isHistoryEntry(chat) && chat.memo === lastMemo) : -1;
         const durableEnd = storedCoverageEnd(chats, lastMemo, durablePositions);
@@ -645,6 +652,26 @@ interface DeferredStep {
     readonly tokenOnly: boolean;
 }
 
+/** Extend a coverage boundary in transcript order, leaving the saved memo order and identity intact. */
+function furthestStoredMemo(
+    memos: Iterable<string>,
+    positions: ReadonlyMap<string, number>,
+    boundary: string | undefined,
+): string | undefined {
+    // The greeting precedes all stored messages. An unresolved tail keeps its existing
+    // prompt lookup or stale-input check unless preservation already filtered it out.
+    let end = boundary === undefined ? -1 : positions.get(boundary);
+    if (end === undefined) return boundary;
+    for (const memo of memos) {
+        const at = positions.get(memo);
+        if (at !== undefined && at > end) {
+            end = at;
+            boundary = memo;
+        }
+    }
+    return boundary;
+}
+
 /** Inclusive stored coverage ends before the next eligible message in durable order. */
 function storedCoverageEnd(
     chats: readonly OpenAIChat[],
@@ -696,8 +723,10 @@ function deferredSteps(
             const at = indexOf.get(memo);
             return at === undefined ? [] : [at];
         });
-        const last = memos.length > 0 ? indexOf.get(memos.at(-1)) : undefined;
-        const durableEnd = storedCoverageEnd(chats, memos.at(-1), durablePositions, durableStart);
+        const tail = memos.at(-1);
+        const boundary = durablePositions ? furthestStoredMemo(memos, durablePositions, tail) : tail;
+        const last = memos.length > 0 ? indexOf.get(boundary) : undefined;
+        const durableEnd = storedCoverageEnd(chats, boundary, durablePositions, durableStart);
         if (durableEnd !== undefined) durableStart = durableEnd;
         const summaryEnd = Math.max(end, durableEnd ?? (last === undefined ? end : last + 1));
         if (steps.length > 0 && summaryEnd <= end) {

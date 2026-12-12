@@ -86,7 +86,7 @@ export function imageTokenModel(
 }
 
 /** These formats send image `detail` through the OpenAI Chat or Responses adapters. */
-function openAIImageAdapter(format: LLMFormat) {
+export function openAIImageAdapter(format: LLMFormat) {
     switch (format) {
         case LLMFormat.OpenAICompatible:
         case LLMFormat.Mistral:

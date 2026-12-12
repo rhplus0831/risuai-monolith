@@ -1,5 +1,6 @@
 import { remapFactsOnMerge } from "./facts.ts";
 import { createHash } from "node:crypto";
+import { plainMatchText } from "../../../../../shared/cbs/comments.ts";
 import { truncateCheckpointText as clampText } from "../../../../../shared/chatCheckpoints.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import {
@@ -226,12 +227,7 @@ export function namesKey(text: string, key: string): boolean {
 }
 
 function normalizeMentionText(text: string): string {
-    return text
-        .toLocaleLowerCase()
-        .replace(/\{\{\/\/([\s\S]*?)\}\}/g, "")
-        .replace(/\{\{comment:([\s\S]*?)\}\}/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
+    return plainMatchText(text).replace(/\s+/g, " ").trim();
 }
 
 /** A repeated page-name search can share the normalized text while exact id searches keep the original. */
@@ -913,6 +909,7 @@ export function changeSection(
         { heading, before: before ? sectionSnapshot(before) : null, kind },
         replacesCorrection || (!sameText && ruleHighlights(stamp, kind, page)),
     );
+    if (page.type === "scene" && heading === "place") entry.placePageIdBefore = page.placePageId ?? null;
     let sections = page.sections.filter((section) => section !== before);
     if (body !== null) {
         const kept = before && (sameText || disputed || kind === "compact") ? before : undefined;
@@ -1136,27 +1133,32 @@ export function revertEntries({ history }: Pick<MemoryPage, "history">): RevertE
 }
 
 /**
- * What a person took back of `heading` and nothing wrote over since: what the `revert` entries at the end
- * of its history hold. A different rewrite frees those texts, because the story may return to a place.
+ * Check the consecutive reverts of this heading. A writer can repeat a rejected move by
+ * supplying just its page id. A different rewrite releases the hold.
  */
-function standingReverts({ history }: MemoryPage, heading: string): Set<string> {
-    const texts = new Set<string>();
-    for (const { kind, before } of history.filter((entry) => entry.heading === heading).toReversed()) {
-        if (kind !== "revert") {
-            break;
-        }
-        if (before) {
-            texts.add(before.body);
-        }
+function repeatsRevertedScene({ history }: MemoryPage, heading: string, body: string, linkOnly?: string): boolean {
+    for (let i = history.length - 1; i >= 0; i--) {
+        const entry = history[i];
+        if (entry.heading !== heading) continue;
+        if (entry.kind !== "revert") break;
+        if (linkOnly ? entry.placePageIdBefore === linkOnly : entry.before?.body === body) return true;
     }
-    return texts;
+    return false;
+}
+
+/** A missing link in old place history cannot identify the previous location. */
+export function withScenePlaceLink(page: MemoryPage, placePageId: string | null | undefined): MemoryPage {
+    if (placePageId) return { ...page, placePageId };
+    const { placePageId: _, ...unlinked } = page;
+    return unlinked;
 }
 
 /**
  * Rewrites the scene from `draft`: each fixed section as a `change` with the old text in the history, so
- * the bounded history keeps old scenes, or a `create` the first time. A blank field, or one that says the
- * same, changes nothing. A locked section is skipped with a warning and the others go on, and so is a
- * field that says again what a person took back (`standingReverts`), with `lockedSection` or
+ * the bounded history keeps old scenes, or a `create` the first time. Blank and unchanged text stays.
+ * A changed place link shares its section's history, even if only the link changes.
+ * A locked section is skipped with a warning and the others go on, and so is a
+ * field that says again what a person took back (`repeatsRevertedScene`), with `lockedSection` or
  * `revertedScene` respectively. A different rewrite releases that heading's revert hold. A blank or
  * fully unresolved list of participants keeps the attendance, which has no history entry: each event's
  * participants record it. `scene` must be the commit's latest version of the page.
@@ -1169,15 +1171,14 @@ export function rewriteScene(
 ): Warning[] {
     const warnings: Warning[] = [];
     let page = scene;
-    if (draft.placePageId && draft.placePageId !== page.placePageId) {
-        page = { ...page, placePageId: draft.placePageId };
-        putPage(changes, page);
-    }
     for (const heading of SCENE_SECTIONS) {
         let body = draft[heading];
         const section = page.sections.find((entry) => entry.heading === heading);
+        let linkOnly: string | undefined;
         if (body.trim() === "" || body === section?.body) {
-            continue;
+            if (heading !== "place" || !draft.placePageId || draft.placePageId === page.placePageId) continue;
+            linkOnly = draft.placePageId;
+            body = section?.body ?? "";
         }
         if (section?.locked) {
             warnings.push(sectionWarning("lockedSection", page, heading));
@@ -1194,16 +1195,14 @@ export function rewriteScene(
             });
             body = bounded;
         }
-        if (standingReverts(page, heading).has(body)) {
+        if (repeatsRevertedScene(page, heading, body, linkOnly)) {
             warnings.push(sectionWarning("revertedScene", page, heading));
             continue;
         }
-        changeSection(changes, page, { heading, body, kind: section ? "change" : "create" }, stamp);
+        changeSection(changes, page, { heading, body: body || null, kind: section ? "change" : "create" }, stamp);
         page = changes.get(page.id)!.page;
-        if (heading === "place" && body !== section?.body && !draft.placePageId && page.placePageId !== undefined) {
-            // A new unnamed place must not keep the previous location's link.
-            const { placePageId: _, ...rest } = page;
-            page = rest;
+        if (heading === "place" && draft.placePageId !== page.placePageId) {
+            page = withScenePlaceLink(page, draft.placePageId);
             putPage(changes, page);
         }
     }
@@ -1542,6 +1541,10 @@ export function revertChange(
         highlighted: false,
         at: now,
     };
+    if (page.type === "scene" && heading === "place") {
+        entry.placePageIdBefore = page.placePageId ?? null;
+        page = withScenePlaceLink(page, group[0].placePageIdBefore);
+    }
     const history = page.history.map((stored) =>
         group.includes(stored) ? { ...stored, revertedBy: "user" as const } : stored,
     );
@@ -1740,6 +1743,12 @@ function remappedEvent(event: MemoryEvent, from: string, to: string): MemoryEven
             ...item,
             ...(item.pageId === from ? { pageId: one(item.pageId) } : {}),
             ...(item.subjectPageId === from ? { subjectPageId: one(item.subjectPageId) } : {}),
+            // A distinct knower takes precedence over belief when the two holders merge.
+            ...(item.stance === "believes" &&
+            Array.isArray(item.knowers) &&
+            ((item.pageId === from && item.knowers.includes(to)) || (item.pageId === to && item.knowers.includes(from)))
+                ? { stance: "knows" as const }
+                : {}),
             ...(Array.isArray(item.knowers) ? { knowers: list(item.knowers) } : {}),
         }));
     }
@@ -1914,8 +1923,12 @@ function joinedEntry(target: MemoryPageEntry, source: MemoryPageEntry, at: numbe
     const targetProtected = target.locked || !!target.userCorrected;
     const sourceProtected = source.locked || !!source.userCorrected;
     const equal = target.text === source.text;
-    const protectedSide =
-        !equal && targetProtected !== sourceProtected ? (targetProtected ? target : source) : undefined;
+    const protectedSide = targetProtected !== sourceProtected ? (targetProtected ? target : source) : undefined;
+    // A protected entry owns its links even when the words match or the person cleared a link.
+    const { targetPageId, targetThreadId } = protectedSide ?? {
+        targetPageId: target.targetPageId ?? source.targetPageId,
+        targetThreadId: target.targetThreadId ?? source.targetThreadId,
+    };
     const text = equal ? target.text : (protectedSide?.text ?? `${target.text}\n[disputed] ${source.text}`);
     if (text.length > LIMITS.sectionBodyChars) {
         throw new MemoryPageToolRefusal(
@@ -1926,17 +1939,13 @@ function joinedEntry(target: MemoryPageEntry, source: MemoryPageEntry, at: numbe
     const [older, newer] = target.updatedAt <= source.updatedAt ? [target, source] : [source, target];
     const marks = SNAPSHOT_MARKS.filter((mark) => mark !== "userCorrected" && mark !== "disputed");
     const userCorrected = protectedSide ? protectedSide.userCorrected : target.userCorrected || source.userCorrected;
-    const disputed = !protectedSide && (!equal || target.disputed || source.disputed);
+    const disputed = equal ? target.disputed || source.disputed : !protectedSide;
     return {
         id: target.id,
         slot: target.slot,
         label: target.label,
-        ...((target.targetPageId ?? source.targetPageId)
-            ? { targetPageId: target.targetPageId ?? source.targetPageId }
-            : {}),
-        ...((target.targetThreadId ?? source.targetThreadId)
-            ? { targetThreadId: target.targetThreadId ?? source.targetThreadId }
-            : {}),
+        ...(targetPageId ? { targetPageId } : {}),
+        ...(targetThreadId ? { targetThreadId } : {}),
         text,
         locked: protectedSide ? protectedSide.locked : equal && (target.locked || source.locked),
         updatedAt: at,
@@ -1975,12 +1984,12 @@ function entryToolEntry(
     };
 }
 
-function remappedRelationship(
-    rel: MemoryRelationship,
+function remappedRelationship<T extends MemoryRelationshipHistorySnapshot>(
+    rel: T,
     sourceId: string,
     targetId: string,
     title: string,
-): MemoryRelationship {
+): T {
     return rel.target.kind === "page" && rel.target.pageId === sourceId
         ? { ...rel, target: { kind: "page", pageId: targetId, fallbackName: title } }
         : rel;
@@ -2059,7 +2068,9 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
     const relationships: MemoryRelationship[] = [];
     if (structuredRelationships) {
         const byTarget = new Map<string, number>();
+        const relationshipIds = new Set<string>();
         for (const rel of target.relationships ?? []) {
+            relationshipIds.add(rel.id);
             const mapped = remappedRelationship(rel, sourceId, targetId, target.title);
             if (mapped.target.kind === "page" && mapped.target.pageId === targetId) {
                 entries.push(relationshipToolEntry(stamp, rel.id, rel, "merge"));
@@ -2081,9 +2092,12 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                 entries.push(relationshipToolEntry(stamp, own.id, own, "merge"));
             } else {
                 checkMergeLimit("relationships", relationships.length + 1);
+                // A restored source can share an id with a relationship since linked to a different target.
+                const moved = relationshipIds.has(mapped.id) ? { ...mapped, id: stamp.newId() } : mapped;
                 byTarget.set(key, relationships.length);
-                relationships.push(mapped);
-                entries.push(relationshipToolEntry(stamp, mapped.id, null, "merge"));
+                relationshipIds.add(moved.id);
+                relationships.push(moved);
+                entries.push(relationshipToolEntry(stamp, moved.id, null, "merge"));
             }
         }
     }
@@ -2167,6 +2181,11 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
         );
         let relationships: MemoryRelationship[] | undefined;
         let history = page.history;
+        if (page.type === "scene" && history.some((entry) => entry.placePageIdBefore === sourceId)) {
+            history = history.map((entry) =>
+                entry.placePageIdBefore === sourceId ? { ...entry, placePageIdBefore: targetId } : entry,
+            );
+        }
         if (redirected?.length) {
             relationships = page.relationships!.filter(
                 ({ target }) => target.kind !== "page" || target.pageId !== sourceId,
@@ -2199,12 +2218,24 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                   entry.targetPageId === sourceId ? { ...entry, targetPageId: targetId } : entry,
               )
             : undefined;
-        if (history.some((entry) => entry.entryBefore?.targetPageId === sourceId)) {
-            history = history.map((entry) =>
-                entry.entryBefore?.targetPageId === sourceId
-                    ? { ...entry, entryBefore: { ...entry.entryBefore, targetPageId: targetId } }
-                    : entry,
-            );
+        // A branch can restore a standing even when the writer deleted it before this merge.
+        // Keep the merge marker's original target for the history view.
+        if (
+            history.some(
+                ({ entryBefore, relationshipBefore, kind }) =>
+                    entryBefore?.targetPageId === sourceId ||
+                    (kind !== "merge" &&
+                        relationshipBefore?.target.kind === "page" &&
+                        relationshipBefore.target.pageId === sourceId),
+            )
+        ) {
+            history = history.map((entry) => {
+                if (entry.entryBefore?.targetPageId === sourceId)
+                    return { ...entry, entryBefore: { ...entry.entryBefore, targetPageId: targetId } };
+                if (!entry.relationshipBefore || entry.kind === "merge") return entry;
+                const before = remappedRelationship(entry.relationshipBefore, sourceId, targetId, merged.title);
+                return before === entry.relationshipBefore ? entry : { ...entry, relationshipBefore: before };
+            });
         }
         if (links || participants || relationships || placePageId || redirectedEntries || history !== page.history) {
             pages.push({

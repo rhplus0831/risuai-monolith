@@ -20,8 +20,10 @@
     import IrisImage from "../../etc/Airisu.webp";
     import { irisStore } from "src/ts/stores.svelte";
     import { requestChatData } from "src/ts/process/request/request";
-    import { alertError } from "src/ts/alert";
-    import { getIrisSystemPrompt } from "src/ts/iris";
+    import { alertError, alertToast } from "src/ts/alert";
+    import { language } from "src/lang";
+    import type { MCPTool } from "src/ts/process/mcp/mcplib";
+    import { compactIrisPrompt, getIrisSystemPrompt } from "src/ts/iris";
     import { RisuAccessClient } from "src/ts/process/mcp/risuaccess";
     import { getModelInfo, LLMFormat } from "src/ts/model/modellist";
     import { auxRequestRefusal } from "src/ts/plugins/devicePlugins";
@@ -179,7 +181,12 @@
 
     function trimDialogueMeta({ speaker, text }: DialogueLine): string {
         // The question can itself be about a {{marker}}.
-        if (speaker === "Iris") text = text.replace(/\(.*?\)|\{\{.*?\}\}/g, "");
+        if (speaker === "Iris") {
+            // Only strip a recognizable leading action. A parenthesis can be part of a card name or a regex.
+            text = text
+                .replace(/\{\{.*?\}\}/g, "")
+                .replace(/^\s*\((?:smiles|nods|laughs|giggles|sighs|waves|winks)\)(?=\s|$)/i, "");
+        }
         return text.replace(/<.*?>(.*?)<\/.*?>/g, "").trim();
     }
 
@@ -289,7 +296,7 @@
 
     // Keep the question intact. Work backwards in batches so long saved logs need only
     // recent token counts, and never start in the middle of a multi-sentence reply.
-    async function requestHistory(lines: DialogueLine[], system: string, tools: string, scope: PresetScope) {
+    async function requestHistory(lines: DialogueLine[], system: string, tools: MCPTool[], scope: PresetScope) {
         const profile = resolved.kind === "profile" ? resolved.profile : undefined;
         const context = profile?.maxContext ?? PRESET_DEFAULTS.maxContext;
         const overhead = resolved.modelId?.startsWith("gpt") ? 5 : 3;
@@ -302,40 +309,76 @@
             pluginTokenizer: "none",
         };
         const count = (text: string) => countTokensInScope(text, tokenScope);
-        let remaining = context - activePreset.maxResponse - 2 * overhead;
-        let cursor = lines.length - 1;
-        let start = cursor;
-        const fixed = await Promise.all([count(system), count(tools), count(lines[cursor].text)]);
-        for (const tokens of fixed) remaining -= tokens;
-        while (cursor > 0 && remaining > 0) {
-            const batch = lines.slice(Math.max(0, cursor - 32), cursor);
-            // An old line the tokenizer refuses ends the usable history.
-            const counts = await Promise.all(batch.map((line) => count(line.text).catch(() => Infinity)));
-            for (let i = batch.length - 1; i >= 0; i--) {
-                remaining -= counts[i] + overhead;
-                if (remaining < 0) break;
-                cursor--;
-                if (cursor === 0 || batch[i].speaker === "You") start = cursor;
+        const last = lines.length - 1;
+        const budget = context - activePreset.maxResponse - 2 * overhead;
+        // Include the function wrappers used by Chat Completions. Gemini and Claude have shorter wrappers.
+        const toolTokens = (list: MCPTool[]) => {
+            const functions = list.map(({ name, description, inputSchema }) => ({
+                type: "function",
+                function: { name, description, parameters: inputSchema },
+            }));
+            return count(JSON.stringify(functions));
+        };
+        const [instructions, descriptors, question] = await Promise.all([
+            count(system),
+            toolTokens(tools),
+            count(lines[last].text),
+        ]);
+        const historyStart = async (remaining: number) => {
+            let cursor = last;
+            let start = cursor;
+            while (cursor > 0 && remaining > 0) {
+                const batch = lines.slice(Math.max(0, cursor - 32), cursor);
+                // An old line the tokenizer refuses ends the usable history.
+                const counts = await Promise.all(batch.map((line) => count(line.text).catch(() => Infinity)));
+                for (let i = batch.length - 1; i >= 0; i--) {
+                    remaining -= counts[i] + overhead;
+                    if (remaining < 0) break;
+                    cursor--;
+                    if (cursor === 0 || batch[i].speaker === "You") start = cursor;
+                }
+            }
+            return start;
+        };
+        let remaining = budget - question - instructions - descriptors;
+        let start = await historyStart(remaining);
+        // Retry with shorter instructions when even one complete preceding turn would be lost.
+        if (remaining < 0 || (start === last && last > 0)) {
+            const compact = compactIrisPrompt(tools);
+            const [promptCost, toolCost] = await Promise.all([count(compact.system), toolTokens(compact.tools)]);
+            if (promptCost + toolCost < instructions + descriptors) {
+                ({ system, tools } = compact);
+                remaining = budget - question - promptCost - toolCost;
+                start = await historyStart(remaining);
             }
         }
-        return lines
+        if (remaining < 0) throw new Error(language.errors.irisContextTooSmall);
+        const history = lines
             .slice(start)
             .filter((line) => line.speaker === "You" || line.speaker === "Iris")
             .map<OpenAIChat>((line) => ({ role: line.speaker === "You" ? "user" : "assistant", content: line.text }));
+        return { system, tools, history };
     }
 
     async function requestLLM(current: () => boolean) {
         const client = new RisuAccessClient();
-        const system = getIrisSystemPrompt(client);
-        const tools = await client.getToolList();
+        const listed = await client.getToolList();
         if (!current()) return "";
         const requestIds = {
             presetId: activePreset.id ?? "",
             modelPresetId: activeModelPreset.id ?? "",
             personaId: activePersona.id ?? "",
         };
-        const history = await requestHistory(dialogue, system, JSON.stringify(tools), requestIds);
+        const { system, tools, history } = await requestHistory(
+            dialogue,
+            getIrisSystemPrompt(client),
+            listed,
+            requestIds,
+        );
         if (!current()) return "";
+        if (history.length === 1 && dialogue.some((line, i) => line.speaker === "You" && i < dialogue.length - 1)) {
+            alertToast(language.irisHistoryOmitted);
+        }
         const res = await requestChatData(
             {
                 formated: [{ role: "system", content: system }, ...history],

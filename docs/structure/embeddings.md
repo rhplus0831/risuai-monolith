@@ -64,8 +64,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 ## State
 
 - The tab's vectors (`hypaVector`) and model files (`tfCache`) are [device caches](persistence.md#device-caches). If
-  Cache Storage is absent the tab can still load the model, without persisting the downloaded files. The server's
-  vectors are in the vector cache ([Embedding processors](#embedding-processors)).
+  Cache Storage is absent or opening `tfCache` fails, the tab still loads models without persisting the downloaded
+  files. The server's vectors are in the vector cache ([Embedding processors](#embedding-processors)).
 - Each `createEmbeddings` service keeps a 1 MiB LRU of dynamic asset indexes. `createAssetSearch` keys each match by
   vector cache generation, embedding space, ordered card and module names, and query. Tied scores are ranked again
   because newly embedded names precede cached names in `HypaProcesser`.

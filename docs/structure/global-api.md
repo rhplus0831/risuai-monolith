@@ -119,8 +119,12 @@
 - Iris saves the full log in `settings.ui.irisDialogue` on the server. See the `IrisModal` header for the boot import.
   `requestHistory` fits recent turns into the resolved `otherAx` context after reserving the system prompt, tools,
   question and response. It estimates with that model's tokenizer and profile override, using the usual
-  [tokenizer fallbacks](tokenizers.md#tokenizer-selection-and-server-counting). Failure restores the question in the
-  input even if the modal closed while waiting.
+  [tokenizer fallbacks](tokenizers.md#tokenizer-selection-and-server-counting). Failure restores the question across
+  modal mounts.
+- If the question or previous turn would not fit, `compactIrisPrompt` shortens the instructions and describes repeated
+  arguments once, keeping every tool. Iris warns when no preceding exchange fits and stops before sending if the
+  question itself still exceeds the budget. Reply cleanup removes recognized leading actions while keeping parenthetical
+  name suffixes in the display and saved history.
 
 ## Coupling
 

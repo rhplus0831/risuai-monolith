@@ -27,16 +27,17 @@
             "\\n",
         );
 
-    let mode: "auto" | "manual" = $state("auto");
+    let mode = $state<"auto" | "manual">("auto");
     let fontSize = $state(0);
     let selLang = $state("en");
     let prompt = $derived(mode === "auto" ? autoPrompt : manualPrompt);
     let canvas: HTMLCanvasElement;
     let ctx: CanvasRenderingContext2D;
-    let inputImage: HTMLImageElement;
+    let inputImage = $state<HTMLImageElement>();
     let output = $state("");
     let loading = $state(false);
-    let dragStart: { x: number; y: number } | null = null;
+    const canCrop = $derived(mode === "manual" && !!inputImage && !loading);
+    let dragStart = $state<{ pointerId: number; x: number; y: number } | null>(null);
     let selection = $state({ left: 0, top: 0, width: 0, height: 0 });
     let fontFamily = $state("Arial");
 
@@ -339,6 +340,25 @@
             y: Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
         };
     }
+
+    function updateCrop(event: PointerEvent) {
+        if (dragStart?.pointerId !== event.pointerId) return;
+        const { x, y } = canvasPoint(event);
+        selection = {
+            left: Math.min(x, dragStart.x),
+            top: Math.min(y, dragStart.y),
+            width: Math.abs(x - dragStart.x),
+            height: Math.abs(y - dragStart.y),
+        };
+        if (event.type === "pointerup") dragStart = null;
+    }
+
+    function cancelCrop(event: PointerEvent) {
+        // A normal release also loses capture, after the selection has been committed.
+        if (dragStart?.pointerId !== event.pointerId) return;
+        dragStart = null;
+        selection = { left: 0, top: 0, width: 0, height: 0 };
+    }
 </script>
 
 <SelectInput bind:value={mode} disabled={loading} className="w-1/2">
@@ -366,7 +386,7 @@
 
 <Button
     className="mt-4"
-    disabled={loading || (mode === "manual" && (!selection.width || !selection.height))}
+    disabled={loading || (mode === "manual" && (!!dragStart || !selection.width || !selection.height))}
     onclick={() => run("translate")}
 >
     {loading ? "loading" : language.imageTranslation}
@@ -381,24 +401,17 @@
     <canvas
         bind:this={canvas}
         class:blur-effect={loading && mode === "auto"}
+        style:touch-action={canCrop ? "pinch-zoom" : null}
         onpointerdown={(event) => {
-            if (mode !== "manual" || loading || !inputImage) return;
+            if (!canCrop || dragStart || event.button !== 0) return;
             canvas.setPointerCapture(event.pointerId);
-            dragStart = canvasPoint(event);
+            dragStart = { pointerId: event.pointerId, ...canvasPoint(event) };
             selection = { left: dragStart.x, top: dragStart.y, width: 0, height: 0 };
         }}
-        onpointermove={(event) => {
-            if (!dragStart) return;
-            const { x, y } = canvasPoint(event);
-            selection = {
-                left: Math.min(x, dragStart.x),
-                top: Math.min(y, dragStart.y),
-                width: Math.abs(x - dragStart.x),
-                height: Math.abs(y - dragStart.y),
-            };
-        }}
-        onpointerup={() => (dragStart = null)}
-        onpointercancel={() => (dragStart = null)}
+        onpointermove={updateCrop}
+        onpointerup={updateCrop}
+        onpointercancel={cancelCrop}
+        onlostpointercapture={cancelCrop}
     ></canvas>
     <div
         class="absolute pointer-events-none z-10 opacity-50 bg-blue-500"

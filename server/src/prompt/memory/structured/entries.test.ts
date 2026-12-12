@@ -40,7 +40,7 @@ import { applyPatches, commitPages, parsePatches, showTargets, writablePage } fr
 import { rebuildChanges } from "./rebuild.ts";
 import { flagUnsupportedSections } from "./edits.ts";
 import { parseRestoredRecords } from "./restore.ts";
-import { recordVectorTexts, retrieveLanes } from "./retrieve.ts";
+import { prepareRetrieval, recordVectorTexts, retrieveLanes } from "./retrieve.ts";
 
 const stamp = (eventId = "e2", at = 200): PageStamp => {
     let n = 0;
@@ -714,6 +714,55 @@ const mergeStamp = () => {
     let seq = 0;
     return { now: 300, newId: () => `merge-${++seq}` };
 };
+
+it("keeps the protected entry's page and thread links with its text on a merged item's card", async () => {
+    const ada = charPage("ada", "Ada");
+    const ben = charPage("ben", "Ben");
+    const threads = memoryRecords(["search", "handover"]).threads;
+    const oldLinks = { targetPageId: ada.id, targetThreadId: "search" };
+    const owner = { targetPageId: ben.id, targetThreadId: "handover", locked: true };
+    const item = (id: string, entries: MemoryPageEntry[]): MemoryPage => ({
+        ...memoryRecords([id], id).pages[0],
+        type: "item",
+        contextMode: "always",
+        sections: [],
+        entries,
+    });
+    const target = item("key", [
+        entry("a", "holders", "Owner", "Ada carries it", oldLinks),
+        entry("b", "holders", "Courier", "None", { userCorrected: true }),
+        entry("c", "holders", "Keeper", "On duty", oldLinks),
+    ]);
+    const source = item("brass-key", [
+        entry("x", "holders", "Owner", "Ben guards it", owner),
+        entry("y", "holders", "Courier", "Ada delivers it", oldLinks),
+        entry("z", "holders", "Keeper", "On duty", owner),
+    ]);
+    const merged = applyPageTool(
+        { ...mergeRecords([ada, ben, target, source]), threads: () => threads },
+        { kind: "merge", sourceId: source.id, targetId: target.id },
+        mergeStamp(),
+    ).shown!;
+    const settings = normalizeStructuredMemorySettings({});
+    const { required } = await prepareRetrieval({
+        pages: [ada, ben, merged],
+        threads,
+        events: [],
+        entries: [],
+        stage: [],
+        window: { start: 0, dropped: new Set() },
+        settings,
+        targets: settings.laneTargets,
+    });
+    expect.soft(required.items[0].line).toContain("Owner (Ben): Ben guards it");
+    expect.soft(merged.entries).toMatchObject([
+        { id: "a", text: "Ben guards it", ...owner },
+        { id: "b", text: "None", userCorrected: true },
+        { id: "c", text: "On duty", ...owner },
+    ]);
+    expect.soft(merged.entries![1]).not.toHaveProperty("targetPageId");
+    expect(merged.entries![1]).not.toHaveProperty("targetThreadId");
+});
 
 const pairedRows = (id: string, name: string, locked = false) => ({
     item: entry(id, "inventory", name, id, { locked }),

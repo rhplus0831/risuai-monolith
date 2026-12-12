@@ -363,6 +363,13 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             expect(await body.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
             await expect.poll(() => scrollTop(body)).toBe(0);
         };
+        const checkNewPage = async () => {
+            await panel.locator("[data-memory-new-note]").click();
+            const type = list.locator("[data-memory-new-note-type]");
+            await expect(type).toBeFocused();
+            await expect(type).toBeInViewport({ ratio: 1 });
+            await list.locator("[data-memory-new-note-cancel]").click();
+        };
 
         await test.step("Pages fills the panel and its two panes scroll independently", async () => {
             await expectIndependentScrollers();
@@ -414,6 +421,8 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             expect(await scrollTop(list)).toBeGreaterThan(0);
             expect(await scrollTop(body)).toBe(bodyPosition);
             expect(await scrollTop(container)).toBe(0);
+            await checkNewPage();
+            expect(await scrollTop(body)).toBe(bodyPosition);
             await row(otherLongPage.id).click();
             await expectOtherPageAtTop();
         });
@@ -451,6 +460,8 @@ test("memory pages scroll independently with a pinned header, narrow Back naviga
             await expect(body).toBeAttached();
             await expect(body).toBeHidden();
             await expect(row(longPage.id)).toHaveAttribute("aria-current", "true");
+            await scrollToEnd(list);
+            await checkNewPage();
             await row(otherLongPage.id).click();
             await expectOtherPageAtTop();
         });
@@ -551,6 +562,13 @@ test("fact people and rows scroll independently while the filter, search and Add
             for (const control of barControls) await expect(control).toBeInViewport({ ratio: 1 });
             expect(await scrollTop(container)).toBe(0);
         };
+        const checkAddFact = async () => {
+            await panel.locator("[data-memory-fact-add-open]").click();
+            const form = body.locator("[data-memory-fact-add]");
+            await expect(form.locator("input")).toBeFocused();
+            await expect(form.locator("input")).toBeInViewport({ ratio: 1 });
+            await form.getByRole("button", { name: "Cancel" }).click();
+        };
         await expect(body.locator("[data-memory-fact-item]")).toHaveCount(120);
         await expect(list).toBeVisible();
         await expect(select).toBeHidden();
@@ -569,9 +587,7 @@ test("fact people and rows scroll independently while the filter, search and Add
         await expect(list.locator(`[data-memory-fact-person="${pages.at(-1)!.id}"]`)).toBeInViewport({ ratio: 1 });
         await expectBarInViewport();
         const peoplePosition = await scrollTop(list);
-        await body.evaluate((node) => {
-            node.scrollTop = 0;
-        });
+        await checkAddFact();
         expect(await scrollTop(list)).toBe(peoplePosition);
         await expectBarInViewport();
         expect((await barControls[0].boundingBox())!.y).toBe(barTop);
@@ -586,6 +602,7 @@ test("fact people and rows scroll independently while the filter, search and Add
         await expect(body.locator("[data-memory-fact-item]").last()).toBeInViewport({ ratio: 1 });
         await expectBarInViewport();
         await expect(select).toBeInViewport({ ratio: 1 });
+        await checkAddFact();
     });
 });
 

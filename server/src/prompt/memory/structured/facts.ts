@@ -84,12 +84,13 @@ export function applyEventFacts(arg: {
     livePages: ReadonlySet<string>;
     now: number;
     newId: () => string;
-}): { facts: MemoryFact[]; changed: MemoryFact[]; warnings: Warning[] } {
+}): { facts: MemoryFact[]; changed: MemoryFact[]; warnings: Warning[]; knowledge: MemoryEventWrite["knowledge"] } {
     const { event, livePages, now, newId } = arg;
     const facts = [...arg.facts];
     const changed = new Map<string, MemoryFact>();
     const warnings: Warning[] = [];
-    for (const item of event.knowledge) {
+    const knowledge = [...event.knowledge];
+    for (const [row, item] of event.knowledge.entries()) {
         if (!livePages.has(item.pageId)) continue;
         const incoming = new Map<string, MemoryFactHolder>();
         for (const pageId of [item.pageId, ...(item.knowers ?? [])]) {
@@ -153,9 +154,83 @@ export function applyEventFacts(arg: {
             };
             facts.push(next);
         }
+        // Keep the association even when a later update changes the wording of this fact.
+        if (item.factId !== next.id) knowledge[row] = { ...item, factId: next.id };
         changed.set(next.id, next);
     }
-    return { facts, changed: [...changed.values()], warnings };
+    return { facts, changed: [...changed.values()], warnings, knowledge };
+}
+
+/**
+ * A promotion keeps the first acquisition id, so a cut can change an existing holder's stance
+ * even when no holder was added. Replay the fact's surviving evidence in transcript order.
+ * Acquisition ids can predate the bounded provenance list. Keep marks and leave evidence
+ * mapping (branch) or removal (retracted-event cleanup) to the caller.
+ */
+export function rewindFact(
+    fact: MemoryFact,
+    removed: ReadonlySet<string>,
+    survivingEvent: (id: string) => MemoryEventWrite | undefined,
+    livePages: ReadonlySet<string>,
+): MemoryFact {
+    if (fact.locked || fact.userCorrected || !removed.size) return fact;
+    const affected =
+        fact.provenance.some((id) => removed.has(id)) ||
+        fact.holders.some(({ sinceEventId }) => sinceEventId && removed.has(sinceEventId));
+    if (!affected) return fact;
+    const ids = new Set(fact.provenance);
+    for (const { sinceEventId } of fact.holders) if (sinceEventId) ids.add(sinceEventId);
+    const position = (event: MemoryEventWrite) =>
+        event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
+    const events = [...ids].flatMap((id) => survivingEvent(id) ?? []).sort((a, b) => position(a) - position(b));
+    // An orphan stays available for evidence review. Removing its last holder would turn
+    // a common fact into an unassigned scene fact.
+    if (!events.length) return fact;
+    const key = factKey(fact.fact);
+    let replayed: MemoryFact | undefined;
+    for (const event of events) {
+        if (!Array.isArray(event.knowledge)) continue;
+        const rows = event.knowledge
+            .map((row) => ({ ...row }))
+            .filter((row) => typeof row.fact === "string" && typeof row.quote === "string");
+        let matches = rows.filter((row) => row.factId === fact.id || (!row.factId && factKey(row.fact) === key));
+        if (!matches.length) {
+            // Older creations lack ids and backfills could keep a staged id. A cited
+            // event with one item, or one unique acquisition for this holder, can still
+            // identify a renamed fact. Never guess between several possible origins.
+            const acquired = new Set(
+                fact.holders.filter(({ sinceEventId }) => sinceEventId === event.id).map(({ pageId }) => pageId),
+            );
+            matches = rows.filter((row) => event.knowledge.length === 1 || (!row.factId && acquired.has(row.pageId)));
+            if (matches.length !== 1) continue;
+        }
+        const knowledge = matches.map((item) => ({
+            ...item,
+            fact: item.fact || (replayed ? "" : fact.fact),
+            factId: fact.id,
+            // The original acquisition might be gone. An update with omitted visibility
+            // must not make a surviving secret common just because it is replayed first.
+            visibility: item.visibility ?? (fact.visibility === "secret" ? "secret" : undefined),
+        }));
+        replayed = applyEventFacts({
+            facts: replayed ? [replayed] : [],
+            event: { id: event.id, sources: event.sources, knowledge },
+            // A historical speaker can have gone to trash while their co-holders survive.
+            livePages: knowledge.every(({ pageId }) => livePages.has(pageId))
+                ? livePages
+                : new Set([...livePages, ...knowledge.map(({ pageId }) => pageId)]),
+            now: fact.updatedAt,
+            newId: () => fact.id,
+        }).facts[0];
+    }
+    const grants = new Map(replayed?.holders.map((holder) => [holder.pageId, holder]));
+    const holders = fact.holders.flatMap((holder) => {
+        if (!holder.sinceEventId) return holder;
+        return grants.get(holder.pageId) ?? (removed.has(holder.sinceEventId) ? [] : holder);
+    });
+    if (!replayed) return holders.length === fact.holders.length ? fact : { ...fact, holders };
+    const { subjectPageId, axes, grade, ...kept } = fact;
+    return { ...kept, ...replayed, holders, provenance: fact.provenance, sources: fact.sources };
 }
 
 export function flagUnsupportedFacts(

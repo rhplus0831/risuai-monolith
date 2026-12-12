@@ -34,7 +34,7 @@ import {
     effectiveCharacterState,
     extractVersionAsCharacter,
 } from "src/ts/storage/characterVersions.svelte";
-import { assembleChats, selectChat, trashedChatList } from "src/ts/storage/chatStore.svelte";
+import { assembleChats, findChat, selectChat, setChatMeta, trashedChatList } from "src/ts/storage/chatStore.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { CharConfigSubMenu } from "src/ts/stores.svelte";
@@ -149,6 +149,48 @@ it("shows a read-only notice for the open chat's snapshot and for a deleted snap
     selectChat(chaId, "missing-card-chat");
     flushSync();
     expect(notice()?.textContent ?? "").toContain("The version this chat uses was deleted");
+});
+
+function selectAlternateGreeting(chatId: string) {
+    const head = selectedCharacter()!;
+    if (head.type !== "character") throw new Error("Expected a character");
+    head.alternateGreetings = ["At the dock"];
+    selectChat(chaId, chatId);
+    setChatMeta({ chaId, chatId }, { fmIndex: 0 });
+    return head;
+}
+
+it.each(["latest", "canal-chat"])("keeps the selected greeting in %s when deleting a main-card asset", (chatId) => {
+    const head = selectAlternateGreeting(chatId);
+    head.additionalAssets = [["Beacon", "assets/beacon.png", "png"]];
+    CharConfigSubMenu.set(1);
+    render();
+    findButton(target, language.additionalAssets).click();
+    flushSync();
+
+    const asset = [...target.querySelectorAll("input")].find((input) => input.value === "Beacon")!;
+    asset.closest("tr")!.querySelector("button")!.click();
+    flushSync();
+
+    expect(head.additionalAssets).toEqual([]);
+    expect(findChat({ chaId, chatId })?.fmIndex).toBe(0);
+});
+
+it.each([
+    { chatId: "latest", expectedIndex: -1 },
+    { chatId: "canal-chat", expectedIndex: 0 },
+    { chatId: "missing-card-chat", expectedIndex: 0 },
+])("deleting a main-card greeting resets $chatId only when it follows the main card", ({ chatId, expectedIndex }) => {
+    const head = selectAlternateGreeting(chatId);
+    CharConfigSubMenu.set(2);
+    render();
+
+    const greeting = [...target.querySelectorAll("textarea")].find((input) => input.value === "At the dock")!;
+    [...greeting.closest("tr")!.querySelectorAll("button")].at(-1)!.click();
+    flushSync();
+
+    expect(head.alternateGreetings).toEqual([]);
+    expect(findChat({ chaId, chatId })?.fmIndex).toBe(expectedIndex);
 });
 
 it("shows the restricted editor for a private head and restores Display on return", () => {

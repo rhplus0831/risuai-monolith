@@ -1,4 +1,4 @@
-import { flagUnsupportedFacts } from "./facts.ts";
+import { flagUnsupportedFacts, rewindFact } from "./facts.ts";
 import type { Message } from "../../../../../shared/database.ts";
 import type { MemoryChatRef } from "../../../../../shared/jobs.ts";
 import {
@@ -111,8 +111,8 @@ function retractionSnapshot(
 /**
  * `changes` with the live sections it leaves unsupported flagged (`flagUnsupportedSections`), the flagged
  * pages replacing any the change set already holds. It reads the events and pages as they will stand:
- * the stored statuses, which the contents list so no event body is parsed, under `changes.events`, and
- * the stored pages under `changes.pages` and `changes.remove.pages`.
+ * the stored statuses under `changes.events`, and the stored pages under `changes.pages` and
+ * `changes.remove.pages`. A deletion or repair also reads surviving evidence for affected facts.
  *
  * It works only when `changes` turns an event `retracted` that is not retracted as stored; otherwise it
  * answers `changes` itself and reads no page. Call it in the write's synchronous step.
@@ -122,6 +122,7 @@ export function withUnsupportedSections(
     chatRef: MemoryChatRef,
     changes: MemoryChanges,
     snapshot = retractionSnapshot(store.memory, chatRef, changes),
+    replayFacts = false,
 ): MemoryChanges {
     if (!snapshot) return changes;
     const { chaId, chatId } = chatRef;
@@ -154,16 +155,35 @@ export function withUnsupportedSections(
             ? []
             : (store.memory.readRecord(chaId, chatId, "facts", id)?.data ?? []),
     );
-    const flaggedFacts = flagUnsupportedFacts([...storedFacts, ...writtenFacts.values()], events);
-    if (flagged.length === 0 && flaggedFacts.length === 0) return changes;
+    const facts = [...storedFacts, ...writtenFacts.values()];
+    if (replayFacts && facts.length) {
+        const lost = new Set(retracting.map(({ id }) => id));
+        const livePages = new Set(contents.pages.filter(({ type }) => type !== "scene").map(({ id }) => id));
+        const evidence = new Map(changes.events?.map((event) => [event.id, event]));
+        const survivingEvent = (id: string) => {
+            if (!statuses.has(id) || statuses.get(id) === "retracted") return;
+            const event = evidence.get(id) ?? store.memory.readRecord(chaId, chatId, "events", id)?.data;
+            if (event) evidence.set(id, event);
+            return event;
+        };
+        for (const [index, fact] of facts.entries()) {
+            const restored = rewindFact(fact, lost, survivingEvent, livePages);
+            if (restored !== fact) {
+                writtenFacts.set(fact.id, restored);
+                facts[index] = restored;
+            }
+        }
+    }
+    const flaggedFacts = flagUnsupportedFacts(facts, events);
     for (const fact of flaggedFacts) writtenFacts.set(fact.id, fact);
+    if (flagged.length === 0 && writtenFacts.size === 0) return changes;
     for (const page of flagged) {
         written.set(page.id, page);
     }
     return {
         ...changes,
         ...(flagged.length > 0 ? { pages: [...written.values()] } : {}),
-        ...(flaggedFacts.length > 0 ? { facts: [...writtenFacts.values()] } : {}),
+        ...(writtenFacts.size > 0 ? { facts: [...writtenFacts.values()] } : {}),
     };
 }
 
@@ -302,7 +322,7 @@ export function withReconciledThreads(
 }
 
 /**
- * `changes` with threads reconciled from surviving evidence and unsupported page sections flagged.
+ * `changes` with threads and facts reconciled from surviving evidence and unsupported page sections flagged.
  * Use for repairs and confirmed deletes in the write's synchronous step; re-record retirement keeps
  * its thread effects and calls `withUnsupportedSections` alone.
  */
@@ -313,7 +333,7 @@ export function withRetractedEvidence(
     snapshot = retractionSnapshot(store.memory, chatRef, changes),
 ): MemoryChanges {
     const replayed = withReconciledThreads(store, chatRef, changes, snapshot);
-    return withUnsupportedSections(store, chatRef, replayed, snapshot);
+    return withUnsupportedSections(store, chatRef, replayed, snapshot, true);
 }
 
 /**
@@ -616,6 +636,9 @@ function withDeletedTailRewound(
         (tail.has(eventId) || previousTail.has(eventId)) &&
         kind !== "edit" &&
         kind !== "revert";
+    // Only a legacy relationship rewind needs all titles and aliases. Reuse the snapshot's page reads.
+    let livePages: MemoryPage[] | undefined;
+    const readPages = () => (livePages ??= contents.pages.flatMap(({ id }) => snapshot.page(id) ?? []));
     const pages = contents.pages.flatMap(({ id }): MemoryPage[] => {
         const page = snapshot.page(id);
         if (!page || page.trashedAt !== undefined) {
@@ -646,7 +669,7 @@ function withDeletedTailRewound(
             for (const heading of blocked) {
                 cuts.delete(heading);
             }
-            const rewound = cuts.size > 0 ? rewindPageHeadings(page, cuts) : page;
+            const rewound = cuts.size > 0 ? rewindPageHeadings(page, cuts, readPages) : page;
             const hasTailSection = [
                 ...rewound.sections,
                 ...(rewound.relationships ?? []),

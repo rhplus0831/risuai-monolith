@@ -14,6 +14,8 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
   `matcherArg`).
 - `shared/cbs/evaluator.ts`: the parse loop, block statements, and matcher (module header; `createCbsEvaluator`,
   `CbsHost`, `CbsParseArg` `callStack`, `risuEscape`/`risuUnescape`, `isCbsPlainText`).
+- `plainMatchText` in `shared/cbs/comments.ts` skips complete comments for plain lore keys and memory page names. It
+  balances nested `{{...}}` calls without evaluating them and keeps unfinished comments searchable.
 - `shared/cbs/historyProof.ts`: `isCbsHistoryFree`, which proves that text reads no transcript row beyond its own, so a
   windowed chat can evaluate it without loading its history (module header; `safeNames`).
 - `shared/cbs/limits.ts`: cooperative evaluation limits (module header; `CbsLimits`, `CbsLimitError`, `CbsLimitReason`,

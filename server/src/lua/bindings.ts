@@ -460,7 +460,7 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     };
     /**
      * Before every host function and every write: a latched failure raises again (a script that
-     * caught it gets no further effect). A successful Lua return stops only its unfinished calls.
+     * caught it gets no further effect). A completed handler stops only its unfinished calls.
      */
     const fence = (ctx?: HostContext) => {
         if (fatalError) {

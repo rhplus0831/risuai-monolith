@@ -696,9 +696,10 @@ function backfilledFacts(
     live: readonly MemoryFact[],
     staged: readonly MemoryFact[],
     standing: ReadonlySet<string>,
-): MemoryFact[] {
+): { facts: MemoryFact[]; redirects: Map<string, string> } {
     const current = new Map(live.map((fact) => [fact.id, fact]));
     const changed = new Map<string, MemoryFact>();
+    const redirects = new Map<string, string>();
     for (const fact of staged) {
         const existing =
             current.get(fact.id) ?? [...current.values()].find((entry) => factKey(entry.fact) === factKey(fact.fact));
@@ -707,6 +708,7 @@ function backfilledFacts(
             changed.set(fact.id, fact);
             continue;
         }
+        if (existing.id !== fact.id) redirects.set(fact.id, existing.id);
         if (existing.locked) continue;
         const merged: MemoryFact = {
             ...existing,
@@ -721,7 +723,7 @@ function backfilledFacts(
         current.set(merged.id, merged);
         changed.set(merged.id, merged);
     }
-    return [...changed.values()];
+    return { facts: [...changed.values()], redirects };
 }
 
 /** Keep protected content alongside newly extracted evidence, dropping citations to replaced events. */
@@ -834,10 +836,18 @@ export function rebuildChanges(
         const standing = new Set(
             [...live.events, ...staged.events].filter(({ status }) => status !== "retracted").map(({ id }) => id),
         );
-        const facts = backfilledFacts(live.facts ?? [], staged.facts ?? [], standing);
+        const { facts, redirects } = backfilledFacts(live.facts ?? [], staged.facts ?? [], standing);
         return {
             events: [
-                ...staged.events.map((event) => swappedEvent(event, [])),
+                ...staged.events.map((event) => {
+                    const written = swappedEvent(event, []);
+                    if (redirects.size)
+                        written.knowledge = event.knowledge.map((item) => {
+                            const factId = item.factId && redirects.get(item.factId);
+                            return factId ? { ...item, factId } : item;
+                        });
+                    return written;
+                }),
                 ...folds.map(({ createdRevision, ...event }): MemoryEventWrite => event),
             ],
             pages: addedPages,

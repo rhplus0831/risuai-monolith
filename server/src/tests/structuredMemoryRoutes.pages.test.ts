@@ -2,7 +2,12 @@
 import { StatementSync } from "node:sqlite";
 import { STRUCTURED_MEMORY_LIMITS } from "../../../shared/structuredMemory.ts";
 import { expect, it, vi } from "vitest";
-import type { MemoryEvent, MemoryPage } from "../../../shared/structuredMemory.ts";
+import type {
+    MemoryEvent,
+    MemoryPage,
+    StructuredMemoryEdit,
+    StructuredMemoryPageTool,
+} from "../../../shared/structuredMemory.ts";
 import { changeRelationship, changeSection, type PageChanges } from "../prompt/memory/structured/pages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
@@ -465,6 +470,54 @@ it("merges aliases, evidence, marks and live references in one revision while pr
         openThreads: { ...e.openThreads, add: [{ title: "Return", who: ["target"] }] },
     });
     expect(await read("threads", "thread")).toEqual({ id: "thread", title: "Return", who: ["target"], state: "open" });
+});
+
+it("keeps both relationships editable after linking a moved name, restoring its source and merging again", async () => {
+    const s = await server();
+    const character = (id: string): MemoryPage => ({ ...page(id), type: "character", title: id, sections: [] });
+    let revision = s.write({ pages: ["Robert", "Bob", "Ada"].map(character) });
+    const change = async (
+        operation: { edit: StructuredMemoryEdit } | { tool: StructuredMemoryPageTool },
+    ): Promise<MemoryPage> => {
+        const route = "edit" in operation ? "edits" : "page-tools";
+        const result = await answer(await s.json(`${base}/${route}`, { revision, ...operation }));
+        revision = result.revision;
+        return result.data;
+    };
+    const merge = () => change({ tool: { kind: "merge", sourceId: "Robert", targetId: "Bob" } });
+    const original = await change({
+        edit: {
+            kind: "relationshipAdd",
+            pageId: "Robert",
+            target: { kind: "name", name: "Ada" },
+            standing: "Childhood friend",
+        },
+    });
+    const relationshipId = original.relationships![0].id;
+    expect((await merge()).relationships![0].id).toBe(relationshipId);
+    await change({
+        edit: { kind: "relationshipEdit", pageId: "Bob", relationshipId, target: { kind: "page", pageId: "Ada" } },
+    });
+    await change({ tool: { kind: "untrash", pageId: "Robert" } });
+    const merged = await merge();
+    expect(merged.relationships).toHaveLength(2);
+    const [linked, named] = merged.relationships!;
+    expect(linked).toMatchObject({ id: relationshipId, target: { kind: "page", pageId: "Ada" } });
+    expect(named.target).toEqual({ kind: "name", name: "Ada" });
+    expect.soft(named.id).not.toBe(relationshipId);
+    expect(merged.history.at(-1)).toMatchObject({ kind: "merge", relationshipId: named.id });
+
+    const { pages, events } = await answer(await s.request(`${base}/package?includeTrash=1`));
+    const destination = await server();
+    const restored = await answer(await destination.json(`${base}/restore`, { pages, events, threads: [] }));
+    expect(restored.restored).toBe(true);
+    const removed = await answer(
+        await destination.json(`${base}/edits`, {
+            revision: restored.revision,
+            edit: { kind: "relationshipDelete", pageId: "Bob", relationshipId: named.id },
+        }),
+    );
+    expect(removed.data.relationships).toEqual([linked]);
 });
 
 it("refuses oversized merges, different types and scene tools without partial writes", async () => {

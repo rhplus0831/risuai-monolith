@@ -12,7 +12,7 @@ import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 const hooks = vi.hoisted(() => ({
     sends: [] as { index: number; arg: any }[],
     input: null as null | ((prompt: string) => Promise<string>),
-    /** The manual triggers handed to the server (every `/trigger`). */
+    /** The named manual triggers handed to the server. */
     serverRuns: [] as { char: any; name: string; ref: any }[],
 }));
 
@@ -543,6 +543,15 @@ describe("the chat a line started in", () => {
 });
 
 describe("/trigger on the server", () => {
+    it("skips blank resolved /trigger names and continues the pipeline", async () => {
+        const ref = freshChat();
+        expect(await processMultiCommand("/trigger Setup | /trigger {{pipe}} | /pass [{{slot}}]", ref)).toBe("[]");
+        hooks.input = async () => "  ";
+        expect(await processMultiCommand("/input Choose a trigger | /trigger", ref)).toBeUndefined();
+        expect(await processMultiCommand('/pass " Next " | /trigger', ref)).toBeUndefined();
+        expect(hooks.serverRuns.map(({ name }) => name)).toEqual(["Setup", " Next "]);
+    });
+
     it("feeds an empty string to the following command's placeholders or omitted argument", async () => {
         const ref = freshChat();
         await processMultiCommand("/trigger greet | /send a{{pipe}}b{{slot}}c", ref);

@@ -1897,7 +1897,7 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                         };
                         const insertOrder = fillLoreSlot(
                             operand(effect.insertOrderType, effect.insertOrder),
-                            (currentLore.insertorder || 100).toString(),
+                            (currentLore.insertorder ?? 100).toString(),
                         );
                         const insertOrderNum = Number(insertOrder);
                         if (Number.isFinite(insertOrderNum)) {

@@ -355,6 +355,89 @@ it.each([false, true])(
     },
 );
 
+it.each(["branch", "tail deletion", "full copy"])(
+    "keeps converted relationships restorable with their standing at the time of a %s",
+    async (operation) => {
+        const s = await inheritanceServer(operation === "branch");
+        const source = base.replace(encodeURIComponent(chatId), "other");
+        const ada: MemoryPage = { ...page("ada"), type: "character", title: "Ada", sections: [] };
+        const ben: MemoryPage = {
+            ...page("ben"),
+            type: "character",
+            title: "Benjamin",
+            aliases: ["Ben"],
+            sections: [],
+        };
+        const changes: PageChanges = new Map();
+        const heading = "relationships";
+        for (const [index, body] of ["- Ben: Acquaintance\n- Cora: Guide", "- Ben: Friend\n- Dana: Rival"].entries()) {
+            const { id, sources } = s.events[index];
+            changeSection(
+                changes,
+                changes.get(ada.id)?.page ?? ada,
+                { heading, body, kind: index === 0 ? "create" : "change" },
+                { eventId: id, sources, at: index + 1, newId: () => `legacy-${id}` },
+            );
+        }
+        const revision = writeMemory(s.store, characterId, "other", { pages: [changes.get(ada.id)!.page, ben] });
+        const added = await answer(
+            await s.json(`${source}/edits`, {
+                revision,
+                edit: {
+                    kind: "relationshipAdd",
+                    pageId: ada.id,
+                    target: { kind: "name", name: "Guard" },
+                    standing: "Ally",
+                },
+            }),
+        );
+        const [friend, rival, guard] = added.data.relationships;
+        expect(friend.target.pageId).toBe(ben.id);
+        if (operation === "tail deletion") {
+            await answer(
+                await s.json("/api/resources/batch", {
+                    chats: [
+                        {
+                            characterId,
+                            chatId: "other",
+                            baseRevision: s.store.chatRevision(characterId, "other"),
+                            ops: [{ op: "remove", ids: ["late"], retract: true }],
+                        },
+                    ],
+                }),
+            );
+        } else {
+            expect((await answer(await s.json(`${base}/inherit`, { sourceChatId: "other" }))).inherited).toBe(true);
+        }
+
+        const route = operation === "tail deletion" ? source : base;
+        const { pages, events } = await answer(await s.request(`${route}/package?includeTrash=1`));
+        const destination = await server();
+        const restored = await answer(await destination.json(`${base}/restore`, { pages, events, threads: [] }));
+        expect(restored.restored).toBe(true);
+        const saved = destination.store.memory.readRecord(characterId, chatId, "pages", ada.id)!.data;
+        expect(saved.sections).toEqual([]);
+        if (operation === "full copy") {
+            expect(saved.relationships).toEqual([friend, rival, guard]);
+        } else {
+            expect(saved.relationships).toHaveLength(3);
+            expect(saved.relationships).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        id: friend.id,
+                        target: friend.target,
+                        standing: "Acquaintance",
+                        provenance: ["early"],
+                        sources: s.events[0].sources,
+                    }),
+                    expect.objectContaining({ target: { kind: "name", name: "Cora" }, standing: "Guide" }),
+                    guard,
+                ]),
+            );
+        }
+    },
+);
+
 it("a branch copies whole chapters with their original marks after event edits and retractions", async () => {
     const s = await inheritanceServer(true);
     const [early, late] = s.events;

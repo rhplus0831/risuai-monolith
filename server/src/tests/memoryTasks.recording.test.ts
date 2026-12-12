@@ -1278,6 +1278,7 @@ describe("structured memory tasks", () => {
             stateChanges: [stateChanges[0]],
             knowledge: [knowledge[0]],
         });
+        expect(saved.knowledge[0].factId).toBe(contents(t).facts[0].id);
         expect(saved).not.toHaveProperty("grade");
         expect(runRecord(t).receipt?.unverified).toEqual([
             { kind: "keyLine", text: "I shall return.", reason: "quoteNotFound" },

@@ -1026,6 +1026,36 @@ describe("the start checks", () => {
         ]);
     });
 
+    it.each([false, true])(
+        "resumes after the furthest source of a nonadjacent merge with a deleted boundary (experimental=%s)",
+        async (useExperimentalImpl) => {
+            const t = harness({ hypaSettings: { preserveOrphanedMemory: true, useExperimentalImpl } });
+            const summaries = [
+                { text: "Opening and third pair", chatMemos: [null, "m1", "m4", "m5"], isImportant: false },
+                { text: "Middle pair", chatMemos: ["m2", "m3"], isImportant: true },
+            ];
+            t.write("k1", [{ op: "meta", set: { hypaV3Data: { summaries } } }]);
+            t.write("k1", [{ op: "remove", ids: ["m3"] }]);
+
+            const terminal = t.nextTerminal("k1");
+            handOff(t, "k1");
+            const request = await Promise.race([
+                t.provider.request(0),
+                terminal.then(({ status }) => {
+                    throw new Error(JSON.stringify(status));
+                }),
+            ]);
+            expect(t.provider.asked(request)).toContain("Char line 6");
+            expect(t.provider.asked(request)).not.toContain("Char line 4");
+            request.answer("New summary");
+            expect((await terminal).status).toMatchObject({ state: "done", done: 1, total: 1 });
+            expect(t.memory("k1")!.summaries).toEqual([
+                ...summaries,
+                expect.objectContaining({ text: "New summary", chatMemos: ["m6"] }),
+            ]);
+        },
+    );
+
     it("stored coverage past the input's history: `skipped` (`staleInput`) after the preparation, with the stored summary kept", async () => {
         const t = harness();
         t.write("k1", [

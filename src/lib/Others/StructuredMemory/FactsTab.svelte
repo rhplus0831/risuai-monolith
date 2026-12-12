@@ -32,6 +32,7 @@
     import MemoryFactPeople from "./MemoryFactPeople.svelte";
     import MemoryLinkButton from "./MemoryLinkButton.svelte";
     import MemoryTwoPane from "./MemoryTwoPane.svelte";
+    import { focusNewMemoryForm } from "./focusNewMemoryForm";
     import { DIVIDED_LIST, DIVIDED_LIST_ROW, SECTION_HEADING, SECTION_STACK_GAP } from "./panelStyles";
     import { memoryReadFailureText } from "./memoryText";
 
@@ -87,6 +88,7 @@
     let mounted = true;
     let currentKey = "";
     let factList: HTMLDivElement | undefined = $state();
+    let filterBar: HTMLDivElement | undefined = $state();
     let viewMode = $state<ViewMode>("list");
     const controlsOff = $derived(
         readOnly || sending || loading || failure !== null || contents === null || viewMode === "matrix",
@@ -356,7 +358,26 @@
         const target = focus;
         if (!loading && !failure && contents && target !== appliedFocus) {
             appliedFocus = target;
-            if (target?.tab === "facts" && target.id)
+            if (target?.tab !== "facts") return;
+            if (target.filter === "unsupported") {
+                // The status counts the whole chat, even when Facts is already open on one person.
+                viewMode = "list";
+                filter = target.filter;
+                query = "";
+                pageFilter = "";
+                detailsId = null;
+                highlightedId = null;
+                addOpen = false;
+                void tick().then(() => {
+                    if (!mounted || focus !== target) return;
+                    const selected = filterBar?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+                    selected?.scrollIntoView({ block: "nearest", inline: "center" });
+                    factList?.scrollIntoView({ block: "start" });
+                    factList
+                        ?.querySelector<HTMLButtonElement>("[data-memory-fact-toggle]")
+                        ?.focus({ preventScroll: true });
+                });
+            } else if (target.id)
                 untrack(() => {
                     if (facts.some(({ id }) => id === target.id)) void reveal(target.id!);
                     else notice = text.focusGone;
@@ -722,7 +743,7 @@
             {#snippet header()}
                 <div class="flex min-w-0 flex-col gap-2">
                     <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                        <div class="max-w-full overflow-x-auto" data-memory-fact-filter={filter}>
+                        <div class="max-w-full overflow-x-auto" bind:this={filterBar} data-memory-fact-filter={filter}>
                             <SegmentedControl
                                 bind:value={() => filter, (value) => (filter = value as Filter)}
                                 options={filters}
@@ -775,6 +796,7 @@
                             class="flex min-w-0 flex-col gap-2 rounded-md border border-darkborderc p-3"
                             disabled={controlsOff || !canAdd}
                             data-memory-fact-add
+                            {@attach focusNewMemoryForm}
                         >
                             <legend>{text.add}</legend>
                             {@render fields(addFields)}

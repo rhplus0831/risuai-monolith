@@ -12,15 +12,28 @@ import {
     type MemoryPage,
     type MemorySection,
 } from "../../../../../shared/structuredMemory.ts";
-import type { MemoryEventWrite } from "../../../data/memoryStore.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../data/kinds.ts";
+import { messageSourceHash, type MemoryEventWrite } from "../../../data/memoryStore.ts";
+import { createResourceStore } from "../../../data/resourceStore.ts";
 import { createVectorCache } from "../../../data/vectorCache.ts";
-import { memoryRecords } from "../../../tests/memoryFixtures.ts";
+import { memoryRecords, writeMemory } from "../../../tests/memoryFixtures.ts";
 import { createEmbeddings } from "../../embeddings.ts";
 import type { MemoryHost } from "../host.ts";
 import { buildMemoryCard } from "./card.ts";
-import { applyEventFacts, factVectorText, flagUnsupportedFacts, promptFacts, remapFactsOnMerge } from "./facts.ts";
+import {
+    applyEventFacts,
+    factVectorText,
+    flagUnsupportedFacts,
+    promptFacts,
+    remapFactsOnMerge,
+    rewindFact,
+} from "./facts.ts";
 import type { ReadEntry } from "./lanes.ts";
-import { retrieveLanes } from "./retrieve.ts";
+import { inheritedRecords } from "./inherit.ts";
+import { applyPageTool } from "./pages.ts";
+import { reconcileMessageChanges } from "./reconcile.ts";
+import { prepareRetrieval, retrieveLanes } from "./retrieve.ts";
+import { readMemoryRecords } from "./step.ts";
 
 const baseFact = (id: string, fact: string, fields: Partial<MemoryFact> = {}): MemoryFact => ({
     id,
@@ -281,7 +294,290 @@ describe("promptFacts, flagUnsupportedFacts, and remapFactsOnMerge", () => {
     });
 });
 
-describe("holderless common fact retrieval", () => {
+it.each(["branch", "delete", "rename"] as const)(
+    "restores the private belief before a revelation on %s",
+    async (action) => {
+        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+        const store = createResourceStore({ file: ":memory:", kinds });
+        onTestFinished(() => store.close());
+        store.onMessagesChanged((notice) => reconcileMessageChanges(store, notice));
+        const messages = [
+            { chatId: "first", role: "char" as const, data: "Ada suspects the crown is fake." },
+            {
+                chatId: "last",
+                role: "char" as const,
+                data: action === "delete" ? "Ada tells Ben." : "Everyone sees the proof.",
+            },
+        ];
+        const cut = [
+            messages[0],
+            { chatId: "marker", role: "char" as const, data: "Branch", disabled: true, isComment: true },
+        ];
+        store.applyChanges({
+            ops: [{ kind: kinds.get("characters")!, id: "c", baseRevision: null, data: { chaId: "c" } }],
+            chats: ["source", "branch"].map((chatId) => ({
+                characterId: "c",
+                chatId,
+                baseRevision: null,
+                ops: [
+                    {
+                        op: "create",
+                        chat: { name: chatId, note: "", localLore: [], message: chatId === "source" ? messages : cut },
+                    },
+                ],
+            })),
+        });
+        const livePages = new Set(["Ada", "Ben"]);
+        const pages = [...livePages].map((id): MemoryPage => ({
+            ...memoryRecords([id], id).pages[0],
+            type: "character",
+            contextMode: "always",
+            sections: [],
+        }));
+        const knowledge = [
+            item("Ada", "The crown is fake", { stance: "believes", visibility: "secret", knowers: ["Ada"] }),
+            action !== "delete"
+                ? item("Ada", action === "rename" ? "The crown is a replica" : "", {
+                      factId: "f",
+                      visibility: "common",
+                      subjectPageId: "Ben",
+                      axes: { persistence: 1, change: 2, reach: 3 },
+                  })
+                : item("Ben", "", { factId: "f", visibility: "secret", knowers: ["Ben"] }),
+        ];
+        writeMemory(store, "c", "source", { pages });
+        const read = (chatId = "source") => readMemoryRecords(store, "c", chatId);
+        for (const [index, message] of messages.entries()) {
+            const event = {
+                ...memoryRecords(["e" + index]).events[0],
+                sources: [{ messageId: message.chatId, index, hash: messageSourceHash(message) }],
+                knowledge: [{ ...knowledge[index], quote: message.data }],
+            };
+            if (action === "rename" && index === 0) event.knowledge.push(item("Ben", "The gate is open"));
+            let id = 0;
+            const { changed } = applyEventFacts({
+                event,
+                facts: read().facts,
+                livePages,
+                now: index,
+                newId: () => (id++ ? "gate" : "f"),
+            });
+            if (changed[1]) changed[1].suppressed = true;
+            writeMemory(store, "c", "source", { events: [event], facts: changed });
+        }
+        const current = read().facts[0];
+        expect(current.holders).toContainEqual(
+            action !== "delete"
+                ? { pageId: "Ada", stance: "knows", sinceEventId: "e0" }
+                : { pageId: "Ben", stance: "knows", sinceEventId: "e1" },
+        );
+        writeMemory(store, "c", "source", {
+            facts: [
+                { ...current, id: "locked", locked: true, suppressed: true },
+                { ...current, id: "edited", userCorrected: true, suppressed: true },
+            ],
+        });
+        if (action !== "delete") {
+            writeMemory(
+                store,
+                "c",
+                "branch",
+                inheritedRecords({
+                    ...read(),
+                    sourceMessages: messages,
+                    messages: cut,
+                    hashOf: messageSourceHash,
+                }),
+            );
+        } else {
+            store.applyChanges({
+                ops: [],
+                chats: [
+                    {
+                        characterId: "c",
+                        chatId: "source",
+                        baseRevision: store.chatRevision("c", "source"),
+                        ops: [{ op: "remove", ids: ["last"], retract: true }],
+                    },
+                ],
+            });
+        }
+        const records = read(action === "delete" ? "source" : "branch");
+        const stage = [...livePages];
+        const [fact] = promptFacts(records.facts, new Set(stage)).listed;
+        expect.soft(fact.fact).toBe("The crown is fake");
+        expect.soft(fact.holders).toEqual([{ pageId: "Ada", stance: "believes", sinceEventId: "e0" }]);
+        expect.soft(fact.visibility).toBe("secret");
+        expect.soft(fact.quote).toBe(messages[0].data);
+        expect.soft(fact.subjectPageId).toBeUndefined();
+        expect.soft(fact.axes).toBeUndefined();
+        expect.soft(fact.grade).toBeUndefined();
+        const protectedFacts = records.facts.filter(({ userCorrected, locked }) => userCorrected || locked);
+        expect(protectedFacts).toHaveLength(2);
+        for (const protectedFact of protectedFacts) {
+            expect(protectedFact.holders).toEqual(current.holders);
+            expect(protectedFact.visibility).toBe(current.visibility);
+        }
+        const settings = normalizeStructuredMemorySettings({});
+        const { required } = await prepareRetrieval({
+            ...records,
+            stage,
+            settings,
+            targets: settings.laneTargets,
+            entries: [],
+            window: { start: 0, dropped: new Set() },
+        });
+        expect(required.items.map(({ line }) => line)).toEqual([
+            '[m:Ada] Ada | believes: "The crown is fake" (private to Ada)',
+            '[m:Ben] Ben | does not know: "The crown is fake"',
+        ]);
+    },
+);
+
+it("keeps a fully unsupported common fact on its holder instead of assigning it to the scene", () => {
+    const fact = baseFact("f", "A false crown", { holders: [{ pageId: "Ada", stance: "knows", sinceEventId: "e0" }] });
+    expect(rewindFact(fact, new Set(["e0"]), () => undefined, new Set(["Ada"]))).toEqual(fact);
+});
+
+it("does not promote a secret when the only remaining grant omitted visibility", () => {
+    const fact = baseFact("f", "A false crown", {
+        visibility: "secret",
+        holders: [
+            { pageId: "Ada", stance: "believes", sinceEventId: "e0" },
+            { pageId: "Ben", stance: "knows", sinceEventId: "e1" },
+        ],
+        provenance: ["e0", "e1"],
+    });
+    const survivor = {
+        ...memoryRecords(["e1"]).events[0],
+        knowledge: [item("Ben", "", { factId: "f", quote: "I saw it." })],
+    };
+    const result = rewindFact(
+        fact,
+        new Set(["e0"]),
+        (id) => (id === "e1" ? survivor : undefined),
+        new Set(["Ada", "Ben"]),
+    );
+    expect(result.visibility).toBe("secret");
+    expect(result.holders).toEqual([{ pageId: "Ben", stance: "knows", sinceEventId: "e1" }]);
+});
+
+it("identifies a renamed fact among same-holder creations by saved id and avoids guessing on older events", () => {
+    const livePages = new Set(["Ada"]);
+    const first = {
+        ...memoryRecords(["e0"]).events[0],
+        knowledge: [
+            item("Ada", "The crown may be fake", { stance: "believes", visibility: "secret" }),
+            item("Ada", "The gate is open"),
+        ],
+    };
+    let seq = 0;
+    const newId = () => "fact-" + ++seq;
+    const created = applyEventFacts({ facts: [], event: first, livePages, now: 1, newId });
+    const update = eventWrite("e1", [
+        item("Ada", "The crown is a replica", { factId: "fact-1", visibility: "common" }),
+    ]);
+    const [current] = applyEventFacts({ facts: created.facts, event: update, livePages, now: 2, newId }).changed;
+    const rewind = (knowledge: MemoryKnowledge[]) =>
+        rewindFact(
+            current,
+            new Set(["e1"]),
+            (id) => (id === first.id ? { ...first, knowledge } : undefined),
+            livePages,
+        );
+    expect(rewind(created.knowledge)).toEqual({
+        ...created.facts[0],
+        updatedAt: 2,
+        provenance: current.provenance,
+        sources: current.sources,
+    });
+    expect(rewind(first.knowledge)).toEqual(current);
+});
+
+it.each(["merged", "bounded", "unrelated", "trashed"] as const)(
+    "replays a still-supported acquisition after %s history changes",
+    (mode) => {
+        const pages = ["Ada", "Alice", "Ben"].map((id): MemoryPage => ({
+            ...memoryRecords([id], id).pages[0],
+            type: "character",
+            sections: [],
+        }));
+        const messages = Array.from({ length: mode === "bounded" ? LIMITS.sectionEvidence + 1 : 2 }, (_, i) => ({
+            chatId: "m" + i,
+            role: "char" as const,
+            data: "Observation " + i,
+        }));
+        let facts: MemoryFact[] = [];
+        const events = messages.map((message, index): MemoryEvent => {
+            const event = {
+                ...memoryRecords(["e" + index]).events[0],
+                createdRevision: index + 1,
+                sources: [{ messageId: message.chatId, index, hash: messageSourceHash(message) }],
+                knowledge: [
+                    index === 0
+                        ? item("Ada", "The crown is fake", {
+                              quote: message.data,
+                              stance: "believes",
+                              visibility: "secret",
+                              knowers:
+                                  mode === "merged" ? ["Ada", "Alice"] : mode === "trashed" ? ["Ada", "Ben"] : ["Ada"],
+                          })
+                        : item("Ben", mode === "trashed" ? "Later wording" : "", {
+                              factId: "f",
+                              quote: message.data,
+                              visibility: "common",
+                          }),
+                ],
+            };
+            const written = applyEventFacts({
+                facts,
+                event,
+                livePages: new Set(pages.map((p) => p.id)),
+                now: index,
+                newId: () => "f",
+            });
+            facts = written.facts;
+            return { ...event, knowledge: written.knowledge };
+        });
+        const changes = applyPageTool(
+            {
+                page: (id) => pages.find((p) => p.id === id),
+                pages: () => pages,
+                events: () => events,
+                threads: () => [],
+                facts: () => facts,
+            },
+            { kind: "merge", sourceId: "Alice", targetId: "Ada" },
+            { now: 100, newId: () => "merge" },
+        ).changes;
+        const inherit = (end: number) =>
+            inheritedRecords({
+                pages: pages.filter((p) => p.id !== "Alice" && (mode !== "trashed" || p.id !== "Ada")),
+                threads: [],
+                events: events.map((event) => ({ ...event, ...changes.events?.find((e) => e.id === event.id) })),
+                facts: changes.facts ?? facts,
+                sourceMessages: messages,
+                messages: messages.slice(0, end),
+                hashOf: messageSourceHash,
+            }).facts;
+        expect(inherit(0)).toEqual([]);
+        expect(inherit(1)).toMatchObject([
+            {
+                fact: "The crown is fake",
+                provenance: ["e0"],
+                sources: events[0].sources,
+                visibility: "secret",
+                quote: messages[0].data,
+                holders:
+                    mode === "trashed"
+                        ? expect.arrayContaining([{ pageId: "Ben", stance: "knows", sinceEventId: "e0" }])
+                        : [{ pageId: "Ada", stance: mode === "merged" ? "knows" : "believes", sinceEventId: "e0" }],
+            },
+        ]);
+    },
+);
+
+describe("common fact retrieval", () => {
     const section = (heading: string, body: string): MemorySection => ({
         heading,
         body,
@@ -337,6 +633,31 @@ describe("holderless common fact retrieval", () => {
         const h: Pick<MemoryHost, "db" | "embeddings" | "fence"> = { db, embeddings, fence: () => {} };
         return h;
     };
+
+    it("keeps a common fact on its offstage subject's required page when the subject is also a holder", async () => {
+        const settings = normalizeStructuredMemorySettings({});
+        const holders: MemoryFact["holders"] = [{ pageId: "ada", stance: "knows" }];
+        const result = await retrieveLanes(retrievalHost(), {
+            stage: [],
+            targets: settings.laneTargets,
+            settings,
+            pages: [page("ada", { type: "character", contextMode: "always" })],
+            events: [],
+            threads: [],
+            facts: [
+                baseFact("mayor", "Ada is mayor", { subjectPageId: "ada", holders }),
+                baseFact("bridge", "The bridge is closed", { holders }),
+                baseFact("alias", "Ada has an alias", { subjectPageId: "ada", holders, visibility: "secret" }),
+            ],
+            entries: [entry("query", "Where is Ada?", "user")],
+            window: { start: 0, dropped: new Set() },
+        });
+        const card = await buildMemoryCard({ tokenizeChat: async () => 1 }, { maximum: 10000, lanes: result.lanes });
+        if (card.type !== "card") throw new Error("Expected memory card");
+        const text = card.stable + card.volatile;
+        expect(text).toContain('[m:ada] ada | currentState: ada state | fact: "Ada is mayor"');
+        expect(text).not.toMatch(/The bridge is closed|Ada has an alias/);
+    });
 
     it("renders holderless common facts on visible subject pages and falls back to scene otherwise", async () => {
         const result = await retrieveLanes(retrievalHost(), {

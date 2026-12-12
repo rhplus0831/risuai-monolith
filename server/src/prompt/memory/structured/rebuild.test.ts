@@ -1414,7 +1414,13 @@ it("merges staged backfill facts and preserves locked/userCorrected fact ownersh
         {
             pages: [],
             threads: [],
-            events: [event("s2", ["u2", "a2"])],
+            events: [
+                event("s2", ["u2", "a2"], {
+                    knowledge: [
+                        { factId: "f-staged", pageId: "ada", stance: "knows", quote: "Bridge closed", fact: "" },
+                    ],
+                }),
+            ],
             facts: [
                 {
                     ...liveShared,
@@ -1433,6 +1439,7 @@ it("merges staged backfill facts and preserves locked/userCorrected fact ownersh
             ],
         },
     )!;
+    expect(backfilled.events![0].knowledge[0].factId).toBe("f-backfill");
     expect(backfilled.facts).toEqual([
         {
             id: "f-backfill",

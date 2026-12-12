@@ -14,6 +14,7 @@ import {
 } from "../../../../../shared/structuredMemory.ts";
 import { memoryRecords } from "../../../tests/memoryFixtures.ts";
 import { parseAnalysis } from "./analysis.ts";
+import { applyPageEdit } from "./edits.ts";
 import {
     addLinks,
     aliasSeeds,
@@ -152,6 +153,13 @@ it.each(["//", "comment:"])("ignores page names inside multiline {{%s}} comments
 it.each(["//", "comment:"])("stops empty {{%s}} comments at their own braces before visible lines", (prefix) => {
     const page = { title: "Red Tower", aliases: [] };
     expect(pageNamedInTexts(page, [`{{${prefix}}}\nRed Tower\n{{user}}`])).toBe(true);
+});
+
+it("keeps names after nested macros inside comments out of the writer cast", () => {
+    const pages = [page("vale", { title: "Hidden Vale" }), page("tower", { aliases: ["Keep"] }), page("gate")];
+    const data =
+        "Morning. {{ comment ::Do not tell {{user}} about\nHidden Vale yet.}} {{// Keep {{comment::{{char}}}} at the Keep}} Gate.";
+    expect(castSlice(pages, [{ data }]).map(({ id }) => id)).toEqual(["gate"]);
 });
 
 it("agrees on named pages in the writer cast and retrieval when ordinary words contain short names", async () => {
@@ -1558,6 +1566,43 @@ it("protects per-target history entries and reshape blockers when pruning", () =
     ];
     const pruned = prunePageHistory(history, 6, 2);
     expect(pruned.map(({ id }) => id)).toEqual(["c0", "id-merge", "id-1", "cs-7", "cs-8", "cs-9"]);
+});
+
+it("respects locks, reverts, manual edits and merged destinations in scene place history", () => {
+    const scene = page("scene", {
+        type: "scene",
+        placePageId: "harbor",
+        sections: [{ heading: "place", body: "Harbor", provenance: [], sources: [], locked: false, updatedAt: 1 }],
+    });
+    const move = { participants: [], place: "Tavern", placePageId: "tavern", time: "Night", state: "" };
+    const stamp = { eventId: "e", at: 2, sources: [], newId: () => "move" };
+    const changes: PageChanges = new Map();
+    rewriteScene(changes, scene, { ...move, time: "" }, stamp);
+    const moved = changes.get("scene")!.page;
+    const undo = { now: 3, newId: () => "revert" };
+    const reverted = revertChange(moved, "move", undo)!.page;
+    const locked = { ...scene, sections: [{ ...scene.sections[0], locked: true }] };
+    for (const current of [locked, reverted]) {
+        const retry: PageChanges = new Map();
+        rewriteScene(retry, current, move, stamp);
+        const kept = retry.get("scene")!.page;
+        expect.soft(kept.placePageId).toBe("harbor");
+        expect(kept.sections.map(({ body }) => body)).toEqual(["Harbor", "Night"]);
+    }
+    const linkOnly: PageChanges = new Map();
+    rewriteScene(linkOnly, reverted, { ...move, place: "" }, stamp);
+    expect(linkOnly.get("scene")!.page.placePageId).toBe("harbor");
+    const legacy = { ...moved, history: moved.history.map(({ placePageIdBefore: _, ...entry }) => entry) };
+    expect(revertChange(legacy, "move", undo)!.page.placePageId).toBeUndefined();
+    const unlinked = applyPageEdit(moved, { kind: "page", pageId: scene.id, placePageId: null }, undo)!;
+    expect(() => revertChange(unlinked, "move", undo)).toThrow(MemoryRevertRefusal);
+    const merged = applyPageTool(
+        toolRecords([moved, page("harbor"), page("port"), page("tavern")]),
+        { kind: "merge", sourceId: "harbor", targetId: "port" },
+        { now: 4, newId: () => "merge" },
+    );
+    const remapped = merged.changes.pages!.find(({ id }) => id === "scene")!;
+    expect(revertChange(remapped, "move", undo)!.page.placePageId).toBe("port");
 });
 
 it("updates, preserves, and clears scene.placePageId in rewriteScene, castSlice, mergedPages, and addLinks", () => {

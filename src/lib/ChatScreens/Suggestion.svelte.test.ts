@@ -66,6 +66,7 @@ import { allowCssImportHost, resetCssImportTrustState } from "src/ts/parser/cssI
 import { ParseMarkdown } from "src/ts/parser/parser.svelte";
 import { loadPluginForNow, setPluginOffHere } from "src/ts/plugins/devicePlugins";
 import { pluginFixture } from "src/ts/plugins/tests/pluginsMock";
+import { replaceGenerations } from "src/ts/process/generationProgress.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { requestChatData } from "src/ts/process/request/request";
 import * as chatStore from "src/ts/storage/chatStore.svelte";
@@ -296,6 +297,8 @@ afterEach(async () => {
     }
     flushSync();
     await Promise.all(mounted.splice(0).map((instance) => unmount(instance)));
+    replaceGenerations([]);
+    chatStore.releaseFeedLocks();
     settings.ui.allowedCssImportHosts = [];
     resetCssImportTrustState();
     vi.restoreAllMocks();
@@ -666,6 +669,53 @@ describe("suggestions across reservations with complete chat bindings", () => {
         expect(requested()).toEqual(["k"]);
         expect(creating()).toBe(true);
     }
+
+    it.each(["before a lock", "during streaming", "before the feed arrives"])(
+        "waits for the completed reply when another tab opens the chat %s",
+        async (phase) => {
+            const data = JSON.parse(JSON.stringify(findChat(chatK)));
+            data.suggestMessages = [];
+            if (phase !== "before a lock") data.message.push(message("k2", "char", "The bridge"));
+            const hydrate = (n: number) =>
+                expect(
+                    chatStore.hydrateChat({
+                        characterId: "c",
+                        id: "k",
+                        revision: revision(n),
+                        data: structuredClone(data),
+                    }),
+                ).toBe(true);
+            hydrate(2);
+            if (phase === "before the feed arrives") open();
+            if (phase === "before a lock") {
+                replaceGenerations([
+                    { jobId: "j", characterId: "c", chatId: "k", clientId: "other", kind: "send", startedAt: 1, at: 2 },
+                ]);
+            } else {
+                chatStore.noteRemoteStreaming([
+                    { characterId: "c", id: "k", streaming: [{ messageId: "k2", generationId: "g", seq: 1 }] },
+                ]);
+            }
+            if (phase !== "before the feed arrives") open();
+            flushSync();
+            if (mocks.requests.length) await answer(0, "- Ask about the bridge");
+            expect(stored(chatK)).toEqual([]);
+            const started = phase === "before the feed arrives" ? 1 : 0;
+            expect(requested()).toHaveLength(started);
+            chatStore.markChatStale(chatK);
+            replaceGenerations([]);
+            chatStore.releaseFeedLocks();
+            flushSync();
+            expect(requested()).toHaveLength(started);
+            data.message[1] = message("k2", "char", "The bridge collapses.");
+            hydrate(3);
+            flushSync();
+            expect(requested()).toHaveLength(started + 1);
+            expect(mocks.requests[started].prompt).toContain("The bridge collapses.");
+            await answer(started, "- Find another crossing");
+            expect(stored(chatK)).toEqual(["Find another crossing"]);
+        },
+    );
 
     it("uses the default system prompt with separate chat turns when the mancer preset prompt is empty", () => {
         mocks.subModel = "mancer";

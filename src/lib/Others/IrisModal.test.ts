@@ -1,12 +1,18 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { alertError } from "src/ts/alert";
+import { alertError, alertToast } from "src/ts/alert";
 import * as tokenizer from "src/ts/tokenizer";
 import * as iris from "src/ts/iris";
 import { RisuAccessClient } from "src/ts/process/mcp/risuaccess";
 import { requestChatData, type requestDataResponse } from "src/ts/process/request/request";
 import { selectTokenizer } from "../../../shared/tokenizerChoice.ts";
-import { activeMainProfile, activeModelPreset, profileForSlot, settings } from "src/ts/storage/settingsViews.svelte";
+import {
+    activePreset,
+    activeMainProfile,
+    activeModelPreset,
+    profileForSlot,
+    settings,
+} from "src/ts/storage/settingsViews.svelte";
 import { addModelProfile, setSubModelSlot } from "src/ts/storage/collectionStore.svelte";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import { auxRequestRefusal, setPluginOffHere } from "src/ts/plugins/devicePlugins";
@@ -15,14 +21,6 @@ import IrisModal from "./IrisModal.svelte";
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("svelte/transition", () => ({ fade: () => ({}), fly: () => ({}) }));
-vi.mock("src/ts/process/mcp/risuaccess", () => ({
-    RisuAccessClient: class {
-        serverInfo = { instructions: "RisuAccess instructions" };
-        async getToolList() {
-            return [{ name: "help" }];
-        }
-    },
-}));
 vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
 );
@@ -60,7 +58,7 @@ beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.clearAllMocks();
     vi.spyOn(tokenizer, "countTokensInScope").mockImplementation(async (text) => text.length);
-    installFlatDatabase({ language: "en", aiModel: "gpt4o-chatgpt", irisDialogue: [greeting] });
+    installFlatDatabase({ language: "en", aiModel: "gpt4o-chatgpt", maxContext: 32000, irisDialogue: [greeting] });
     target = document.createElement("div");
     document.body.append(target);
 });
@@ -146,6 +144,8 @@ it("strips narration and template markers in Iris replies while keeping literal 
 });
 
 it("sends RisuAccess instructions in the prompt and the tool list only as request tools", async () => {
+    const client = new RisuAccessClient();
+    const expected = await client.getToolList();
     const list = vi.spyOn(RisuAccessClient.prototype, "getToolList");
     vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "Answer." });
     await openIris();
@@ -154,14 +154,100 @@ it("sends RisuAccess instructions in the prompt and the tool list only as reques
     await vi.runAllTimersAsync();
 
     const { formated, tools } = vi.mocked(requestChatData).mock.calls[0][0];
-    expect(formated[0].content).toContain("RisuAccess instructions");
-    expect(tools).toEqual([{ name: "help" }]);
+    expect(formated[0].content).toContain(client.serverInfo.instructions);
+    expect(tools).toEqual(expected);
     expect(list).toHaveBeenCalledOnce();
     expect(formated[0].content).not.toContain(JSON.stringify(tools));
 });
 
-it.each([110, 100])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
-    vi.spyOn(iris, "getIrisSystemPrompt").mockReturnValueOnce("Iris prompt");
+it("keeps card names with parenthetical suffixes in the display, saved log and next request", async () => {
+    const answer = "Your cards are Iris (winter) and Iris (summer).";
+    vi.mocked(requestChatData)
+        .mockResolvedValueOnce({ type: "success", result: "(smiles) " + answer })
+        .mockResolvedValueOnce({ type: "success", result: "Yes." });
+    await openIris();
+    enterPrompt("What are the exact names of my Iris cards?");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    flushSync();
+    expect(target.textContent).toContain(answer);
+    expect(settings.ui.irisDialogue.at(-1)).toEqual({ speaker: "Iris", text: answer });
+
+    enterPrompt("Which one is the summer version?");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    expect(vi.mocked(requestChatData).mock.calls[1][0].formated.at(-2)).toEqual({ role: "assistant", content: answer });
+});
+
+it("fits a follow-up and the real RisuAccess tool set in a default GPT-4o profile", async () => {
+    const { get_encoding } = (await import("node:module")).createRequire(import.meta.url)(
+        "@dqbd/tiktoken",
+    ) as typeof import("@dqbd/tiktoken");
+    const encoding = get_encoding("o200k_base");
+    const count = (text: string) => encoding.encode(text).length;
+    try {
+        const recent = [
+            { speaker: "You", text: "I need advice on the Iris card." },
+            { speaker: "Iris", text: "Sure, I can help with that." },
+        ];
+        installFlatDatabase({ language: "en", aiModel: "gpt4o", irisDialogue: [greeting, ...recent] });
+        const profile = profileForSlot(activeModelPreset.subSlot);
+        expect(profile.maxContext).toBe(4000);
+        vi.mocked(tokenizer.countTokensInScope).mockImplementation(async (text) => count(text));
+        vi.mocked(requestChatData).mockResolvedValueOnce({ type: "success", result: "Iris." });
+        await openIris();
+        enterPrompt("Which card did we just discuss?");
+        sendButton().click();
+        await vi.runAllTimersAsync();
+        const { formated, tools } = vi.mocked(requestChatData).mock.calls[0][0];
+        expect(alertToast).not.toHaveBeenCalled();
+        expect(formated.slice(-3)).toEqual([
+            { role: "user", content: recent[0].text },
+            { role: "assistant", content: recent[1].text },
+            { role: "user", content: "Which card did we just discuss?" },
+        ]);
+        const listed = await new RisuAccessClient().getToolList();
+        expect(tools.map((t) => t.name)).toEqual(listed.map((t) => t.name));
+        expect(
+            tools.find((t) => t.name === "risu-set-character-info").inputSchema.properties.data.properties.description,
+        ).toEqual({ type: "string" });
+        const messages = formated.reduce((sum, msg) => sum + count(msg.content) + 5, 0);
+        const functions = tools.map(({ name, description, inputSchema }) => ({
+            type: "function",
+            function: { name, description, parameters: inputSchema },
+        }));
+        expect(messages + count(JSON.stringify(functions)) + activePreset.maxResponse).toBeLessThanOrEqual(
+            profile.maxContext,
+        );
+    } finally {
+        encoding.free();
+    }
+});
+
+it("keeps the question and explains when even a fresh Iris request is too large", async () => {
+    installFlatDatabase({
+        language: "en",
+        aiModel: "gpt4o",
+        maxContext: 512,
+        maxResponse: 300,
+        irisDialogue: [greeting],
+    });
+    await openIris();
+    enterPrompt("  How do I make a new card?  ");
+    sendButton().click();
+    await vi.runAllTimersAsync();
+    flushSync();
+    expect(requestChatData).not.toHaveBeenCalled();
+    expect(alertError).toHaveBeenCalledWith(expect.stringMatching(/Iris.*context/i));
+    expect(input().value).toBe("  How do I make a new card?  ");
+    expect(settings.ui.irisDialogue).toEqual([greeting]);
+});
+
+it.each([174, 164])("keeps only complete recent turns in the request with a %i-token context", async (maxContext) => {
+    vi.spyOn(iris, "getIrisSystemPrompt").mockReturnValue("Iris prompt");
+    vi.spyOn(RisuAccessClient.prototype, "getToolList").mockResolvedValue([
+        { name: "help", description: "", inputSchema: {} },
+    ]);
     const recent = [
         { speaker: "You", text: "Recent?" },
         { speaker: "Iris", text: "A." },
@@ -193,7 +279,7 @@ it.each([110, 100])("keeps only complete recent turns in the request with a %i-t
     // tools, question and reply reserve leave 35 or 25 tokens.
     expect(vi.mocked(requestChatData).mock.calls[0][0].formated).toEqual([
         { role: "system", content: "Iris prompt" },
-        ...(maxContext === 110
+        ...(maxContext === 174
             ? [
                   { role: "user", content: "Recent?" },
                   { role: "assistant", content: "A." },
@@ -202,6 +288,7 @@ it.each([110, 100])("keeps only complete recent turns in the request with a %i-t
             : []),
         { role: "user", content: "Latest?" },
     ]);
+    expect(alertToast).toHaveBeenCalledTimes(maxContext === 174 ? 0 : 1);
     expect(vi.mocked(tokenizer.countTokensInScope).mock.calls.map(([text]) => text)).not.toContain(greeting.text);
     expect(settings.ui.irisDialogue).toEqual([
         ...saved,
@@ -214,7 +301,13 @@ it.each([
     ["claude", "claude"],
     ["unsupported", "o200k_base"],
 ])("uses Iris's proxy tokenizer selection for %s", async (override, family) => {
-    installFlatDatabase({ language: "en", aiModel: "gpt4o", subModel: "reverse_proxy", irisDialogue: [greeting] });
+    installFlatDatabase({
+        language: "en",
+        aiModel: "gpt4o",
+        subModel: "reverse_proxy",
+        maxContext: 32000,
+        irisDialogue: [greeting],
+    });
     activeMainProfile.customTokenizer = "llama";
     profileForSlot(activeModelPreset.subSlot).customTokenizer = override;
     await openIris();

@@ -86,7 +86,14 @@ async function openPlayground(mode: "manual" | "auto") {
                 new PointerEvent(index ? "pointermove" : "pointerdown", { bubbles: true, clientX, clientY }),
             );
         });
-        canvas.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+        const [clientX, clientY] = points.at(-1)!;
+        canvas.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX, clientY }));
+        flushSync();
+    };
+    const touch = (type: string, clientX: number, clientY: number, pointerId = 7) => {
+        canvas.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId, clientX, clientY }),
+        );
         flushSync();
     };
     if (mode === "manual") {
@@ -115,7 +122,7 @@ async function openPlayground(mode: "manual" | "auto") {
         expect(button("loading")).toBeUndefined();
     };
     const succeed = () => run({ type: "success", result: JSON.stringify(mode === "auto" ? [row] : row) });
-    return { run, output, succeed, canvasContext, button, settle, target, switchMode, canvas, drag };
+    return { run, output, succeed, canvasContext, button, settle, target, switchMode, canvas, drag, touch };
 }
 
 it.each(["manual", "auto"] as const)("alerts once and releases loading after a failed %s translation", async (mode) => {
@@ -232,4 +239,38 @@ it("keeps the drag origin across consecutive leftward and upward moves", async (
     drag([300, 250], [250, 230], [200, 100]);
     const { left, top, width, height } = (canvas.nextElementSibling as HTMLDivElement).style;
     expect([left, top, width, height]).toEqual(["200px", "100px", "100px", "150px"]);
+});
+
+it.each(["pointercancel", "lostpointercapture"])("discards a partial touch crop on %s", async (end) => {
+    const { button, canvas, drag, succeed, touch } = await openPlayground("manual");
+    const submit = button(language.imageTranslation)!;
+    touch("pointerdown", 70, 210);
+    touch("pointermove", 84, 200);
+    expect.soft(submit.disabled).toBe(true);
+    touch(end, 84, 200);
+    expect.soft(submit.disabled).toBe(true);
+    expect.soft((canvas.nextElementSibling as HTMLElement).style.width).toBe("0px");
+    submit.click();
+    expect(requestChatData).not.toHaveBeenCalled();
+
+    drag([70, 210], [210, 110]);
+    await succeed();
+    const crop = vi.mocked(HTMLCanvasElement.prototype.toDataURL).mock.contexts[0] as HTMLCanvasElement;
+    expect([crop.width, crop.height]).toEqual([140, 100]);
+});
+
+it("reserves single-finger dragging for manual crops and uses the releasing pointer's position", async () => {
+    const { canvas, succeed, switchMode, touch } = await openPlayground("manual");
+    expect.soft(getComputedStyle(canvas).touchAction).toBe("pinch-zoom");
+    touch("pointerdown", 70, 210);
+    touch("pointermove", 84, 200);
+    touch("pointerdown", 30, 20, 8);
+    touch("pointercancel", 30, 20, 8);
+    touch("pointerup", 210, 110);
+    touch("lostpointercapture", 210, 110);
+    await succeed();
+    const crop = vi.mocked(HTMLCanvasElement.prototype.toDataURL).mock.contexts[0] as HTMLCanvasElement;
+    expect([crop.width, crop.height]).toEqual([140, 100]);
+    switchMode("auto");
+    expect(getComputedStyle(canvas).touchAction).not.toBe("pinch-zoom");
 });

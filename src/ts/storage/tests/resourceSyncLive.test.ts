@@ -2152,6 +2152,75 @@ describe("feed refreshes of held windows", () => {
         expect(h.chat.isChatDeferred("c\u0000k")).toBe(false);
     });
 
+    it.each([
+        { end: 180, cut: 90, view: "detached window" },
+        { end: 300, cut: 100, view: "entire held tail" },
+    ])("shows the surviving tail after another tab removes the $view", async ({ end, cut }) => {
+        const h = await windowed(end);
+        const drafts = await import("../messageEditorDrafts.svelte");
+        const survivor = drafts.openMessageEditorDraft(refK, "m1", "message", { base: "row 1", text: "unsaved" });
+        const removed = drafts.openMessageEditorDraft(refK, "m150", "message", { base: "row 150", text: "removed" });
+        h.fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: h.fake.chat("c", "k")!.revision,
+                ops: [{ op: "remove", ids: h.rows.slice(cut).map((row) => row.chatId) }],
+            },
+        ]);
+        await settle(h.fake);
+
+        expect(h.chat.isChatBehind(refK)).toBe(false);
+        expect(h.chat.heldChatRevision(refK)).toBe(h.fake.chat("c", "k")!.revision);
+        expect(h.chat.findChat(refK)?.message).toHaveLength(80);
+        expect(h.chat.chatWindow(refK)).toMatchObject({ startIndex: cut - 80, totalMessages: cut, hasNewer: false });
+        expect(h.chat.chatSummaryList("c").find((entry) => entry.id === "k")?.lastMessagePreview).toBe(
+            `row ${cut - 1}`,
+        );
+        expect((await h.chat.ensureChatTailLoaded(refK)).message.at(-1)).toEqual(h.rows[cut - 1]);
+        expect(drafts.findMessageEditorDraft(refK, "m1", "message")).toBe(survivor);
+        if (end === 300) expect(removed.open).toBe(false);
+        expect(h.read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
+        expect(h.read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toHaveLength(
+            end === 300 ? 1 : 2,
+        );
+        expect(h.fake.batchCount()).toBe(0);
+    });
+
+    it("takes fresh metadata when the chat changes between a displaced window and its tail read", async () => {
+        const h = await windowed(180);
+        replace(h, h.rows.slice(0, 90));
+        const revision = h.fake.chat("c", "k")!.revision;
+        h.live.paused = true;
+        h.intercept.afterApply = () => {
+            h.fake.chatBatch([
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: revision,
+                    ops: [
+                        { op: "meta", set: { note: "newer note" } },
+                        { op: "setText", id: "m89", text: "newer row" },
+                    ],
+                },
+            ]);
+        };
+        expect(await h.sync.refreshStaleChat(refK)).toBe(true);
+        expect(h.read.mock.calls[1][1]?.chatWindows?.[0]).toMatchObject({ limit: 80, metaIfNotRevision: revision });
+        expect(h.chat.findChat(refK)?.note).toBe("newer note");
+        expect(h.chat.findChat(refK)?.message.at(-1)?.data).toBe("newer row");
+        expect(h.chat.heldChatRevision(refK)).toBe(h.fake.chat("c", "k")!.revision);
+    });
+
+    it("accepts an emptied chat without another read", async () => {
+        const h = await windowed(180);
+        replace(h, []);
+        await settle(h.fake);
+        expect(h.chat.isChatBehind(refK)).toBe(false);
+        expect(h.chat.findChat(refK)?.message).toEqual([]);
+        expect(h.read).toHaveBeenCalledOnce();
+    });
+
     it("keeps an in-flight full hydration complete when an earlier window refresh answers", async () => {
         const h = await windowed();
         h.chat.markChatStale(refK);

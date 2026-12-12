@@ -672,6 +672,7 @@ function editBody(
         id: stamp.newId(),
         heading,
         before: { body: section.body, provenance, sources },
+        ...(page.type === "scene" && heading === "place" ? { placePageIdBefore: page.placePageId ?? null } : {}),
         kind: "edit",
         highlighted: false,
         at: stamp.now,
@@ -783,6 +784,7 @@ function editFields(
     page: MemoryPage,
     { contextMode, grade, placePageId, links }: Extract<PageEdit, { kind: "page" }>,
     livePages: readonly Pick<MemoryPage, "id" | "type">[],
+    stamp: EditStamp,
 ): MemoryPage | null {
     const edited: MemoryPage = { ...page };
     if (contextMode !== undefined && contextMode !== page.contextMode) {
@@ -809,6 +811,22 @@ function editFields(
                 throw new MemoryEditRefusal("invalid", "The location link must name a live page other than the scene");
             }
             edited.placePageId = placePageId;
+        }
+        if (edited.placePageId !== page.placePageId) {
+            // A later link choice must block a revert or tail rewind of the writer's place.
+            const place = page.sections.find(({ heading }) => heading === "place");
+            edited.history = prunePageHistory([
+                ...page.history,
+                {
+                    id: stamp.newId(),
+                    heading: "place",
+                    before: place ? sectionSnapshot(place) : null,
+                    placePageIdBefore: page.placePageId ?? null,
+                    kind: "edit",
+                    highlighted: false,
+                    at: stamp.now,
+                },
+            ]);
         }
     }
     if (links !== undefined) {
@@ -978,7 +996,7 @@ export function applyPageEdit(
         case "sectionRelease":
             return releaseSection(page, edit.heading);
         case "page":
-            return editFields(page, edit, livePages);
+            return editFields(page, edit, livePages, stamp);
     }
 }
 

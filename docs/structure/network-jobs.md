@@ -269,8 +269,9 @@ send asks another browser to start the send and provide those callbacks.
   barrier and leaves the write running. The socket asks for `records=receipt`, so `barrier` reads any listed record
   other than the job chat that it does not hold in one `readRefs` batch bounded by `BARRIER_READ_DEADLINE_MS`; an epoch
   change fails it. See [callback hydration](chat-store.md#callback-hydration) for the windowed receipt recovery.
-- `endJobChannel` drops a terminal or gone job's answers. Detaching from a running job keeps the bounded replay cache so
-  a later follow can answer duplicates without running hooks again.
+- `endJobChannel` drops a terminal or gone job's answers and stream snapshots. Detaching from a running job keeps the
+  bounded replay cache. When replaying a finished provider stream with sequenced chunks, the tab sends the final text
+  before the cached success so the server can recover a missing chunk without running the provider again.
 - `followLifecycle` calls `replaySkippedListeners` only once it holds the terminal revision, reading the chat first when
   necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).

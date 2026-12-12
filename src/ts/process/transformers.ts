@@ -30,8 +30,13 @@ export async function initTransformers() {
         return;
     }
     const { env } = await import("@huggingface/transformers");
-    // Cache Storage, like WebGPU, can be absent on a plain HTTP origin.
-    const tfCache = await globalThis.caches?.open("tfCache");
+    // Model loading can continue uncached when Cache Storage is absent or cannot open.
+    let tfCache: Cache | undefined;
+    try {
+        tfCache = await globalThis.caches?.open("tfCache");
+    } catch (error) {
+        debugLog("Could not open the Transformers model cache", error);
+    }
     env.localModelPath = "https://sv.risuai.xyz/transformers/";
     env.useBrowserCache = false;
     env.useFSCache = false;

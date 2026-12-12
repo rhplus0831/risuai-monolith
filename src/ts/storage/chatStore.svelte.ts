@@ -4028,6 +4028,12 @@ function applyRemoteChatPatch(
     if (!patched || fields === null || rowDiffs === null) {
         return false;
     }
+    // The entire held tail was cut. Its checked removals still retire editor drafts, but the
+    // surviving last row must come from a window refresh before we can adopt this revision.
+    if (patch.count > 0 && patched.start === 0 && patched.tail.length === 0) {
+        if (patch.removed?.length) notifyMessagesRemoved({ ...ref, ids: patch.removed });
+        return false;
+    }
     installChatPatch(chat, patch, patched, fields, rowsBeforeTail);
     return true;
 }

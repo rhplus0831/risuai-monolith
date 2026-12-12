@@ -848,7 +848,7 @@
                     <button
                         type="button"
                         class="self-start text-xs text-warning-500 underline decoration-dotted underline-offset-4"
-                        onclick={() => open({ tab: "facts" })}
+                        onclick={() => open({ tab: "facts", filter: "unsupported" })}
                         data-memory-unsupported-facts
                     >
                         {language.structuredMemory.facts.unsupportedCount(unsupportedFacts)}

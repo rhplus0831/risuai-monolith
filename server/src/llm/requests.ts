@@ -851,7 +851,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             return error;
         };
         const endWith = (message: string, endsJob: boolean) => {
-            // A successful Lua return withdraws its unfinished requests. A tool or callback
+            // A completed Lua handler withdraws its unfinished requests. A tool or callback
             // reporting that cancellation must not end the job serving the next handler.
             if (spec.signal.reason instanceof LuaRunEndedError) {
                 return spec.signal.reason;

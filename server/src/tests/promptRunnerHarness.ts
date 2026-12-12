@@ -167,9 +167,9 @@ export async function api(
 export const single = async (kind: string) => (await api(`/api/resources/${kind}/main`)).body;
 export const batch = (body: unknown) => api("/api/resources/batch", { method: "POST", body: JSON.stringify(body) });
 
-/** Run Continue or a preview directly through the registry with job deadlines frozen. */
+/** Run a prompt job directly through the registry without a tab attached, with job deadlines frozen. */
 export async function runPromptJob(
-    kind: "continue" | "preview",
+    kind: "send" | "continue" | "preview",
     characterId: string,
     extra: Partial<GenerationContext> = {},
 ) {

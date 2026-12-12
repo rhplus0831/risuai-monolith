@@ -391,6 +391,7 @@
         return () => clearTimeout(timer);
     });
     const inputTranslation = createInputTranslation({
+        reverseDrafts: composer.reverseDrafts,
         translate,
         onError: (error) => alertError(error instanceof Error ? error : String(error)),
         isExperimental: isExpTranslator,
@@ -406,9 +407,8 @@
     onDestroy(() => inputTranslation.cancel());
     onDestroy(
         onChatRemoved(({ chaId, chatId }) => {
-            inputTranslation.forget((key) =>
-                chatId === null ? key.startsWith(chaId + "\u0000") : key === chatKeyOf({ chaId, chatId }),
-            );
+            if (chatId === null ? chatKey?.startsWith(chaId + "\u0000") : chatKey === chatKeyOf({ chaId, chatId }))
+                inputTranslation.cancel();
         }),
     );
     $effect(() => {
@@ -991,13 +991,25 @@
         await scrollToChatTarget(ref, { absoluteIndex: turn - 1 });
     }
 
+    const canContinue = $derived(
+        !chatWindow(currentChatRef())?.hasNewer &&
+            messages.length >= 2 &&
+            (composer.input || composer.files.length ? messages.at(-1) : continueTurn(messages))?.role === "char",
+    );
+
     async function send() {
         return sendMain(false);
     }
     function sendTranslated() {
+        return submitTranslated(false);
+    }
+    function sendContinue() {
+        return submitTranslated(true);
+    }
+    function submitTranslated(continueResponse: boolean) {
         const ref = currentChatRef();
         if (!ref || !settings.memoryTranslateMedia.useAutoTranslateInput || isScreenBusy(ref) || bindingIncomplete)
-            return send();
+            return sendMain(continueResponse);
         const owner = chatOwnerToken(ref.chaId);
         const display = displayGeneration;
         // A deferred send must not pick up a new destination, hook or attachment while translating.
@@ -1017,14 +1029,24 @@
                 chatKey === chatKeyOf(ref) &&
                 chatOwnerToken(ref.chaId) === owner &&
                 composer.draft === draft &&
+                (!continueResponse || canContinue) &&
                 context() === submitted
             ) {
-                return send();
+                return sendMain(continueResponse);
             }
         });
     }
-    async function sendContinue() {
-        return sendMain(true);
+
+    function addAttachments(ref: ChatRef, results: Awaited<ReturnType<typeof postChatFile>>) {
+        if (!results) return;
+        const key = chatKeyOf(ref);
+        const draft = composer.at(key);
+        for (const result of results) {
+            if (result?.type === "asset") draft.addFile(result.data);
+            if (result?.type === "text")
+                inputTranslation.appendFile(key, draft, `{{file::${result.name}::${result.data}}}`);
+        }
+        updateInputSizeAll();
     }
 
     /** A whole draft snapshot may replace only an entirely empty composer; ordinary sends need only the main box. */
@@ -1421,13 +1443,11 @@
             serverInput = { input, ...sendDrafts.idsFor(ref, input, !continueResponse) };
             // Keep the typed text for automatic user translation only while both boxes still
             // match a completed reverse translation. Include the same ordered inlay tags.
-            if (
-                snapshot.translate.trim() &&
-                inputTranslation.matchesOriginal(key, snapshot.input, snapshot.translate)
-            ) {
+            const original = inputTranslation.matchingOriginal(key, snapshot.input, snapshot.translate);
+            if (snapshot.translate.trim() && original) {
                 const { autoTranslate, translateBotOnly } = chatTranslationSettings(ref);
                 if (autoTranslate && !translateBotOnly)
-                    serverInput.inputOriginal = composerSendText({ input: snapshot.translate, files: snapshot.files });
+                    serverInput.inputOriginal = composerSendText({ input: original, files: snapshot.files });
             }
             sendDrafts.hold(ref, serverInput, snapshot);
             composer.beginSend(chatKeyOf(ref), {
@@ -1440,11 +1460,7 @@
         // a changed attachment list stays intact with the newer composer.
         if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
             draft.files = [];
-        if (draft.input === snapshot.input) draft.input = "";
-        if (draft.translate === snapshot.translate) {
-            draft.translate = "";
-            inputTranslation.invalidate();
-        }
+        inputTranslation.consume(draft, snapshot);
         rerollHistory.clear(ref);
         // The send is admitted without another await after the input is consumed.
         void sleep(10).then(updateInputSizeAll);
@@ -1530,12 +1546,8 @@
         // Keep the whole attachment list if it changed during either read.
         if (draft.files.length === snapshot.files.length && draft.files.every((id, i) => id === snapshot.files[i]))
             draft.files = [];
-        if (draft.input === snapshot.input) draft.input = "";
         if (draft.draft === snapshot.draft) draft.draft = "";
-        if (draft.translate === snapshot.translate) {
-            draft.translate = "";
-            inputTranslation.invalidate();
-        }
+        inputTranslation.consume(draft, snapshot);
         rerollHistory.clear(ref);
         void sleep(10).then(updateInputSizeAll);
         return sendConsumed(false, ref, serverInput);
@@ -2476,11 +2488,6 @@
         {@const displayedChat = currentChatRef()}
         {@const screenBusy =
             displayedChat !== null && (isLocalSend(displayedChat, $localSends) || isScreenBusy(displayedChat))}
-        {@const canContinue =
-            !chatWindow(displayedChat)?.hasNewer &&
-            currentChat.message.length >= 2 &&
-            (composer.input || composer.files.length ? currentChat.message.at(-1) : continueTurn(currentChat.message))
-                ?.role === "char"}
         {@const draftSendDisabled = !composer.draft.trim() || screenBusy}
         {#if displayedChat}
             <div
@@ -2695,17 +2702,7 @@
                                                 },
                                                 ref,
                                             );
-                                            if (!results) return;
-                                            const draft = composer.at(chatKeyOf(ref));
-                                            for (const res of results) {
-                                                if (res?.type === "asset") {
-                                                    draft.addFile(res.data);
-                                                }
-                                                if (res?.type === "text") {
-                                                    draft.input += `{{file::${res.name}::${res.data}}}`;
-                                                }
-                                            }
-                                            updateInputSizeAll();
+                                            addAttachments(ref, results);
                                         };
                                         reader.readAsArrayBuffer(file);
                                     }
@@ -2990,17 +2987,7 @@
                                     const ref = currentChatRef();
                                     if (!ref) return;
                                     const results = await postChatFile(composer.at(chatKeyOf(ref)).input, ref);
-                                    if (!results) return;
-                                    const draft = composer.at(chatKeyOf(ref));
-                                    for (const res of results) {
-                                        if (res?.type === "asset") {
-                                            draft.addFile(res.data);
-                                        }
-                                        if (res?.type === "text") {
-                                            draft.input += `{{file::${res.name}::${res.data}}}`;
-                                        }
-                                    }
-                                    updateInputSizeAll();
+                                    addAttachments(ref, results);
                                 }}
                             >
                                 <ImagePlusIcon />
@@ -3160,7 +3147,11 @@
                                 if (fileExtension === "mp4" || fileExtension === "webm") fileType = "video";
                                 else if (fileExtension === "mp3" || fileExtension === "wav") fileType = "audio";
                             }
-                            composer.input += `<span class='notranslate' translate='no'>{{${fileType}::${additionalAsset[0]}}}</span> *${additionalAsset[0]} added*`;
+                            inputTranslation.appendFile(
+                                chatKey,
+                                composer,
+                                `<span class='notranslate' translate='no'>{{${fileType}::${additionalAsset[0]}}}</span> *${additionalAsset[0]} added*`,
+                            );
                             updateInputSizeAll();
                         }}
                     />

@@ -5,11 +5,18 @@
     import { expandLegacyHypa } from "../../../shared/legacyHypa.ts";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
-    import { chatCharacterVersionId, chatList, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
+    import {
+        chatCharacterVersionId,
+        chatList,
+        currentChatRef,
+        selectedChat,
+        setChatMeta,
+    } from "src/ts/storage/chatStore.svelte";
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { selectedCharacter, characterList, findCharacter } from "src/ts/storage/characterStore.svelte";
     import {
         activateCharacterVersion,
+        chatFollowsHead,
         chatVersionPin,
         deleteCharacterVersion,
         effectiveCharacterState,
@@ -1131,7 +1138,6 @@
                                         <button
                                             class="hover:text-blue-500"
                                             onclick={() => {
-                                                setCurrentChatMeta({ fmIndex: -1 });
                                                 currentCharacter.additionalAssets =
                                                     currentCharacter.additionalAssets.filter((_, i) => i !== index);
                                             }}
@@ -1930,7 +1936,8 @@
                                     <button
                                         class="hover:text-red-500 p-1"
                                         onclick={() => {
-                                            setCurrentChatMeta({ fmIndex: -1 });
+                                            const ref = currentChatRef();
+                                            if (ref && chatFollowsHead(ref)) setChatMeta(ref, { fmIndex: -1 });
                                             let alternateGreetings = currentCharacter.alternateGreetings;
                                             alternateGreetings.splice(i, 1);
                                             currentCharacter.alternateGreetings = alternateGreetings;

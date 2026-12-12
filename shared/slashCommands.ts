@@ -55,7 +55,7 @@ export function englishSlashCommandHelp(source: "composer" | "trigger") {
 # /test_lorebook
 - Show prompts for active lorebook entries and return the result as JSON.
 # /trigger [name]
-- Run a trigger. The next command receives an empty pipe.
+- Run the named trigger, skipping blank names. The next command receives an empty pipe.
 # /?
 - Show this help.`;
 }

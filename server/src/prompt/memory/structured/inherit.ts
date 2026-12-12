@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { Message } from "../../../../../shared/database.ts";
 import {
+    convertLegacyRelationshipsSection,
     type MemoryAnchoredSource,
     type MemoryEvent,
     type MemoryFact,
-    type MemoryFactHolder,
     type MemoryPage,
     type MemoryPageHistoryEntry,
     type MemoryRelationship,
@@ -20,8 +21,8 @@ import {
     storedMemoryGreeting,
 } from "../../../../../shared/structuredMemory.ts";
 import type { MemoryChanges, MemoryEventWrite } from "../../../data/memoryStore.ts";
-import { historyTargetKey, revertedEntry, revertedRelationship } from "./pages.ts";
-import { factKey } from "./facts.ts";
+import { historyTargetKey, revertedEntry, revertedRelationship, withScenePlaceLink } from "./pages.ts";
+import { mergeFactEvidence, rewindFact } from "./facts.ts";
 
 /**
  * What a chat copied or branched from another starts with, without any I/O: the source chat's records as
@@ -152,10 +153,59 @@ function restoredSection(
 }
 
 /**
+ * Conversion copied the prose's evidence to its rows without adding per-target history. Rewind those
+ * rows to the earlier prose, keeping the IDs and live controls of matching targets. Surviving per-target
+ * edits, including a deletion or relink, still take precedence over the old lines.
+ */
+function rewindConvertedRelationships(
+    page: MemoryPage,
+    cut: MemoryPageHistoryEntry,
+    relationships: MemoryRelationship[],
+    history: MemoryPageHistoryEntry[],
+    livePages: () => readonly MemoryPage[],
+): MemoryRelationship[] {
+    const previous = cut.before
+        ? convertLegacyRelationshipsSection(
+              { ...page, sections: [restoredSection("relationships", cut.before, cut.at)], relationships: undefined },
+              livePages(),
+              randomUUID,
+          ).relationships
+        : [];
+    const byTarget = new Map(previous?.map((rel) => [relationshipTargetKey(rel.target), rel]));
+    const edited = new Set<string>();
+    for (const { relationshipId, relationshipBefore } of history) {
+        if (relationshipId === undefined) continue;
+        edited.add(relationshipId);
+        if (relationshipBefore) byTarget.delete(relationshipTargetKey(relationshipBefore.target));
+    }
+    const removed = new Set<string>();
+    for (const entry of page.history.slice(page.history.indexOf(cut))) {
+        if (historyTargetKey(entry) === "relationships" && entry.eventId !== undefined) removed.add(entry.eventId);
+    }
+    const kept = relationships.flatMap((rel) => {
+        const key = relationshipTargetKey(rel.target);
+        const before = byTarget.get(key);
+        byTarget.delete(key);
+        if (edited.has(rel.id)) return [rel];
+        if (before) return [revertedRelationship(rel.id, before, rel, cut.at)];
+        return rel.provenance.some((id) => removed.has(id)) ? [] : [rel];
+    });
+    for (const rel of byTarget.values()) {
+        if (kept.length >= LIMITS.relationshipsPerPage) break;
+        kept.push(rel);
+    }
+    return kept;
+}
+
+/**
  * Restores each heading at its cut's `before` and removes that cut and the heading's later history.
  * Shared by a branch and a confirmed tail delete; neither records a person's revert.
  */
-export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, MemoryPageHistoryEntry>): MemoryPage {
+export function rewindPageHeadings(
+    page: MemoryPage,
+    cuts: ReadonlyMap<string, MemoryPageHistoryEntry>,
+    livePages: () => readonly MemoryPage[],
+): MemoryPage {
     const cutHeadings = new Set<string>();
     const history = page.history.filter((entry) => {
         const key = historyTargetKey(entry);
@@ -167,7 +217,10 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
         }
         return !cutHeadings.has(key);
     });
+    const convertedCut =
+        page.type === "character" && page.relationships !== undefined ? cuts.get("relationships") : undefined;
     const sections = page.sections.flatMap((section) => {
+        if (convertedCut && section.heading === "relationships") return [];
         const cut = cuts.get(section.heading);
         if (!cut) {
             return [section];
@@ -179,13 +232,14 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
             relationshipId === undefined &&
             entryId === undefined &&
             heading !== null &&
+            !(convertedCut && heading === "relationships") &&
             before &&
             !page.sections.some((section) => section.heading === heading)
         ) {
             sections.push(restoredSection(heading, before, at));
         }
     }
-    const relationships = (page.relationships ?? []).flatMap((rel) => {
+    let relationships = (page.relationships ?? []).flatMap((rel) => {
         const cut = cuts.get(`rel:${rel.id}`);
         if (!cut) return [rel];
         return cut.relationshipBefore ? [revertedRelationship(rel.id, cut.relationshipBefore, rel, cut.at)] : [];
@@ -198,6 +252,9 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
         ) {
             relationships.push(revertedRelationship(relationshipId, relationshipBefore, undefined, at));
         }
+    }
+    if (convertedCut) {
+        relationships = rewindConvertedRelationships(page, convertedCut, relationships, history, livePages);
     }
     const entries: MemoryPageEntry[] = [];
     const discardedEntryIds = new Set<string>();
@@ -240,6 +297,8 @@ export function rewindPageHeadings(page: MemoryPage, cuts: ReadonlyMap<string, M
             retainEntry(revertedEntry(entryId, entryBefore, undefined, at));
     }
     const entrySlots = new Set(entries.map(({ slot }) => slot));
+    const place = cuts.get("place");
+    if (page.type === "scene" && place) page = withScenePlaceLink(page, place.placePageIdBefore);
     return {
         ...page,
         sections: sections.filter(({ heading }) => !entrySlots.has(heading)),
@@ -285,6 +344,41 @@ export function historyIntroducesEvents(
 }
 
 /**
+ * Older merges redirected only live standings. On a linked page, the snapshot after a merge
+ * marker (or the live row) tells us which page that relationship moved to. Work backwards so
+ * consecutive redirects compose. A join that lost its row or a gap in the history proves no link.
+ */
+function redirectedHistory(page: MemoryPage): MemoryPage {
+    if (!page.history.some((entry) => entry.kind === "merge" && entry.relationshipId !== undefined)) return page;
+    const after = new Map(page.relationships?.map(({ id, target }) => [id, target]));
+    const redirects = new Map<string, MemoryRelationship["target"]>();
+    let history: MemoryPageHistoryEntry[] | undefined;
+    for (let index = page.history.length - 1; index >= 0; index--) {
+        const entry = page.history[index];
+        const { relationshipId, relationshipBefore } = entry;
+        if (relationshipId === undefined) continue;
+        const next = after.get(relationshipId);
+        if (!relationshipBefore) {
+            after.delete(relationshipId);
+            continue;
+        }
+        const { target } = relationshipBefore;
+        after.set(relationshipId, target);
+        if (target.kind !== "page") continue;
+        if (entry.kind === "merge") {
+            if (entry.afterText === undefined && next?.kind === "page" && target.pageId !== next.pageId)
+                redirects.set(target.pageId, redirects.get(next.pageId) ?? next);
+            continue;
+        }
+        const redirected = redirects.get(target.pageId);
+        if (!redirected) continue;
+        history ??= page.history.slice();
+        history[index] = { ...entry, relationshipBefore: { ...relationshipBefore, target: redirected } };
+    }
+    return history ? { ...page, history } : page;
+}
+
+/**
  * `page` as it stood before the first change of each heading that a behind event made, or null for a page
  * such an event created. That change and every later one of its heading go, a person's edits included:
  * they edited text from after the branch point. A section whose first such change replaced nothing goes
@@ -293,10 +387,16 @@ export function historyIntroducesEvents(
  * so a cut could restore text beside what moved; a section of it that names a behind event is flagged
  * instead (`inheritedSection`).
  */
-function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>, standing: ReadonlySet<string>): MemoryPage | null {
+function rewoundPage(
+    page: MemoryPage,
+    behind: ReadonlySet<string>,
+    standing: ReadonlySet<string>,
+    livePages: () => readonly MemoryPage[],
+): MemoryPage | null {
     if (page.reshaped) {
         return page;
     }
+    if (behind.size) page = redirectedHistory(page);
     const cuts = new Map<string, MemoryPageHistoryEntry>();
     let createdBehind = false;
     let createdEventId: string | undefined;
@@ -318,7 +418,7 @@ function rewoundPage(page: MemoryPage, behind: ReadonlySet<string>, standing: Re
             cuts.set(key, entry);
         }
     }
-    const rewound = rewindPageHeadings(page, cuts);
+    const rewound = rewindPageHeadings(page, cuts, livePages);
     const hasStanding = [...rewound.sections, ...(rewound.relationships ?? []), ...(rewound.entries ?? [])].some(
         ({ provenance }) => provenance.some((id) => standing.has(id)),
     );
@@ -370,36 +470,18 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     const standingEvents = crossing.filter(({ status }) => status !== "retracted");
     const standing = new Set(standingEvents.map(({ id }) => id));
 
-    const rewound = pages.flatMap((page) => rewoundPage(page, behind, standing) ?? []);
+    const livePages = () => pages;
+    const rewound = pages.flatMap((page) => rewoundPage(page, behind, standing, livePages) ?? []);
     const kept = new Set(rewound.map(({ id }) => id));
     const dropped = new Set(pages.flatMap(({ id }) => (kept.has(id) ? [] : [id])));
     const droppedTitles = new Map(pages.filter(({ id }) => dropped.has(id)).map(({ id, title }) => [id, title]));
     const factPages = new Set(
         rewound.filter(({ type, trashedAt }) => type !== "scene" && trashedAt === undefined).map(({ id }) => id),
     );
-    const eventPosition = (event: MemoryEventWrite) =>
-        event.sources.length === 0 ? -1 : Math.min(...event.sources.map(({ index }) => index ?? Infinity));
-    let acquisitions: MemoryEventWrite[] | undefined;
-    const crossingHolders = (fact: MemoryFact): Map<string, MemoryFactHolder> => {
-        const holders = new Map<string, MemoryFactHolder>();
-        acquisitions ??= standingEvents.toSorted((a, b) => eventPosition(a) - eventPosition(b));
-        for (const event of acquisitions) {
-            for (const item of event.knowledge) {
-                if (
-                    !factPages.has(item.pageId) ||
-                    (item.factId !== fact.id && factKey(item.fact) !== factKey(fact.fact))
-                )
-                    continue;
-                for (const pageId of [item.pageId, ...(item.knowers ?? [])]) {
-                    if (!factPages.has(pageId)) continue;
-                    const stance = pageId === item.pageId ? item.stance : "knows";
-                    const kept = holders.get(pageId);
-                    if (!kept) holders.set(pageId, { pageId, stance, sinceEventId: event.id });
-                    else if (stance === "knows") kept.stance = "knows";
-                }
-            }
-        }
-        return holders;
+    let acquisitions: Map<string, MemoryEventWrite> | undefined;
+    const survivingEvent = (id: string) => {
+        acquisitions ??= new Map(standingEvents.map((event) => [event.id, event]));
+        return acquisitions.get(id);
     };
 
     /** `content` with only the evidence that crossed. */
@@ -463,13 +545,8 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
     };
     return {
         pages: rewound.map((page) => {
-            // Scene location has no history, so it cannot follow a cut or a page that did not cross.
-            if (
-                page.type === "scene" &&
-                (behind.size > 0 || (page.placePageId !== undefined && dropped.has(page.placePageId)))
-            ) {
-                const { placePageId: _, ...rest } = page;
-                page = rest;
+            if (page.type === "scene" && page.placePageId && !factPages.has(page.placePageId)) {
+                page = withScenePlaceLink(page, null);
             }
             return {
                 ...page,
@@ -483,6 +560,9 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
                 links: page.links.filter((id) => !dropped.has(id)),
                 history: page.history.map((entry) => ({
                     ...entry,
+                    ...(entry.placePageIdBefore && !factPages.has(entry.placePageIdBefore)
+                        ? { placePageIdBefore: null }
+                        : {}),
                     ...(entry.before ? { before: withEvidence(entry.before) } : {}),
                     ...(entry.entryBefore ? { entryBefore: entryLinks(withEvidence(entry.entryBefore)) } : {}),
                     ...(entry.relationshipBefore ? { relationshipBefore: withEvidence(entry.relationshipBefore) } : {}),
@@ -492,40 +572,41 @@ export function inheritedRecords<M extends Pick<Message, "chatId">>(arg: MemoryI
             };
         }),
         events: crossing,
-        facts: (arg.facts ?? [])
-            .filter(
-                (fact) =>
-                    fact.locked ||
-                    fact.userCorrected ||
-                    fact.provenance.length === 0 ||
-                    !fact.provenance.every((id) => behind.has(id)),
+        facts: (arg.facts ?? []).flatMap((fact) => {
+            const inherited = withEvidence(rewindFact(fact, behind, survivingEvent, factPages));
+            if (
+                !fact.locked &&
+                !fact.userCorrected &&
+                fact.provenance.length &&
+                fact.provenance.every((id) => behind.has(id))
+            ) {
+                // The acquisition may be older than the bounded provenance tail.
+                // Crossing events already carry the destination message ids.
+                for (const { sinceEventId, pageId } of inherited.holders) {
+                    if (!sinceEventId || !factPages.has(pageId)) continue;
+                    const event = survivingEvent(sinceEventId);
+                    if (event)
+                        Object.assign(
+                            inherited,
+                            mergeFactEvidence(inherited, { provenance: [event.id], sources: event.sources }),
+                        );
+                }
+                if (!inherited.provenance.length) return [];
+            }
+            if (inherited.subjectPageId && dropped.has(inherited.subjectPageId)) delete inherited.subjectPageId;
+            inherited.holders = inherited.holders
+                .filter(({ pageId }) => !dropped.has(pageId))
+                .map(({ sinceEventId, ...holder }) => ({
+                    ...holder,
+                    ...(sinceEventId && crossingIds.has(sinceEventId) ? { sinceEventId } : {}),
+                }));
+            if (
+                fact.provenance.length > 0 &&
+                (!inherited.provenance.some((id) => standing.has(id)) || fact.provenance.some((id) => behind.has(id)))
             )
-            .map((fact) => {
-                const inherited = withEvidence(fact);
-                if (inherited.subjectPageId && dropped.has(inherited.subjectPageId)) delete inherited.subjectPageId;
-                let granted: Map<string, MemoryFactHolder> | undefined;
-                inherited.holders = fact.holders
-                    .filter(({ pageId }) => !dropped.has(pageId))
-                    .flatMap(({ sinceEventId, ...holder }) => {
-                        if (sinceEventId && behind.has(sinceEventId) && !fact.locked && !fact.userCorrected) {
-                            granted ??= crossingHolders(fact);
-                            return granted.get(holder.pageId) ?? [];
-                        }
-                        return [
-                            {
-                                ...holder,
-                                ...(sinceEventId && crossingIds.has(sinceEventId) ? { sinceEventId } : {}),
-                            },
-                        ];
-                    });
-                if (
-                    fact.provenance.length > 0 &&
-                    (!inherited.provenance.some((id) => standing.has(id)) ||
-                        fact.provenance.some((id) => behind.has(id)))
-                )
-                    inherited.unsupported = true;
-                return inherited;
-            }),
+                inherited.unsupported = true;
+            return inherited;
+        }),
         threads: inheritedThreads,
     };
 }

@@ -814,6 +814,24 @@ describe("deferred stored summaries", () => {
         expect(selection.chats[0].content).not.toContain("Later");
     });
 
+    it.each([
+        ["ordered", [stored(["m0", "m1"], "First"), stored(["m2", "m3"], "Middle"), stored(["m4", "m5"], "Last")]],
+        ["merged", [stored(["m0", "m1", "m4", "m5"], "Merged"), stored(["m2", "m3"], "Middle")]],
+        ["merged twice", [stored(["m0", "m1", "m4", "m5", "m2", "m3"], "All")]],
+    ] as const)("uses transcript order for %s summaries during replay and lookahead", async (_, summaries) => {
+        const s = scenario("v3-deferred-coverage", 1000, 20, 0);
+        s.room = { message: s.chats.map((chat) => ({ chatId: chat.memo })), hypaV3Data: { summaries } };
+        const { prepared } = await setUp(s, { prepare: DEFER });
+        expect(prepared.startIdx).toBe(6);
+        expect(prepared.coverage).toEqual({ startIdx: 6, deferredTokens: 0 });
+        const ahead = await planHypaV3Summaries(prepared, { lookahead: true });
+        expect(ahead.windows[0].includedMemos).toEqual(["m6", "m7"]);
+
+        // The shorter history still includes the middle pair, but predates the covered m5.
+        const stale = await setUp({ ...s, chats: s.chats.slice(0, 5) }, { prepare: { cleanup: false } });
+        expect(stale.prepared.coverageAhead).toBe(true);
+    });
+
     it("standard takes the windows of examples alone before a stored summary, as its scan does", async () => {
         // Six example entries before m0–m17, windows of two. 991 with the budget is 1041: the three
         // example windows bring it to 981, so the summary of m0–m1 waits.

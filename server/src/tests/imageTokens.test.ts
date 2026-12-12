@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { LLMFormat, type LLMModel } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
+import { interceptionMessages, normalizeRequestInterceptions } from "../../../shared/llm/interception.ts";
 import { resolveModelInfo } from "../../../shared/llm/models.ts";
 import type { MultiModal } from "../../../shared/openai.ts";
 import { ChatTokenCounter, type ChatTokenHost } from "../../../shared/prompt/chatTokens.ts";
 import { mainModelOf } from "../llm/settings.ts";
+import { contextAssembly } from "./assembleHarness.ts";
+import { chat, createAdapterRuns, json, prompt } from "./llmProviderAdaptersHarness.ts";
 import { jobSpec, makeRecords } from "./llmRequestsHarness.ts";
 
 describe("ChatTokenCounter image rules", () => {
@@ -132,6 +135,80 @@ describe("ChatTokenCounter image rules", () => {
             expect(await tokens.tokenizeChat({ ...message, role: "system" })).toBe(6 + system);
         }
     });
+
+    const first = LLMFlags.hasFirstSystemPrompt;
+    const full = LLMFlags.hasFullSystemPrompt;
+    it.each([
+        // Adapter, system flag, replacement, prefix, image sent, kept history, prompt tokens
+        ["Chat", null, "user", "system", true, 1, 272],
+        ["Chat", full, "user", "system", false, 2, 240],
+        ["Chat", first, "user", "system", false, 2, 240],
+        ["Chat", first, "user", "interception", true, 1, 272],
+        ["Chat", first, "user", "original greeting", false, 1, 17],
+        ["Chat", null, "assistant", "system", false, 2, 240],
+        ["Responses", null, "assistant", "system", false, 2, 240],
+        ["Responses", full, "user", "system", true, 1, 272],
+        ["Responses", first, "user", "system", false, 2, 240],
+        ["Responses", first, "user", "original greeting", true, 1, 272],
+    ] as const)(
+        "%s budgets Send Chat as System images with flag %s, %s replacement and %s prefix",
+        async (adapter, flag, replacement, prefix, sends, kept, tokens) => {
+            const responses = adapter === "Responses";
+            const preset = {
+                aiModel: "reverse_proxy",
+                customAPIFormat: responses ? LLMFormat.OpenAIResponseAPI : LLMFormat.OpenAICompatible,
+                enableCustomFlags: true,
+                customFlags: [LLMFlags.hasImageInput, ...(flag === null ? [] : [flag])],
+                ...(replacement === "assistant" ? { systemRoleReplacement: replacement } : {}),
+            };
+            const model = mainModelOf(jobSpec(makeRecords({ preset })).spec.loaded.db);
+            const requestInterceptions = normalizeRequestInterceptions(
+                prefix === "interception"
+                    ? [
+                          {
+                              id: "start",
+                              enabled: true,
+                              modes: ["model"],
+                              position: "start",
+                              prompt: { role: "user", text: "Answer briefly." },
+                          },
+                      ]
+                    : [],
+            );
+            const photo = "data:image/png;base64,AAAA";
+            const { host, run } = contextAssembly({
+                greeting: "Yesterday's weather. ".repeat(10),
+                maxContext: 560,
+                messages: [{ chatId: "u", data: "Describe {{inlay::photo}}" }],
+                readInlay: async () => ({ type: "image", data: photo, width: 512, height: 512 }),
+                promptSettings: { sendChatAsSystem: true },
+                template:
+                    prefix === "original greeting"
+                        ? [
+                              { type: "chat", rangeStart: 0, rangeEnd: 1, chatAsOriginalOnSystem: true },
+                              { type: "chat", rangeStart: 1, rangeEnd: "end" },
+                          ]
+                        : undefined,
+                db: { ...preset, requestInterceptions },
+            });
+            host.insertedMessages = interceptionMessages(requestInterceptions, "model").start;
+            host.getModelInfo = () => model;
+            host.tokenizer = counter(model, "high");
+            host.toolSchemaTokens = async () => 125;
+            const { report, formated } = await run();
+            expect(formated.at(-1)?.role).toBe("system");
+            const { calls } = await createAdapterRuns({ next: 0 }).run({
+                settings: { preset, providers: { gptVisionQuality: "high", requestInterceptions } },
+                arg: { ...prompt(), formated },
+                upstream: () => (responses ? json({ status: "completed", output: [] }) : chat("OK")),
+            });
+            expect(JSON.stringify(calls[0].body).includes(photo)).toBe(sends);
+            // 425 available before interception. Adding the 255-token image to 240 trims the
+            // greeting. That can leave the 17-token turn in a newly leading system block.
+            expect(report.input).toBe(tokens);
+            expect(report.history.kept).toBe(kept);
+        },
+    );
 
     it("uses the configured adapter for reverse proxy and Ollama Cloud image roles", async () => {
         for (const preset of [

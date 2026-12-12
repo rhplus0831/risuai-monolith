@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { upgradeLorebook } from "../../../shared/modules.ts";
 import { TriggerEffectLimitError } from "../prompt/triggers.ts";
 import { ef, harness, out, setVar, trig, v } from "./triggerRuntimeHarness.ts";
 
@@ -204,6 +205,25 @@ describe("trigger value limits", () => {
         const h = harness({ limits, triggers: [trig([ef("v2CreateLorebook", lore(full + "!"))])] });
         await expect(h.run()).rejects.toThrow(TriggerEffectLimitError);
         expect(h.characterPatches).toEqual([]);
+    });
+
+    it("keeps an imported zero order when filling lore slots and defaults only an absent order", async () => {
+        const entry = { comment: "Book", key: "key", content: "old", mode: "normal" };
+        const globalLore = upgradeLorebook([{ ...entry, insertorder: 0 }, entry]);
+        const edit = (index: number) =>
+            ef("v2ModifyLorebookByIndex", {
+                ...at(index),
+                ...lore("{{slot}} updated"),
+                name: "{{slot}}",
+                key: "{{slot}}",
+                insertOrder: "{{slot}}",
+            });
+        const h = harness({ char: { globalLore }, triggers: [trig([edit(0), edit(1)])] });
+        await h.run();
+        expect(h.stored.globalLore).toMatchObject([
+            { content: "old updated", insertorder: 0 },
+            { content: "old updated", insertorder: 100 },
+        ]);
     });
 
     it("accepts lore expanded to the exact limit without charging removed slots", async () => {

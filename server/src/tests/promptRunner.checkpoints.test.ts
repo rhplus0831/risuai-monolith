@@ -6,6 +6,7 @@ import {
     job,
     patchProviders,
     readChat,
+    runPromptJob,
     runnerStore,
     seedCharacter,
     server,
@@ -38,6 +39,38 @@ function provideReply(stream: boolean, text = "Reply.") {
     });
     onTestFinished(() => upstream.mockRestore());
 }
+
+it.each([
+    { mode: "typed input", context: { input: "Cross the bridge.", userMessageId: "cross" } },
+    { mode: "a reply only", context: {} },
+])("a send with $mode clears saved suggestions even without the sending tab", async ({ context }) => {
+    const chaId = await seedCharacter({
+        name: "Ann",
+        messages: [question, { role: "char", chatId: "r", data: "You see a bridge." }],
+        chat: { suggestMessages: ["Ask about the bridge."] },
+    });
+    provideReply(true, "The bridge collapses.");
+    expect(await runPromptJob("send", chaId, context)).toMatchObject({ type: "done" });
+
+    const tail = runnerStore.readRefs([], {
+        chatWindows: [{ characterId: chaId, id: "k", limit: 30, omitHeavyMeta: true }],
+    }).chatWindows![0].data!;
+    expect(tail.message.at(-1)).toMatchObject({ role: "char", data: "The bridge collapses." });
+    expect(tail.suggestMessages).toEqual([]);
+});
+
+it("keeps suggestions and the chat revision across a prompt preview", async () => {
+    const suggestMessages = ["Ask about the bridge."];
+    // A previous assembly already saved the first kept prompt entry.
+    const chaId = await seedCharacter({
+        name: "Ann",
+        messages: [question],
+        chat: { suggestMessages, lastMemory: "NewChat" },
+    });
+    const revision = runnerStore.chatRevision(chaId, "k");
+    expect(await runPromptJob("preview", chaId)).toMatchObject({ type: "done" });
+    expect(await readChat(chaId)).toMatchObject({ revision, data: { suggestMessages } });
+});
 
 it.each([
     { mode: "buffered", useStreaming: false, halfStreaming: false },

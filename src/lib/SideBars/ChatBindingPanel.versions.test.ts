@@ -19,7 +19,8 @@ vi.mock("src/ts/storage/chatStore.svelte", async (importOriginal) => {
 import type { CharacterVersion, CharacterVersionMeta } from "../../../shared/characterVersions.ts";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { ChatLoreOverride, character, loreBook } from "../../../shared/database.ts";
-import { alertConfirm } from "src/ts/alert";
+import { language } from "src/lang";
+import { alertConfirm, alertError } from "src/ts/alert";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import {
     effectiveCharacterState,
@@ -152,13 +153,60 @@ async function settle() {
     flushSync();
 }
 
-it("omits the Character version row for an owner without stored versions", () => {
+it("omits the Character version row for an unpinned chat without stored versions", () => {
     render({ versions: [] });
 
     expect(target.querySelector("[data-chat-binding-panel]")).not.toBeNull();
     expect(row()).toBeNull();
     expect(target.textContent).not.toContain("Character version");
 });
+
+it("can return a deleted pin to Latest even when no stored versions remain", async () => {
+    vi.mocked(resolveEffectiveCharacter).mockResolvedValue({ missingVersionId: deletedId });
+    render({ versions: [], pin: deletedId, overrides: [editedMap] });
+    expect(row()).not.toBeNull();
+    expect(row()!.textContent).toContain("Deleted");
+    row()!.click();
+    flushSync();
+    choose("Latest version");
+    await settle();
+
+    expect(findChat(ref)).not.toHaveProperty("characterVersionId");
+    expect(findChat(ref)).toMatchObject({ fmIndex: 0, loreOverrides: [editedMap] });
+    expect(row()).toBeNull();
+});
+
+it.each(["version list", "snapshot cache"])(
+    "keeps the greeting and overrides if the %s reports deletion during confirmation",
+    async (changed) => {
+        render({ overrides: [editedMap, mutedLantern] });
+        row()!.click();
+        flushSync();
+        const accept = deferred<boolean>();
+        vi.mocked(alertConfirm).mockReturnValueOnce(accept.promise);
+        choose("Harbor pilot");
+        await settle();
+        expect(alertConfirm).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Lantern signals"));
+
+        if (changed === "version list") {
+            const head = characterList().find((entry) => entry?.chaId === ref.chaId)!;
+            if (head.type !== "character") throw new Error("Expected a character");
+            head.versions = [];
+            flushSync();
+            expect(row()).toBeNull();
+        } else {
+            // The deletion can reach the cache before the updated owner has loaded.
+            vi.mocked(loadCharacterVersion).mockResolvedValue(null);
+        }
+        accept.resolve(true);
+        await settle();
+
+        expect(setChatMeta).not.toHaveBeenCalled();
+        expect(findChat(ref)).not.toHaveProperty("characterVersionId");
+        expect(findChat(ref)).toMatchObject({ fmIndex: 0, loreOverrides: [editedMap, mutedLantern] });
+        expect(alertError).toHaveBeenCalledWith(language.characterVersions.versionDeleted);
+    },
+);
 
 it("switches Latest version to a named snapshot, preserving the greeting and pruning only with consent in one write", async () => {
     render({ overrides: [editedMap, mutedLantern] });

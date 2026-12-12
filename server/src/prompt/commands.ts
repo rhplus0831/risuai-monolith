@@ -1,4 +1,5 @@
 import { englishSlashCommandHelp, isRetiredMultisend } from "../../../shared/slashCommands.ts";
+import { isRunTriggerTarget } from "../../../shared/triggers.ts";
 import type { character, Chat, groupChat, Message } from "../../../shared/database.ts";
 import type { LuaBindingServices } from "../lua/bindings.ts";
 import type { HostContext } from "../scripts/workerPool.ts";
@@ -252,6 +253,8 @@ export function createCommandExecutor(host: CommandHost) {
                 return JSON.stringify(p);
             }
             case "trigger": {
+                // An empty name would select every manual trigger.
+                if (!isRunTriggerTarget(arg)) return undefined;
                 await host.runManualTrigger(arg, triggerDepth);
                 services.fence(ctx);
                 return undefined;

@@ -210,6 +210,8 @@ export const languageEnglish = {
     },
     errors: {
         onnxZipInvalid: "The file is not a zip archive that can be read.",
+        irisContextTooSmall:
+            "Iris cannot fit this question and its tools in the model's context. Shorten the question or choose an auxiliary model with more context.",
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
@@ -930,6 +932,7 @@ export const languageEnglish = {
     globalNote: "Global Note",
     autoSuggest: "Auto Suggest",
     tokens: "Tokens",
+    irisHistoryOmitted: "The previous exchange won’t fit in context. Iris will only see this question.",
     maxContextSize: "Max Context Size",
     maxContextOverride: "Override Max Context Size",
     maxResponseSize: "Max Response Size",

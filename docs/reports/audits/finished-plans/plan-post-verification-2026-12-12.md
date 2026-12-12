@@ -4,7 +4,8 @@ Reviewed `dev` at `4f90b4852` after the [last post-verification](plan-post-verif
 The comparison range is `2a49104bf..4f90b4852`. This report records 47 distinct findings in sampled workflows.
 [Four P1s](#p1) affect saved work or what a user sends or receives. [Thirty P2s](#p2) affect correctness under specific conditions.
 [Thirteen P3s](#p3) have narrower effects. The counts include older defects as well as regressions.
-The [P1 recheck](#p1-recheck-on-2026-12-12) closed F01–F04. The [known issues queue](../../../backlog/known-issues.md) carries the remaining findings.
+The [P1 recheck](#p1-recheck-on-2026-12-12) closed F01–F04. The [P2 recheck](#p2-recheck-on-2026-12-12)
+closed F05–F34 and the related F39. The [known issues queue](../../../backlog/known-issues.md) carries the twelve remaining P3s.
 
 | First repairs                      | Observed consequence                                                      | Acceptance check                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -16,7 +17,7 @@ The [P1 recheck](#p1-recheck-on-2026-12-12) closed F01–F04. The [known issues 
 ## P1 recheck on 2026-12-12
 
 These results describe the working tree after the fixes based on `4f90b4852`. The findings and evidence
-below still describe that earlier revision. F01–F04 are closed. The other 43 findings remain open.
+below still describe that earlier revision. F01–F04 were closed at this stage and 43 findings remained open.
 
 | Finding | What changed                                                                                                                                                      | Regression check                                                                                                                                                                                 |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -29,7 +30,7 @@ The [original patch](plan-post-verification-2026-12-12/cases.patch) is for the p
 the F01 fixture passed the returned token and tested rejection before retrying. For F04 a direct request naming
 the hidden marker must now stop before contacting the provider. The original server probe expected that invalid ID
 in a successful completion. The updated check verifies no generation or mutation for that ID, and successful
-continuation for the visible answer. F21's separate translation case remains open.
+continuation for the visible answer. The P2 pass below covers F21's separate translation case.
 
 For a mixed client and server deployment, update the server and reload open tabs before attempting an override
 removal. An older client sends a boolean that the new routes reject. A newer client cannot confirm an older
@@ -40,6 +41,69 @@ remain. The nine changed Vitest files passed 302 tests including slow cases, cou
 All 19 browser tests in the eight selected specs passed together on the final run, including the new two-tab
 branch case. The four type checks, test inventory, guide checks and formatting passed. Local fixtures supplied
 the model responses.
+
+## P2 recheck on 2026-12-12
+
+The fixes were tested together on top of `469ac4f7a`. All 30 P2 cases closed. The original findings, source
+line references and archived reproduction cases below describe `4f90b4852`. The regression checks here exercise
+the repaired behavior, including controls for actions that should still work.
+
+| Finding | Behavior verified after repair                                                                                                                                                       |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| F05     | Main-card asset and greeting deletions preserved the pinned greeting. Deleting a greeting still reset a chat following the main card.                                                |
+| F06     | A deletion received during confirmation cancelled the switch and preserved overrides. A previously stranded chat could select Latest.                                                |
+| F07     | Remote cuts and shorter checkpoint restores refetched up to 80 surviving rows. An intervening edit supplied its own metadata. An empty chat needed no retry.                         |
+| F08     | Both typed and reply-only jobs cleared saved suggestions on append without an attached tab. An observing tab waited for generation and refresh before requesting replacements.       |
+| F09     | The evidence shortcut cleared conflicting filters and focused the first unsupported fact, including a common fact. An unfinished draft retained its confirmation step.               |
+| F10     | The page and fact creation controls scrolled the first field into view and focused it on narrow and wide screens.                                                                    |
+| F11     | A branch before a revelation recovered the private belief, quote and stance. The checks included a merged holder and an acquisition older than the last 32 citations.                |
+| F12     | Removing the revelation withdrew the new holder's knowledge. Locked facts and manual corrections survived. Fully unsupported facts stayed available for review.                      |
+| F13     | Branch, deletion and Revert restored the prior location and page together, including after a page merge. A later manual link choice survived.                                        |
+| F14     | A protected entry kept its own page and thread along with its text. An explicitly unlinked entry stayed unlinked.                                                                    |
+| F15     | Branches restored the earlier relationship standing against the surviving target. Full copies retained the later standing.                                                           |
+| F16     | Rewinding a converted relationship restored one structured representation. Branch and deletion exports both passed package restore.                                                  |
+| F17     | A second merge after restoring a page gave colliding relationships distinct IDs. The package restored in a second store and each row remained independently editable.                |
+| F18     | A common fact stayed on the required page of its offstage subject when the subject also held it. Unrelated and secret facts stayed out.                                              |
+| F19     | Both HypaV3 task modes and the modal resumed after the furthest covered message in transcript order, including after a repeated nonadjacent merge.                                   |
+| F20     | HypaV2 retried reasoning-only output without advancing coverage. Exhaustion wrote nothing. A mixed response stored only the visible story.                                           |
+| F21     | Enter after a remount retried translation. Continue waited and rechecked eligibility. File and sticker markers survived editing and delayed sends.                                   |
+| F22     | A detached client replayed the final provider text and sequence before success. Terminal release and a new callback cleared the old snapshot.                                        |
+| F23     | Image estimates followed the role sent after conversion and trimming. The 425-token case trimmed the greeting and retained the image.                                                |
+| F24     | Chat and Responses refused unsupported media-only turns before dispatch even with an end rule or Send Chat as System. Captioned and supported inputs still sent.                     |
+| F25     | Iris retained the previous exchange and 27 tools at the default context in local estimates. Insufficient space produced a warning or stopped the send while preserving the question. |
+| F26     | Parenthetical names stayed distinct in the displayed reply, saved log and follow-up request. Recognized leading actions still disappeared.                                           |
+| F27     | Both slash command dispatchers skipped empty and whitespace-only resolved trigger names. Explicitly repeating a named command still ran it twice.                                    |
+| F28     | A content-only edit kept lore order zero and its activation priority. A missing order still defaulted to 100.                                                                        |
+| F29     | A late Lua helper from a failed handler left the next handler's write intact. Explicit job cancellation still prevented it.                                                          |
+| F30     | Generated module lore retained literal character placeholders and end markers through export and import. Legacy rows still migrated.                                                 |
+| F31     | A rejected browser cache open allowed uncached model loading. A model load failure still surfaced.                                                                                   |
+| F32     | The completed touch selection encoded the full 140 × 100 region. An interrupted gesture cleared the selection and disabled submission.                                               |
+| F33     | Dragging the bottom handle down by 30 pixels increased the portrait height from 100 to 130 with mouse and emulated touch.                                                            |
+| F34     | Nested names inside complete CBS comments triggered neither plain lore nor writer cast selection. Regex keys continued to see the original text.                                     |
+
+F15 also closed [F39](#f39-reverting-a-deletion-can-reconnect-a-relationship-to-trash). The merge now updates
+historical relationship targets, including deleted rows. Reverting a deletion when the surviving relationship
+already existed returned the superseded result and left the live relationship intact.
+
+### P2 verification and limits
+
+The default suite passed 17,601 tests and the separate slow run passed 65. Three existing explicit skips
+remain. The 37 changed Vitest suites passed 1,317 tests including slow cases, counted within those totals.
+Two overlapping browser runs passed 20 and 28 tests during integration. A final run repeated 15 tests
+across five specs covering memory, per-chat sends, lore overrides and concurrent generation. All passed.
+All four type checks passed. The guide ledgers and test inventory were clean.
+
+The SQLite cross-check exercised a branch, a confirmed tail deletion and a manual revert, each with and without a
+location merge. All six restored the expected location, knowledge and restorable package. Thirteen additional
+checks replayed selected audit cases against the integrated changes.
+
+The tests used local fixtures, mock provider responses and emulated touch. Iris and image token counts are
+estimates. F06 can act on deletions the tab has observed. F21 keeps a pending translation through a component
+remount within the same page lifetime. A full reload loses that pending state.
+
+The repairs do not rewrite old packages in place. Earlier records can lack the fact IDs, merge redirects or
+location links needed for an exact rewind. An unknown previous location link clears on rewind. An older merge
+with no identifiable successor cannot supply a reliable redirect.
 
 ## Scope and method
 

@@ -106,8 +106,11 @@ it("keeps one vector's bytes per individually cloned embedding record", async ()
     }
 });
 
-it("can load WASM embeddings without Cache Storage", async () => {
-    vi.stubGlobal("caches", undefined);
+it.each(["absent", "rejected"])("loads WASM embeddings uncached when Cache Storage is %s", async (state) => {
+    vi.stubGlobal(
+        "caches",
+        state === "absent" ? undefined : { open: vi.fn().mockRejectedValue(new Error("Cache unavailable")) },
+    );
     const { runEmbedding } = await import("./transformers");
     pipeline.mockResolvedValueOnce(extractor(3));
     await expect(runEmbedding(["local"], mini, "wasm")).resolves.toEqual([Float32Array.of(3)]);

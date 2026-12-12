@@ -49,6 +49,7 @@ import AssetInput from "src/lib/ChatScreens/AssetInput.svelte";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
 import { downloadFile } from "src/ts/globalApi.svelte";
+import { convertCharacterToModule } from "src/ts/interchangeability";
 import type { RisuModule } from "src/ts/process/modules";
 import type { ClientCharacter } from "src/ts/storage/characterStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
@@ -590,26 +591,44 @@ it.each(["regex", "lorebook", "assets"] as const)(
     },
 );
 
-it("preserves literal prompt text on a new module lorebook round trip", async () => {
-    const { module } = render("module", []);
-    click(button(language.loreBook)!);
-    const action = (icon: string) => click(target.querySelector<HTMLButtonElement>(`button:has(.lucide-${icon})`)!);
-    action("plus");
-    action("folder-plus");
-    expect(module.lorebook![1]).toMatchObject({ mode: "folder", bookVersion: 2 });
-    const content = "Literal <user> and <char> tags\n@@end";
-    module.lorebook![0].content = content;
-    action("download");
+const loreAction = (icon: string) => click(target.querySelector<HTMLButtonElement>(`button:has(.lucide-${icon})`)!);
+async function roundTripLore(module: RisuModule) {
+    loreAction("download");
     await tick();
     const [name, data] = vi.mocked(downloadFile).mock.calls.at(-1)!;
     module.lorebook = [];
     io.selectMultipleFile.mockResolvedValueOnce([{ name, data: data as Uint8Array }]);
-    action("hard-drive-upload");
+    loreAction("hard-drive-upload");
     await tick();
+}
+
+it("preserves literal prompt text on a new module lorebook round trip", async () => {
+    const { module } = render("module", []);
+    click(button(language.loreBook)!);
+    loreAction("plus");
+    loreAction("folder-plus");
+    expect(module.lorebook![1]).toMatchObject({ mode: "folder", bookVersion: 2 });
+    const content = "Literal <user> and <char> tags\n@@end";
+    module.lorebook![0].content = content;
+    await roundTripLore(module);
     expect(plain(module.lorebook)).toMatchObject([
         { mode: "normal", content, bookVersion: 2 },
         { mode: "folder", bookVersion: 2 },
     ]);
+});
+
+it("preserves a converted character's literal prompts through the module lore pickers", async () => {
+    const { module, character } = render("module", []);
+    character.desc = "Write inside <char> and <user> tags.";
+    character.firstMessage = "Use <user> for the player's actions.";
+    character.alternateGreetings = ["Welcome <bot>"];
+    character.replaceGlobalNote = "Avoid ending with @@end";
+    const converted = convertCharacterToModule(character);
+    expect(converted.lorebook).toHaveLength(3);
+    module.lorebook = converted.lorebook;
+    click(button(language.loreBook)!);
+    await roundTripLore(module);
+    expect(plain(module.lorebook)).toEqual(converted.lorebook);
 });
 
 it("validates all selected lore files before appending upgraded module entries in picker order", async () => {

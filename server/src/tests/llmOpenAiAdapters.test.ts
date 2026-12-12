@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LLMFormat } from "../../../shared/llm.ts";
+import { LLMFlags, LLMFormat } from "../../../shared/llm.ts";
+import { contextAssembly } from "./assembleHarness.ts";
 import { chat, createAdapterRuns, json, prompt, ROLL_DICE, sse } from "./llmProviderAdaptersHarness.ts";
 
 // Focused OpenAI Chat adapter contract tests: structured permanent vs retryable failure
@@ -205,6 +206,100 @@ describe.each([
     { label: "Chat", format: LLMFormat.OpenAICompatible },
     { label: "Responses", format: LLMFormat.OpenAIResponseAPI },
 ])("OpenAI $label unsupported media", ({ format }) => {
+    const endRule = (role: "user" | "bot" | "system") => ({
+        id: "language",
+        enabled: true,
+        modes: ["model"],
+        position: "end",
+        prompt: { type: "plain", type2: "normal", role, text: "Answer in Korean." },
+    });
+    const audio = { type: "audio" as const, base64: "data:audio/mpeg;base64,BBBB" };
+
+    it.each([
+        { label: "audio alone", text: "", later: false, refuse: true },
+        { label: "captioned audio", text: "Describe this", later: false, refuse: false },
+        { label: "a later reply", text: "", later: true, refuse: false },
+    ])("checks $label before Send Chat as System and an end rule", async ({ text, later, refuse }) => {
+        const preset = {
+            aiModel: "reverse_proxy",
+            customAPIFormat: format,
+            enableCustomFlags: true,
+            customFlags: [LLMFlags.hasImageInput],
+        };
+        const { formated } = await contextAssembly({
+            db: preset,
+            maxContext: 4096,
+            messages: [
+                { chatId: "u", data: text + "{{inlay::audio}}" },
+                ...(later ? [{ chatId: "a", data: "Done.", role: "char" as const }] : []),
+            ],
+            readInlay: async () => ({ type: audio.type, data: audio.base64 }),
+            promptSettings: { sendChatAsSystem: true },
+        }).run();
+        const { calls, result } = await run({
+            settings: { preset, providers: { requestInterceptions: [endRule("user")] } },
+            arg: { ...prompt(), formated },
+            upstream: () =>
+                format === LLMFormat.OpenAICompatible ? chat("ok") : json({ status: "completed", output_text: "ok" }),
+        });
+        expect(calls).toHaveLength(refuse ? 0 : 1);
+        if (refuse)
+            expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
+        else expect(result).toMatchObject({ type: "success", result: "ok" });
+    });
+
+    it.each(["user", "bot", "system"] as const)("refuses audio alone despite a %s end rule", async (role) => {
+        const { calls, result } = await run({
+            settings: {
+                preset: {
+                    customAPIFormat: format,
+                    // Convert the system rule to a user message and merge it into the attachment turn.
+                    enableCustomFlags: role === "system",
+                    customFlags: [LLMFlags.requiresAlternateRole],
+                },
+                providers: { requestInterceptions: [endRule(role)] },
+            },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "What day is it?" },
+                    { role: "assistant", content: "Friday." },
+                    { role: "user", content: "", multimodals: [audio] },
+                ],
+            },
+            upstream: () => chat("unexpected"),
+        });
+        expect(calls).toHaveLength(0);
+        expect(result).toMatchObject({ type: "fail", result: expect.stringContaining("audio"), noRetry: true });
+    });
+
+    it("keeps supported media and the end rule after an earlier audio-only turn", async () => {
+        const isChat = format === LLMFormat.OpenAICompatible;
+        const attachment = isChat
+            ? { type: "image" as const, base64: "data:image/png;base64,AAAA" }
+            : { type: "audio" as const, base64: "data:application/pdf;base64,AAAA" };
+        const { calls } = await run({
+            settings: { preset: { customAPIFormat: format }, providers: { requestInterceptions: [endRule("user")] } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "", multimodals: [audio] },
+                    { role: "user", content: "", multimodals: [audio, attachment] },
+                ],
+            },
+            upstream: () => (isChat ? chat("done") : json({ status: "completed", output: [] })),
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toHaveProperty(
+            isChat ? "messages.0.content.0.image_url.url" : "input.0.content.0.file_data",
+            attachment.base64,
+        );
+        expect(calls[0].body).toHaveProperty(
+            isChat ? "messages.1.content" : "input.1.content.0.text",
+            "Answer in Korean.",
+        );
+    });
+
     it("refuses an unsupported attachment-only turn instead of answering the preceding conversation", async () => {
         const { calls, result } = await run({
             settings: { preset: { customAPIFormat: format } },
@@ -229,7 +324,6 @@ describe.each([
 
     it("keeps text and images without serializing audio, video or thought signatures", async () => {
         const image = "data:image/png;base64,AAAA";
-        const audio = { type: "audio" as const, base64: "data:audio/mpeg;base64,BBBB" };
         const video = { type: "video" as const, base64: "data:video/mp4;base64,CCCC" };
         const { calls } = await run({
             settings: { preset: { customAPIFormat: format } },
