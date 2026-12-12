@@ -147,6 +147,8 @@
   serialized save and overwrite notice.
 - After style placeholder restoration, `translateLLM` treats a blank result for nonblank pipeline input as an
   `EmptyTranslationError`. It alerts, returns the original input and skips cache publication.
+- With `playMessageOnTranslateEnd`, a successful rendered LLM request plays audio once when it publishes the result,
+  even when several rows share the request. Cache hits and failures stay silent.
 
 ### Stored request and refresh
 

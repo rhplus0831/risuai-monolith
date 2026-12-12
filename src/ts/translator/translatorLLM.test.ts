@@ -297,6 +297,24 @@ describe("rendered LLM request sharing", () => {
         vi.useRealTimers();
     });
 
+    it("plays completion audio once per successful rendered request, including a regeneration", async () => {
+        settings.memoryTranslateMedia.playMessageOnTranslateEnd = true;
+        const play = vi.spyOn(Audio.prototype, "play").mockResolvedValue(undefined);
+        const renderRow = (regenerate = false, cacheOnly = false) =>
+            translateHTML("Hello", false, "", -1, regenerate, null, undefined, cacheOnly);
+        succeed("Hello", "Translated");
+        await Promise.all([renderRow(), renderRow()]);
+        expect.soft(play).toHaveBeenCalledTimes(1);
+        await renderRow();
+        await renderRow(false, true);
+        expect.soft(play).toHaveBeenCalledTimes(1);
+        await renderRow(true);
+        expect.soft(play).toHaveBeenCalledTimes(2);
+        request.requestChatData.mockResolvedValueOnce({ type: "fail", result: "Translation failed" });
+        await expect(renderRow(true)).resolves.toBe("Hello");
+        expect(play).toHaveBeenCalledTimes(2);
+    });
+
     it("shares one request and cache write while an aborted caller leaves the other subscribed", async () => {
         const write = vi.spyOn(LLMCacheStorage, "setItem");
         const controllers = [new AbortController(), new AbortController()];

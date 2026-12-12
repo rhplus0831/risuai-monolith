@@ -764,11 +764,6 @@ export async function translateHTML(
                 ? cached
                 : await translateRenderedLLM(html, llmContext, regenerate, signal);
         signal?.throwIfAborted();
-        if (settings.memoryTranslateMedia.playMessageOnTranslateEnd) {
-            const audio = new Audio(sendSound);
-            audio.play().catch(() => {});
-        }
-
         return applyEdittransRegex(r, charArg, scriptCharacter, chatID, transform);
     }
     const dom = new DOMParser().parseFromString(html, "text/html");
@@ -1311,7 +1306,13 @@ async function translateLLM(
         }
         return text;
     }
-    if (!batch && (!isNewest || isNewest())) await writeLLMCacheEntry(cacheKey, result);
+    if (!batch && (!isNewest || isNewest())) {
+        await writeLLMCacheEntry(cacheKey, result);
+        // Only rendered producers claim a generation. Notify once, even with multiple waiting rows.
+        if (isNewest?.() && !signal?.aborted && settings.memoryTranslateMedia.playMessageOnTranslateEnd) {
+            new Audio(sendSound).play().catch(() => {});
+        }
+    }
     return result;
 }
 
