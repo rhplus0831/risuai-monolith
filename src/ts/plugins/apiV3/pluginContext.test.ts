@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { unloadGuestsAfterEach } from "./tests/capturedSandbox";
 import type { loreBook } from "../../../../shared/database";
 
 // A plugin hook runs with a captured call context (the chat, the preset, and the persona id), and
@@ -50,7 +51,7 @@ vi.mock("src/ts/plugins/plugins.svelte", async (original) => ({
 type CapturedApi = Record<string, (...args: any[]) => any>;
 
 const { captured, alerts, grants, sends, sendResults, transforms } = vi.hoisted(() => ({
-    captured: { apis: [] as CapturedApi[] },
+    captured: { api: null as CapturedApi | null },
     alerts: { confirm: vi.fn(async (_text: string) => true) },
     grants: { value: true },
     sends: [] as { index: number; arg: any }[],
@@ -60,17 +61,7 @@ const { captured, alerts, grants, sends, sendResults, transforms } = vi.hoisted(
     transforms: [] as { path: string; body: any }[],
 }));
 
-vi.mock("./factory", () => ({
-    SandboxHost: class {
-        startup = Promise.resolve("ready");
-        constructor(apiFactory: CapturedApi) {
-            captured.apis.push(apiFactory);
-        }
-        run() {}
-        dispose() {}
-        terminate() {}
-    },
-}));
+vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).createCapturedSandbox(captured));
 
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
@@ -209,16 +200,14 @@ import { requestChatData, requestChatDataMain } from "src/ts/process/request/req
 import { captureTransform, serverProcessScript } from "src/ts/parser/transformClient";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { risuChatParser, risuChatParserScoped } from "src/ts/parser/parser.svelte";
-import { clearPluginHooks, pluginHooks } from "../pluginHooks";
+import { pluginHooks } from "../pluginHooks";
 import { capturePluginContext, invokeHook, PluginTargetGoneError, type PluginCallContext } from "./pluginContext";
 import {
-    disposeChatInstance,
     executePluginV3,
     getChatInstance,
     getV3PluginInstance,
     loadV3Plugins,
     startChatInstance,
-    type ChatPluginInstance,
     type V3PluginInstance,
 } from "./v3.svelte";
 
@@ -323,10 +312,10 @@ function liveDatabase(includeGroup = false) {
 let counter = 0;
 
 async function makeApi(name = `context-test-${++counter}`, allowLegacyUnsafeWrites = false): Promise<CapturedApi> {
-    const before = captured.apis.length;
+    captured.api = null;
     await executePluginV3({ name, script: `script of ${name}`, version: "3.0", allowLegacyUnsafeWrites } as any);
-    expect(captured.apis.length).toBe(before + 1);
-    return captured.apis[before];
+    expect(captured.api).not.toBeNull();
+    return captured.api!;
 }
 
 function deferred<T = unknown>() {
@@ -400,17 +389,16 @@ beforeEach(() => {
     grants.value = true;
     alerts.confirm.mockReset();
     alerts.confirm.mockResolvedValue(true);
-    clearPluginHooks();
-    pluginHooks.replacerbeforeRequest.clear();
-    pluginHooks.replacerafterRequest.clear();
     vi.mocked(requestChatDataMain).mockClear();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
 afterEach(() => {
+    captured.api = null;
     vi.restoreAllMocks();
 });
+unloadGuestsAfterEach(loadV3Plugins);
 
 // The context carries its chat's owner lifetime (`chatOwnerToken`): the token as the
 // chat module holds it now, never an incidental literal.
@@ -713,7 +701,6 @@ describe("attribution", () => {
 describe("a chat instance's target", () => {
     let main: V3PluginInstance;
     let mainApi: CapturedApi;
-    const instances: ChatPluginInstance[] = [];
 
     beforeEach(async () => {
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -723,16 +710,11 @@ describe("a chat instance's target", () => {
     });
 
     function start(ref: chatStore.ChatRef) {
+        captured.api = null;
         const instance = startChatInstance(main, ref);
-        instances.push(instance);
-        return { instance, api: captured.apis.at(-1)! };
+        expect(captured.api).not.toBeNull();
+        return { instance, api: captured.api! };
     }
-
-    afterEach(async () => {
-        await Promise.all(instances.splice(0).map(disposeChatInstance));
-        await loadV3Plugins([]);
-        vi.useRealTimers();
-    });
 
     it("keeps its chat after a hook settles and when the hook's timer fires", async () => {
         const { instance, api } = start(refB1);
@@ -1678,9 +1660,10 @@ describe("unload and reload", () => {
     async function reload(plugin: any) {
         await loadV3Plugins([]);
         expect(getV3PluginInstance(plugin.name)).toBeUndefined();
-        const before = captured.apis.length;
+        captured.api = null;
         await executePluginV3(plugin);
-        return captured.apis[before];
+        expect(captured.api).not.toBeNull();
+        return captured.api!;
     }
 
     it("removes the old instance's script handler, replacers, and listener, and the reloaded instance has its own stack", async () => {
