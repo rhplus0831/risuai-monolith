@@ -105,7 +105,6 @@ export function registerAssetLifecycleRoutes(
                     let stat = await handle.stat({ bigint: true });
                     if (!stat.isFile()) return c.json({ error: "Not found" }, 404);
                     const thumbnail = await arg.thumbnails.get({ key, size: 256, source: { handle, stat } });
-                    if (thumbnail.kind === "missing") return c.json({ error: "Not found" }, 404);
                     if (thumbnail.kind === "original" && stat.size > PREVIEW_ORIGINAL_MAX_BYTES) {
                         return c.json({ error: "The image is too large to preview" }, 413);
                     }

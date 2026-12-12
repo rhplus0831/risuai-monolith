@@ -8,7 +8,7 @@ import { crc32 } from "node:zlib";
 import sharp, { type Sharp } from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServerContext } from "../app.ts";
-import { THUMBNAIL_VERSION, type ThumbnailOptions } from "../http/assetThumbnails.ts";
+import { createThumbnailService, THUMBNAIL_VERSION, type ThumbnailOptions } from "../http/assetThumbnails.ts";
 import { assetVerification } from "../http/assetVerification.ts";
 import { resolveStorageKey } from "../routes/storage.ts";
 import { createSigner, hex, json, TEST_INDEX_HTML } from "./testSupport.ts";
@@ -220,6 +220,137 @@ async function animated(format: "gif" | "webp") {
     });
     return frames[format]({ loop: 0, delay: [100, 100] }).toBuffer();
 }
+
+async function thumbnailCache(options: ThumbnailOptions) {
+    const savePath = await fs.mkdtemp(path.join(os.tmpdir(), "risu-thumbnail-cache-"));
+    roots.add(savePath);
+    const assetsPath = path.join(savePath, "assets");
+    const cachePath = path.join(savePath, "cache", "thumbnails");
+    await fs.mkdir(assetsPath);
+    const create = (limits: ThumbnailOptions = {}) =>
+        createThumbnailService({ savePath, assetsPath, ...options, ...limits });
+    const service = create();
+    async function asset(name: string, data: Buffer = Buffer.alloc(0)) {
+        const key = `assets/${name}`;
+        const file = resolveStorageKey(savePath, key)!;
+        await fs.writeFile(file, data);
+        const stat = await fs.stat(file, { bigint: true });
+        return {
+            key,
+            cached: path.join(cachePath, digest(key), entryName(key, stat, 256, data.length ? "webp" : "orig")),
+            async get(thumbnails = service) {
+                const handle = await fs.open(file, "r");
+                try {
+                    return await thumbnails.get({ key, size: 256, source: { handle, stat } });
+                } finally {
+                    await handle.close();
+                }
+            },
+        };
+    }
+    return { create, service, asset, cachePath, assetsPath };
+}
+
+describe("thumbnail cache accounting", () => {
+    it("evicts the cold entry at capacity without walking unrelated key directories", async () => {
+        const { service, asset, cachePath } = await thumbnailCache({ maxEntries: 3 });
+        const [hot, cold, warm, fresh] = await Promise.all(["hot", "cold", "warm", "fresh"].map((key) => asset(key)));
+        for (const item of [hot, cold, warm]) await item.get();
+        await fs.utimes(cold.cached, 1, 1);
+        await fs.utimes(warm.cached, 2, 2);
+        await hot.get();
+        const reads = vi.spyOn(fs, "readdir");
+        const stats = vi.spyOn(fs, "lstat");
+        const writes = vi.spyOn(fs, "writeFile");
+        await fresh.get();
+        expect(service.cacheStats()).toEqual({ entries: 3, bytes: 0 });
+        await expect(fs.stat(cold.cached)).rejects.toMatchObject({ code: "ENOENT" });
+        for (const item of [hot, warm, fresh]) expect((await fs.stat(item.cached)).size).toBe(0);
+        expect.soft(reads.mock.calls.map(([directory]) => directory)).toEqual([path.dirname(fresh.cached)]);
+        expect.soft(stats.mock.calls.filter(([file]) => String(file).startsWith(cachePath))).toHaveLength(3);
+        expect.soft(writes.mock.calls.map(([, , options]) => options)).toEqual([{ flag: "wx", flush: false }]);
+        const joins = vi.spyOn(path, "join");
+        await service.removeKey(hot.key);
+        expect(joins.mock.calls.filter(([base]) => base === cachePath)).toHaveLength(1);
+        expect(service.cacheStats()).toEqual({ entries: 2, bytes: 0 });
+    });
+
+    it("skips the oldest entry when its cache lookup is still in flight", async () => {
+        const { service, asset } = await thumbnailCache({ maxEntries: 2 });
+        const oldest = await asset("oldest");
+        const other = await asset("other");
+        const fresh = await asset("fresh");
+        await oldest.get();
+        await other.get();
+        const checking = deferred();
+        let checkingHit = false;
+        const resume = deferred();
+        const lstat = fs.lstat.bind(fs);
+        vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
+            const stat = await lstat(...args);
+            if (args[0] === oldest.cached && !checkingHit) {
+                checkingHit = true;
+                checking.resolve();
+                await resume.promise;
+            }
+            return stat;
+        });
+        const hit = oldest.get();
+        try {
+            await checking.promise;
+            await fresh.get();
+            expect(service.cacheStats().entries).toBe(2);
+            await expect(fs.stat(other.cached)).rejects.toMatchObject({ code: "ENOENT" });
+            expect((await fs.stat(oldest.cached)).size).toBe(0);
+        } finally {
+            resume.resolve();
+            await hit;
+        }
+    });
+
+    it("evicts an older WebP over the byte budget on restart even below the entry limit", async () => {
+        const { create, asset } = await thumbnailCache({ maxEntries: 3 });
+        const image = await png(300, 400);
+        const oldest = await asset("older", image);
+        const newest = await asset("newer", image);
+        await oldest.get();
+        await newest.get();
+        await fs.utimes(oldest.cached, 1, 1);
+        await fs.utimes(newest.cached, 2, 2);
+        const maxBytes = (await fs.stat(newest.cached)).size;
+        const service = create({ maxBytes });
+        await service.sweep(new AbortController().signal);
+        expect(service.cacheStats()).toEqual({ entries: 1, bytes: maxBytes });
+        await expect(fs.stat(oldest.cached)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await fs.stat(newest.cached)).size).toBe(maxBytes);
+    });
+
+    it("hydrates byte totals in one sweep and only stats sources with cached entries", async () => {
+        const { create, asset, assetsPath, cachePath } = await thumbnailCache({ maxEntries: 2 });
+        const uncached = await asset("uncached");
+        const marker = await asset("original");
+        const picture = await asset("picture", await png(300, 400));
+        await marker.get();
+        const writes = vi.spyOn(fs, "writeFile");
+        await picture.get();
+        expect(writes.mock.calls.map(([, , options]) => options)).toEqual([{ flag: "wx", flush: true }]);
+        await fs.utimes(marker.cached, 1, 1);
+        await fs.utimes(picture.cached, 2, 2);
+        const bytes = (await fs.stat(picture.cached)).size;
+        const service = create();
+        const stats = vi.spyOn(fs, "lstat");
+        const reads = vi.spyOn(fs, "readdir");
+        await service.sweep(new AbortController().signal);
+        expect(service.cacheStats()).toEqual({ entries: 2, bytes });
+        expect.soft(stats.mock.calls.filter(([file]) => String(file).startsWith(assetsPath))).toHaveLength(2);
+        expect.soft(reads.mock.calls.filter(([dir]) => String(dir).startsWith(cachePath))).toHaveLength(3);
+        await uncached.get(service);
+        expect(service.cacheStats()).toEqual({ entries: 2, bytes });
+        await expect(fs.stat(marker.cached)).rejects.toMatchObject({ code: "ENOENT" });
+        await service.removeKey(picture.key);
+        expect(service.cacheStats()).toEqual({ entries: 1, bytes: 0 });
+    });
+});
 
 describe("asset thumbnails", () => {
     it("refuses missing and rejected JWTs before accessing stored files", async () => {

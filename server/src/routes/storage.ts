@@ -765,9 +765,6 @@ export function registerStorageRoutes(
             if (thumbnail.kind === "original") {
                 return thumbnailRedirect(c, hex, "original", thumbnailCacheControl);
             }
-            if (thumbnail.kind === "missing") {
-                return c.json({ error: "Not found" }, 404);
-            }
             const cached = await fs.open(thumbnail.path, STORAGE_READ_FLAGS);
             try {
                 const cachedStat = await cached.stat({ bigint: true });
