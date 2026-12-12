@@ -126,6 +126,7 @@ async function start(modelId: string, upstream: (round: number) => Response, opt
         return (options.saveSignature ?? (async (id) => id))(...args);
     };
     const intercept = vi.fn<RequestContext["intercept"]>(async (body) => body);
+    const parseCbs = vi.fn<RequestContext["parseCbs"]>(async (text) => text);
     const ctx: RequestContext = {
         db,
         selectedCharacterName: null,
@@ -137,7 +138,7 @@ async function start(modelId: string, upstream: (round: number) => Response, opt
         redactText: (text) => text.replaceAll("fake-claude", "[REDACTED]"),
         tokenizeNum: async () => [7],
         strongBan: async (_text, bias) => bias,
-        parseCbs: async (text) => text,
+        parseCbs,
         tools: { call, encode: async () => "<tool_call>call-1</tool_call>", decode: async () => undefined },
         inlays: { saveSignature, writeImage: async (image) => image.id, setAsset: async () => {} },
         intercept,
@@ -169,6 +170,7 @@ async function start(modelId: string, upstream: (round: number) => Response, opt
         call,
         signatures,
         intercept,
+        parseCbs,
         controller,
     };
 }
@@ -356,13 +358,99 @@ describe("OpenAI deltas and tool metadata", () => {
             expect(run.requests).toHaveLength(2);
             expect(run.requests[1].messages.at(-2)).toEqual({
                 role: "assistant",
-                content: "<Thoughts>\naab\n</Thoughts>\naab",
+                content: "aab",
                 tool_calls: [{ id: "call-1", type: "function", function: { name: "echo", arguments: "112" } }],
             });
             // The follow-up answer continues the stream (its joining is the tool wrapper's, not the parser's).
             expect(chunks.at(-1)?.["0"]).toMatch(/^<Thoughts>\naab\n<\/Thoughts>\naab[\s\S]*finished$/);
         },
     );
+
+    it("keeps reasoning in the reply and out of later assistant text across tool rounds", async () => {
+        const text = "Literal <Thoughts>quoted</Thoughts> text";
+        const run = await start(
+            "gpt4o",
+            (round) => {
+                if (round === 3) return response([frame(openai("done"))]);
+                const delta = {
+                    content: text,
+                    reasoning: `plan ${round}`,
+                    tool_calls: [{ ...callDelta("{}"), id: `call-${round}` }],
+                };
+                return response([frame({ choices: [{ delta }] })]);
+            },
+            { tools: [echo] },
+        );
+        const chunks = await drain(run.stream);
+        expect(chunks.at(-1)?.["0"]).toMatch(/plan 1[\s\S]*plan 2[\s\S]*done$/);
+        const replayed = run.requests.flatMap(({ messages }) =>
+            messages.filter((message: { role: string }) => message.role === "assistant"),
+        );
+        expect(replayed.map((message) => message.content)).toEqual([text, text, text]);
+        for (const message of replayed) expect(message).not.toHaveProperty("reasoning_content");
+    });
+
+    it("replays DeepSeek reasoning in its own field and preserves the rendered answer", async () => {
+        const delta = { content: "<think>plan</think>reply", tool_calls: [callDelta("{}")] };
+        const run = await start(
+            "gpt4o",
+            (round) => response([frame(round === 1 ? { choices: [{ delta }] } : openai("done"))]),
+            {
+                tools: [echo],
+                profile: {
+                    enableCustomFlags: true,
+                    customFlags: [LLMFlags.deepSeekThinkingInput, LLMFlags.deepSeekThinkingOutput],
+                },
+            },
+        );
+        expect((await drain(run.stream))[0]).toEqual({ "0": "<Thoughts>\nplan\n</Thoughts>\nreply" });
+        expect(run.requests[1].messages.at(-2)).toMatchObject({ content: "reply", reasoning_content: "plan" });
+    });
+
+    it("parses a streamed JSON answer once across partial reads, finish, usage and DONE", async () => {
+        const parse = vi.spyOn(JSON, "parse");
+        const parts = ['{"answer":"', "one", " two", " three", '"}'];
+        const usage = { completion_tokens: 5 };
+        const run = await start(
+            "gpt4o",
+            () =>
+                response([
+                    ...parts.map((part) => frame(openai(part))),
+                    frame({ choices: [{ finish_reason: "stop" }] }),
+                    frame({ usage }),
+                    "data: [DONE]\n\n",
+                ]),
+            { arg: { schema: '{"type":"object"}', extractJson: "answer" } },
+        );
+        const chunks = await drain(run.stream);
+        expect(chunks[2]).toEqual({ "0": '{"answer":"one two' });
+        expect(chunks[4]).toEqual({ "0": "one two three" });
+        expect(chunks.at(-1)).toEqual({ "0": "one two three", __usage: JSON.stringify(usage) });
+        const attempts = parse.mock.calls.filter(([text]) => text.startsWith(parts[0]));
+        expect({ parses: attempts.length, callbacks: run.parseCbs.mock.calls.length }).toEqual({
+            parses: 1,
+            callbacks: 1,
+        });
+    });
+
+    it("extracts fenced and array choices independently and invalidates changed text", async () => {
+        const first = '[{"answer":"one"}]';
+        const second = '```json\n[{"answer":"two"}]\n```';
+        const run = await start(
+            "gpt4o",
+            () =>
+                response([
+                    frame({ choices: [first, second].map((content, index) => ({ index, delta: { content } })) }),
+                    frame(openai(" continued ")),
+                ]),
+            { genTime: 2, arg: { schema: '{"type":"array"}', extractJson: "0.answer" } },
+        );
+        expect(await drain(run.stream)).toEqual([
+            { "0": "one", "1": "two" },
+            { "0": first + " continued", "1": "two" },
+        ]);
+        expect(run.parseCbs).toHaveBeenCalledTimes(2);
+    });
 
     it("extracts JSON text while preserving tool-call metadata", async () => {
         const run = await start(

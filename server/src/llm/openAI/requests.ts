@@ -44,7 +44,7 @@ import {
  *
  * The Chat parser accumulates content, reasoning, and tool arguments from SSE deltas into whole-text snapshots.
  * Malformed data lines are skipped; `[DONE]` stops parsing, and upstream EOF closes the stream after flushing any
- * pending line. The tool wrapper carries every choice key except parser-only `__tool_calls`, prefixing key `"0"`
+ * pending line. The tool wrapper renders `__reasoning` for display and consumes `__tool_calls`, prefixing key `"0"`
  * with prior tool-round text and remembered markers. Tool follow-ups use a fresh parser. JSON events with a truthy
  * top-level `error` fail the stream with the provider's message; other events without `choices` contribute no text.
  *
@@ -1171,6 +1171,8 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
     let done = false;
     let emitted = false;
     const db = arg.ctx.db;
+    // Retain only the latest selection per choice in this round. Usage, finish and [DONE] repeat the answer.
+    let selections: Map<string, { source: string; value: string }> | undefined;
 
     const applyLines = (completeLines: string[]) => {
         let applied = false;
@@ -1250,11 +1252,23 @@ function getTranStream(arg: RequestDataArgumentExtended): TransformStream<Uint8A
         if (arg.extractJson && (db.jsonSchemaEnabled || arg.schema)) {
             for (const key in snapshot) {
                 if (key.startsWith("__")) continue;
-                snapshot[key] = await extractJSON(snapshot[key], arg.extractJson, arg.ctx);
+                const source = snapshot[key].trim();
+                // Only objects, arrays and fenced JSON can yield a selection. Keep partial text visible.
+                if (!source.endsWith("}") && !source.endsWith("]") && !source.endsWith("```")) {
+                    snapshot[key] = source;
+                    continue;
+                }
+                selections ??= new Map();
+                let selected = selections.get(key);
+                if (selected?.source !== source) {
+                    selected = { source, value: await extractJSON(source, arg.extractJson, arg.ctx) };
+                    selections.set(key, selected);
+                }
+                snapshot[key] = selected.value;
             }
         }
         if (reasoning) {
-            snapshot["0"] = `<Thoughts>\n${reasoning}\n</Thoughts>\n${snapshot["0"]}`;
+            snapshot["__reasoning"] = reasoning;
         }
         if (Object.keys(toolCalls).length > 0) {
             snapshot["__tool_calls"] = JSON.stringify(toolCalls);
@@ -1290,7 +1304,7 @@ function wrapToolStream(
             const db = arg.ctx.db;
             let reader = stream.getReader();
             let prefix = "";
-            let lastValue;
+            let lastValue: StreamResponseChunk = { "0": "" };
 
             const extractThoughts = (text: string) => {
                 let reasoningContent = "";
@@ -1305,18 +1319,17 @@ function wrapToolStream(
             };
 
             while (true) {
-                let { done, value } = await reader.read();
-
-                let content = value?.["0"] || "";
+                const { done, value } = await reader.read();
+                if (!done) lastValue = value;
+                const { __tool_calls, __reasoning, ...rest } = lastValue;
+                const answer = rest["0"] ?? "";
+                const content = __reasoning ? `<Thoughts>\n${__reasoning}\n</Thoughts>\n${answer}` : answer;
                 if (done) {
-                    value = lastValue ?? { "0": "" };
-                    content = value?.["0"] || "";
-
-                    const toolCalls = Object.values(JSON.parse(value?.["__tool_calls"] || "{}") || {}) as ToolCall[];
+                    const toolCalls = Object.values(JSON.parse(__tool_calls || "{}") || {}) as ToolCall[];
                     if (toolCalls && toolCalls.length > 0) {
                         normalizeEmptyToolArguments(toolCalls);
                         const messages = body.messages as OpenAIChatExtra[];
-                        let assistantContent = content;
+                        let assistantContent = answer;
                         let assistantReasoningContent = "";
                         const shouldPassDeepSeekReasoning =
                             arg.modelInfo.flags.includes(LLMFlags.deepSeekThinkingInput) ||
@@ -1464,9 +1477,6 @@ function wrapToolStream(
                     return controller.close();
                 }
 
-                lastValue = value;
-
-                const { __tool_calls, ...rest } = value ?? {};
                 controller.enqueue({ ...rest, "0": (prefix ? prefix + "\n\n" : "") + content });
             }
         },
