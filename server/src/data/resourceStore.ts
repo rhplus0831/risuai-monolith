@@ -1,13 +1,7 @@
 import { createDataHealthAdapter } from "./dataHealth.ts";
 import type { PluginUninstallResult } from "../../../shared/pluginUninstall.ts";
 import { migrateCharacterTtsCredentials } from "./migrations/characterTtsCredentials.ts";
-import {
-    initializeAutoVacuum,
-    storageMetrics,
-    checkpointWal,
-    incrementalVacuum,
-    type VacuumOptions,
-} from "./sqliteMaintenance.ts";
+import { initializeAutoVacuum, checkpointWal, incrementalVacuum, type VacuumOptions } from "./sqliteMaintenance.ts";
 import { chatHypaV3Preset, chatMemoryAlgorithm } from "../../../shared/chatMemory.ts";
 import type { RerollAttemptWrite } from "./chatStore.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -2921,10 +2915,6 @@ export function createResourceStore(options: {
                     removedOwnedCount,
                 };
             });
-        },
-        storageMetrics: () => {
-            assertOpen();
-            return storageMetrics(db, options.file);
         },
         checkpointWal: () => {
             assertOpen();

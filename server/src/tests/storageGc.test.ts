@@ -16,6 +16,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createRequestHistory } from "../data/requestHistory.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createSnapshotManager } from "../data/snapshots.ts";
+import { vacuumMetrics } from "../data/sqliteMaintenance.ts";
 import { createDiagnosticsJournal } from "../diagnostics/journal.ts";
 import { createThumbnailService } from "../http/assetThumbnails.ts";
 import { cleanupStaging, retryStagingCleanup, stagingCleanupStats } from "../http/spool.ts";
@@ -266,6 +267,15 @@ describe("automatic media asset reclamation", () => {
 });
 
 describe("SQLite incremental compaction and WAL maintenance", () => {
+    function readVacuumMetrics(file: string) {
+        const db = new DatabaseSync(file, { readOnly: true });
+        try {
+            return vacuumMetrics(db);
+        } finally {
+            db.close();
+        }
+    }
+
     it("enables incremental auto-vacuum on new resource and request-history stores and frees deleted pages", async () => {
         const dir = await tempDir("risu-vacuum-");
         const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
@@ -273,7 +283,7 @@ describe("SQLite incremental compaction and WAL maintenance", () => {
         const store = createResourceStore({ file: resourceFile, kinds });
         cleanups.push(() => store.close());
 
-        expect(store.storageMetrics().autoVacuum).toBe(2);
+        expect(readVacuumMetrics(resourceFile).autoVacuum).toBe(2);
 
         const storageKind = kinds.get(RESOURCE_KIND.pluginStorage)!;
         const bulk: Record<string, string> = {};
@@ -281,19 +291,19 @@ describe("SQLite incremental compaction and WAL maintenance", () => {
         const saved = store.put(storageKind, "main", bulk, null);
         store.put(storageKind, "main", {}, saved.revision);
 
-        const before = store.storageMetrics();
+        const before = readVacuumMetrics(resourceFile);
         expect(before.freelistCount).toBeGreaterThan(0);
 
         const vacuumed = await store.incrementalVacuum({ stepPages: 32, maxSteps: 8 });
         expect(vacuumed.pagesFreed).toBeGreaterThan(0);
-        expect(store.storageMetrics().freelistCount).toBeLessThan(before.freelistCount);
+        expect(readVacuumMetrics(resourceFile).freelistCount).toBeLessThan(before.freelistCount);
         store.checkpointWal();
 
         // Request history also initializes with incremental auto-vacuum and reclaims freed pages.
         const reqFile = path.join(dir, "requests.sqlite");
         const reqHistory = createRequestHistory({ file: reqFile, limit: () => 100 });
         cleanups.push(() => reqHistory.close());
-        expect(reqHistory.storageMetrics()?.autoVacuum).toBe(2);
+        expect(readVacuumMetrics(reqFile).autoVacuum).toBe(2);
         for (let i = 0; i < 40; i++) {
             reqHistory.begin({
                 id: `req-${i}`,
@@ -310,10 +320,11 @@ describe("SQLite incremental compaction and WAL maintenance", () => {
             reqHistory.finish(`req-${i}`, { status: "success" });
         }
         reqHistory.deleteAll();
-        const reqBefore = reqHistory.storageMetrics()!;
+        const reqBefore = readVacuumMetrics(reqFile);
         expect(reqBefore.freelistCount).toBeGreaterThan(0);
         const reqVac = await reqHistory.incrementalVacuum({ stepPages: 32, maxSteps: 8 });
         expect(reqVac.pagesFreed).toBeGreaterThan(0);
+        expect(readVacuumMetrics(reqFile).freelistCount).toBeLessThan(reqBefore.freelistCount);
         reqHistory.checkpointWal();
     });
 
@@ -327,7 +338,7 @@ describe("SQLite incremental compaction and WAL maintenance", () => {
 
         const store = createResourceStore({ file, kinds: createKindRegistry(DEFAULT_RESOURCE_KINDS) });
         cleanups.push(() => store.close());
-        expect(store.storageMetrics().autoVacuum).toBe(0);
+        expect(readVacuumMetrics(file).autoVacuum).toBe(0);
         expect(await store.incrementalVacuum({ stepPages: 16, maxSteps: 4 })).toEqual({ pagesFreed: 0 });
     });
 });
