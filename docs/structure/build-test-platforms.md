@@ -83,7 +83,9 @@
 - `vite.config.ts`: the client build and dev server. See `server` for port and proxy settings, `cacheDir` for
   `RISU_VITE_CACHE_DIR`, `risu-node-flag` for dev HTML injection, `risu-build-info` for build-only
   `dist/build-info.json`, and `define` for `__RISU_BUILD__`, read through `src/ts/buildInfo.ts`. Builds use
-  `@rollup/plugin-strip` and minify with `oxc`. See `plugins` and `build` for the other settings.
+  `clientDiagnostics` to route client warnings, errors, status and the explicit `logSites` through
+  [masked console output](diagnostics.md#browser). `@rollup/plugin-strip` then removes other static console calls,
+  including those in dependencies. Builds minify with `oxc`.
 - `vite.config.ts` `boundedImageResources` redirects html-to-image's `dataurl` module to
   `src/ts/process/files/htmlToImageDataUrl.ts`, a bounded resource cache that `globalApi.withFileSrcFetch` clears. Its
   `optimizeDeps` excludes `html-to-image` so dev prebundling keeps the redirect. `vitest.config.ts` repeats the plugin
@@ -362,6 +364,8 @@ Test commands, rules, and the slow-test table: [test-harness](test-harness.md).
   report, which the [traffic meter](diagnostics.md#browser) counts.
 - `server/src/tests/swAuth.test.ts` is the signer parity check: it signs with the worker's code and checks the token
   against the real auth store through `GET /api/asset/<hex>`.
+- `src/ts/diagnostics/productionConsole.test.ts` builds a tiny client entry in memory with the real Vite config and
+  checks the console and browser recorder together.
 - Build identity and the standalone Vite project:
   `pnpm --silent test:agent shared/tests/buildInfo.test.ts server/src/tests/buildInfo.test.ts` (node, no slow tags). The
   server suite uses temporary git repositories and build files and captures compiler output paths in memory.

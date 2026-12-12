@@ -68,6 +68,9 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   console wrapping, flush, masking, and limits. `BrowserLogPanel.svelte` is its switch, Download, and Clear.
 - `src/ts/diagnostics/debugLog.ts` `debugLog`, `setDebugLogEnabled`: the opt-in debug console output. The module header
   owns the switch and what stays on `console.warn` and `console.error`. Its checkbox is in `BrowserLogPanel.svelte`.
+- `src/ts/diagnostics/consoleOutput.ts` formats, masks and bounds browser log entries and production console output. The
+  [client build](build-test-platforms.md#config-files) keeps app warnings, errors, status and the explicit `console.log`
+  sites listed in `vite.config.ts` (`logSites`). Review that list when moving a site.
 - `src/ts/diagnostics/trafficMeter.ts` `startTrafficMeter`, `meterFetch`, `meterSocketFrame`, `meterFeedFrame`,
   `noteBatchSplit`, `trafficGroup`, `summarizeTraffic`: the opt-in traffic meter, this browser's bytes by route template
   or frame kind as daily rows in IndexedDB. The module header owns what is counted and where, the keys, the groups, and

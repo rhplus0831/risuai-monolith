@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath, transformWithOxc, type Plugin } from "vite";
 import { svelte, vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import wasm from "vite-plugin-wasm";
 import strip from "@rollup/plugin-strip";
@@ -27,6 +27,35 @@ const boundedImageResources = {
     },
 };
 
+// Keep requested diagnostics through strip. Only the client and shared sources use the masked
+// printer, and only the debug switch and explicit user/plugin output sites can print console.log.
+const root = normalizePath(fileURLToPath(new URL(".", import.meta.url)));
+const consoleOutput = root + "src/ts/diagnostics/consoleOutput.ts";
+const logSites = new Set([
+    "src/ts/diagnostics/debugLog.ts",
+    "src/ts/process/command.ts",
+    "src/ts/plugins/apiV3/v3.svelte.ts",
+    "src/ts/plugins/apiV3/developMode.ts",
+]);
+const clientDiagnostics: Plugin = {
+    name: "risu-client-diagnostics",
+    apply: "build",
+    // Run after Svelte compiles .svelte.ts, which reserves the $ prefix used by OXC's injected aliases.
+    enforce: "post",
+    transform(code, id) {
+        if (!id.startsWith(root) || !code.includes("console.")) return;
+        const path = id.slice(root.length);
+        if (!/^(?:src|shared)\/.*\.(?:ts|svelte)$/.test(path) || path.includes("/node_modules/")) return;
+        const inject: Record<string, [string, string]> = {
+            "console.warn": [consoleOutput, "productionWarn"],
+            "console.error": [consoleOutput, "productionError"],
+            "console.info": [consoleOutput, "productionInfo"],
+        };
+        if (logSites.has(path)) inject["console.log"] = [consoleOutput, "productionLog"];
+        return transformWithOxc(code, id, { lang: "js", inject });
+    },
+};
+
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
     // The build id the home screen's version copy and the diagnostics carry (`shared/buildInfo.ts`), resolved once per start.
@@ -50,10 +79,12 @@ export default defineConfig(({ command, mode }) => {
             }),
             tailwindcss(),
             wasm(),
+            clientDiagnostics,
             command === "build"
-                ? strip({
-                      include: "**/*.(mjs|js|svelte|ts)",
-                  })
+                ? {
+                      ...strip({ include: "**/*.(mjs|js|svelte|ts)" }),
+                      enforce: "post",
+                  }
                 : null,
             {
                 // The server reads it to report the build it serves (`server/src/buildInfo.ts`).
