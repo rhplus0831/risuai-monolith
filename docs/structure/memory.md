@@ -110,11 +110,12 @@ the send continue.
 ### Server persistence
 
 SupaMemory and HypaV2 write chat metadata at most once per step. Hanurai writes no memory field. HypaV3 checkpoints
-summaries before writing selection. A SupaMemory preview, and a HypaV3 preview without the task service, can persist
-memory. A HypaV2 preview over the context drops the oldest history while more than two entries remain, never past the
-newest nonblank user turn, and makes no summary or embedding. An
-[OOC preview](server-generation.md#prompt-job-execution) writes only to its detached chat and refuses with
-`oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
+summaries before writing selection. Assembly skips the final metadata write when the merged fields match storage.
+
+A SupaMemory preview, and a HypaV3 preview without the task service, can persist memory. A HypaV2 preview over the
+context drops the oldest history while more than two entries remain, never past the newest nonblank user turn, and makes
+no summary or embedding. An [OOC preview](server-generation.md#prompt-job-execution) writes only to its detached chat
+and refuses with `oocMemoryAhead` when `supaMemory`, including `asHyper`, finds no cursor in the anchored history.
 
 When history exceeds the context, SupaMemory refuses a stored `hypa:` text and legacy HypaMemory (`asHyper`) refuses a
 stored plain SupaMemory text, so neither overwrites the other's summary. Both modes resume at the first unsummarized

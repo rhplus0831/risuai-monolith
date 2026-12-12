@@ -172,6 +172,42 @@ it.each([false, true])(
     },
 );
 
+it.each(["hypaV2", "hypaV3", "supa"] as const)(
+    "%s skips an unchanged memory write and leaves stored messages in place",
+    async (algorithm) => {
+        const supa = algorithm === "supa";
+        const { run, host, chat } = contextAssembly({
+            character: { supaMemory: true },
+            db: { supaModelType: "subModel", hypav2: algorithm === "hypaV2", hypaAllocatedTokens: 100 },
+            hypaV3: algorithm === "hypaV3",
+            maxContext: supa ? 200 : 400,
+            greeting: supa ? "old".repeat(100) : "Hi!",
+            messages: supa ? [{ chatId: "past", data: "hidden", disabled: true }] : fiveMessages,
+        });
+        // A disabled final cursor leaves no history to summarize. Only the missing lastMemory needs saving.
+        if (supa) chat.supaMemoryData = "past\n" + "s".repeat(140);
+        const writes: Record<string, unknown>[] = [];
+        host.writeMemory = (build) => {
+            const fields = build(chat);
+            if (!fields) return;
+            writes.push(fields);
+            Object.assign(chat, fields);
+        };
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const first = await run();
+        expect(first.report.memory?.kind).toBe(algorithm);
+        expect(writes).toHaveLength(1);
+        if (supa) expect(chat.lastMemory).toBe("past");
+        writes.length = 0;
+        expect((await run()).texts).toEqual(first.texts);
+        expect({
+            writes: writes.length,
+            chatCopies: clone.mock.calls.filter(([value]) => (value as Chat | undefined)?.message === chat.message)
+                .length,
+        }).toEqual({ writes: 0, chatCopies: 0 });
+    },
+);
+
 it("keeps edited memory in select-only previews when its sources are behind a cutoff", async () => {
     const { host, run, chat } = contextAssembly({
         hypaV3: true,
@@ -319,7 +355,17 @@ describe("the context report", () => {
             memoryJob: selectOnlyJob,
             messages: fiveMessages,
         });
+        const stringify = vi.spyOn(JSON, "stringify");
         const { report, texts } = await run();
+        const droppedSignatures = stringify.mock.calls.filter(
+            ([v]) =>
+                Array.isArray(v) &&
+                v.length === 4 &&
+                (v[1] === "Hi!" || v[1] === fiveMessages[0].data) &&
+                v[2] === null &&
+                v[3] === null,
+        );
+        expect(droppedSignatures).toHaveLength(0);
         // The ledger keeps the response budget: it reaches the selection at 181 + 40 (the full
         // memory budget, as the empty card does not fit) = 221; the trim runs from 221 − 40 + 48 =
         // 229 and drops the greeting (6) and m1 (23) to 200, never the last three history entries.

@@ -1,5 +1,6 @@
 import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { CbsParseArg } from "../../../shared/cbs/evaluator.ts";
 import {
     type ContextReport,
@@ -916,7 +917,7 @@ async function hypaV3Step(
             if (!merged) {
                 console.warn(HYPAV3_WRITE_SKIPPED);
             }
-            return merged ? { hypaV3Data: merged } : null;
+            return merged && !isDeepStrictEqual(merged, stored.hypaV3Data) ? { hypaV3Data: merged } : null;
         });
     };
     /** Whether the next sends need summaries: a lookahead plan of `prepared` with a summary request. */
@@ -2026,8 +2027,6 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
         const stage2Start = Date.now();
         host.stage("memory");
         const memoryTokenizer = { tokenizeChat };
-        // SupaMemory and V2 can modify their input. V3 snapshots its own memory data in prepareHypaV3.
-        const detachedChat = () => structuredClone({ ...currentChat, message: durableMessages });
         const memory = host.memory;
         try {
             if (structuredMemory) {
@@ -2094,15 +2093,14 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                         chats.shift();
                     }
                 } else {
-                    const room = detachedChat();
-                    // The value the algorithm reads: its result is placed onto the value stored at the write.
-                    const baseline = structuredClone(room.hypaV2Data);
+                    // V2 reads durable ids and builds its own chunks. Snapshot only its merge baseline.
+                    const baseline = structuredClone(currentChat.hypaV2Data);
                     const sp = await hypaMemoryV2(
                         memory,
                         chats,
                         currentTokens,
                         maxContextTokens,
-                        room,
+                        { ...currentChat, message: durableMessages, hypaV2Data: baseline },
                         nowChatroom,
                         memoryTokenizer,
                     );
@@ -2121,7 +2119,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                                     "[HypaV2] The memory data changed during the summary; this summary is not saved",
                                 );
                             }
-                            return merged ? { hypaV2Data: merged } : null;
+                            return merged && !isDeepStrictEqual(merged, stored.hypaV2Data)
+                                ? { hypaV2Data: merged }
+                                : null;
                         });
                     }
 
@@ -2179,7 +2179,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     chats,
                     currentTokens,
                     maxContextTokens,
-                    detachedChat(),
+                    { ...currentChat, message: durableMessages },
                     nowChatroom,
                     memoryTokenizer,
                     {
@@ -2198,10 +2198,13 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 memoryRun = { kind: "supa", coverage: "unknown" };
                 if (sp.memory || sp.lastId) {
                     // The client's fallbacks (`currentChat`'s fields), read from the chat as stored now.
-                    host.writeMemory((stored) => ({
-                        supaMemoryData: sp.memory ?? stored.supaMemoryData,
-                        lastMemory: sp.lastId ?? stored.lastMemory,
-                    }));
+                    host.writeMemory((stored) => {
+                        const supaMemoryData = sp.memory ?? stored.supaMemoryData;
+                        const lastMemory = sp.lastId ?? stored.lastMemory;
+                        return supaMemoryData === stored.supaMemoryData && lastMemory === stored.lastMemory
+                            ? null
+                            : { supaMemoryData, lastMemory };
+                    });
                 }
                 currentChat = host.chat();
             }
@@ -2961,8 +2964,7 @@ function adoptSources(
     sourceOf: Map<OpenAIChat, ContextSource>,
     messageSourceById: ReadonlyMap<string, ContextSource>,
 ) {
-    const present = new Set(chats);
-    const claimed = new Set<ContextSource>();
+    let missing = false;
     for (const chat of chats) {
         if (isMemoryEntry(chat)) {
             sourceOf.delete(chat);
@@ -2971,9 +2973,13 @@ function adoptSources(
         const source = sourceOf.get(chat) ?? (chat.memo !== undefined ? messageSourceById.get(chat.memo) : undefined);
         if (source) {
             sourceOf.set(chat, source);
-            claimed.add(source);
+        } else {
+            missing = true;
         }
     }
+    if (!missing) return;
+    const present = new Set(chats);
+    const claimed = new Set(chats.map((chat) => sourceOf.get(chat)));
     const bySignature = signatureBuckets<ContextSource>();
     for (const { chat, signature } of before) {
         const source = sourceOf.get(chat);
