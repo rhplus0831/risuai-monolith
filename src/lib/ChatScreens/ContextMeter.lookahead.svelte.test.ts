@@ -25,15 +25,20 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 import { language } from "src/lang";
 import { chatBindingPatch } from "src/ts/storage/chatBinding.svelte";
 import {
+    ackChatWork,
     assembleChats,
+    chatHasUnackedWork,
     chatWindow,
+    chatWorkBody,
     ensureChatWindowLoaded,
     findChat,
     forgetCharacter,
     heldChatRevision,
+    isChatBehind,
     loadChatWindow,
     patchMessage,
     seedChats,
+    takeChatWork,
     type ChatRef,
 } from "src/ts/storage/chatStore.svelte";
 import { activeMainProfile, activePreset, readSettingsRoot, settings } from "src/ts/storage/settingsViews.svelte";
@@ -560,7 +565,7 @@ describe("the displacement estimate", () => {
         return server;
     }
 
-    it("hides the verified tail estimate after a local history edit, before the server revision changes", async () => {
+    it("hides the verified tail estimate during a local edit and after a stale acknowledgement", async () => {
         const server = await openEstimateTail();
         const revision = heldChatRevision(bound);
         render({ draft: "d".repeat(30) });
@@ -568,6 +573,23 @@ describe("the displacement estimate", () => {
         expect(suffix()).toBe(s.estimateSuffix(2));
         patchMessage(bound, "m1", { data: "changed locally" });
         await settle();
+        expect(heldChatRevision(bound)).toBe(revision);
+        expect(suffix()).toBeNull();
+        const work = takeChatWork(new Set());
+        server.chatBatch([
+            {
+                characterId: "c",
+                chatId: "k",
+                baseRevision: revision,
+                ops: [{ op: "setText", id: "older-0", text: "changed remotely" }],
+            },
+        ]);
+        const result = server.chatBatch(chatWorkBody(work).chats.map((text) => JSON.parse(text)));
+        expect(result.chats).toMatchObject([{ stale: true }]);
+        ackChatWork(work, result.chats, result.chatOrders);
+        await settle();
+        expect(chatHasUnackedWork(bound)).toBe(false);
+        expect(isChatBehind(bound)).toBe(true);
         expect(heldChatRevision(bound)).toBe(revision);
         expect(suffix()).toBeNull();
         expect(server.requests).toHaveLength(2);

@@ -32,6 +32,7 @@
         chatWindow,
         findChat,
         heldChatRevision,
+        isChatBehind,
         readChatHistoryDigest,
         setChatMeta,
         type ChatRef,
@@ -375,10 +376,10 @@
         const history = messages.slice(0, -1);
         let historyRevision: string | undefined;
         if (chatWindow(chatRef)?.hasOlder && !history.some((message) => message.disabled === "allBefore")) {
-            // The saved revision describes the held rows only after local edits have landed.
+            // A stale acknowledgement clears pending edits but keeps the old revision until refresh.
             chatInstallVersion(chatRef);
             const revision = heldChatRevision(chatRef);
-            if (!revision || chatHasUnackedWork(chatRef)) return null;
+            if (!revision || chatHasUnackedWork(chatRef) || isChatBehind(chatRef)) return null;
             historyRevision = revision;
         } else if (historyDigest(history) !== r.historyDigest) {
             return null;
