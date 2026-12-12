@@ -1,8 +1,9 @@
 import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, settle, test, type BrowserContext, type Locator, type Page } from "./fixtures";
+import { pageSession, type PageSession } from "./tests/pageSession";
 import { chatBindingFixture, modelFixtureOps } from "../util/playwright/modelProfiles.mjs";
-import { isolateContext, openApp } from "../util/playwright/stack.mjs";
+import { isolateContext } from "../util/playwright/stack.mjs";
 
 // The settings consumers outside the settings pages read and write through the settings views. In
 // the real app against the isolated stack of `playwright.config.ts`:
@@ -34,51 +35,14 @@ test.afterAll(async () => {
     await provider?.close();
 });
 
-interface Session {
-    page: Page;
-    errors: string[];
+interface Session extends PageSession {
     blocked: string[];
-    api: (path: string, init?: { method?: string; body?: string }) => Promise<{ status: number; body: any }>;
-    open: () => Promise<void>;
-    /** The epoch the resource reads answer (the requests the page made may predate it). */
-    setEpoch: (epoch: string | undefined) => void;
 }
 
 async function session(context: BrowserContext, baseURL: string): Promise<Session> {
     const blocked = await isolateContext(context);
     const page = await context.newPage();
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
-    let auth: string | null = null;
-    let epoch: string | null = null;
-    page.on("request", (request) => {
-        const headers = request.headers();
-        if (headers["risu-auth"]) auth = headers["risu-auth"];
-        if (headers["x-resource-epoch"]) epoch = headers["x-resource-epoch"];
-    });
-    page.on("response", (response) => {
-        const value = response.headers()["x-resource-epoch"];
-        if (value) epoch = value;
-    });
-    const open = async () => {
-        auth = null;
-        await openApp(page, baseURL);
-        for (let i = 0; i < 40 && !auth; i++) {
-            await page.waitForTimeout(250);
-        }
-        expect(auth, "the app sent an authenticated request").toBeTruthy();
-    };
-    const api = async (path: string, init: { method?: string; body?: string } = {}) => {
-        const response = await fetch(baseURL + path, {
-            ...init,
-            headers: { "risu-auth": auth!, "x-resource-epoch": epoch!, "content-type": "application/json" },
-        });
-        return { status: response.status, body: await response.json().catch(() => null) };
-    };
-    const setEpoch = (value: string | undefined) => {
-        if (value) epoch = value;
-    };
-    return { page, errors, blocked, api, open, setEpoch };
+    return { ...pageSession(page, baseURL), blocked };
 }
 
 /** The refused requests that were not expected (fonts, CDN stylesheets, the home screen's hub listing). */

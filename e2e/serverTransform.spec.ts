@@ -1,8 +1,9 @@
 import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Page } from "./fixtures";
+import { pageSession, type PageSession } from "./tests/pageSession";
 import { chatBindingFixture, modelFixtureOps, promptFixture } from "../util/playwright/modelProfiles.mjs";
-import { isolateContext, openApp } from "../util/playwright/stack.mjs";
+import { isolateContext } from "../util/playwright/stack.mjs";
 import type { TransformResponse } from "../shared/transform.ts";
 
 // The server script transform (the only script path since browser generation was removed), in the
@@ -56,56 +57,21 @@ const LUA = `listenEdit("editDisplay", function(id, value, meta) setChatVar(id, 
 type Target = { id: string; kind: string; messageId?: string; source: string; noCache?: boolean; knownKey?: string };
 type TransformPost = { path: string; body: { context?: { chatId: string }; targets?: Target[]; texts?: unknown[] } };
 
-interface Session {
-    page: Page;
-    errors: string[];
+interface Session extends PageSession {
     posts: TransformPost[];
-    api: (path: string, init?: { method?: string; body?: string }) => Promise<{ status: number; body: any }>;
-    open: () => Promise<void>;
-    /** The epoch the resource reads answer (the requests the page made may predate it). */
-    setEpoch: (epoch: string | undefined) => void;
 }
 
 async function session(context: BrowserContext, baseURL: string): Promise<Session> {
     await isolateContext(context);
     const page = await context.newPage();
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
     const posts: TransformPost[] = [];
-    let auth: string | null = null;
-    let epoch: string | null = null;
-    page.on("request", (request) => {
-        const headers = request.headers();
-        if (headers["risu-auth"]) auth = headers["risu-auth"];
-        if (headers["x-resource-epoch"]) epoch = headers["x-resource-epoch"];
+    const client = pageSession(page, baseURL, (request) => {
         const url = new URL(request.url());
         if (request.method() === "POST" && url.pathname.startsWith("/api/transform")) {
             posts.push({ path: url.pathname, body: JSON.parse(request.postData() ?? "{}") });
         }
     });
-    page.on("response", (response) => {
-        const value = response.headers()["x-resource-epoch"];
-        if (value) epoch = value;
-    });
-    const open = async () => {
-        auth = null;
-        await openApp(page, baseURL);
-        for (let i = 0; i < 40 && !auth; i++) {
-            await page.waitForTimeout(250);
-        }
-        expect(auth, "the app sent an authenticated request").toBeTruthy();
-    };
-    const api = async (path: string, init: { method?: string; body?: string } = {}) => {
-        const response = await fetch(baseURL + path, {
-            ...init,
-            headers: { "risu-auth": auth!, "x-resource-epoch": epoch!, "content-type": "application/json" },
-        });
-        return { status: response.status, body: await response.json().catch(() => null) };
-    };
-    const setEpoch = (value: string | undefined) => {
-        if (value) epoch = value;
-    };
-    return { page, errors, posts, api, open, setEpoch };
+    return { ...client, posts };
 }
 
 const messages = [

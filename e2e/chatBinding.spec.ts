@@ -1,8 +1,9 @@
 import { startProvider, type LoopbackProvider } from "./tests/provider";
 import { randomUUID } from "node:crypto";
 import { expect, test, type BrowserContext, type Locator, type Page } from "./fixtures";
+import { pageSession, type PageSession } from "./tests/pageSession";
 import { newPersonaId, normalizeModelPreset, normalizeModelProfile, normalizePreset } from "../shared/presets.ts";
-import { clearSafeBootAttempts, openApp } from "../util/playwright/stack.mjs";
+import { clearSafeBootAttempts } from "../util/playwright/stack.mjs";
 
 // Per-chat binding: a chat is sent only with its own model preset, prompt preset, and persona,
 // never with the tab's selection, in the real app against the isolated stack of
@@ -44,15 +45,9 @@ test.afterAll(async () => {
     }
 });
 
-interface Session {
-    page: Page;
-    errors: string[];
+interface Session extends PageSession {
     /** How many generation jobs the page asked for (`POST /api/generations`). */
     jobs: () => number;
-    api: (path: string, init?: { method?: string; body?: string }) => Promise<{ status: number; body: any }>;
-    open: () => Promise<void>;
-    /** The epoch the resource reads answer (the requests the page made may predate it). */
-    setEpoch: (epoch: string | undefined) => void;
 }
 
 /** The last session, whose credentials the restore after the tests uses. */
@@ -60,40 +55,11 @@ let lastSession: Session | null = null;
 
 async function session(context: BrowserContext, baseURL: string): Promise<Session> {
     const page = await context.newPage();
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(String(error).slice(0, 300)));
-    let auth: string | null = null;
-    let epoch: string | null = null;
     let jobs = 0;
-    page.on("request", (request) => {
-        const headers = request.headers();
-        if (headers["risu-auth"]) auth = headers["risu-auth"];
-        if (headers["x-resource-epoch"]) epoch = headers["x-resource-epoch"];
+    const client = pageSession(page, baseURL, (request) => {
         if (request.method() === "POST" && new URL(request.url()).pathname === "/api/generations") jobs += 1;
     });
-    page.on("response", (response) => {
-        const value = response.headers()["x-resource-epoch"];
-        if (value) epoch = value;
-    });
-    const open = async () => {
-        auth = null;
-        await openApp(page, baseURL);
-        for (let i = 0; i < 40 && !auth; i++) {
-            await page.waitForTimeout(250);
-        }
-        expect(auth, "the app sent an authenticated request").toBeTruthy();
-    };
-    const api = async (path: string, init: { method?: string; body?: string } = {}) => {
-        const response = await fetch(baseURL + path, {
-            ...init,
-            headers: { "risu-auth": auth!, "x-resource-epoch": epoch!, "content-type": "application/json" },
-        });
-        return { status: response.status, body: await response.json().catch(() => null) };
-    };
-    const setEpoch = (value: string | undefined) => {
-        if (value) epoch = value;
-    };
-    lastSession = { page, errors, jobs: () => jobs, api, open, setEpoch };
+    lastSession = { ...client, jobs: () => jobs };
     return lastSession;
 }
 
