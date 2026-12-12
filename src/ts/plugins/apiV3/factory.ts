@@ -13,7 +13,7 @@
  * termination must close bridges in both directions so neither reader waits on a removed iframe.
  */
 
-import { PLUGIN_STORAGE_REVISION } from "./pluginReadBaselines";
+import { PLUGIN_STORAGE_REVISION, RPC_DATABASE_INPUT } from "./pluginReadBaselines";
 
 type MsgType =
     | "CALL_ROOT"
@@ -1175,11 +1175,14 @@ export class SandboxHost {
                     if (
                         data.type === "CALL_ROOT" &&
                         (methodName === "setDatabase" || methodName === "setDatabaseLite") &&
-                        typeof data.storageRevision === "number" &&
                         args[0] &&
                         typeof args[0] === "object"
                     ) {
-                        Object.defineProperty(args[0], PLUGIN_STORAGE_REVISION, { value: data.storageRevision });
+                        if (typeof data.storageRevision === "number")
+                            Object.defineProperty(args[0], PLUGIN_STORAGE_REVISION, { value: data.storageRevision });
+                        // Deserialization can substitute a host instance or a signal-bearing object.
+                        if (args[0] === data.args?.[0] && Object.getPrototypeOf(args[0]) === Object.prototype)
+                            Object.defineProperty(args[0], RPC_DATABASE_INPUT, { value: true });
                     }
                     let result: any;
 

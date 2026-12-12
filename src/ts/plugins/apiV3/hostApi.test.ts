@@ -72,6 +72,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 
 import { normalizeCharacter, supaMemoryOnCount } from "../../../../shared/characters.ts";
 import { acknowledgeTerminalNotice, alertTerminal, terminalNoticeShown } from "src/ts/alert";
+import * as characterStore from "src/ts/storage/characterStore.svelte";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selection, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activePreset, selectedPersonaIndex, settings } from "src/ts/storage/settingsViews.svelte";
@@ -179,6 +180,48 @@ describe("v3 setDatabase / setDatabaseLite routing", () => {
         const full = settings.personas as any[];
         expect(full).toHaveLength(1);
         expect(full[0].id.length).toBeGreaterThan(0);
+    });
+
+    it("reuses plain database values from RPC and refuses only an uncloneable key", async () => {
+        const api = await makeApi();
+        const { SandboxHost } = await vi.importActual<typeof import("./factory")>("./factory");
+        const host = new SandboxHost(api);
+        const iframe = document.createElement("iframe");
+        const guest = {} as Window;
+        Object.defineProperty(iframe, "contentWindow", { value: guest });
+        if (typeof ImageBitmap === "undefined") vi.stubGlobal("ImageBitmap", class {});
+        const { port1, port2 } = new MessageChannel();
+        const input = {
+            custom: [{ data: "before", __risuReadToken: "token" }],
+            refused: { nested: [port1] },
+            theme: "dark",
+        };
+        const db = structuredClone(input, { transfer: [port1] });
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            host.run(iframe, "");
+            const answer = new Promise<unknown>((resolve) => {
+                guest.postMessage = (response) => resolve(response);
+            });
+            const data = { type: "CALL_ROOT", method: "setDatabase", reqId: "write", args: [db, {}] };
+            window.dispatchEvent(new MessageEvent("message", { data, source: guest }));
+            input.custom[0].data = "after";
+            expect(await answer).toMatchObject({ result: { conflicts: ["refused"] } });
+            expect(settings.pluginStorage).not.toHaveProperty("refused");
+            expect(settings.pluginStorage.custom).toEqual([{ data: "before" }]);
+            expect(settings.ui.theme).toBe("dark");
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining("expected cloneable data"));
+            const keys = new Set<unknown>(Object.values(db));
+            expect(clone.mock.calls.filter(([value]) => keys.has(value))).toEqual([[db.refused]]);
+        } finally {
+            clone.mockRestore();
+            warn.mockRestore();
+            host.terminate();
+            db.refused.nested[0].close();
+            port2.close();
+            vi.unstubAllGlobals();
+        }
     });
 
     it("keeps the v3 _pluginStorage sub-object next to routed custom keys", async () => {
@@ -387,6 +430,20 @@ describe("v3 character setters and the generation lock", () => {
         // Identity checks also apply when no generation is running.
         await api.setCharacterToIndex(1, { chaId: "other", type: "character", name: "Other", chats: [], chatPage: 0 });
         expect(characterList().map((character: any) => character.chaId)).toEqual(["c", "d"]);
+    });
+
+    it("validates each existing character once at host preflight and still validates individual writes", async () => {
+        const api = await makeApi(true);
+        const validate = vi.spyOn(characterStore, "checkCharacterInput");
+        const characters = liveCharacters();
+        characters[1].name = "Renamed";
+        await api.setDatabaseLite({ characters });
+        expect(characterList()[1].name).toBe("Renamed");
+        expect(validate).toHaveBeenCalledTimes(2);
+        await api.setCharacterToIndex(1, { ...characters[1], name: "Invalid", chats: [null] });
+        expect(validate).toHaveBeenCalledTimes(3);
+        expect(characterList()[1].name).toBe("Renamed");
+        expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("Refused a character"));
     });
 
     it("refuses a character list with duplicate ids before changing anything", async () => {
@@ -1303,6 +1360,28 @@ it("setChatToIndex refuses a changed memory projection with a notice while apply
 });
 
 describe("registration cleanup ownership", () => {
+    it("tracks one cleanup only while a mutation observer is connected, including after reuse", async () => {
+        const instance = createPluginInstanceRecord();
+        const plugin = pluginFixture("observer");
+        const api = makeRisuaiAPIV3(document.createElement("iframe"), plugin, plugin, instance);
+        const baseline = instance.unloadCallbacks.length;
+        const observer = api.createMutationObserver(vi.fn());
+        const target = await api.getRootDocument();
+        for (let i = 0; i < 3; i++) {
+            observer.observe(target, { childList: true });
+            observer.observe(target, { attributes: true });
+            expect(instance.unloadCallbacks).toHaveLength(baseline + 1);
+            observer.disconnect();
+            expect(instance.unloadCallbacks).toHaveLength(baseline);
+        }
+        observer.observe(target, { childList: true });
+        const disconnect = vi.spyOn(observer, "disconnect");
+        for (const cleanup of [...instance.unloadCallbacks]) await cleanup();
+        expect(disconnect).toHaveBeenCalledOnce();
+        observer.observe(target, { childList: true });
+        expect(instance.unloadCallbacks).toHaveLength(baseline);
+    });
+
     it("releases unload closures immediately when hooks, interceptors, MCP, UI and storage listeners unregister", async () => {
         installDatabase({ characters: [] });
         const instance = createPluginInstanceRecord();

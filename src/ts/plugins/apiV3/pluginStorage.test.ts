@@ -110,6 +110,21 @@ describe("v3 pluginStorage without cold storage", () => {
         },
     );
 
+    it("only computes a version for getItemWithVersion and detaches both values", async () => {
+        const api = await makeApi();
+        await api._setPluginStorage("key", { nested: [1] });
+        const versioned = vi.spyOn(pluginStorageStore, "readOwnedPluginStorageItem");
+        try {
+            const value = await api._getPluginStorage("key");
+            value.nested.push(2);
+            expect(versioned).not.toHaveBeenCalled();
+            expect((await api._getPluginStorageEntry("key")).value).toEqual({ nested: [1] });
+            expect(versioned).toHaveBeenCalledOnce();
+        } finally {
+            versioned.mockRestore();
+        }
+    });
+
     it("exposes versioned storage reads and guards key writes with an explicit revision", async () => {
         const api = await makeApi();
         await api._setPluginStorage("key", "before");

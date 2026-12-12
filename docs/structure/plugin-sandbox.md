@@ -91,8 +91,9 @@ entrypoints.
   `captureBootGuests` and [safe boot](app-shell.md#safe-boot). `loadPlugins` documents the local load contract and
   `safeBootOff("plugins")` behavior.
 - `applyPluginLoad` calls `clearPluginHooks` before `loadV3Plugins`. See `loadV3Plugins` for the order of unload,
-  provider and DOM resets, and new starts. A failed `executePluginV3` start drains only that attempt's registrations.
-  With no plugin to load and none running, it neither imports `v3.svelte.ts` nor clears hooks.
+  provider and DOM resets, and new starts. Each local load replaces every instance because it also supersedes a pending
+  permission reset reload. A failed `executePluginV3` start drains only that attempt's registrations. With no plugin to
+  load and none running, it neither imports `v3.svelte.ts` nor clears hooks.
 - `onUnload` warns and ignores non-functions. `callInstanceUnloadCallbacks` logs synchronous failures and continues with
   the remaining callbacks in order.
 - Remote host sends, late listener replay and takeover hold generation plugin work while awaiting `pluginsStarted` so a
@@ -148,7 +149,8 @@ Chat-bound hook runners hand off their captured or supplied context through `inv
   identity, per-target results and errors, and the deadline. A timeout leaves a running handler in its context until it
   settles.
 - The `handlers` value sent to the server is a reload-stable fingerprint over the mode's ordered hooks (`handlerSet`).
-  `makeRisuaiAPIV3` digests the loaded script and language once per instance, and `recordHookOwner` in
+  `capturePluginIdentity` digests the script and language once per load. The main and chat instances share that
+  fingerprint and a separate lazy script hash for permission checks. `recordHookOwner` in
   `src/ts/plugins/pluginHooks.ts` records the per-mode ordinal.
 - Batches also key the document-local callback list, so a render after a plugin reload never joins work holding the old
   wrappers. What the fingerprint leaves out is in [author hooks](../plugin-api/hooks.md#script-handlers).
@@ -354,7 +356,7 @@ replacers, script modes, body interceptors, `chatOutput`, providers and plugin M
 - `changeColorScheme` with an unknown name changes neither the active scheme nor its stored name.
 - `SafeElement` listeners use their element's DOM propagation. `SafeDocument` uses `document`. Both id-based removal and
   `loadV3Plugins` teardown use the stored target, type and options. See `SafeElement.addEventListener` for shared ids
-  and `once` handling.
+  and `once` handling. `SafeMutationObserver` registers unload cleanup on observation and removes it on disconnect.
 - Recheck `refuseRegistration` after consent so an unloaded instance cannot register while its replacement is running.
 - Plugin key listeners filter key events at capture or bubble time while `terminalNoticeShown` is latched, including the
   acknowledgement key release. The notice itself stops only bubbling.

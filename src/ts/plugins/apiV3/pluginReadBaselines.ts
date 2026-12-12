@@ -108,15 +108,41 @@ export function consumePluginRead(read: CapturedPluginRead) {
     drop(read.token);
 }
 
-/** Remove transport-only properties before external data is validated or persisted. */
-export function stripPluginReadTokens<T>(value: T, seen = new WeakSet<object>()): T {
-    if (value && typeof value === "object" && !seen.has(value)) {
-        seen.add(value);
-        if (Array.isArray(value)) for (const entry of value) stripPluginReadTokens(entry, seen);
-        else {
-            delete (value as Record<string, unknown>)[PLUGIN_READ_TOKEN];
-            for (const child of Object.values(value)) stripPluginReadTokens(child, seen);
-        }
+/** Only an unmodified postMessage argument can supply private, already detached database values. */
+export const RPC_DATABASE_INPUT = Symbol("rpcDatabaseInput");
+
+/**
+ * Strip transport-only properties. On the RPC path check that the value is a tree of plain data
+ * during the same walk. A repeated object may be shared with another key, and even a discarded token
+ * or a named property of an array could contain a value that requires transfer.
+ */
+function stripTokens(value: unknown, seen: WeakSet<object>, plainOnly: boolean): boolean {
+    if (!value || typeof value !== "object") return true;
+    if (seen.has(value)) return !plainOnly;
+    seen.add(value);
+    const array = Array.isArray(value);
+    if (!array) {
+        const record = value as Record<string, unknown>;
+        if (
+            plainOnly &&
+            (Object.getPrototypeOf(value) !== Object.prototype || typeof record[PLUGIN_READ_TOKEN] === "object")
+        )
+            return false;
+        delete record[PLUGIN_READ_TOKEN];
     }
+    for (const child of array && !plainOnly ? value : Object.values(value)) {
+        if (!stripTokens(child, seen, plainOnly)) return false;
+    }
+    return true;
+}
+
+export function stripPluginReadTokens<T>(value: T, seen = new WeakSet<object>()): T {
+    stripTokens(value, seen, false);
     return value;
+}
+
+/** Keep native clone/refusal semantics per key for direct callers, aliases and non-plain RPC data. */
+export function takeDatabaseValue(value: unknown, rpcObjects?: WeakSet<object>): unknown {
+    if (rpcObjects && stripTokens(value, rpcObjects, true)) return value;
+    return stripPluginReadTokens(structuredClone(value));
 }

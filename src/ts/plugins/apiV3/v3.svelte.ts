@@ -37,6 +37,8 @@ import { databaseAccessRecorderScript } from "./developMode";
 import {
     PLUGIN_READ_TOKEN,
     PLUGIN_STORAGE_REVISION,
+    RPC_DATABASE_INPUT,
+    takeDatabaseValue,
     openPluginReads,
     revokePluginReads,
     rememberPluginRead,
@@ -94,6 +96,7 @@ import {
 } from "../../../../shared/plugins.ts";
 import {
     clearOwnedPluginStorage,
+    getOwnedPluginStorageValue,
     readOwnedPluginStorageItem,
     type PluginStorageExpectation,
     hasOwnedPluginStorageItem,
@@ -736,7 +739,13 @@ type SafeMutationCallback = (mutations: SafeClassArray<SafeMutationRecord>) => v
 class SafeMutationObserver {
     #observer: MutationObserver;
     __classType = "REMOTE_REQUIRED" as const;
-    constructor(callback: SafeMutationCallback) {
+    #instance: PluginInstanceRecord;
+    #canObserve: () => boolean;
+    #untrack?: () => void;
+
+    constructor(callback: SafeMutationCallback, instance: PluginInstanceRecord, canObserve: () => boolean) {
+        this.#instance = instance;
+        this.#canObserve = canObserve;
         this.#observer = new MutationObserver((mutations) => {
             const safeMutations = mutations.flatMap<SafeMutationRecordObject>((mutation) => {
                 // Text mutations belong to their containing element; raw nodes cannot cross the sandbox.
@@ -773,17 +782,21 @@ class SafeMutationObserver {
     }
 
     observe(element: SafeElement, options: MutationObserverInit) {
+        if (!this.#canObserve()) return;
         const identifier = v4();
         element.setAttribute("x-identifier", identifier);
         const rawElement = document.querySelector(`[x-identifier="${identifier}"]`) as HTMLElement;
         if (rawElement) {
             this.#observer.observe(rawElement, options);
+            this.#untrack ??= addPluginUnloadCallback(this.#instance, () => this.disconnect());
             element.setAttribute("x-identifier", "");
         }
     }
 
     disconnect() {
         this.#observer.disconnect();
+        this.#untrack?.();
+        this.#untrack = undefined;
     }
 }
 
@@ -1054,7 +1067,7 @@ export function onPluginWorkChange(listener: () => void): () => void {
 type PluginPermission = (typeof pluginPermissions)[number];
 
 /** The plugin as it was loaded: the hash of this script, not of the database copy, keys its grants. */
-type PluginIdentity = { readonly name: string; readonly script: string };
+type PluginIdentity = ReturnType<typeof capturePluginIdentity>;
 
 /** What `onStorageDiscarded` listeners get (`risuai.d.ts` `StorageDiscardedEvent`). */
 type StorageDiscardedEvent = {
@@ -1096,6 +1109,26 @@ const forgetPluginPermissions = (pluginName: string) => {
 };
 
 const scriptHash = (script: string) => hasher(new TextEncoder().encode(script));
+
+/** Share both hashes for the life of a main instance and its chat instances. Grants are still checked on demand. */
+function capturePluginIdentity(
+    { name, script }: Pick<RisuPlugin, "name" | "script">,
+    language: RisuPlugin["scriptLanguage"],
+) {
+    const hookHash = new Sha256();
+    hookHash.update(JSON.stringify([script, language ?? "javascript"]));
+    let permission: Promise<string> | undefined;
+    return {
+        name,
+        script,
+        scriptDigest: Array.from(hookHash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join(""),
+        permissionHash: () =>
+            (permission ??= scriptHash(script).catch((error) => {
+                permission = undefined;
+                throw error;
+            })),
+    } as const;
+}
 
 /**
  * Resets both settings and still-loaded scripts, invalidating local consent immediately and persisting
@@ -1272,7 +1305,7 @@ const silentPluginPermission = async (plugin: PluginIdentity, permissionDesc: Pl
     const answered = permissionAnswers.get(answerKey);
     if (answered !== undefined) return answered.granted;
     const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const grantKey = (await scriptHash(plugin.script)) + `_${permissionDesc}`;
+    const grantKey = (await plugin.permissionHash()) + `_${permissionDesc}`;
     const answeredMeanwhile = permissionAnswers.get(answerKey);
     if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
     if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
@@ -1312,7 +1345,7 @@ const decidePluginPermission = async (
     const answerKey = permissionAnswerKey(plugin.name, permissionDesc);
     const lastGrantTimeKey = plugin.name + "_" + permissionDesc + "_lastGrantTime";
 
-    const pluginHash = (await scriptHash(plugin.script)) + `_${permissionDesc}`;
+    const pluginHash = (await plugin.permissionHash()) + `_${permissionDesc}`;
     if (!isCurrent()) return false;
 
     let requiresReconfirm = false;
@@ -1370,7 +1403,7 @@ const silentPluginFetchPermission = async (plugin: PluginIdentity, host: string)
     const answered = permissionAnswers.get(answerKey);
     if (answered !== undefined) return answered.granted;
     const generation = permissionResetGenerations.get(plugin.name) ?? 0;
-    const grantKey = (await scriptHash(plugin.script)) + `_${permissionName}`;
+    const grantKey = (await plugin.permissionHash()) + `_${permissionName}`;
     const answeredMeanwhile = permissionAnswers.get(answerKey);
     if (answeredMeanwhile !== undefined) return answeredMeanwhile.granted;
     if (generation !== (permissionResetGenerations.get(plugin.name) ?? 0)) return false;
@@ -1385,7 +1418,7 @@ const decidePluginFetchPermission = async (
     const isCurrent = () => generation === (permissionResetGenerations.get(plugin.name) ?? 0);
     const permissionName = fetchPermissionName(host);
     const answerKey = permissionAnswerKey(plugin.name, permissionName);
-    const grantKey = (await scriptHash(plugin.script)) + `_${permissionName}`;
+    const grantKey = (await plugin.permissionHash()) + `_${permissionName}`;
     if (!isCurrent()) return false;
 
     if (hasPermissionGrant(grantKey)) {
@@ -2616,6 +2649,7 @@ function applyPluginCharacter(
     char: any,
     unchangedChats: ReadonlySet<string> = new Set(),
     safety: PluginWriteSafety,
+    input: "single" | "checked-list" = "single",
 ) {
     warnRefused("a character", () => {
         if (!safety.active() || safety.epoch !== getResourceEpoch()) return;
@@ -2629,7 +2663,7 @@ function applyPluginCharacter(
         }
         const read = currentPluginRead(safety, captured?.read, "character", current.chaId, current.chaId);
         const legacy = safety.legacy();
-        checkCharacterInput(char);
+        if (input === "single") checkCharacterInput(char);
         if (!read && !legacy) {
             safety.blocked(`character ${current.chaId}: a valid, unused read token is required`);
             if (!Array.isArray(char.chats)) return;
@@ -2788,7 +2822,13 @@ function applyPluginCharacters(
     );
     for (const char of entries) {
         if (!prepared.has(char)) {
-            applyPluginCharacter(positions.get(char.chaId as string) ?? -1, char, unchangedChats, safety);
+            applyPluginCharacter(
+                positions.get(char.chaId as string) ?? -1,
+                char,
+                unchangedChats,
+                safety,
+                "checked-list",
+            );
         }
     }
     addPreparedCharacters([...prepared.values()]);
@@ -3375,23 +3415,19 @@ const mainRole: PluginInstanceRole = { kind: "main" };
  * handlers, replacers and chat listeners go to, and its unload callbacks. Wrapped hooks consume
  * `invokeHook`'s handoff before awaiting and keep it on this owner's stack until settlement, and
  * are recorded with the owner (`recordHookOwner`); reloading creates a fresh record. The loaded
- * script and language are hashed once per instance; each script hook keeps its first ordinal in
+ * script and language are hashed once per load; each script hook keeps its first ordinal in
  * each mode for transform fingerprints. `role` selects the main profile unless given (`PluginInstanceRole`).
  */
 export const makeRisuaiAPIV3 = (
     iframe: HTMLIFrameElement,
     plugin: RisuPlugin,
-    identity: PluginIdentity,
+    source: Pick<RisuPlugin, "name" | "script"> | PluginIdentity,
     instance: PluginInstanceRecord,
     role: PluginInstanceRole = mainRole,
 ) => {
     const chat = role.kind === "chat" ? role : undefined;
-    const scriptHash = new Sha256();
-    scriptHash.update(JSON.stringify([identity.script, plugin.scriptLanguage ?? "javascript"]));
-    const hookOwnerMetadata = {
-        pluginName: identity.name,
-        scriptDigest: Array.from(scriptHash.digestSync(), (byte) => byte.toString(16).padStart(2, "0")).join(""),
-    };
+    const identity = "permissionHash" in source ? source : capturePluginIdentity(source, plugin.scriptLanguage);
+    const hookOwnerMetadata = { pluginName: identity.name, scriptDigest: identity.scriptDigest };
     const safeLocalStorage = new SafeLocalStorage();
     // Read once: a change of the list changes the load signature, which reloads the plugin. Null
     // when nothing is listed, so every storage method keeps the shared path alone.
@@ -3618,12 +3654,13 @@ export const makeRisuaiAPIV3 = (
         const refusedKeys: string[] = [];
         const validDatabase = newDb && typeof newDb === "object" && !Array.isArray(newDb);
         if (validDatabase) {
+            const rpcObjects = newDb[RPC_DATABASE_INPUT] ? new WeakSet<object>() : undefined;
             newDb = Object.fromEntries(
                 Object.entries(newDb)
                     .filter(([key]) => key !== PLUGIN_STORAGE_REVISION)
                     .flatMap(([key, value]) => {
                         try {
-                            return [[key, stripPluginReadTokens(structuredClone(value))]];
+                            return [[key, takeDatabaseValue(value, rpcObjects)]];
                         } catch {
                             refusedKeys.push(key);
                             return [];
@@ -4690,11 +4727,7 @@ export const makeRisuaiAPIV3 = (
         },
         createMutationObserver(callback: SafeMutationCallback): SafeMutationObserver {
             if (refuseRegistration("createMutationObserver")) return;
-            const observer = new SafeMutationObserver(callback);
-            addPluginUnloadCallback(instance, () => {
-                observer.disconnect();
-            });
-            return observer;
+            return new SafeMutationObserver(callback, instance, () => !unloading);
         },
         onUnload: (callback: () => void) => {
             if (refuseRegistration("onUnload")) return;
@@ -4817,7 +4850,7 @@ export const makeRisuaiAPIV3 = (
                 const text = instanceLocalValues.get(name);
                 return text === undefined ? null : JSON.parse(text);
             }
-            return readOwnedPluginStorageItem(identity.name, name).value;
+            return getOwnedPluginStorageValue(identity.name, name);
         },
         _getPluginStorageEntry: async (key: string) => {
             const name = String(key);
@@ -5336,7 +5369,7 @@ export function startChatInstance(main: V3PluginInstance, chatRef: ChatRef): Cha
     const iframe = document.createElement("iframe");
     iframe.style.display = "none";
     document.body.appendChild(iframe);
-    const identity: PluginIdentity = { name: main.name, script: main.script };
+    const identity = main;
     const record = createPluginInstanceRecord(createPluginHookSets());
     const target = captureFixedTarget(chatRef);
     const host = new SandboxHost(
@@ -5675,7 +5708,7 @@ export async function executePluginV3(plugin: RisuPlugin) {
     iframe.style.display = "none";
     document.body.appendChild(iframe);
     // Both the API and instance retain the script actually loaded, even if settings change later.
-    const identity: PluginIdentity = { name: plugin.name, script: plugin.script };
+    const identity = capturePluginIdentity(plugin, plugin.scriptLanguage);
     const record = createPluginInstanceRecord();
     const host = new SandboxHost(makeRisuaiAPIV3(iframe, plugin, identity, record));
     host.onActivityChanged?.(() => {
