@@ -263,7 +263,11 @@ send asks another browser to start the send and provide those callbacks.
   necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
 - `runChatOutputListeners` builds the plugin's indices from visible characters and active chats, omitting archived
-  groups and trashed chats. It treats a missing chat or speaker as a hook failure.
+  groups and trashed chats. It treats a missing chat or speaker as a hook failure. Each listener gets its own copies in
+  current order. `withChatOutputChats` reads unloaded speaker histories through the
+  [plugin cache](plugin-data-access.md#state). A stale feed, pending UI settings or unsaved work on an unloaded chat
+  sends the read through the pinned mirror. Listeners share the callback's flush, so earlier edits are visible without
+  an intervening save.
 - `generateImage`, `imggen` and the `chatOutput` listeners' speaker copy read the job chat's own character under the
   card that chat uses (`callbackCharacter`, over the callback's `targets.chatRef`), so a chat pinned to a
   [character version](persistence.md#character-versions) generates and reaches its listeners with its snapshot's card. A

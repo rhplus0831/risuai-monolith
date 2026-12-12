@@ -58,7 +58,9 @@ import type { AlertDialog } from "../alertQueue";
 import { language } from "../../lang";
 import type { MCPClientLike } from "../process/mcp/internalmcp";
 import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
+import type { Chat } from "../../../shared/database.ts";
 import type { character } from "../storage/database.svelte";
+import { loadedV3Runtime } from "../plugins/apiV3/runtime";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
 import { jobHooks, pluginHooks } from "../plugins/pluginHooks";
 import { pluginsWithheldHere } from "../plugins/devicePlugins";
@@ -68,6 +70,7 @@ import {
     type ChatWindowHydration,
     activeChatList,
     chatWindow,
+    chatsLoaded,
     currentChatRef,
     findChat,
     heldChatRevision,
@@ -1453,29 +1456,47 @@ async function runChatOutputListeners(
         for (const listener of jobHooks("chatOutput", jobId)) {
             stillWanted();
             participants();
-            await loadChats(speakerId, true);
-            stillWanted();
-            // The chat's own character speaks under the card the chat uses (a pinned chat's snapshot).
-            const pending = speakerId === chaId ? callbackCharacter(speakerId, context.chatRef) : undefined;
-            const card = pending instanceof Promise ? await pending : pending;
-            stillWanted();
-            const { characterIndex, speaker } = participants();
-            const chatIndex = activeChatList(chaId).findIndex((entry) => entry.id === chatId);
-            const chat = chatIndex === -1 ? undefined : findChat({ chaId, chatId });
-            if (!chat) {
-                throw new CallbackFailed("hook", "The chat the output listeners run for is gone");
-            }
-            try {
-                await invokeHook(listener, context, {
-                    // The legacy shape a plugin listener gets: the speaker with its chats.
-                    char: withChatsCopy(plain(card ?? speaker)),
-                    chat: plain(chat),
-                    characterIndex,
-                    chatIndex,
-                    messageIndex: chat.message.findIndex((message) => message.chatId === messageId),
-                });
-            } catch (error) {
-                console.error(error);
+            const run = async (detached?: ReadonlyMap<string, Chat>): Promise<void> => {
+                stillWanted();
+                // The chat's own character speaks under the card the chat uses (a pinned chat's snapshot).
+                const pending = speakerId === chaId ? callbackCharacter(speakerId, context.chatRef) : undefined;
+                if (pending instanceof Promise && detached) {
+                    // A version read can outlive the validated copies. Complete the pinned mirror
+                    // and resolve the card again in case the pin moved during that load.
+                    await pending;
+                    stillWanted();
+                    await loadChats(speakerId, true);
+                    return run();
+                }
+                const card = pending instanceof Promise ? await pending : pending;
+                stillWanted();
+                const { characterIndex, speaker } = participants();
+                const chatIndex = activeChatList(chaId).findIndex((entry) => entry.id === chatId);
+                const chat = chatIndex === -1 ? undefined : findChat({ chaId, chatId });
+                if (!chat) {
+                    throw new CallbackFailed("hook", "The chat the output listeners run for is gone");
+                }
+                try {
+                    await invokeHook(listener, context, {
+                        // The legacy shape a plugin listener gets: the speaker with its chats.
+                        char: withChatsCopy(plain(card ?? speaker), undefined, detached),
+                        chat: plain(chat),
+                        characterIndex,
+                        chatIndex,
+                        messageIndex: chat.message.findIndex((message) => message.chatId === messageId),
+                    });
+                } catch (error) {
+                    console.error(error);
+                }
+            };
+            const runtime = loadedV3Runtime();
+            if (chatsLoaded(speakerId, true)) {
+                await run();
+            } else if (runtime && findChat(context.chatRef)) {
+                await runtime.withChatOutputChats(speakerId, run);
+            } else {
+                await loadChats(speakerId, true);
+                await run();
             }
         }
     } finally {

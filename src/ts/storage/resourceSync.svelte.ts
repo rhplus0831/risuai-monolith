@@ -6236,6 +6236,19 @@ function notifyRemoteListeners(kind: string, id: string) {
     }
 }
 
+/** A section with a pending write or refresh cannot stand in for its saved settings on a detached read. */
+export function sectionHasPendingChanges(section: SectionKind): boolean {
+    const key = collectionKey(section);
+    return (
+        dirty.has(key) ||
+        sendingKeys.has(key) ||
+        inDoubt.has(key) ||
+        quarantinedRecords.has(key) ||
+        remoteRecords.has(key) ||
+        deferredHydrations.has(key)
+    );
+}
+
 /** The revision of a record this client holds as saved, or null (read only; the job channel's barrier). */
 export function heldRecordRevision(kind: string, id: string): string | null {
     return persisted.get(recordKey(kind, id))?.revision ?? null;

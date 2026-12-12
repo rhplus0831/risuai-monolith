@@ -90,6 +90,7 @@ export function createBootMock<K extends keyof BootModules>(
             reconcileRemote: vi.fn<BootModules["resourceSync"]["reconcileRemote"]>(),
             takeBootEventFeedSeed: vi.fn<BootModules["resourceSync"]["takeBootEventFeedSeed"]>(() => null),
             heldRecordRevision: vi.fn<BootModules["resourceSync"]["heldRecordRevision"]>(),
+            sectionHasPendingChanges: vi.fn<BootModules["resourceSync"]["sectionHasPendingChanges"]>(() => false),
             applyHydration: vi.fn<BootModules["resourceSync"]["applyHydration"]>(),
             applyPatchHydration: vi.fn<BootModules["resourceSync"]["applyPatchHydration"]>(),
             applyWindowHydration: vi.fn<BootModules["resourceSync"]["applyWindowHydration"]>(),

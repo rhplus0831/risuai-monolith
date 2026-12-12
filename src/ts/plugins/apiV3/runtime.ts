@@ -5,6 +5,7 @@ export type V3Runtime = typeof import("./v3.svelte");
 type RuntimeOperations = Pick<
     V3Runtime,
     | "getV3PluginInstance"
+    | "withChatOutputChats"
     | "loadV3Plugins"
     | "onPluginWorkChange"
     | "pluginGuestsSettled"

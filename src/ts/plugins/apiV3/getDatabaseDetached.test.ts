@@ -266,6 +266,132 @@ afterEach(() => {
     for (const fake of servers.splice(0)) fake.close();
 });
 
+it("reuses unchanged speaker histories across output callbacks and isolates each listener's copies", async () => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const ids = ["held", "other", ...Array.from({ length: 11 }, (_, i) => `extra-${i}`)];
+    const { fake, chat, sync, settings } = await boot(await fixture({ c: ids.map((id) => chatData(id)) }));
+    const { pluginHooks } = await import("../pluginHooks");
+    const { replaySkippedListeners } = await import("src/ts/network/jobChannel");
+    const release = chat.pinChat(held);
+    try {
+        await chat.ensureChatLoaded(held);
+        pluginHooks.chatOutput.clear();
+        const seen: string[][] = [];
+        pluginHooks.chatOutput.add(({ char, chat: current }) => {
+            char.chats[0].message[0].data = "Private";
+            char.chats[1].message[0].data = "Private";
+            seen.push([current.message[0].data]);
+        });
+        pluginHooks.chatOutput.add(({ char }) => {
+            seen.push(char.chats.map((entry: Chat) => entry.message[0].data));
+        });
+        const fullyLoaded: boolean[] = [];
+        const reply = async () => {
+            fake.requests.length = 0;
+            await replaySkippedListeners(held, {
+                type: "done",
+                epoch: fake.store.epoch(),
+                revision: chat.heldChatRevision(held),
+                skipped: [{ name: "chatOutput", payload: { speakerId: "c", messageId: "message" } }],
+            });
+            fullyLoaded.push(chat.chatsLoaded("c", true));
+            chat.trimLoadedChats();
+            return requestedChats(fake).length;
+        };
+        const first = await reply();
+        // The feed can schedule a refresh just before the job's own hydration answers it.
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "held",
+                baseRevision: chat.heldChatRevision(held),
+                ops: [{ op: "meta", set: { note: "next reply" } }],
+            },
+        ]);
+        const updated = fake.chat("c", "held")!;
+        sync.noteRemoteChanges({
+            resources: [],
+            chats: [{ characterId: "c", id: "held", revision: updated.revision, trashedAt: null }],
+            chatOrders: [],
+        });
+        expect(sync.applyHydration({ kind: "chats", ...updated, job: { jobId: "job", streaming: [] } })).toBe(true);
+        const reads = [first, await reply()];
+        const expected = [["Saved held"], ids.map((id) => `Saved ${id}`)];
+        expect(seen).toEqual([...expected, ...expected]);
+        expect(reads).toEqual([12, 0]);
+        expect(chat.findChat(other)).toBeUndefined();
+
+        const baseRevision = chat.heldChatRevision(other)!;
+        fake.chatBatch([
+            {
+                characterId: "c",
+                chatId: "other",
+                baseRevision,
+                ops: [{ op: "setText", id: "message", text: "Changed" }],
+            },
+        ]);
+        const collection = fake.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections![0];
+        chat.applyRemoteCollection(collection);
+        expect(await reply()).toBe(1);
+        expect(seen.at(-1)?.[1]).toBe("Changed");
+
+        // Leave the server's memory selector untouched until the job finishes.
+        settings.ui.memoryAlgorithmType = "structuredMemory";
+        await reply();
+        expect(fullyLoaded).toEqual([false, false, false, true]);
+        expect(fake.batchCount()).toBe(0);
+    } finally {
+        release();
+    }
+});
+
+it("shares the job's flush across output listeners while showing earlier edits to the next listener", async () => {
+    boundary.liveFeedCurrent.mockReturnValue(true);
+    const { fake, chat } = await boot(await structuredFixture([chatData("held"), chatData("other")]));
+    await chat.ensureChatLoaded(held);
+    remember(fake, "c", "held");
+    remember(fake, "c", "other");
+    const { pluginHooks } = await import("../pluginHooks");
+    const { handleChannelEvent } = await import("src/ts/network/jobChannel");
+    pluginHooks.chatOutput.clear();
+    const first = vi.fn();
+    pluginHooks.chatOutput.add(({ char }) => {
+        first(!!chat.findChat(other), ...char.chats.map((entry: Chat) => isSealedHypaV3Data(entry.hypaV3Data)));
+        chat.setChatMeta(other, { name: "Local" });
+    });
+    const names: string[] = [];
+    pluginHooks.chatOutput.add(({ char }) => {
+        names.push(char.chats[1].name, fake.chat("c", "other")!.data.name);
+    });
+    const answer = await new Promise((resolve) => {
+        handleChannelEvent(
+            "job",
+            {
+                type: "callback",
+                epoch: fake.store.epoch(),
+                id: "reply",
+                jobId: "job",
+                name: "chatOutput",
+                targets: { chatRef: held, presetId: "prompt", modelPresetId: "model", personaId: "" },
+                revisions: [{ kind: "chats", characterId: "c", id: "held", revision: chat.heldChatRevision(held)! }],
+                payload: { speakerId: "c", messageId: "message" },
+                deadline: Date.now() + 60_000,
+            },
+            {
+                send(message) {
+                    if (message.type === "answer") resolve(message);
+                    return true;
+                },
+            },
+        );
+    });
+    expect(answer).toMatchObject({ outcome: "answered", value: true });
+    // The held job chat keeps its existing projection, the detached sibling gets its server projection.
+    expect(first).toHaveBeenCalledExactlyOnceWith(false, false, true);
+    expect(names).toEqual(["Local", "other"]);
+    expect(fake.chat("c", "other")!.data.name).toBe("Local");
+});
+
 async function fixtureWithGroup() {
     const fake = await fixture({ c: [chatData("held")], g: [chatData("archived")] });
     fake.set("characters", "g", { chaId: "g", type: "group", name: "Group" });

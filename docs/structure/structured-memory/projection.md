@@ -201,8 +201,9 @@ would move the revision and could delete a newer value because a `meta` op can a
 
 ### Gotchas
 
-- A `chatOutput` listener's payload copies the mirror with no refresh, so its `hypaV3Data` is what the tab holds. A
-  listener that needs the newest calls `getChatFromIndex`.
+- A `chatOutput` listener gets the tab's held `hypaV3Data` without a refresh. Unloaded speaker chats that use
+  [detached reads](#a-plugins-read) check cached projections on reuse. A listener that needs the newest held projection
+  calls `getChatFromIndex`.
 - The revisions and projection routes behind `refreshChatProjections` share `authenticatedRouteLimiter`. Within a tab it
   batches due `getChar` targets, while a walk through `getChatFromIndex` checks one target at a time.
 - `HypaV3Modal` takes a sealed value as no data: the Structured Memory chat normally opens its own panel. After a mode

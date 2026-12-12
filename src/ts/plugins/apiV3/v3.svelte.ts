@@ -106,7 +106,13 @@ import {
     setOwnedPluginStorageItem,
 } from "src/ts/storage/pluginStorageStore.svelte";
 import { waitForResourceFlush } from "src/ts/storage/resourceFlushWait";
-import { assertSaveAdmission, flushResources, onPluginStorageDiscarded } from "src/ts/storage/resourceSync.svelte";
+import { liveFeedCurrent } from "src/ts/network/eventFeed";
+import {
+    assertSaveAdmission,
+    flushResources,
+    onPluginStorageDiscarded,
+    sectionHasPendingChanges,
+} from "src/ts/storage/resourceSync.svelte";
 import { selection, selectPersona } from "src/ts/storage/selection.svelte";
 import { batchRecordWrites, pluginStorageRevision } from "src/ts/storage/records.svelte";
 import {
@@ -1951,14 +1957,15 @@ async function readSharedDetachedChats(
  * loading. A body whose mode disagrees with its list entry takes the held path for that ref alone.
  * A restore halt refuses every result, including fully held pages and held-state fallbacks.
  * `about` (a chat instance's chat, for a read it makes outside a hook) orders the projection
- * refreshes in place of the selected chat (`chatsOfRead`).
+ * refreshes in place of the selected chat (`chatsOfRead`). The output listener path skips the
+ * getter's flush and held projection refresh; see `withChatOutputChats`.
  */
 async function withDetachedDatabaseChats<T>(
     chaIds: readonly (string | undefined)[],
     run: (detached?: ReadonlyMap<string, ReadonlyMap<string, Chat>>) => T,
-    selectMembers?: ChatMemberSelector,
-    about?: ReadAbout,
+    options: { selectMembers?: ChatMemberSelector; about?: ReadAbout; purpose?: "chatOutput" } = {},
 ): Promise<T> {
+    const { selectMembers, about, purpose } = options;
     const ids = [...new Set(chaIds.filter((chaId): chaId is string => typeof chaId === "string"))];
     const owners = new Map(ids.map((chaId) => [chaId, chatOwnerToken(chaId)]));
     const visible = new Set<string>();
@@ -1990,7 +1997,7 @@ async function withDetachedDatabaseChats<T>(
     };
     checkOwners();
     pinLoadedMembers();
-    const refreshed = () => chatsOfRead(ids, about, members);
+    const refreshed = purpose === "chatOutput" ? undefined : () => chatsOfRead(ids, about, members);
     const loaded = async () => {
         checkOwners();
         if (selectMembers) {
@@ -2046,6 +2053,9 @@ async function withDetachedDatabaseChats<T>(
             // Legacy bodies follow the persisted fallback, even when a stale list entry has an explicit mode.
             flushedSettings = chatMemorySettings();
             flushedLegacyAlgorithm = legacyMemoryAlgorithm(flushedSettings);
+            // The job owns the flush around all listeners. Check only the section supplying the
+            // server's legacy Structured Memory selector here. `needsLoaded` checks chat work.
+            if (purpose === "chatOutput") return liveFeedCurrent() && !sectionHasPendingChanges("ui");
             let flushed: Awaited<ReturnType<typeof flushResources>>;
             try {
                 flushed = await waitForResourceFlush(flushResources());
@@ -2267,6 +2277,30 @@ async function withDetachedDatabaseChats<T>(
         return await loaded();
     } finally {
         for (const release of releases) release();
+    }
+}
+
+/**
+ * A speaker snapshot follows the same revision and membership checks as a full character read.
+ * Keep held projections as the tab sees them. Listeners may mutate their arguments directly, so
+ * detach even the cached bodies before handing them to the listener.
+ */
+export async function withChatOutputChats(
+    chaId: string,
+    run: (copies?: ReadonlyMap<string, Chat>) => Promise<void>,
+): Promise<void> {
+    touchDetachedChatCache();
+    try {
+        return await withDetachedDatabaseChats(
+            [chaId],
+            (detached) => {
+                const copies = detached?.get(chaId);
+                return run(copies?.size ? structuredClone(copies) : undefined);
+            },
+            { purpose: "chatOutput" },
+        );
+    } finally {
+        touchDetachedChatCache();
     }
 }
 
@@ -3928,7 +3962,7 @@ export const makeRisuaiAPIV3 = (
                 try {
                     return await (inHook
                         ? withChatsLoaded(characterIds, read, () => chatsOfRead(characterIds, context))
-                        : withDetachedDatabaseChats(characterIds, read, undefined, context));
+                        : withDetachedDatabaseChats(characterIds, read, { about: context }));
                 } finally {
                     touchDetachedChatCache();
                 }
@@ -3985,7 +4019,7 @@ export const makeRisuaiAPIV3 = (
                 if (members(chaId).length === 0) return read();
                 const result = inHook
                     ? (await withHeldChatPage(chaId, read, members, true, about))!.value
-                    : await withDetachedDatabaseChats([chaId], read, members, about);
+                    : await withDetachedDatabaseChats([chaId], read, { selectMembers: members, about });
                 return pluginCharacter(chaId) ? result : null;
             } catch (error) {
                 if (!pluginCharacter(chaId)) return null;
@@ -5662,6 +5696,7 @@ globalThis.__debugV3Plugin = (code: string | Function, pluginName: string = "") 
 registerV3Runtime(
     {
         getV3PluginInstance,
+        withChatOutputChats,
         loadV3Plugins,
         onPluginWorkChange,
         pluginGuestsSettled,
