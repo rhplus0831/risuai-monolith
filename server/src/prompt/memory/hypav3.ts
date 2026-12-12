@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import type { Chat, character, Message } from "../../../../shared/database.ts";
 import { eligibleHistory } from "../../../../shared/eligibleHistory.ts";
 import { replaceInlayTokens } from "../../../../shared/inlayTokens.ts";
-import { type HypaV3Budget, resolveHypaV3Budget, selectedHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
+import {
+    type HypaV3Budget,
+    resolveHypaV3Budget,
+    selectedHypaV3Preset,
+    unitRatio,
+} from "../../../../shared/hypaV3Presets.ts";
 import {
     type HypaV3Data,
     type HypaV3Preset,
@@ -489,7 +494,12 @@ export async function prepareHypaV3(
     options?: HypaV3PrepareOptions,
 ): Promise<HypaV3PrepareOutcome> {
     const db = host.db;
-    const settings = getCurrentHypaV3Preset(host).settings;
+    const saved = getCurrentHypaV3Preset(host).settings;
+    const settings = {
+        ...saved,
+        recentMemoryRatio: unitRatio(saved.recentMemoryRatio),
+        similarMemoryRatio: unitRatio(saved.similarMemoryRatio),
+    };
     const implementation: HypaV3Implementation = settings.useExperimentalImpl ? "experimental" : "standard";
     const incoming = currentTokens;
 

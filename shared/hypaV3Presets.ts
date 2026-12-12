@@ -227,7 +227,7 @@ function positiveOrZero(value: number): number {
 }
 
 /** `value` clamped to [0, 1]; 0 when it is not a finite number. */
-function unitRatio(value: number): number {
+export function unitRatio(value: number): number {
     return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
 

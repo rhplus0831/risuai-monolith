@@ -288,6 +288,8 @@ lookahead starts at stored coverage and does not defer summaries.
 
 ### Token accounting
 
+- `prepareHypaV3` clamps the recent and similar memory ratios to [0, 1] before checking their sum and reserving tokens
+  for selection. The stored preset stays unchanged.
 - Assembly starts with the reply budget in its running count. HypaV3 with a task service and the detached task keep that
   reservation, as does the context meter. HypaV2 and the legacy V3 composition subtract it. SupaMemory and Hanurai use
   the assembly count. The [final re-check](#protection-at-the-final-re-check) reserves the reply in all modes.

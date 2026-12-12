@@ -71,6 +71,25 @@ describe("selection with trimUncovered", () => {
         return { world, host, prepared, selection };
     };
 
+    it.each([false, true])(
+        "bounds imported selection ratios without changing the preset (experimental=%s)",
+        async (useExperimentalImpl) => {
+            const ratios = { recentMemoryRatio: 5, similarMemoryRatio: -4 };
+            const summaries = Array.from({ length: 5 }, (_, i) => stored([`m${i}`], `Summary ${i}`));
+            const { selection, prepared, host } = await selectOnly(
+                flatScenario("imported ratios", 140, {
+                    preset: { ...HOOKED_PRESET, useExperimentalImpl, ...ratios },
+                    room: { hypaV3Data: { summaries } },
+                }),
+            );
+            // Three entries fit in the 40-token reservation after the 10-token wrapper.
+            expect(prepared.ledger.availableMemoryTokens).toBe(30);
+            expect(selection.memory?.metrics?.lastRecentSummaries).toEqual([4, 3, 2]);
+            expect(prepared.settings).toMatchObject({ recentMemoryRatio: 1, similarMemoryRatio: 0 });
+            expect(host.db.hypaV3Presets[0].settings).toMatchObject(ratios);
+        },
+    );
+
     it("standard: drops the uncovered history oldest first, keeps the last queryChatCount entries, and reports the dropped entries' tokens as the gap", async () => {
         // Eight messages, the second with an image (35 tokens). 200 incoming: 200 − 50 = 150, over the
         // context with the empty card, so the full budget (20) is reserved: 170. Settled against the
