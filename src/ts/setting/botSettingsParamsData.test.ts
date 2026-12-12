@@ -4,10 +4,8 @@ import { forwardedPresetField } from "../storage/settingsViews.svelte";
 import { allBasicParameterItems, modelParameterItems } from "./botSettingsParamsData";
 import type { SettingContext, SettingItem } from "./types";
 
-// The Model page renders `modelParameterItems` and the Prompt page's Parameters tab renders
-// `allBasicParameterItems`, so each list binds only fields its page's preset owns (a section field,
-// such as a global provider setting, may sit on either). The context size is the model profile's,
-// read and written through the page's profile (`ctx.modelProfile`).
+// Connections renders `modelParameterItems` with the profile being edited. Prompt's Parameters
+// tab renders `allBasicParameterItems` for the tab's selected preset. Both may show global settings.
 
 function ownerOf(item: SettingItem): "model" | "profile" | "prompt" | "section" {
     const root = (item.bindPath ?? item.bindKey)!.split(".")[0];
@@ -16,7 +14,7 @@ function ownerOf(item: SettingItem): "model" | "profile" | "prompt" | "section" 
 }
 
 describe("the parameter items by page", () => {
-    it("binds only model profile fields on the Model page", () => {
+    it("reads and writes the supplied profile's context size in Connections", () => {
         expect(modelParameterItems.map((item) => item.id)).toEqual(["params.maxContext"]);
         expect(modelParameterItems.map((item) => item.bindKey ?? item.bindPath)).toEqual([undefined]);
         const [item] = modelParameterItems;
@@ -36,10 +34,8 @@ describe("the parameter items by page", () => {
     });
 });
 
-// The prompt preset's context size override on the Parameters tab: a check item over the preset's
-// `maxContextOverride` whose turn-on seeds an unset (<= 0) `maxContextOverrideSize` from the page's
-// main profile (`ctx.modelProfile`, chat-bound through `SettingRenderer`), and a number item bound
-// to that prompt field, shown only while the flag is on. The profile is read, never written.
+// On Prompt's Parameters tab, SettingRenderer defaults ctx.modelProfile to the tab's edited
+// main profile. Enabling the override seeds an unset size on the prompt preset only.
 describe("the context size override items", () => {
     const check = allBasicParameterItems.find((item) => item.id === "params.maxContextOverride")!;
     const size = allBasicParameterItems.find((item) => item.id === "params.maxContextOverrideSize")!;
@@ -61,7 +57,7 @@ describe("the context size override items", () => {
         expect(size.options).toEqual({ min: 0 });
     });
 
-    it("ticking the box with an unset size copies the main profile's size into the preset; the size item shows only while on", () => {
+    it("seeds an unset size from the supplied main profile and shows it only while enabled", () => {
         const { preset, modelProfile, ctx } = context({ maxContextOverride: false, maxContextOverrideSize: 0 });
         expect(check.getValue!(ctx)).toBe(false);
         expect(size.condition!(ctx)).toBe(false);
@@ -76,7 +72,7 @@ describe("the context size override items", () => {
         expect(size.condition!(ctx)).toBe(false);
     });
 
-    it("ticking the box with a size above 0 keeps it; a negative or missing size is seeded like 0", () => {
+    it("keeps a positive override and seeds a negative or missing size like zero", () => {
         const kept = context({ maxContextOverride: false, maxContextOverrideSize: 1234 });
         check.setValue!(true, kept.ctx);
         expect(kept.preset).toEqual({ maxContextOverride: true, maxContextOverrideSize: 1234 });

@@ -737,7 +737,7 @@ describe("the Prompt page", () => {
         expect(page.querySelector("h2")?.textContent).toBe("Prompt");
         expect(page.textContent).toContain("Prompt One");
         expect(page.textContent).not.toContain("Model One");
-        // The context size is the Model page's; the response size stays here.
+        // Connections owns the profile's context size. The prompt override starts disabled.
         const numbers = [...page.querySelectorAll<HTMLInputElement>("input[type=number]")].map((input) => input.value);
         expect(numbers).toContain("300");
         expect(numbers).not.toContain("9000");
@@ -883,19 +883,20 @@ describe("settings lists with a bound chat open", () => {
                     }),
                 ],
                 modelProfiles: [
-                    normalizeModelProfile({ id: "echo", name: "Echo", modelId: "echo_model" }),
-                    normalizeModelProfile({ id: "spare", name: "Spare", modelId: "echo_model" }),
+                    normalizeModelProfile({ id: "echo", name: "Echo", modelId: "echo_model", maxContext: 4000 }),
+                    normalizeModelProfile({ id: "spare", name: "Spare", modelId: "echo_model", maxContext: 16000 }),
                 ],
                 useLegacyGUI: false,
             });
             const ref = { chaId: "c", chatId: "chat" };
+            const isPrompt = kind === "prompt";
             selectPreset("p1");
-            selectModelPreset("m1");
+            selectModelPreset(isPrompt ? "m2" : "m1");
             selectCharacter("c");
             selectChat("c", "chat");
+            setChatOpen(true);
             const bindingBefore = chatBindingIds(ref);
             const boundBefore = JSON.stringify([settings.presets[0], settings.modelPresets[0]]);
-            const isPrompt = kind === "prompt";
             const field = isPrompt ? "promptPresetId" : "modelPresetId";
             const selectionKey = isPrompt ? "presetId" : "modelPresetId";
             const page = render(isPrompt ? PromptPresetSettings : ModelSettings);
@@ -929,6 +930,16 @@ describe("settings lists with a bound chat open", () => {
                 input.dispatchEvent(new Event("input", { bubbles: true }));
                 flushSync();
                 expect(settings.presets[1].maxResponse).toBe(777);
+
+                // The chat runs on m1. Enabling the override takes m2's size from the tab.
+                expect(activeMainProfile.maxContext).toBe(4000);
+                page.querySelector<HTMLInputElement>('[data-setting-id="params.maxContextOverride"] input')!.click();
+                flushSync();
+                expect(settings.presets[1]).toMatchObject({ maxContextOverride: true, maxContextOverrideSize: 16000 });
+                expect(
+                    page.querySelector<HTMLInputElement>('[data-setting-id="params.maxContextOverrideSize"] input')
+                        ?.value,
+                ).toBe("16000");
             } else {
                 const main = page.querySelector<HTMLSelectElement>("[data-model-slot=model] select")!;
                 expect(main.value).toBe("profile:spare");
