@@ -1,7 +1,7 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
-import { bootMutations, plain, warmMutationGraph } from "./mutationStoresHarness";
+import { bootMutations, mutationSync, plain, warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // The settings records under the real boot (`installBootRecords`), the real save loop, and the real
@@ -75,7 +75,7 @@ async function bootWithoutPluginStorage() {
     sync.seedResources(snapshot);
     bootstrap.installBootRecords(snapshot);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    mutationSync.start(sync);
     await tick();
     await sync.flushResources();
     return { fake, sync, records, snapshots, pluginStorageStore, settings: settingsViews.settings };
@@ -93,6 +93,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    mutationSync.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
