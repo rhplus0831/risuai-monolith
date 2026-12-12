@@ -861,31 +861,23 @@ describe("POST /api/resources/boot body cap and authentication", () => {
     });
 
     it("skips the app's own body limit only on the path the route serves", async () => {
-        const s = await defaultServer();
-        const declared = { "content-length": String(200 * 1024 * 1024) };
-        // The route (one trailing slash is the same path): its own cap answers.
-        expect((await post(s, bodyOf(64), declared)).status).toBe(413);
-        expect((await post(s, bodyOf(64))).status).toBe(200);
-        const slash = await s.request(`${RESOURCE_BOOT_PATH}/`, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...declared },
-            body: bodyOf(64),
-        });
-        expect(slash.status).toBe(413);
-        expect((await s.json(`${RESOURCE_BOOT_PATH}/`, { kinds: ["ui"] })).status).toBe(200);
-        // Not the route: the app's limit still applies.
-        const double = await s.request(`${RESOURCE_BOOT_PATH}//`, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...declared },
-            body: bodyOf(64),
-        });
-        expect(double.status).toBe(413);
-        const sibling = await s.request(`${RESOURCE_BOOT_PATH}/x`, {
-            method: "POST",
-            headers: { "content-type": "application/json", ...declared },
-            body: bodyOf(64),
-        });
-        expect(sibling.status).toBe(413);
+        const s = await createResourceTestClient({ routeLimits: { bodyBytes: 64 } });
+        servers.push(s);
+        const body = bodyOf(128);
+        const send = (suffix: string, length = Buffer.byteLength(body)) =>
+            s.request(`${RESOURCE_BOOT_PATH}${suffix}`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "content-length": String(length) },
+                body,
+            });
+
+        for (const suffix of ["", "/"]) {
+            expect((await send(suffix)).status, RESOURCE_BOOT_PATH + suffix).toBe(200);
+            expect((await send(suffix, MAX_BOOT_BODY_BYTES + 1)).status, RESOURCE_BOOT_PATH + suffix).toBe(413);
+        }
+        for (const suffix of ["//", "/x"]) {
+            expect((await send(suffix)).status, RESOURCE_BOOT_PATH + suffix).toBe(413);
+        }
     });
 });
 
