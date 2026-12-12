@@ -222,8 +222,9 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 1. With a stored translation shown and chat `bilingualDisplay` on, `src/lib/ChatScreens/Chat.svelte` passes the stored
    source after the row's display CBS pre-pass (`displaya`), plus the chat's emphasis and pairing, to `ChatBody`.
 2. `src/lib/ChatScreens/ChatBody.svelte` applies `edittrans` to the translation, calls `bilingualInterleave` (sentence
-   grouping via `src/ts/parser/sentenceBreaks.ts`), then renders through the display path. Display scripts see the pair
-   wrappers between the lines.
+   grouping via `src/ts/parser/sentenceBreaks.ts`), then renders through the display path. Tables, fenced code and
+   `<details>` blocks each form a single unit. The display copy closes unfinished fences and disclosures before
+   inserting the pair wrappers. Display scripts see those wrappers.
 3. `ChatBody` prunes through `pruneEmptyBilingualPairs` after string sanitization, or through
    `pruneEmptyBilingualPairsIn` during [style sharing](cbs-rendering/display.md#shared-styles), before the styles are
    taken out.
@@ -326,8 +327,8 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - Combine flattening: `pnpm --silent test:agent src/ts/util.test.ts`. `translatorLLM`, `translatorMedia`,
   `translatorMemoryCache` and `translatorMemoryOverhead` tests mock `src/ts/util` and its `getNodetextToSentence`;
   `translateHtmlLifetime.test.ts` runs the real one.
-- Not tested: the mounted bilingual pair markup (pair wrappers, emphasis order, pruning). `Chat.controls.test.ts` mounts
-  a bilingual row only to check its source hydration.
+- `ChatBody.styles.svelte.test.ts` mounts bilingual rows through the real parser and checks paired tables, nested
+  content in disclosures and unfinished code fences. `Chat.controls.test.ts` checks source hydration.
 
 ## Known Hazards
 

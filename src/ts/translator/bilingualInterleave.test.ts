@@ -150,6 +150,53 @@ describe("bilingualInterleave", () => {
         );
     });
 
+    it("keeps table prose intact when sentence grouping is on", () => {
+        const table = "Name | Notes\n:-- | --:\nStar | One. Two.";
+        expect(
+            bilingualInterleave(`${table}\nNext. Last.`, "표\n다음. 끝.", {
+                sentenceBreaks: { sentencesPerParagraph: 1 },
+            }),
+        ).toBe(
+            [
+                pair(table, translated("표", true)),
+                pair("Next.", translated("다음.", true)),
+                "",
+                pair("Last.", translated("끝.", true)),
+            ].join("\n"),
+        );
+    });
+
+    it("keeps pipe-free body rows in a single-column table", () => {
+        const table = "| Name |\n| --- |\nStar\nMoon";
+        expect(bilingualInterleave(table, "별과 달")).toBe(pair(table, translated("별과 달", true)));
+    });
+
+    it("ends a table before the next disclosure or heading even when they contain pipes", () => {
+        const table = "Name | Type\n--- | ---\nMars | Planet";
+        const details = "<details><summary>A | B</summary>\nInside\n</details>";
+        const heading = "# A | B";
+        expect(bilingualInterleave(`${table}\n${details}`, `${table}\n${heading}`)).toBe(
+            [pair(table, translated(table, true)), pair(details, translated(heading, true))].join("\n"),
+        );
+    });
+
+    it("keeps nested disclosures together even with blank lines and an inline summary", () => {
+        const details = "<details open><summary>A</summary>\n<details>\nB\n</details>\n\nC\n</details>";
+        expect(bilingualInterleave("첫째\n둘째", `${details}\nNext`)).toBe(
+            [pair("첫째", translated(details, true)), pair("둘째", translated("Next", true))].join("\n"),
+        );
+    });
+
+    it("uses the opening fence's marker and length, including a missing closing fence", () => {
+        const source = "````\n```\ntext\n`````";
+        const translation = "~~~example\n```\nOne. Two.";
+        expect(
+            bilingualInterleave(source, translation, {
+                sentenceBreaks: { sentencesPerParagraph: 1 },
+            }),
+        ).toBe(pair(source, translated(translation + "\n~~~", true)));
+    });
+
     it("treats fenced code blocks as indivisible units on either side", () => {
         const originalFence = '```ts\nconst greeting = "hello"\nconst farewell = "bye"\n```';
         const translatedFence = '```ts\nconst greeting = "안녕"\n```';

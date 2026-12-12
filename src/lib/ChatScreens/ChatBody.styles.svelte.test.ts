@@ -361,6 +361,53 @@ function newScreenRegistry() {
     return registry;
 }
 
+describe("ChatBody stored bilingual Markdown", () => {
+    it("renders both tables as one pair and keeps the next paragraph aligned", async () => {
+        newScreenRegistry();
+        const { target } = await finishedBody("이름 | 점수\n:-- | --:\n별 | 1\n\n끝", {
+            storedPath: true,
+            storedTranslationShown: true,
+            bilingual: {
+                source: "| Name | Points |\n| --- | --- |\n| Star | 1 |\n| Moon | 2 |\n\nEnd",
+                options: { emphasize: "translation" },
+            },
+        });
+        const pairs = target.querySelectorAll(".x-risu-bilingual-pair");
+        expect(pairs).toHaveLength(2);
+        expect(pairs[0].querySelector(".x-risu-bilingual-translation th")?.textContent).toBe("이름");
+        expect(pairs[0].querySelectorAll(".x-risu-bilingual-muted tbody tr")).toHaveLength(2);
+        expect(pairs[1].querySelector(".x-risu-bilingual-muted")?.textContent?.trim()).toBe("End");
+    });
+
+    it("keeps disclosure bodies inside the corresponding sanitized and collapsed details", async () => {
+        const { target } = await finishedBody("<details>\n<summary>제목</summary>\n본문\n</details>", {
+            storedPath: true,
+            storedTranslationShown: true,
+            bilingual: {
+                source: '<details class="extra">\n<summary>Title</summary>\n\nHidden. Still hidden.\n\n</details>',
+                options: { sentenceBreaks: { sentencesPerParagraph: 1 } },
+            },
+        });
+        const disclosures = target.querySelectorAll("details");
+        expect(disclosures).toHaveLength(2);
+        expect(disclosures[0].classList.contains("x-risu-extra")).toBe(true);
+        expect(disclosures[0].hasAttribute("open")).toBe(false);
+        expect(disclosures[0].textContent).toContain("Hidden. Still hidden.");
+        expect(disclosures[1].closest(".x-risu-bilingual-muted")).not.toBeNull();
+        expect(disclosures[1].textContent).toContain("본문");
+    });
+
+    it("closes a trailing fence before inserting the translated side", async () => {
+        const { target } = await finishedBody("번역", {
+            storedPath: true,
+            storedTranslationShown: true,
+            bilingual: { source: "```\ncode", options: {} },
+        });
+        expect(target.querySelector("pre code")?.textContent?.trim()).toBe("code");
+        expect(target.querySelector(".x-risu-bilingual-translation")?.textContent?.trim()).toBe("번역");
+    });
+});
+
 describe("ChatBody finished styles across remounts", () => {
     it("reacquires cached style descriptors in a new screen registry without restoring styles again", async () => {
         const firstRegistry = newScreenRegistry();
