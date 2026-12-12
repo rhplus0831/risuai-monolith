@@ -540,7 +540,7 @@ async function lifecycle() {
             : action === "activate"
               ? b.versions.activateCharacterVersion({ characterId: "c", versionId: "v1", snapshotLabel: "Old head" })
               : b.versions.deleteCharacterVersion({ characterId: "c", versionId: "v1" });
-    return { ...b, held, answers, call };
+    return { ...b, held, answers, source, call };
 }
 
 describe("version lifecycle round trips", () => {
@@ -557,6 +557,32 @@ describe("version lifecycle round trips", () => {
             );
         };
         await expect(b.call("activate")).rejects.toThrow("Unreadable character version response");
+    });
+
+    it("rereads both characters when a committed merge loses its reply", async () => {
+        const b = await lifecycle();
+        const dispatch = transport.fetch!;
+        transport.fetch = async (path, init) => {
+            const response = await dispatch(path, init);
+            if (path !== "/api/character-versions/merge") return response;
+            // Another tab edits the source before this tab can resolve the uncertain outcome.
+            b.fake.set("characters", b.source, { ...b.record("characters", b.source), name: "Renamed elsewhere" });
+            throw new TypeError("Lost merge reply");
+        };
+
+        await expect(b.call("merge")).rejects.toMatchObject({ status: 0, notSent: false });
+        expect(b.answers).toMatchObject([{ status: 200 }]);
+        const target = b.fake.record("characters", "c")!;
+        expect(target.data.name).toBe("Incoming");
+        expect(target.data.versions).toEqual([meta("v1"), meta("v2"), expect.objectContaining({ label: "Old head" })]);
+        expect(b.record("characterVersions", target.data.versions[2].id)).toMatchObject({
+            characterId: "c",
+            card: { name: "Head" },
+        });
+        expect(b.character("c").name).toBe("Incoming");
+        expect(b.character("c").versions).toEqual(target.data.versions);
+        expect(b.sync.heldRecordRevision("characters", "c")).toBe(target.revision);
+        expect(b.character(b.source).name).toBe("Renamed elsewhere");
     });
 
     it.each(["merge", "activate", "delete"] as const)(
