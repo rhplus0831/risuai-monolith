@@ -63,6 +63,7 @@ describe("createSimpleCharacter", () => {
                     type: "character",
                     name: "C",
                     customscript: [],
+                    triggerscript: [{ comment: "server trigger" }],
                     additionalAssets: [asset("cat")],
                     emotionImages: [["joy", "emotions/joy.png"]],
                 },
@@ -71,6 +72,7 @@ describe("createSimpleCharacter", () => {
         const character = trackedCharacters<any[]>()![0];
         const simple = createSimpleCharacter(character)!;
         expect(simple.type).toBe("simple");
+        expect(simple).not.toHaveProperty("triggerscript");
         expect(simple.chaId).toBe("c");
         expect(isFrozenAssetList(simple.additionalAssets)).toBe(true);
         expect(simple.additionalAssets).toBe(character.additionalAssets);

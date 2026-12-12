@@ -39,7 +39,7 @@ import {
 } from "../storage/settingsViews.svelte";
 import DOMPurify from "dompurify";
 import markdownit, { type MarkdownIt } from "markdown-it";
-import { appVer, type character, type customscript, type triggerscript } from "../storage/database.svelte";
+import { appVer, type character, type customscript } from "../storage/database.svelte";
 import { CurrentTriggerIdStore } from "../stores.svelte";
 import { getDirectAssetSrc, getFileSrc } from "../globalApi.svelte";
 import {
@@ -1128,7 +1128,6 @@ export interface simpleCharacterArgument {
     customscript: customscript[];
     chaId: string;
     emotionImages?: readonly (readonly [string, string])[];
-    triggerscript?: triggerscript[];
 }
 
 function parseThoughtsAndTools(data: string) {

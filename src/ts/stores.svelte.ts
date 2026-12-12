@@ -291,7 +291,6 @@ export function createSimpleCharacter(char: AnyClientCharacter | null | undefine
         get emotionImages() {
             return char.emotionImages;
         },
-        triggerscript: char.triggerscript,
     };
 
     return simpleChar;
