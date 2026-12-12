@@ -237,7 +237,7 @@ export function withoutCandidateCheckpoints(message: Message): Message {
     return copy;
 }
 
-/** Drops the oldest unselected slots first, sparing `previousId` when it fits. A sole or oversized selected slot is not persisted. */
+/** Drops the oldest unselected slots first. A switch also protects the departing reply under the byte limit. */
 export function trimCandidates(
     message: Message,
     notice: (code: CandidateNoticeCode) => void,
@@ -271,19 +271,13 @@ export function trimCandidates(
             if (index < selected) selected--;
         }
     }
-    // Both bounds use the same drop priority, so remove the count excess before measuring the bounded ring.
-    const excess = candidates.length - MAX_MESSAGE_CANDIDATES;
+    // Only imports and generation can exceed the count. Switches validate the stored list before trimming.
+    let excess = candidates.length - MAX_MESSAGE_CANDIDATES;
     if (excess > 0) {
-        const dropped = new Set<number>();
-        for (let index = 0; index < candidates.length && dropped.size < excess; index++) {
-            if (index !== selected && candidates[index].id !== previousId) dropped.add(index);
-        }
-        for (let index = 0; index < candidates.length && dropped.size < excess; index++) {
-            if (index !== selected) dropped.add(index);
-        }
         const originalSelected = selected;
         candidates = candidates.filter((_entry, index) => {
-            if (!dropped.has(index)) return true;
+            if (index === originalSelected || excess === 0) return true;
+            excess--;
             if (index < originalSelected) selected--;
             notice("rerollCandidateDropped");
             return false;
