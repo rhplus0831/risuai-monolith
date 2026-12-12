@@ -7,7 +7,7 @@ import { createResourceTestClient } from "./testSupport.ts";
 import { matureSweep, seedSweepAsset, sweepClock } from "./assetSweepFixtures.ts";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import zlib from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { ASSET_LEASE_MS, ASSET_LIST_CAP } from "../../../shared/assetLifecycle.ts";
@@ -613,6 +613,36 @@ it("keeps an asset referenced by a legacy orphan snapshot without adding a chara
     expect(report.owners).toEqual([]);
 });
 
+it("does no lease path work or snapshot searches for live file references", async () => {
+    const f = fixture();
+    const names = ["live-scan-one.png", "live-scan-two.png"];
+    const keys = names.map((name) => `assets/${name}`);
+    for (const key of keys) f.asset(key);
+    f.put("pluginStorage", "main", { keys });
+    await f.snapshots.snapshotNow();
+    await f.snapshots.snapshotNow();
+    const resolved = vi.spyOn(path, "resolve");
+    const startsWith = String.prototype.startsWith;
+    let probes = 0;
+    const matches = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (
+        this: string,
+        prefix,
+        position,
+    ) {
+        if (this === prefix && names.includes(prefix)) probes++;
+        return startsWith.call(this, prefix, position);
+    });
+    const report = await f.lifecycle.scan();
+    matches.mockRestore();
+    expect(report.complete).toBe(true);
+    expect(report.snapshots.map(({ heldBytes }) => heldBytes)).toEqual([0, 0]);
+    expect(report.referenced.dedupedBytes).toBe(2);
+    expect.soft(probes).toBe(names.length);
+    expect(
+        resolved.mock.calls.filter(([base, name]) => base === path.join(f.dir, "assets") && names.includes(name)),
+    ).toEqual([]);
+});
+
 it("persists snapshot indexes, finds republished keys, and counts only exclusively held bytes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2030-01-01"));
@@ -1215,6 +1245,36 @@ it("makes the server scan incomplete and refuses deletion when its chat history 
     const record = await s.get("inlays", id);
     expect(record.status).toBe(200);
     expect(await record.json()).toMatchObject({ data: inlay });
+});
+
+it("commits candidate stamp removals once per file or inlay batch", async () => {
+    const f = fixture({ sweepBatchSize: 3 });
+    const ids = ["first", "second", "third"];
+    const keys = ids.map((id) => `assets/unused-${id}`);
+    for (const key of keys) f.asset(key);
+    for (const id of ids) f.put("inlays", id, { asset: `assets/${id}`, type: "image", name: id, ext: "png" });
+    await mature(f);
+    const reader = new DatabaseSync(path.join(f.dir, "data", "asset-lifecycle.sqlite"), { readOnly: true });
+    try {
+        // A second connection sees only committed changes.
+        const count = reader.prepare(
+            "SELECT (SELECT count(*) FROM unreferenced) + (SELECT count(*) FROM orphanInlays) AS n",
+        );
+        const visible = new Set([count.get()!.n]);
+        const run = StatementSync.prototype.run;
+        vi.spyOn(StatementSync.prototype, "run").mockImplementation(function (this: StatementSync, ...args) {
+            const result = Reflect.apply(run, this, args);
+            if (/^DELETE FROM (unreferenced|orphanInlays)/.test(this.sourceSQL)) visible.add(count.get()!.n);
+            return result;
+        });
+        const result = await f.lifecycle.sweep({ dryRun: false, keys, inlays: ids });
+        visible.add(count.get()!.n);
+        expect(result).toMatchObject({ deleted: keys, removedInlays: ids });
+        expect([...visible]).toEqual([6, 3, 0]);
+        expect(f.ledger()).toEqual({ assets: [], inlays: [] });
+    } finally {
+        reader.close();
+    }
 });
 
 it("bounds candidate-map visits by batch while preserving the remaining report order", async () => {

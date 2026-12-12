@@ -575,7 +575,6 @@ export function createAssetLifecycle(
     let closing: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let started = false;
-    let metrics: AssetScanMetrics | null = null;
     let sweepMetrics: AssetSweepMetrics | null = null;
     let sweepActive: Promise<AssetSweepResult> | null = null;
     let completedMono = 0;
@@ -1009,21 +1008,23 @@ export function createAssetLifecycle(
         const sizes = new Map(files.map((file) => [file.key, file.bytes]));
         const referenced = new Set<string>();
         const unreferenced: typeof files = [];
+        function leased(key: string) {
+            const fullPath = resolveStorageKey(savePath, key);
+            return fullPath !== null && assetLeased(fullPath);
+        }
         for (const file of files) {
             const name = file.key.slice(7);
-            const fullPath = resolveStorageKey(savePath, file.key);
-            const live =
-                matches(liveTails, name) ||
-                held.has(file.key) ||
-                (fullPath !== null && assetLeased(fullPath)) ||
-                file.mtimeMs > now - grace;
+            if (matches(liveTails, name) || held.has(file.key) || file.mtimeMs > now - grace || leased(file.key)) {
+                referenced.add(file.key);
+                continue;
+            }
             const naming = snapshotReports.filter((snapshot) => matches(indexed.get(snapshot.id)!, name));
-            if (live || naming.length) {
+            if (naming.length) {
                 referenced.add(file.key);
             } else {
                 unreferenced.push(file);
             }
-            if (!live && naming.length === 1) {
+            if (naming.length === 1) {
                 naming[0].heldBytes += file.bytes;
             }
         }
@@ -1159,7 +1160,6 @@ export function createAssetLifecycle(
             longestChunkMs: 0,
             totalMs: 0,
         };
-        metrics = stats;
         let root = roots();
         let inventory: Awaited<ReturnType<typeof listAssetFiles>> = { files: [], unmanaged: [] };
         let listed: BackupSnapshotInfo[] = [];
@@ -1418,6 +1418,7 @@ export function createAssetLifecycle(
             selectSnapshotReferences,
             selectSnapshotInlays,
             indexSnapshot,
+            transaction,
             deleteUnreferenced,
             deleteOrphanInlay,
         } = ledger;
@@ -1455,7 +1456,6 @@ export function createAssetLifecycle(
         };
         function clearAssetCandidate(key: string, unlinked = false) {
             const { bytes } = candidates.get(key)!;
-            deleteUnreferenced.run(key);
             candidates.delete(key);
             latest.unreferenced.count--;
             latest.unreferenced.bytes -= bytes;
@@ -1468,7 +1468,6 @@ export function createAssetLifecycle(
         }
         function clearOrphanCandidate(id: string) {
             const { bytes } = orphanCandidates.get(id)!;
-            deleteOrphanInlay.run(id);
             orphanCandidates.delete(id);
             latest.orphanInlays.count--;
             latest.orphanInlays.total--;
@@ -1583,7 +1582,7 @@ export function createAssetLifecycle(
                                 }
                             }
                             const held = new Set([...holds.heldAssetKeys()].map(normalizedKey));
-                            let assetCandidatesChanged = false;
+                            const referenced: string[] = [];
                             for (const key of keys) {
                                 let reason: string | undefined;
                                 const file = resolveStorageKey(savePath, key);
@@ -1591,10 +1590,7 @@ export function createAssetLifecycle(
                                 else if (matches(snapshotTails, key.slice(7))) reason = "named by snapshot";
                                 else if (live && matches(live.tails, key.slice(7))) {
                                     reason = "referenced";
-                                    if (!request.dryRun) {
-                                        clearAssetCandidate(key);
-                                        assetCandidatesChanged = true;
-                                    }
+                                    if (!request.dryRun) referenced.push(key);
                                 } else if (held.has(key)) reason = "held by export";
                                 else if (assetLeased(file)) reason = "leased";
                                 else {
@@ -1614,17 +1610,22 @@ export function createAssetLifecycle(
                                 }
                                 if (reason) result.skipped.push({ key, reason });
                             }
-                            if (!request.dryRun) {
+                            // Commit all stamp removals together before changing the in-memory report.
+                            if (!request.dryRun && (referenced.length || deleted.length)) {
+                                transaction(() => {
+                                    for (const key of referenced) deleteUnreferenced.run(key);
+                                    for (const { key } of deleted) deleteUnreferenced.run(key);
+                                });
+                                for (const key of referenced) clearAssetCandidate(key);
                                 for (const { key } of deleted) clearAssetCandidate(key, true);
-                                if (assetCandidatesChanged || deleted.length > 0) {
-                                    const visibleCandidates: typeof latest.unreferenced.candidates = [];
-                                    for (const candidate of candidates.values()) {
-                                        visibleCandidates.push(candidate);
-                                        if (visibleCandidates.length === ASSET_LIST_CAP) break;
-                                    }
-                                    latest.unreferenced.candidates = visibleCandidates;
+                                const visibleCandidates: typeof latest.unreferenced.candidates = [];
+                                for (const candidate of candidates.values()) {
+                                    visibleCandidates.push(candidate);
+                                    if (visibleCandidates.length === ASSET_LIST_CAP) break;
                                 }
+                                latest.unreferenced.candidates = visibleCandidates;
                             }
+                            const clearedInlays: string[] = [];
                             const eligible: string[] = [];
                             for (const id of ids) {
                                 let reason: string | undefined;
@@ -1632,7 +1633,7 @@ export function createAssetLifecycle(
                                 else if (snapshotIds.has(id)) reason = "named by snapshot";
                                 else if (live?.ids.has(id)) {
                                     reason = "referenced";
-                                    if (!request.dryRun) clearOrphanCandidate(id);
+                                    if (!request.dryRun) clearedInlays.push(id);
                                 } else if (!options.inlaysKind) reason = "inlay kind unavailable";
                                 if (reason) result.skippedInlays.push({ id, reason });
                                 else eligible.push(id);
@@ -1663,9 +1664,13 @@ export function createAssetLifecycle(
                                 } catch (error) {
                                     skip([], eligible, String(error));
                                 }
-                                if (!request.dryRun) {
-                                    for (const id of [...removed, ...replaced]) clearOrphanCandidate(id);
-                                }
+                                if (!request.dryRun) clearedInlays.push(...removed, ...replaced);
+                            }
+                            if (clearedInlays.length) {
+                                transaction(() => {
+                                    for (const id of clearedInlays) deleteOrphanInlay.run(id);
+                                });
+                                for (const id of clearedInlays) clearOrphanCandidate(id);
                             }
                         } finally {
                             stats.longestSynchronousTurnMs = Math.max(
@@ -1793,14 +1798,8 @@ export function createAssetLifecycle(
         tick,
         wallNow,
         monoNow,
-        get clockOffsetMs() {
-            return offset;
-        },
         get runIdentity(): AssetRunIdentity | null {
             return identity && { ...identity };
-        },
-        get metrics() {
-            return metrics;
         },
         get sweepMetrics() {
             return sweepMetrics;
