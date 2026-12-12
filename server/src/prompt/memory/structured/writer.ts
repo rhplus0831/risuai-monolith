@@ -1045,7 +1045,7 @@ function admissionState(
 }
 
 /** The alias seeds of the chat: the lore of its owner, of the chat, and of its modules. */
-export function chatSeeds(scope: JobScope, characterId: string): AliasSeed[] {
+function chatSeeds(scope: JobScope, characterId: string): AliasSeed[] {
     const { characters } = scope.db;
     const owner = characters.find((entry) => entry?.chaId === characterId);
     const lore = [owner?.globalLore, scopeChat(scope)?.localLore, jobModuleLorebooks(scope)];
@@ -1687,7 +1687,6 @@ export function createStructuredWriter(
                 pages,
                 created: plan.created,
                 refused: admission.repeated ? [] : plan.refused,
-                seeds: recording.seeds,
                 eventId: admission.event.id,
                 at: now(),
                 newId: randomUUID,

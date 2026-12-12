@@ -39,7 +39,7 @@ import { requireEffectiveCharacter, scopeChat } from "../../../jobs/jobScope.ts"
 import type { GenerationRunnerDeps } from "../../../jobs/runSetup.ts";
 import { jobMemoryBlockingReason, jobMemoryTaskBase } from "../../runner.ts";
 import { MEMORY_TASK_LIMITS } from "../memoryTasks.ts";
-import { type AliasSeed, pruneHeldCandidates, prunePageHistory } from "./pages.ts";
+import { pruneHeldCandidates, prunePageHistory } from "./pages.ts";
 import { factKey, mergeFactEvidence, mergeFactHolders } from "./facts.ts";
 import { admitRecord, RECORD_REFUSALS } from "./recordJob.ts";
 import { reconcileEvents } from "./reconcile.ts";
@@ -818,7 +818,6 @@ export function rebuildChanges(
     staged: RebuildRecords,
     folds: readonly MemoryEvent[] = [],
     hasCurrentGreeting = true,
-    seeds: readonly AliasSeed[] = [],
 ): MemoryChanges | null {
     if (staged.events.length === 0 && (mode !== "backfill" || folds.length === 0)) {
         return null;
@@ -827,7 +826,7 @@ export function rebuildChanges(
     const trashedIds = new Set(live.contents?.trash.map(({ id }) => id));
     const held = live.contents?.heldCandidates ?? [];
     const heldChanges = (pages: readonly MemoryPage[]) => {
-        const kept = pruneHeldCandidates(held, pages, seeds);
+        const kept = pruneHeldCandidates(held, pages);
         return kept !== held ? { heldCandidates: kept } : {};
     };
     if (mode === "backfill") {

@@ -92,7 +92,6 @@ import {
 } from "./structured/window.ts";
 import {
     chatAdoptionHold,
-    chatSeeds,
     compactStagedPages,
     commitAdoptionHold,
     commitWindow,
@@ -1406,12 +1405,7 @@ export function createMemoryTasks(deps: {
      * A backfill folds against the chat and its preset's omission switch and screening as stored at the
      * swap, not the task's snapshot; the ordinary write preserves each target's creation revision.
      */
-    const swapRebuild = (
-        task: Task,
-        input: StructuredMemoryTaskInput,
-        mode: StructuredMemoryRebuildMode,
-        scope: JobScope,
-    ) => {
+    const swapRebuild = (task: Task, input: StructuredMemoryTaskInput, mode: StructuredMemoryRebuildMode) => {
         const { chaId, chatId } = input.chatRef;
         if (!rebuildOpen(task, input)) {
             endRunning(task, "skipped", { reason: "staleInput" });
@@ -1455,7 +1449,6 @@ export function createMemoryTasks(deps: {
             staged,
             folds,
             memoryChatGreeting(owner?.character, chat) !== null,
-            chatSeeds(scope, chaId),
         );
         if (!changes) {
             endRunning(task, "skipped", { reason: "nothingRecorded" });
@@ -1650,7 +1643,7 @@ export function createMemoryTasks(deps: {
                 }
             }
         }
-        swapRebuild(task, input, mode, scope);
+        swapRebuild(task, input, mode);
     }
 
     async function work(task: Task): Promise<void> {

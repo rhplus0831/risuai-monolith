@@ -83,13 +83,8 @@ export type Warning = MemoryReceipt["warnings"][number];
 /** One section, entry or relationship on the writer receipt. */
 type ReceiptSection = MemoryReceipt["pages"][number]["sections"][number];
 
-/** Names tied to one subject. */
-export type AliasSeed = {
-    /** The name keys that find the seed. */
-    names: string[];
-    /** What a page created under one of `names` takes as aliases. */
-    aliases: string[];
-};
+/** Lore aliases for a new page whose title matches this name key. */
+export type AliasSeed = { name: string; aliases: string[] };
 
 /** A page as the analysis prompt lists it. */
 export type CastRow = Pick<MemoryPage, "id" | "type" | "title" | "aliases"> & {
@@ -277,38 +272,18 @@ function namedBy(page: PageNames, names: ReadonlySet<string>): boolean {
 }
 
 /**
- * The alias seeds of lore and named records, both stored data of any shape: an entry that is
- * no object, as a legacy array-shaped one is, gives no seed. A lore entry matches on its `comment`
- * alone and gives its comma-split keys as aliases; a regex or folder entry gives nothing, its keys
- * being no names. A record's `name` and `nickname` are one seed each way.
+ * A lore entry matches on its comment alone and supplies comma-separated aliases. Skip malformed
+ * entries, including legacy arrays, and ignore regex and folder keys.
  */
-export function aliasSeeds(lore: readonly unknown[], namedRecords: readonly unknown[] = []): AliasSeed[] {
+export function aliasSeeds(lore: readonly unknown[]): AliasSeed[] {
     const seeds: AliasSeed[] = [];
     for (const { comment, key, useRegex, mode } of lore.filter(isPlainObject)) {
         const name = nameKey(storedText(comment));
         if (name !== "" && !useRegex && mode !== "folder") {
-            seeds.push({ names: [name], aliases: storedText(key).split(",") });
-        }
-    }
-    for (const { name, nickname } of namedRecords.filter(isPlainObject)) {
-        const names = [storedText(name), storedText(nickname)].filter((text) => nameKey(text) !== "");
-        if (names.length === 2) {
-            seeds.push({ names: names.map(nameKey), aliases: names });
+            seeds.push({ name, aliases: storedText(key).split(",") });
         }
     }
     return seeds;
-}
-
-/** Include names tied directly to a supplied key, never a chain across seeds. */
-function tiedNames(keys: readonly string[], seeds: readonly AliasSeed[]): Set<string> {
-    const tied = new Set(keys);
-    if (!keys.length) return tied;
-    for (const { names } of seeds) {
-        if (names.length > 1 && names.some((name) => keys.includes(name))) {
-            for (const name of names) tied.add(name);
-        }
-    }
-    return tied;
 }
 
 function castRow(page: MemoryPage, titles: ReadonlyMap<string, string>): CastRow {
@@ -436,8 +411,8 @@ export function newScenePage(id: string): MemoryPage {
  * - A `targetId` that exists is a target at any confidence, since only a new page needs one. A missing
  *   one is refused `unknownPage`.
  * - The scene page, and a create of that type, are refused `sceneOwned`.
- * - A create is matched first, by name key over the titles and aliases of existing pages of its type,
- *   with the names seeds tie to it. A match makes it a target of that page at any confidence, and two
+ * - A create matches by title key against titles and aliases of existing pages of its type.
+ *   A match makes it a target of that page at any confidence, and two
  *   creates of one name are one page. A page already created in this plan also matches by title key
  *   regardless of type. Matching an existing page adds no aliases: those are the person's tools.
  * - A create below `createConfidence` can promote a held candidate that has enough mentions. Otherwise an
@@ -470,11 +445,9 @@ export function planPages(arg: {
     const warnings: Warning[] = [];
     const names = new Map<string, string>();
     const find = (type: MemoryPageType, title: string) => {
-        const tied = tiedNames([nameKey(title)], seeds);
-        return (
-            pages.find((page) => page.type === type && namedBy(page, tied)) ??
-            created.find((page) => tied.has(nameKey(page.title)) || (page.type === type && namedBy(page, tied)))
-        );
+        const key = nameKey(title);
+        const matches = (page: MemoryPage) => page.type === type && pageNames(page).includes(key);
+        return pages.find(matches) ?? created.find((page) => nameKey(page.title) === key || matches(page));
     };
     if (arg.repeated) {
         for (const { create } of candidates) {
@@ -488,10 +461,10 @@ export function planPages(arg: {
     }
     const make = (type: MemoryPageType, title: string, aliases: readonly string[]) => {
         const key = nameKey(title);
-        const seeded = seeds.flatMap((seed) => (seed.names.includes(key) ? seed.aliases : []));
+        const seeded = seeds.flatMap((seed) => (seed.name === key ? seed.aliases : []));
         const page = newPage(newPageId(key), type, title, [...aliases, ...seeded]);
         // Supplied aliases can suggest a duplicate; lore keywords alone do not identify a subject.
-        const aliasNames = tiedNames(aliases.map(nameKey), seeds);
+        const aliasNames = new Set(aliases.map(nameKey));
         for (const existing of [...pages, ...created]) {
             if (existing.type === type && namedBy(existing, aliasNames)) {
                 warnings.push({ kind: "aliasCollision", pageId: page.id, detail: `${page.title} ↔ ${existing.title}` });
@@ -518,10 +491,10 @@ export function planPages(arg: {
             ) {
                 continue;
             }
-            const matchesCreate = pageNameMatcher(create, seeds);
+            const matchesCreate = pageNameMatcher(create);
             const held = eligible.find(matchesCreate);
             if (!held) continue;
-            const matchesHeld = pageNameMatcher(held, seeds);
+            const matchesHeld = pageNameMatcher(held);
             if ([...pages, ...created].some((page) => matchesHeld(page) || matchesCreate(page))) continue;
             make(create.type, create.title, [held.title, ...held.aliases, ...create.aliases]);
         }
@@ -557,28 +530,27 @@ export function planPages(arg: {
 type PageNames = Pick<MemoryPage, "type" | "title" | "aliases">;
 
 /** Expand a candidate's names once, and only when there is a record of its type to compare. */
-function pageNameMatcher(candidate: PageNames, seeds: readonly AliasSeed[]) {
+function pageNameMatcher(candidate: PageNames) {
     let names: Set<string> | undefined;
     return (page: PageNames) => {
         if (page.type !== candidate.type) return false;
-        names ??= tiedNames(pageNames(candidate), seeds);
+        names ??= new Set(pageNames(candidate));
         return namedBy(page, names);
     };
 }
 
-/** Whether two records of the same type share a title or alias, including names tied by seeds. */
-export function samePageNames(a: PageNames, b: PageNames, seeds: readonly AliasSeed[] = []): boolean {
-    return pageNameMatcher(b, seeds)(a);
+/** Whether two records of the same type share a title or alias. */
+export function samePageNames(a: PageNames, b: PageNames): boolean {
+    return pageNameMatcher(b)(a);
 }
 
 /** Drops held entries represented by a live page, keeping the original list if no entry matched. */
 export function pruneHeldCandidates(
     current: MemoryHeldCandidate[],
     pages: readonly MemoryPage[],
-    seeds: readonly AliasSeed[] = [],
 ): MemoryHeldCandidate[] {
     const kept = current.filter((entry) => {
-        const matches = pageNameMatcher(entry, seeds);
+        const matches = pageNameMatcher(entry);
         return !pages.some((page) => !trashed(page) && matches(page));
     });
     return kept.length === current.length ? current : kept;
@@ -590,7 +562,6 @@ export function updateHeldCandidates({
     pages,
     created,
     refused,
-    seeds,
     eventId,
     at,
     newId,
@@ -599,13 +570,12 @@ export function updateHeldCandidates({
     pages: readonly MemoryPage[];
     created: readonly MemoryPage[];
     refused: readonly MemoryReceipt["refused"][number][];
-    seeds: readonly AliasSeed[];
     eventId: string;
     at: number;
     newId(): string;
 }): MemoryHeldCandidate[] {
     const live = [...pages.filter((page) => !trashed(page)), ...created];
-    const kept = pruneHeldCandidates(current, live, seeds);
+    const kept = pruneHeldCandidates(current, live);
     const next = [...kept];
     let changed = false;
     for (const {
@@ -614,7 +584,7 @@ export function updateHeldCandidates({
     } of refused) {
         if (refusal !== "lowConfidence" || !create || !create.title.trim()) continue;
         const type = MEMORY_CREATABLE_PAGE_TYPES.find((type) => type === create.type);
-        const matches = pageNameMatcher(create, seeds);
+        const matches = pageNameMatcher(create);
         if (!type || live.some(matches)) continue;
         const index = next.findIndex(matches);
         const previous = next[index];

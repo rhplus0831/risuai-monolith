@@ -218,23 +218,18 @@ it("lists only always pages, scene participants, and window names in the bounded
     );
 });
 
-it("seeds aliases from lore names and member nicknames without treating lore keys as identities", () => {
-    const seeds = aliasSeeds(
-        [
-            { comment: "Rivals", key: "Alice,Bob" },
-            { comment: "Harbor", key: " Port, Quay " },
-            { comment: "Regex", key: "A.*", useRegex: true },
-            { comment: "Folder", key: "Hidden", mode: "folder" },
-            { comment: "Malformed", key: { nested: true } },
-            { comment: 17, key: ["wrong"] },
-            null,
-            ["legacy"],
-        ],
-        [
-            { name: "Cara", nickname: "Captain" },
-            { name: 42, nickname: {} },
-        ],
-    );
+it("seeds new pages from lore names without treating lore keys as identities", () => {
+    const seeds = aliasSeeds([
+        { comment: "Rivals", key: "Alice,Bob" },
+        { comment: "Harbor", key: " Port, Quay " },
+        { comment: "Regex", key: "A.*", useRegex: true },
+        { comment: "Folder", key: "Hidden", mode: "folder" },
+        { comment: "Malformed", key: { nested: true } },
+        { comment: "Captain", key: "Cara" },
+        { comment: 17, key: ["wrong"] },
+        null,
+        ["legacy"],
+    ]);
     const result = planPages({
         pages: [],
         candidates: ["Alice", "Bob", "Rivals", "Harbor", "Regex", "Folder", "Malformed", "Captain"].map(create),
@@ -252,9 +247,9 @@ it("seeds aliases from lore names and member nicknames without treating lore key
         { title: "Malformed", aliases: [] },
         { title: "Captain", aliases: ["Cara"] },
     ]);
-    const existing = page("cara", { type: "character", title: "Cara" });
+    const existing = page("cara", { type: "character", title: "Cara", aliases: ["Captain"] });
     const matched = planPages({
-        pages: [page("place-cara", { title: "Cara" }), existing],
+        pages: [page("place-cara", { title: "Captain" }), existing],
         candidates: [create("Captain")],
         seeds,
         repeated: false,
@@ -262,7 +257,7 @@ it("seeds aliases from lore names and member nicknames without treating lore key
     });
     expect(matched.created).toEqual([]);
     expect(matched.targets.map(({ page }) => page)).toEqual([existing]);
-    expect(existing.aliases).toEqual([]);
+    expect(existing.aliases).toEqual(["Captain"]);
 });
 
 it("reads bounded page candidates and reports malformed and excess entries", () => {
@@ -1023,28 +1018,45 @@ it("shows state once in its cast summary and keeps the longer character identity
     expect(capped.lastState).toBe(note.sections.at(-1)!.body);
 });
 
-it("checks a held or proposed name against seeds once across live pages and other held candidates", () => {
+it("reads a held or proposed name once across live pages and matches stored aliases", () => {
     let reads = 0;
-    const seeds = [
-        {
-            get names() {
-                reads++;
-                return ["cara", "captain"];
+    const weak = (title: string, aliases: string[] = []) => ({
+        candidate: {
+            ...create(title),
+            create: {
+                type: "character" as const,
+                title,
+                get aliases() {
+                    reads++;
+                    return aliases;
+                },
             },
-            aliases: [],
+            confidence: 0.2,
         },
-    ];
-    const weak = (title: string) => ({ candidate: { ...create(title), confidence: 0.2 }, refusal: "lowConfidence" });
+        refusal: "lowConfidence",
+    });
     const pages = ["Ada", "Mira", "Hana", "Jin"].map((id) => page(id, { type: "character" }));
     const options = { pages, created: [], eventId: "event", at: 10, newId: () => "held" };
-    const current = updateHeldCandidates({ ...options, current: [], refused: [weak("Cara")], seeds: [] });
-    expect(pruneHeldCandidates(current, pages, seeds)).toBe(current);
-    const prune = reads;
-    const next = updateHeldCandidates({ ...options, current, refused: [weak("Captain")], seeds });
+    const [held] = updateHeldCandidates({ ...options, current: [], refused: [weak("Cara", ["Captain"])] });
+    const current = [
+        {
+            ...held,
+            get aliases() {
+                reads++;
+                return held.aliases;
+            },
+        },
+    ];
+    reads = 0;
+    expect(pruneHeldCandidates(current, pages)).toBe(current);
+    expect(reads).toBe(1);
+    reads = 0;
+    expect(updateHeldCandidates({ ...options, current, refused: [weak("Other", ["Jin"])] })).toBe(current);
+    expect(reads).toBe(2);
+    const next = updateHeldCandidates({ ...options, current, refused: [weak("Captain")] });
     expect(next).toMatchObject([{ title: "Cara", aliases: ["Captain"], mentions: 2 }]);
-    expect({ prune, pruneAndPropose: reads - prune }).toEqual({ prune: 1, pruneAndPropose: 2 });
-    expect(pruneHeldCandidates(current, pages, [...seeds, { names: ["captain", "ada"], aliases: [] }])).toBe(current);
-    expect(pruneHeldCandidates(current, [...pages, page("Captain", { type: "character" })], seeds)).toEqual([]);
+    expect(pruneHeldCandidates(current, [...pages, page("Captain", { type: "location" })])).toBe(current);
+    expect(pruneHeldCandidates(current, [...pages, page("Captain", { type: "character" })])).toEqual([]);
 });
 
 it("respects custom createConfidence, auto-promotes repeated active held candidates, and updates the holdbox", () => {
@@ -1088,7 +1100,6 @@ it("respects custom createConfidence, auto-promotes repeated active held candida
         pages: [],
         created: first.created,
         refused: first.refused,
-        seeds: [],
         eventId: "e1",
         at: 100,
         newId: (() => {
@@ -1132,7 +1143,6 @@ it("respects custom createConfidence, auto-promotes repeated active held candida
         pages: [],
         created: second.created,
         refused: second.refused,
-        seeds: [],
         eventId: "e2",
         at: 200,
         newId: () => "unused",
