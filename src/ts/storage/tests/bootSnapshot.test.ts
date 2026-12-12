@@ -17,6 +17,7 @@ import {
     SECTION_FIELDS,
     SELECTION_KEYS,
 } from "../../../../shared/sections.ts";
+import type { BootCacheContents } from "../bootCache";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { StoreBackedServer } from "./storeBackedServer";
 
@@ -155,7 +156,7 @@ it("seeds cached and mixed item baselines from the captured boot text and keeps 
         appVer: "v",
         report: vi.fn(),
         store: {
-            load: async () => ({
+            load: async (): Promise<BootCacheContents> => ({
                 meta: null,
                 records: [
                     { kind: "characters", id: "c", revision: "e:2:1", text: '{"chaId":"c"}' },
