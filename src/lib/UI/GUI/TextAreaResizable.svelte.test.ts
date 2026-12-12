@@ -194,13 +194,40 @@ describe("TextAreaResizable popup editor", () => {
         expect(editorDrafts.records).toMatchObject([{ base: "row A", value: "typed in popup", state: "conflicted" }]);
     });
 
-    it("keeps a fixed scrollable height with stableHeight and grows otherwise", () => {
+    it("keeps stable editors scrollable and resizes growing editors on input and replacement", async () => {
         const stable = render({ value: "one\ntwo", stableHeight: true });
         expect(stable.textarea().style.height).toBe("16rem");
         expect(stable.textarea().classList.contains("overflow-y-auto")).toBe(true);
+
         const growing = render({ value: "one\ntwo" });
-        expect(growing.textarea().style.height).not.toBe("16rem");
-        expect(growing.textarea().classList.contains("overflow-y-hidden")).toBe(true);
+        const field = growing.textarea();
+        expect(field.classList.contains("overflow-y-hidden")).toBe(true);
+        // Model 20 px lines and the browser's scrollHeight floor until the previous height is cleared.
+        Object.defineProperty(field, "scrollHeight", {
+            get() {
+                const current = Number(field.style.height.match(/(\d+)px/)?.[1] ?? 0);
+                return Math.max(current, field.value.split("\n").length * 20);
+            },
+        });
+        const type = async (text: string) => {
+            field.value = text;
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            flushSync();
+            await tick();
+        };
+        await tick();
+        expect(field.style.height).toBe("calc(40px + 1rem)");
+        await type("one\ntwo\nthree");
+        expect(field.style.height).toBe("calc(60px + 1rem)");
+        await type("one");
+        expect(field.style.height).toBe("calc(20px + 1rem)");
+
+        stable.props.value = "replacement";
+        growing.props.value = "replacement\ntext";
+        flushSync();
+        await tick();
+        expect(field.style.height).toBe("calc(40px + 1rem)");
+        expect(stable.textarea().style.height).toBe("16rem");
     });
 });
 
