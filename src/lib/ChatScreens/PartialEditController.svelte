@@ -15,6 +15,7 @@
         findAllOriginalRangesFromText,
         replaceRange,
         EDITABLE_BLOCK_SELECTORS,
+        type MatchingMode,
         type RangeResult,
         type RangeResultWithContext,
     } from "src/ts/parser/partialEdit";
@@ -84,10 +85,9 @@
     let isConfirmingDelete = $state(false);
 
     // Unified matching state: tracks both edit and delete operations
-    type MatchingMode = "edit" | "delete" | null;
     type PartialEditTarget = "original" | "translation";
     type MatchingState = {
-        mode: MatchingMode;
+        mode: MatchingMode | null;
         foundMatches: RangeResultWithContext[];
         selectedRange: RangeResult | null;
         sourceType: PartialEditTarget;
@@ -301,12 +301,6 @@
             expectCandidatesRevision: originalMessage?.candidatesRevision ?? 0,
         };
 
-        // Set matching options based on mode
-        const options =
-            mode === "edit"
-                ? { extendToEOL: false, snapStartToPrevEOL: false }
-                : { extendToEOL: true, snapStartToPrevEOL: true };
-
         // A selection in a translated view edits the translation, or nothing: never the original.
         const translationRequested = translatedView && !!getTranslationEditContext;
         const translationContext = await getTranslationContextIfNeeded();
@@ -331,9 +325,9 @@
 
         // Determine if matching from HTML element or text
         if (typeof elementOrText === "string") {
-            nextState.foundMatches = findAllOriginalRangesFromText(sourceData, elementOrText, options);
+            nextState.foundMatches = findAllOriginalRangesFromText(sourceData, elementOrText, mode);
         } else {
-            nextState.foundMatches = findAllOriginalRangesFromHtml(sourceData, elementOrText, options);
+            nextState.foundMatches = findAllOriginalRangesFromHtml(sourceData, elementOrText, mode);
         }
 
         matchingState = nextState;

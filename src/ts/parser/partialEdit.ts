@@ -1,3 +1,5 @@
+import { boundedDistance } from "./assetSearch";
+
 /**
  * Maps text selected in a rendered message back to ranges of its source markdown, for partial editing
  * (`src/lib/ChatScreens/PartialEditController.svelte`).
@@ -7,8 +9,10 @@
  *   trimmed (newlines stay). A typographic ellipsis becomes three dots that all map to the ellipsis, so a range
  *   ending in one includes it.
  * - The stages run in order (exact, anchor, fuzzy, bigram), and the first that finds a range answers. Each stage
- *   caps its results (`maxResults`); exact matching skips occurrences overlapping an earlier one, and the fuzzy and
+ *   caps its results at ten. Exact matching skips occurrences overlapping an earlier one, and the fuzzy and
  *   bigram stages drop a candidate starting near one already taken.
+ * - Fuzzy matching accepts selections of up to 500 normalized UTF-16 units and bigram matching up to 2,000.
+ *   Deleting a fuzzy or bigram match extends the range to include nearby line boundaries.
  * - The answer is sorted by confidence, then position. The final deduplication removes identical source ranges
  *   only, so two non-overlapping exact occurrences on one line both come back and the controller shows its chooser.
  */
@@ -22,7 +26,7 @@ const CONFIDENCE_EPSILON = 0.001;
 export interface RangeResult {
     start: number;
     end: number;
-    method: "exact" | "anchor" | "fuzzy" | "fuzzy+eol" | "fuzzy+eol+snap" | "bigram";
+    method: "exact" | "anchor" | "fuzzy" | "fuzzy+eol+snap" | "bigram";
     confidence: number;
 }
 
@@ -32,22 +36,19 @@ export interface RangeResultWithContext extends RangeResult {
     contextAfter: string;
 }
 
-export interface FindRangeOptions {
-    anchor?: number;
-    fuzzyMaxLen?: number;
-    fuzzyCutoff?: number;
-    extendToEOL?: boolean;
-    extendMax?: number;
-    snapStartToPrevEOL?: boolean;
-    snapMaxBack?: number;
-    snapTrimSpaces?: boolean;
-    bigramThreshold?: number;
-    bigramMaxLen?: number;
-    maxResults?: number;
-    minConfidence?: number;
-    contextLines?: number;
-    contextMaxChars?: number;
-}
+export type MatchingMode = "edit" | "delete";
+
+const MAX_RESULTS = 10;
+const MIN_CONFIDENCE = 0.3;
+const CONTEXT_LINES = 1;
+const CONTEXT_MAX_CHARS = 200;
+const ANCH = 12;
+const FUZZY_MAX = 500;
+const CUTOFF = 20;
+const EXTEND_MAX = 5000;
+const SNAP_BACK = 4;
+const BIGRAM_THRESHOLD = 0.35;
+const BIGRAM_MAX = 2000;
 
 // Read rendered text in place. Cloning or reparsing a block can start loading its media again.
 function blockText(root: Element, selector: string, replacement?: (element: Element) => string): string {
@@ -224,31 +225,6 @@ function normalizeWithMap(s: string): { norm: string; map: number[] } {
     return normalizeText(stage1.processed, stage1.positionMap);
 }
 
-// Fast edit distance with pruning
-function fastEditDistance(a: string, b: string, cutoff: number = 30): number {
-    const n = a.length;
-    const m = b.length;
-    if (Math.abs(n - m) > cutoff) return cutoff + 1;
-
-    const dp = new Array(m + 1);
-    for (let j = 0; j <= m; j++) dp[j] = j;
-
-    for (let i = 1; i <= n; i++) {
-        let prev = dp[0];
-        dp[0] = i;
-        let rowMin = dp[0];
-        for (let j = 1; j <= m; j++) {
-            const tmp = dp[j];
-            const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
-            dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
-            prev = tmp;
-            if (dp[j] < rowMin) rowMin = dp[j];
-        }
-        if (rowMin > cutoff) return cutoff + 1;
-    }
-    return dp[m];
-}
-
 interface BigramProfile {
     counts: Map<number, number>;
     total: number;
@@ -314,16 +290,11 @@ function prefixSuffixScore(a: string, b: string): number {
 const PS_WEIGHT = 0.4;
 const DICE_WEIGHT = 0.6;
 
-function bigramSimilarity(a: string, b: string): number {
+function bigramSimilarity(a: string, b: string, dice: number): number {
     if (a === b) return 1;
     if (!a.length || !b.length) return 0;
 
-    const ps = prefixSuffixScore(a, b);
-    const profileA = buildBigramProfile(a);
-    const profileB = buildBigramProfile(b);
-    const dice = diceFromProfiles(profileA, profileB);
-
-    return PS_WEIGHT * ps + DICE_WEIGHT * dice;
+    return PS_WEIGHT * prefixSuffixScore(a, b) + DICE_WEIGHT * dice;
 }
 
 /**
@@ -558,23 +529,8 @@ function computeCbsPrecision(
 export function findAllOriginalRangesFromText(
     originalMd: string,
     plainText: string,
-    opts: FindRangeOptions = {},
+    mode: MatchingMode = "edit",
 ): RangeResultWithContext[] {
-    const MAX_RESULTS = opts.maxResults ?? 10;
-    const MIN_CONFIDENCE = opts.minConfidence ?? 0.3;
-    const CONTEXT_LINES = opts.contextLines ?? 1;
-    const CONTEXT_MAX_CHARS = opts.contextMaxChars ?? 200;
-    const ANCH = opts.anchor ?? 12;
-    const FUZZY_MAX = opts.fuzzyMaxLen ?? 500;
-    const CUTOFF = opts.fuzzyCutoff ?? 20;
-    const EXTEND_EOL = !!opts.extendToEOL;
-    const EXTEND_MAX = opts.extendMax ?? 5000;
-    const SNAP_BOL = !!opts.snapStartToPrevEOL;
-    const SNAP_BACK = opts.snapMaxBack ?? 4;
-    const SNAP_TRIM = opts.snapTrimSpaces ?? true;
-    const BIGRAM_THRESHOLD = opts.bigramThreshold ?? 0.35;
-    const BIGRAM_MAX = opts.bigramMaxLen ?? 2000;
-
     if (!plainText) return [];
 
     const { norm: mdN, map: mdMap } = normalizeWithMap(originalMd);
@@ -700,7 +656,8 @@ export function findAllOriginalRangesFromText(
 
                     const mdMiddle = mdN.slice(headPos + N, tailPos);
                     const mdClean = stripInlineMarkup(mdMiddle);
-                    const sim = bigramSimilarity(mdClean, plClean);
+                    const middleDice = plProfile.total ? diceFromProfiles(buildBigramProfile(mdClean), plProfile) : 0;
+                    const sim = bigramSimilarity(mdClean, plClean, middleDice);
 
                     let accepted = false;
                     let effectiveSim = sim;
@@ -716,8 +673,6 @@ export function findAllOriginalRangesFromText(
                             }
                         }
                     } else {
-                        const mdProfile = buildBigramProfile(mdClean);
-                        const middleDice = diceFromProfiles(mdProfile, plProfile);
                         if (sim >= 0.65 && middleDice >= 0.5) {
                             accepted = true;
                         } else {
@@ -776,6 +731,28 @@ export function findAllOriginalRangesFromText(
         return deduplicated.slice(0, MAX_RESULTS);
     }
 
+    function addApproximateMatch(pos: number, method: "fuzzy" | "bigram", confidence: number) {
+        let start = pos;
+        let end = pos + plN.length;
+
+        if (mode === "delete") {
+            const nl = mdN.indexOf("\n", end);
+            end = Math.min(nl === -1 ? mdN.length : nl, end + EXTEND_MAX);
+
+            const scanStart = Math.max(0, start - SNAP_BACK);
+            const previous = mdN.slice(scanStart, start).lastIndexOf("\n");
+            if (previous !== -1) {
+                start = scanStart + previous + 1;
+                while (start < pos && (mdN[start] === " " || mdN[start] === "\t")) start++;
+            }
+        }
+
+        const label = method === "fuzzy" && mode === "delete" ? "fuzzy+eol+snap" : method;
+        const range = mapBack(start, end, label, confidence);
+        const hasOverlap = results.some((existing) => Math.abs(existing.start - range.start) < plN.length * 0.3);
+        if (!hasOverlap) results.push(addContext(range));
+    }
+
     // Stage 3: Fuzzy matching
     if (plN.length <= FUZZY_MAX) {
         const step = Math.max(1, Math.min(8, Math.floor(plN.length / 20)));
@@ -785,7 +762,7 @@ export function findAllOriginalRangesFromText(
 
         for (let i = 0; i + plN.length <= mdN.length; i += step) {
             const seg = mdN.slice(i, i + plN.length);
-            const d = fastEditDistance(plN, seg, maxDist);
+            const d = boundedDistance(plN, seg, maxDist);
             if (d <= maxDist) {
                 uniqueCandidates.set(i, d);
 
@@ -806,7 +783,7 @@ export function findAllOriginalRangesFromText(
                 refinedPositions.add(i);
 
                 const seg = mdN.slice(i, i + plN.length);
-                const d = fastEditDistance(plN, seg, maxDist);
+                const d = boundedDistance(plN, seg, maxDist);
                 if (d <= maxDist) {
                     const existing = uniqueCandidates.get(i);
                     if (existing === undefined || d < existing) {
@@ -827,35 +804,7 @@ export function findAllOriginalRangesFromText(
             .slice(0, MAX_RESULTS);
 
         for (const { pos, confidence } of sortedCandidates) {
-            let nStart = pos;
-            let nEnd = pos + plN.length;
-
-            if (EXTEND_EOL) {
-                const nl = mdN.indexOf("\n", nEnd);
-                const hardCapEnd = Math.min(mdN.length, nEnd + EXTEND_MAX);
-                nEnd = nl === -1 ? hardCapEnd : Math.min(nl, hardCapEnd);
-
-                if (SNAP_BOL) {
-                    const scanStart = Math.max(0, nStart - SNAP_BACK);
-                    const local = mdN.slice(scanStart, nStart);
-                    const nlLocalIdx = local.lastIndexOf("\n");
-                    if (nlLocalIdx !== -1) {
-                        let s = scanStart + nlLocalIdx + 1;
-                        if (SNAP_TRIM) {
-                            while (s < nStart && (mdN[s] === " " || mdN[s] === "\t")) s++;
-                        }
-                        if (s < nEnd) nStart = s;
-                    }
-                }
-            }
-
-            const method = EXTEND_EOL ? (SNAP_BOL ? "fuzzy+eol+snap" : "fuzzy+eol") : "fuzzy";
-            const range = mapBack(nStart, nEnd, method, confidence);
-
-            const hasOverlap = results.some((existing) => Math.abs(existing.start - range.start) < plN.length * 0.3);
-            if (!hasOverlap) {
-                results.push(addContext(range));
-            }
+            addApproximateMatch(pos, "fuzzy", confidence);
         }
     }
 
@@ -871,13 +820,17 @@ export function findAllOriginalRangesFromText(
     }
 
     // Stage 4: Bigram similarity matching
-    if (plN.length > FUZZY_MAX || plN.length <= BIGRAM_MAX) {
+    if (plN.length <= BIGRAM_MAX && plN.length <= mdN.length) {
+        const selection = buildBigramProfile(plN);
+        const scoreAt = (pos: number) => {
+            const segment = mdN.slice(pos, pos + plN.length);
+            return bigramSimilarity(plN, segment, diceFromProfiles(selection, buildBigramProfile(segment)));
+        };
         const step = Math.max(1, Math.floor(plN.length / 10));
         const uniqueCandidates = new Map<number, number>();
 
         for (let i = 0; i + plN.length <= mdN.length; i += step) {
-            const seg = mdN.slice(i, i + plN.length);
-            const score = bigramSimilarity(plN, seg);
+            const score = scoreAt(i);
             if (score >= BIGRAM_THRESHOLD) {
                 uniqueCandidates.set(i, score);
 
@@ -896,8 +849,7 @@ export function findAllOriginalRangesFromText(
                 if (refinedPositions.has(i) || uniqueCandidates.has(i)) continue;
                 refinedPositions.add(i);
 
-                const seg = mdN.slice(i, i + plN.length);
-                const score = bigramSimilarity(plN, seg);
+                const score = scoreAt(i);
                 if (score >= BIGRAM_THRESHOLD) {
                     const existing = uniqueCandidates.get(i);
                     if (!existing || score > existing) {
@@ -914,34 +866,7 @@ export function findAllOriginalRangesFromText(
             .slice(0, MAX_RESULTS);
 
         for (const { pos, score } of sortedCandidates) {
-            let nStart = pos;
-            let nEnd = pos + plN.length;
-
-            if (EXTEND_EOL) {
-                const nl = mdN.indexOf("\n", nEnd);
-                const hardCapEnd = Math.min(mdN.length, nEnd + EXTEND_MAX);
-                nEnd = nl === -1 ? hardCapEnd : Math.min(nl, hardCapEnd);
-
-                if (SNAP_BOL) {
-                    const scanStart = Math.max(0, nStart - SNAP_BACK);
-                    const local = mdN.slice(scanStart, nStart);
-                    const nlLocalIdx = local.lastIndexOf("\n");
-                    if (nlLocalIdx !== -1) {
-                        let s = scanStart + nlLocalIdx + 1;
-                        if (SNAP_TRIM) {
-                            while (s < nStart && (mdN[s] === " " || mdN[s] === "\t")) s++;
-                        }
-                        if (s < nEnd) nStart = s;
-                    }
-                }
-            }
-
-            const range = mapBack(nStart, nEnd, "bigram", score);
-
-            const hasOverlap = results.some((existing) => Math.abs(existing.start - range.start) < plN.length * 0.3);
-            if (!hasOverlap) {
-                results.push(addContext(range));
-            }
+            addApproximateMatch(pos, "bigram", score);
         }
     }
 
@@ -962,14 +887,14 @@ export function findAllOriginalRangesFromText(
 export function findAllOriginalRangesFromHtml(
     originalMd: string,
     block: HTMLElement,
-    opts: FindRangeOptions = {},
+    mode: MatchingMode = "edit",
 ): RangeResultWithContext[] {
     const plain = blockText(block, "ruby", (ruby) => {
         const base = blockText(ruby, "rt, rp");
         const reading = ruby.querySelector("rt")?.textContent;
         return reading ? `${base}(${reading})` : base;
     });
-    return findAllOriginalRangesFromText(originalMd, plain, opts);
+    return findAllOriginalRangesFromText(originalMd, plain, mode);
 }
 
 export function replaceRange(original: string, range: RangeResult, newText: string): string {

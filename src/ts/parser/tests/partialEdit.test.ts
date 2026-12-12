@@ -55,9 +55,9 @@ describe("findAllOriginalRangesFromText occurrences", () => {
         expect(serialize).not.toHaveBeenCalled();
     });
 
-    it("caps the answer at maxResults from the start of the line", () => {
+    it("caps the answer at ten occurrences from the start of the line", () => {
         const original = Array.from({ length: 12 }, (_, i) => `w${i} apple`).join(" ");
-        const matches = findAllOriginalRangesFromText(original, "apple", { maxResults: 10 });
+        const matches = findAllOriginalRangesFromText(original, "apple");
         expect(matches).toHaveLength(10);
         expect(matches.map((match) => match.start)).toEqual(
             [...matches.map((match) => match.start)].sort((a, b) => a - b),
@@ -217,5 +217,41 @@ describe("findAllOriginalRangesFromText anchor pairing and fuzzy cutoff", () => 
         expect(unmatched.length).toBeGreaterThanOrEqual(200);
         expect(unmatched.length).toBeLessThanOrEqual(240);
         expect(findAllOriginalRangesFromText(original, unmatched)).toEqual([]);
+    });
+});
+
+describe("partial edit fallback bounds", () => {
+    it("accepts distance 20 and leaves distance 21 to the bigram fallback", () => {
+        const selection = "x".repeat(21) + "a".repeat(199);
+        const source = (distance: number) => "b".repeat(distance) + selection.slice(distance);
+        expect(findAllOriginalRangesFromText(source(20), selection)).toMatchObject([
+            { start: 0, end: 220, method: "fuzzy", confidence: 1 - 20 / 33 },
+        ]);
+        expect(findAllOriginalRangesFromText(source(21), selection)).toMatchObject([
+            { start: 0, end: 220, method: "bigram" },
+        ]);
+    });
+
+    it("refines a bigram window at 2,000 characters and limits only the fallback beyond it", () => {
+        const selection = "x" + "a".repeat(1999);
+        const source = ".".repeat(31) + "b" + selection.slice(1) + ".";
+        expect(findAllOriginalRangesFromText(source, selection)).toMatchObject([
+            { start: 31, end: 2031, method: "bigram", confidence: 0.4 * (1999 / 2000) + 0.6 * (1998 / 1999) },
+        ]);
+        expect(findAllOriginalRangesFromText(source + "a", selection + "a")).toEqual([]);
+        expect(findAllOriginalRangesFromText(selection + "a", selection + "a")).toMatchObject([
+            { start: 0, end: 2001, method: "exact" },
+        ]);
+    });
+
+    it("snaps fuzzy deletions back to the first marker and extends them to the line end", () => {
+        const source = "first\n  *Xbcdefghijklmnopq* rest\nend";
+        const selection = "abcdefghijklmnopq";
+        expect(findAllOriginalRangesFromText(source, selection)).toMatchObject([
+            { start: 9, end: 26, method: "fuzzy", confidence: 0.8 },
+        ]);
+        expect(findAllOriginalRangesFromText(source, selection, "delete")).toMatchObject([
+            { start: 8, end: 32, method: "fuzzy+eol+snap", confidence: 0.8 },
+        ]);
     });
 });
