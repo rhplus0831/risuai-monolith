@@ -199,10 +199,9 @@ it("keeps a multi-reply turn and its variables intact while admission is pending
     expect(releaseUnload).not.toHaveBeenCalled();
     const { GenerationCreateError } = await import("src/ts/network/generationJobs");
     fail(new GenerationCreateError(new Error("refused before dispatch"), false));
-    await until(() => findChat(ref)!.message.at(-1)?.chatId === "reply-b");
+    await until(() => releaseUnload.mock.calls.length > 0);
     expect(findChat(ref)!.message.slice(1)).toEqual(replies);
     expect(findChat(ref)!.scriptstate).toEqual({ $counter: "2", $edited: "by hand" });
-    await until(() => releaseUnload.mock.calls.length > 0);
     expect(holdUnload).toHaveBeenCalledTimes(1);
 });
 
