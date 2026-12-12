@@ -91,8 +91,9 @@ Pages live in `src/lib/Setting/Pages/`.
   [Composer and drafts](chat-pipeline.md#composer-and-drafts).
 - Advanced › Requests & tools registers `DiagnosticsPanel`, `BrowserLogPanel`, and `TrafficPanel` as searchable custom
   items in `src/ts/setting/advancedSettingsData.ts`. See [browser diagnostics](diagnostics.md#browser).
-- `DeviceLinkSettings`: `Device/DeviceNameInput.svelte` edits `clientName`. `Device/RemoteHostControls.svelte` selects
-  the host by name, requests a host reload, and sets the browser's local fallback preference.
+- `DeviceLinkSettings` publishes a device name after 300 ms of quiet or on change, page hide or unmount.
+  `Device/DeviceNameInput.svelte` follows newer `clientName` values from other tabs. `Device/RemoteHostControls.svelte`
+  selects the host by name, requests a host reload, and sets the browser's local fallback preference.
   `Device/HostModeButton.svelte` enters the host lock screen and `Device/HandoffToggles.svelte` edits handoff
   preferences. See [State](#state).
 - Display's Notifications section holds `display.notification` (`NotificationToggle`) and then
@@ -112,8 +113,9 @@ Pages live in `src/lib/Setting/Pages/`.
   the streaming controls shared with Connections.
 - `MemorySettings` combines handwritten memory providers, presets, embedding model and `supaMemoryKey` controls with
   `memorySettingsData.ts`. Its module header describes the Legacy selector and always-available HypaV3 and Structured
-  Memory blocks. The HypaV3 ratio estimate counts zero template tokens for a missing or null template. Search's
-  `supaMemoryBranch` mirrors the SupaMemory branch.
+  Memory blocks. The HypaV3 ratio estimate counts zero template tokens for a missing or null template. During a stream
+  it samples CBS without tracking the changing message and recounts when the stream ends. Search's `supaMemoryBranch`
+  mirrors the SupaMemory branch.
 - The Structured Memory Display block in `MemorySettings.svelte` edits `eventsPerGroup`, `threadReminderTurns`, and
   `chapterAuto` on the same memory preset as the budget controls. Follow the
   [writer guide](structured-memory/writer.md#state) for their runtime effects and limits.
@@ -391,8 +393,7 @@ Pages live in `src/lib/Setting/Pages/`.
 - `src/ts/setting/settingsPageSections.test.ts` `PAGES`: the sectioned-page inventory that the placement check runs
   over.
 - `src/lang/triggerDescPlaceholders.test.ts` checks placeholder parity for `TriggerV2List`.
-- Not tested: `MemorySettings.svelte` `estimateMaxMemoryRatio` recomputing after the effective max context changes while
-  mounted; `MemorySettings.maxMemoryEstimate.test.ts` checks initial estimates only.
+- `MemorySettings.maxMemoryEstimate.test.ts` checks initial estimates, streaming replies and max context edits.
 
 ## Known Hazards
 

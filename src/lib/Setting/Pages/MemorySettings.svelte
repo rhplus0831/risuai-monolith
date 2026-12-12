@@ -1,7 +1,7 @@
 <script lang="ts">
     import { chatHypaV3Preset, chatMemoryProfileId, legacyMemoryAlgorithm } from "../../../../shared/chatMemory.ts";
     import { chatMemorySettings, setChatMemoryPreset } from "src/ts/storage/chatMemory.svelte";
-    import { chatEntry, currentChatRef, type ChatRef } from "src/ts/storage/chatStore.svelte";
+    import { chatEntry, currentChatRef, streamingEntry, type ChatRef } from "src/ts/storage/chatStore.svelte";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     // This page shows what the open chat runs with, so it reads the active family on purpose.
     import { activeMainProfile, settings, activePreset } from "src/ts/storage/settingsViews.svelte";
@@ -23,7 +23,7 @@
     import { scrollToCredential, takeCredentialRequest } from "src/ts/setting/credentialLinks";
     import { tokenizePreset } from "src/ts/process/prompt";
     import { getModelInfoForMode, LLMFormat } from "src/ts/model/modellist";
-    import { getCharToken } from "src/ts/tokenizer";
+    import { getCharToken, tokenScopeKey } from "src/ts/tokenizer";
     import { PlusIcon, PencilIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon } from "@lucide/svelte";
     import { alertError, alertInput, alertConfirm, alertNormal } from "src/ts/alert";
     import { createHypaV3Preset } from "src/ts/process/memory/hypav3";
@@ -173,13 +173,28 @@
     );
     const hypaMaxContextUsable = $derived(Number.isFinite(hypaMaxContext) && hypaMaxContext > 0);
 
+    const activeStream = $derived(streamingEntry(openChatRef));
+
+    function estimateTemplateTokens() {
+        const template = activePreset.promptTemplate ?? [];
+        // Idle estimates track CBS normally. Starting a stream alone need not recount static text.
+        if (!untrack(() => activeStream)) return tokenizePreset(template);
+
+        // Track the end of this stream, template edits and tokenizer changes. Sample CBS once
+        // without subscribing to every streamed change to e.g. {{lastmessage}}.
+        void activeStream;
+        void tokenScopeKey();
+        const items = $state.snapshot(template);
+        return untrack(() => tokenizePreset(items));
+    }
+
     /**
      * The room the max context leaves for the memory once the prompt template, the character, its lore
      * budget, and three replies are taken out, as a ratio of the max context.
      */
     async function estimateMaxMemoryRatio(): Promise<number> {
         const maxContext = hypaMaxContext;
-        const promptTemplateToken = await tokenizePreset(activePreset.promptTemplate ?? []);
+        const promptTemplateToken = await estimateTemplateTokens();
         const char = currentCharacter;
         const charToken = char ? await getCharToken(char) : { persistant: 0, dynamic: 0 };
         const maxLoreToken = char?.loreSettings?.tokenBudget ?? settings.providers.loreBookToken;

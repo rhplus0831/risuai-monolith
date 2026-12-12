@@ -18,9 +18,15 @@ vi.mock("src/ts/tokenizer", async (importOriginal) => ({
 
 import { language } from "src/lang";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
-import { activePreset } from "src/ts/storage/settingsViews.svelte";
+import {
+    applyServerGeneration,
+    endServerJob,
+    initializeChats,
+    setStreamingState,
+} from "src/ts/storage/chatStore.svelte";
+import { activeMainProfile, activePreset } from "src/ts/storage/settingsViews.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
-import { getCharToken } from "src/ts/tokenizer";
+import { getCharToken, tokenCountInput, tokenizeAccurate } from "src/ts/tokenizer";
 import MemorySettings from "./MemorySettings.svelte";
 
 const mounted: ReturnType<typeof mount>[] = [];
@@ -100,6 +106,73 @@ describe("the HypaV3 max memory estimate", () => {
         expect(getCharToken).not.toHaveBeenCalled();
     });
 
+    it("refreshes a last-message estimate after streaming and when the context changes", async () => {
+        const ref = { chaId: "stream", chatId: "chat" };
+        const message = [{ role: "char", chatId: "reply", data: "" }];
+        const target = render(
+            [
+                {
+                    chaId: ref.chaId,
+                    type: "character",
+                    name: "C",
+                    chatPage: 0,
+                    chats: [{ id: ref.chatId, name: "K", note: "", localLore: [], message }],
+                },
+            ],
+            { promptTemplate: [{ type: "plain", type2: "normal", role: "system", text: "{{lastmessage}}" }] },
+        );
+        initializeChats();
+        selectCharacter(ref.chaId);
+        const counted: string[] = [];
+        vi.mocked(tokenizeAccurate).mockImplementation(async (text) => {
+            const input = tokenCountInput(text);
+            if ("error" in input) throw input.error;
+            counted.push(input.expanded);
+            return input.expanded.length * 10;
+        });
+        const stream = (seq: number) =>
+            applyServerGeneration(ref, {
+                jobId: "job",
+                messageId: "reply",
+                generationId: "generation",
+                text: "x".repeat(seq),
+                seq,
+            });
+        try {
+            stream(1);
+            open(target);
+            expect(await estimate(target)).toBe("0.64");
+            for (let seq = 2; seq <= 5; seq++) {
+                stream(seq);
+                vi.advanceTimersToNextFrame();
+                flushSync();
+                await vi.advanceTimersByTimeAsync(0);
+            }
+            endServerJob("job");
+            flushSync();
+            expect(await estimate(target)).toBe("0.6");
+            expect(counted).toEqual(["x", "xxxxx"]);
+            expect(getCharToken).toHaveBeenCalledTimes(2);
+
+            activeMainProfile.maxContext = 2000;
+            flushSync();
+            expect(await estimate(target)).toBe("0.8");
+
+            // A template edit must still invalidate the estimate during another stream.
+            setStreamingState(ref, { messageId: "reply", mode: "off" });
+            flushSync();
+            await estimate(target);
+            const item = activePreset.promptTemplate[0];
+            if (item.type === "plain") item.text = "new";
+            flushSync();
+            expect(await estimate(target)).toBe("0.81");
+        } finally {
+            setStreamingState(ref, null);
+            endServerJob("job");
+            vi.mocked(tokenizeAccurate).mockReset();
+        }
+    });
+
     it("counts the selected character's tokens within its lore budget", async () => {
         const target = render([
             {
@@ -111,11 +184,19 @@ describe("the HypaV3 max memory estimate", () => {
                 chats: [{ id: "k", name: "K", note: "", localLore: [], message: [] }],
             },
         ]);
+        initializeChats();
         selectCharacter("c");
         flushSync();
         open(target);
         // (1000 − (100 + 40 persistent + min(10 dynamic, 500 lore) + 300)) / 1000.
         expect(await estimate(target)).toBe("0.55");
+        const ref = { chaId: "c", chatId: "k" };
+        setStreamingState(ref, { messageId: "reply", mode: "off" });
+        flushSync();
+        await estimate(target);
+        setStreamingState(ref, null);
+        flushSync();
+        await estimate(target);
         expect(getCharToken).toHaveBeenCalledTimes(1);
         expect(vi.mocked(getCharToken).mock.calls[0][0]).toMatchObject({ chaId: "c" });
     });
