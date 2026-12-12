@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
+import { captureResumeListeners } from "./tests/eventSocket";
 
 // The liveness helpers of the feed and job sockets (`socketLiveness.ts`): `watchSocket` (the connect
 // timeout from the watch's start, the 15 s watchdog of an open socket's last frame while the page is
@@ -9,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } fr
 // callbacks is in `eventFeed.test.ts` and `generationJobs.test.ts`.
 
 let liveness: typeof import("./socketLiveness");
+let removeResumeListeners: () => void;
 let visibility: MockInstance<() => DocumentVisibilityState>;
 
 const show = (state: "visible" | "hidden") => {
@@ -26,9 +28,11 @@ beforeEach(async () => {
     vi.resetModules();
     visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     liveness = await import("./socketLiveness");
+    removeResumeListeners = captureResumeListeners();
 });
 
 afterEach(() => {
+    removeResumeListeners();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

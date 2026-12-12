@@ -1,7 +1,7 @@
 import { get } from "svelte/store";
 import { revisionDigest, type ResourceRevisionListing } from "../../../shared/resources.ts";
 import { ResourceEpochMismatchError } from "../storage/resourceClient";
-import { FakeSocket } from "./tests/eventSocket";
+import { captureResumeListeners, FakeSocket } from "./tests/eventSocket";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 // The client of the live-update socket (`eventFeed.ts`): a freshly signed JWT on every connection
@@ -79,6 +79,7 @@ vi.mock("../plugins/plugins.svelte", async () =>
 const listing = { epoch: "E1", resources: [], chats: [], chatOrders: [] };
 const change = { resources: [{ kind: "ui", id: "main", revision: "E1:1:2" }], chats: [], chatOrders: [] };
 let feed: typeof import("./eventFeed");
+let removeResumeListeners: () => void;
 let remoteHost: typeof import("./remoteHost");
 
 beforeEach(async () => {
@@ -97,10 +98,12 @@ beforeEach(async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     feed = await import("./eventFeed");
     remoteHost = await import("./remoteHost");
+    removeResumeListeners = captureResumeListeners();
 });
 
 afterEach(() => {
     feed.stopEventFeed();
+    removeResumeListeners();
     remoteHost.hostMode.set(false);
     localStorage.removeItem("risu-remote-host");
     vi.clearAllTimers();
@@ -171,16 +174,8 @@ describe("generation progress on the live feed", () => {
 });
 
 describe("the live-update socket client", () => {
-    it("reports the live feed current only after hello reconciliation finishes", async () => {
+    it("trusts a reconciled feed until 45 seconds of silence, even before the watchdog runs", async () => {
         vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-        // The existing socket double delivers events; supply the browser's readyState as well.
-        vi.stubGlobal(
-            "WebSocket",
-            class extends FakeSocket {
-                static OPEN = 1;
-                readyState = 1;
-            },
-        );
         let finish!: (value: ResourceRevisionListing) => void;
         mocks.listRevisions.mockReturnValueOnce(new Promise<ResourceRevisionListing>((resolve) => (finish = resolve)));
         const ws = await started();
@@ -193,6 +188,15 @@ describe("the live-update socket client", () => {
         finish(listing);
         await vi.advanceTimersByTimeAsync(0);
         expect(mocks.reconcileRemote).toHaveBeenCalledWith(listing);
+        expect(feed.liveFeedCurrent()).toBe(true);
+
+        // Jump the wall clock without running the watchdog that would replace this socket.
+        vi.setSystemTime(Date.now() + 44_999);
+        expect(feed.liveFeedCurrent()).toBe(true);
+        vi.setSystemTime(Date.now() + 1);
+        expect(ws.closed).toBe(false);
+        expect(feed.liveFeedCurrent()).toBe(false);
+        ws.frame({ type: "ping", ts: Date.now() });
         expect(feed.liveFeedCurrent()).toBe(true);
     });
 
@@ -1160,7 +1164,7 @@ describe("the connection's liveness and the resume reconnect", () => {
         expect(FakeSocket.instances).toHaveLength(4);
     });
 
-    it("keeps feedConnected and connectedClients across an immediate resumeReconnect replacement until hello or failure", async () => {
+    it("retains presence through a resume but trusts revisions only while visible and reconciled", async () => {
         const { connectedClients } = await import("./handoff");
         const desk = { clientId: "desk", name: "Desk", worker: false, host: true };
         const laptop = { clientId: "laptop", name: "Laptop", worker: true, host: true };
@@ -1171,11 +1175,18 @@ describe("the connection's liveness and the resume reconnect", () => {
         expect(get(feed.feedConnected)).toBe(true);
         expect(get(connectedClients)).toEqual([desk]);
 
-        // Returning after 30 s hidden replaces the socket immediately while keeping presence until the new hello.
+        // A brief absence suspends trust without prompting a reconnect.
         show("hidden");
-        await vi.advanceTimersByTimeAsync(30_000);
-        ws.silent = true;
+        expect(feed.liveFeedCurrent()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_000);
         show("visible");
+        expect(feed.liveFeedCurrent()).toBe(true);
+
+        // Resume keeps presence but suspends trust before the socket is replaced.
+        ws.silent = true;
+        window.dispatchEvent(new Event("online"));
+        expect(ws.closed).toBe(false);
+        expect(feed.liveFeedCurrent()).toBe(false);
         await vi.advanceTimersByTimeAsync(250);
         expect(FakeSocket.instances).toHaveLength(2);
         expect(ws.closed).toBe(true);
@@ -1186,7 +1197,9 @@ describe("the connection's liveness and the resume reconnect", () => {
         const second = FakeSocket.instances[1];
         second.open();
         second.frame({ type: "hello", epoch: "E1", clients: [laptop] });
+        expect(feed.liveFeedCurrent()).toBe(false);
         await vi.advanceTimersByTimeAsync(0);
+        expect(feed.liveFeedCurrent()).toBe(true);
         expect(get(feed.feedConnected)).toBe(true);
         expect(get(connectedClients)).toEqual([laptop]);
 
