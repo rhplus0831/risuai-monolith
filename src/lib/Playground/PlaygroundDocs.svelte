@@ -8,29 +8,34 @@
      * Mounted by `src/lib/Playground/PlaygroundMenu.svelte` for `PlaygroundStore` id 13.
      */
 
-    let doc: {
+    const doc: {
         name: string;
-        description: string;
+        html: string;
         alias: string[];
-    }[] = $state([]);
+    }[] = [];
     let searchTerm = $state("");
 
     registerCBS({
         ...defaultCBSRegisterArg,
-        registerFunction: (arg) => {
+        registerFunction: ({ name, description, alias }) => {
+            // Keep each sanitized description across filters while tracking Markdown settings.
+            const html = $derived(parseMarkdownSafe(description, { forbidTags: ["mark"] }));
             doc.push({
-                name: arg.name,
-                description: arg.description,
-                alias: arg.alias || [],
+                name,
+                alias,
+                get html() {
+                    return html;
+                },
             });
         },
     });
 
-    let searchedDoc = $derived(
+    const search = $derived(searchTerm.toLowerCase());
+    const searchedDoc = $derived(
         doc.filter((item) => {
             return (
-                item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                item.alias.some((alias) => alias.toLowerCase().includes(searchTerm.toLowerCase()))
+                item.name.toLowerCase().includes(search) ||
+                item.alias.some((alias) => alias.toLowerCase().includes(search))
             );
         }),
     );
@@ -43,16 +48,14 @@
     </div>
 
     <div class="grid gap-6">
-        {#each searchedDoc as item, index}
+        {#each searchedDoc as item (item)}
             <div class="rounded-lg border border-darkborderc p-6">
                 <div class="flex items-start justify-between mb-4">
                     <h3 class="text-xl font-semibold text-textcolor">{item.name}</h3>
                 </div>
 
                 <div class="text-textcolor2 mb-4 leading-relaxed">
-                    {@html parseMarkdownSafe(item.description, {
-                        forbidTags: ["mark"],
-                    })}
+                    {@html item.html}
                 </div>
 
                 {#if item.alias.length > 0}
@@ -67,7 +70,7 @@
         {/each}
     </div>
 
-    {#if !doc || doc.length === 0}
+    {#if doc.length === 0}
         <div class="text-center py-12">
             <div class="text-gray-400 text-6xl mb-4">📚</div>
             <h3 class="text-xl text-gray-600 mb-2">No documentation found</h3>

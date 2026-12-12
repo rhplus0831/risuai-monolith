@@ -2,6 +2,7 @@
     import type { AutomaticSpeechRecognitionPipeline } from "@huggingface/transformers";
     import { onDestroy } from "svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
+    import { initTransformers } from "src/ts/process/transformers";
     import { auxFetch } from "src/ts/network/auxFetch";
     import { language } from "src/lang";
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -424,6 +425,7 @@
     }
 
     async function transcribeLocally(run: SubtitleRun, file: File) {
+        await initTransformers();
         const { pipeline } = await import("@huggingface/transformers");
         if (!isRunActive(run)) return;
         const stats: Record<string, { name: string; status: string; file: string; progress?: number }> = {};

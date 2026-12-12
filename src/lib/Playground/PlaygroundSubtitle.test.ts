@@ -2,6 +2,7 @@
 
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { env } from "@huggingface/transformers";
 import { language } from "src/lang";
 import { alertSelect } from "src/ts/alert";
 import * as globalApi from "src/ts/globalApi.svelte";
@@ -32,6 +33,7 @@ vi.mock("src/ts/process/request/request", async (importOriginal) => ({
     requestChatData: deps.requestChatData,
 }));
 vi.mock("@huggingface/transformers", () => ({
+    env: { useCustomCache: false, customCache: null },
     pipeline: deps.pipeline,
 }));
 
@@ -311,6 +313,33 @@ describe("PlaygroundSubtitle", () => {
         await flush();
 
         expect(target.querySelector("pre")?.textContent).toContain("00:59:59.000 --> 01:00:04.000");
+    });
+
+    it("uses the same model file cache for Whisper before and after a local embedding", async () => {
+        const cachesUsed = new Set<typeof env.customCache>();
+        deps.pipeline.mockImplementation(async (task: string) => {
+            if (task === "feature-extraction") return async () => ({ data: Float32Array.of(1) });
+            cachesUsed.add(env.useCustomCache ? env.customCache : null);
+            return async () => ({ chunks: [{ timestamp: [0, 1], text: "Hi" }] });
+        });
+        mountSubtitle();
+        await selectMode("whisperLocal");
+        const transcribe = async () => {
+            deps.selectFileByDom.mockResolvedValueOnce([makeFile("clip.wav")]);
+            deps.requestChatData.mockResolvedValueOnce(streamingResponse(["```webvtt\nWEBVTT\nHi\n```"]).response);
+            clickButton(language.run);
+            await flush(30);
+            expect(deps.alertError).not.toHaveBeenCalled();
+        };
+        await transcribe();
+        clickButton(language.reset);
+        const { runEmbedding } = await import("src/ts/process/transformers");
+        await runEmbedding(["test"], "Xenova/all-MiniLM-L6-v2", "wasm");
+        await transcribe();
+        expect(cachesUsed.size).toBe(1);
+        expect(cachesUsed.has(env.customCache)).toBe(true);
+        expect(env.customCache).toBeTruthy();
+        expect(deps.requestChatData).toHaveBeenCalledTimes(2);
     });
 
     it("formats local Whisper seconds and fills missing ends before translation", async () => {

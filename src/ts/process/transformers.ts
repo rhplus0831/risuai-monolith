@@ -25,7 +25,7 @@ import type { OnnxModelFiles } from "../../../shared/settings.ts";
 type TextGenerationConfig = NonNullable<Parameters<TextGenerationPipeline["_call"]>[1]>;
 let tfLoaded = false;
 let tfMap: { [key: string]: string } = {};
-async function initTransformers() {
+export async function initTransformers() {
     if (tfLoaded) {
         return;
     }

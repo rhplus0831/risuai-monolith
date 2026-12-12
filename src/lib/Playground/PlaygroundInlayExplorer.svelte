@@ -4,18 +4,19 @@
 
     import { language } from "src/lang";
     import { alertConfirm } from "src/ts/alert";
-    import { getInlayAssetBlob, listInlayAssets, removeInlayAsset } from "src/ts/process/files/inlays";
+    import { getInlayAssetBlob, getInlayMedia, listInlayAssets, removeInlayAsset } from "src/ts/process/files/inlays";
     import type { InlayResource } from "../../../shared/resources.ts";
     import Button from "../UI/GUI/Button.svelte";
     import CheckInput from "../UI/GUI/CheckInput.svelte";
+    import LazyFileSrc from "../UI/GUI/LazyFileSrc.svelte";
 
     /**
      * Browses and deletes inlays through `src/ts/process/files/inlays.ts`.
-     * `listInlayAssets` reads server metadata without media bytes; image previews load
-     * when their card is shown, audio and video only when the card's Preview is clicked.
+     * `listInlayAssets` reads server metadata without media bytes. Image cards use
+     * the current asset key from `getInlayMedia` and hold a lazy thumbnail near the viewport.
+     * Audio and video load only on Preview. Deletion and destruction revoke their
+     * object URLs and keep pending loads from creating a new one.
      * Sizes use metadata `size`, falling back to text length and then zero.
-     * Deletion and destruction revoke cached preview URLs; pending loads create no
-     * URL after destruction or once deletion starts.
      * Mounted by `src/lib/Playground/PlaygroundMenu.svelte` for `PlaygroundStore` id 14.
      */
 
@@ -206,13 +207,17 @@
                 </div>
                 <div class="mb-3">
                     {#if asset.type === "image"}
-                        {#await getPreviewURL(id) then url}
-                            {#if url}
-                                <img
-                                    alt={asset.name}
-                                    class="w-full h-40 object-contain rounded bg-black/20"
-                                    src={url}
-                                />
+                        {#await getInlayMedia(id) then media}
+                            {#if media?.type === "image"}
+                                <LazyFileSrc path={media.asset} class="w-full h-40" thumbnailSize={256}>
+                                    {#snippet children(src)}
+                                        <img
+                                            alt={asset.name}
+                                            class="w-full h-full object-contain rounded bg-black/20"
+                                            {src}
+                                        />
+                                    {/snippet}
+                                </LazyFileSrc>
                             {/if}
                         {/await}
                     {:else if asset.type === "video" || asset.type === "audio"}

@@ -65,6 +65,10 @@ aux-model selector, and playground tools.
 `PlaygroundImageTrans` sends a newly picked image in auto mode, or the selected source pixels at their original
 dimensions in manual mode. Cancelling the picker preserves the current image and sends no request.
 
+`PlaygroundInlayExplorer` resolves the current image key through `getInlayMedia` and uses `LazyFileSrc` near the
+viewport. It requests a 256-pixel thumbnail in direct mode and holds the original in the
+[asset fallback](assets.md#asset-sources).
+
 ### Settings
 
 - `src/lib/Setting/Pages/Model/AuxModelSelectors.svelte`: the model preset's `seperateModelsForAxModels` toggle and the
@@ -131,10 +135,12 @@ dimensions in manual mode. Cancelling the picker preserves the current image and
   `generateAIImageForProvider` and the [network wrappers](network-jobs.md).
 - VITS model import uses `registerOnnxModel` in `src/ts/process/transformers.ts` and the
   [asset queue](assets.md#asset-queues). See `MAX_ONNX_MEMBER_BYTES` for the batch framing allowance.
-- In `PlaygroundSubtitle.svelte`, `transcribeLocally` decodes the original file to 16 kHz mono PCM and lets Transformers
-  merge overlapping Whisper windows. The picker lists only codes accepted by Whisper and defaults to English. Only the
-  OpenAI video path re-encodes audio as MP3. `runWhisperMode` passes the decoded buffer's sample rate to the encoder so
-  the audio stays in sync with the original video. A failed Whisper HTTP response stops the run before translation.
+- In `PlaygroundSubtitle.svelte`, `transcribeLocally` calls `initTransformers` before loading Whisper so it uses the
+  same [model cache](embeddings.md#state) as local embeddings. It decodes the original file to 16 kHz mono PCM and lets
+  Transformers merge overlapping Whisper windows. The picker lists only codes accepted by Whisper and defaults to
+  English. Only the OpenAI video path re-encodes audio as MP3. `runWhisperMode` passes the decoded buffer's sample rate
+  to the encoder so the audio stays in sync with the original video. A failed Whisper HTTP response stops the run before
+  translation.
 - `makeWebVtt` formats local Whisper cues before translation and LLM cues before preview. A missing end uses the next
   start or media duration. Without a finite duration, the final LLM cue lasts five seconds.
 
@@ -207,11 +213,12 @@ Runner, slow-test, and timing rules belong to [test-harness](test-harness.md). T
 - `ttsPlayback.test.ts` substitutes provider requests and browser audio so tests can control playback and Stop.
 - `imageDelivery.test.ts` replaces provider requests and prompt generation and controls image loading.
 - `auxFetchJson` abort: [network tests](network-jobs.md#tests).
-- Playground: `pnpm --silent test:agent src/lib/Playground` (single and bulk translation direction, inlay explorer
-  previews, Whisper windowing and errors, MP3 headers, subtitle preview, downloads, cleanup and abort).
+- Playground: `pnpm --silent test:agent src/lib/Playground` (CBS docs search, single and bulk translation direction,
+  inlay explorer previews, Whisper cache selection, windowing and errors, MP3 headers, subtitle preview, downloads,
+  cleanup and abort).
 - Not tested: full provider request-body coverage, real audio decoding, Stop-menu visibility, and interactions in this
-  guide's playground tools beyond image-preview retry, inlay preview and deletion, and the translation and subtitle
-  paths above.
+  guide's playground tools beyond CBS docs search, image-preview retry, inlay preview and deletion, and the translation
+  and subtitle paths above.
 
 ## Known Hazards
 
