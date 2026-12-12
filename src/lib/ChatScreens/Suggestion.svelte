@@ -352,6 +352,8 @@
                 {
                     formated: promptbody,
                     bias: {},
+                    tools: [],
+                    allowConfiguredTools: true,
                     currentChar: requestChar as ClientCharacter,
                     chatRef: requestChatRef,
                     chatOwner: owner,

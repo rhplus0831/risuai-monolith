@@ -1266,6 +1266,8 @@ async function translateLLM(
                     {
                         formated: messages,
                         bias: {},
+                        // An HTML export pins tool callbacks to the exported chat.
+                        ...("chatRef" in context.requestIds ? {} : { tools: [], allowConfiguredTools: true }),
                         useStreaming: false,
                         noMultiGen: true,
                         maxTokens: maxResponse,

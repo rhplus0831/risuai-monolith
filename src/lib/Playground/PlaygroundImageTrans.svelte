@@ -195,6 +195,8 @@
                         },
                     ],
                     bias: {},
+                    tools: [],
+                    allowConfiguredTools: true,
                     schema: JSON.stringify(schema),
                 },
                 "translate",

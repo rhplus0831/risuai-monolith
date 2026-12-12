@@ -81,6 +81,8 @@ export async function stableDiff(
                 temperature: 0.2,
                 maxTokens: 300,
                 bias: {},
+                tools: [],
+                allowConfiguredTools: true,
                 useStreaming: false,
                 noMultiGen: true,
                 chatRef: target.chatRef ?? null,

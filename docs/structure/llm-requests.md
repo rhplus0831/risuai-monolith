@@ -219,7 +219,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   stream, the tab aborts pending tool work, including any child request still running after a callback timeout.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An
   explicit `tools: []` also leaves out the configured Responses web search; an omitted or automatically listed empty set
-  keeps it (`allowConfiguredTools`).
+  keeps it (`allowConfiguredTools`). Suggestions, translations outside HTML export, HypaV3 modal summaries, image
+  prompts and playground requests skip MCP discovery with an empty list and keep configured tools explicitly.
 - The server's `requestChatDataMain` sets `saveSignatures` only in `model` mode when the provider setting is on. The
   Gemini adapter stores signatures in inlays and marks them in reply text. The marker renders as nothing
   ([rendering](cbs-rendering/display.md#inlays)). Assembly passes the raw JSON inlay back as a `signature` multimodal.

@@ -334,6 +334,28 @@ afterEach(() => {
 });
 
 describe("the request body", () => {
+    it("summarizes without discovering or posting the chat's MCP schemas, retaining configured provider tools", async () => {
+        const { createHypaV3Preset, summarizeWithSettings } = await import("../../memory/hypav3");
+        const chatRef = { chaId: "char-9", chatId: "chat-9" };
+        stubs.getTools.mockResolvedValue([
+            { name: "lookup", description: "Find a record", inputSchema: { type: "object" }, mcpURL: "plugin:catalog" },
+        ]);
+        const summary = await summarizeWithSettings(
+            baseArg().formated,
+            false,
+            { chatRef },
+            createHypaV3Preset().settings,
+            "profile-preset-1",
+        );
+        expect(summary).toBe("ok");
+        const { arg, tools } = postedBody();
+        expect({ discoveries: stubs.getTools.mock.calls.length, schemas: tools.length }).toEqual({
+            discoveries: 0,
+            schemas: 0,
+        });
+        expect(arg).toMatchObject({ chatRef, allowConfiguredTools: true });
+    });
+
     it("fills an optional MCP description for the server without changing the discovered tool", async () => {
         // Remote discovery can omit the description even though the internal tool type requires it.
         const tool = { name: "lookup", inputSchema: { type: "object" }, mcpURL: "plugin:catalog" };

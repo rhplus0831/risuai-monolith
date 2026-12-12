@@ -482,7 +482,12 @@ describe("the LLM translation", () => {
                 messages: [{ role: "system", content: "Polish DRAFT (draft DRAFT; note formal)" }],
             },
         ]);
-        expect(request.requestChatData.mock.calls[0][0]).toMatchObject({ useStreaming: false, noMultiGen: true });
+        expect(request.requestChatData.mock.calls[0][0]).toMatchObject({
+            useStreaming: false,
+            noMultiGen: true,
+            tools: [],
+            allowConfiguredTools: true,
+        });
         expect(alerts.alertError).not.toHaveBeenCalled();
 
         // The note is part of the key: the entry is not the one `translateHTML` would read without it.

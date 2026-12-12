@@ -94,6 +94,8 @@ export async function summarizeWithSettings(
             {
                 formated,
                 bias: {},
+                tools: [],
+                allowConfiguredTools: true,
                 useStreaming: false,
                 noMultiGen: true,
                 ...(context?.chatRef ? { chatRef: context.chatRef } : {}),
