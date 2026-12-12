@@ -40,9 +40,9 @@
   path. A fully held, current page skips the flush. Otherwise the tab flushes queued saves before reading detached
   bodies. Failed saves or detached reads fall back to loading while save admission still holds.
 - A chat the tab holds only as a window (`chatWindow`) is loaded whole into the tab before any copy, inside and outside
-  hooks (`chatsLoaded`, `ensureChatLoaded`), so plugin copies always carry the whole history. A job's chat is loaded
-  whole while a plugin could run during the job. See [selection](chat-store.md#selection) for windows and
-  `loadJobTarget`.
+  hooks (`chatsLoaded`, `ensureChatLoaded`). Assembly rechecks for windows opened during a detached read or projection
+  refresh, including windows missing only metadata. A job's chat is loaded whole while a plugin could run during the
+  job. See [selection](chat-store.md#selection) for windows and `loadJobTarget`.
 - A full `getDatabase` read captures character ids at entry. See `buildDatabaseSubset` for membership and
   `characterOrder` filtering.
 - Full character and chat copies carry a `__risuReadToken` from `rememberCharacterReads` or `rememberChatRead`. This

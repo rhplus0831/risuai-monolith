@@ -1789,14 +1789,15 @@ async function withHeldChatPage<T>(
             throw new PluginTargetGoneError("character");
         }
     };
+    const needsLoad = (ref: ChatRef) => !findChat(ref) || !!chatWindow(ref);
     for (let attempt = 0; attempt < PAGE_ASSEMBLY_ATTEMPTS; attempt++) {
         checkOwner();
         const selected = page();
         const refs = selected.map(({ id }) => ({ chaId, chatId: id }));
-        if (!load && refs.some((ref) => !findChat(ref) || chatWindow(ref) || isChatBehind(ref))) return undefined;
+        if (!load && refs.some((ref) => needsLoad(ref) || isChatBehind(ref))) return undefined;
         const releases = refs.map(pinChat);
         try {
-            const missing = refs.filter((ref) => !findChat(ref) || chatWindow(ref));
+            const missing = refs.filter(needsLoad);
             for (let start = 0; start < missing.length; start += PAGE_LOAD_CONCURRENCY) {
                 // Settle the group before releasing any pins, including when one load rejects.
                 const results = await Promise.allSettled(
@@ -1808,10 +1809,10 @@ async function withHeldChatPage<T>(
                 if (!sameChatMembers(selected, page())) break;
             }
             checkOwner();
-            if (!sameChatMembers(selected, page()) || refs.some((ref) => !findChat(ref))) continue;
+            if (!sameChatMembers(selected, page()) || refs.some(needsLoad)) continue;
             await refreshChatProjections(chatsOfRead([chaId], about, () => selected));
             checkOwner();
-            if (!sameChatMembers(selected, page()) || refs.some((ref) => !findChat(ref))) continue;
+            if (!sameChatMembers(selected, page()) || refs.some(needsLoad)) continue;
             if (!load && refs.some(isChatBehind)) return undefined;
             return { value: run() };
         } finally {
@@ -2177,7 +2178,11 @@ async function withDetachedDatabaseChats<T>(
                         detached.set(chaId, copies);
                         for (const { id } of selected) {
                             const ref = { chaId, chatId: id };
-                            if (findChat(ref)) continue;
+                            if (findChat(ref)) {
+                                // Opening a chat during a detached read can install only its tail.
+                                if (chatWindow(ref)) loadRefs.push(ref);
+                                continue;
+                            }
                             const read = reads.get(chaId)?.get(id);
                             const entry = chatEntry(ref);
                             const structured =

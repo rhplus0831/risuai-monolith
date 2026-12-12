@@ -87,12 +87,12 @@ function deferred() {
     return { promise, resolve };
 }
 
-function holdNextDetachedRead(fake: StoreBackedServer) {
+function holdNextRead(fake: StoreBackedServer, target = readPath) {
     const entered = deferred();
     const release = deferred();
     boundary.fetch = async (path, init) => {
         const response = await fake.fetch(path, init);
-        if (path === readPath) {
+        if (path === target) {
             boundary.fetch = fake.fetch;
             entered.resolve();
             await release.promise;
@@ -763,12 +763,58 @@ it("settles queued writes before detached reads and includes loaded edits made w
     expect(b.chat.findChat(other)).toBeUndefined();
 });
 
+it.each(["getDatabase", "getChats"])(
+    "%s copies a chat opened as a window during a detached read in full",
+    async (method) => {
+        const stored = chatData("held");
+        stored.message = Array.from({ length: 35 }, (_, i) => ({ chatId: "m" + i, role: "user", data: "Row " + i }));
+        stored.memos = { memo: { text: "Remember", createdAt: 1, updatedAt: 1 } };
+        stored.oocLog = { q: { id: "q", segment: "s", anchorMessageId: null, question: "When?", time: 1 } };
+        const b = await boot(await fixture({ c: [stored, chatData("other")] }));
+        const { entered, release } = holdNextRead(b.fake);
+        const pending = method === "getDatabase" ? b.api.getDatabase(["characters"]) : b.api.getChats("c");
+        try {
+            await entered.promise;
+            await b.chat.ensureChatWindowLoaded(held);
+            expect(b.chat.chatWindow(held)?.hasOlder).toBe(true);
+            expect(b.chat.findChat(held)?.memos).toBeUndefined();
+        } finally {
+            release.resolve();
+        }
+        const got = await pending;
+        const chats: Chat[] = method === "getDatabase" ? returnedCharacter(got, "c").chats : got.chats;
+        expectReadTokens({ chats });
+        expect(chats[0].message).toHaveLength(stored.message.length);
+        expect(chats[0]).toMatchObject(stored);
+        expect(b.chat.findChat(other)).toBeUndefined();
+    },
+);
+
+it("getChats rechecks that the held page is complete after refreshing its memory", async () => {
+    const stored = chatData("held");
+    stored.message.push({ chatId: "reply", role: "char", data: "Last reply" });
+    const b = await boot(await structuredFixture([stored]));
+    await b.chat.ensureChatLoaded(held);
+    const { entered, release } = holdNextRead(b.fake, revisionPath);
+    const pending = b.api.getChats("c");
+    try {
+        await entered.promise;
+        expect(await b.chat.loadChatWindow(held, { limit: 1 })).toBe(true);
+        expect(b.chat.chatWindow(held)?.hasOlder).toBe(true);
+    } finally {
+        release.resolve();
+    }
+    const got = await pending;
+    expect(got.chats[0].message).toEqual(stored.message);
+    expectReadTokens(got);
+});
+
 it("reads a consistent character list when a character with a cold chat syncs during a full read", async () => {
     const b = await boot(await fixture({ c: [chatData("held")] }));
     const { applyRawCharacter } = await import("src/ts/storage/records.svelte");
     const cold = ref("newcomer", "cold");
     const newcomer = { chaId: cold.chaId, type: "character", name: "Newcomer" };
-    const { entered, release } = holdNextDetachedRead(b.fake);
+    const { entered, release } = holdNextRead(b.fake);
     const reading = b.api.getDatabase(["characters"]);
     await entered.promise;
 
@@ -793,7 +839,7 @@ it("rejects a detached database answer across a restore halt and later database 
     const notice = deferred();
     vi.mocked(alertTerminal).mockImplementationOnce(() => notice.promise);
     // Capture an old-epoch success before the halt, then delay only its delivery.
-    const { entered, release } = holdNextDetachedRead(b.fake);
+    const { entered, release } = holdNextRead(b.fake);
     const reading = b.api.getDatabase(["characters"]);
     const rejected = expect(reading).rejects.toThrow(/restored/);
     try {
