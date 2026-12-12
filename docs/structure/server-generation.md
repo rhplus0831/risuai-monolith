@@ -270,8 +270,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 
 ### Job chat and barriers
 
-- Admission seeds `sentChat` and `workingChat` from the checked revision. The store's `committed` hook advances
-  `workingChat`; `jobChatEvent` falls back to a stored read when that baseline cannot answer.
+- Admission seeds `sentChat` and `workingChat` at the checked revision, reusing row JSON from `readChatSource`.
+  `committed` advances `workingChat`. `jobChatEvent` rereads the chat as needed.
 - A socket negotiates its chat view at upgrade, and a `resync` naming one replaces it (`parseChatView`, `socketViews`):
   `chatView=full` or none takes the job chat whole, `chatView=tail` only as `chatWindow` events. An unknown view at
   upgrade is legacy and in a `resync` keeps the view; an invalid `tailFromMessageId` or unknown `omitMeta` field is

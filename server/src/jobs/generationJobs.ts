@@ -711,11 +711,12 @@ function chatMeta(data: Chat): Record<string, unknown> {
 }
 
 /**
- * The baseline of a chat read at `revision`. A message without an id is still listed in `ids`
- * (as `undefined`), so `diffChat` gives up on the copy. Missing or repeated ids disable the index.
+ * The baseline of a chat read at `revision`. Takes ownership of the message JSON captured by
+ * `readChatSource`, if supplied. A missing id stays in `ids` as `undefined`, so `diffChat` gives
+ * up on the copy. Missing or repeated ids disable the index.
  */
-export function chatBaseline(revision: string, data: Chat): ChatBaseline {
-    const root = new Map<string, string>();
+export function chatBaseline(revision: string, data: Chat, messageTexts?: Map<string, string>): ChatBaseline {
+    const root = messageTexts ?? new Map<string, string>();
     let positions: Map<string, number> | null = new Map();
     const ids: string[] = [];
     for (const message of data.message ?? []) {
@@ -725,7 +726,7 @@ export function chatBaseline(revision: string, data: Chat): ChatBaseline {
         }
         positions?.set(id, ids.length);
         ids.push(id);
-        root.set(id, JSON.stringify(message));
+        if (!messageTexts) root.set(id, JSON.stringify(message));
     }
     return {
         revision,
@@ -1644,13 +1645,18 @@ export function createGenerationJobs(options: {
     }
 
     /** The chat as stored now, or null (gone, another epoch, or the store closed during shutdown). */
-    function readChat(job: Job, characterId: string, id: string): { revision: string; data: Chat } | null {
+    function readChat(
+        job: Job,
+        characterId: string,
+        id: string,
+        messageTexts?: Map<string, string>,
+    ): { revision: string; data: Chat } | null {
         try {
             if (store.epoch() !== job.epoch) {
                 return null;
             }
-            const chat = store.readRefs([], { chats: [{ characterId, id }] }).chats[0];
-            return chat && chat.revision !== null ? { revision: chat.revision, data: chat.data as Chat } : null;
+            const chat = store.readChatSource(characterId, id, messageTexts);
+            return chat.revision !== null ? chat : null;
         } catch {
             // The store closed during shutdown: nothing more to hydrate.
             return null;
@@ -1762,11 +1768,12 @@ export function createGenerationJobs(options: {
                 return { ...chatPatchEvent(job, base, working.revision, diff), baseline: working };
             }
         }
-        const chat = readChat(job, characterId, chatId);
+        const messageTexts = new Map<string, string>();
+        const chat = readChat(job, characterId, chatId, messageTexts);
         if (!chat) {
             return null;
         }
-        const baseline = chatBaseline(chat.revision, chat.data);
+        const baseline = chatBaseline(chat.revision, chat.data, messageTexts);
         if (!job.ended) {
             job.workingChat = baseline;
         }
@@ -2202,6 +2209,8 @@ export function createGenerationJobs(options: {
 
     function sendChat(job: Job) {
         const sockets = allSockets(job).filter((ws) => ws.readyState === ws.OPEN);
+        // A terminal broadcast has no receipt and discards both baselines. Any later attach reads a snapshot.
+        if (job.ended && sockets.length === 0) return;
         const { characterId, chatId } = job.context;
         const revision = readChatRevision(job, characterId, chatId);
         const streaming = JSON.stringify(streamingIn(job, characterId, chatId));
@@ -3034,10 +3043,11 @@ export function createGenerationJobs(options: {
         const startedAt = clock();
         // The chat at the revision the owner named (checked above): the first patch's base, and
         // the state the job's own writes advance from.
-        const admittedSource = store.readChatSource(characterId, chatId);
+        const messageTexts = new Map<string, string>();
+        const admittedSource = store.readChatSource(characterId, chatId, messageTexts);
         const admitted =
             admittedSource.revision !== null && admittedSource.data
-                ? chatBaseline(admittedSource.revision, admittedSource.data as Chat)
+                ? chatBaseline(admittedSource.revision, admittedSource.data, messageTexts)
                 : null;
         const job: Job = {
             admission: { epoch: store.epoch(), chat: admittedSource, records: [ownerRecord, ...binding.records] },

@@ -1747,8 +1747,12 @@ const MAX_REROLL_ROLLBACK_BYTES = 64 * 1024 * 1024;
 const MAX_REROLL_ROLLBACK_TOTAL_BYTES = 256 * 1024 * 1024;
 
 /** Only the new optional fields are sanitized on legacy reads; unrelated message data stays as stored. */
-function readMessage(text: string): Message {
-    return normalizeCandidateFields(JSON.parse(text)) as Message;
+function readMessage(text: string, messageTexts?: Map<string, string>): Message {
+    const stored = JSON.parse(text) as Message;
+    const message = normalizeCandidateFields(stored);
+    // Normalization copies only when it drops fields. Patches must carry that same sanitized row.
+    messageTexts?.set(message.chatId!, message === stored ? text : JSON.stringify(message));
+    return message;
 }
 
 function hasCandidateCheckpoints(message: Message): boolean {
@@ -4596,13 +4600,13 @@ export function createChatTables(
         },
 
         /** One chat, or null when it does not exist. */
-        readChat(characterId: string, id: string): ChatRecord | null {
+        readChat(characterId: string, id: string, messageTexts?: Map<string, string>): ChatRecord | null {
             const row = selectChat.get(characterId, id) as ChatRow | undefined;
             if (!row) {
                 return null;
             }
             const messages = (selectChatMessages.all(row.seq) as { data: string }[]).map((entry) =>
-                readMessage(entry.data),
+                readMessage(entry.data, messageTexts),
             );
             return chatRecord(characterId, { ...row, id }, messages);
         },

@@ -254,7 +254,9 @@ describe("callback chat delivery over the owner socket", () => {
         });
         const revision = h.revision();
         const read = vi.spyOn(h.store, "readRefs");
+        const source = vi.spyOn(h.store, "readChatSource");
         const pending = h.job.channel.callback("editoutput", { text: "detached" });
+        expect(source).not.toHaveBeenCalled();
         expect(
             read.mock.calls.flatMap(([, options]) => [...(options?.chats ?? []), ...(options?.chatWindows ?? [])]),
         ).toEqual([]);

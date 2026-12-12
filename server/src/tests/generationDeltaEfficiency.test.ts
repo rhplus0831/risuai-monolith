@@ -1,4 +1,6 @@
 // @vitest-environment node
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatOp } from "../../../shared/chats.ts";
 import { NO_GENERATION_HOOKS, type GenerationEvent } from "../../../shared/jobs.ts";
@@ -50,6 +52,46 @@ async function liveJob(preferred = false, seed?: (h: ReturnType<typeof setup>) =
 }
 
 describe("generation socket delta payloads and targeted recovery", () => {
+    it("reuses stored message JSON for baselines and carries a sanitized legacy row in a patch", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        const stringify = vi.spyOn(JSON, "stringify");
+        cleanups.push(() => stringify.mockRestore());
+        const h = await liveJob(false, ({ store, revision, dir }) => {
+            const messages = Array.from({ length: 31 }, (_, i) => m(`m${i}`, `Row ${i}`));
+            store.applyChanges({ chats: [group(revision(), [{ op: "append", messages, anchor: { end: true } }])] });
+            // Earlier stores may have kept a selection without any candidates.
+            const db = new DatabaseSync(path.join(dir, "data", "resources.sqlite"));
+            try {
+                db.exec("UPDATE messages SET data = json_set(data, '$.selected', 1) WHERE id = 'r'");
+            } finally {
+                db.close();
+            }
+            stringify.mockClear();
+        });
+        const serialized = () =>
+            stringify.mock.calls.filter(([value]) => value?.role && value?.chatId).map(([value]) => value.chatId);
+        const admission = serialized();
+        h.job.write(() => ({ chats: [group(h.revision(), [begin("r", "g")])] }));
+        const socket = await h.follow(h.jobId);
+        await socket.fence();
+        const [patch] = chats(socket.events);
+        if (patch?.type !== "chatPatch") throw new Error("Expected the initial patch");
+        expect(patch.messages).toEqual([{ after: "u", message: m("r", "", "char") }]);
+        // A foreign write forces a fresh read for the job's next patch.
+        h.store.applyChanges({ chats: [group(h.revision(), [{ op: "meta", set: { note: "edited" } }])] });
+        stringify.mockClear();
+        h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+        const refresh = serialized();
+        stringify.mockRestore();
+        await socket.fence();
+        expect(chats(socket.events)[1]).toMatchObject({
+            type: "chatPatch",
+            meta: { note: "edited" },
+            messages: patch.messages,
+        });
+        expect({ admission, refresh }).toEqual({ admission: ["r"], refresh: ["r"] });
+    });
+
     it("emits O(delta) metaFields on a single-key metadata write while keeping whole meta for legacy sockets", async () => {
         const h = setup({ feed: true });
         // Populate 100 memos (~5 KiB each => ~500 KiB metadata) before starting the job.
@@ -422,6 +464,8 @@ describe("tail generation socket coverage", () => {
         h.finish.resolve();
         await h.jobs.drain();
         const read = vi.spyOn(h.store, "readRefs");
+        const source = vi.spyOn(h.store, "readChatSource");
+        cleanups.push(() => source.mockRestore());
         cleanups.push(() => read.mockRestore());
         for (const query of ["&chatRevision=stale", `&chatRevision=${h.revision()}&tailFromMessageId=m50`]) {
             read.mockClear();
@@ -430,6 +474,7 @@ describe("tail generation socket coverage", () => {
             if (query.includes("stale")) expectWindow(socket.events, window(h, 40));
             else expect(chats(socket.events)).toEqual([]);
             expect(socket.events).toContainEqual(expect.objectContaining({ type: "done" }));
+            expect(source).not.toHaveBeenCalled();
             expect(read.mock.calls.flatMap(([, options]) => options?.chats ?? [])).toEqual([]);
             expect(read.mock.calls.flatMap(([, options]) => options?.chatWindows ?? [])).toContainEqual(
                 expect.objectContaining({ characterId: "c", id: "k", omitMeta: ["memos", "oocLog"] }),
