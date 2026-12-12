@@ -6,6 +6,7 @@ import type { LlmRequestBody } from "../../../shared/llm/request.ts";
 import { normalizeProviders } from "../data/normalize/providers.ts";
 import { createLlmRequests, IDLE_COMMENT_MS, MAX_REQUESTS_PER_CLIENT } from "../llm/requests.ts";
 import { messages } from "../llm/messages.ts";
+import { createOpenRouterModelCache, getFreeOpenRouterModels } from "../llm/openrouter.ts";
 import { collectStreamingText, requestChatDataOuter } from "../llm/outer.ts";
 import { createTokenCounter } from "../prompt/tokens.ts";
 import type { Tokenizers } from "../prompt/tokenizers/index.ts";
@@ -1157,6 +1158,139 @@ describe("a chat's request and its binding", () => {
         expect(calls).toHaveLength(0);
         expect(registry.liveIds()).toEqual([]);
         await registry.dispose();
+    });
+});
+
+describe("OpenRouter Free Auto", () => {
+    const settings = (openrouterKey = "test-router-one") =>
+        makeRecords({
+            preset: { aiModel: "openrouter", openrouterRequestModel: "risu/free" },
+            secrets: { openrouterKey },
+        });
+    const model = (id: string, context_length: number, prompt = "0") => ({
+        id,
+        name: id,
+        context_length,
+        pricing: { prompt, completion: "0" },
+    });
+    const catalogue = (id: string) =>
+        json({
+            data: [
+                model("test/paid", 32000, "0.001"),
+                model("test/short", 4000),
+                model(id, 16000),
+                model("test/tied", 16000),
+            ],
+        });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("reuses the first longest free model across two sends and a preview", async () => {
+        const discovery = vi.fn<typeof fetch>(async () => catalogue("test/long"));
+        vi.stubGlobal("fetch", discovery);
+        const { registry, calls } = harness(settings(), () => chat("ok"));
+        try {
+            await run(registry, body());
+            await run(registry, body({}, { mode: "submodel" }));
+            const preview = await run(registry, body({ previewBody: true }));
+            expect(terminal(preview.events)).toMatchObject([
+                { type: "result", response: { type: "success", result: expect.stringContaining("test/long") } },
+            ]);
+            expect(calls.map((call) => JSON.parse(call.body).model)).toEqual(["test/long", "test/long"]);
+            expect(discovery).toHaveBeenCalledOnce();
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("refreshes for a replaced key, after a minute and after maintenance", async () => {
+        let now = 0;
+        const records = settings();
+        const discovery = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(catalogue("test/one"))
+            .mockResolvedValueOnce(catalogue("test/two"))
+            .mockResolvedValueOnce(catalogue("test/three"))
+            .mockResolvedValueOnce(catalogue("test/four"));
+        vi.stubGlobal("fetch", discovery);
+        const { registry, calls } = harness(records, () => chat("ok"), { now: () => now });
+        try {
+            await run(registry, body());
+            records.llmSecrets = settings("test-router-two").llmSecrets;
+            await run(registry, body());
+            now += 59_999;
+            await run(registry, body());
+            now++;
+            await run(registry, body());
+            registry.pause("maintenance");
+            registry.resume();
+            await run(registry, body());
+            expect(calls.map((call) => JSON.parse(call.body).model)).toEqual([
+                "test/one",
+                "test/two",
+                "test/two",
+                "test/three",
+                "test/four",
+            ]);
+            expect(discovery).toHaveBeenCalledTimes(4);
+        } finally {
+            await registry.dispose();
+        }
+    });
+
+    it("shares a pending GET and aborts it only when its last caller leaves", async () => {
+        const discovery = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(catalogue("test/shared"))
+            .mockResolvedValueOnce(catalogue("test/cancelled"))
+            .mockResolvedValueOnce(catalogue("test/fresh"));
+        vi.stubGlobal("fetch", discovery);
+        const openRouterModels = createOpenRouterModelCache(() => 0);
+        const get = (key: string, signal = new AbortController().signal) =>
+            getFreeOpenRouterModels({ openRouterModels, signal }, key);
+
+        const first = new AbortController();
+        const leaving = get("one", first.signal);
+        const staying = get("one");
+        first.abort(new Error("stopped"));
+        expect(discovery).toHaveBeenCalledOnce();
+        expect(discovery.mock.calls[0][1]?.signal?.aborted).toBe(false);
+        expect(await leaving).toMatchObject({ ok: false, reason: expect.stringContaining("stopped") });
+        expect(await staying).toEqual({ ok: true, model: "test/shared" });
+
+        const last = new AbortController();
+        const cancelled = get("two", last.signal);
+        last.abort();
+        expect(discovery.mock.calls[1][1]?.signal?.aborted).toBe(true);
+        expect(await cancelled).toMatchObject({ ok: false });
+        expect(await get("two")).toEqual({ ok: true, model: "test/fresh" });
+        expect(await get("one")).toEqual({ ok: true, model: "test/shared" });
+        expect(discovery).toHaveBeenCalledTimes(3);
+    });
+
+    it("retries failed, malformed and empty discoveries on the next request", async () => {
+        const discovery = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(json({ error: { message: "offline" } }, 503))
+            .mockResolvedValueOnce(new Response("{"))
+            .mockResolvedValueOnce(json({ data: [] }))
+            .mockResolvedValueOnce(catalogue("test/recovered"));
+        vi.stubGlobal("fetch", discovery);
+        const { registry, calls } = harness(settings(), () => chat("ok"));
+        try {
+            for (let attempt = 0; attempt < 3; attempt++) {
+                const { events } = await run(registry, body());
+                expect(terminal(events)).toMatchObject([{ type: "result", response: { type: "fail" } }]);
+            }
+            await run(registry, body());
+            await run(registry, body());
+            expect(calls.map((call) => JSON.parse(call.body).model)).toEqual(["test/recovered", "test/recovered"]);
+            expect(discovery).toHaveBeenCalledTimes(4);
+        } finally {
+            await registry.dispose();
+        }
     });
 });
 

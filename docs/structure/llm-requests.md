@@ -142,6 +142,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
 - `requestServer` sends an empty string for an omitted MCP tool description, matching the job's tool descriptors.
 - `ModelProfileEditor.svelte` shows a save timeout of `getOpenRouterModels` through `ModelGrid.loadError`. The comments
   on `getOpenRouterModels` and `getOpenRouterProviders` own the empty-list failures.
+- OpenRouter Free Auto (`risu/free`) shares catalogue discovery within a server request registry by resolved key digest.
+  `createOpenRouterModelCache` reuses a successful model id for one minute, up to 32 picks. Failed or empty discoveries
+  retry on the next request. Cancelling the last caller aborts its pending lookup.
 - Memory-host requests name a [stage connection](structured-memory/writer.md#a-writer-run), else the chat's captured
   `memoryProfileId`, else use the model preset's `memory` slot. `resolveScopeMemoryModel` in
   `server/src/jobs/jobScope.ts` serves fingerprints, task checks, and writer runs. The tab's HypaV3 `summarize` also

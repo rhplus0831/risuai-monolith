@@ -30,6 +30,7 @@ import { LuaRunEndedError } from "../lua/runEnded.ts";
 import type { ClaudeObserver } from "./claudeObserver.ts";
 import type { PluginProviderAnswer, RequestContext } from "./context.ts";
 import { messages } from "./messages.ts";
+import { createOpenRouterModelCache } from "./openrouter.ts";
 import { requestChatDataOuter } from "./outer.ts";
 import { collectSecrets, createRedactor, redactHeaderText, type Redactor } from "./redact.ts";
 import { providerCodeOf } from "./providerCode.ts";
@@ -468,6 +469,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
     const draining = new Set<Promise<void>>();
     const strongBanCache = new Map<string, readonly number[]>();
     const strongBan = createStrongBan(strongBanCache);
+    const openRouterModels = createOpenRouterModelCache(now);
     let accepting = true;
     let paused = false;
 
@@ -738,6 +740,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                           options.localGeneration!(text, model, config, p.controller.signal),
                   }
                 : {}),
+            openRouterModels,
             vertexAccessToken: async (clientEmail, privateKey) => {
                 const token = await options.vertexTokens.get(clientEmail, privateKey, p.controller.signal);
                 p.redactor().add(token);
@@ -1785,6 +1788,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         pause(reason: string) {
             paused = true;
             abortAll(reason);
+            openRouterModels.clear();
             options.vertexTokens.clear();
             options.claudeObserver.reset();
         },
@@ -1808,6 +1812,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                 }),
             ]);
             clearTimeout(timer);
+            openRouterModels.clear();
             options.vertexTokens.clear();
         },
         /** For tests: the live request ids. */

@@ -6,6 +6,7 @@ import type {
     StreamResponseChunk,
     ToolCallRecord,
 } from "../../../shared/llm/request.ts";
+import type { createOpenRouterModelCache } from "./openrouter.ts";
 import type { RequestDb } from "./settings.ts";
 import type { Transport } from "./transport.ts";
 
@@ -97,6 +98,8 @@ export type RequestContext = {
     supportsInlayImage: () => boolean;
     /** Catalogue/dynamic resolution with main-profile flags by default, or request-local flags. */
     getModelInfo: (id: string, profile?: Pick<ModelProfile, "enableCustomFlags" | "customFlags">) => LLMModel;
+    /** The request registry shares Free Auto picks across attempts, previews and jobs. */
+    openRouterModels?: ReturnType<typeof createOpenRouterModelCache>;
     /** A Google service-account access token for Vertex, cached on the server. */
     vertexAccessToken: (clientEmail: string, privateKey: string) => Promise<string>;
     /**
