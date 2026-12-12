@@ -90,17 +90,20 @@ export function planRerun(report, maxFiles = MAX_RERUN_FILES) {
 }
 
 /**
- * `args` without the file filters Vitest parsed out of them (`filters`, from `parseCLI`), so a rerun
- * names only its own file. Each filter removes its last occurrence: positional arguments follow the
- * option values that could share their text.
+ * Retain Vitest options for a single-file retry. Sharding already selected the file.
+ * If a file filter also occurs as an option value, ask Vitest which position is positional.
  */
-export function withoutFilters(args, filters) {
-    const rest = [...args];
-    for (const filter of filters) {
-        const index = rest.lastIndexOf(filter);
-        if (index !== -1) rest.splice(index, 1);
-    }
-    return rest;
+export function withoutFilters(args, parseCLI) {
+    const filtersOf = (argv) => parseCLI(["vitest", "run", ...argv]).filter;
+    const filters = filtersOf(args);
+    let removed = 0;
+    return args.filter((arg, index) => {
+        if (arg === "--shard" || arg.startsWith("--shard=") || args[index - 1] === "--shard") return false;
+        if (arg !== filters[removed]) return true;
+        if (args.includes(arg, index + 1) && filtersOf(args.slice(0, index + 1)).length === removed) return true;
+        removed++;
+        return false;
+    });
 }
 
 /** The reporter's stdout without its summary line (the last non-empty line). */

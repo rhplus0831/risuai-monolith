@@ -480,7 +480,7 @@ async function rerunFailedFiles(full) {
     }
     log(`${plan.files.length} failed ${plan.files.length === 1 ? "file" : "files"}; running each again alone`);
     const { parseCLI } = await import("vitest/node");
-    const options = withoutFilters(vitestArgs, parseCLI(["vitest", "run", ...vitestArgs]).filter);
+    const options = withoutFilters(vitestArgs, parseCLI);
     const startedAt = Date.now();
     const reruns = [];
     let stderr = full.stderr;

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import { parseCLI } from "vitest/node";
 import { mergeRerun, planRerun, slowerLine, summaryLine, withoutFilters } from "./agentTestResults.mjs";
 
 function file(
@@ -52,12 +53,18 @@ describe("planRerun", () => {
 });
 
 describe("withoutFilters", () => {
-    it("drops the file filters and keeps option values that share their text", () => {
-        expect(withoutFilters(["-t", "src", "--tags-filter=!slow", "src"], ["src"])).toEqual([
-            "-t",
-            "src",
-            "--tags-filter=!slow",
-        ]);
+    it.each([
+        ["-t", "src", "--tags-filter=!slow", "src"],
+        ["src", "-t", "src", "--tags-filter=!slow"],
+        ["--shard=1/2", "path", "server", "-t", "src", "--tags-filter=!slow"],
+        ["--shard", "1/2", "src", "-t", "src", "src", "--tags-filter=!slow"],
+    ])("preserves the test name and tags for a single file retry of %j", (...args) => {
+        const options = withoutFilters(args, parseCLI);
+        const retry = parseCLI(["vitest", "run", ...options, "src/suite.test.ts"]);
+        expect(retry.filter).toEqual(["src/suite.test.ts"]);
+        expect(retry.options.testNamePattern).toBe("src");
+        expect(retry.options.tagsFilter).toEqual(["!slow"]);
+        expect(retry.options.shard).toBeUndefined();
     });
 });
 
