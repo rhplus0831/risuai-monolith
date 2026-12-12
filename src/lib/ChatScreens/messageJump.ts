@@ -2,37 +2,19 @@
  * The chat screen's jump to a message by id or its greeting: the decisions of `DefaultChatScreen.svelte`'s
  * `scrollToMessageId`, with the component's state and DOM injected so they can be tested without
  * mounting the screen. Every await is followed by an ownership check and a fresh lookup of the
- * message by its id: the index is never kept across an await. Window-aware hosts fetch and mount
- * only the target neighborhood, including the greeting at -1. Legacy hosts keep their growing window.
+ * message by its id. The screen loads and mounts a bounded neighborhood of the target, including
+ * the greeting at -1.
  */
 
 /** A stored message id or the chat's initial greeting. */
 export type MessageJumpTarget = string | { greeting: true };
 
 /** Rows rendered past the target when jumping to a message (the context above it). */
-export const MESSAGE_JUMP_MARGIN = 5;
+const MESSAGE_JUMP_MARGIN = 5;
 /** How many times the jump re-plans after the chat changed under it before it gives up. */
-export const MESSAGE_JUMP_ROUNDS = 5;
+const MESSAGE_JUMP_ROUNDS = 5;
 /** The row scrolled to first, before images settle: a few messages before the target. */
 const PRE_SCROLL_ROWS = 3;
-
-/**
- * The window that shows message `index`. `Chats.svelte` renders `length - 1` down to
- * `length - loadPages`, or, while folded at `folded`, `folded` down to `folded - loadPages`; a target
- * above the fold clears it, keeping the rows shown so far (`loadPages + length - folded`, as the
- * chat screen's show-all button does). The window only grows.
- */
-export function messageJumpWindow(arg: { length: number; index: number; loadPages: number; folded: number }): {
-    clearFold: boolean;
-    loadPages: number;
-} {
-    const { length, index, loadPages, folded } = arg;
-    if (folded !== -1 && index <= folded) {
-        return { clearFold: false, loadPages: Math.max(loadPages, folded - index + MESSAGE_JUMP_MARGIN) };
-    }
-    const kept = folded !== -1 ? loadPages + length - folded : loadPages;
-    return { clearFold: folded !== -1, loadPages: Math.max(kept, length - index + MESSAGE_JUMP_MARGIN) };
-}
 
 export type MessageJumpOutcome = "done" | "gone" | "loadFailed" | "stopped";
 
@@ -49,14 +31,14 @@ export interface MessageJumpDeps {
     clearFold(): void;
     loadPages(): number;
     setLoadPages(value: number): void;
-    /** Detached windows opt into bounded mounting; legacy hosts keep their expanding behavior. */
-    setWindowEnd?(value: number | null): void;
+    /** Last mounted row in the held slice, or null for an empty chat. */
+    setWindowEnd(value: number | null): void;
     /** True when the target can be looked up, false when its window could not be installed. */
-    prepareTarget?(target: MessageJumpTarget): Promise<boolean>;
+    prepareTarget(target: MessageJumpTarget): Promise<boolean>;
     /** Svelte's `tick`. */
     tick(): Promise<void>;
     /** `Chats.whenRendered()`: the rows' deferred mount and reveal. */
-    whenRendered(index?: number): Promise<void>;
+    whenRendered(index: number): Promise<void>;
     /** The connected row rendering `index` under this screen's transcript, or null. */
     findRow(index: number): HTMLElement | null;
     /** Scrolls a row to the top of the transcript, at once. */
@@ -68,8 +50,8 @@ export interface MessageJumpDeps {
 }
 
 /**
- * Brings a message or greeting of the selected chat into view and rings it. Window-aware hosts
- * prepare the target and mount its bounded neighborhood. Ownership checks protect every wait.
+ * Brings a message or greeting of the selected chat into view and rings it. The screen prepares
+ * the target and mounts its bounded neighborhood. Ownership checks protect every wait.
  * `loadFailed` means preparation failed, `gone` that the chat no longer holds the message, and
  * `stopped` that the jump lost the screen or the row never showed.
  */
@@ -99,11 +81,9 @@ export async function runMessageJump(messageId: MessageJumpTarget, deps: Message
         return row && (greeting ? row.dataset.chatIndex === "-1" : row.dataset.chatId === messageId) ? row : null;
     };
 
-    if (deps.prepareTarget) {
-        const ready = await Promise.race([deps.prepareTarget(messageId).catch(() => false), stopped]);
-        if (ready === STOPPED || !deps.isCurrent()) return "stopped";
-        if (!ready) return "loadFailed";
-    }
+    const ready = await Promise.race([deps.prepareTarget(messageId).catch(() => false), stopped]);
+    if (ready === STOPPED || !deps.isCurrent()) return "stopped";
+    if (!ready) return "loadFailed";
     for (let round = 0; round < MESSAGE_JUMP_ROUNDS; round++) {
         if (!deps.isCurrent()) {
             return "stopped";
@@ -117,25 +97,12 @@ export async function runMessageJump(messageId: MessageJumpTarget, deps: Message
         }
         const length = deps.messages()!.length;
         const boundedSize = Math.max(2 * MESSAGE_JUMP_MARGIN + 1, Math.min(200, deps.loadPages()));
-        const window = deps.setWindowEnd
-            ? {
-                  clearFold: deps.foldedIndex() !== -1,
-                  loadPages: boundedSize,
-              }
-            : greeting
-              ? {
-                    clearFold: deps.foldedIndex() !== -1,
-                    loadPages: Math.max(deps.loadPages(), length + MESSAGE_JUMP_MARGIN),
-                }
-              : messageJumpWindow({ length, index, loadPages: deps.loadPages(), folded: deps.foldedIndex() });
-        deps.setWindowEnd?.(
-            length === 0 ? null : Math.min(length - 1, Math.max(0, index) + Math.floor(boundedSize / 2)),
-        );
-        if (window.clearFold) {
+        deps.setWindowEnd(length === 0 ? null : Math.min(length - 1, Math.max(0, index) + Math.floor(boundedSize / 2)));
+        if (deps.foldedIndex() !== -1) {
             deps.clearFold();
         }
-        if (window.loadPages !== deps.loadPages()) {
-            deps.setLoadPages(window.loadPages);
+        if (boundedSize !== deps.loadPages()) {
+            deps.setLoadPages(boundedSize);
         }
         if (!(await settle(deps.tick())) || !(await settle(deps.whenRendered(index)))) {
             return "stopped";

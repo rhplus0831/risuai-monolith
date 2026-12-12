@@ -42,7 +42,7 @@ Look for component contracts in their `<script>` headers and module contracts in
   the window to the tail.
 - `src/lib/ChatScreens/ClosedChatScreen.svelte`: the selected character's closed-chat screen and its last selected chat
   button.
-- `src/lib/ChatScreens/messageJump.ts`: `runMessageJump` and `messageJumpWindow`. See [Message jumps](#message-jumps).
+- `src/lib/ChatScreens/messageJump.ts`: `runMessageJump`. See [Message jumps](#message-jumps).
   `src/lib/ChatScreens/chatNav.ts`: the visible-row lookup, step targets and turn number of
   [Chat navigation](#chat-navigation).
 - `src/lib/ChatScreens/screenshotSelection.ts`: row keys, ranges, and `screenshotSelectionWindow`. See
@@ -123,7 +123,7 @@ Look for component contracts in their `<script>` headers and module contracts in
 - Claimed jumps run through the screen's `scrollToMessageId` owner and suspend trims. It supplies the DOM lookups to
   `runMessageJump`, which resolves targets by id again after every await.
 - Its `prepareTarget` loads the server slice around a message missing from the held window, or the chat's start for the
-  greeting at `-1`, through `loadChatWindow`. `setWindowEnd` then mounts a bounded neighborhood of at most 200 rows
+  greeting at `-1`, through `loadChatWindow`. Jumps clear any fold and use `setWindowEnd` to mount at most 200 rows
   instead of the whole history. A rejected or refused window read returns `loadFailed` and asks the user to retry. Only
   a successful lookup can report a missing message. A jump that loses the screen stops silently.
 

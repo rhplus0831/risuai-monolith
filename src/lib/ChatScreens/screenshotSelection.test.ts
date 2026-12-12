@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
     screenshotKeyIndex,
     screenshotRowKey,
-    screenshotRowSelector,
     screenshotSelectionWindow,
     toggleScreenshotRow,
 } from "./screenshotSelection";
@@ -28,8 +27,10 @@ it("keeps an imported id that starts with # apart from an index key", () => {
     expect(screenshotKeyIndex("id:#chapter-1", imported)).toBe(0);
     expect(screenshotKeyIndex("id:#-1", imported)).toBe(1);
     expect(screenshotKeyIndex("chapter-1", imported)).toBeNull();
-    expect(screenshotRowSelector("id:#-1")).toBe(`[data-chat-id="${CSS.escape("#-1")}"]`);
-    expect(screenshotRowSelector("#-1")).toBe(`[data-chat-id=""][data-chat-index="${CSS.escape("-1")}"]`);
+    const greeting = screenshotRowKey(rowElement(-1, ""));
+    const both = toggleScreenshotRow(new Set([greeting]), screenshotRowKey(rowElement(1, "#-1")));
+    expect([...both].map((key) => screenshotKeyIndex(key, imported))).toEqual([-1, 1]);
+    expect([...toggleScreenshotRow(both, greeting)]).toEqual(["id:#-1"]);
 });
 
 it("toggles a plainly clicked row", () => {

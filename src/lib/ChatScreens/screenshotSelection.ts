@@ -56,13 +56,6 @@ export function screenshotRowKey(row: HTMLElement): string {
     return id ? `id:${id}` : `#${row.dataset.chatIndex ?? ""}`;
 }
 
-/** The attribute selector that matches a key's row (`.risu-chat` plus this). */
-export function screenshotRowSelector(key: string): string {
-    return key.startsWith("id:")
-        ? `[data-chat-id="${CSS.escape(key.slice(3))}"]`
-        : `[data-chat-id=""][data-chat-index="${CSS.escape(key.slice(1))}"]`;
-}
-
 /**
  * The selection after a click on `key`. A plain click toggles it. A range click (Shift) adds every row from the
  * `anchor` (the row clicked last) to `key` in `ordered` (the rendered rows' keys in DOM order); without an
