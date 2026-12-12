@@ -1,7 +1,7 @@
 import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type InlayResource, RESOURCE_KIND } from "../../../../shared/resources.ts";
-import { FakeResourceServer } from "./fakeResourceServer";
+import { deferred, FakeResourceServer } from "./fakeResourceServer";
 import { warmMutationGraph } from "./mutationStoresHarness";
 import { materialize } from "./serverKinds";
 
@@ -147,6 +147,16 @@ const PERMISSIONS = "plugin_permissions/plugin_permissions";
 const IRIS = "iris_dialogues/iris_dialogues";
 const GOOGLE = "google-search-credentials/credentials";
 
+async function configureLegacyStores(configure: (name: string, instance: LocalForage) => void) {
+    const { default: legacy } = await import("localforage");
+    const createInstance = legacy.createInstance.bind(legacy);
+    return vi.spyOn(legacy, "createInstance").mockImplementation((options) => {
+        const instance = createInstance(options);
+        configure(options.name, instance);
+        return instance;
+    });
+}
+
 async function sha256(text: string) {
     return Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString("hex");
 }
@@ -206,6 +216,42 @@ afterEach(() => {
 
 describe("legacy database discovery", () => {
     beforeEach(() => forage.clear());
+
+    it("opens the plugin database while inlay storage is blocked but moves inlays first", async () => {
+        vi.stubGlobal("indexedDB", { databases: async () => [{ name: "inlay" }, { name: "plugin" }] });
+        table(INLAY).set("sig", { name: "sig", type: "signature", ext: "json", data: "{}" });
+        table(PLUGIN).set("safe_plugin_legacy", "data");
+        const inlayReady = deferred();
+        let pluginReady = false;
+        await configureLegacyStores((name, instance) => {
+            if (name === "inlay") instance.ready = () => inlayReady.promise;
+            if (name === "plugin") {
+                instance.ready = async () => {
+                    pluginReady = true;
+                };
+            }
+        });
+        let signatureAtPluginSave: string | undefined;
+        fake.beforeNextBatch = () => {
+            signatureAtPluginSave = fake.data<InlayResource>("inlays", "sig")?.text;
+        };
+
+        const run = importer.importBrowserLocalData();
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pluginReady).toBe(true);
+            expect(fake.get("inlays", "sig")).toBeNull();
+            expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage?.legacy).toBeUndefined();
+            expect(table(PLUGIN).get("safe_plugin_legacy")).toBe("data");
+        } finally {
+            inlayReady.resolve();
+            await run;
+        }
+        expect(signatureAtPluginSave).toBe("{}");
+        expect(fake.data("pluginStorage", "main")._safeLocalPluginStorage.legacy).toBe("data");
+        expect(table(INLAY).size).toBe(0);
+        expect(table(PLUGIN).size).toBe(0);
+    });
 
     it.each([
         {
@@ -338,6 +384,26 @@ describe("inlays", () => {
         expect(table(INLAY).has("later")).toBe(false);
     });
 
+    it("keeps a new inlay locally until the next boot repairs a truncated upload", async () => {
+        const { writeAsset } = await import("../assetClient");
+        vi.mocked(writeAsset).mockImplementationOnce(async (key, bytes) => {
+            assets.set(key, bytes.slice(0, 1));
+        });
+        const local = { name: "clip.wav", ext: "wav", type: "audio", data: new Blob(["clip"]) };
+        table(INLAY).set("clip", local);
+        const key = `assets/inlay_${await sha256("clip")}.wav`;
+
+        await importer.importBrowserLocalData();
+        expect(fake.data("inlays", "clip")).toMatchObject({ asset: key, size: 4 });
+        expect(assets.get(key)).toHaveLength(1);
+        expect(table(INLAY).get("clip")).toEqual(local);
+
+        await boot();
+        await importer.importBrowserLocalData();
+        expect(assets.get(key)).toEqual(new TextEncoder().encode("clip"));
+        expect(table(INLAY).has("clip")).toBe(false);
+    });
+
     it("lets the server copy win and deletes the local entry only when the media is really there", async () => {
         const key = `assets/inlay_${await sha256("mine")}.png`;
         fake.set("inlays", "dup", { name: "theirs.png", ext: "png", type: "image", asset: key, size: 4 });
@@ -404,16 +470,12 @@ describe("plugin storage", () => {
 
 describe("permissions", () => {
     it("does not restore revoked grants on reboot when legacy cleanup left entries in this browser", async () => {
-        const legacy = await import("localforage");
-        const createInstance = legacy.default.createInstance.bind(legacy.default);
-        const cleanupFailure = vi.spyOn(legacy.default, "createInstance").mockImplementation((options) => {
-            const instance = createInstance(options);
-            if (options.name === "plugin_permissions") {
+        const cleanupFailure = await configureLegacyStores((name, instance) => {
+            if (name === "plugin_permissions") {
                 instance.removeItem = async () => {
                     throw new Error("browser cleanup failed");
                 };
             }
-            return instance;
         });
         table(PERMISSIONS).set("hash_db", true);
         table(PERMISSIONS).set("p_db_lastGrantTime", 10);
