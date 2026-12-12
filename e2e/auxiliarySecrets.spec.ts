@@ -194,7 +194,7 @@ test("voice editors and the shared OpenAI link mask, replace and clear keys acro
         sharedKey("/settings/voice", "openAIKey", "/api/llm-secrets/openAIKey", /API Keys/i));
 });
 
-// `src/lib/Setting/Pages/ImageGenerationSettings.svelte` hides fields for inactive providers.
+// Switch providers in `src/lib/Setting/Pages/ImageGenerationSettings.svelte` to reach each editor.
 test("image editors and shared NovelAI and Imagen links mask, replace and clear keys across reloads", async ({
     editors,
 }) => {

@@ -155,7 +155,7 @@ describe("selectSpecs", () => {
             ["src/ts/globalApi.svelte.ts", ["e2e/transformAndWindowedSeam.spec.ts"]],
             ["src/lib/SideBars/DevTool.svelte", ["e2e/transformAndWindowedSeam.spec.ts"]],
             ["src/lib/Others/IrisModal.svelte", ["e2e/welcomeAndChatSettings.spec.ts"]],
-        ])("a change to %s selects %j", (changed, files) => {
+        ])("the selection for %s includes %j", (changed, files) => {
             expect(existsSync(path.join(root, changed))).toBe(true);
             const result = selectSpecs({
                 specs: browserSpecs,

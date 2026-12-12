@@ -182,7 +182,7 @@ test("Stage 5A: health scans and atomic plugin uninstall remove owned data", asy
         });
         expect((await serverRecord(client, "pluginStorage")).data).toMatchObject(storage);
 
-        // The scan in `src/lib/Setting/Pages/Storage/StorageHealth.svelte` reports the seeded data.
+        // Check the reply and the status in `src/lib/Setting/Pages/Storage/StorageHealth.svelte`.
         await test.step("Scan Data Health from Storage settings", async () => {
             await page.goto("/settings/storage");
             const panel = page.getByRole("region", { name: "Data health", exact: true });

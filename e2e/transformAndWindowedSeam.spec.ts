@@ -327,8 +327,8 @@ async function openMenu(page: Page, name: string) {
     await transcript.getByText(name, { exact: true }).click();
 }
 
-// `src/ts/parser/transformClient.ts` paints the stored result from `src/ts/parser/transformResults.ts`
-// while the server confirms it.
+// `src/ts/parser/transformClient.ts` supplies the stored result from `src/ts/parser/transformResults.ts`
+// so the row can display it while the server confirms it.
 test("compressed transforms survive home and reload, painting stored text before confirmation", async ({
     context,
     baseURL,

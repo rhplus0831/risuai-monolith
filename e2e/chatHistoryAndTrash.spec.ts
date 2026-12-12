@@ -190,7 +190,7 @@ test("chat trash restores a transcript and chat history recovers it after perman
                 "Character",
                 TRASH_CHAT.reply,
             ]);
-            // `src/ts/checkpoints/chatHistory.svelte.ts` must restore under a fresh chat ID.
+            // `src/ts/checkpoints/chatHistory.svelte.ts` requests a new chat. The server assigns its ID.
             const restored = page.waitForResponse(
                 (response) =>
                     new URL(response.url()).pathname === CHAT_HISTORY_RESTORE_PATH &&
