@@ -106,6 +106,9 @@ const languages = args.lang.split(",").filter(Boolean);
 const turnCounts = args.turns.split(",").filter(Boolean).map(Number);
 const seed = Number(args.seed);
 const repeats = Number(args.repeat);
+if (!Number.isSafeInteger(repeats) || repeats < 1) {
+    throw new Error("--repeat must be a positive safe integer");
+}
 const maxContext = Number(args["max-context"]);
 const dir = args.dir ?? os.tmpdir();
 const sections = new Set(args.section.split(",").filter(Boolean));
