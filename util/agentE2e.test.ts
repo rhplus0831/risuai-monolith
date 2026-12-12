@@ -208,11 +208,16 @@ describe("selectSpecs", () => {
         expect(result.unnamed).toEqual(["src/ts/index.ts"]);
     });
 
-    it.each(["playwright.config.ts", "server/src/main.ts"])(
+    it.each(["playwright.config.ts", "server/src/main.ts", "src/main.ts", "src/boot.ts", "src/startApp.ts"])(
         "selects every spec when the shared stack's %s changes",
         (changed) => {
             const result = selectSpecs({ specs, changed: [changed], tracked });
-            expect(result.selected).toEqual(specs.map(({ file }) => ({ file, because: [changed] })));
+            expect(result).toEqual({
+                selected: specs.map(({ file }) => ({ file, because: [changed] })),
+                ignored: [],
+                unnamed: [],
+                narrowed: [],
+            });
         },
     );
 

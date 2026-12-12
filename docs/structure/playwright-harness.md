@@ -126,7 +126,9 @@ Run these `util/playwright/` scripts separately from the gate. Use disposable da
 
 1. `e2eSpecArgs` in `util/agentTest.mjs` accepts named specs or `--all`. Either replaces automatic selection, even with
    `--e2e-since=<rev>`. With neither, it compares the working tree, including untracked files, to `HEAD` or the given
-   revision. When nothing matches it lists the specs and exits 2.
+   revision. When nothing matches it lists the specs and exits 2. Changes to the server entry or to the shared client
+   startup (`src/main.ts`, `src/boot.ts` and `src/startApp.ts`) select every spec. The page must start the read and
+   mount the app before the harness can observe readiness.
 2. `selectSpecs` follows relative imports through `e2e/` and `util/playwright/`. It also matches mentions in the spec
    itself, including a repository path in a comment, a unique file name or a fixture directory. For a script named only
    by page imports, `pageImportUses` and `touchedNames` can narrow the set to specs reading affected names.

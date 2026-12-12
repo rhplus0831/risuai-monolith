@@ -35,6 +35,10 @@ export const EVERY_SPEC_FILES = new Set([
     "server/src/main.ts", // The stack launches this file in a separate Node process.
     "vite.config.ts",
     "index.html",
+    // The page starts the snapshot read and app mount through these entries before it is ready.
+    "src/main.ts",
+    "src/boot.ts",
+    "src/startApp.ts",
     "pnpm-lock.yaml",
 ]);
 
