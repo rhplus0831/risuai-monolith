@@ -27,15 +27,10 @@ vi.mock("./factory", async () => (await import("./tests/capturedSandbox")).creat
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
 vi.mock("src/ts/alert", async (importOriginal) => {
-    // The terminal notice is the real one: the plugin key listeners read its flag.
-    const { terminalNotice, alertTerminal, acknowledgeTerminalNotice, terminalNoticeShown } =
-        await importOriginal<typeof import("src/ts/alert")>();
+    const { terminalNoticeShown } = await importOriginal<typeof import("src/ts/alert")>();
     return (await import("src/ts/tests/alertMock")).createAlertMock({
         alertConfirm: vi.fn(async () => true),
-        terminalNotice,
-        alertTerminal,
-        acknowledgeTerminalNotice,
-        terminalNoticeShown,
+        terminalNoticeShown: vi.fn(terminalNoticeShown),
     });
 });
 
@@ -55,7 +50,7 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
 }));
 
 import { normalizeCharacter, supaMemoryOnCount } from "../../../../shared/characters.ts";
-import { acknowledgeTerminalNotice, alertTerminal, terminalNoticeShown } from "src/ts/alert";
+import { terminalNoticeShown } from "src/ts/alert";
 import { characterList } from "src/ts/storage/characterStore.svelte";
 import { selection, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { activePreset, selectedPersonaIndex, settings } from "src/ts/storage/settingsViews.svelte";
@@ -1184,11 +1179,21 @@ describe("v3 DOM listener targets and cleanup", () => {
 // `document` ran before it; no plugin key listener gets a key while the terminal notice (the
 // restore notice) is shown.
 describe("v3 document key listeners and the terminal notice", () => {
-    beforeEach(() => {
+    let pageSequence = 0;
+    let page: typeof import("src/ts/alert");
+
+    beforeEach(async () => {
         installDatabase({ characters: [], pluginCustomStorage: undefined });
+        // Acknowledgement keeps keys blocked until reload. A unique Vite query gives each case
+        // a fresh real alert module without reinstalling the stores' window listeners.
+        page = await vi.importActual<typeof import("src/ts/alert")>(`src/ts/alert.ts?terminalPage=${++pageSequence}`);
+        vi.mocked(terminalNoticeShown).mockImplementation(page.terminalNoticeShown);
+        expect(terminalNoticeShown()).toBe(false);
     });
 
     afterEach(() => {
+        page?.acknowledgeTerminalNotice();
+        vi.mocked(terminalNoticeShown).mockReset();
         vi.useRealTimers();
     });
 
@@ -1206,7 +1211,7 @@ describe("v3 document key listeners and the terminal notice", () => {
         const bubbleId = await root.addEventListener("keydown", (event: any) => bubbled.push(event.key));
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         try {
-            const notice = alertTerminal("restored");
+            const notice = page.alertTerminal("restored");
             expect(terminalNoticeShown()).toBe(true);
             press("s");
             press("Enter");
@@ -1215,7 +1220,7 @@ describe("v3 document key listeners and the terminal notice", () => {
             expect(bubbled).toEqual([]);
 
             // The page reloads after the acknowledgement: keys stay withheld until then.
-            acknowledgeTerminalNotice();
+            page.acknowledgeTerminalNotice();
             await notice;
             expect(terminalNoticeShown()).toBe(true);
             press("a");
@@ -1235,7 +1240,7 @@ describe("v3 document key listeners and the terminal notice", () => {
         const removed = vi.spyOn(document, "removeEventListener");
         const listener = vi.fn<(event: unknown) => void>();
         const options = { once: true };
-        const notice = alertTerminal("restored");
+        const notice = page.alertTerminal("restored");
         let id!: string;
         try {
             id = await root.addEventListener("keydown", listener, options);
@@ -1255,7 +1260,7 @@ describe("v3 document key listeners and the terminal notice", () => {
             ).toHaveLength(1);
         } finally {
             root.removeEventListener("keydown", id);
-            acknowledgeTerminalNotice();
+            page.acknowledgeTerminalNotice();
             await notice;
             removed.mockRestore();
         }
