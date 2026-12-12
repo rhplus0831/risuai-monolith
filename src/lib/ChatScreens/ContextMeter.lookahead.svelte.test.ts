@@ -9,15 +9,9 @@ import type { TabTokenScope } from "../../../shared/tokenizerChoice.ts";
 
 const mocks = vi.hoisted(() => ({
     authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
-    healthFacts: vi.fn<typeof import("src/ts/process/chatStatus.svelte").memoryHealthFacts>(() => null),
 }));
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-// The meter reads the facts the health reads hold; a test states them, since nothing here starts those reads.
-vi.mock("src/ts/process/chatStatus.svelte", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/process/chatStatus.svelte")>()),
-    memoryHealthFacts: mocks.healthFacts,
-}));
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
 );

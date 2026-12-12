@@ -2,27 +2,22 @@
 
 import { flushSync } from "svelte";
 import { get } from "svelte/store";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ContextReport } from "../../../shared/contextReport.ts";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 
 const mocks = vi.hoisted(() => ({
     authFetch: vi.fn<typeof import("src/ts/storage/serverAuth").authFetch>(),
-    healthFacts: vi.fn<typeof import("src/ts/process/chatStatus.svelte").memoryHealthFacts>(() => null),
 }));
 
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-// The meter reads the facts the health reads hold; a test states them, since nothing here starts those reads.
-vi.mock("src/ts/process/chatStatus.svelte", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/process/chatStatus.svelte")>()),
-    memoryHealthFacts: mocks.healthFacts,
-}));
 vi.mock("src/ts/storage/serverAuth", async () =>
     (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({ authFetch: mocks.authFetch }),
 );
 
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
+import { noteMemoryHealth } from "src/ts/process/chatStatus.svelte";
 import { noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
 import { MEMORY_TASKS_PATH } from "../../../shared/events.ts";
 import {
@@ -30,9 +25,11 @@ import {
     findChat,
     patchMessage,
     removeMessages,
+    selectChat,
     setChatMeta,
     type ChatRef,
 } from "src/ts/storage/chatStore.svelte";
+import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { hypaV3ModalOpen, MEMORY_SETTINGS_MENU, SettingsMenuIndex, settingsOpen } from "src/ts/stores.svelte";
 import {
@@ -837,20 +834,18 @@ describe("the background summary task", () => {
         }
     });
 
-    it("stops repeating a report's failed writer once the chat's runs no longer end in a failure, even with waiting page updates", async () => {
-        // The mocked facts are not reactive, so each step stores a report that differs where no line shows it.
-        let budget = 500;
-        const failed = () => ({
+    it("clears the failed writer from the chip and open manifest on a health update alone", async () => {
+        const failed = {
             context: report({
                 memory: {
                     kind: "structuredMemory",
                     tokens: 137,
-                    budget: budget++,
+                    budget: 500,
                     coverage: "covered",
                     writer: { state: "failed" },
                 },
             }),
-        });
+        };
         const facts = {
             paused: false,
             lastRunFailed: true,
@@ -861,29 +856,30 @@ describe("the background summary task", () => {
             overBudgetSections: 0,
         };
         const chip = (word: string) => `3 turns · ${language.contextUsage.tokens("137")} · ${word} · 75%`;
-        install([reply("m1", failed())], { memoryMode: "structuredMemory", memoryEnabled: true });
+        install([reply("m1", failed)], { memoryMode: "structuredMemory", memoryEnabled: true });
+        selectCharacter(ref.chaId);
+        selectChat(ref.chaId, ref.chatId);
+        onTestFinished(() => selectCharacter(null));
         render();
-        // The report alone, and facts that confirm it, leave the word as the send wrote it.
         expect(chipText()).toBe(chip(language.structuredMemory.meter.status.failed));
-        mocks.healthFacts.mockReturnValue(facts);
-        patchMessage(ref, "m1", { generationInfo: failed() });
-        flushSync();
+        noteMemoryHealth(ref, facts);
+        const opened = await openPanel();
+        const writer = () =>
+            opened.querySelector<HTMLElement>("[data-memory-manifest-writer]")?.dataset.memoryManifestWriter;
         expect(chipText()).toBe(chip(language.structuredMemory.meter.status.failed));
-        // A fill gaps made the failure good and wrote no receipt: the line stops saying failed and claims no more.
-        mocks.healthFacts.mockReturnValue({ ...facts, lastRunFailed: false });
-        patchMessage(ref, "m1", { generationInfo: failed() });
+        expect(writer()).toBe("failed");
+
+        // Repairing the failure can leave pending page updates and no new reply or receipt.
+        noteMemoryHealth(ref, { ...facts, lastRunFailed: false });
         flushSync();
         expect(chipText()).toBe(chip(language.contextUsage.memoryOn));
-        await openPanel();
-        expect(panel()!.querySelector("[data-memory-manifest]")).not.toBeNull();
-        expect(panel()!.querySelector("[data-memory-manifest-writer]")).toBeNull();
-        // A recording that reached the newest reply left its receipt there.
-        patchMessage(ref, "m1", { generationInfo: { ...failed(), memory: { state: "recorded", eventId: "e" } } });
+        expect(opened.querySelector("[data-memory-manifest]")).not.toBeNull();
+        expect(writer()).toBeUndefined();
+
+        patchMessage(ref, "m1", { generationInfo: { ...failed, memory: { state: "recorded", eventId: "e" } } });
         flushSync();
         expect(chipText()).toBe(chip(language.structuredMemory.meter.status.recorded));
-        expect(panel()!.querySelector<HTMLElement>("[data-memory-manifest-writer]")?.dataset.memoryManifestWriter).toBe(
-            "recorded",
-        );
+        expect(writer()).toBe("recorded");
     });
 
     it("shows on a legacy fallback too", async () => {

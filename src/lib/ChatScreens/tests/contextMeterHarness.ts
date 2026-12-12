@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ContextReport } from "../../../../shared/contextReport.ts";
 import { doingAlert } from "src/ts/alert";
-import { memoryHealthFacts } from "src/ts/process/chatStatus.svelte";
+import { resetChatStatusForTests } from "src/ts/process/chatStatus.svelte";
 import { resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
 import { finishJump, jumpVersion } from "src/ts/setting/settingJump.svelte";
 import type { ChatRef } from "src/ts/storage/chatStore.svelte";
@@ -144,7 +144,7 @@ export function setupContextMeter() {
         vi.useFakeTimers();
         resetMemoryTasks();
         vi.mocked(doingAlert).mockReturnValue(false);
-        vi.mocked(memoryHealthFacts).mockReset().mockReturnValue(null);
+        resetChatStatusForTests();
         settingsOpen.set(false);
         SettingsMenuIndex.set(-1);
         hypaV3ModalOpen.set(false);
