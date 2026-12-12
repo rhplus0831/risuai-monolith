@@ -30,12 +30,12 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 - `server/src/diagnostics/log.ts` `logEvent`, `formatLogEvent`, `recordSafely`, `errorFields`: checked console and
   runtime journal events. For job failure attribution, see `markFailure` in `server/src/jobs/generationJobs.ts` and
   `runPromptJob` in `server/src/prompt/runner.ts`.
-- `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes`: list, read, delete, share, and shares list. Its
-  comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
-  `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
-  `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read and the summary, job and share
-  lists negotiate zstd or gzip through `server/src/http/compressedJson.ts`. `detailResponse` streams large details one
-  exchange at a time from a single in-memory read.
+- `server/src/routes/requestHistory.ts` `registerRequestHistoryRoutes` documents query shapes, status codes and write
+  order. Client entrypoints in `src/ts/network/requestHistory.ts`: `listRequestHistory`, `readRequestHistory`,
+  `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`, `RequestHistoryError`,
+  `listRequestHistoryJobs`, `readRequestHistoryJob`. Lists and request details negotiate zstd or gzip through
+  `server/src/http/compressedJson.ts`. `detailResponse` streams large details one exchange at a time from one in-memory
+  read.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.
@@ -102,12 +102,11 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
 
 ## Flows
 
-- `createHistoryObserver` gives each admitted `start`/`runInJob` attempt its own history row, including retries under
-  the same job ID. With capture off, `begin` returns a sink for HTTP status and sizes. The request skips prompt and
-  exchange writes and reads the last response for a provider code only on failure, after redaction. Once a captured row
-  holds 32 exchanges the same sink counts further exchanges without formatting their content for history. `finish`
-  updates history before recording the content-free `request` event. Tab requests also emit their separate `log` events.
-  See [tab log state](network-jobs.md#state) for the popup and plugin views.
+- `createHistoryObserver` gives each admitted `start`/`runInJob` attempt its own row, including retries. With capture
+  off, `begin` skips prompt and exchange writes. After 32 stored exchanges, history only counts further ones. Both paths
+  track HTTP status and sizes and check the last response for a provider code only on failure, after redaction. `finish`
+  writes history before the content-free `request` event. Tab requests also emit separate `log` events. See
+  [tab log state](network-jobs.md#state) for the popup and plugin views.
 - The registry writes a `running` history row before it starts the runner. `createGenerationRunner` in
   `server/src/jobs/commandRunner.ts` wraps the runner's script, token, and embedding services with `meteredDeps`. The
   registry records stage changes and finalizes timing before writing the job row and journaling the terminal event.
@@ -144,7 +143,8 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   wires `RISU_REQUEST_HISTORY_MAX_BYTES` and the provider settings. See `createRequestHistory` for the store's row and
   byte limits.
 - `createRequestHistory` owns the independent `jobs` table and the schema compatibility rules for `jobs` and
-  `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing.
+  `interceptions`. Entries with `running` status at reopen become `interrupted` with no timing. On open the store
+  upgrades the single-id list indexes to omit missing ids and use SQLite's rowid for paging.
 - Version 1 keeps existing inline prompts in `requests`. New prompts live in `request_prompts` so summary updates avoid
   rewriting them. Their bytes still count toward each request and deleting the request removes its prompt. Details and
   shares read both formats. A downgraded server can display only inline prompts.

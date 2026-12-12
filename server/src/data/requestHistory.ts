@@ -761,8 +761,6 @@ export function createRequestHistory(options: {
             }
             open.exec("CREATE INDEX IF NOT EXISTS requests_job ON requests (job_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_chat ON requests (cha_id, chat_id, seq)");
-            open.exec("CREATE INDEX IF NOT EXISTS requests_character ON requests (cha_id, seq)");
-            open.exec("CREATE INDEX IF NOT EXISTS requests_chat_id ON requests (chat_id, seq)");
             open.exec("CREATE INDEX IF NOT EXISTS requests_status ON requests (status, seq)");
             // Keep large prompts off mutable summary pages. Leaving the old column in place avoids
             // copying existing history on open. An older server can read the summaries but only inline prompts.
@@ -786,8 +784,19 @@ export function createRequestHistory(options: {
                     "error_stage TEXT, reason TEXT, timing TEXT)",
             );
             open.exec("CREATE INDEX IF NOT EXISTS jobs_chat ON jobs (cha_id, chat_id, seq)");
-            open.exec("CREATE INDEX IF NOT EXISTS jobs_character ON jobs (cha_id, seq)");
-            open.exec("CREATE INDEX IF NOT EXISTS jobs_chat_id ON jobs (chat_id, seq)");
+            // Lone filters still need indexed paging. Exclude missing ids, and use the index's
+            // implicit rowid for seq (INTEGER PRIMARY KEY). Replace older full indexes once.
+            for (const table of ["requests", "jobs"]) {
+                const indexes = open.prepare(`PRAGMA index_list(${table})`).all();
+                for (const [suffix, column] of [
+                    ["character", "cha_id"],
+                    ["chat_id", "chat_id"],
+                ]) {
+                    const name = `${table}_${suffix}`;
+                    if (indexes.some((index) => index.name === name && !index.partial)) open.exec(`DROP INDEX ${name}`);
+                    open.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} (${column}) WHERE ${column} IS NOT NULL`);
+                }
+            }
             open.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('version', ?)").run(SCHEMA_VERSION);
             // The server stopped while these ran.
             open.exec("UPDATE requests SET status = 'interrupted' WHERE status = 'pending'");
