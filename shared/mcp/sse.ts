@@ -10,6 +10,17 @@
 const LF = 10;
 const CR = 13;
 
+/** Resolve the legacy POST address against the GET URL. Leading slashes always name a path on its origin. */
+export function resolveSseEndpoint(url: string, endpoint: string): string {
+    const base = new URL(url);
+    if (endpoint.startsWith("/")) return base.origin + endpoint;
+    const target = new URL(endpoint, base);
+    if (target.protocol !== base.protocol || target.origin !== base.origin) {
+        throw new Error("The MCP endpoint must use the server's origin");
+    }
+    return target.href;
+}
+
 /** A parsed event: its `event` field ("" when absent) and its `data` lines joined with "\n". */
 export type SseEvent = { event: string; data: string };
 

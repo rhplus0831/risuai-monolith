@@ -4,7 +4,7 @@ import { redactUrlCredentials } from "../../../../shared/logRedaction.ts";
 import { fetchNative, openURL } from "../../globalApi.svelte";
 import { alertInput } from "../../alert";
 import { type MCPTool, MCPToolHandler } from "../../../../shared/mcp/risuaccess/host.ts";
-import { parseSseEvent, SseFramer } from "../../../../shared/mcp/sse.ts";
+import { parseSseEvent, resolveSseEndpoint, SseFramer } from "../../../../shared/mcp/sse.ts";
 import type { PluginCallContext } from "../../plugins/apiV3/pluginContext";
 import { ensureAuth } from "../../storage/serverAuth";
 
@@ -329,13 +329,18 @@ export class MCPClient {
             return;
         }
         try {
-            const jsonData = JSON.parse(data) as JsonRPC | JsonPing;
+            const jsonData = JSON.parse(data) as JsonRPC | JsonPing | { jsonrpc: "2.0"; method: string };
+            if (!("id" in jsonData)) {
+                if (jsonData.jsonrpc === "2.0" && jsonData.method === "notifications/tools/list_changed") {
+                    this.cached.tools = [];
+                }
+                return;
+            }
             if (this.sseIdDone.has(jsonData.id)) {
                 return;
             }
 
-            //@ts-expect-error JsonRPC type doesn't have method property, but JsonPing does
-            if (jsonData.method === "ping") {
+            if ("method" in jsonData && jsonData.method === "ping") {
                 // Drop excess pings so a slow peer cannot accumulate outbound requests.
                 if (this.closed || this.pendingPingReplies >= MAX_PENDING_PING_REPLIES) {
                     return;
@@ -747,7 +752,7 @@ export class MCPClient {
                 throw new Error(connectionResult.rpc.error?.message ?? "Failed to get endpoint from MCP server");
             }
             if (this.legacy !== session) throw new Error("The MCP session ended");
-            this.sseEndpoint = `${new URL(this.url).origin}${endpoint}`;
+            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint);
             return session;
         } catch (error) {
             connected.fail("The MCP session ended");
@@ -1066,13 +1071,15 @@ export class MCPClient {
         if (!this.serverInfo.capabilities?.tools) {
             return [];
         }
-        if (this.cached.tools.length > 0) {
-            return this.cached.tools;
+        const cached = this.cached.tools;
+        if (cached.length > 0) {
+            return cached;
         }
         const tools = await this.listEntries<MCPTool>("tools", signal);
         signal?.throwIfAborted();
         this.assertOpen();
-        this.cached.tools = tools;
+        // A reset or list change replaces the array while a page is in flight.
+        if (this.cached.tools === cached) this.cached.tools = tools;
 
         return tools;
     }
@@ -1173,6 +1180,7 @@ export class MCPClient {
         this.accessToken = null;
         this.sseEndpoint = null;
         this.sseResponses = {};
+        this.cached.tools = [];
         const legacy = this.legacy;
         this.legacy = null;
         legacy?.abort();

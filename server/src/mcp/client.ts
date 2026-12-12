@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { RPCToolCallContent, ToolDescriptor } from "../../../shared/llm/request.ts";
-import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
+import { parseSseEvent, resolveSseEndpoint, SseFramer } from "../../../shared/mcp/sse.ts";
 
 /**
  * The Node port of `MCPClient` (`src/ts/process/mcp/mcplib.ts`): a remote MCP server over `fetch`,
@@ -20,7 +20,6 @@ import { parseSseEvent, SseFramer } from "../../../shared/mcp/sse.ts";
  *   callers share one handshake. When the caller that started it is aborted, the next one starts its
  *   own. A tab client instead stops its handshake when its last caller leaves;
  * - callers share an in-flight tool listing and cache the complete catalog, including an empty one.
- *   A session reset or `notifications/tools/list_changed` starts a new catalog generation.
  * - what it reads is bounded: one SSE event or JSON body (`MAX_MCP_MESSAGE_BYTES`), every OAuth
  *   answer (`MAX_OAUTH_BODY_BYTES`, `MCP_OAUTH_TIMEOUT_MS`), and the time the legacy session stream
  *   may take to connect and name its endpoint (a whole tool list is bounded on both sides,
@@ -557,7 +556,7 @@ export class McpClient {
             if (this.legacy !== session) {
                 throw new Error("The MCP session ended");
             }
-            this.sseEndpoint = `${new URL(this.url).origin}${endpoint}`;
+            this.sseEndpoint = resolveSseEndpoint(this.url, endpoint);
         } catch (error) {
             session.abort(new Error("The MCP handshake failed"));
             if (this.legacy === session) {

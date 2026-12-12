@@ -476,17 +476,22 @@ function legacyServer(session: ReturnType<typeof streamOf>, status = 404) {
 const endpoint = "event:endpoint\ndata:/messages\n\n";
 
 describe("MCP legacy session lifetime", () => {
-    it("uses the legacy endpoint when the streamable initialize POST answers 405", async () => {
-        const client = newClient();
-        const session = streamOf([endpoint], { open: true });
-        legacyServer(session, 405);
-        expect(await result(observe(client.getToolList()))).toEqual(TOOLS.tools);
-        expect(calls[1].method).toBe("GET");
-        expect(calls[2].body.params.protocolVersion).toBe("2024-11-05");
-        client.destroy();
-        await clean(client, [session]);
-        noListeners();
-    });
+    it.each(["messages", "http://mcp.test/base/messages"])(
+        "resolves the legacy endpoint %s after a 405",
+        async (target) => {
+            const client = newClient();
+            client.url = "http://mcp.test/base/mcp";
+            const session = streamOf([`event:endpoint\ndata:${target}\n\n`], { open: true });
+            legacyServer(session, 405);
+            expect(await result(observe(client.getToolList()))).toEqual(TOOLS.tools);
+            expect(calls[1].method).toBe("GET");
+            expect(calls[2].body.params.protocolVersion).toBe("2024-11-05");
+            expect(calls.at(-1)?.url).toBe("http://mcp.test/base/messages");
+            client.destroy();
+            await clean(client, [session]);
+            noListeners();
+        },
+    );
 
     it("shares one legacy reconnect across overlapping tool discoveries after EOF", async () => {
         const client = newClient();

@@ -440,6 +440,39 @@ describe("MCPClient refresh rotation", () => {
 });
 
 describe("MCPClient tool listing", () => {
+    it.each(["reset", "notification"])("invalidates cached and pending tool lists on %s", async (change) => {
+        const client = await newClient();
+        const invalidate = async () => {
+            if (change === "reset") return reset(client);
+            const event = 'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n';
+            await client.connectSSE(streamOf([event]).stream);
+        };
+        const late = deferred<void>();
+        let reads = 0;
+        server.handle = async (call) => {
+            if (call.body.id === undefined) return reply({ status: 202 });
+            if (call.body.method === "initialize") return rpcJson(call, INFO);
+            const name = "tool" + ++reads;
+            if (reads === 2) await late.promise;
+            return rpcJson(call, { tools: [{ name, inputSchema: {} }] });
+        };
+        try {
+            expect((await client.getToolList())[0].name).toBe("tool1");
+            await invalidate();
+            const pending = client.getToolList();
+            await checkpoint(() => reads === 2);
+            await invalidate();
+            expect((await client.getToolList())[0].name).toBe("tool3");
+            late.resolve();
+            expect((await pending)[0].name).toBe("tool2");
+            expect((await client.getToolList())[0].name).toBe("tool3");
+            expect(reads).toBe(3);
+        } finally {
+            late.resolve();
+            client.destroy();
+        }
+    });
+
     it("rejects a failed later tool-list page and retries every page before caching a complete list", async () => {
         const failures: ((call: Call) => Reply)[] = [
             (call) =>

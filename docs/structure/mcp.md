@@ -29,7 +29,8 @@
 - `src/ts/process/mcp/mcplib.ts` `MCPClient`: remote JSON-RPC over streamable HTTP or SSE, OAuth, sessions, pagination.
   Look up `oauthLogin` (refresh), `destroy` and `closed` (retirement), `reset`, `waitFor`, `connectSSE`,
   `connectLegacy`, `request`.
-- `shared/mcp/sse.ts`: `SseFramer`, `parseSseEvent`, the event framing of both clients.
+- `shared/mcp/sse.ts`: `SseFramer` and `parseSseEvent` frame events. Both clients use `resolveSseEndpoint` for absolute
+  or relative legacy POST addresses on the GET origin. Leading slashes always start a path.
 - `server/src/mcp/client.ts` `McpClient`: the server's port; its header lists what differs from the tab's.
 
 ### Local MCP clients
@@ -145,9 +146,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - Every `tools/list` page must have a successful HTTP status, no RPC error, and a `tools` array, which may be empty. A
   failed page or a discovery limit below rejects the listing without caching a partial list; recovery fetches every page
   again.
-- The server's `McpClient` shares and caches its tool catalog per catalog generation (the `client.ts` header and
-  `getToolList`). A listing started before a session reset or `notifications/tools/list_changed` does not fill the
-  cache. A caller's abort only detaches it; the shared listing stops when its last caller leaves.
+- A session reset or `notifications/tools/list_changed` clears both remote clients' tool caches. Earlier listings cannot
+  refill them. The server also caches empty lists and shares pending listings until the last caller leaves
+  (`getToolList` in `client.ts`).
 - Keep the discovery limits aligned across clients: 32 pages, 512 entries, 1 MiB of JSON-encoded entries, and no
   repeated cursor. `mcplib.ts` `listEntries` measures raw tool and prompt entries. The server's `getToolList` measures
   normalized tool descriptors after dropping invalid entries.
