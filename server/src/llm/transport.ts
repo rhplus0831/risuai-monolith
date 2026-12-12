@@ -38,18 +38,14 @@ export type FetchLogEntry = {
 };
 
 export type BufferedFetchArgs = {
-    plainFetchForce?: boolean;
-    plainFetchDeforce?: boolean;
     body?: any;
     headers?: { [key: string]: string };
     rawResponse?: boolean;
     method?: "POST" | "GET";
     abortSignal?: AbortSignal | null;
-    useRisuToken?: boolean;
     chatId?: string;
     interceptor?: string;
     requestTimeoutMs?: number;
-    networkRoute?: "auto" | "local_network";
 };
 
 export type BufferedFetchResult = {
@@ -64,14 +60,12 @@ export type StreamFetchArgs = {
     headers?: { [key: string]: string };
     method?: "POST" | "GET" | "PUT" | "DELETE";
     signal?: AbortSignal | null;
-    useRisuTk?: boolean;
     chatId?: string;
     interceptor?: string;
     logFetch?: boolean;
     /** Best-effort provider cleanup survives request cancellation and bypasses generation hooks and default logging. */
     cleanup?: boolean;
     requestTimeoutMs?: number;
-    networkRoute?: "auto" | "local_network";
     /**
      * Whether this call's answer can be the request's first byte (`TransportOptions.onFirstByte`);
      * default true. An acknowledgement or a poll that is not the answer passes false.

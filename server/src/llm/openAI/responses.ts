@@ -604,7 +604,6 @@ async function fetchResponsesRound(
     body: any,
     headers: Record<string, string>,
     arg: RequestDataArgumentExtended,
-    networkOptions: LocalNetworkRequestOptions,
 ): Promise<ResponsesRoundResult> {
     const response = await arg.ctx.transport.fetchBuffered(requestURL, {
         body: toExternalResponsesBody(body),
@@ -612,8 +611,6 @@ async function fetchResponsesRound(
         chatId: arg.chatId,
         abortSignal: arg.abortSignal,
         interceptor: "openai_response_api",
-        networkRoute: networkOptions.networkRoute,
-        requestTimeoutMs: networkOptions.requestTimeoutMs,
     });
 
     if (!response.ok) {
@@ -664,7 +661,6 @@ async function requestHTTPResponsesAPI(
     body: any,
     headers: Record<string, string>,
     arg: RequestDataArgumentExtended,
-    networkOptions: LocalNetworkRequestOptions,
 ): Promise<requestDataResponse> {
     const db = arg.ctx.db;
     const prefixes: string[] = [];
@@ -673,7 +669,7 @@ async function requestHTTPResponsesAPI(
     while (true) {
         let round: ResponsesRoundResult;
         if (!toolsExecuted) {
-            round = await fetchResponsesRound(requestURL, body, headers, arg, networkOptions);
+            round = await fetchResponsesRound(requestURL, body, headers, arg);
             if (round.kind === "fail") {
                 return round.response;
             }
@@ -685,7 +681,7 @@ async function requestHTTPResponsesAPI(
             do {
                 attempt++;
                 if (attempt > 1) arg.ctx.reportRetry?.();
-                round = await fetchResponsesRound(requestURL, body, headers, arg, networkOptions);
+                round = await fetchResponsesRound(requestURL, body, headers, arg);
                 if (round.kind !== "fail" || round.response.noRetry || arg.abortSignal?.aborted) {
                     break;
                 }
@@ -971,7 +967,6 @@ function wrapResponsesToolStream(
                         signal: arg.abortSignal,
                         chatId: arg.chatId,
                         interceptor: "openai_response_api_tool",
-                        networkRoute: networkOptions.networkRoute,
                         requestTimeoutMs: networkOptions.requestTimeoutMs,
                     });
                     if (handshake.ok) {
@@ -1036,9 +1031,6 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
         body.stream = false;
     }
 
-    const localNetworkOptions = getLocalNetworkRequestOptions(requestURL, db, false);
-    const streamingLocalNetworkOptions = getLocalNetworkRequestOptions(requestURL, db, true);
-
     if (arg.previewBody) {
         return {
             type: "success",
@@ -1051,6 +1043,7 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
     }
 
     if (arg.useStreaming) {
+        const streamingLocalNetworkOptions = getLocalNetworkRequestOptions(requestURL, db);
         body.stream = true;
         const handshake = await requestProviderStream(arg.ctx.transport, requestURL, {
             body: JSON.stringify(toExternalResponsesBody(body)),
@@ -1059,7 +1052,6 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
             signal: arg.abortSignal,
             chatId: arg.chatId,
             interceptor: "openai_response_api_streaming",
-            networkRoute: streamingLocalNetworkOptions.networkRoute,
             requestTimeoutMs: streamingLocalNetworkOptions.requestTimeoutMs,
         });
 
@@ -1092,5 +1084,5 @@ export async function requestOpenAIResponseAPI(arg: RequestDataArgumentExtended)
         };
     }
 
-    return requestHTTPResponsesAPI(requestURL, body, headers, arg, localNetworkOptions);
+    return requestHTTPResponsesAPI(requestURL, body, headers, arg);
 }

@@ -203,6 +203,24 @@ describe("OpenAI Responses API helpers", () => {
         Object.assign(db, settings());
     });
 
+    it("passes the local timeout only to streams and keeps the route inside the adapter", async () => {
+        db.localNetworkMode = true;
+        const customURL = "https://model.local/v1/responses";
+        transport.fetchBuffered.mockResolvedValueOnce({ ok: true, data: { output_text: "done" } });
+        transport.fetchStream.mockResolvedValueOnce(
+            streamResponse(['data: {"type":"response.output_text.delta","delta":"done"}\n\n']),
+        );
+        await requestOpenAIResponseAPI(baseArg({ customURL }));
+        const streamed = await requestOpenAIResponseAPI(baseArg({ customURL, useStreaming: true }));
+        if (streamed.type !== "streaming") throw new Error("Expected a stream");
+        await collectStream(streamed.result);
+        expect(transport.fetchBuffered.mock.calls[0][1].requestTimeoutMs).toBeUndefined();
+        expect(transport.fetchStream.mock.calls[0][1].requestTimeoutMs).toBe(600_000);
+        for (const send of [transport.fetchBuffered, transport.fetchStream]) {
+            expect(send.mock.calls[0][1]).not.toHaveProperty("networkRoute");
+        }
+    });
+
     it("suppresses configured search only for an explicitly empty tool list", async () => {
         db.modelTools = ["search"];
         for (const [args, expected] of [

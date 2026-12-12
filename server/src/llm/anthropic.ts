@@ -481,7 +481,6 @@ export async function requestClaude(arg: RequestDataArgumentExtended): Promise<r
             method: "POST",
             body: payload,
             headers: signed.headers,
-            plainFetchForce: true,
             chatId: arg.chatId,
         });
 

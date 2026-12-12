@@ -8,9 +8,8 @@ import type { RequestDb } from "../settings.ts";
 
 /**
  * Credential selection and local-network transport options shared by server/src/llm/openAI/requests.ts and
- * server/src/llm/openAI/responses.ts. Key selection stays within the model's credential slot; local routing requires
- * both the resolved profile's opt-in and a local-network URL. Only streaming local requests receive this module's
- * timeout override, leaving buffered requests to the transport's default deadline.
+ * server/src/llm/openAI/responses.ts. Key selection stays within the model's credential slot.
+ * Local streaming requests can override the timeout. Buffered requests keep the transport's default deadline.
  */
 
 /**
@@ -45,23 +44,17 @@ export function unsupportedMediaFailure(formated: OpenAIChat[], api: "chat" | "r
     return { type: "fail", result: messages.errors.unsupportedMediaOnly, noRetry: true } as const;
 }
 
-/** Optional transport overrides for local routing and a streaming request's deadline. */
+/** The Chat adapter uses the local route to suppress unsupported streaming usage options. */
 export interface LocalNetworkRequestOptions {
     networkRoute?: "auto" | "local_network";
     requestTimeoutMs?: number;
 }
 
 /**
- * When the resolved profile's `localNetworkMode` is on and `url` is a local-network address, the options name the
- * `local_network` route, which the server transport ignores (it fetches directly); a streaming call also gets the
- * profile's positive `localNetworkTimeoutSec` (default 600 seconds) as `requestTimeoutMs`, the deadline it applies.
- * The OpenAI Chat and Responses adapters call it for their request and replacement URLs.
+ * Chat and Responses streams on local URLs use the resolved profile's timeout (default 600 seconds)
+ * when `localNetworkMode` is on. Only the timeout goes to the transport, which always fetches directly.
  */
-export function getLocalNetworkRequestOptions(
-    url: string,
-    db: RequestDb,
-    useStreaming = false,
-): LocalNetworkRequestOptions {
+export function getLocalNetworkRequestOptions(url: string, db: RequestDb): LocalNetworkRequestOptions {
     if (!db.localNetworkMode || !isLocalNetworkUrl(url)) {
         return {};
     }
@@ -71,6 +64,6 @@ export function getLocalNetworkRequestOptions(
 
     return {
         networkRoute: "local_network",
-        requestTimeoutMs: useStreaming ? Math.max(1, Math.floor(timeoutSec * 1000)) : undefined,
+        requestTimeoutMs: Math.max(1, Math.floor(timeoutSec * 1000)),
     };
 }

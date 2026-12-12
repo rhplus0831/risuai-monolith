@@ -373,7 +373,6 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         }
 
         const requestURL = arg.customURL ?? "https://api.mistral.ai/v1/chat/completions";
-        const networkOptions = getLocalNetworkRequestOptions(requestURL, db, false);
 
         const targs = {
             body: applyParameters(
@@ -396,8 +395,6 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
             abortSignal: arg.abortSignal,
             chatId: arg.chatId,
             interceptor: "mistral",
-            networkRoute: networkOptions.networkRoute,
-            requestTimeoutMs: networkOptions.requestTimeoutMs,
         } as const;
 
         if (arg.previewBody) {
@@ -722,10 +719,8 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         body.stream = false;
     }
 
-    const localNetworkOptions = getLocalNetworkRequestOptions(replacerURL, db, false);
-    const streamingLocalNetworkOptions = getLocalNetworkRequestOptions(replacerURL, db, true);
-
     if (arg.useStreaming) {
+        const streamingLocalNetworkOptions = getLocalNetworkRequestOptions(replacerURL, db);
         body.stream = true;
         if (
             supportsStreamingUsage(
@@ -758,7 +753,6 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
             signal: arg.abortSignal,
             chatId: arg.chatId,
             interceptor: "openai_streaming",
-            networkRoute: streamingLocalNetworkOptions.networkRoute,
             requestTimeoutMs: streamingLocalNetworkOptions.requestTimeoutMs,
         });
 
@@ -796,7 +790,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
         };
     }
 
-    return requestHTTPOpenAI(replacerURL, body, headers, arg, localNetworkOptions);
+    return requestHTTPOpenAI(replacerURL, body, headers, arg);
 }
 
 /**
@@ -811,7 +805,6 @@ export async function requestHTTPOpenAI(
     body: any,
     headers: Record<string, string>,
     arg: RequestDataArgumentExtended,
-    networkOptions: LocalNetworkRequestOptions = {},
 ): Promise<requestDataResponse> {
     const db = arg.ctx.db;
     limitCacheControls(body, false);
@@ -821,8 +814,6 @@ export async function requestHTTPOpenAI(
         abortSignal: arg.abortSignal,
         chatId: arg.chatId,
         interceptor: "openai_basic",
-        networkRoute: networkOptions.networkRoute,
-        requestTimeoutMs: networkOptions.requestTimeoutMs,
     });
 
     async function processTextResponse(dat: any): Promise<string> {
@@ -957,7 +948,7 @@ export async function requestHTTPOpenAI(
                 do {
                     attempt++;
                     if (attempt > 1) arg.ctx.reportRetry?.();
-                    resRec = await requestHTTPOpenAI(replacerURL, body, headers, arg, networkOptions);
+                    resRec = await requestHTTPOpenAI(replacerURL, body, headers, arg);
 
                     if (resRec.type != "fail" || resRec.noRetry) {
                         break;
@@ -1435,7 +1426,6 @@ function wrapToolStream(
                                 signal: arg.abortSignal,
                                 chatId: arg.chatId,
                                 interceptor: "openai_tool",
-                                networkRoute: networkOptions.networkRoute,
                                 requestTimeoutMs: networkOptions.requestTimeoutMs,
                             });
 
