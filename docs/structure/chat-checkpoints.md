@@ -40,6 +40,7 @@
 - Checkpoint save and load share trash's bounded flush wait in `chatRequest.ts`'s `prepare`. If that wait times out,
   preparation reports `not-sent` while the shared save can still settle.
 - A checkpoint load keeps the current chat's `memos`. A source created after the checkpoint reads as gone after load.
+- A restored checkpoint whose `createdAt` exceeds the JavaScript `Date` range stays selectable without a timestamp.
 - The checkpoint module header gives the post-sign-in deadline and the outcome of each answer and timeout. Chat trash
   sends without that deadline.
 - `checkpointLoadBusy` disables the modal controls and keeps Escape from closing it in `hotkey.ts`. A remote trash mark

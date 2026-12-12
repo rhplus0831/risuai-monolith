@@ -296,6 +296,7 @@
                             <h3 class="font-bold mb-2">{language.chatCheckpoints.kinds[kind]}</h3>
                             <ul class="flex flex-col gap-2">
                                 {#each rows as row (row.id)}
+                                    {@const created = new Date(row.createdAt)}
                                     <li>
                                         <button
                                             class="w-full text-left border border-borderc rounded p-3 hover:bg-selected disabled:opacity-50"
@@ -306,11 +307,12 @@
                                             onclick={() => (selectedId = row.id)}
                                         >
                                             <span class="block font-semibold">{row.name}</span>
-                                            <time
-                                                class="block text-xs text-textcolor2"
-                                                datetime={new Date(row.createdAt).toISOString()}
-                                                >{new Date(row.createdAt).toLocaleString()}</time
-                                            >
+                                            {#if Number.isFinite(created.getTime())}
+                                                <time
+                                                    class="block text-xs text-textcolor2"
+                                                    datetime={created.toISOString()}>{created.toLocaleString()}</time
+                                                >
+                                            {/if}
                                             <span class="block text-xs text-textcolor2"
                                                 >{language.chatCheckpoints.counts(
                                                     row.userTurns,

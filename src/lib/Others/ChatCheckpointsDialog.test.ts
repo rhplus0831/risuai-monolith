@@ -257,6 +257,20 @@ describe("checkpoint action refreshes", () => {
 });
 
 describe("checkpoint dialog", () => {
+    it("keeps a restored checkpoint selectable when its timestamp exceeds the Date range", async () => {
+        const restored = row("manual", Number.MAX_SAFE_INTEGER);
+        rows.unshift(restored);
+        await render();
+        expect([...target.querySelectorAll("time")].map((item) => item.getAttribute("datetime"))).toContain(
+            new Date(5000).toISOString(),
+        );
+        expect(target.querySelectorAll("time")).toHaveLength(rows.length - 1);
+        select(restored);
+        button(labels.load).click();
+        await settle();
+        expect(mocks.load).toHaveBeenCalledExactlyOnceWith(ref, restored.id);
+    });
+
     it("keeps Save and Load from opening prompts while the chat generates and restores both on release", async () => {
         mocks.input.mockResolvedValue("");
         mocks.confirm.mockResolvedValue(false);
