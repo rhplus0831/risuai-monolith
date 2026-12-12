@@ -212,6 +212,53 @@ describe("structured memory tasks", () => {
             expect(commit("pending")).toEqual({ outcome: "refused", reason: "windowChanged" });
         });
 
+        it.each(["deferred", "targetless", "empty patch"])(
+            "reuses admission only without a patch call (%s)",
+            async (mode) => {
+                const callsPatch = mode === "empty patch";
+                const t = batched({ patchBatchEvents: callsPatch ? 1 : 3 });
+                const pages = locationPages(["harbor", "lighthouse", "bridge"]);
+                writeMemory(t.store, "c", "k1", { pages, events: [event("arrival", [])] });
+                const { request, terminal } = await beginAnalysis(t);
+                const lists = vi.spyOn(t.store.memory, "readContents");
+                const reads = vi.spyOn(t.store.memory, "readRecord");
+                request.answer(
+                    JSON.stringify({
+                        ...analysis(),
+                        pageCandidates: mode === "targetless" ? [] : [candidate("harbor")],
+                    }),
+                );
+                if (callsPatch)
+                    (await nextPatch(t, request.index + 1, terminal)).answer(JSON.stringify({ patches: [] }));
+                await finishRecording(t, terminal);
+                const passes = callsPatch ? 2 : 1;
+                expect({
+                    fullLists: lists.mock.calls.filter(([, , options]) => !options).length,
+                    pageReads: reads.mock.calls.filter(([, , kind]) => kind === "pages").length,
+                    lastEventReads: reads.mock.calls.filter(([, , kind, id]) => kind === "events" && id === "arrival")
+                        .length,
+                }).toEqual({ fullLists: passes, pageReads: pages.length * passes, lastEventReads: passes });
+                expect(!!eventRecord(t).pendingPatch).toBe(mode === "deferred");
+            },
+        );
+
+        it("rechecks a deferred target when the first closing write loses a revision race", async () => {
+            const t = batched();
+            writeMemory(t.store, "c", "k1", { pages: locationPages(["harbor"]) });
+            const { request, terminal } = await beginAnalysis(t);
+            const write = t.store.memory.write;
+            vi.spyOn(t.store.memory, "write").mockImplementationOnce((...args) => {
+                writeMemory(t.store, "c", "k1", { remove: { pages: ["harbor"] } });
+                return write(...args);
+            });
+            request.answer(JSON.stringify({ ...analysis(), pageCandidates: [candidate("harbor")] }));
+            await finishRecording(t, terminal);
+            expect(eventRecord(t).pendingPatch).toBeUndefined();
+            expect(runRecord(t).receipt?.refused).toMatchObject([
+                { candidate: { targetId: "harbor" }, refusal: "unknownPage" },
+            ]);
+        });
+
         it.each([false, true])("commits pages and flush usage together with remote counts %s", async (remote) => {
             const t = structuredHarness({ embeddingFail: true });
             stageConnections(t);

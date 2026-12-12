@@ -932,34 +932,39 @@ async function openRun(
     return { outcome: "skipped", reason: "revisionConflict" };
 }
 
+type CommitChanges = MemoryChanges | { outcome: "skipped"; reason: string };
+
 /**
  * Commits what `changes` makes of the records as stored: on `revision`, the one the last commit
  * returned, then after a refusal for the revision on a fresh read, at most `WRITE_ATTEMPTS` times.
  * A refusal or successful flush no-op from `changes` ends the attempt without writing or retrying.
+ * The first attempt may use `initial` read in this synchronous step. Retries always read again.
  * Ordinary recording callbacks retain the committed-or-skipped contract.
  */
 function commitFresh(
     store: Pick<WriterStore, "memory">,
     arg: Pick<FlushArg, "input" | "commit">,
     revision: string,
-    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string },
+    changes: (contents: MemoryContents) => CommitChanges,
+    initial?: MemoryContents,
 ): { outcome: "committed" } | { outcome: "skipped"; reason: string };
 function commitFresh(
     store: Pick<WriterStore, "memory">,
     arg: Pick<FlushArg, "input" | "commit">,
     revision: string,
-    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string } | FlushNoop,
+    changes: (contents: MemoryContents) => CommitChanges | FlushNoop,
 ): { outcome: "committed" } | { outcome: "skipped"; reason: string } | FlushNoop;
 function commitFresh(
     store: Pick<WriterStore, "memory">,
     arg: Pick<FlushArg, "input" | "commit">,
     revision: string,
-    changes: (contents: MemoryContents) => MemoryChanges | { outcome: "skipped"; reason: string } | FlushNoop,
+    changes: (contents: MemoryContents) => CommitChanges | FlushNoop,
+    initial?: MemoryContents,
 ): { outcome: "committed" } | { outcome: "skipped"; reason: string } | FlushNoop {
     const { chaId, chatId } = arg.input.chatRef;
     let base: string | null = revision;
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
-        const contents = store.memory.readContents(chaId, chatId);
+        const contents = attempt === 0 && initial ? initial : store.memory.readContents(chaId, chatId);
         if (!contents) {
             return { outcome: "skipped", reason: "chatGone" };
         }
@@ -1487,10 +1492,14 @@ export function createStructuredWriter(
             patchWarnings = patched.warnings;
         }
 
+        // Even an empty patch answer followed an await. Only an unpatched window can close on
+        // the synchronous admission above. Compaction also requires a patch answer.
+        const initial = run.patches === undefined ? contents : undefined;
         /** What one attempt at the commit makes of the records `fresh` lists, with nothing written yet. */
         const attempt = (fresh: MemoryContents, compactions: readonly Compaction[]) => {
-            const pages = readPages(store, arg, fresh);
-            const { plan, admission } = admitRecording(store, arg, run.id, recording, fresh, pages);
+            const currentPages = fresh === initial ? pages : readPages(store, arg, fresh);
+            const { plan, admission } =
+                fresh === initial ? first : admitRecording(store, arg, run.id, recording, fresh, currentPages);
             const stamp: PageStamp = {
                 eventId: admission.event.id,
                 sources: window.sources,
@@ -1518,7 +1527,7 @@ export function createStructuredWriter(
                 settings.relationshipStandingHardChars,
             );
             const written = commitPages({
-                pages,
+                pages: currentPages,
                 frozenPages,
                 plan,
                 admission,
@@ -1532,7 +1541,7 @@ export function createStructuredWriter(
                 sceneId,
                 stamp,
             });
-            return { plan, admission, written, pages };
+            return { plan, admission, written, pages: currentPages };
         };
 
         const compactions: Compaction[] = [];
@@ -1556,7 +1565,7 @@ export function createStructuredWriter(
         const durationMs = now() - startedAt;
         let event: MemoryEventWrite | undefined;
         let sectionTexts: string[] = [];
-        const answer = commitFresh(store, arg, opened.revision, (fresh) => {
+        const close = (fresh: MemoryContents): CommitChanges => {
             if (earlier.length > 0) {
                 const current = new Map(
                     pendingBatch(store, input.chatRef, fresh, window.rerecords).map((event) => [event.id, event]),
@@ -1648,7 +1657,8 @@ export function createStructuredWriter(
                 runs: [recorded],
                 ...(heldCandidates !== current ? { heldCandidates } : {}),
             };
-        });
+        };
+        const answer = commitFresh(store, arg, opened.revision, close, initial);
         if (answer.outcome !== "committed") {
             return answer;
         }

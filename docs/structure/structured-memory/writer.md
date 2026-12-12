@@ -162,9 +162,11 @@ chapter separately. Chapter and review commands each check base and their own st
 See Snapshot, Replay and Dry run in `writer.ts` for the `pending` row's exact input, reuse, resend and opening margin.
 The in-memory run retains input and analysis for another retry after failure.
 
-Admission uses fresh records to supply the [page updates](page-updates.md#deferring-page-updates) event. A recorded
-commit warms retrieval's event and section texts for [enabled lanes](read.md#the-read-path). Rebuild and backfill warm
-only the event. Concurrent calls from the writer, retrieval or detached warmer for the same texts join one
+Admission uses fresh records to supply the [page updates](page-updates.md#deferring-page-updates) event. A window
+without a patch call reuses those records, pages and admission for its first synchronous closing attempt. After a patch
+call, even one returning no patches, or a revision conflict, the writer reads and admits again. A recorded commit warms
+retrieval's event and section texts for [enabled lanes](read.md#the-read-path). Rebuild and backfill warm only the
+event. Concurrent calls from the writer, retrieval or detached warmer for the same texts join one
 [provider call](../embeddings.md#embedding-flights).
 
 See `commitWindow` and `keptPromptRunIds` in `server/src/data/memoryStore.ts` for which runs keep `input` and
