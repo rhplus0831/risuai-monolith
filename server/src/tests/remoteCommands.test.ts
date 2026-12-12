@@ -518,6 +518,40 @@ describe("remote commands over HTTP", () => {
         });
     });
 
+    it("refuses a POST spanning a snapshot restore without queuing it in the new epoch", async () => {
+        const snapshot = await client.context.snapshots.snapshotNow();
+        const previous = client.epoch;
+        const bytes = Buffer.from(JSON.stringify(post()));
+        let restoreStatus: number | undefined;
+        const body = new ReadableStream<Uint8Array>(
+            {
+                start(controller) {
+                    controller.enqueue(bytes.subarray(0, -1));
+                },
+                async pull(controller) {
+                    // Replace the store while the handler is waiting for the last byte.
+                    const restored = await client.request(`/api/backups/${snapshot.id}/restore`, { method: "POST" });
+                    restoreStatus = restored.status;
+                    controller.enqueue(bytes.subarray(-1));
+                    controller.close();
+                },
+            },
+            { highWaterMark: 0 },
+        );
+        const response = await client.request(path, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+            duplex: "half",
+        } as RequestInit);
+
+        expect(restoreStatus).toBe(200);
+        const epoch = await client.readEpoch();
+        expect(epoch).not.toBe(previous);
+        await answer(response, 412, { error: "EpochMismatch", epoch });
+        await answer(await client.request(`${path}/send-1/status?clientId=phone`), 404, { error: "unknownCommand" });
+    });
+
     it("keeps the first retry body and rejects changed input or sender even after completion", async () => {
         const original = post();
         await client.json(path, original);
