@@ -13,7 +13,7 @@
 ### Other `globalApi` exports
 
 - `src/ts/globalApi.svelte.ts`: the client facade. Read the export comments for `LocalWriter`, `VirtualWriter`,
-  `BlankWriter`, `AppendableBuffer`, `downloadFile`, `openURL`, and `toggleFullscreen`.
+  `BlankWriter`, `AppendableBuffer`, `downloadFile`, and `openURL`.
 - `LocalWriter` streams to the [app worker](build-test-platforms.md#service-worker-and-pwa) through `openDownload`.
   Without a controlling worker, transferable streams or a worker reply offering a path within 15 seconds, `blobDownload`
   buffers the file locally until close. Large downloads on that path can exhaust tab memory. Once the tab requests a

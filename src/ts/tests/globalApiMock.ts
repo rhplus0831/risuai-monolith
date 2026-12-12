@@ -57,8 +57,6 @@ export function createGlobalApiMock(overrides: ModuleMockOverrides<GlobalApiModu
         getFetchLogs: vi.fn(() => []),
         openURL: vi.fn(),
         fetchNative: vi.fn(async () => new Response()),
-        toggleFullscreen: vi.fn(),
-        trimNonLatin: vi.fn((data: string) => data),
         getLanguageCodes: vi.fn(() => []),
         getVersionString: vi.fn(() => ""),
         aiLawApplies: vi.fn(() => false),
@@ -72,7 +70,6 @@ export function createGlobalApiMock(overrides: ModuleMockOverrides<GlobalApiModu
         VirtualWriter: MockWriter as unknown as GlobalApiModule["VirtualWriter"],
         BlankWriter: MockWriter as unknown as GlobalApiModule["BlankWriter"],
         AppendableBuffer: class {} as unknown as GlobalApiModule["AppendableBuffer"],
-        PerformanceDebugger: class {} as unknown as GlobalApiModule["PerformanceDebugger"],
     } satisfies GlobalApiModule;
     return { ...defaults, ...overrides } as GlobalApiModule;
 }

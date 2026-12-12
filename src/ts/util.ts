@@ -138,15 +138,6 @@ export function getPersonaPrompt(chatRef?: { chaId: string; chatId: string } | n
     return displayPersona(chatRef)?.personaPrompt ?? "";
 }
 
-/** Displayed persona's large-portrait flag for the given or selected chat; false when absent or reading fails. */
-export function getUserIconProtrait(chatRef?: { chaId: string; chatId: string } | null) {
-    try {
-        return displayPersona(chatRef)?.largePortrait ?? false;
-    } catch (error) {
-        return false;
-    }
-}
-
 /**
  * Resolves eligible Files in selection order on change, or [] on cancel or an empty eligible selection.
  * Filtering is bypassed by allow-all, iOS, or `allowedExtensions[0] === "*"`.

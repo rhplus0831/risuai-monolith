@@ -55,7 +55,13 @@ async function boot() {
     settingsViews.activePersona.name = "User";
     settingsViews.activePersona.icon = "user-icon";
     settingsViews.activePersona.personaPrompt = "the user";
-    const minaId = collectionStore.addPersona({ name: "Mina", personaPrompt: "the mina", icon: "mina-icon" });
+    settingsViews.activePersona.largePortrait = false;
+    const minaId = collectionStore.addPersona({
+        name: "Mina",
+        personaPrompt: "the mina",
+        icon: "mina-icon",
+        largePortrait: true,
+    });
     // The modules before the integration lists name them: `getModules` caches its result by the
     // joined id list, so a list resolved while a module was missing would stay empty.
     for (const id of ["modA", "modB"]) {
@@ -98,16 +104,18 @@ describe("the persona helpers", () => {
         expect(util.getUserName()).toBe("Mina");
         expect(util.getUserIcon()).toBe("mina-icon");
         expect(util.getPersonaPrompt()).toBe("the mina");
+        expect(settingsViews.currentPersonaRecord()?.largePortrait).toBe(true);
         expect(util.getUserName(refK)).toBe("Mina");
         // Chat `j` in the background is unbound: the tab's persona, not the selected chat's.
         expect(util.getUserName(refJ)).toBe("User");
         expect(util.getUserIcon(refJ)).toBe("user-icon");
         expect(util.getPersonaPrompt(refJ)).toBe("the user");
-        expect(util.getUserIconProtrait(refJ)).toBe(settingsViews.tabPersonaRecord()?.largePortrait ?? false);
+        expect(settingsViews.tabPersonaRecord()?.largePortrait).toBe(false);
 
         // The user switches to `j`: the view follows; a ref captured for `k` still reads Mina.
         chat.selectChat("c", "j");
         expect(activePersona.id).toBe(tabPersonaId);
+        expect(settingsViews.currentPersonaRecord()?.largePortrait).toBe(false);
         expect(util.getUserName()).toBe("User");
         expect(util.getUserName(refK)).toBe("Mina");
         expect(util.getUserIcon(refK)).toBe("mina-icon");
