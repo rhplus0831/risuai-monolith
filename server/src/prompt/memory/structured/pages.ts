@@ -2120,6 +2120,7 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
             (rel) => rel.target.kind === "page" && rel.target.pageId === sourceId,
         );
         let relationships: MemoryRelationship[] | undefined;
+        let history = page.history;
         if (redirected?.length) {
             relationships = page.relationships!.filter((rel) => !redirected.includes(rel));
             for (const rel of redirected) {
@@ -2134,20 +2135,28 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                         target: mapped.target,
                     };
             }
+            // A redirect replaces its row and a join replaces both originals, even though one id survives.
+            const unchanged = new Set(relationships);
+            history = withHistory(
+                page,
+                page
+                    .relationships!.filter((rel) => !unchanged.has(rel))
+                    .map((rel) => relationshipToolEntry(stamp, rel.id, rel, "merge")),
+            );
         }
         const redirectedEntries = page.entries?.some((entry) => entry.targetPageId === sourceId)
             ? page.entries.map((entry) =>
                   entry.targetPageId === sourceId ? { ...entry, targetPageId: targetId } : entry,
               )
             : undefined;
-        const redirectedHistory = page.history.some((entry) => entry.entryBefore?.targetPageId === sourceId)
-            ? page.history.map((entry) =>
-                  entry.entryBefore?.targetPageId === sourceId
-                      ? { ...entry, entryBefore: { ...entry.entryBefore, targetPageId: targetId } }
-                      : entry,
-              )
-            : undefined;
-        if (links || participants || relationships || placePageId || redirectedEntries || redirectedHistory) {
+        if (history.some((entry) => entry.entryBefore?.targetPageId === sourceId)) {
+            history = history.map((entry) =>
+                entry.entryBefore?.targetPageId === sourceId
+                    ? { ...entry, entryBefore: { ...entry.entryBefore, targetPageId: targetId } }
+                    : entry,
+            );
+        }
+        if (links || participants || relationships || placePageId || redirectedEntries || history !== page.history) {
             pages.push({
                 ...page,
                 ...(links ? { links } : {}),
@@ -2155,7 +2164,7 @@ function mergedPages(records: PageToolRecords, sourceId: string, targetId: strin
                 ...(placePageId ? { placePageId } : {}),
                 ...(relationships ? { relationships } : {}),
                 ...(redirectedEntries ? { entries: redirectedEntries } : {}),
-                ...(redirectedHistory ? { history: redirectedHistory } : {}),
+                history,
             });
         }
     }

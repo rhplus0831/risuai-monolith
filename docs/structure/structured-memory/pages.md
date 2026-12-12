@@ -95,6 +95,8 @@ later revert cannot reconnect an entry to the trashed source.
 Entries and relationships follow the same conflict rules, including relationships on other pages that now point to the
 same target. A sole locked or user-corrected side wins a text conflict and retains its lock setting. If both or neither
 side is protected, the join keeps both texts as disputed and unlocks the result. Equal texts retain either side's lock.
+On a linked page, each redirected relationship gets a `merge` history entry. A join records both original relationship
+ids so older reverts cannot undo the join on either side. Unrelated relationships keep their own revert history.
 
 Split can move all entries of any typed page's entry slot and must leave at least one section, relationship group, or
 entry slot on the original page. The editor exposes these slots alongside prose headings.

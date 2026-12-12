@@ -3,7 +3,7 @@ import { StatementSync } from "node:sqlite";
 import { STRUCTURED_MEMORY_LIMITS } from "../../../shared/structuredMemory.ts";
 import { expect, it, vi } from "vitest";
 import type { MemoryEvent, MemoryPage } from "../../../shared/structuredMemory.ts";
-import { changeSection, type PageChanges } from "../prompt/memory/structured/pages.ts";
+import { changeRelationship, changeSection, type PageChanges } from "../prompt/memory/structured/pages.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import * as tokenCounters from "../prompt/tokens.ts";
 import {
@@ -608,6 +608,55 @@ it("refuses page merges with 400 and zero partial writes when either page holds 
         }),
     );
     expect(mergedEmpty.data.sections.find((sec: { heading: string }) => sec.heading === "features")?.locked).toBe(true);
+});
+
+it("blocks reverts of redirected and joined relationships while leaving unrelated history usable", async () => {
+    const s = await server();
+    const character = (id: string): MemoryPage => ({ ...page(id), type: "character", title: id, sections: [] });
+    const pages = ["Ada", "Bob", "Robert", "Cora"].map(character);
+    const titles = new Map(pages.map(({ id, title }) => [id, title]));
+    const changes: PageChanges = new Map();
+    let seq = 0;
+    const write = (from: string, to: string, standing: string) => {
+        changeRelationship(
+            changes,
+            changes.get(from)?.page ?? character(from),
+            { kind: "create", target: { kind: "page", pageId: to }, standing },
+            { eventId: "e", sources: [], at: 1, newId: () => `id-${++seq}` },
+            pages,
+            titles,
+        );
+        return changes.get(from)!.page.history.at(-1)!;
+    };
+    const bob = write("Ada", "Bob", "Stranger");
+    const robert = write("Ada", "Robert", "Old friend");
+    const other = write("Ada", "Cora", "Colleague");
+    const redirected = write("Cora", "Robert", "Cousin");
+    const revision = s.write({ pages: pages.map((p) => changes.get(p.id)?.page ?? p), events: [event("e")] });
+    const locked = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipLock", pageId: "Ada", relationshipId: robert.relationshipId, locked: true },
+        }),
+    );
+    const merged = await answer(
+        await s.json(`${base}/page-tools`, {
+            revision: locked.revision,
+            tool: { kind: "merge", sourceId: "Robert", targetId: "Bob" },
+        }),
+    );
+    const before = memorySnapshot(s, chatId);
+    const revert = (pageId: string, historyId: string) =>
+        s.json(`${base}/revert`, { revision: merged.revision, pageId, historyId });
+    for (const row of [bob, robert]) {
+        expect(await answer(await revert("Ada", row.id), 409)).toMatchObject({ reason: "superseded" });
+    }
+    expect(await answer(await revert("Cora", redirected.id), 409)).toMatchObject({ reason: "superseded" });
+    expect(memorySnapshot(s, chatId)).toEqual(before);
+    const undone = await answer(await revert("Ada", other.id));
+    expect(undone.data.relationships).toMatchObject([
+        { id: bob.relationshipId, target: { pageId: "Bob" }, standing: "Old friend", locked: true },
+    ]);
 });
 
 it("blocks older reverts across moved and joined headings while allowing a later writer change to be undone", async () => {

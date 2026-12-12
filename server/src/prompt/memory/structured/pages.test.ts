@@ -1224,10 +1224,11 @@ it("keeps the sole locked standing on the merged page and on a page linking to b
         character("Bob", relationship("bob-ada", "Ada", false)),
         character("Ada", relationship("ada-robert", "Robert", false), relationship("ada-bob", "Bob", true)),
     ];
+    let seq = 0;
     const merged = applyPageTool(
         toolRecords(pages),
         { kind: "merge", sourceId: "Robert", targetId: "Bob" },
-        { now: 100, newId: () => "merged" },
+        { now: 100, newId: () => `merged-${++seq}` },
     );
     for (const id of ["Bob", "Ada"]) {
         expect(merged.changes.pages!.find((p) => p.id === id)!.relationships).toMatchObject([
