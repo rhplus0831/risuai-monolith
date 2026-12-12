@@ -261,7 +261,7 @@ describe("CharX files through the server and real records", () => {
             vi.spyOn(b.util, "selectSingleFileHandle").mockResolvedValue(file);
             await b.modules.importModule();
         } else if (entry.startsWith("dropped")) {
-            await b.cards.importCharacterProcess({ name: file.name, data: file });
+            await b.cards.importDroppedFile(file);
         } else if (entry === "launch queue") {
             const setConsumer = vi.fn();
             vi.stubGlobal("launchQueue", { setConsumer });
