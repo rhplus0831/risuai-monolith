@@ -534,12 +534,14 @@ export async function hypaMemoryV2(
         const processor = new HypaProcesser(host.embeddings, db.hypaModel);
         await processor.addText(candidates.map((text) => searchDocumentPrefix + text));
         host.fence();
-        for (let i = 0; i < 3; i++) {
-            const pop = chats[chats.length - i - 1];
-            if (!pop) break;
-            const searched = await processor.similaritySearchScored(`search_query: ${pop.content}`);
+        const queries = chats
+            .slice(-3)
+            .reverse()
+            .map((chat) => `search_query: ${chat.content}`);
+        const vectors = await processor.getCachedQueries(queries);
+        for (const [i, vector] of vectors.entries()) {
             host.fence();
-            for (const result of searched) {
+            for (const result of processor.similaritySearchVectorWithScore(vector)) {
                 const score = result[1] / (i + 1);
                 scoredResults[result[0]] = (scoredResults[result[0]] || 0) + score;
             }

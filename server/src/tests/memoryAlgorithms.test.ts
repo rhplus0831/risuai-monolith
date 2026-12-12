@@ -259,6 +259,21 @@ describe("the server ports against the browser fixture", () => {
         ),
     );
 
+    // Keep the fixture's exact document and ordered query inputs, grouping only the query requests.
+    function batchedQueries(name: string, browser: Outcome) {
+        if ((serverQueryKeys.get(name)?.length ?? 0) < 2) return {};
+        if (browser.embeds.length) {
+            const [documents, ...queries] = browser.embeds;
+            return { embeds: [documents, { ...queries[0], texts: queries.flatMap(({ texts }) => texts) }] };
+        }
+        const [documents, ...queries] = browser.http;
+        const batch =
+            name === "v3-voyage-similar-full"
+                ? { inputs: queries.flatMap(({ body }) => (body as { inputs: string[][] }).inputs) }
+                : { input: queries.map(({ body }) => (body as { input: string }).input) };
+        return { http: [documents, { ...queries[0], body: { ...(queries[0].body as object), ...batch } }] };
+    }
+
     // These runs have no candidates. The two V2 runs render every detail in the main summary,
     // so the detail slot is empty and only the smaller card's token cost changes.
     const repeatedV2Details = new Set(["v2-cold-overflow", "v2-existing-with-orphan"]);
@@ -375,6 +390,7 @@ describe("the server ports against the browser fixture", () => {
             const query = serverQueryKeys.get(scenario.name) ?? [];
             expect(await runServer(scenario)).toEqual({
                 ...browser,
+                ...batchedQueries(scenario.name, browser),
                 cacheKeys: [...(keys ?? []), ...query].sort(),
                 ...(withoutRetrieval.has(scenario.name) ? { http: [], cacheKeys: [] } : {}),
                 ...(repeatedV2Details.has(scenario.name)
@@ -544,6 +560,15 @@ describe("what the server adds to the algorithms", () => {
             model: "em",
             input: eligible.map((text) => `search_document: ${text}`),
         });
+        expect(world.log.http.slice(1).map(({ body }) => body)).toEqual([
+            {
+                model: "em",
+                input: scenario.chats
+                    .slice(-3)
+                    .reverse()
+                    .map((chat) => `search_query: ${chat.content}`),
+            },
+        ]);
         const content = result.chats[0].content;
         expect(content).toContain(`<Past Events Summary>\n\n${selected}</Past Events Summary>`);
         const details = content.split("<Past Events Details>")[1].replace("</Past Events Details>", "").trim();
@@ -551,6 +576,25 @@ describe("what the server adds to the algorithms", () => {
         expect(memory.chunks).toEqual(chunks);
         expect(result.memory?.chunks).toEqual(chunks);
     });
+
+    it.each(["hanurai-plain", "hanurai-split-paragraphs"])(
+        "keeps the history and empty card without indexing %s when the reservation fits exactly",
+        async (name) => {
+            const scenario = scenarios.find((value) => value.name === name)!;
+            const currentTokens = await defaultCurrentTokens(scenario.chats);
+            const outcome = await runServer({
+                ...scenario,
+                currentTokens,
+                maxContextTokens: currentTokens + 20,
+                settings: { ...scenario.settings, hanuraiTokens: 20 },
+            });
+            expectNoRetrieval(outcome);
+            expect(outcome.result).toEqual({
+                tokens: currentTokens,
+                chats: [{ role: "system", memo: "supaMemory", content: "" }, ...scenario.chats],
+            });
+        },
+    );
 
     it("trims Hanurai history and assembles an empty card when only recent messages have text", async () => {
         const blank = { role: "system" as const, memo: "blank", content: " \n" };
@@ -626,12 +670,7 @@ describe("what the server adds to the algorithms", () => {
         const cold = await runServer(scenario, {}, world);
         expect(cold.thrown).toBeUndefined();
         expect(cold.result).not.toHaveProperty("error");
-        expect(cold.http.map(({ body }) => (body as { input_type: string }).input_type)).toEqual([
-            "document",
-            "query",
-            "query",
-            "query",
-        ]);
+        expect(cold.http.map(({ body }) => (body as { input_type: string }).input_type)).toEqual(["document", "query"]);
         world.log.http.length = 0;
         const warm = await runServer(scenario, {}, world);
         expect(warm.http).toEqual([]);

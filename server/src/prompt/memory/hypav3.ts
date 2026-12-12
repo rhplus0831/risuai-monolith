@@ -34,6 +34,7 @@ import {
     isContextModel,
     type memoryVector,
     similarity,
+    type VectorArray,
 } from "../embeddings.ts";
 import type { MemoryHost, MemoryTokenizer } from "./host.ts";
 
@@ -1923,14 +1924,9 @@ async function selectStandard(
             }
 
             try {
-                const scoredLists: [SummaryChunk, number][][] = [];
-
-                for (let i = 0; i < queries.length; i++) {
-                    const query = queries[i];
-                    const scoredChunks = await processor.similaritySearchScoredEx(query);
-
-                    scoredLists.push(scoredChunks);
-                }
+                const vectors = await processor.getCachedQueries(queries);
+                host.fence();
+                const scoredLists = vectors.map((vector) => processor.scoreChunks(vector));
 
                 const rankedChunks = simpleCC<SummaryChunk>(scoredLists, (listIndex, totalLists) => {
                     return (listIndex + 1) / ((totalLists * (totalLists + 1)) / 2);
@@ -2915,12 +2911,8 @@ class HypaProcesserEx extends HypaProcesser {
         }
     }
 
-    async similaritySearchScoredEx(query: string): Promise<[SummaryChunk, number][]> {
+    scoreChunks(queryVector: VectorArray): [SummaryChunk, number][] {
         this.env.signal.throwIfAborted();
-        if (this.summaryChunkVectors.length === 0) return [];
-        const [queryVector] = await this.getCachedQueries(query);
-        this.env.signal.throwIfAborted();
-
         return this.summaryChunkVectors
             .map((scv) => ({
                 chunk: scv.chunk,

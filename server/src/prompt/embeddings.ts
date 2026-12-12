@@ -981,11 +981,12 @@ export class HypaProcesser {
         checkAborted(this.env);
         if (this.vectors.length === 0) return [];
         const [queryVector] = await this.getCachedQueries(query);
-        checkAborted(this.env);
         return this.similaritySearchVectorWithScore(queryVector);
     }
 
-    private similaritySearchVectorWithScore(query: VectorArray): [string, number][] {
+    /** Score one result of getCachedQueries without retaining a ranking for every query. */
+    similaritySearchVectorWithScore(query: VectorArray): [string, number][] {
+        checkAborted(this.env);
         const memoryVectors = this.vectors;
         const sim = similarity;
         // The client's comparator, kept as it is (it returns 0 where a comparator returns 1).

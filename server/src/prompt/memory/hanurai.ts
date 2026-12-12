@@ -16,7 +16,7 @@ const searchDocumentPrefix = "search_document: ";
 const prefixLength = searchDocumentPrefix.length;
 
 /**
- * `hanuraiMemory` of the former `src/ts/process/memory/hanuraiMemory.ts`, statement for statement, on a
+ * `hanuraiMemory` of the former `src/ts/process/memory/hanuraiMemory.ts` on a
  * `MemoryHost`. Where the client alerts and returns `false` (no chat left to drop), this returns the
  * alert's text as `alert`: the caller ends the send with it, without the inlay error message.
  * Two deliberate departures from the former client: the `search_document: ` prefix is cut by its own
@@ -35,6 +35,13 @@ export async function hanuraiMemory(
 ): Promise<{ tokens: number; chats: OpenAIChat[] } | { alert: string }> {
     const db = host.db;
     const tokenizer = arg.tokenizer;
+    let tokens = arg.currentTokens + db.hanuraiTokens;
+    // With the entire history retained, every document would be skipped as a duplicate.
+    if (tokens <= arg.maxContextTokens) {
+        host.fence();
+        chats.unshift({ role: "system", memo: "supaMemory", content: "" });
+        return { tokens: arg.currentTokens, chats };
+    }
     const candidates: string[] = [];
     const queryStartIndex = chats.length - maxRecentChatQuery;
     for (const [index, chat] of chats.entries()) {
@@ -63,21 +70,21 @@ export async function hanuraiMemory(
         const processor = new HypaProcesser(host.embeddings);
         await processor.addText(candidates);
         host.fence();
-        for (let i = 1; i < maxRecentChatQuery; i++) {
-            const chat = chats[chats.length - i];
-            if (!chat?.content) {
-                continue;
-            }
-            const scored = await processor.similaritySearchScored("search_query: " + chat.content);
+        const queries = chats
+            .slice(1 - maxRecentChatQuery)
+            .reverse()
+            .flatMap((chat, index) =>
+                chat?.content ? [{ text: "search_query: " + chat.content, distance: index + 1 }] : [],
+            );
+        const vectors = await processor.getCachedQueries(queries.map((query) => query.text));
+        for (const [index, vector] of vectors.entries()) {
             host.fence();
-            for (const [text, score] of scored) {
-                scoredResults[text] = (scoredResults[text] || 0) + score / i;
+            for (const [text, score] of processor.similaritySearchVectorWithScore(vector)) {
+                scoredResults[text] = (scoredResults[text] || 0) + score / queries[index].distance;
             }
         }
     }
     const vectorResult = Object.entries(scoredResults).sort((a, b) => b[1] - a[1]);
-
-    let tokens = arg.currentTokens + db.hanuraiTokens;
 
     while (tokens > arg.maxContextTokens) {
         const poped = chats.shift();
