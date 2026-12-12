@@ -704,8 +704,9 @@ async function sendWriteJson<T>(
     method: "POST" | "PUT",
     body: string,
     { consecutiveAborts = 0, onDispatch }: WriteOptions,
+    bodyBytes = utf8ByteLength(body),
 ): Promise<T> {
-    const allowance = requestAllowanceMs(utf8ByteLength(body), consecutiveAborts);
+    const allowance = requestAllowanceMs(bodyBytes, consecutiveAborts);
     const controller = new AbortController();
     const { signal } = controller;
     const dispatch = { sent: false, onDispatch };
@@ -751,8 +752,11 @@ export async function sendSecretRequest(
  * Sends the caller's serialized batch under its size-based deadline using the largest consecutive
  * abort count among its units. onDispatch runs after signing and admission, immediately before fetch.
  */
-export function applyBatchText(body: string, options: WriteOptions = {}): Promise<ResourceBatchResult> {
-    return sendWriteJson("/api/resources/batch", "POST", body, options);
+export function applyBatchText(
+    body: string,
+    options: WriteOptions & { bodyBytes?: number } = {},
+): Promise<ResourceBatchResult> {
+    return sendWriteJson("/api/resources/batch", "POST", body, options, options.bodyBytes);
 }
 
 /** The body budget of a `keepalive` request (browsers refuse larger bodies; 64 KiB less headroom). */

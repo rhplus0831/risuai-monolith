@@ -2465,6 +2465,13 @@ function canonicalChanges(own: Record<string, unknown>): (readonly [string, unkn
         .map((field) => [field, canonical[field]] as const);
 }
 
+/** The trash mark from the acknowledged text, including whole-record projections without spans. */
+function projectedTrashTime(text: string, parts?: RecordParts | null): unknown {
+    if (parts?.type !== "fields") return JSON.parse(text).trashTime;
+    const span = parts.fields.find(([field]) => field === "trashTime");
+    return span ? JSON.parse(parts.source.slice(span[1], span[2])) : undefined;
+}
+
 /**
  * A character about to be written, made canonical: the server stores
  * `normalizeCharacter` of what it gets, so when a local write removed or never set a default, the
@@ -2493,14 +2500,7 @@ function canonicalCharacter(id: string, projection: Projection): Projection {
     }
     const held = persisted.get(characterKey(id));
     if (held) {
-        const parts = baseParts(RESOURCE_KIND.characters, held);
-        const span = parts?.type === "fields" ? parts.fields.find(([field]) => field === "trashTime") : undefined;
-        const mark: unknown =
-            parts?.type === "fields"
-                ? span
-                    ? JSON.parse(parts.source.slice(span[1], span[2]))
-                    : undefined
-                : JSON.parse(held.text).trashTime;
+        const mark = projectedTrashTime(held.text, baseParts(RESOURCE_KIND.characters, held));
         const local = findMirrorCharacter(id)?.trashTime;
         const canonical = mark === 0 || isValidCharacterTrashTime(mark) ? mark : undefined;
         if (local !== canonical) changes.push(["trashTime", canonical ?? REMOVE_FIELD]);
@@ -3192,13 +3192,29 @@ function collectOperations(): {
 /** One request of a cycle: resource ops, then chat groups and reorders. */
 type Batch = { ops: PendingOp[]; work: ChatWork };
 
-function batchBody(batch: Batch): string {
-    const { chats, chatOrders } = chatWorkBody(batch.work);
+type PreparedBatch = Batch & {
+    chats: string[];
+    orders: { text: string; revision: string; bytes: number }[];
+    /** Bytes beyond the UTF-16 length of the parts. The surrounding JSON is ASCII. */
+    extraBytes: number;
+};
+
+function batchBody(batch: PreparedBatch) {
+    const { chats } = batch;
+    let extraBytes = batch.extraBytes;
+    const chatOrders = batch.work.orders.map((order, index) => {
+        const { text, revision, bytes } = batch.orders[index];
+        if (order.baseRevision === revision) return text;
+        // An earlier batch acknowledged a membership change. Re-encode only this rebased order.
+        const updated = chatWorkBody({ groups: [], orders: [order] }).chatOrders[0];
+        extraBytes += utf8ByteLength(updated) - updated.length - (bytes - text.length);
+        return updated;
+    });
     const records = `{"ops":[${batch.ops.map((op) => op.part).join(",")}]`;
     const body = `${records},"chats":[${chats.join(",")}],"chatOrders":[${chatOrders.join(",")}]}`;
     // The traffic meter counts the record operations and the chat work of this body apart.
     noteBatchSplit(body, records.length);
-    return body;
+    return { body, bodyBytes: body.length + extraBytes };
 }
 
 /** Only the last attempt identity for each target can extend its allowance. */
@@ -3220,8 +3236,8 @@ function batchAttempts(batch: Batch) {
 
 type BatchUnit =
     | { type: "op"; op: PendingOp; bytes: number; count: number }
-    | { type: "group"; group: SentChatGroup; bytes: number; count: number }
-    | { type: "order"; order: SentChatOrder; bytes: number; count: number };
+    | { type: "group"; group: SentChatGroup; text: string; bytes: number; count: number }
+    | { type: "order"; order: SentChatOrder; text: string; bytes: number; count: number };
 
 /**
  * Packs several units up to the 4 MiB target, sending larger units alone under the request caps.
@@ -3229,19 +3245,24 @@ type BatchUnit =
  * and then reorders. A group exceeding the hard byte or nested-op cap is returned in `oversized`.
  * Only a create or a resent group can reach that cap because ordinary chat work is already split.
  */
-function planBatches(ops: readonly PendingOp[], work: ChatWork): { batches: Batch[]; oversized: SentChatGroup[] } {
+function planBatches(
+    ops: readonly PendingOp[],
+    work: ChatWork,
+): { batches: PreparedBatch[]; oversized: SentChatGroup[] } {
     const body = chatWorkBody(work);
     const units: BatchUnit[] = [
         ...ops.map((op) => ({ type: "op" as const, op, bytes: op.bytes, count: 1 })),
         ...work.groups.map((group, index) => ({
             type: "group" as const,
             group,
+            text: body.chats[index],
             bytes: utf8ByteLength(body.chats[index]),
             count: group.ops.length,
         })),
         ...work.orders.map((order, index) => ({
             type: "order" as const,
             order,
+            text: body.chatOrders[index],
             bytes: utf8ByteLength(body.chatOrders[index]),
             count: 1,
         })),
@@ -3257,19 +3278,28 @@ function planBatches(ops: readonly PendingOp[], work: ChatWork): { batches: Batc
         }
         return true;
     });
-    const batches: Batch[] = [];
+    const batches: PreparedBatch[] = [];
     const chunks = isolateBatches
         ? sendable.map((unit) => [unit])
         : splitBatches(sendable.map((unit) => ({ ...unit, bytes: unit.bytes, weight: unit.count })));
     for (const chunk of chunks) {
-        const batch: Batch = { ops: [], work: { groups: [], orders: [] } };
+        const batch: PreparedBatch = {
+            ops: [],
+            work: { groups: [], orders: [] },
+            chats: [],
+            orders: [],
+            extraBytes: 0,
+        };
         for (const unit of chunk) {
+            batch.extraBytes += unit.bytes - (unit.type === "op" ? unit.op.part : unit.text).length;
             if (unit.type === "op") {
                 batch.ops.push(unit.op);
             } else if (unit.type === "group") {
                 batch.work.groups.push(unit.group);
+                batch.chats.push(unit.text);
             } else {
                 batch.work.orders.push(unit.order);
+                batch.orders.push({ text: unit.text, revision: unit.order.baseRevision, bytes: unit.bytes });
             }
         }
         batches.push(batch);
@@ -3448,7 +3478,9 @@ async function cycle() {
                 const consecutiveAborts = attempts.reduce((max, attempt) => Math.max(max, attempt.count), 0);
                 const resetDeadlineAborts = () => attempts.forEach(({ target }) => batchDeadlineAborts.delete(target));
                 try {
-                    result = await applyBatchText(batchBody(batch), {
+                    const { body, bodyBytes } = batchBody(batch);
+                    result = await applyBatchText(body, {
+                        bodyBytes,
                         consecutiveAborts,
                         onDispatch: () => dispatchSaveAttempt(attempt),
                     });
@@ -3557,7 +3589,7 @@ async function cycle() {
                         op.kind === RESOURCE_KIND.characters &&
                         op.baseRevision === null &&
                         op.text !== null &&
-                        isValidCharacterTrashTime(JSON.parse(op.text).trashTime)
+                        isValidCharacterTrashTime(projectedTrashTime(op.text, op.parts))
                     ) {
                         characterTrashReadbacks.add(op.id);
                     }
