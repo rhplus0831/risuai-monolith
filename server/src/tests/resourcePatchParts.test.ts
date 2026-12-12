@@ -102,7 +102,7 @@ function patchOn(s: Side, kind: "characters" | "modules", patch: unknown): strin
     const k = s[kind];
     const id = kind === "characters" ? CHARACTER_ID : MODULES_ID;
     try {
-        s.store.applyBatch([{ kind: k, id, baseRevision: s.store.revisionOf(k, id), patch }]);
+        s.store.applyChanges({ ops: [{ kind: k, id, baseRevision: s.store.revisionOf(k, id), patch }] });
         return s.text(k, id);
     } catch (error) {
         return `${(error as Error).name}: ${(error as Error).message}`;
@@ -230,20 +230,22 @@ describe("a patch of a shallowNormalize kind", () => {
         ]);
         for (const s of sides) {
             expect(() =>
-                s.store.applyBatch([
-                    {
-                        kind: s.characters,
-                        id: CHARACTER_ID,
-                        baseRevision: s.store.revisionOf(s.characters, CHARACTER_ID),
-                        patch: { set: { desc: "rolled back" } },
-                    },
-                    {
-                        kind: s.modules,
-                        id: MODULES_ID,
-                        baseRevision: s.store.revisionOf(s.modules, MODULES_ID),
-                        patch: { changes: [{ id: "missing", set: { name: "x" } }] },
-                    },
-                ]),
+                s.store.applyChanges({
+                    ops: [
+                        {
+                            kind: s.characters,
+                            id: CHARACTER_ID,
+                            baseRevision: s.store.revisionOf(s.characters, CHARACTER_ID),
+                            patch: { set: { desc: "rolled back" } },
+                        },
+                        {
+                            kind: s.modules,
+                            id: MODULES_ID,
+                            baseRevision: s.store.revisionOf(s.modules, MODULES_ID),
+                            patch: { changes: [{ id: "missing", set: { name: "x" } }] },
+                        },
+                    ],
+                }),
             ).toThrow(/ops\[1\]/);
             expect(s.text(s.characters, CHARACTER_ID)).toBe(character);
             expect(s.text(s.modules, MODULES_ID)).toBe(modules);
@@ -318,20 +320,22 @@ describe("a patch of a shallowNormalize kind", () => {
         // The character patch is applied (and cached) before the module patch fails the batch.
         for (const s of sides) {
             expect(() =>
-                s.store.applyBatch([
-                    {
-                        kind: s.characters,
-                        id: CHARACTER_ID,
-                        baseRevision: s.store.revisionOf(s.characters, CHARACTER_ID),
-                        patch: { set: { desc: "rolled back" } },
-                    },
-                    {
-                        kind: s.modules,
-                        id: MODULES_ID,
-                        baseRevision: s.store.revisionOf(s.modules, MODULES_ID),
-                        patch: { changes: [{ id: "missing", set: { name: "x" } }] },
-                    },
-                ]),
+                s.store.applyChanges({
+                    ops: [
+                        {
+                            kind: s.characters,
+                            id: CHARACTER_ID,
+                            baseRevision: s.store.revisionOf(s.characters, CHARACTER_ID),
+                            patch: { set: { desc: "rolled back" } },
+                        },
+                        {
+                            kind: s.modules,
+                            id: MODULES_ID,
+                            baseRevision: s.store.revisionOf(s.modules, MODULES_ID),
+                            patch: { changes: [{ id: "missing", set: { name: "x" } }] },
+                        },
+                    ],
+                }),
             ).toThrow(/ops\[1\]/);
         }
         same(sides, "characters", () => ({ set: { name: "after" } }));
@@ -386,14 +390,16 @@ describe("general record patch writes", () => {
             const history = "x".repeat(threshold);
             s.store.put(kind, "main", { _ownedPluginStorage: { history, counter: 0 } }, null);
             const write = (counter: number) =>
-                s.store.applyBatch([
-                    {
-                        kind,
-                        id: "main",
-                        baseRevision: s.store.revisionOf(kind, "main"),
-                        patch: { nested: { _ownedPluginStorage: { set: { counter } } } },
-                    },
-                ]);
+                s.store.applyChanges({
+                    ops: [
+                        {
+                            kind,
+                            id: "main",
+                            baseRevision: s.store.revisionOf(kind, "main"),
+                            patch: { nested: { _ownedPluginStorage: { set: { counter } } } },
+                        },
+                    ],
+                });
             if (cache === "warm") write(1);
             const baseRevision = s.store.revisionOf(kind, "main");
             const from = s.events.length;
@@ -450,14 +456,16 @@ describe("general record patch writes", () => {
             s.store.put(kind, "main", plugins, s.store.revisionOf(kind, "main"));
             const baseRevision = s.store.revisionOf(kind, "main");
             // Even an explicit name-addressed write retains the legacy feed form when ids are unique.
-            s.store.applyBatch([
-                {
-                    kind,
-                    id: "main",
-                    baseRevision,
-                    patch: { itemKey: "name", changes: [{ id: "second", set: { enabled: false } }] },
-                },
-            ]);
+            s.store.applyChanges({
+                ops: [
+                    {
+                        kind,
+                        id: "main",
+                        baseRevision,
+                        patch: { itemKey: "name", changes: [{ id: "second", set: { enabled: false } }] },
+                    },
+                ],
+            });
             const event = s.events.at(-1)!;
             if (event.type !== "change") throw new Error("missing feed change");
             expect(event.changes.resources).toEqual([
@@ -486,9 +494,9 @@ describe("general record patch writes", () => {
         );
         for (const s of [patched, whole]) s.store.put(kind, "main", initial, null);
         const write = (patch: unknown, expected: unknown, text: string) => {
-            patched.store.applyBatch([
-                { kind, id: "main", baseRevision: patched.store.revisionOf(kind, "main"), patch },
-            ]);
+            patched.store.applyChanges({
+                ops: [{ kind, id: "main", baseRevision: patched.store.revisionOf(kind, "main"), patch }],
+            });
             whole.store.put(kind, "main", expected, whole.store.revisionOf(kind, "main"));
             expect(whole.text(kind, "main")).toBe(text);
             expect(patched.text(kind, "main")).toBe(text);
@@ -552,14 +560,16 @@ describe("general record patch writes", () => {
         };
         // Root depth 0, dictionary 1, entry 2: 253 arrays put the last object at depth 255.
         const allowed = nested(253);
-        patched.store.applyBatch([
-            {
-                kind,
-                id: "main",
-                baseRevision: patched.store.revisionOf(kind, "main"),
-                patch: { nested: { _ownedPluginStorage: { set: { first: allowed } } } },
-            },
-        ]);
+        patched.store.applyChanges({
+            ops: [
+                {
+                    kind,
+                    id: "main",
+                    baseRevision: patched.store.revisionOf(kind, "main"),
+                    patch: { nested: { _ownedPluginStorage: { set: { first: allowed } } } },
+                },
+            ],
+        });
         whole.store.put(
             kind,
             "main",
@@ -580,20 +590,22 @@ describe("general record patch writes", () => {
                 const revision = s.store.revisionOf(kind, "main");
                 const count = s.events.length;
                 expect(() =>
-                    s.store.applyBatch([
-                        {
-                            kind,
-                            id: "main",
-                            baseRevision: revision,
-                            ...(s === patched
-                                ? { patch: { nested: { _ownedPluginStorage: { set: set() } } } }
-                                : {
-                                      data: {
-                                          _ownedPluginStorage: Object.assign({ first: allowed, second: 0 }, set()),
-                                      },
-                                  }),
-                        },
-                    ]),
+                    s.store.applyChanges({
+                        ops: [
+                            {
+                                kind,
+                                id: "main",
+                                baseRevision: revision,
+                                ...(s === patched
+                                    ? { patch: { nested: { _ownedPluginStorage: { set: set() } } } }
+                                    : {
+                                          data: {
+                                              _ownedPluginStorage: Object.assign({ first: allowed, second: 0 }, set()),
+                                          },
+                                      }),
+                            },
+                        ],
+                    }),
                 ).toThrow(`ops[0]: ${error}`);
                 expect(s.text(kind, "main")).toBe(before);
                 expect(s.store.revisionOf(kind, "main")).toBe(revision);
@@ -649,7 +661,9 @@ describe("general record patch writes", () => {
             const patch = preset
                 ? { changes: [{ id: "edit", set: { name: String(step), temperature: null, aiModel: "drop" } }] }
                 : { itemKey: "name", changes: [{ id: "edit", set: { enabled: !!step } }] };
-            s.store.applyBatch([{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }]);
+            s.store.applyChanges({
+                ops: [{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }],
+            });
         };
         write(slow, 0);
         write(slow, 1);
@@ -678,7 +692,9 @@ describe("general record patch writes", () => {
         const kind = FAST.get("presets")!;
         s.store.put(kind, "main", [{ id: "a" }, { id: "b" }], s.store.revisionOf(kind, "main"));
         const write = (patch: unknown) => {
-            s.store.applyBatch([{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }]);
+            s.store.applyChanges({
+                ops: [{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }],
+            });
             return JSON.parse(s.text(kind, "main"));
         };
         const duplicate = write({ items: [{ id: "a", toJSON: () => ({ id: "b" }) }] });
@@ -829,7 +845,9 @@ describe("general record patch writes", () => {
     it("keeps the newest of five small patch bases and reparses the oldest", () => {
         const { store, characters: kind, text } = side(FAST);
         const write = (id: string, desc: string) =>
-            store.applyBatch([{ kind, id, baseRevision: store.revisionOf(kind, id), patch: { set: { desc } } }]);
+            store.applyChanges({
+                ops: [{ kind, id, baseRevision: store.revisionOf(kind, id), patch: { set: { desc } } }],
+            });
         for (const id of ["a", "b", "c", "d", "e"]) {
             store.put(kind, id, { chaId: id }, null);
             write(id, "warm");
@@ -854,14 +872,16 @@ describe("general record patch writes", () => {
         const large = "x".repeat(4 * 1024);
         store.put(kind, "main", { _ownedPluginStorage: { large, small: 0 } }, null);
         const write = (small: number) =>
-            store.applyBatch([
-                {
-                    kind,
-                    id: "main",
-                    baseRevision: store.revisionOf(kind, "main"),
-                    patch: { nested: { _ownedPluginStorage: { set: { small } } } },
-                },
-            ]);
+            store.applyChanges({
+                ops: [
+                    {
+                        kind,
+                        id: "main",
+                        baseRevision: store.revisionOf(kind, "main"),
+                        patch: { nested: { _ownedPluginStorage: { set: { small } } } },
+                    },
+                ],
+            });
         write(1);
         const base = text(kind, "main");
         const parse = vi.spyOn(JSON, "parse");

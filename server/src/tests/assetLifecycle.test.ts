@@ -578,7 +578,7 @@ it.each([
                 },
             },
         };
-        f.store.applyBatch(order === "before" ? [snapshot, head] : [head, snapshot]);
+        f.store.applyChanges({ ops: order === "before" ? [snapshot, head] : [head, snapshot] });
 
         const report = await f.lifecycle.scan();
         const count = headHasAsset ? 2 : 1;

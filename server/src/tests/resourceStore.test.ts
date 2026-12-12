@@ -680,21 +680,21 @@ describe("kinds", () => {
         expect(() => store.put(single, "other", 1, null)).toThrow(new ResourceValidationError(message));
         expect(() => store.get(single, "other")).toThrow(message);
         expect(() => store.readRefs([{ kind: single, id: "other" }])).toThrow(message);
-        expect(() => store.applyBatch([{ kind: single, id: "other", baseRevision: null, data: 1 }])).toThrow(
+        expect(() => store.applyChanges({ ops: [{ kind: single, id: "other", baseRevision: null, data: 1 }] })).toThrow(
             new ResourceValidationError(`ops[0]: ${message}`),
         );
         const token = store.put(single, "main", 1, null).revision;
         expect(() => store.delete(single, "main", token)).toThrow(
             new ResourceValidationError("single cannot be deleted"),
         );
-        expect(() => store.applyBatch([{ kind: single, id: "main", baseRevision: token, delete: true }])).toThrow(
-            new ResourceValidationError("ops[0]: single cannot be deleted"),
-        );
+        expect(() =>
+            store.applyChanges({ ops: [{ kind: single, id: "main", baseRevision: token, delete: true }] }),
+        ).toThrow(new ResourceValidationError("ops[0]: single cannot be deleted"));
         expect(store.get(single, "main")).toEqual({ revision: token, data: 1 });
     });
 });
 
-describe("readKinds, readRefs, and applyBatch", () => {
+describe("readKinds, readRefs, and applyChanges", () => {
     it("reads several kinds and named refs with the epoch, in one call", () => {
         const store = memoryStore();
         const a = store.put(root, "a", 1, null).revision;
@@ -729,29 +729,35 @@ describe("readKinds, readRefs, and applyBatch", () => {
         const a = store.put(root, "a", 1, null).revision;
         const before = store.writeCount();
         expect(() =>
-            store.applyBatch([
-                { kind: root, id: "b", baseRevision: null, data: 1 },
-                { kind: root, id: "c", baseRevision: null, data: { n: NaN } },
-            ]),
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "b", baseRevision: null, data: 1 },
+                    { kind: root, id: "c", baseRevision: null, data: { n: NaN } },
+                ],
+            }),
         ).toThrow(new ResourceValidationError("ops[1]: Resource data contains a non-finite number"));
         expect(() =>
-            store.applyBatch([
-                { kind: root, id: "b", baseRevision: null, data: 1 },
-                { kind: root, id: "b", baseRevision: null, data: 1 },
-            ]),
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "b", baseRevision: null, data: 1 },
+                    { kind: root, id: "b", baseRevision: null, data: 1 },
+                ],
+            }),
         ).toThrow(new ResourceValidationError("ops[1]: duplicate kind and id"));
-        expect(() => store.applyBatch([{ kind: root, id: "a", baseRevision: null, delete: true }])).toThrow(
+        expect(() => store.applyChanges({ ops: [{ kind: root, id: "a", baseRevision: null, delete: true }] })).toThrow(
             new ResourceValidationError("ops[0]: a deletion needs a base revision"),
         );
         expect(store.get(root, "b")).toBeNull();
 
         let error: unknown;
         try {
-            store.applyBatch([
-                { kind: root, id: "b", baseRevision: null, data: 1 },
-                { kind: root, id: "a", baseRevision: null, data: 2 },
-                { kind: root, id: "gone", baseRevision: a, delete: true },
-            ]);
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "b", baseRevision: null, data: 1 },
+                    { kind: root, id: "a", baseRevision: null, data: 2 },
+                    { kind: root, id: "gone", baseRevision: a, delete: true },
+                ],
+            });
         } catch (e) {
             error = e;
         }
@@ -763,22 +769,25 @@ describe("readKinds, readRefs, and applyBatch", () => {
         expect(store.get(root, "b")).toBeNull();
         expect(store.writeCount()).toBe(before);
 
-        const results = store.applyBatch([
-            { kind: root, id: "b", baseRevision: null, data: 1 },
-            { kind: root, id: "a", baseRevision: a, data: 2 },
-            { kind: presets, id: "p", baseRevision: null, data: 3 },
-        ]);
+        const { results } = store.applyChanges({
+            ops: [
+                { kind: root, id: "b", baseRevision: null, data: 1 },
+                { kind: root, id: "a", baseRevision: a, data: 2 },
+                { kind: presets, id: "p", baseRevision: null, data: 3 },
+            ],
+        });
         expect(results).toEqual([
             { kind: "root", id: "b", revision: expect.stringMatching(/:2:1$/) },
             { kind: "root", id: "a", revision: a.replace(/:1$/, ":2") },
             { kind: "presets", id: "p", revision: expect.stringMatching(/:3:1$/) },
         ]);
         expect(store.writeCount()).toBe(before + 3);
-        expect(store.applyBatch([{ kind: root, id: "b", baseRevision: results[0].revision!, delete: true }])).toEqual([
-            { kind: "root", id: "b", revision: null },
-        ]);
+        expect(
+            store.applyChanges({ ops: [{ kind: root, id: "b", baseRevision: results[0].revision!, delete: true }] })
+                .results,
+        ).toEqual([{ kind: "root", id: "b", revision: null }]);
         expect(store.get(root, "b")).toBeNull();
-        expect(() => store.transaction(() => store.applyBatch([]))).toThrow(
+        expect(() => store.transaction(() => store.applyChanges({ ops: [] }))).toThrow(
             "Nested resource transactions are not supported",
         );
     });
@@ -1397,14 +1406,16 @@ describe("field patches", () => {
         expect(store.revisionOf(root, "a")).toBe(base);
         expect(store.revisionOf(root, "missing")).toBeNull();
         const before = store.writeCount();
-        const [result] = store.applyBatch([
-            {
-                kind: root,
-                id: "a",
-                baseRevision: base,
-                patch: { set: { change: 20, added: { nested: true } }, remove: ["drop"] },
-            },
-        ]);
+        const [result] = store.applyChanges({
+            ops: [
+                {
+                    kind: root,
+                    id: "a",
+                    baseRevision: base,
+                    patch: { set: { change: 20, added: { nested: true } }, remove: ["drop"] },
+                },
+            ],
+        }).results;
         expect(result).toEqual({ kind: "root", id: "a", revision: base.replace(/:1$/, ":2") });
         expect(store.get(root, "a")).toEqual({
             revision: result.revision,
@@ -1414,21 +1425,23 @@ describe("field patches", () => {
         expect(store.writeCount()).toBe(before + 1);
 
         // A set-only and a remove-only patch; a set of `undefined` stores nothing for the field.
-        const setOnly = store.applyBatch([
-            { kind: root, id: "a", baseRevision: result.revision, patch: { set: { keep: undefined, more: "x" } } },
-        ])[0].revision!;
+        const setOnly = store.applyChanges({
+            ops: [
+                { kind: root, id: "a", baseRevision: result.revision, patch: { set: { keep: undefined, more: "x" } } },
+            ],
+        }).results[0].revision!;
         expect(store.get(root, "a")!.data).toEqual({ change: 20, added: { nested: true }, more: "x" });
-        const removeOnly = store.applyBatch([
-            { kind: root, id: "a", baseRevision: setOnly, patch: { remove: ["added", "never-there"] } },
-        ])[0].revision!;
+        const removeOnly = store.applyChanges({
+            ops: [{ kind: root, id: "a", baseRevision: setOnly, patch: { remove: ["added", "never-there"] } }],
+        }).results[0].revision!;
         expect(store.get(root, "a")).toEqual({ revision: removeOnly, data: { change: 20, more: "x" } });
 
         // The normalizer runs on the patched record: its side effects are stored with the patch.
         const c = store.put(counted, "c", { x: 1, temp: "gone" }, null);
         expect(c.data).toEqual({ x: 1, count: 1 });
-        const patched = store.applyBatch([
-            { kind: counted, id: "c", baseRevision: c.revision, patch: { set: { temp: "again", y: 2 } } },
-        ])[0].revision!;
+        const patched = store.applyChanges({
+            ops: [{ kind: counted, id: "c", baseRevision: c.revision, patch: { set: { temp: "again", y: 2 } } }],
+        }).results[0].revision!;
         expect(store.get(counted, "c")).toEqual({ revision: patched, data: { x: 1, count: 2, y: 2 } });
     });
 
@@ -1490,16 +1503,18 @@ describe("field patches", () => {
             ],
         ];
         for (const [op, message] of refused) {
-            expect(() => store.applyBatch([{ kind: root, id: "b", baseRevision: null, data: 1 }, op as never])).toThrow(
-                new ResourceValidationError(`ops[1]: ${message}`),
-            );
+            expect(() =>
+                store.applyChanges({ ops: [{ kind: root, id: "b", baseRevision: null, data: 1 }, op as never] }),
+            ).toThrow(new ResourceValidationError(`ops[1]: ${message}`));
         }
         // A patch op may not share the batch with another op on the same record.
         expect(() =>
-            store.applyBatch([
-                { kind: root, id: "a", baseRevision: base, data: { n: 3 } },
-                { kind: root, id: "a", baseRevision: base, patch: { set: { n: 2 } } },
-            ]),
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "a", baseRevision: base, data: { n: 3 } },
+                    { kind: root, id: "a", baseRevision: base, patch: { set: { n: 2 } } },
+                ],
+            }),
         ).toThrow(new ResourceValidationError("ops[1]: duplicate kind and id"));
         expect(store.get(root, "a")).toEqual({ revision: base, data: { n: 1 } });
         expect(store.get(root, "b")).toBeNull();
@@ -1518,7 +1533,7 @@ describe("field patches", () => {
         ] as const) {
             let error: unknown;
             try {
-                store.applyBatch([{ kind: root, id: "b", baseRevision: null, data: 1 }, op]);
+                store.applyChanges({ ops: [{ kind: root, id: "b", baseRevision: null, data: 1 }, op] });
             } catch (e) {
                 error = e;
             }
@@ -1553,9 +1568,9 @@ describe("field patches", () => {
                 "ops[1]: Resource data contains a non-finite number",
             ],
         ] as const) {
-            expect(() => store.applyBatch([{ kind: root, id: "b", baseRevision: null, data: 1 }, op])).toThrow(
-                new ResourceValidationError(message),
-            );
+            expect(() =>
+                store.applyChanges({ ops: [{ kind: root, id: "b", baseRevision: null, data: 1 }, op] }),
+            ).toThrow(new ResourceValidationError(message));
         }
         expect(store.get(root, "n")).toEqual({ revision: number, data: 1 });
         expect(store.get(root, "l")).toEqual({ revision: list, data: [1, 2] });
@@ -1564,7 +1579,8 @@ describe("field patches", () => {
         expect(store.writeCount()).toBe(before);
         // The store is usable after the rollback.
         expect(
-            store.applyBatch([{ kind: strict, id: "s", baseRevision: ok, patch: { set: { good: 2 } } }])[0].revision,
+            store.applyChanges({ ops: [{ kind: strict, id: "s", baseRevision: ok, patch: { set: { good: 2 } } }] })
+                .results[0].revision,
         ).toBe(ok.replace(/:1$/, ":2"));
     });
 
@@ -1631,10 +1647,12 @@ describe("plugin write patches", () => {
             const writes = store.writeCount();
             expect(
                 () =>
-                    store.applyBatch([
-                        { kind: root, id: "sibling", baseRevision: null, data: { changed: true } },
-                        { kind, id: "main", baseRevision: saved.revision, patch },
-                    ]),
+                    store.applyChanges({
+                        ops: [
+                            { kind: root, id: "sibling", baseRevision: null, data: { changed: true } },
+                            { kind, id: "main", baseRevision: saved.revision, patch },
+                        ],
+                    }),
                 label,
             ).toThrow(ResourceValidationError);
             expect(store.get(kind, "main"), label).toEqual(saved);
@@ -1684,7 +1702,9 @@ describe("item patches", () => {
         return store;
     }
     const patch = (store: ResourceStore, kind: ResourceKind, id: string, body: unknown) =>
-        store.applyBatch([{ kind, id, baseRevision: store.revisionOf(kind, id), patch: body }])[0].revision!;
+        store.applyChanges({
+            ops: [{ kind, id, baseRevision: store.revisionOf(kind, id), patch: body }],
+        }).results[0].revision!;
 
     it("replaces items by id, patches their fields, adds, reorders, and removes with an explicit order, and clears with an empty one", () => {
         const store = itemStore();
@@ -1733,15 +1753,17 @@ describe("item patches", () => {
         const ok = store.put(strictList, "s", [item("a")], null).revision;
         const count = store.writeCount();
         expect(() =>
-            store.applyBatch([
-                { kind: root, id: "r", baseRevision: null, data: 1 },
-                {
-                    kind: strictList,
-                    id: "s",
-                    baseRevision: ok,
-                    patch: { changes: [{ id: "a", set: { name: "bad" } }] },
-                },
-            ]),
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "r", baseRevision: null, data: 1 },
+                    {
+                        kind: strictList,
+                        id: "s",
+                        baseRevision: ok,
+                        patch: { changes: [{ id: "a", set: { name: "bad" } }] },
+                    },
+                ],
+            }),
         ).toThrow(new ResourceValidationError("ops[1]: bad is not allowed"));
         expect(store.get(strictList, "s")).toEqual({ revision: ok, data: [item("a")] });
         expect(store.get(root, "r")).toBeNull();
@@ -1788,7 +1810,7 @@ describe("item patches", () => {
         ];
         for (const [entry, message] of refused) {
             expect(() =>
-                store.applyBatch([{ kind: root, id: "r", baseRevision: null, data: 1 }, entry as never]),
+                store.applyChanges({ ops: [{ kind: root, id: "r", baseRevision: null, data: 1 }, entry as never] }),
             ).toThrow(new ResourceValidationError(`ops[1]: ${message}`));
         }
         // A kind whose data does not reach clients as stored takes no patch of either form.
@@ -1796,10 +1818,12 @@ describe("item patches", () => {
             const revision = store.put(kind, "k", { n: 1 }, null).revision;
             for (const body of [{ set: { n: 2 } }, { order: [] }]) {
                 expect(() =>
-                    store.applyBatch([
-                        { kind: root, id: "r", baseRevision: null, data: 1 },
-                        { kind, id: "k", baseRevision: revision, patch: body },
-                    ]),
+                    store.applyChanges({
+                        ops: [
+                            { kind: root, id: "r", baseRevision: null, data: 1 },
+                            { kind, id: "k", baseRevision: revision, patch: body },
+                        ],
+                    }),
                 ).toThrow(new ResourceValidationError(`ops[1]: ${kind.name} takes no patch`));
             }
         }
@@ -1831,25 +1855,27 @@ describe("item patches", () => {
             [op({ changes: [{ id: "a", set: { n: 1 } }], order: ["b"] }), 'the patched item "a" is not in the order'],
             [op({ order: ["a", "zz"] }), 'the order names the unknown item "zz"'],
         ] as const) {
-            expect(() => store.applyBatch([{ kind: root, id: "r", baseRevision: null, data: 1 }, entry])).toThrow(
-                new ResourceValidationError(`ops[1]: ${message}`),
-            );
+            expect(() =>
+                store.applyChanges({ ops: [{ kind: root, id: "r", baseRevision: null, data: 1 }, entry] }),
+            ).toThrow(new ResourceValidationError(`ops[1]: ${message}`));
         }
         // A field patch of a list, and an item patch of an object, are refused the same way.
-        expect(() => store.applyBatch([op({ set: { n: 1 } })])).toThrow(
+        expect(() => store.applyChanges({ ops: [op({ set: { n: 1 } })] })).toThrow(
             new ResourceValidationError("ops[0]: a field patch needs an object record"),
         );
-        expect(() => store.applyBatch([op({ set: { n: 1 } }, "o", object)])).not.toThrow();
+        expect(() => store.applyChanges({ ops: [op({ set: { n: 1 } }, "o", object)] })).not.toThrow();
         expect(store.get(list, "l")).toEqual({ revision: base, data: [item("a"), item("b")] });
         expect(store.get(root, "r")).toBeNull();
         expect(store.writeCount()).toBe(before + 1);
         // A stale base is the usual batch conflict, applying nothing.
         let error: unknown;
         try {
-            store.applyBatch([
-                { kind: root, id: "r", baseRevision: null, data: 1 },
-                op({ order: [] }, "l", base.replace(/:1$/, ":9")),
-            ]);
+            store.applyChanges({
+                ops: [
+                    { kind: root, id: "r", baseRevision: null, data: 1 },
+                    op({ order: [] }, "l", base.replace(/:1$/, ":9")),
+                ],
+            });
         } catch (e) {
             error = e;
         }
@@ -1999,9 +2025,9 @@ describe("server-owned character trash", () => {
         const parse = vi.spyOn(JSON, "parse");
         const stringify = vi.spyOn(JSON, "stringify");
         try {
-            store.applyBatch([
-                { kind: characters, id: "c", baseRevision: revision, data: { chaId: "c", desc, name: "Edit" } },
-            ]);
+            store.applyChanges({
+                ops: [{ kind: characters, id: "c", baseRevision: revision, data: { chaId: "c", desc, name: "Edit" } }],
+            });
             expect({
                 reads: parse.mock.calls.filter(([text]) => text.includes(desc)).length,
                 writes: stringify.mock.results.filter(({ value }) => typeof value === "string" && value.includes(desc))

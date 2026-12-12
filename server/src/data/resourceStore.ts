@@ -329,9 +329,9 @@ export function nextRevision(current: number, increment: number): number {
 }
 
 /**
- * One operation of `applyBatch`: a write (`data`), with `delete: true` a deletion, or with `patch` a
- * record patch applied to the record as stored at `baseRevision` (a string), whose result is normalized
- * and stored like any write (`RecordWritePatch`): outer fields plus entry patches of declared nested
+ * Each resource operation in `applyChanges` supplies `data`, `delete: true`, or a `patch`.
+ * The store applies a patch to the record at `baseRevision` (a string), then normalizes and stores
+ * the result like any write. A `RecordWritePatch` targets outer fields and entries in declared nested
  * dictionaries, or items addressed by id (by name only with explicit `itemKey: "name"` on a kind
  * allowing it). The change feed uses `entryPatch` for dictionary entries and name-keyed items,
  * and `patch` for legacy forms (`RecordPatch`). A kind with `project` or
@@ -4602,13 +4602,6 @@ export function createResourceStore(options: {
         /** Drop process-local provenance when a job's token ends without a final write. */
         dropRerollAttempts(token: string) {
             chatTables.dropRerollAttempts(token);
-        },
-
-        /** `applyChanges` with resource operations only; returns their tokens in operation order. */
-        applyBatch(
-            operations: readonly ResourceBatchOperation[],
-        ): { kind: string; id: string; revision: string | null }[] {
-            return store.applyChanges({ ops: operations }).results;
         },
 
         /**

@@ -368,7 +368,7 @@ describe("atomicity and cascades", () => {
         const dir = tempDir();
         const fs = fileStore(dir);
         const fsTokens = seed(fs);
-        fs.applyBatch([{ kind: characters, id: "c", baseRevision: fsTokens.character, delete: true }]);
+        fs.applyChanges({ ops: [{ kind: characters, id: "c", baseRevision: fsTokens.character, delete: true }] });
         expect(fs.readKinds([characters], { chats: true })).toEqual({
             epoch: fs.epoch(),
             cursor: 6,
@@ -390,7 +390,9 @@ describe("atomicity and cascades", () => {
         const dRevision = store.get(characters, "d")!.revision;
         expect(
             conflictsOf(() =>
-                store.applyBatch([{ kind: characters, id: "d", baseRevision: bumped(dRevision, 1), delete: true }]),
+                store.applyChanges({
+                    ops: [{ kind: characters, id: "d", baseRevision: bumped(dRevision, 1), delete: true }],
+                }),
             ),
         ).toEqual([{ kind: "characters", id: "d", revision: dRevision }]);
         expect(() => store.transaction(() => store.delete(characters, "d", bumped(dRevision, 1)))).toThrow();
@@ -1065,9 +1067,9 @@ describe("revision counters", () => {
         rejects(() => store.put(characters, "c", { chaId: "c", name: "x" }, character), exhausted);
         rejects(
             () =>
-                store.applyBatch([
-                    { kind: characters, id: "c", baseRevision: character, data: { chaId: "c", name: "x" } },
-                ]),
+                store.applyChanges({
+                    ops: [{ kind: characters, id: "c", baseRevision: character, data: { chaId: "c", name: "x" } }],
+                }),
             exhausted,
         );
         expect(store.readKinds([characters], { chats: true })).toEqual({ ...state, cursor: state.cursor + 1 });

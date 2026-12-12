@@ -76,7 +76,10 @@ describe("field patches in the feed", () => {
         kind: ResourceKind,
         id: string,
         fields: { set?: Record<string, unknown>; remove?: string[] },
-    ) => store.applyBatch([{ kind, id, baseRevision: store.revisionOf(kind, id), patch: fields }])[0].revision!;
+    ) =>
+        store.applyChanges({
+            ops: [{ kind, id, baseRevision: store.revisionOf(kind, id), patch: fields }],
+        }).results[0].revision!;
 
     it("carries exactly the fields whose stored value changed, normalization included, and the base one write earlier", () => {
         const { store, published } = patchSetup();
@@ -306,7 +309,9 @@ describe("item patches in the feed", () => {
         return { store, events, published };
     }
     const patch = (store: ResourceStore, kind: ResourceKind, id: string, body: unknown) =>
-        store.applyBatch([{ kind, id, baseRevision: store.revisionOf(kind, id), patch: body }])[0].revision!;
+        store.applyChanges({
+            ops: [{ kind, id, baseRevision: store.revisionOf(kind, id), patch: body }],
+        }).results[0].revision!;
 
     it("carries a changed item's fields, a new or __proto__-changed item whole, and the order when it changed, with the base one write earlier", () => {
         const { store, published } = itemSetup();
@@ -457,10 +462,12 @@ describe("item patches in the feed", () => {
         const m = store.put(modules, "main", [item("a"), item("b")], null).revision;
         published();
         expect(() =>
-            store.applyBatch([
-                { kind: list, id: "other", baseRevision: null, data: [] },
-                { kind: modules, id: "main", baseRevision: m, patch: { changes: [{ id: "a", set: { name: 1 } }] } },
-            ]),
+            store.applyChanges({
+                ops: [
+                    { kind: list, id: "other", baseRevision: null, data: [] },
+                    { kind: modules, id: "main", baseRevision: m, patch: { changes: [{ id: "a", set: { name: 1 } }] } },
+                ],
+            }),
         ).toThrow(new ResourceValidationError("ops[1]: modules[0]: a module's name must be a string"));
         expect(events).toEqual([]);
         expect(store.get(modules, "main")).toEqual({ revision: m, data: [item("a"), item("b")] });
