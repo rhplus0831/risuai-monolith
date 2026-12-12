@@ -90,6 +90,17 @@ function frameAt(client: Client, index: number): Promise<EventFeedFrame> {
     });
 }
 
+/** Shutdown sends one close per remaining socket, including any the server failed to drop. */
+function expectShutdownCloses(sockets: ReturnType<typeof createEventSockets>, count: number) {
+    const close = vi.spyOn(WsClient.prototype, "close");
+    try {
+        sockets.close();
+        expect(close).toHaveBeenCalledTimes(count);
+    } finally {
+        close.mockRestore();
+    }
+}
+
 /** A pong follows all change frames queued by the completed writes, including zero on rollback. */
 async function delivered(client: Client) {
     const pong = new Promise<void>((resolve) => client.ws.once("pong", () => resolve()));
@@ -562,7 +573,7 @@ describe("the live-update socket on the server", () => {
             digest: expect.stringMatching(/^[0-9a-f]{32}$/),
             cursor: 0,
         });
-        expect(server.context.eventSockets.size()).toBe(2);
+        expectShutdownCloses(server.context.eventSockets, 2);
     });
 
     it("retires a feed and its presence at the verified deadline and accepts a fresh connection", async () => {
@@ -581,11 +592,11 @@ describe("the live-update socket on the server", () => {
         vi.advanceTimersByTime(1_999);
         expect(sockets.isHost("desk")).toBe(true);
         vi.advanceTimersByTime(1);
-        expect(sockets.size()).toBe(1);
         expect(sockets.isHost("desk")).toBe(false);
         expect(await frameAt(observer, 2)).toEqual({ type: "clients", clients: [] });
         expect(await client.closed).toBe(1000);
         expect(await frameAt(await open(), 0)).toMatchObject({ type: "hello", clients: [] });
+        expectShutdownCloses(sockets, 2); // The observer and the fresh connection.
     });
 
     it("keeps reconnect digests stable until a commit while sampling live hello presence", async () => {
@@ -690,7 +701,7 @@ describe("the live-update socket on the server", () => {
             expect(await client.opened).toBe(401);
             expect(client.frames).toEqual([]);
         }
-        expect(server.context.eventSockets.size()).toBe(0);
+        expectShutdownCloses(server.context.eventSockets, 0);
     });
 
     it("delivers every committed change to every socket, refs and revisions only, and a deletion as null", async () => {
@@ -987,7 +998,7 @@ describe("the live-update socket on the server", () => {
         server.context.beginShutdown();
         expect(await a.closed).toBe(1001);
         expect(await b.closed).toBe(1001);
-        expect(server.context.eventSockets.size()).toBe(0);
+        expect(node!.listenerCount("upgrade")).toBe(0);
     });
 });
 
@@ -1422,13 +1433,15 @@ describe("createEventSockets", () => {
 
     it("refuses (503) a socket whose authorization finished after `close()`", async () => {
         let finish!: (ok: boolean) => void;
-        const { sockets, url } = await host(() => new Promise<boolean>((resolve) => (finish = resolve)));
+        const snapshot = vi.fn(() => []);
+        const { sockets, url } = await host(() => new Promise<boolean>((resolve) => (finish = resolve)), snapshot);
         const client = connect(url);
         await waitFor(() => finish !== undefined);
         sockets.close();
         finish(true);
         expect(await client.opened).toBe(503);
-        expect(sockets.size()).toBe(0);
+        expect(snapshot).not.toHaveBeenCalled();
+        expect(client.frames).toEqual([]);
     });
 
     it("drops a feed transport that fails while authorization is pending", async () => {
@@ -1465,6 +1478,7 @@ describe("createEventSockets", () => {
     });
 
     it("terminates a socket whose `send` throws and still delivers the frame to the sockets after it", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
         const { feed, sockets, url } = await host(async () => true);
         const clients = [connect(url), connect(url), connect(url)];
         for (const client of clients) {
@@ -1490,11 +1504,9 @@ describe("createEventSockets", () => {
         expect(failed.frames).toEqual([
             { type: "hello", rerollInPlace: true, epoch: "E", streaming: [], memoryTasks: [], clients: [] },
         ]);
-        await waitFor(() => sockets.size() === 2);
-        for (const client of others) {
-            client.ws.terminate();
-        }
-        sockets.close();
+        await waitFor(() => vi.getTimerCount() === 2);
+        expectShutdownCloses(sockets, 2);
+        for (const client of others) expect(await client.closed).toBe(1001);
     });
 
     async function mockFeed(expiresAt: number | null) {
@@ -1513,7 +1525,7 @@ describe("createEventSockets", () => {
             readyState: WsClient.OPEN as number,
             bufferedAmount: 0,
             send: vi.fn<(text: string) => void>(),
-            close: vi.fn(() => {
+            close: vi.fn<(code: number) => void>(() => {
                 ws.readyState = WsClient.CLOSED;
                 ws.emit("close");
             }),
@@ -1577,9 +1589,16 @@ describe("createEventSockets", () => {
             expect(sockets.sendToClient("desk", frame)).toBe(false);
             expect(onRegister).toHaveBeenCalledTimes(1);
             expect(ws.send).not.toHaveBeenCalled();
+
+            // Expiry must drop the socket before its close handshake finishes.
+            ws.close.mockImplementationOnce(() => {});
+            vi.advanceTimersToNextTimer();
+            expect(ws.close).toHaveBeenCalledExactlyOnceWith(1000);
+            expect(vi.getTimerCount()).toBe(0);
         } finally {
             cleanup();
         }
+        expect(ws.close).toHaveBeenCalledTimes(1);
         expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -1776,9 +1795,8 @@ describe("createEventSockets", () => {
         expect(client.frames[2]).toEqual({ type: "epoch", epoch: "F" });
         client.ws.close();
         await client.closed;
-        await waitFor(() => sockets.size() === 0);
-        expect(vi.getTimerCount()).toBe(0);
-        sockets.close();
+        await waitFor(() => vi.getTimerCount() === 0);
+        expectShutdownCloses(sockets, 0);
     });
 
     it("a frame published while another is being sent reaches every socket after it, as its own `memoryTask` frame", async () => {
@@ -1892,10 +1910,9 @@ describe("createEventSockets", () => {
             expect(await client.opened).toBe("open");
             expect(await client.closed).toBe(1011);
             expect(client.frames).toEqual([]);
-            expect(sockets.size()).toBe(0);
+            expectShutdownCloses(sockets, 0);
             expect(error).toHaveBeenCalledTimes(1);
             expect(error.mock.calls[0].join(" ")).not.toContain("registry detail");
-            sockets.close();
         } finally {
             error.mockRestore();
         }

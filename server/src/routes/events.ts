@@ -375,11 +375,6 @@ export function createEventSockets(options: {
             return true;
         },
 
-        /** How many clients are connected (tests). */
-        size(): number {
-            return sockets.size;
-        },
-
         /** Closes every socket with 1001 (going away) and refuses new ones. */
         close() {
             if (closed) {
