@@ -854,7 +854,7 @@ describe("the event dispatcher and the resume", () => {
             ["j1", follow],
             ["j1", follow],
         ]);
-        expect(stubs.endJobChannel).toHaveBeenCalledWith("j1");
+        expect(stubs.endJobChannel).toHaveBeenCalledWith("j1", "release");
     });
 });
 

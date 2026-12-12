@@ -322,7 +322,7 @@ describe("the channel's work", () => {
         expect(active()).toBe(true);
         await flush();
         expect(stubs.handleChannelEvent).toHaveBeenCalledTimes(1);
-        expect(stubs.endJobChannel).toHaveBeenCalledWith("j1");
+        expect(stubs.endJobChannel).toHaveBeenCalledWith("j1", "release");
         expect(active()).toBe(false);
     });
 

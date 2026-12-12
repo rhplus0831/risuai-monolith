@@ -76,8 +76,9 @@ dimensions in manual mode. Cancelling the picker preserves the current image and
   text. `src/ts/network/jobChannel.ts` ignores the notice in host mode. Otherwise it looks up the non-group character in
   the receiving tab and calls `sayTTS` with the notice text.
 - Emotion images: a server send with `viewScreen === "imggen"` and `inlayViewScreen` off asks the tab's `imggen`
-  callback in `jobChannel.ts`. `stableDiff` requests a prompt on the job's chat and plugin context, then uses the tab's
-  image settings to update `CharEmotion`. The callback carries the job's cancellation and answers `shown !== false`.
+  callback in `jobChannel.ts`. Host mode answers false without generating a local display image. Otherwise `stableDiff`
+  requests a prompt on the job's chat and plugin context, then uses the tab's image settings to update `CharEmotion`.
+  The callback carries the job's cancellation and answers `shown !== false`.
 - Inlay images: the server's inlay screen (`runInlayScreen` in `server/src/prompt/postProcess.ts`, from `runner.ts`),
   the `v2ImgGen` trigger effect (`server/src/prompt/triggers.ts`), and Lua `generateImage` all call `generateImageInlay`
   (`server/src/lua/bindings.ts`), the `generateImage` callback. The tab (`jobChannel.ts`) answers with

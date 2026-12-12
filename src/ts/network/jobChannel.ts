@@ -134,7 +134,7 @@ import {
  *   listed, and a chat must not be refused locally; otherwise the answer is `failed`/`barrier`. The
  *   hook set runs under the job's targets (`invokeHook`), then its changes are flushed in a mutation
  *   scope (also when it threw): a discarded key or a rejected flush is `failed`/`barrier`.
- * - Each request's state is kept in memory: a duplicate delivery never runs a callback twice (the
+ * - Request state survives a detach until job release or eviction. A duplicate never runs a callback twice (the
  *   cached answer is sent again), and a `replay` this page has no state for is refused
  *   (`failed`/`protocol`), since it may already have run on the page before a reload.
  * - Provider streams use sequenced appends when the callback offers them, with snapshots on a
@@ -1217,6 +1217,8 @@ async function runHook(event: GenerationCallbackEvent, entry: Outstanding): Prom
             await runChatOutputListeners(context, payload as CallbackPayloads["chatOutput"], stillWanted, entry.jobId);
             return true;
         case "imggen": {
+            // This display is local to the tab and hidden behind the host screen.
+            if (get(hostMode)) return false;
             // The image view of a server send's reply: `stableDiff` with the tab's image settings and
             // keys; its prompt request runs for the job's chat, preset, and persona.
             const characterId = String(payload.characterId);
@@ -1740,7 +1742,7 @@ function startCallback(jobId: string, event: GenerationCallbackEvent) {
             settle();
             if (entry.cancelled) {
                 const state = requests.get(event.id);
-                if (state) {
+                if (state && !state.retired) {
                     state.answer = message;
                 }
                 return;
@@ -1943,11 +1945,12 @@ export async function stopMemoryRun(jobId: string, runId: string): Promise<void>
 }
 
 /**
- * The job ended: its questions and queued `alertWait`/`alertClear`/`alertToast` are dropped; modal
+ * The follow ended: its questions and queued `alertWait`/`alertClear`/`alertToast` are dropped; modal
  * notices stay and callbacks stop starting hooks. Its status clears only while that exact object
- * still owns the alert slot, preserving a newer writer's status.
+ * still owns the alert slot, preserving a newer writer's status. Only a detach can reattach to a
+ * running job and replay a request, so a terminal or gone job releases its cached answers.
  */
-export function endJobChannel(jobId: string) {
+export function endJobChannel(jobId: string, reason: "release" | "detach" = "release") {
     hydrations.delete(jobId);
     jobStreaming.delete(jobId);
     const status = jobStatuses.get(jobId);
@@ -1987,11 +1990,14 @@ export function endJobChannel(jobId: string) {
     }
     resumeHeldChild();
     for (const [id, state] of requests) {
-        if (state.jobId === jobId) {
-            delete state.providerSnapshot;
-            if (!state.answer && !outstanding.some((entry) => entry.id === id)) {
-                state.retired = true;
-            }
+        if (state.jobId !== jobId) continue;
+        delete state.providerSnapshot;
+        if (reason === "release") {
+            // Keep the id to suppress late duplicates without holding the prompt or request body.
+            state.answer = null;
+            state.retired = true;
+        } else if (!state.answer && !outstanding.some((entry) => entry.id === id)) {
+            state.retired = true;
         }
     }
     transports.delete(jobId);

@@ -62,6 +62,7 @@ import { installFlatDatabase } from "../storage/tests/installFlatDatabase";
 import * as resourceSync from "../storage/resourceSync.svelte";
 import { llmSecretState, setMaskedSecrets } from "../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../shared/llmSecrets.ts";
+import { hostMode } from "../network/remoteHost";
 import { endJobChannel, handleChannelEvent } from "../network/jobChannel";
 import { generateAIImage, stableDiff, type ImageGenerationOptions } from "./stableDiff";
 import * as inlays from "./files/inlays";
@@ -145,7 +146,8 @@ beforeEach(() => {
     vi.stubGlobal("fetch", deps.fetch);
 });
 afterEach(() => {
-    jobs.splice(0).forEach(endJobChannel);
+    jobs.splice(0).forEach((jobId) => endJobChannel(jobId));
+    hostMode.set(false);
     CharEmotion.set({});
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -238,7 +240,8 @@ describe("generated image delivery", () => {
         expect(get(CharEmotion)).toBe(before);
     });
 
-    it("answers the imggen job callback true only after Imagen has reached the real display store", async () => {
+    it.each([false, true])("generates an imggen display image only outside host mode (host %s)", async (host) => {
+        hostMode.set(host);
         const jobId = "image-delivery-job";
         jobs.push(jobId);
         const sent = deferred<ChannelAnswer>();
@@ -248,7 +251,7 @@ describe("generated image delivery", () => {
             {
                 type: "callback",
                 epoch: "test",
-                id: "image-callback",
+                id: `image-callback-${host}`,
                 jobId,
                 name: "imggen",
                 targets: {
@@ -269,15 +272,15 @@ describe("generated image delivery", () => {
                 },
             },
         );
-        await expect(sent.promise).resolves.toMatchObject({
+        const answer = await sent.promise;
+        expect([deps.request.mock.calls.length, deps.auxFetchJson.mock.calls.length]).toEqual(host ? [0, 0] : [1, 1]);
+        expect(answer).toMatchObject({
             type: "answer",
-            id: "image-callback",
+            id: `image-callback-${host}`,
             outcome: "answered",
-            value: true,
+            value: !host,
         });
-        expect(displayedAtAnswer[char.chaId]).toEqual([[uri, uri, expect.any(Number)]]);
-        expect(deps.request).toHaveBeenCalledOnce();
-        expect(deps.auxFetchJson).toHaveBeenCalledOnce();
+        expect(displayedAtAnswer[char.chaId]).toEqual(host ? original[char.chaId] : [[uri, uri, expect.any(Number)]]);
     });
 
     it("preserves newer CharEmotion writes while every backend awaits its image, including NovelAI ZIP processing", async () => {

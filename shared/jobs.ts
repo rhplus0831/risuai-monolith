@@ -865,7 +865,8 @@ export type CallbackPayloads = {
     /**
      * The image view of a reply (`viewScreen === "imggen"`): the tab runs `stableDiff` for
      * `characterId` with `text` (the last user message and the character messages after it) and its
-     * own image settings, shows the image, and answers whether one was made.
+     * own image settings, shows the image, and answers whether one was made. A host skips this
+     * local display and answers false.
      */
     imggen: { characterId: string; text: string };
 };

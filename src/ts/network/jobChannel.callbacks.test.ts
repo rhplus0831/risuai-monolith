@@ -533,6 +533,36 @@ describe("callbacks", () => {
         expect(newer.answers[3]).toEqual(newer.answers[2]);
     });
 
+    it("keeps answers for a detached follow and releases only the ended job's answers", async () => {
+        const jobs = await import("./generationJobs");
+        const prompt = [{ role: "user", content: "hello" }];
+        hooks.replacerbeforeRequest.add((messages) => messages);
+        stores.bodyIntercepterStore.push({ id: "body", callback: async (body) => body });
+        const calls = [
+            callback("prompt", "replacerbeforeRequest", { messages: prompt, model: "test" }),
+            callback("body", "bodyIntercepter", { body: { messages: prompt }, type: "test" }),
+        ];
+        const other = { ...calls[0], jobId: "K", id: "other" };
+        for (const event of [...calls, other]) {
+            jobs.applyGenerationEvent(event.jobId, targets.chatRef, event, tx);
+            await pump();
+        }
+        expect(tx.answers.map((answer) => answer.outcome)).toEqual(["answered", "answered", "answered"]);
+
+        jobs.detachGenerationJob("J");
+        for (const event of calls) jobs.applyGenerationEvent("J", targets.chatRef, { ...event, replay: true }, tx);
+        await pump();
+        expect(tx.answers.slice(3)).toEqual(tx.answers.slice(0, 2));
+
+        jobs.releaseGenerationJob("J");
+        for (const event of [...calls, other]) {
+            jobs.applyGenerationEvent(event.jobId, targets.chatRef, { ...event, replay: true }, tx);
+        }
+        await pump();
+        expect(tx.answers.slice(5)).toEqual([tx.answers[2]]);
+        expect(deps.flush).toHaveBeenCalledTimes(6);
+    });
+
     it("keeps one outstanding callback with one child: a second root and a third level are refused, a child must name the top", async () => {
         const parent = deferred<string>();
         const child = deferred<string>();
@@ -789,6 +819,7 @@ describe("callbacks", () => {
         channel.endJobChannel("J");
         running.resolve("late");
         await pump();
+        send({ ...callback("cb"), replay: true });
         expect(tx.answers).toEqual([]);
     });
 

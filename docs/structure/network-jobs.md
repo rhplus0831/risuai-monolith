@@ -259,6 +259,8 @@ send asks another browser to start the send and provide those callbacks.
   barrier and leaves the write running. The socket asks for `records=receipt`, so `barrier` reads any listed record
   other than the job chat that it does not hold in one `readRefs` batch bounded by `BARRIER_READ_DEADLINE_MS`; an epoch
   change fails it. See [callback hydration](chat-store.md#callback-hydration) for the windowed receipt recovery.
+- `endJobChannel` drops a terminal or gone job's answers. Detaching from a running job keeps the bounded replay cache so
+  a later follow can answer duplicates without running hooks again.
 - `followLifecycle` calls `replaySkippedListeners` only once it holds the terminal revision, reading the chat first when
   necessary. The late-replay recipient sees the skipped text-hook warning. Only the creator sees a warning for a
   delivered listener whose outcome was missed. See [generation channels](server-generation.md#generation-channels).
@@ -268,6 +270,8 @@ send asks another browser to start the send and provide those callbacks.
   [plugin cache](plugin-data-access.md#state). A stale feed, pending UI settings or unsaved work on an unloaded chat
   sends the read through the pinned mirror. Listeners share the callback's flush, so earlier edits are visible without
   an intervening save.
+- In host mode `imggen` answers false after the barrier. Its display would be hidden on the host. Inlay callbacks still
+  generate and store the images used by the reply.
 - `generateImage`, `imggen` and the `chatOutput` listeners' speaker copy read the job chat's own character under the
   card that chat uses (`callbackCharacter`, over the callback's `targets.chatRef`), so a chat pinned to a
   [character version](persistence.md#character-versions) generates and reaches its listeners with its snapshot's card. A

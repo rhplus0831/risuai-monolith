@@ -1542,7 +1542,7 @@ export function applyGenerationEvent(
  * participation in a running job uses `detachGenerationJob` instead.
  */
 export function releaseGenerationJob(jobId: string) {
-    clearGenerationJob(jobId, endServerJob);
+    clearGenerationJob(jobId, "release");
 }
 
 /**
@@ -1550,15 +1550,16 @@ export function releaseGenerationJob(jobId: string) {
  * lost follow. Its chat drops stream overlays without retiring generations, allowing a later follow.
  */
 export function detachGenerationJob(jobId: string) {
-    clearGenerationJob(jobId, detachServerJob);
+    clearGenerationJob(jobId, "detach");
 }
 
-function clearGenerationJob(jobId: string, releaseMessages: (jobId: string) => void) {
+function clearGenerationJob(jobId: string, reason: "release" | "detach") {
     dropJobStage(jobId);
     if (dispatcher) {
-        onChannel((channel) => channel.endJobChannel(jobId));
+        onChannel((channel) => channel.endJobChannel(jobId, reason));
     }
-    releaseMessages(jobId);
+    if (reason === "detach") detachServerJob(jobId);
+    else endServerJob(jobId);
     forgetGenerationJob(jobId);
     liveJobs.delete(jobId);
     busyJobs.delete(jobId);
