@@ -1,5 +1,5 @@
 import { isRetiredMultisend } from "../../../shared/slashCommands.ts";
-import { DEFAULT_CBS_MAX_WORK, replaceAllBound } from "../../../shared/cbs/limits.ts";
+import { DEFAULT_CBS_MAX_WORK } from "../../../shared/cbs/limits.ts";
 import type { Chat, character, groupChat, loreBook } from "../../../shared/database.ts";
 import { greetingText } from "../../../shared/greetings.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
@@ -381,18 +381,13 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
     function fillLoreSlot(template: string, current: string): string {
         const slot = "{{slot}}";
         const text = String(current);
-        // Dollar substitutions can also insert a prefix or suffix. For plain text, count the exact
-        // result so a full entry still fits when the template keeps it unchanged.
-        if (text.includes("$")) {
-            checkText(replaceAllBound(template, slot, text));
-        } else {
-            let length = template.length;
-            for (let i = template.indexOf(slot); i !== -1; i = template.indexOf(slot, i + slot.length)) {
-                length += text.length - slot.length;
-            }
-            checkText(length);
+        let length = template.length;
+        for (let i = template.indexOf(slot); i !== -1; i = template.indexOf(slot, i + slot.length)) {
+            length += text.length - slot.length;
         }
-        return template.replaceAll(slot, text);
+        checkText(length);
+        // The stored text is literal, including dollar sequences such as $&.
+        return template.replaceAll(slot, () => text);
     }
 
     // Nested runs share these prompt objects; every contributor to a slot must permit remote counting.

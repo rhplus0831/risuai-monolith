@@ -220,6 +220,29 @@ describe("trigger value limits", () => {
         expect(h.stored.globalLore[0].content).toBe(full);
     });
 
+    it.each([limits.valueChars, 500])(
+        "inserts stored lore literally under a %i-character limit",
+        async (valueChars) => {
+            const text = "$$ $& $` $'".padEnd(limits.valueChars / 2, "a");
+            const h = harness({
+                limits: { ...limits, valueChars },
+                triggers: [
+                    trig([
+                        ef("v2CreateLorebook", { ...lore(text), name: text, key: text }),
+                        ef("v2ModifyLorebookByIndex", {
+                            ...at(0),
+                            ...lore("{{slot}}{{slot}}"),
+                            name: "[{{slot}}]",
+                            key: "{{slot}}",
+                        }),
+                    ]),
+                ],
+            });
+            await h.run();
+            expect(h.stored.globalLore[0]).toMatchObject({ comment: `[${text}]`, key: text, content: text + text });
+        },
+    );
+
     it("checks expanded lore fields before publishing a patch and preserves earlier edits", async () => {
         const initial = "a".repeat(24);
         const modify = (content: string) => ef("v2ModifyLorebookByIndex", { ...at(0), ...lore(content) });

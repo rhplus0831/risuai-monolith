@@ -129,8 +129,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 
 - `createTriggerRuntime` caps each variable string (including local and temporary values) and each written lore text
   field at 10,000,000 UTF-16 code units. Array growth and literal splits allow 100,000 entries. The runtime checks the
-  size of lore slot substitutions before expansion. Exceeding a limit throws `TriggerEffectLimitError` and preserves
-  earlier writes.
+  size of lore slot substitutions before expansion. In `v2ModifyLorebookByIndex`, `{{slot}}` inserts the stored name,
+  key or content literally. Exceeding a limit throws `TriggerEffectLimitError` and preserves earlier writes.
 - `runOnCopy` snapshots the live chat as a detached baseline. `triggerChatCopy` gives the trigger its own chat object
   and message list. Native effects and Lua setters replace changed rows and nested metadata so `applyTriggerChat` can
   skip shared values and compare only replacements. A new message id applies only to its occurrence in the write.
