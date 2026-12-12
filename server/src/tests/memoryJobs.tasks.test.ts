@@ -535,6 +535,45 @@ describe("HypaV3 with a memory task service", () => {
     );
 
     it(
+        "Generate starts after the last surviving message of preserved summaries",
+        async () => {
+            await withHypaV3({ preserveOrphanedMemory: true, gapConfirmTokens: 0 }, async () => {
+                const chaId = await seedCharacter();
+                const preserved = [
+                    seededSummary,
+                    { text: "Edited after the first steps.", chatMemos: ["m2", "m3"], isImportant: true },
+                ];
+                await setChatMeta(chaId, { hypaV3Data: { summaries: preserved } });
+                const chat = await readChat(chaId);
+                const removed = await batch({
+                    chats: [
+                        {
+                            characterId: chaId,
+                            chatId: "k",
+                            baseRevision: chat.revision,
+                            ops: [{ op: "remove", ids: ["m3"] }],
+                        },
+                    ],
+                });
+                expect(removed.status).toBe(200);
+                const { events, terminal } = await job(
+                    "send",
+                    chaId,
+                    { input: "Hello", userMessageId: "u1" },
+                    { answer: () => "generate" },
+                );
+                expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
+                expect(questions(events)).toHaveLength(1);
+                const saved = (await readChat(chaId)).data.hypaV3Data.summaries;
+                expect(saved.slice(0, 2)).toEqual(preserved);
+                expect(saved[2].chatMemos[0]).toBe("m4");
+                expect(saved).toHaveLength(2 + questions(events)[0].payload.plannedCalls);
+            });
+        },
+        SLOW,
+    );
+
+    it(
         "'generate' takes the lease, summarizes the gap one window at a time with each summary saved before the next request and before the main request, reuses the gap measurement's correction, and reports the initial run",
         async () => {
             await withHypaV3(

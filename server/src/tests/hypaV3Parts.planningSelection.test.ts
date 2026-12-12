@@ -322,6 +322,29 @@ describe("prepare options and lookahead planning", () => {
         expect(covered.prepared.startIdx).toBe(2);
     });
 
+    it.each([
+        { source: "no surviving messages", memos: ["gone"], startIdx: 0 },
+        { source: "only the greeting", memos: [null, "gone"], startIdx: 1 },
+    ])("preserved memory with $source leaves new history available to lookahead", async ({ memos, startIdx }) => {
+        const chats: OpenAIChat[] = [{ role: "assistant", content: "Greeting" }, ...makeChats(8)];
+        const scenario = flatScenario("preserved-history", 100, {
+            chats,
+            preset: { ...HOOKED_PRESET, preserveOrphanedMemory: true },
+            room: {
+                message: chats.slice(1).map((chat) => ({ chatId: chat.memo, data: chat.content })),
+                hypaV3Data: { summaries: [{ ...stored([], "Edited"), chatMemos: memos }] },
+            },
+        });
+        const { prepared, plan } = await setUp(scenario, {
+            prepare: { cleanup: false, responseCorrection: false },
+            lookahead: true,
+        });
+        expect(prepared.coverageAhead).toBe(false);
+        expect(prepared.coverage.startIdx).toBe(startIdx);
+        expect(plan.windows[0].scanStart).toBe(startIdx);
+        expect(prepared.data.summaries[0].text).toBe("Edited");
+    });
+
     it("coverageAhead is read off the history entries: an example without a memo never stands for the greeting", async () => {
         // A summary that ends at the greeting (serialized null) and an input whose greeting is gone.
         const room = { hypaV3Data: { summaries: [{ ...stored([], "G"), chatMemos: [null] as never }] } };

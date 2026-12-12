@@ -83,6 +83,41 @@ describe("execution with hooks: checkpoints", () => {
         expect(store.value!.summaries[1].chatMemos).toEqual(["m2", "m3"]);
     });
 
+    it.each([
+        { mode: "standard", preset: HOOKED_PRESET },
+        { mode: "experimental", preset: EXPERIMENTAL_HOOKED },
+    ])(
+        "generates only uncovered $mode windows after preserved summaries lose their last messages",
+        async ({ preset }) => {
+            const chats = makeChats(14).filter((m) => m.memo !== "m3" && m.memo !== "m4");
+            const summaries = [
+                stored(["m0", "m1"], "First"),
+                stored(["m2", "m3"], "Partly deleted"),
+                stored(["m4"], "Fully deleted"),
+            ];
+            const scenario = flatScenario("preserved-sources", 130, {
+                preset: { ...preset, preserveOrphanedMemory: true },
+                chats,
+                room: {
+                    message: messagesOf(chats),
+                    hypaV3Data: { summaries },
+                },
+            });
+            const { host, prepared, plan } = await setUp(scenario, {
+                prepare: { deferStored: true, responseCorrection: false },
+            });
+            expect(prepared.coverageAhead).toBe(false);
+            expect(prepared.coverage).toEqual({ startIdx: 3, deferredTokens: 0 });
+            expect(prepared.startIdx).toBe(3);
+            expect(plan.windows[0].includedMemos).toEqual(["m5", "m6"]);
+            const { store, checkpoint } = fakeStore(prepared.snapshot);
+            const execution = await executeHypaV3Plan(host, prepared, plan, { checkpoint, sequential: true });
+            expect(execution.endReason).toBe("complete");
+            expect(store.value!.summaries.slice(0, 3)).toEqual(summaries);
+            expect(store.value!.summaries[3].chatMemos).toEqual(["m5", "m6"]);
+        },
+    );
+
     // Three stored summaries over m0..m5 (60 tokens of prefix), 220 incoming: 220 − 50 − 60 + 40 = 150,
     // so three windows (m6..m11) reach the 100 target.
     const withStored = (name: string, currentTokens = 220) =>

@@ -256,8 +256,11 @@ invalid answer ends the job. See [the memory toggle count](#the-memory-toggle-co
 - Memory reads the selected reroll candidate and leaves the in-place carrier out
   ([server generation](server-generation.md#reroll-in-place)).
 - Job and task writes merge against the stored chat. The HypaV2 merge uses chunk identity. SupaMemory gives priority to
-  the job's returned summary and cursor, falling back to stored fields. Jobs remove orphaned V3 summaries. Tasks prepare
-  without cleanup.
+  the job's returned summary and cursor, falling back to stored fields. Jobs remove orphaned V3 summaries unless
+  `preserveOrphanedMemory` is on. Tasks prepare without cleanup.
+- With `preserveOrphanedMemory`, HypaV3 keeps the original summary and its message ids. The cursor resumes after the
+  last surviving source across those summaries, or at the start of history if none survive. Only the stored chat can
+  establish deletion. A shorter task input missing an eligible boundary still goes stale.
 - A checkpoint counts as `committed` only if raw stored `hypaV3Data` keeps the merge. A
   [projection](structured-memory/projection.md#the-tabs-mirror) refusal returns `skipped`. The job reselects from stored
   memory. A task stops saving and reports `writeSkipped`.
