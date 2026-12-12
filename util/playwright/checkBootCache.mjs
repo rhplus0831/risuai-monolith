@@ -7,18 +7,13 @@
 // exactly what `loadData` installs.
 //
 // FIXTURE=check (default), reported or audit uses the shared synthetic builder. Every fixture
-// includes a credential character and a duplicated module. The default data: 14 modules of 300 asset
-// tuples (one listed twice), 6 characters (one with a TTS API key, which is never cached), 20 presets.
-// Boots, each a reload: `cold` (cache deleted), `warm`, after one module's
-// assets change, after a module reorder, after a chat edit, after a character's edit, after a character's deletion, after
-// a character's creation, and `fallback` (the boot route aborted: the plain read). Per boot: the
-// snapshot equals a plain read taken right after it; a cached boot read through the boot route and
-// claimed what the cache held (from `warm` on, every module, presets, inlays and chat collection; never the
-// credential character); the fallback boot read the plain route after the failed boot request. No
-// page error. Wait for `loadedStore` after each reload without navigating again; if the app or Vite
-// reloads, compare the snapshot of the document that finished loading. Check every boot request's
-// credential claims, and the full-cache claims of the compared document. Unreadable boot response
-// bodies fail the chat-edit assertion that needs them; other boots compare the captured snapshot.
+// includes a character with a TTS credential ID and a duplicated module. The default data has
+// 14 modules of 300 asset tuples (one listed twice), 6 characters and 20 presets.
+// Reload cold (cache deleted), warm, after chat and module edits, a module reorder, character
+// edit, deletion and creation, then abort the boot route to check the plain-read fallback.
+// Compare the loaded document's snapshot to a plain read after each boot. From warm onward, check
+// claims for the previous characters, modules, presets, inlays and chat collections, and verify the
+// server marks the TTS character cached. If Vite reloads, compare the document that finished loading.
 //
 // Usage: node util/playwright/checkBootCache.mjs
 // Ports default to server 6141 / Vite 5241; override with PORT / VITE_PORT. A loading timeout fails
@@ -122,14 +117,19 @@ try {
         ).text();
     const single = async (kind, id = "main") => (await api(`/api/resources/${kind}/${id}`)).body;
 
+    const waitForCacheWrite = () =>
+        page.waitForFunction(() => performance.getEntriesByName("risu-boot-cache:written").length > 0, null, {
+            timeout: 15_000,
+        });
     await openApp(page, stack.baseURL);
-    await page.waitForTimeout(1500);
+    await waitForCacheWrite();
 
     const ui = await single("ui");
     epoch = ui.epoch ?? epoch;
     const fixture = await seedBootFixture(api, process.env.FIXTURE ?? "check", { cacheCheck: true });
     const { characters } = fixture;
-    const keyed = characters.find((character) => character.oaiTTSConfig?.apiKey);
+    const tts = characters.find((character) => character.oaiTTSConfig?.credentialId);
+    if (!tts) throw new Error("Boot cache fixture needs a character with a TTS credential ID");
     const chatOps = (list) =>
         list.map((data) => ({
             characterId: data.chaId,
@@ -153,7 +153,8 @@ try {
         );
 
     let previousSnapshot;
-    const bootOnce = async (name, { cached = true, full = false, changedCollection } = {}) => {
+    const bootOnce = async (name, { cached = true, changedCollection } = {}) => {
+        const full = cached && previousSnapshot !== undefined;
         boots = [];
         reads = [];
         await page.reload();
@@ -186,18 +187,23 @@ try {
         // read now is the state the boot read.
         const plain = await plainRead();
         check(`${name}: the snapshot the tab installed equals a plain read`, snapshot === plain);
+        const current = JSON.parse(snapshot);
+        check(
+            `${name}: the installed TTS character retains its credential ID`,
+            current.kinds.characters.find((row) => row.id === tts.chaId)?.data.oaiTTSConfig?.credentialId ===
+                tts.oaiTTSConfig.credentialId,
+        );
         const expectedCollections = new Set([
             ...(previousSnapshot?.chatSummaries ?? []).map((row) => row.characterId),
             ...(previousSnapshot?.chatOrders ?? []).map((row) => row.characterId),
         ]);
         const claims = boots.map(({ document, body }) => ({
             document,
-            records: new Set((body?.known?.records ?? []).map((r) => `${r.kind}/${r.id}`)),
+            records: new Map((body?.known?.records ?? []).map((r) => [`${r.kind}/${r.id}`, r.revision])),
             moduleHashes: body?.known?.items?.find((entry) => entry.kind === "modules")?.hashes ?? [],
             chatCollections: new Set((body?.known?.chatCollections ?? []).map((entry) => entry.characterId)),
         }));
         const comparedClaims = claims.filter((claim) => claim.document === comparedDocument);
-        const noCredential = claims.every((claim) => !claim.records.has(`characters/${keyed.chaId}`));
         const detail = {
             reads,
             comparedDocument,
@@ -209,40 +215,42 @@ try {
             })),
         };
         if (cached) {
+            const claimsPrevious = (claim) =>
+                previousSnapshot.kinds.characters.every(
+                    (row) => claim.records.get(`characters/${row.id}`) === row.revision,
+                ) &&
+                claim.records.has("modules/main") &&
+                claim.records.has("presets/main") &&
+                previousSnapshot.kinds.inlays.every((row) => claim.records.has(`inlays/${row.id}`)) &&
+                claim.chatCollections.size === expectedCollections.size &&
+                [...expectedCollections].every((id) => claim.chatCollections.has(id)) &&
+                claim.moduleHashes.length >= 14;
             check(
-                `${name}: read through the boot route${full ? ", claiming modules, presets, inlays and chat collections" : ""}, never the credential character`,
+                `${name}: read through the boot route${full ? ", claiming characters, modules, presets, inlays and chat collections" : " with an empty cache"}`,
                 reads.length >= 1 &&
                     reads.every((p) => p === BOOT_PATH) &&
                     comparedClaims.length > 0 &&
-                    noCredential &&
-                    (!full ||
-                        comparedClaims.every(
-                            (claim) =>
-                                claim.records.has("modules/main") &&
-                                claim.records.has("presets/main") &&
-                                (previousSnapshot?.kinds.inlays ?? []).every((row) =>
-                                    claim.records.has(`inlays/${row.id}`),
-                                ) &&
-                                claim.chatCollections.size === expectedCollections.size &&
-                                [...expectedCollections].every((id) => claim.chatCollections.has(id)) &&
-                                claim.moduleHashes.length >= 14,
-                        )),
+                    (full ? comparedClaims.every(claimsPrevious) : claims[0].records.size === 0),
                 detail,
             );
         } else {
             check(
-                `${name}: the boot route failed, read through the plain route, never claimed the credential character`,
+                `${name}: the boot route failed, read through the plain route`,
                 reads.length >= 2 &&
                     reads.every((p, i) => p === (i % 2 === 0 ? BOOT_PATH : PLAIN_READ_PATH)) &&
-                    comparedClaims.length > 0 &&
-                    noCredential,
+                    comparedClaims.length > 0,
                 detail,
             );
         }
-        if (changedCollection) {
-            const current = JSON.parse(plain);
+        if (full) {
             for (const boot of boots.filter((entry) => entry.document === comparedDocument)) {
                 const answer = await boot.answer;
+                check(
+                    `${name}: the server omits the cached TTS character's data`,
+                    answer?.kinds?.characters?.some((row) => row.id === tts.chaId && row.cached === true),
+                    boot.answerError === undefined ? undefined : { error: boot.answerError },
+                );
+                if (!changedCollection) continue;
                 const expectedCached = new Set([...expectedCollections].filter((id) => id !== changedCollection));
                 check(
                     `${name}: only the changed character's collection is re-sent`,
@@ -259,18 +267,13 @@ try {
                 );
             }
         }
-        previousSnapshot = JSON.parse(snapshot);
-        // Let the cache write land before the next boot.
-        await page
-            .waitForFunction(() => performance.getEntriesByName("risu-boot-cache:written").length > 0, null, {
-                timeout: 15_000,
-            })
-            .catch(() => {});
+        previousSnapshot = current;
+        if (cached) await waitForCacheWrite();
     };
 
     await deleteCache();
     await bootOnce("cold");
-    await bootOnce("warm", { full: true });
+    await bootOnce("warm");
 
     const changedChat = previousSnapshot.chatSummaries.find((row) => row.characterId === characters[1].chaId);
     const renamed = await api("/api/resources/batch", {
@@ -287,7 +290,7 @@ try {
         }),
     });
     check("chat edit: stored", renamed.status === 200, renamed.status === 200 ? undefined : renamed);
-    await bootOnce("chat edit", { full: true, changedCollection: changedChat.characterId });
+    await bootOnce("chat edit", { changedCollection: changedChat.characterId });
 
     let current = await single("modules");
     let data = structuredClone(current.data);
@@ -301,7 +304,7 @@ try {
             })
         ).status === 200,
     );
-    await bootOnce("module edit", { full: true });
+    await bootOnce("module edit");
 
     current = await single("modules");
     data = [...current.data].reverse();
@@ -314,7 +317,7 @@ try {
             })
         ).status === 200,
     );
-    await bootOnce("module reorder", { full: true });
+    await bootOnce("module reorder");
 
     const edited = await single("characters", characters[1].chaId);
     check(
@@ -326,7 +329,7 @@ try {
             })
         ).status === 200,
     );
-    await bootOnce("character edit", { full: true });
+    await bootOnce("character edit");
 
     const removed = await single("characters", characters[2].chaId);
     const deleted = await api(
@@ -334,7 +337,7 @@ try {
         { method: "DELETE" },
     );
     check("character delete: stored", deleted.status === 200, deleted.status === 200 ? undefined : deleted);
-    await bootOnce("character delete", { full: true });
+    await bootOnce("character delete");
 
     const added = { ...buildBootFixture("check").characters[1], chaId: randomUUID(), name: "Character 9" };
     const created = await api("/api/resources/batch", {
@@ -346,7 +349,7 @@ try {
         }),
     });
     check("character create: stored", created.status === 200, created.status === 200 ? undefined : created);
-    await bootOnce("character create", { full: true });
+    await bootOnce("character create");
 
     await page.route(
         (url) => url.pathname === BOOT_PATH,

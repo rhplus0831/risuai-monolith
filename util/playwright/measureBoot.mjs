@@ -157,6 +157,7 @@ export function buildBootFixture(
               : {}),
     }));
     if (cacheCheck) {
+        characters[0].oaiTTSConfig = { credentialId: "boot-cache-tts" };
         modules.push(modules[3]);
     }
     const presets = Array.from({ length: small ? 20 : 50 }, (_, i) => ({
