@@ -46,17 +46,24 @@ it("finishes an in-flight summary before unloading its engine", async () => {
     expect(CreateMLCEngine).toHaveBeenCalledTimes(2);
 });
 
-it("skips a cancelled queued summary and interrupts only the active local generation", async () => {
+it("skips a cancelled summary and waits for interrupted generation and unload before loading again", async () => {
     const load = vi.mocked(CreateMLCEngine).getMockImplementation()!;
     const active = new AbortController();
     const queued = new AbortController();
+    let finishGeneration!: () => void;
+    let finishUnload!: () => void;
+    const generating = new Promise<void>((resolve) => (finishGeneration = resolve));
+    const unloading = new Promise<void>((resolve) => (finishUnload = resolve));
     const interrupt = vi.fn(async () => {});
+    const unload = vi.fn(() => unloading);
     vi.mocked(CreateMLCEngine).mockImplementationOnce(async (model) => {
         const engine = await load(model);
         engine.interruptGenerate = interrupt;
+        engine.unload = unload;
         const create = engine.chat.completions.create.bind(engine.chat.completions);
         vi.spyOn(engine.chat.completions, "create").mockImplementationOnce(async (request) => {
             active.abort();
+            await generating;
             return create(request);
         });
         return engine;
@@ -65,10 +72,24 @@ it("skips a cancelled queued summary and interrupts only the active local genera
     const first = chatCompletion(messages, "A", {}, active.signal);
     const second = chatCompletion(messages, "B", {}, queued.signal);
     queued.abort();
-    await expect(first).rejects.toThrow();
-    await expect(second).rejects.toThrow();
-    expect(interrupt).toHaveBeenCalledOnce();
-    await expect(summarize("A")).resolves.toBe("A text");
+    const results = Promise.allSettled([first, second, summarize("A")]);
+    try {
+        await vi.dynamicImportSettled();
+        expect(interrupt).toHaveBeenCalledOnce();
+        expect(unload).not.toHaveBeenCalled();
+        finishGeneration();
+        await vi.dynamicImportSettled();
+        expect(unload).toHaveBeenCalledOnce();
+        expect(CreateMLCEngine).toHaveBeenCalledOnce();
+    } finally {
+        finishGeneration();
+        finishUnload();
+    }
+    expect(await results).toEqual([
+        { status: "rejected", reason: expect.any(Error) },
+        { status: "rejected", reason: expect.any(Error) },
+        { status: "fulfilled", value: "A text" },
+    ]);
     expect(vi.mocked(CreateMLCEngine).mock.calls.map(([model]) => model)).toEqual(["A", "A"]);
 });
 

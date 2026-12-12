@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { MEMORY_TASKS_PATH, type MemoryTaskEntry } from "../../../shared/events.ts";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { revisionDigest, RESOURCE_EPOCH_HEADER } from "../../../shared/resources.ts";
+import { createResourceSyncLifecycle } from "../storage/tests/resourceSyncLifecycle";
 import { SAVE_DEBOUNCE_MS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
 import { FakeSocket, startTestFeed } from "../network/tests/eventSocket";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
@@ -61,6 +62,7 @@ type Tasks = typeof import("./memoryTasks.svelte");
 type ChatModule = typeof import("../storage/chatStore.svelte");
 type Sync = typeof import("../storage/resourceSync.svelte");
 
+const adapters = createResourceSyncLifecycle();
 const refK = { chaId: "c", chatId: "k" };
 const keyK = "c\u0000k";
 const m = (id: string, data: string, role: "user" | "char" = "user") => ({ role, data, chatId: id }) as any;
@@ -164,7 +166,7 @@ async function boot(feed = false) {
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter(null);
     chat.initializeChats();
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -239,6 +241,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -590,6 +593,42 @@ describe("Summarize now and Cancel", () => {
         tasks.noteMemoryTaskFrame(entry(terminal("A", "cancelled", server.current.chat("c", "k")!.revision)));
         expect(state()).toBe("cancelled");
         expect(fenced()).toBe(false);
+    });
+
+    it.each([false, true])("restores the fence after a Start save timeout (live task=%s)", async (wasLive) => {
+        const { tasks, fake, chat, sync, fenced, awaiting, serverRevision } = await boot();
+        chat.setChatMeta(refK, { note: "still saving" });
+        if (wasLive) tasks.noteMemoryTaskFrame(entry(live("A", "running")));
+        fake.holdNextBatch = true;
+        routes.answer = async () => json(200, { outcome: "pendingManual" });
+        const settled = vi.fn();
+        const starting = tasks.startMemoryTask(refK).then(settled);
+        try {
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect(fake.releaseBatch).not.toBeNull();
+            expect(fenced()).toBe(true);
+            expect(settled).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(settled).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ outcome: "failed", stage: "save" }),
+            );
+            expect(tasks.memoryTaskRequestPending(refK)).toBe(false);
+            expect(fenced()).toBe(wasLive);
+            expect(awaiting()).toBe(false);
+            expect(routes.requests).toHaveLength(0);
+        } finally {
+            fake.releaseBatch?.();
+            await starting;
+            await sync.flushResources();
+        }
+        // The shared save can still finish without dispatching a late Start.
+        expect(fake.chat("c", "k")!.data.note).toBe("still saving");
+        expect(fake.batchCount()).toBe(1);
+        expect(routes.requests).toHaveLength(0);
+        if (wasLive) {
+            tasks.noteMemoryTaskFrame(entry(terminal("A", "done", serverRevision())));
+            expect(fenced()).toBe(false);
+        }
     });
 
     it("leaves an uncertain fence and lets Cancel run after a silent Start times out", async () => {
