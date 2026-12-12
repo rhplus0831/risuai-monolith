@@ -331,15 +331,13 @@ describe.each(CANDIDATES)("wrapper mode %s", (candidate) => {
     });
 
     describe("an edit during its own acknowledgement", () => {
-        it("stays dirty after the ack; the next flush sends it on the acknowledged revision and the server takes both edits", async () => {
+        it("sends the second edit on the acknowledged revision and keeps both edits on the server", async () => {
             const character = view(CHARACTERS_KIND, CHA);
             character.desc = "first";
-            getServer().holdNextBatch = true;
-            const pending = flush();
-            await vi.waitFor(() => expect(getServer().releaseBatch).not.toBeNull());
-            character.name = "second";
-            getServer().releaseBatch!();
-            const first = await pending;
+            getServer().beforeNextBatch = () => {
+                character.name = "second";
+            };
+            const first = await flush();
             expect(first.status).toBe(200);
             const acked = getServer().record(CHARACTERS_KIND, CHA)!.revision;
             expect(persistedOf(CHARACTERS_KIND, CHA)!.revision).toBe(acked);
@@ -362,32 +360,31 @@ describe.each(CANDIDATES)("wrapper mode %s", (candidate) => {
             const character = view(CHARACTERS_KIND, CHA);
             const saved = persistedOf(CHARACTERS_KIND, CHA)!;
             character.desc = "in flight";
-            getServer().holdNextBatch = true;
-            const pending = flush();
-            await vi.waitFor(() => expect(getServer().releaseBatch).not.toBeNull());
-            // Back to the saved text while the batch is held: only the in-flight guard can refuse.
-            character.desc = "the description";
-            expect(JSON.stringify(liveChar())).toBe(saved.text);
-            getServer().set(
-                CHARACTERS_KIND,
-                CHA,
-                edited(CHARACTERS_KIND, CHA, (data: any) => (data.name = "other tab")),
-            );
-            const remote = getServer().record(CHARACTERS_KIND, CHA)!;
-            expect(applyRemote(CHARACTERS_KIND, CHA, remote.revision, remote.data)).toBe(false);
-            expect(liveChar().name).toBe("Spike");
-            expect(persistedOf(CHARACTERS_KIND, CHA)!.revision).toBe(saved.revision);
-            expect(deferredRevision(CHARACTERS_KIND, CHA)).toBe(remote.revision);
-
-            getServer().releaseBatch!();
-            const report = await pending;
+            let remoteRevision: string | undefined;
+            getServer().beforeNextBatch = () => {
+                // Back to the saved text while the batch is held: only the in-flight guard can refuse.
+                character.desc = "the description";
+                expect(JSON.stringify(liveChar())).toBe(saved.text);
+                getServer().set(
+                    CHARACTERS_KIND,
+                    CHA,
+                    edited(CHARACTERS_KIND, CHA, (data: any) => (data.name = "other tab")),
+                );
+                const remote = getServer().record(CHARACTERS_KIND, CHA)!;
+                remoteRevision = remote.revision;
+                expect(applyRemote(CHARACTERS_KIND, CHA, remote.revision, remote.data)).toBe(false);
+                expect(liveChar().name).toBe("Spike");
+                expect(persistedOf(CHARACTERS_KIND, CHA)!.revision).toBe(saved.revision);
+                expect(deferredRevision(CHARACTERS_KIND, CHA)).toBe(remote.revision);
+            };
+            const report = await flush();
             // The held batch named the saved revision, which the other tab's write made stale.
             expect(report.ops[0].baseRevision).toBe(saved.revision);
             expect(report.status).toBe(409);
             expect(report.conflicts).toEqual([CHAR]);
             expect(liveChar().name).toBe("other tab");
             expect(liveChar().desc).toBe("the description");
-            expect(persistedOf(CHARACTERS_KIND, CHA)!.revision).toBe(remote.revision);
+            expect(persistedOf(CHARACTERS_KIND, CHA)!.revision).toBe(remoteRevision);
             // After the batch settled the deferred record was checked again and dropped: the
             // conflict reload already holds its revision, so it is not newer.
             expect(deferredRevision(CHARACTERS_KIND, CHA)).toBeUndefined();

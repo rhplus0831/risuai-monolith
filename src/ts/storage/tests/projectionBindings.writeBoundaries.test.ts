@@ -331,7 +331,7 @@ describe.each(CANDIDATES)("wrapper mode %s", (candidate) => {
             expect(queuedKeys()).toEqual([]);
         });
 
-        it("the root `proxyKey` reads blank and writes the selected preset's llmSecrets entry", () => {
+        it("the prototype's legacy root `proxyKey` reads blank and writes the selected preset's llmSecrets entry", () => {
             expect(db.proxyKey).toBe("");
             db.proxyKey = "pk-a-plaintext-0000000001";
             switchPreset("b");
