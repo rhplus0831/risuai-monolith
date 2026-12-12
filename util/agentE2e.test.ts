@@ -169,29 +169,38 @@ describe("selectSpecs", () => {
         expect(result.selected).toHaveLength(specs.length);
     });
 
-    it("selects an importing spec when its extensionless TypeScript helper changes", () => {
-        const files: Record<string, string> = {
-            "e2e/a.spec.ts": 'import { x } from "./multiClient";',
-            "e2e/b.spec.ts": "",
-            "e2e/multiClient.ts": "export const x = 1;",
-        };
-        const read = (file: string) => files[file] ?? null;
-        const result = selectSpecs({
-            specs: ["e2e/a.spec.ts", "e2e/b.spec.ts"].map((file) => ({
-                file,
-                text: files[file],
-                imports: staticImports(file, read),
-            })),
-            changed: ["e2e/multiClient.ts"],
-            tracked: Object.keys(files),
-        });
-        expect(result).toEqual({
-            selected: [{ file: "e2e/a.spec.ts", because: ["e2e/multiClient.ts"] }],
-            unnamed: [],
-            ignored: [],
-            narrowed: [],
-        });
-    });
+    it.each(["e2e/multiClient", "e2e/multiClient.ts", "e2e/multiClient.svelte.ts", "e2e/multiClient/index.ts"])(
+        "selects only the importer when %s changes or is deleted",
+        (helper) => {
+            const files: Record<string, string> = {
+                "e2e/a.spec.ts": 'import "./setup";',
+                "e2e/setup.ts": 'import { x } from "./nested/../multiClient";',
+                "e2e/b.spec.ts": 'import "./other/multiClient";',
+                "e2e/other/multiClient.ts": "export const x = 2;",
+                [helper]: "export const x = 1;",
+            };
+            const read = (file: string) => files[file] ?? null;
+            const select = () =>
+                selectSpecs({
+                    specs: ["e2e/a.spec.ts", "e2e/b.spec.ts"].map((file) => ({
+                        file,
+                        text: files[file],
+                        imports: staticImports(file, read),
+                    })),
+                    changed: [helper],
+                    tracked: Object.keys(files),
+                });
+            const expected = {
+                selected: [{ file: "e2e/a.spec.ts", because: [helper] }],
+                unnamed: [],
+                ignored: [],
+                narrowed: [],
+            };
+            expect(select()).toEqual(expected);
+            delete files[helper];
+            expect(select()).toEqual(expected);
+        },
+    );
 
     describe("a script the spec only imports in the page", () => {
         const store = "src/ts/storage/chatStore.svelte.ts";
@@ -352,7 +361,6 @@ describe("staticImports", () => {
                 import "./exact";
                 import "./state";
                 import "./folder";
-                import "./nested/../missing";
             `,
             "e2e/multiClient.ts": 'import { y } from "../shared/presets";',
             "e2e/multiClient.svelte.ts": "",
@@ -370,7 +378,6 @@ describe("staticImports", () => {
         expect([...staticImports("e2e/a.spec.ts", read)].sort()).toEqual([
             "e2e/exact",
             "e2e/folder/index.ts",
-            "e2e/missing",
             "e2e/multiClient.ts",
             "e2e/state.svelte.ts",
             "shared/presets.ts",
