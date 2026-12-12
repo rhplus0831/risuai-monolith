@@ -1114,10 +1114,7 @@ export type MemoryRelationshipHistorySnapshot = MemoryRelationshipContent &
     MemoryTrustFlags &
     Pick<MemoryRelationship, "unsupported" | "disputed">;
 
-/**
- * A replaced version of a section or page. The state after an entry is the next entry's `before` or
- * the live section, so no `after` is stored.
- */
+/** A replaced version of a section, relationship, list item or page. */
 export interface MemoryPageHistoryEntry {
     /** What a receipt's `historyId` addresses. */
     id: string;
@@ -1129,6 +1126,8 @@ export interface MemoryPageHistoryEntry {
     entryBefore?: MemoryPageEntryHistorySnapshot | null;
     relationshipId?: string;
     relationshipBefore?: MemoryRelationshipHistorySnapshot | null;
+    /** Diff text saved when pruning removes this target's next snapshot. Null means the change removed the text. */
+    afterText?: string | null;
     kind: MemoryHistoryChangeKind;
     /** Code asked a person to look at this writer's change; a person's own entries never are. */
     highlighted: boolean;

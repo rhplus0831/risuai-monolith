@@ -231,8 +231,11 @@ counts bound text that holds headings, fences or `---`.
 - `MemoryPage.relationships` holds optional per-target relationship entries (`MemoryRelationship`) on character pages
   instead of a legacy `"relationships"` section; `MemoryPageHistoryEntry.relationshipId` and `relationshipBefore` track
   per-relationship changes independently in history and revert. `MemoryPage.placePageId` links a `scene` page to a
-  location page, and `prunePageHistory` retains up to `pageHistoryEntries` (80) entries while protecting
-  `pageHistoryMinPerTarget` (2) newest entries plus `merge`/`split` blockers per target.
+  location page.
+- `prunePageHistory` retains up to `pageHistoryEntries` (80) entries while protecting `pageHistoryMinPerTarget` (2)
+  newest entries plus `merge`/`split` blockers per target. When pruning removes the next change for a retained blocker,
+  `afterText` saves that change's previous text (or `null` for absence) for the diff. Without this field, the panel
+  still uses the next snapshot for the target or its live text.
 - `StructuredMemorySettings` carries `relationshipStandingSoftChars` and nullable `relationshipStandingHardChars` (auto
   buffer via `defaultRelationshipStandingHardCap`).
 - The writer computes event and knowledge grades as the sum of their axes, omitting `grade` without axes. A page can

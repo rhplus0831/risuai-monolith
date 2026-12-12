@@ -743,9 +743,6 @@ export function prunePageHistory(
             blockers.add(key);
         }
     }
-    if (protectedIndices.size > max) {
-        return history.filter((_, index) => protectedIndices.has(index)).slice(-max);
-    }
     // Creation identifies the page's origin, but target history takes priority when space is tight.
     for (let index = history.length - 1; index >= 0 && protectedIndices.size < max; index--) {
         const entry = history[index];
@@ -761,7 +758,23 @@ export function prunePageHistory(
     for (let index = history.length - 1; index >= 0 && protectedIndices.size < max; index--) {
         protectedIndices.add(index);
     }
-    return history.filter((_, index) => protectedIndices.has(index));
+    // A merge or split can survive its immediate successor. Keep that successor's previous text for the
+    // diff without changing the snapshots used by reverts. A later prune must preserve the first gap.
+    const kept: MemoryPageHistoryEntry[] = [];
+    const previous = new Map<string, number>();
+    for (const [index, entry] of history.entries()) {
+        const key = historyTargetKey(entry);
+        if (protectedIndices.has(index)) {
+            if (key !== null) previous.set(key, kept.length);
+            kept.push(entry);
+            continue;
+        }
+        const prior = key === null ? undefined : previous.get(key);
+        if (prior === undefined || kept[prior].afterText !== undefined) continue;
+        const afterText = entry.entryBefore?.text ?? entry.relationshipBefore?.standing ?? entry.before?.body ?? null;
+        kept[prior] = { ...kept[prior], afterText };
+    }
+    return kept.slice(-max);
 }
 
 export function relationshipSnapshot(rel: MemoryRelationship): MemoryRelationshipHistorySnapshot {

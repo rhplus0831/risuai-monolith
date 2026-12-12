@@ -1812,6 +1812,66 @@ it("compares page history only with the next entry of its heading or the live se
     ]);
 });
 
+const pagesPath = "../../../server/src/prompt/memory/structured/pages.ts";
+const { prunePageHistory } = (await import(/* @vite-ignore */ pagesPath)) as {
+    prunePageHistory: (history: MemoryPage["history"], max: number) => MemoryPage["history"];
+};
+
+it("shows the original merge and split diffs after repeated history pruning", () => {
+    const p = page("p", "Today");
+    const snapshot = (body: string) => ({ body, provenance: [], sources: [] });
+    const base = { heading: "Facts", before: snapshot("Original"), highlighted: false, at: 1 };
+    for (const kind of ["merge", "split"] as const) {
+        p.history = [{ ...base, id: "tool", kind }];
+        for (const [i, body] of [kind === "merge" ? "Merged" : null, "Later", "Later still", "Yesterday"].entries()) {
+            p.history = prunePageHistory(
+                [
+                    ...p.history,
+                    { ...base, id: `h${i}`, at: i + 2, kind: "edit", before: body === null ? null : snapshot(body) },
+                ],
+                3,
+            );
+        }
+        expect(memoryPageHistoryView(p).map(({ id, before, after }) => [id, before, after])).toEqual([
+            ["h3", "Yesterday", "Today"],
+            ["h2", "Later still", "Yesterday"],
+            ["tool", "Original", kind === "merge" ? "Merged" : null],
+        ]);
+    }
+});
+
+it("keeps merged item and relationship text separate when pruning interleaved changes", () => {
+    const history: MemoryPage["history"] = [];
+    const evidence = { provenance: [], sources: [] };
+    for (const at of [1, 2, 3, 4]) {
+        const kind = at === 1 ? "merge" : "edit";
+        const base = { at, before: null, highlighted: false };
+        history.push(
+            {
+                ...base,
+                kind,
+                id: `item-${at}`,
+                heading: "inventory",
+                entryId: "a",
+                entryBefore: { ...evidence, slot: "inventory", label: "Key", text: `Key ${at}` },
+            },
+            {
+                ...base,
+                kind,
+                id: `rel-${at}`,
+                heading: "relationships",
+                relationshipId: "a",
+                relationshipBefore: { ...evidence, target: { kind: "name", name: "Bob" }, standing: `Ally ${at}` },
+            },
+        );
+    }
+    const rows = memoryPageHistoryView({ sections: [], history: prunePageHistory(history, 6) });
+    expect(rows.slice(-2)).toMatchObject([
+        { id: "rel-1", before: "Ally 1", after: "Ally 2" },
+        { id: "item-1", before: "Key 1", after: "Key 2" },
+    ]);
+});
+
 it("hashes role and Unicode text exactly like server source anchors including a lone surrogate", () => {
     // Fixed server messageSourceHash values; no server imports in the Node client test.
     const message = { role: "char", data: '문 😀\ud800\nquote: "' } as const;

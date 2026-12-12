@@ -167,8 +167,8 @@
      * immediately for a new page. A new character page takes one of the fixed slots as its heading.
      * Section headings use `pages.headings`, with unknown keys shown literally. All record text stays plain.
      *
-     * History's after-state comes from `memoryPageHistoryView` in src/ts/process/structuredMemory.svelte.ts;
-     * no after-state is stored. One diff opens at a time and renders as spans. A target with `historyId`
+     * `memoryPageHistoryView` in src/ts/process/structuredMemory.svelte.ts supplies both sides of each
+     * history diff. One diff opens at a time and renders as spans. A target with `historyId`
      * selects Manage and opens that diff only after its page is held, keeping its scroll request until
      * both the diff and history list render. Only a Pages target changes this selection. A new selection
      * or a person's history click cancels the scroll.

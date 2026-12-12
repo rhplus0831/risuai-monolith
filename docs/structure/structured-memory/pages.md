@@ -80,7 +80,8 @@ own.
 ### What a merge or split does to history
 
 `mergedPages` and `splitPages` leave heading blockers for [the revert route](records.md#the-revert-route). See
-`revertChange` for refusals. `withHistory` drops oldest first, so a blocker outlives what it blocks.
+`revertChange` for refusals. `withHistory` uses [per-target pruning](records.md#state) so the newest blocker for each
+target outlives the changes it blocks.
 
 `remappedEvent` rewrites live page references on merge, including pending targets. Its comment describes which reason
 wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` `subjectPageId` and `holders`, and

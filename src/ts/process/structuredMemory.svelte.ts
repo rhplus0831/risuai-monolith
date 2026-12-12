@@ -3536,8 +3536,8 @@ export type MemoryPageHistoryRow = Pick<MemoryPageHistoryEntry, "id" | "heading"
 };
 
 /**
- * `page`'s history, newest first. No `after` is stored: the state after an entry is the next entry's of
- * the same section, or the live section past the last one. An entry that concerns the whole page
+ * `page`'s history, newest first. The text after an entry comes from the next snapshot for that target
+ * or the live text. Pruning saves `afterText` across gaps. An entry that concerns the whole page
  * (`heading: null`) holds no text to compare. A deleted section has a null after-state, so the diff
  * compares its previous body against empty text even for a person's `edit` entry.
  */
@@ -3567,12 +3567,14 @@ export function memoryPageHistoryView({
                 entryBefore,
                 relationshipId,
                 relationshipBefore,
+                afterText,
                 highlighted,
                 revertedBy,
                 eventId,
             }) => {
                 const reverted = revertedBy !== undefined;
                 const row = { id, heading, kind, at, highlighted, reverted };
+                const diffText = (next?: string | null) => (afterText === undefined ? (next ?? null) : afterText);
                 if (entryId !== undefined) {
                     const current = entryStates.get(entryId);
                     const beforeText = entryBefore?.text ?? null;
@@ -3581,7 +3583,7 @@ export function memoryPageHistoryView({
                     return {
                         ...row,
                         before: beforeText,
-                        after: current?.text ?? null,
+                        after: diffText(current?.text),
                         entryId,
                         ...present("entryLabel", entryLabel),
                         revertable: eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted,
@@ -3589,7 +3591,6 @@ export function memoryPageHistoryView({
                 }
                 if (relationshipId !== undefined) {
                     const current = relStates.get(relationshipId);
-                    const after = current?.standing ?? null;
                     const target = current?.target ?? relationshipBefore?.target;
                     const beforeText = relationshipBefore?.standing ?? null;
                     relStates.set(relationshipId, {
@@ -3600,7 +3601,7 @@ export function memoryPageHistoryView({
                     return {
                         ...row,
                         before: beforeText,
-                        after,
+                        after: diffText(current?.standing),
                         revertable,
                         relationshipId,
                         ...present("relationshipTarget", target),
@@ -3609,7 +3610,7 @@ export function memoryPageHistoryView({
                 if (heading === null) {
                     return { ...row, before: null, after: null, revertable: false };
                 }
-                const after = states.get(heading) ?? null;
+                const after = diffText(states.get(heading));
                 states.set(heading, before?.body ?? null);
                 const revertable = eventId !== undefined && kind !== "edit" && kind !== "revert" && !reverted;
                 return { ...row, before: before?.body ?? null, after, revertable };

@@ -203,6 +203,20 @@ it("refuses malformed nested records instead of accepting or repairing them", ()
     }
 });
 
+it("keeps text or a deletion saved across a history gap and rejects a malformed value", () => {
+    const { pages, events, threads } = memoryRecords(["saved"]);
+    const row = { id: "h", heading: "Gate", kind: "merge", highlighted: false, at: 1, before: null };
+    const records = (afterText: unknown) => ({
+        pages: [{ ...pages[0], history: [{ ...row, afterText }] }],
+        events,
+        threads,
+    });
+    for (const text of ["Joined", null]) {
+        expect(parseRestoredRecords(records(text))?.pages[0].history[0]).toMatchObject({ afterText: text });
+    }
+    expect(parseRestoredRecords(records(false))).toBeNull();
+});
+
 it("validates every optional history snapshot mark as a boolean while preserving valid marks", () => {
     const records = memoryRecords(["saved"]);
     const marks = ["userCorrected", "disputed", "unsupported", "pinned", "suppressed"] as const;

@@ -205,6 +205,7 @@ const isHistoryEntry = shaped<MemoryPageHistoryEntry>({
     entryBefore: optional(nullable(isEntrySnapshot)),
     relationshipId: optional(isText),
     relationshipBefore: optional(nullable(isRelationshipSnapshot)),
+    afterText: optional(nullable(isText)),
     kind: oneOf(MEMORY_HISTORY_CHANGE_KINDS),
     highlighted: isFlag,
     revertedBy: optional(oneOf(["user"])),
