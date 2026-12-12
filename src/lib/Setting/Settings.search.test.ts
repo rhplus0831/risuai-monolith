@@ -50,11 +50,10 @@ vi.mock("src/ts/tokenizer", () => ({
 }));
 vi.mock("src/ts/process/prompt", () => ({ tokenizePreset: vi.fn(async () => 0) }));
 
-const searchLoaded = vi.hoisted(() => vi.fn());
-vi.mock(import("src/ts/setting/searchIndex"), (load) => {
-    searchLoaded();
-    return load();
-});
+const index = vi.hoisted(() => ({
+    loading: undefined as Promise<typeof import("src/ts/setting/searchIndex")> | undefined,
+}));
+vi.mock(import("src/ts/setting/searchIndex"), (load) => (index.loading = load()));
 
 import { get } from "svelte/store";
 import { language } from "src/lang";
@@ -79,7 +78,7 @@ import {
 } from "src/ts/stores.svelte";
 import Settings from "./Settings.svelte";
 
-const loadedWithShell = searchLoaded.mock.calls.length;
+const loadedWithShell = index.loading;
 const DISPLAY_MENU = 3;
 const HOTKEY_MENU = 15;
 
@@ -142,6 +141,12 @@ function render() {
 /** Wait for the destination page and its jump effects. */
 async function settle() {
     await vi.dynamicImportSettled();
+    // The mock factory can still be loading the real index on a cold run. Wait for its
+    // import, then for the continuation that updates the results and opens any queued hit.
+    if (index.loading) {
+        await index.loading;
+        await vi.dynamicImportSettled();
+    }
     await tick();
     await tick();
     flushSync();
@@ -192,16 +197,19 @@ function key(name: string, init: KeyboardEventInit & { keyCode?: number } = {}):
 }
 
 describe("the settings search field", () => {
-    it("defers the index and cancels an early Enter if the query is cleared", async () => {
+    it("defers the index and cancels an early Enter when the query changes", async () => {
+        const beforeMount = index.loading;
         render();
-        expect(loadedWithShell).toBe(0);
-        typeQuery("retrys");
-        const enter = key("Enter");
-        expect(enter.defaultPrevented).toBe(true);
-        key("Escape");
         await settle();
+        expect(loadedWithShell).toBeUndefined();
+        expect(index.loading).toBe(beforeMount);
+
+        // Keep all three events synchronous. Even a cached import cannot resume before the edit.
+        typeQuery("retrys");
+        expect(key("Enter").defaultPrevented).toBe(true);
+        const hits = await search("Custom CSS");
+        hit(hits, language.settingsSectionCustomCSS, language.display, language.theme);
         expect(get(SettingsMenuIndex)).toBe(HOTKEY_MENU);
-        expect(groups().length).toBeGreaterThan(0);
     });
 
     it("lists the hits instead of the groups while the query is non-empty, and Escape clears the field itself", async () => {
