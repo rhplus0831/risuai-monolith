@@ -37,9 +37,7 @@ export function composerDraftLanded(entry: ComposerRecovery): boolean {
 }
 
 const entries = $derived(
-    drafts
-        .filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now)
-        .map((entry) => ({ ...entry, otherEpoch: entry.scope !== "composer" && entry.epoch !== epoch })),
+    drafts.map((entry) => ({ ...entry, otherEpoch: entry.scope !== "composer" && entry.epoch !== epoch })),
 );
 
 /** Mirror evidence starts a detached read; it cannot retire durable intent or its attachment claims. */
@@ -106,7 +104,9 @@ function expire() {
     for (const [id, attempt] of recoveryApplyAttempts) {
         if (attempt.expiresAt <= now) forgetRecoveryAttempt(id);
     }
-    drafts = drafts.filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now);
+    // Keep the dialog's rows stable when only the remaining time changed.
+    const live = drafts.filter((entry) => entry.createdAt + JOURNAL_ENTRY_TTL_MS > now);
+    if (live.length !== drafts.length) drafts = live;
     const needsExpiry = drafts.length > 0 || recoveryApplyAttempts.size > 0;
     if (needsExpiry && timer === undefined) timer = setInterval(expire, 60_000);
     if (!needsExpiry && timer !== undefined) {

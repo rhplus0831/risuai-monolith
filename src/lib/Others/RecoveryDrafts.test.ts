@@ -112,7 +112,7 @@ function strings(value: unknown): string[] {
     return [];
 }
 
-function recordInput(): DraftInput {
+function recordInput(): DraftInput & { scope: "record" } {
     return {
         epoch: epoch(),
         scope: "record",
@@ -1479,9 +1479,13 @@ describe("recovery drafts", () => {
         expect(row().querySelector("time")!.getAttribute("datetime")).toBe(new Date(createdAt).toISOString());
         expect(row().querySelector("time")!.textContent).toBe(new Date(createdAt).toLocaleString());
         expect(row().textContent).toContain(language.recoveryDrafts.expiresIn(0, 2));
+        const parse = vi.spyOn(JSON, "parse");
         await vi.advanceTimersByTimeAsync(60_000);
         svelte.flushSync();
         expect(row().textContent).toContain(language.recoveryDrafts.expiresIn(0, 1));
+        expect(parse.mock.calls.filter(([text]) => text === input.layers.latest?.text)).toHaveLength(0);
+        expect(drafts.recoveryDrafts.entries[0]).toBe(entry);
+        parse.mockRestore();
         await vi.advanceTimersByTimeAsync(60_000);
         svelte.flushSync();
         expect(drafts.recoveryDrafts.entries).toEqual([]);
