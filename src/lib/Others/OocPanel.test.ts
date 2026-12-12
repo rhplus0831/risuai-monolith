@@ -108,8 +108,9 @@ function installPanelDatabase(type: "character" | "group" = "character") {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    localStorage.clear();
     installPanelDatabase();
+    // Installing the first fixture can persist the default preset selection.
+    localStorage.clear();
     mocks.setChatMeta.mockImplementation((_ref, set, unset = []) => {
         Object.assign(fixture.chat, set);
         for (const key of unset) delete fixture.chat[key as keyof Chat];

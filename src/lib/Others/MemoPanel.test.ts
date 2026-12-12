@@ -635,10 +635,13 @@ it("moves focus into the dialog on open and restores the opener on close without
 
         // If focus already moved elsewhere before teardown, closing leaves that focus alone.
         opener.focus();
-        await openApp();
+        memoPanelOpen.set(true);
+        flushSync();
+        expect(document.activeElement).toBe(dialog());
         other.focus();
         memoPanelOpen.set(false);
         flushSync();
+        expect(dialog()).toBeNull();
         expect(document.activeElement).toBe(other);
     } finally {
         opener.remove();
