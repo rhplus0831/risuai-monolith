@@ -10,7 +10,8 @@ import type { ExchangeDetail } from "./transport.ts";
  * error code, the last exchange's HTTP status, and the bytes sent and received (counted before
  * any redaction or cut, also when content is off). `content` is read at admission: with it off,
  * `begin` asks for status and byte counts only (no prompt or exchanges). A throw counts as off,
- * so the row is still written.
+ * so the row is still written. Once the store has kept its exchange limit, further exchanges
+ * use the same summary path and increment only the stored count.
  *
  * What the layer hands over is already redacted. The per-request totals live only while the
  * request does: they are dropped at its end, so a late exchange (a body flushed after the end)
@@ -26,6 +27,7 @@ export function createHistoryObserver(
 ): RequestObserver {
     type Live = {
         content: boolean;
+        full: boolean;
         requestBytes: number;
         responseBytes: number;
         httpStatus: number | null;
@@ -52,6 +54,7 @@ export function createHistoryObserver(
             }
             const total: Live = {
                 content,
+                full: false,
                 requestBytes: 0,
                 responseBytes: 0,
                 httpStatus: null,
@@ -73,9 +76,14 @@ export function createHistoryObserver(
                 startedAt: request.startedAt,
                 content,
             });
-            if (!content) {
-                return { summarize: (status, detail) => summarize(total, status, detail) };
-            }
+            if (!content) return { summarize: (status, detail) => summarize(total, status, detail) };
+            return {
+                full: () => total.full,
+                summarize(status, detail) {
+                    if (totals.has(request.requestId)) summarize(total, status, detail);
+                    history.countOverflow(request.requestId);
+                },
+            };
         },
         prompt(requestId, text) {
             if (totals.get(requestId)?.content) history.setPrompt(requestId, text);
@@ -97,7 +105,8 @@ export function createHistoryObserver(
                 summarize(total, entry.status, detail);
                 if (!total.content) return;
             }
-            history.exchange(requestId, entry, detail.cuts);
+            const full = history.exchange(requestId, entry, detail.cuts);
+            if (total && full) total.full = true;
         },
         finish(requestId, end, detail) {
             const total = totals.get(requestId);

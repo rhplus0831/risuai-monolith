@@ -133,6 +133,8 @@ export type TransportOptions = {
     onFirstByte?: () => void;
     /** The request history's sink (see above). Without either sink nothing is captured or wrapped. */
     record?: (entry: FetchLogEntry, detail: ExchangeDetail) => void;
+    /** Switch from full records to summaries once the history row has filled. */
+    full?: () => boolean;
     /** Alternative to `record`: the request layer reads the response only for failure attribution. */
     summarize?: (status: number | undefined, detail: ExchangeDetail, response: () => string) => void;
     /** The request's pending stream captures: the request flushes them before it reports its end. */
@@ -351,7 +353,7 @@ export function createTransport(options: TransportOptions): Transport {
         console.error("[LLM]", redact(error instanceof Error ? error.message : String(error)));
 
     const localFailureStatus = options.localFailureStatus ?? 400;
-    const needsEntry = !!(options.log || options.record);
+    const needsEntry = () => !!options.log || (!!options.record && !options.full?.());
 
     /** A failure of either history sink is logged, never thrown. */
     function record(
@@ -362,7 +364,7 @@ export function createTransport(options: TransportOptions): Transport {
         detail: ExchangeDetail,
     ) {
         try {
-            if (options.record && entry) {
+            if (options.record && entry && !options.full?.()) {
                 options.record({ ...entry, status, success, response: response() }, detail);
             } else {
                 options.summarize?.(status, detail, response);
@@ -425,7 +427,7 @@ export function createTransport(options: TransportOptions): Transport {
 
     /** An adapter's own entry: the tab's log and the history alike. */
     function addLog(arg: LogInput): number {
-        if (!needsEntry && !options.summarize) return 0;
+        if (!needsEntry() && !options.summarize) return 0;
         // Adapter entries count the logged texts themselves, even for summaries.
         const entry = logEntry(arg);
         options.log?.(entry);
@@ -465,7 +467,7 @@ export function createTransport(options: TransportOptions): Transport {
                 const method = arg.method ?? "POST";
                 const sent: string | undefined =
                     method === "GET" ? undefined : isForm ? arg.body.toString() : JSON.stringify(arg.body);
-                const entry = needsEntry
+                const entry = needsEntry()
                     ? {
                           body: stringify(arg.body),
                           header: stringify(arg.headers ?? {}),
@@ -570,7 +572,7 @@ export function createTransport(options: TransportOptions): Transport {
         const logged = arg.logFetch ?? !arg.cleanup;
         // The tab's entry, before the fetch; the history records the exchange once it is known.
         const pending =
-            logged && needsEntry
+            logged && needsEntry()
                 ? logEntry({
                       body: new TextDecoder().decode(realBody),
                       headers: arg.headers,

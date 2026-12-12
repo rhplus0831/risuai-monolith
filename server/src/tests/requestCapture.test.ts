@@ -1360,6 +1360,43 @@ describe("a request's row (over the request layer)", () => {
         expect(utf8(exchange.response)).toBeLessThan(REQUEST_HISTORY_BOUNDS.response);
     });
 
+    it("stops formatting exchanges at the stored limit and still counts the final failure", async () => {
+        const records = makeRecords();
+        const limit = REQUEST_HISTORY_BOUNDS.exchanges;
+        const { registry, calls, history } = harness(records, (_, i) =>
+            i === limit + 1
+                ? json({ error: { code: "invalid_request_error", message: "error" } }, 400)
+                : chat("", {
+                      tool_calls: [{ id: `c${i}`, type: "function", function: { name: "echo", arguments: "{}" } }],
+                  }),
+        );
+        const tools: JobRequestSpec["tools"] = {
+            ...noTools(),
+            descriptors: [{ name: "echo", description: "Echo", inputSchema: { type: "object" } }],
+            call: async () => [{ type: "text", text: "ok" }],
+        };
+        const exchange = vi.spyOn(history, "exchange");
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+            await registry.runInJob(jobSpec(records, { tools }));
+            expect(calls).toHaveLength(limit + 2);
+            expect(newest(history)).toMatchObject({
+                status: "error",
+                exchangeCount: limit + 2,
+                storedExchanges: limit,
+                httpStatus: 400,
+                providerCode: "invalid_request_error",
+                requestBytes: calls.reduce((sum, call) => sum + utf8(call.body), 0),
+                truncated: true,
+            });
+            expect(exchange).toHaveBeenCalledTimes(limit);
+            expect(stringify.mock.calls.filter(([value, , space]) => space && value?.messages)).toHaveLength(limit);
+        } finally {
+            stringify.mockRestore();
+            await registry.dispose();
+        }
+    });
+
     it("a buffered tool round is two exchanges in one row, with the bytes of both", async () => {
         const echo: ToolDescriptor = {
             name: "echo",

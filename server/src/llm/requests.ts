@@ -121,11 +121,15 @@ export type RequestModel = {
  * request ended while it was read), and `finish`'s `detail.error` (a redacted text, for an end other
  * than a success) and `detail.providerCode` (an `error` end's provider error code, read from its last
  * exchange: `providerCodeOf`). Returning a summary sink from `begin` replaces `prompt` and
- * `exchange` for just that request. It gets only status and sizes. With neither exchange sink,
+ * `exchange` for just that request. With `full`, keep the prompt and switch to summaries only
+ * once that predicate becomes true. The summary gets only status and sizes. With neither exchange sink,
  * the transport captures nothing and no provider code is read.
  */
 export type RequestObserver = {
-    begin(request: RequestBegin): void | { summarize(status: number | undefined, detail: ExchangeDetail): void };
+    begin(request: RequestBegin): void | {
+        full?: () => boolean;
+        summarize(status: number | undefined, detail: ExchangeDetail): void;
+    };
     prompt?(requestId: string, text: string): void;
     describe?(requestId: string, model: RequestModel): void;
     firstByte(requestId: string, at: number): void;
@@ -486,6 +490,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
         exchange: ((entry: FetchLogEntry, detail: ExchangeDetail) => void) | undefined;
         /** A summary observer only receives status and byte counts. */
         summarize: TransportOptions["summarize"];
+        full: TransportOptions["full"];
         /** The transport's pending stream captures, flushed before the end is reported. */
         captures: Set<() => void>;
         /** The prompt (`formated`), serialized and redacted with `redactor`. */
@@ -540,7 +545,12 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             }
             return parsedCode;
         };
-        const summary = report((o) => o.begin({ ...request, startedAt: now() })?.summarize);
+        const sink = report((o) => {
+            const result = o.begin({ ...request, startedAt: now() });
+            return { summary: result?.summarize, full: result?.full };
+        });
+        const { summary, full } = sink ?? {};
+        const summaryOnly = !!summary && !full;
         const firstByte = (at?: number) => {
             if (firstByteSeen || finished) {
                 return;
@@ -554,7 +564,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             hook: observer ? { mark: firstByte, now } : undefined,
             firstByte,
             exchange:
-                observer?.exchange && !summary
+                observer?.exchange && !summaryOnly
                     ? (entry, detail) => {
                           if (!finished) {
                               const response = entry.response;
@@ -564,18 +574,20 @@ export function createLlmRequests(options: LlmRequestsOptions) {
                           report((o) => o.exchange?.(request.requestId, entry, detail));
                       }
                     : undefined,
+            full: full ? () => report(full) === true : undefined,
             summarize: summary
                 ? (status, detail, response) => {
                       if (!finished) {
                           lastResponse = response;
                           parsedCode = null;
-                          report(() => summary(status, detail));
                       }
+                      // A full row still counts a late exchange after its outcome was written.
+                      if (!finished || full) report(() => summary(status, detail));
                   }
                 : undefined,
             captures,
             prompt(formated, redactor) {
-                if (summary || !observer?.prompt || formated === undefined) {
+                if (summaryOnly || !observer?.prompt || formated === undefined) {
                     return;
                 }
                 let text: string | undefined;
@@ -682,6 +694,7 @@ export function createLlmRequests(options: LlmRequestsOptions) {
             redact: (text) => p.redactor().text(text),
             onFirstByte: tracker.onFirstByte,
             captures: tracker.captures,
+            full: tracker.full,
             // Use the redactor at the write (including a Vertex token acquired mid-request).
             record:
                 exchange &&

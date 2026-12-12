@@ -192,8 +192,10 @@ export type RequestHistory = {
     describe(id: string, model: RequestHistoryModel): void;
     /** The first byte of a pending row; the first one wins. */
     firstByte(id: string, at?: number): void;
-    /** Appends a transport log entry (content on only), including one that arrives after completion. */
-    exchange(id: string, entry: FetchLogEntry, cuts?: RequestHistoryExchangeCuts): void;
+    /** Appends an entry, even after completion. True once the kept exchange slots are full. */
+    exchange(id: string, entry: FetchLogEntry, cuts?: RequestHistoryExchangeCuts): boolean;
+    /** Counts a further exchange on a full row without changing its content or sizes. */
+    countOverflow(id: string): void;
     /** Ends a pending row; the first finish wins. */
     finish(id: string, outcome: RequestHistoryOutcome): void;
     /** Summaries in descending `seq` order; `next` is an opaque cursor, null on the last page. */
@@ -645,6 +647,9 @@ export function createRequestHistory(options: {
             insertExchange: open.prepare(
                 "INSERT INTO exchanges (request_seq, idx, url, header, body, response, success, status, date, response_type) " +
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ),
+            countOverflow: open.prepare(
+                "UPDATE requests SET exchange_count = exchange_count + 1 WHERE id = ? AND content = 1 AND exchanges_stored >= ?",
             ),
             countExchange: open.prepare(
                 "UPDATE requests SET exchange_count = ?, exchanges_stored = ?, truncation = ?, bytes = ? WHERE seq = ?",
@@ -1101,8 +1106,15 @@ export function createRequestHistory(options: {
                 pruneAfterWrite();
             }
         },
+        countOverflow(id) {
+            const changed = guard(
+                false,
+                () => Number(statements!.countOverflow.run(id, REQUEST_HISTORY_BOUNDS.exchanges).changes) > 0,
+            );
+            if (changed) pruneAfterWrite();
+        },
         exchange(id, entry, cuts) {
-            const added = guard(null as number | null, () =>
+            const result = guard(null, () =>
                 transaction((s) => {
                     const row = s.row.get(id) as StateRow | undefined;
                     if (!row || Number(row.content) !== 1) {
@@ -1169,13 +1181,13 @@ export function createRequestHistory(options: {
                     const truncationJson = truncationText(truncation);
                     added += utf8(truncationJson) - utf8(row.truncation);
                     s.countExchange.run(offered, stored, truncationJson, Number(row.bytes) + added, row.seq);
-                    return added;
+                    return { added, stored };
                 }),
             );
-            if (added !== null) {
-                totalBytes += added;
-                pruneAfterWrite();
-            }
+            if (!result) return false;
+            totalBytes += result.added;
+            pruneAfterWrite();
+            return result.stored >= REQUEST_HISTORY_BOUNDS.exchanges;
         },
         finish(id, outcome) {
             const added = guard(null as number | null, () => {
