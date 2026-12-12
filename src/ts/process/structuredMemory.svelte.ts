@@ -3518,6 +3518,9 @@ export function memoryPageOrder<Row extends { id: string; title: string }>(
     }
 }
 
+/** A confirmed compact draft stays acknowledged across panel remounts until the tab reloads. */
+export const memoryPagesSession = { compactDraftAcknowledged: false };
+
 /** Stores comma-separated folded page types as a JSON string in localStorage under `risu-memory-pages-folded`. */
 export const memoryPagesFoldedPreference = preference<string>("risu-memory-pages-folded", "");
 /** Stores the chosen page order as a JSON string in localStorage under `risu-memory-pages-order`. */

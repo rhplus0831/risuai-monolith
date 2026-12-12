@@ -1,12 +1,3 @@
-<script module lang="ts">
-    let compactDraftAcknowledged = false;
-
-    /** Clears session-scoped compaction confirmation state. */
-    export function resetCompactDraftAcknowledgement(): void {
-        compactDraftAcknowledged = false;
-    }
-</script>
-
 <script lang="ts">
     import MemoryEntryList from "./MemoryEntryList.svelte";
     import MemoryPageShifts from "./MemoryPageShifts.svelte";
@@ -41,6 +32,7 @@
         memoryPageOrder,
         memoryPagesFoldedPreference,
         memoryPagesOrderPreference,
+        memoryPagesSession,
         memoryPageTree,
         MEMORY_PAGE_ORDERS,
         memoryTextDiff,
@@ -1605,14 +1597,14 @@
         const allowUserCorrected = section.userCorrected === true;
         const prompt = allowUserCorrected
             ? compactText.confirm
-            : compactDraftAcknowledged
+            : memoryPagesSession.compactDraftAcknowledged
               ? null
               : compactText.confirmFirst;
         compacting = section.heading;
         try {
             if (prompt !== null) {
                 if (!(await alertConfirm(prompt))) return;
-                compactDraftAcknowledged = true;
+                memoryPagesSession.compactDraftAcknowledged = true;
             }
             if (
                 !mounted ||

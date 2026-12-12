@@ -18,6 +18,7 @@ import {
     memoryMessageHash,
     memoryPagesFoldedPreference,
     memoryPagesOrderPreference,
+    memoryPagesSession,
     type MemoryPanelTarget,
 } from "src/ts/process/structuredMemory.svelte";
 import {
@@ -26,7 +27,7 @@ import {
     STRUCTURED_MEMORY_LIMITS,
     type MemoryPage,
 } from "../../../../shared/structuredMemory.ts";
-import PagesTab, { resetCompactDraftAcknowledgement } from "./PagesTab.svelte";
+import PagesTab from "./PagesTab.svelte";
 import {
     changeSelect,
     choosePageView,
@@ -89,7 +90,7 @@ vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).cre
 setupStructuredMemoryPanel(io);
 
 beforeEach(() => {
-    resetCompactDraftAcknowledgement();
+    memoryPagesSession.compactDraftAcknowledged = false;
     vi.mocked(alertSelect).mockReset().mockResolvedValue("0");
     memoryPagesFoldedPreference.set("");
     memoryPagesOrderPreference.set("used");

@@ -150,10 +150,10 @@ with the memory revision and `bodyHash` it read, or `notSmaller`. An unreadable 
 [`sectionCompact`](records.md#the-edit-route).
 
 In the Pages tab, an eligible section's Draft compaction button appears only in Manage view. It asks for confirmation
-once per browser session for normal sections, keeping the acknowledgement in memory, and every time for `userCorrected`
-sections. Confirming a `userCorrected` draft also satisfies the session check. Drafting reserves the chat like a send
-(`beginLocalSend`) and shows the current and compacted text with their lengths. Apply is disabled once the held page's
-revision or the section's length no longer matches the draft, and a refused Apply keeps the comparison.
+once per browser session for normal sections, keeping the acknowledgement in `memoryPagesSession`, and every time for
+`userCorrected` sections. Confirming a `userCorrected` draft also satisfies the session check. Drafting reserves the
+chat like a send (`beginLocalSend`) and shows the current and compacted text with their lengths. Apply is disabled once
+the held page's revision or the section's length no longer matches the draft, and a refused Apply keeps the comparison.
 
 ### Settling a batch
 
