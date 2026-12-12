@@ -25,6 +25,7 @@ import { stageUpstreamImport } from "../data/upstream/importStage.ts";
 import { encodeUpstreamDatabase } from "../data/upstream/risuSave.ts";
 import { spool } from "../http/spool.ts";
 import { createUpstreamImportStaging } from "../routes/backupsUpstream.ts";
+import { observeFileReads } from "./backupsHarness.ts";
 import { encodeBlockSave, encodeRawBlock } from "./fixtures/upstream/blockSave.ts";
 import { UPSTREAM_FIXTURE_DATABASE } from "./fixtures/upstream/database.ts";
 import { buildArchive, createResourceTestClient, hex, type ResourceTestClient } from "./testSupport.ts";
@@ -470,7 +471,7 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(readFileSync(path.join(assetDir(s), "joy.png"))).toEqual(JOY);
     });
 
-    it("reuses copied asset digests unless the staged file changed during review", async () => {
+    it("rereads only the staged asset changed during review and rejects its damaged repair", async () => {
         const s = await server();
         const names = ["repair", "changed", "keep", "recover"].map(
             (text) => createHash("sha256").update(text).digest("hex") + ".png",
@@ -489,13 +490,22 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         );
         const dir = path.join(tmpDir(s), staged(s)[0], "assets");
         expect(readdirSync(dir).sort()).toEqual(["0", "1", "2", "3"]);
-        writeFileSync(path.join(dir, "3"), "modified after prepare");
+        const modified = Buffer.from("modified after prepare");
+        writeFileSync(path.join(dir, "3"), modified);
         writeFileSync(path.join(assetDir(s), names[3]), "damaged during review");
+        let reread = 0;
+        observeFileReads(
+            (file) => path.dirname(file) === dir,
+            (bytes) => {
+                reread += bytes;
+            },
+        );
         const committed = await commitRequest(s, { token });
         expect(await committed.json()).toMatchObject({ assetsWritten: 4, assetsSkipped: 2 });
         expect(readFileSync(path.join(assetDir(s), names[3]), "utf8")).toBe("recover");
         expect(readFileSync(path.join(assetDir(s), names[0]), "utf8")).toBe("repair");
         expect(readFileSync(path.join(assetDir(s), names[1]), "utf8")).toBe("damaged");
+        expect(reread).toBe(modified.length);
     });
 
     it("renews the retry window after a short-disk refusal while extracting a newly missing file", async () => {
@@ -1036,23 +1046,13 @@ describe("spool with a signal", () => {
 function holdStagedHash(file: string) {
     const entered = deferred();
     const release = deferred();
-    const open = fs.open;
-    let held = false;
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        const handle = await open(...args);
-        if (String(args[0]) === file) {
-            const read = handle.read.bind(handle);
-            handle.read = (async (...readArgs: unknown[]) => {
-                if (!held) {
-                    held = true;
-                    entered.resolve();
-                    await release.promise;
-                }
-                return Reflect.apply(read, handle, readArgs);
-            }) as typeof handle.read;
-        }
-        return handle;
-    });
+    observeFileReads(
+        (target) => target === file,
+        () => {
+            entered.resolve();
+            return release.promise;
+        },
+    );
     return { entered, release };
 }
 

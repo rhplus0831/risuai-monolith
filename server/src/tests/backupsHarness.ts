@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
@@ -118,6 +119,23 @@ export function archiveOf(
 const materialized = new Set(DEFAULT_RESOURCE_KINDS.filter((k) => k.materialize).map((k) => k.name));
 export const writtenRows = <T extends { kind: string }>(rows: readonly T[]) =>
     rows.filter((r) => !materialized.has(r.kind));
+
+/** Observe real file reads, including those made by a FileHandle's read stream during hashing. */
+export function observeFileReads(matches: (file: string) => boolean, onRead: (bytes: number) => void | Promise<void>) {
+    const open = fs.open;
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (matches(String(args[0]))) {
+            const read = handle.read.bind(handle);
+            handle.read = (async (...readArgs: unknown[]) => {
+                const result = await Reflect.apply(read, handle, readArgs);
+                if (result.bytesRead) await onRead(result.bytesRead);
+                return result;
+            }) as typeof handle.read;
+        }
+        return handle;
+    });
+}
 
 /** Pass the test signal for holds that would otherwise block server teardown on timeout. */
 export function defer(signal?: AbortSignal) {

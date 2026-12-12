@@ -29,6 +29,7 @@ import {
     importArchive,
     listBackups,
     manifestOf,
+    observeFileReads,
     readAsset,
     restore,
     stored,
@@ -725,7 +726,7 @@ describe("POST /api/backups/import", () => {
         expect(small.lookupVerification(first, await fs.stat(first, { bigint: true }))).toBe("unknown");
     });
 
-    it("verifies added and repaired content while copying each archive record once", async () => {
+    it("verifies added and repaired content without rereading the staged asset bytes", async () => {
         const s = await defaultServer();
         const bytes = "a".repeat(1024 * 1024 + 17);
         const named = (text: string) => `assets/${createHash("sha256").update(text).digest("hex")}.png`;
@@ -734,6 +735,13 @@ describe("POST /api/backups/import", () => {
             mismatch = named("other");
         const archive = archiveOf(await databaseBytes(s), { [repaired]: bytes, [added]: "", [mismatch]: "wrong" });
         await writeAsset(s, repaired, "broken");
+        let reread = 0;
+        observeFileReads(
+            (file) => file.startsWith(tmpDir(s) + path.sep) && path.basename(file).startsWith("asset-"),
+            (bytes) => {
+                reread += bytes;
+            },
+        );
         const response = await importArchive(s, archive);
         expect(await response.json()).toMatchObject({ assetsWritten: 3, assetsSkipped: 0 });
         for (const key of [repaired, added, mismatch]) {
@@ -742,6 +750,7 @@ describe("POST /api/backups/import", () => {
             expect(assetVerification.lookupVerification(file, stat)).toBe(key === mismatch ? "mismatch" : "verified");
         }
         expect(readFileSync(path.join(s.savePath, repaired), "utf8")).toBe(bytes);
+        expect(reread).toBe(0);
     });
 
     it("replaces a content-named asset that does not hold its bytes when the archive's copy does, and keeps every other existing file", async () => {
