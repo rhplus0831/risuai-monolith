@@ -45,6 +45,7 @@ import {
     sizes,
     WARNING,
 } from "./diagnosticsHarness.ts";
+import { createCommandJob } from "./requestHistoryFixture.ts";
 import { createResourceTestClient, createTestServer, TEST_INDEX_HTML, waitFor } from "./testSupport.ts";
 
 const { fsOverrides, randomQueue } = vi.hoisted(() => ({
@@ -1150,54 +1151,3 @@ describe("the report route", () => {
         expect(logged().some((line) => line.includes("Metatron diagnostic"))).toBe(false);
     });
 });
-
-/** Seeds one bound chat and creates a command job for it over the routes; returns the job id. */
-async function createCommandJob(s: Awaited<ReturnType<typeof createResourceTestClient>>): Promise<string> {
-    const firstId = async (kind: string) =>
-        ((await (await s.request(`/api/resources/${kind}/main`)).json()) as { data: { id: string }[] }).data[0].id;
-    const bound = {
-        presetId: await firstId("presets"),
-        modelPresetId: await firstId("modelPresets"),
-        personaId: await firstId("personas"),
-    };
-    const seeded = await s.json("/api/resources/batch", {
-        ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
-        chats: [
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        chat: {
-                            name: "K",
-                            modelPresetId: bound.modelPresetId,
-                            promptPresetId: bound.presetId,
-                            bindedPersona: bound.personaId,
-                            message: [{ role: "user", data: "hi", chatId: "u" }],
-                        },
-                    },
-                ],
-            },
-        ],
-    });
-    expect(seeded.status).toBe(200);
-    const read = (await (await s.json("/api/resources/read", { chats: [{ characterId: "c", id: "k" }] })).json()) as {
-        chats: { revision: string }[];
-    };
-    const res = await s.json("/api/generations", {
-        kind: "command",
-        context: {
-            characterId: "c",
-            chatId: "k",
-            ...bound,
-            input: "",
-            chatRevision: read.chats[0].revision,
-        },
-        clientId: "tab",
-        command: { type: "button", data: "" },
-    });
-    expect(res.status).toBe(200);
-    return ((await res.json()) as { jobId: string }).jobId;
-}

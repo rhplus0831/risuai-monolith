@@ -13,6 +13,7 @@ import {
     type RequestHistoryJobPage,
 } from "../../../shared/requestHistory.ts";
 import { createRequestHistory, type RequestHistory } from "../data/requestHistory.ts";
+import { createCommandJob } from "./requestHistoryFixture.ts";
 import { createResourceTestClient, type ResourceTestClient, waitFor } from "./testSupport.ts";
 
 // The request history's job rows. The store (`server/src/data/requestHistory.ts`): a `running` row
@@ -537,57 +538,6 @@ describe("the job routes", () => {
         }
     });
 });
-
-/** Seeds a character and a bound chat, and starts a command job on it. */
-async function createCommandJob(s: ResourceTestClient): Promise<string> {
-    const firstId = async (kind: string) =>
-        ((await (await s.request(`/api/resources/${kind}/main`)).json()) as { data: { id: string }[] }).data[0].id;
-    const bound = {
-        presetId: await firstId("presets"),
-        modelPresetId: await firstId("modelPresets"),
-        personaId: await firstId("personas"),
-    };
-    const seeded = await s.json("/api/resources/batch", {
-        ops: [{ kind: "characters", id: "c", baseRevision: null, data: { chaId: "c", name: "C" } }],
-        chats: [
-            {
-                characterId: "c",
-                chatId: "k",
-                baseRevision: null,
-                ops: [
-                    {
-                        op: "create",
-                        chat: {
-                            name: "K",
-                            modelPresetId: bound.modelPresetId,
-                            promptPresetId: bound.presetId,
-                            bindedPersona: bound.personaId,
-                            message: [{ role: "user", data: "hi", chatId: "u" }],
-                        },
-                    },
-                ],
-            },
-        ],
-    });
-    expect(seeded.status).toBe(200);
-    const read = (await (await s.json("/api/resources/read", { chats: [{ characterId: "c", id: "k" }] })).json()) as {
-        chats: { revision: string }[];
-    };
-    const res = await s.json("/api/generations", {
-        kind: "command",
-        context: {
-            characterId: "c",
-            chatId: "k",
-            ...bound,
-            input: "",
-            chatRevision: read.chats[0].revision,
-        },
-        clientId: "tab",
-        command: { type: "button", data: "" },
-    });
-    expect(res.status).toBe(200);
-    return ((await res.json()) as { jobId: string }).jobId;
-}
 
 describe("a real job's row", () => {
     it("is begun at admission and finished with the job's stages and meters", async () => {
