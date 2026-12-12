@@ -1047,6 +1047,99 @@ it("shows run progress and pause or resumable controls and always permits abando
     expect(query("[data-memory-panel-read-only]")).toBeNull();
 });
 
+it("keeps a live non-rebuild background task visible with Cancel, reports cancel errors, and hides it during rebuilds", async () => {
+    const state = serveRebuildContents();
+    (state.health as Exclude<StructuredMemoryContentsAnswer["health"], "unavailable">).paused = true;
+    await open();
+
+    // Without a live task, writerPaused ranks first and no cancel control shows.
+    expect(query("[data-memory-writer-line]")?.dataset.memoryWriterLine).toBe("paused");
+    expect(query("[data-memory-task-cancel]")).toBeNull();
+
+    // A queued or running non-rebuild task stays visible right below writerPaused without expanding +N more.
+    noteMemoryTaskFrame({
+        type: "memoryTask",
+        epoch,
+        characterId: "c",
+        chatId: "k",
+        status: { taskId: "writer-1", kind: "structuredMemory", state: "running", done: 1, total: 3 },
+    });
+    await settle();
+    expect(query("[data-memory-writer-line]")?.dataset.memoryWriterLine).toBe("paused");
+    const cancelBtn = () => query("[data-memory-task-cancel]")?.closest("button") ?? null;
+    expect(cancelBtn()).not.toBeNull();
+    expect(cancelBtn()!.disabled).toBe(false);
+
+    const pendingDelete = deferred<Response>();
+    const prevFetch = io.authFetch.getMockImplementation()!;
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url === "/api/memory/tasks/c/k" && init?.method === "DELETE") {
+            return pendingDelete.promise;
+        }
+        return prevFetch(url, init, options);
+    });
+
+    press("[data-memory-task-cancel]");
+    flushSync();
+    expect(cancelBtn()!.disabled).toBe(true);
+    await settle();
+    expect(io.authFetch.mock.calls).toContainEqual([
+        "/api/memory/tasks/c/k",
+        expect.objectContaining({ method: "DELETE" }),
+    ]);
+
+    pendingDelete.resolve(Response.json({ cancelled: true }, { status: 200 }));
+    await settle();
+    expect(cancelBtn()!.disabled).toBe(false);
+
+    // Cancel failures alert with the localized cancelFailed message.
+    vi.mocked(alertError).mockClear();
+    io.authFetch.mockImplementation((url, init, options) => {
+        if (url === "/api/memory/tasks/c/k" && init?.method === "DELETE") {
+            return Promise.reject(new Error("server unreachable"));
+        }
+        return prevFetch(url, init, options);
+    });
+    press("[data-memory-task-cancel]");
+    await settle();
+    expect(alertError).toHaveBeenLastCalledWith(language.memoryTasks.cancelFailed("server unreachable"));
+    io.authFetch.mockImplementation(prevFetch);
+
+    // Once cancelled, the cancel control disappears.
+    noteMemoryTaskFrame({
+        type: "memoryTask",
+        epoch,
+        characterId: "c",
+        chatId: "k",
+        status: {
+            taskId: "writer-1",
+            kind: "structuredMemory",
+            state: "cancelled",
+            done: 1,
+            total: 3,
+            terminalRevision: null,
+        },
+    });
+    await settle();
+    expect(query("[data-memory-task-cancel]")).toBeNull();
+
+    // During a rebuild run, rebuildRun owns pausing and [data-memory-task-cancel] is not rendered.
+    state.rebuild = { runId: "run", mode: "rebuild", done: 1, total: 5, resumable: true };
+    click("[data-memory-panel-refresh]");
+    await settle();
+    noteMemoryTaskFrame({
+        type: "memoryTask",
+        epoch,
+        characterId: "c",
+        chatId: "k",
+        status: { taskId: "rebuild-1", kind: "structuredMemory", state: "running", done: 2, total: 5 },
+    });
+    await settle();
+    expect(query("[data-memory-rebuild-pause]")).not.toBeNull();
+    await expandStatusRows();
+    expect(query("[data-memory-task-cancel]")).toBeNull();
+});
+
 it("shows held candidate count badge and supports dismiss, restore, and promote in HeldTab", async () => {
     let revision = "r1";
     let heldCandidates: {

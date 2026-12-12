@@ -811,8 +811,14 @@ export const MEMORY_STATUS_ROWS = [
 
 export type MemoryStatusRow = (typeof MEMORY_STATUS_ROWS)[number];
 
-/** The first applying row shows; a rebuild run stays beside it so its controls are always reachable. */
-export function rankMemoryStatusRows(applying: Iterable<MemoryStatusRow>): {
+/**
+ * The first applying row shows; a rebuild run, or a busy row kept for a live task's controls,
+ * stays beside it so its controls are always reachable.
+ */
+export function rankMemoryStatusRows(
+    applying: Iterable<MemoryStatusRow>,
+    options?: { keepBusy?: boolean },
+): {
     shown: MemoryStatusRow[];
     hidden: MemoryStatusRow[];
 } {
@@ -820,6 +826,7 @@ export function rankMemoryStatusRows(applying: Iterable<MemoryStatusRow>): {
     const ordered = MEMORY_STATUS_ROWS.filter((row) => present.has(row));
     const shown: MemoryStatusRow[] = ordered.slice(0, 1);
     if (present.has("rebuildRun") && shown[0] !== "rebuildRun") shown.push("rebuildRun");
+    if (options?.keepBusy && present.has("busy") && !shown.includes("busy")) shown.push("busy");
     return { shown, hidden: ordered.filter((row) => !shown.includes(row)) };
 }
 

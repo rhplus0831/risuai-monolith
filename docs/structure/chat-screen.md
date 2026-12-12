@@ -50,7 +50,9 @@ message jumps, navigation, greeting controls and screenshot export.
 - The [quiet-thread chip](structured-memory/threads.md#chip-and-popover) sits beside the meter and can show when the
   meter is off.
 - The popover's `loreBudgetWarnOff` toggle also controls the chat's lore budget send stop
-  ([chat pipeline](chat-pipeline.md#send)). Its memory switch shares `setChatMemoryEnabled` with the sidebar.
+  ([chat pipeline](chat-pipeline.md#send)). Its memory switch shares `setChatMemoryEnabled` with the sidebar. A live or
+  failed task keeps the line visible without a report or memory, and the popover's live task block calls
+  `cancelMemoryTask`.
 - Opening the popover on a Structured Memory report reads titles with `readStructuredMemoryContents`
   (`omitWriter: true`). The meter and Preview share
   [MemoryManifest](structured-memory/read.md#page-selection-and-slot-reports).

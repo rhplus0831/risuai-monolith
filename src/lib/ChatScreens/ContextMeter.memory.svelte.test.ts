@@ -22,7 +22,9 @@ vi.mock("src/ts/storage/serverAuth", async () =>
 );
 
 import { language } from "src/lang";
+import { alertError } from "src/ts/alert";
 import { noteMemoryTaskFrame } from "src/ts/process/memoryTasks.svelte";
+import { MEMORY_TASKS_PATH } from "../../../shared/events.ts";
 import {
     appendMessage,
     findChat,
@@ -49,6 +51,7 @@ import {
     setupContextMeter,
     target,
     trimmed,
+    unmountMeters,
     type ChatMemory,
 } from "./tests/contextMeterHarness";
 
@@ -890,5 +893,97 @@ describe("the background summary task", () => {
         expect(chipText()).toBe(`${language.contextUsage.taskQueued} · 60%`);
         await openPanel();
         expect(taskBlock()!.dataset.tone).toBe("live");
+    });
+
+    it("cancels a live background task from the popover, keeps focus inside the panel, and stays reachable without memory or a report", async () => {
+        install([{ chatId: "u1", role: "user", data: "hello" }], { memoryMode: "hypaV3", memoryEnabled: true });
+        render();
+        taskFrame(live("running", 2, 5));
+        // Unsetting memory mode leaves no report and no configured memory, yet the live task stays reachable.
+        setChatMeta(ref, {}, ["memoryMode"]);
+        flushSync();
+        expect(chip()).not.toBeNull();
+        expect(chipText()).toBe(language.contextUsage.taskRunning(2, 5));
+        expect(chip()!.getAttribute("aria-label")).toBe(
+            language.contextUsage.chipLabelNoReply(
+                language.contextUsage.taskSummary(language.contextUsage.taskRunning(2, 5)),
+            ),
+        );
+
+        const opened = await openPanel();
+        const cancelButton = () => opened.querySelector<HTMLButtonElement>("[data-context-meter-task-cancel]");
+        expect(cancelButton()?.textContent?.trim()).toBe(language.memoryTasks.cancel);
+        expect(cancelButton()!.disabled).toBe(false);
+
+        let resolveCancel!: (response: Response) => void;
+        mocks.authFetch.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolveCancel = resolve;
+                }),
+        );
+        cancelButton()!.focus();
+        cancelButton()!.click();
+        flushSync();
+
+        expect(cancelButton()!.disabled).toBe(true);
+        expect(document.activeElement).toBe(opened);
+        await settle();
+        expect(mocks.authFetch).toHaveBeenCalledWith(
+            `${MEMORY_TASKS_PATH}/c/k`,
+            expect.objectContaining({ method: "DELETE" }),
+        );
+        expect(cancelButton()!.disabled).toBe(true);
+
+        resolveCancel(Response.json({ cancelled: true }, { status: 200 }));
+        await settle();
+        expect(panel()).not.toBeNull();
+        expect(document.activeElement).toBe(opened);
+
+        // Once the task ends, a chat with a report keeps the popover open and focused even after the task block unmounts.
+        await unmountMeters();
+        install([reply("m1", { context: hypaReport() })], { memoryMode: "structuredMemory", memoryEnabled: true });
+        render();
+        taskFrame({ ...live("queued"), kind: "structuredMemory", taskId: "t2" });
+        const secondPanel = await openPanel();
+        const secondCancel = secondPanel.querySelector<HTMLButtonElement>("[data-context-meter-task-cancel]")!;
+        mocks.authFetch.mockResolvedValueOnce(Response.json({ cancelled: true }, { status: 200 }));
+        secondCancel.focus();
+        secondCancel.click();
+        await settle();
+        taskFrame({ ...ended("cancelled"), kind: "structuredMemory", taskId: "t2" });
+        await settle();
+        expect(panel()).toBe(secondPanel);
+        expect(taskBlock()).toBeNull();
+        expect(document.activeElement).toBe(secondPanel);
+    });
+
+    it("alerts on a refused or failed cancel from the popover and stays quiet on epoch mismatch", async () => {
+        install([reply("m1", { context: hypaReport() })]);
+        render();
+        taskFrame(live("running", 1, 3));
+        const opened = await openPanel();
+        const cancel = () => opened.querySelector<HTMLButtonElement>("[data-context-meter-task-cancel]")!;
+        vi.mocked(alertError).mockClear();
+
+        mocks.authFetch.mockResolvedValueOnce(
+            Response.json({ error: "Memory tasks are not enabled", reason: "notEnabled" }, { status: 503 }),
+        );
+        cancel().click();
+        await settle();
+        expect(alertError).toHaveBeenLastCalledWith(language.memoryTasks.notEnabled);
+
+        mocks.authFetch.mockRejectedValueOnce(new Error("network down"));
+        cancel().click();
+        await settle();
+        expect(alertError).toHaveBeenLastCalledWith(language.memoryTasks.cancelFailed("network down"));
+
+        const callsBeforeEpoch = vi.mocked(alertError).mock.calls.length;
+        mocks.authFetch.mockResolvedValueOnce(
+            Response.json({ error: "EpochMismatch", epoch: "next" }, { status: 412 }),
+        );
+        cancel().click();
+        await settle();
+        expect(alertError).toHaveBeenCalledTimes(callsBeforeEpoch);
     });
 });

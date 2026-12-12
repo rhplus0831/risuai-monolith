@@ -9,11 +9,12 @@
     } from "@lucide/svelte";
     import { onDestroy, tick, untrack } from "svelte";
     import { language } from "src/lang";
-    import { doingAlert, terminalNotice } from "src/ts/alert";
+    import { alertError, doingAlert, terminalNotice } from "src/ts/alert";
     import { topBindingLayer } from "src/ts/gui/dialogLayers";
     import type { SettingHit } from "src/ts/setting/searchIndex";
     import { memoryHealthFacts } from "src/ts/process/chatStatus.svelte";
-    import { memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
+    import { cancelMemoryTask, memoryTaskRequestPending, memoryTaskStatus } from "src/ts/process/memoryTasks.svelte";
+    import { memoryTaskActionNotice } from "../Others/HypaV3Modal/taskStatusLine";
     import {
         memoryItemTitles,
         memoryStatusWord,
@@ -247,6 +248,7 @@
     // Memory writer. Unlike the report it is live: the line shows queued or running tasks, and the
     // popover says how they ended.
     const task = $derived(visible ? memoryTaskStatus(chatRef) : null);
+    const taskRequestPending = $derived(visible && memoryTaskRequestPending(chatRef));
     /** The meter's source as content: a new reply, or a continue that rewrote the report, changes it. */
     const sourceKey = (value: Source | null) =>
         value
@@ -586,7 +588,12 @@
             : null;
         const withStated = (summary: string) => (statedSummary ? `${summary}; ${statedSummary}` : summary);
         if (!source) {
-            return stated && statedSummary ? { lead: [], memory: stated, tail: [], summary: statedSummary } : null;
+            if (stated && statedSummary) {
+                return { lead: [], memory: stated, tail: [], summary: statedSummary };
+            }
+            return taskView?.tone === "live" || taskView?.tone === "failed"
+                ? { lead: [], memory: null, tail: [], summary: "" }
+                : null;
         }
         if (source.kind === "unknown") {
             return { lead: [s.notLoaded], memory: stated, tail: [], summary: withStated(s.reportNotLoaded) };
@@ -681,8 +688,9 @@
             return "";
         }
         const s = language.contextUsage;
-        const summary =
-            (chipLine?.summary ?? chip.summary) + (chipLine?.mark ? `; ${s.taskSummary(chipLine.mark.text)}` : "");
+        const base = chipLine?.summary ?? chip.summary;
+        const markSummary = chipLine?.mark ? s.taskSummary(chipLine.mark.text) : "";
+        const summary = base && markSummary ? `${base}; ${markSummary}` : base || markSummary;
         return (
             (source ? s.chipLabel(summary) : s.chipLabelNoReply(summary)) +
             (estimate ? ` ${s.estimateTitle}: ${estimate.line}` : "")
@@ -990,6 +998,20 @@
             setChatMemoryEnabled(chatRef, on);
         }
     }
+
+    async function cancelTask() {
+        if (taskRequestPending) {
+            return;
+        }
+        // Disabling or removing the focused button would drop focus to `document.body` and dismiss the popover.
+        if (open && panel?.contains(document.activeElement)) {
+            panel.focus();
+        }
+        const notice = memoryTaskActionNotice(await cancelMemoryTask(chatRef), "cancel");
+        if (notice?.kind === "error") {
+            alertError(notice.text);
+        }
+    }
 </script>
 
 <svelte:window
@@ -1166,6 +1188,13 @@
                     </div>
                     {#if taskView.tone === "live"}
                         <span class="text-textcolor2">{taskStrings.liveNote}</span>
+                        <button
+                            type="button"
+                            class="self-start text-textcolor underline hover:text-primary-500 disabled:cursor-not-allowed disabled:opacity-50"
+                            data-context-meter-task-cancel
+                            disabled={taskRequestPending}
+                            onclick={cancelTask}>{language.memoryTasks.cancel}</button
+                        >
                     {:else if taskView.tone === "done"}
                         <span class="text-secondary-500">{taskStrings.done}</span>
                     {:else}

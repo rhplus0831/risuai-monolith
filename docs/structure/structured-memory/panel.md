@@ -88,10 +88,11 @@ when a followed job ends. A direct clear still refreshes after confirmation, eve
 
 `rankMemoryStatusRows` shows the first applicable `MEMORY_STATUS_ROWS` entry, prioritizing failures, the
 [adoption choice](lifecycle.md#the-adoption-choice) and writer pause. An active rebuild always keeps its controls
-visible. `data-memory-status-more` expands the remaining rows until collapsed or the chat changes. Hidden rows still
-update. Settings ends with `rebuildOffer` while contents are held with nothing adoptable and no run. Outside Settings, a
-language change adds a row (`data-memory-language-notice`) that opens Settings. Positive `overBudgetSections` adds a row
-that opens Pages with its `overBudget` filter.
+visible, and a live non-rebuild task keeps `busy` visible with a cancel button. `data-memory-status-more` expands the
+remaining rows until collapsed or the chat changes. Hidden rows still update. Settings ends with `rebuildOffer` while
+contents are held with nothing adoptable and no run. Outside Settings, a language change adds a row
+(`data-memory-language-notice`) that opens Settings. Positive `overBudgetSections` adds a row that opens Pages with its
+`overBudget` filter.
 
 “Apply now” appears for positive `health.pendingPatches` (missing means zero). Without health the panel counts active
 marked rows and contents omits `pendingPatchStatus`. That status splits actionable and held events by stored targets

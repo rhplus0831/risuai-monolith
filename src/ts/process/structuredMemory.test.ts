@@ -129,6 +129,25 @@ it("shows a primary rebuild run once and hides lower priority status rows", () =
     });
 });
 
+it("keeps busy beside a higher priority status row only when keepBusy is set", () => {
+    expect(rankMemoryStatusRows(["writerPaused", "busy", "pendingPatches"])).toEqual({
+        shown: ["writerPaused"],
+        hidden: ["busy", "pendingPatches"],
+    });
+    expect(rankMemoryStatusRows(["writerPaused", "busy", "pendingPatches"], { keepBusy: true })).toEqual({
+        shown: ["writerPaused", "busy"],
+        hidden: ["pendingPatches"],
+    });
+    expect(rankMemoryStatusRows(["adoption", "busy"], { keepBusy: true })).toEqual({
+        shown: ["adoption", "busy"],
+        hidden: [],
+    });
+    expect(rankMemoryStatusRows(["busy", "pendingPatches"], { keepBusy: true })).toEqual({
+        shown: ["busy"],
+        hidden: ["pendingPatches"],
+    });
+});
+
 it("counts facts once per subject or holder and groups people by count with contents-order ties", () => {
     const pages = [
         { id: "zed", title: "Zed", type: "character" as const },

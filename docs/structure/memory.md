@@ -62,8 +62,9 @@ See [embeddings](embeddings.md) for vector caches and local Transformers.js mode
   [the message index](chat-store.md#by-id-ops). On an external update, `reuseRows` keeps matching rows without previews
   mounted. The new copy still has fresh summary objects for delete confirmations and bulk actions. Reroll status text
   stays read-only. Only a successful preview can be edited, translated or applied to the summary.
-- `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status. The modal calls `startMemoryTask` and
-  `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles their answers.
+- `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status and `memoryTaskActionNotice`. The modal calls
+  `startMemoryTask` and `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles
+  their answers. `ContextMeter.svelte` and `StructuredMemoryPanel.svelte` also call `cancelMemoryTask` for live tasks.
 - `src/lib/Others/HypaV3Modal/utils.ts`: `processRegexScript` adapts summary messages to the server transform.
 - `src/lib/Others/HypaV3Progress.svelte`: the progress overlay mounted by `src/App.svelte`.
 

@@ -48,6 +48,7 @@
         memoryTaskAwaitingSync,
         memoryTaskNeedsRevisionPoll,
         memoryTaskFenced,
+        memoryTaskRequestPending,
         memoryTaskStatus,
     } from "src/ts/process/memoryTasks.svelte";
     import {
@@ -91,7 +92,7 @@
         type StructuredMemoryRebuild,
         type StructuredMemoryRebuildMode,
     } from "../../../../shared/structuredMemory.ts";
-    import { memoryTaskStatusLine } from "../HypaV3Modal/taskStatusLine";
+    import { memoryTaskActionNotice, memoryTaskStatusLine } from "../HypaV3Modal/taskStatusLine";
     import {
         pressMemoryFlush,
         pressMemoryRebuild,
@@ -131,7 +132,8 @@
      * writer notice, unavailable health, reset, language change, unsupported facts, and custom prompt.
      * The first applying row shows and the rest wait behind a count button. The expanded choice lasts
      * for this chat while the panel is open. A rebuild run's row is never hidden and follows the first
-     * row when it is not first itself, so pause, resume and abandon stay a press away.
+     * row when it is not first itself, so pause, resume and abandon stay a press away; a non-rebuild
+     * live memory task likewise keeps the busy row visible with its Cancel button.
      *
      * Settings ends with the rebuild offer: backfill, rebuild and start over, priced and asked first.
      * A language change keeps a status row outside Settings that opens that tab. A chat that holds a run
@@ -339,6 +341,7 @@
     const taskStatus = $derived(chatRef ? memoryTaskStatus(chatRef) : null);
     const taskLine = $derived(memoryTaskStatusLine(taskStatus));
     const taskLive = $derived(taskStatus?.state === "queued" || taskStatus?.state === "running");
+    const taskRequestPending = $derived(chatRef ? memoryTaskRequestPending(chatRef) : false);
     const jobRunning = $derived.by(() => {
         const ref = chatRef;
         return (
@@ -576,7 +579,7 @@
         if (unsupportedFacts > 0) applying.push("unsupportedFacts");
         if (overBudgetSections > 0 && !unsupportedPagesUnavailable) applying.push("overBudgetSections");
         if (chatRef && writerSettings.fineTuning) applying.push("customPrompt");
-        return rankMemoryStatusRows(applying);
+        return rankMemoryStatusRows(applying, { keepBusy: taskLive && !rebuild });
     });
 
     async function pressWriter() {
@@ -688,6 +691,18 @@
 
     function pressRebuild(mode: StructuredMemoryRebuildMode) {
         return pressRun((ref) => pressMemoryRebuild(ref, mode));
+    }
+
+    /** Ends a non-rebuild queued or running background memory task for this chat. */
+    async function pressCancelTask() {
+        const ref = chatRef;
+        if (!ref || taskRequestPending) {
+            return;
+        }
+        const notice = memoryTaskActionNotice(await cancelMemoryTask(ref), "cancel");
+        if (notice?.kind === "error") {
+            alertError(notice.text);
+        }
     }
 
     /** Ends the run's task: the run stays, stopped, and the task's end reads the contents. */
@@ -893,8 +908,22 @@
                                 {rebuild ? rebuildText.readOnly[rebuild.mode] : text.readOnly}
                             </span>
                         {/if}
-                        {#if taskLine}
-                            <span role="status">{taskLine}</span>
+                        {#if taskLine || (taskLive && !rebuild)}
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                {#if taskLine}
+                                    <span role="status" class="min-w-0">{taskLine}</span>
+                                {/if}
+                                {#if taskLive && !rebuild}
+                                    <Button
+                                        size="sm"
+                                        styled="outlined"
+                                        disabled={taskRequestPending}
+                                        onclick={pressCancelTask}
+                                    >
+                                        <span data-memory-task-cancel>{language.memoryTasks.cancel}</span>
+                                    </Button>
+                                {/if}
+                            </div>
                         {/if}
                         {#if awaitingSync}
                             <span role="status">{language.memoryTasks.awaitingSync}</span>

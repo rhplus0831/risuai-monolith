@@ -11,7 +11,7 @@
     import { memoryTranscriptGate } from "src/ts/process/structuredMemory.svelte";
     import { translateHTML } from "src/ts/translator/translator";
     import { alertConfirmTwice } from "./HypaV3Modal/utils";
-    import { memoryTaskStatusLine } from "./HypaV3Modal/taskStatusLine";
+    import { memoryTaskActionNotice, memoryTaskStatusLine } from "./HypaV3Modal/taskStatusLine";
     import ModalHeader from "./HypaV3Modal/modal-header.svelte";
     import ModalSummaryItem from "./HypaV3Modal/modal-summary-item.svelte";
     import ModalFooter from "./HypaV3Modal/modal-footer.svelte";
@@ -261,55 +261,10 @@
      * reply in the chat hands it off.
      */
     function showMemoryTaskResult(result: MemoryTaskActionResult, action: "start" | "cancel") {
-        switch (result.outcome) {
-            case "pendingManual":
-                alertNormal(language.memoryTasks.pendingManual);
-                return;
-            case "refused":
-                switch (result.reason) {
-                    case "notEnabled":
-                        alertError(language.memoryTasks.notEnabled);
-                        return;
-                    case "chatGone":
-                        alertError(language.memoryTasks.chatGone);
-                        return;
-                    case "groupArchived":
-                        alertError(language.serverJob.groupArchived);
-                        return;
-                    case "chatTrashed":
-                        alertError(language.memoryTasks.chatTrashed);
-                        return;
-                    case "queueFull":
-                        alertError(language.memoryTasks.queueFull);
-                        return;
-                    case "shuttingDown":
-                    case "maintenance":
-                        alertError(language.memoryTasks.unavailable);
-                        return;
-                    case "discarded":
-                        alertError(language.memoryTasks.discarded);
-                        return;
-                    case "refused":
-                        alertError(language.serverJob.refusedDraft);
-                        return;
-                    case "generating":
-                        alertError(language.chatGenerating);
-                        return;
-                    case "epoch":
-                        // The restore notice is shown by the epoch check.
-                        return;
-                }
-                return;
-            case "failed":
-                alertError(
-                    result.stage === "save"
-                        ? language.serverJob.saveFailed.replace("{0}", () => result.error)
-                        : action === "start"
-                          ? language.memoryTasks.startFailed(result.error)
-                          : language.memoryTasks.cancelFailed(result.error),
-                );
-                return;
-        }
+        const notice = memoryTaskActionNotice(result, action);
+        if (!notice) return;
+        if (notice.kind === "normal") alertNormal(notice.text);
+        else alertError(notice.text);
     }
 
     async function handleSummarizeNow() {
