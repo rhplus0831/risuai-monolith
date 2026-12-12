@@ -7,7 +7,7 @@ import { mergeOwnerLore, offOverrideIds } from "./overrides.ts";
 /**
  * Runs lore activation for both hosts through `LoreActivationInput` and `LoreHost`; no client
  * stores are imported. `src/ts/process/lorebook.svelte.ts` supplies the tab host and
- * `server/src/lua/bindings.ts` supplies the server host. Lore is cloned before child expansion;
+ * `server/src/lua/bindings.ts` supplies the server host. Child expansion uses local snapshots;
  * chat overrides are resolved by `shared/lore/overrides.ts`. Recursive matching precedes the
  * single budget pass. Token counts must all succeed, and the budget pass must not stop the
  * activation (`LoreActivationInput.stopOverBudget`), before pending activation flags are written;
@@ -47,8 +47,6 @@ export type LoreActivationInput = {
  * task (`server/src/scripts/worker.ts`) and so asynchronous.
  */
 export type LoreHost = {
-    /** A deep copy of the lore; activation rewrites `child` entries in place. */
-    clone: <T>(value: T) => T;
     /** A group member's name by `chaId`, for a message without a `name`. */
     findCharacterName: (id: string) => string | undefined;
     /** The chat's variables (the keep and don't-activate-after-match flags). */
@@ -310,7 +308,7 @@ function searchRows(
  * Applies chat overrides to owner lore, silently drops orphans, and keeps off child links inactive.
  * Searches, in this order (a `child` entry links to an earlier entry with its id), the owner's
  * `globalLore` merged with the chat's overrides (`mergeOwnerLore`), the chat's `localLore`, and the
- * module lore the caller resolved (`input.moduleLorebooks`), all as one deep copy (`host.clone`).
+ * module lore the caller resolved (`input.moduleLorebooks`).
  */
 export async function activateLore(input: LoreActivationInput, host: LoreHost): Promise<LoreActivation> {
     const char = input.character;
@@ -320,8 +318,22 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
     const characterLore = mergeOwnerLore(ownerLore, overrides).lore;
     const offIds = offOverrideIds(ownerLore, overrides);
     const chatLore = lorechat.localLore ?? [];
-    const moduleLorebook = input.moduleLorebooks;
-    const fullLore = host.clone([...characterLore, ...chatLore, ...moduleLorebook]) as loreBook[];
+    // Snapshot only the primitive fields activation uses. A worker await can span a lore edit,
+    // and expanding a child must never write into the original entry.
+    const fullLore = [...characterLore, ...chatLore, ...input.moduleLorebooks].map(
+        ({ id, mode, key, secondkey, selective, useRegex, alwaysActive, comment, content, insertorder }) => ({
+            id,
+            mode,
+            key,
+            secondkey,
+            selective,
+            useRegex,
+            alwaysActive,
+            comment,
+            content,
+            insertorder,
+        }),
+    );
     const currentChat = lorechat.message;
     const scanMessages = eligibleHistory(currentChat).messages;
     const scanRows: ScanRow[] = [];
@@ -354,7 +366,13 @@ export async function activateLore(input: LoreActivationInput, host: LoreHost): 
             if (fullLore[i].mode === "child" && offIds.has(fullLore[i].id ?? "")) {
                 continue;
             }
-            if (!fullLore[i].alwaysActive && !fullLore[i].key) {
+            const entry = fullLore[i];
+            // Editor folder keys organize entries. Keep their indexes for child links and diagnostics.
+            if (
+                !entry.alwaysActive &&
+                (!entry.key ||
+                    (entry.mode === "folder" && entry.content === "" && entry.key.startsWith("\uf000folder:")))
+            ) {
                 continue;
             }
             let activated = true;

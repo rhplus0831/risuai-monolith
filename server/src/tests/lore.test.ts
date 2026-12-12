@@ -72,7 +72,6 @@ function makeHost(over: Partial<LoreHost> = {}): LoreHost & { vars: Map<string, 
     const vars = new Map<string, string>();
     return {
         vars,
-        clone: structuredClone,
         findCharacterName: () => undefined,
         getChatVar: (key) => vars.get(key) ?? "null",
         setChatVar: (key, value) => void vars.set(key, value),
@@ -450,21 +449,14 @@ describe("activation and the result", () => {
         expect(sources(result)).toEqual(["d", "c", "a", "b"]);
     });
 
-    it("merges the character's lore, the chat's local lore, and the module lore, in that order, over a clone", async () => {
+    it("merges the character's lore, the chat's local lore, and the module lore, in that order, preserving all inputs", async () => {
         const entries = [lore("global", "x", "g")];
         const chat = makeChat([user("x")], { localLore: [lore("local", "x", "l")] });
-        const cloned: unknown[] = [];
-        const clone = <T>(value: T): T => {
-            cloned.push(value);
-            return structuredClone(value);
-        };
-        const result = await activateLore(
-            makeInput(entries, [], { chat, moduleLorebooks: [lore("module", "x", "m")] }),
-            makeHost({ clone }),
-        );
+        const input = makeInput(entries, [], { chat, moduleLorebooks: [lore("module", "x", "m")] });
+        const before = structuredClone(input);
+        const result = await activateLore(input, makeHost());
         expect(sources(result)).toEqual(["module", "local", "global"]);
-        expect(cloned).toHaveLength(1);
-        expect(cloned[0]).toHaveLength(3);
+        expect(input).toEqual(before);
     });
 
     it("names an entry without a comment by its index in the merged lore, and skips entries without a key", async () => {
@@ -1128,6 +1120,41 @@ describe("@@inject_lore", () => {
 });
 
 describe("the input", () => {
+    it("snapshots matching fields across a worker await without copying nested cache data", async () => {
+        const cacheReads = vi.fn(() => ["unused"]);
+        const cached = (entry: loreBook) => ({
+            ...entry,
+            loreCache: {
+                key: entry.key,
+                get data() {
+                    return cacheReads();
+                },
+            },
+        });
+        const parent = cached(lore("parent", "miss", "original", { id: "id" }));
+        const child = Object.freeze(cached(lore("child", "", "", { id: "id", mode: "child", alwaysActive: true })));
+        const input = makeInput([cached(regex("worker", "/miss/")), parent], [], {
+            chat: makeChat([user("hit")], { localLore: [child] }),
+            moduleLorebooks: [cached(lore("module", "hit", "module content"))],
+        });
+        const result = activateLore(input, makeHost({ testRegex: async () => false }));
+        parent.content = "edited";
+        input.moduleLorebooks[0].key = "edited";
+        expect((await result).actives.map(({ source, prompt }) => [source, prompt])).toEqual([
+            ["module", "module content"],
+            ["parent", "original"],
+        ]);
+        expect(cacheReads).not.toHaveBeenCalled();
+    });
+
+    it("skips editor folders on every scan without shifting subsequent lore indexes", async () => {
+        const findCharacterName = vi.fn(() => "Bot");
+        const entries = [lore("folder", "\uf000folder:123", "", { mode: "folder" }), lore("", "hit", "content")];
+        const result = await run(entries, [char("hit", { saying: "id" })], makeHost({ findCharacterName }));
+        expect(sources(result)).toEqual(["lorebook 1"]);
+        expect(findCharacterName).toHaveBeenCalledTimes(1);
+    });
+
     it("is read only: a deeply frozen input activates, and the state writes go to the host", async () => {
         const freeze = <T>(value: T): T => {
             if (value && typeof value === "object") {

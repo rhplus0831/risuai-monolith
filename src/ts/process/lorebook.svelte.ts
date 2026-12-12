@@ -181,7 +181,6 @@ async function activatePinnedLore(ref: ChatRef | null) {
             userName: getUserName(ref),
         },
         {
-            clone: safeStructuredClone,
             findCharacterName: (id) => findCharacterbyId(id)?.name,
             getChatVar: (key) => {
                 same();

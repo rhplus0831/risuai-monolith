@@ -646,7 +646,6 @@ it("appends an inactive lore entry that cannot activate even when a section name
             loreBookToken: 10_000,
         },
         {
-            clone: structuredClone,
             findCharacterName: () => undefined,
             getChatVar: () => "null",
             setChatVar: () => {},

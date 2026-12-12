@@ -1519,7 +1519,6 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
                 ...(options?.stopOverBudget === true ? { stopOverBudget: true } : {}),
             },
             {
-                clone: (value) => structuredClone(value),
                 findCharacterName: (id) => cbsHost.findCharacterById(id)?.name,
                 getChatVar: (key) => previewLoreVars?.get(key) ?? cbsHost.getChatVar(key, ref),
                 setChatVar: (key, value) => {
