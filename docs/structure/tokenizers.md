@@ -148,15 +148,18 @@ on both queues takes memory in both workers. See `createWorkerTokenizers` and `L
   ([slow-test table](test-harness.md#slow-test-table)). No tokenizer-focused e2e spec.
 - `tokenWorker.test.ts`: scripted worker ports and fake idle timers control queue and retirement ordering. The real
   worker's latch holds posted work until the test releases or terminates it.
-- `tokens.test.ts` injects a Google fetch to control replies and cancellation. Its "shared cold worker calls" block
-  holds a scripted worker port to observe call sharing and per-caller aborts.
+- `tokens.test.ts` injects a fetch to control `scheduleGoogleCount`. With eight Google requests held, it aborts the last
+  caller of a queued count and retries the same text. It checks the caller's exact abort reason and that the retry runs
+  behind work already waiting. Its "shared cold worker calls" block holds a scripted worker port to observe call sharing
+  and per-caller aborts.
 - `tokenRoutes.test.ts` controls the request disconnect and holds token work to observe the signal.
 - `tokenCountCache.test.ts` checks row counts through a read-only connection to its temporary SQLite file and injects a
-  clock and trim budget. `tokenCountVersions.test.ts` pins the family counts used for cache versioning.
+  clock and trim budget. A SQLite trigger interrupts startup trimming to check committed rows and recovery on reopen.
+  `tokenCountVersions.test.ts` pins the family counts used for cache versioning.
 - Token fixtures: `server/src/tests/tokenFixtures.ts` loads the frozen ids in `fixtures/tokens/browser-ids.json` for the
   tokenizer tests ([test fixtures](test-harness.md#fixtures)).
-- Not tested: aborting the last caller while `server/src/prompt/tokens.ts` `scheduleGoogleCount` waits for a limiter
-  slot; `tokens.test.ts` covers active-call cancellation and queue draining, but not cancellation while queued.
+- `tokenPlainNode.test.ts` runs cold loads and `loadAll` checks through `server/src/tests/plainNode.ts`. `runNode` uses
+  the test's abort signal and waits for the child process and both output streams to close before cleanup.
 
 ## Known Hazards
 

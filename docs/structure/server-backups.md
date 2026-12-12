@@ -262,8 +262,14 @@ The [data health repair](self-host-server.md#data-health) takes its labeled, unp
 - `server/src/tests/stagedRestore.ts` provides `readSnapshot` for inspecting all resource kinds with the export reader,
   `stageSnapshot` for full validation including checkpoint contents, `installSnapshot` for stage and install and
   `withFailingInstallCopy` for rollback after a late SQL failure.
+- `server/src/tests/backupsHarness.ts` manages servers for `backups*.test.ts`. Use `duringMaintenance` to hold the
+  maintenance gate and `observeFileReads` to track bytes during hashing. `seedStagedRebuild` leaves a rebuild in
+  progress. After restore or archive import, `expectNoStagedRebuild` checks the installed SQLite file read-only.
 - `backups.snapshots.test.ts` covers snapshot controls, restore and maintenance. `backups.chats.test.ts` covers chat,
-  checkpoint and memory round trips. Both share the server setup in `server/src/tests/backupsHarness.ts`.
+  checkpoint and memory round trips.
+- `server/src/tests/fileImportHarness.ts` tracks clients and responses for the module, CharX and Realm suites. Cancel
+  response streams before closing servers. `unreadBody` counts upload reads, `lines` checks NDJSON headers and the final
+  newline, and `refused` checks the error and the `Retry-After` header on 503 responses.
 - In `backups.test.ts`, export admission is `snapshots.exclusive`; staged-directory visibility alone does not prove it
   has entered the queue. `server/src/tests/serverPerfH1.test.ts` checks the precomputed rebuild count and the concurrent
   upstream export budget.

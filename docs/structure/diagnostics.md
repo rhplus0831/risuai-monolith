@@ -46,9 +46,13 @@ logging and the traffic meter. Choose the data source by what you need.
   publications, terminal fence, durability, and trust rules; its contract also covers the server's event ring.
 - Server emitters: jobs in `server/src/jobs/generationJobs.ts`, requests in `server/src/llm/historyObserver.ts`, HTTP,
   `boot`, `shutdown` and maintenance in `server/src/app.ts`, the restore and import `LIFECYCLE_PHASES` in the backup and
-  import routes under `server/src/routes/`, runtime through `logEvent` in `server/src/diagnostics/log.ts` (which also
-  defines `recordSafely` for other callers), `recordFatal` in `server/src/main.ts` and `dispose` in `app.ts`, push in
-  `server/src/push/pushService.ts`, and command relay transitions in `server/src/remoteCommands.ts`.
+  import routes under `server/src/routes/`, push in `server/src/push/pushService.ts` and command relay transitions in
+  `server/src/remoteCommands.ts`.
+- `server/src/diagnostics/log.ts` defines `logEvent` for runtime events, `recordSafely` and `installFatalDiagnostics`.
+  After creating the server context, `server/src/main.ts` calls `installFatalDiagnostics` once. Its
+  `uncaughtExceptionMonitor` calls `recordFatal` synchronously for uncaught exceptions and fatal unhandled rejections,
+  preserving Node's default crash handling. The server's `error` listener calls `recordFatal` separately.
+  `server/src/app.ts` records disposal failures.
 - For remote sends and reloads, see `record` in `server/src/remoteCommands.ts` and `SCHEMAS.remoteCommand` in
   `shared/diagnostics.ts` for the relay data the journal accepts.
 - `server/src/diagnostics/share.ts` `createRequestShares`: support-copy content, redaction, ordering, and synchronous
@@ -199,8 +203,8 @@ provider exchanges.
 - `GET /api/diagnostics` builds state on demand and reads the ring even when the folder cannot be written. The ring can
   hold events restored from the last process ahead of the new `boot` marker. The previous state is a separate file on
   disk. See `restore` and `keepPreviousState` in `server/src/diagnostics/journal.ts`.
-- `server/src/app.ts` records HTTP responses with status 400 or higher and responses slower than `HTTP_SLOW_MS`,
-  measured to the response before a streamed body drains.
+- `server/src/app.ts` records HTTP responses when the status is at least 400 or the duration rounded to the nearest
+  millisecond exceeds `HTTP_SLOW_MS` (5,000 ms). Timing ends when the response is ready, before a streamed body drains.
 - The server journal samples up to 12 HTTP 4xx responses per rolling minute across all routes, including misses. The
   ring keeps at most 30 of these samples among its 300 events, including on restart. If the day files and queued writes
   would exceed half the disk budget, the journal skips the sample's disk write and keeps it in the ring. Other events
@@ -284,9 +288,13 @@ provider exchanges.
   `pnpm --silent test:agent shared/tests/diagnostics{,Report}.test.ts server/src/tests/{requestCapture,requestHistory,requestHistoryRoutes,requestHistoryJobs,jobTiming,requestShare,diagnostics,diagnostics.wiring,logEvent,push}.test.ts`.
   See [ordered writer tests](self-host-server.md#tests) for the shared scheduler.
 - Request history tests use real SQLite. `server/src/tests/requestHistoryFixture.ts` builds admission metadata and
-  updates the providers record through the resource routes.
+  updates the providers record through the resource routes. Its `createCommandJob` seeds a bound chat and submits its
+  current revision to `/api/generations` for history and diagnostics tests.
 - `server/src/tests/diagnosticsHarness.ts` opens journals with a controlled clock and temporary directories. Journal
-  tests inject filesystem and writer behavior to control I/O failures and ordering.
+  tests inject filesystem and writer behavior to control I/O failures and ordering. `shutdownDuringBodyRead` starts
+  shutdown on the first body read, then releases a valid report or share request.
+- `diagnostics.wiring.test.ts` controls `performance.now` for a streamed 200. The journal skips the response at 5,000.25
+  ms and records an `http` event at 5,000.5 ms with `durationMs` 5001 before the body drains.
 - `server/src/tests/promptRunner*.test.ts` checks timing through the real send runner.
   `server/src/tests/oocRoute.test.ts` drives direct OOC retries with a fake provider.
 - Browser Vitest:
@@ -305,7 +313,8 @@ provider exchanges.
 - Run `pnpm --silent test:agent src/ts/network/requestHistory.test.ts src/lib/Others/RequestLogs/LogField.test.ts`. The
   transport test stubs `authFetch`.
 - `LogField.test.ts` stubs `copyText` to control clipboard feedback.
-- The slow crash test starts fresh Node processes. Run
+- The slow crash test calls `installFatalDiagnostics` directly in fresh Node processes. It checks stderr, exit code 1,
+  sanitized events and final state, including queued events when the asynchronous writer stalls. Run
   `pnpm --silent test:agent --tags-filter=slow server/src/tests/diagnosticsCrash.test.ts` (see
   [test-harness](test-harness.md#recipes)).
 - E2E: `e2e/settingsPages.spec.ts` opens Advanced settings and its accordions with page-error checks.
@@ -313,7 +322,6 @@ provider exchanges.
 - Not tested end to end: report actions, the viewer's job filter, failure alert buttons, copy-failure feedback, and the
   traffic meter's worker-reported asset loads in the built app. No automated test covers production Docker+sftp
   isolation, pulling and withdrawing a shared job, or saving a phone browser report.
-- Not tested: an `http` event for a successful response above `HTTP_SLOW_MS`.
 
 ## Known Hazards
 

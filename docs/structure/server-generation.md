@@ -355,14 +355,20 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 
 - `generationJobsHarness.ts` controls the runner and clock over a temporary store.
 - `jobChannelHarness.ts` records deliveries and hydration with separate clock and timer controls.
+- `generationSocketHarness.ts` runs a listening server. `step` queues a runner action. `follow` returns a `fence` that
+  waits for earlier socket frames. In `generations.test.ts`, `runStep` waits for the action itself.
+- `setupMetadataJob` in `generationMetadataHarness.ts` holds a command on an in-memory store. Use `openOwner` to observe
+  socket events and `reads` to count transcript reads during metadata updates.
+- `boundChatBatch` in `promptResources.ts` binds chats to each job's presets and persona. `promptTailHarness.ts` and
+  `memoryJobsHarness.ts` use `settingsWriter` for revisioned settings writes.
 - `promptRunnerHarness.ts` uses the [server harness](self-host-server.md#tests), production workers and bindings, and a
-  fake provider for SSE and JSON. `outputMeter.test.ts` injects a counter and fake timers.
+  fake SSE or JSON provider. `promptRunner.test.ts` advances a stalled stream's clock to check the 3 s checkpoint.
+- `outputMeter.test.ts` injects a counter and fake timers.
 
-Run the relevant commands and check the [slow-test table](test-harness.md#slow-test-table) for receipt and streaming
-timing tests.
+See the [slow-test table](test-harness.md#slow-test-table) for receipt timing.
 
 - Registry, sockets and receipts use
-  `pnpm --silent test:agent server/src/tests/{generation*,jobChannel*,jobTiming,completionHolds,rerollRecovery}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{generation*,chatMetadata*,jobChannel*,jobTiming,completionHolds,rerollRecovery}.test.ts`.
 - Prompt and delivery use
   `pnpm --silent test:agent server/src/tests/{promptRunner*,promptTail*,outputMeter,thoughts,jobModules,dynamicAssets,cbs}.test.ts`.
 - Bindings, scope and model selection use
