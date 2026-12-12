@@ -34,7 +34,8 @@ belongs to [backup and sync hub](backup-sync-hub.md#files).
   comment owns query shapes, status codes, and write order. Client entrypoints in `src/ts/network/requestHistory.ts`:
   `listRequestHistory`, `readRequestHistory`, `deleteRequestHistory`, `shareRequestHistory`, `listRequestHistoryShares`,
   `RequestHistoryError`, `listRequestHistoryJobs`, `readRequestHistoryJob`. The row read and the summary, job and share
-  lists answer through `compressedJson` (`server/src/http/compressedJson.ts`), zstd or gzip when large.
+  lists negotiate zstd or gzip through `server/src/http/compressedJson.ts`. `detailResponse` streams large details one
+  exchange at a time from a single in-memory read.
 - Job timings: `server/src/jobs/jobTiming.ts` `createJobTiming` and `meteredDeps`. See `timings` in
   `server/src/jobs/generationJobs.ts` for registry integration and `shared/requestHistory.ts` for `RequestHistoryJob`,
   `RequestHistoryJobTiming`, `parseJobTiming`, and `REQUEST_HISTORY_JOB_METERS`.

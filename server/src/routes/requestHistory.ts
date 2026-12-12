@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import {
     REQUEST_HISTORY_JOBS_PATH,
@@ -5,6 +6,7 @@ import {
     REQUEST_HISTORY_SHARE_PATH,
     REQUEST_HISTORY_SHARES_PATH,
     REQUEST_HISTORY_STATUSES,
+    type RequestHistoryRecord,
     type RequestHistoryStatus,
     SHARE_JOB_ID,
     SHARE_REQUEST_ID,
@@ -12,7 +14,7 @@ import {
 import { isValidResourceId } from "../../../shared/resources.ts";
 import type { RequestHistory, RequestHistoryJobListQuery, RequestHistoryShareQuery } from "../data/requestHistory.ts";
 import type { RequestShares } from "../diagnostics/share.ts";
-import { compressedJson } from "../http/compressedJson.ts";
+import { compressedJson, compressedStream, pickEncoding } from "../http/compressedJson.ts";
 import type { AppEnv } from "../types.ts";
 import type { AuthStore } from "./auth.ts";
 import { limitedBody } from "./limitedBody.ts";
@@ -50,6 +52,35 @@ function parseShareBody(text: string): (RequestHistoryShareQuery & { shared: boo
     }
     return null;
 }
+/** Keep one synchronous SQLite snapshot. Encode a large detail one exchange per turn as it drains. */
+function detailResponse(c: Context, record: RequestHistoryRecord) {
+    if (record.bytes < 1024 * 1024 || !record.exchanges?.length) return compressedJson(c, record);
+    const { exchanges, truncation, ...metadata } = record;
+    const signal = c.req.raw.signal;
+    let index = -1;
+    const source = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            await setImmediate();
+            signal.throwIfAborted();
+            if (index < 0) {
+                controller.enqueue(Buffer.from(JSON.stringify(metadata).slice(0, -1) + ',"exchanges":['));
+            } else if (index < exchanges.length) {
+                controller.enqueue(Buffer.from((index ? "," : "") + JSON.stringify(exchanges[index])));
+            } else {
+                controller.enqueue(Buffer.from('],"truncation":' + JSON.stringify(truncation) + "}"));
+                controller.close();
+            }
+            index++;
+        },
+    });
+    c.header("Vary", "Accept-Encoding", { append: true });
+    c.header("Content-Type", "application/json");
+    const encoding = pickEncoding(c.req.header("accept-encoding"));
+    if (!encoding) return c.body(source);
+    c.header("Content-Encoding", encoding);
+    return c.body(compressedStream(source, encoding, signal, () => {}));
+}
+
 /** The store's list cursor: a row's `seq` as a decimal string. */
 const CURSOR = /^[1-9][0-9]{0,15}$/;
 /** A page size; the store clamps it to 1–200. */
@@ -242,7 +273,7 @@ export function registerRequestHistoryRoutes(
             return unavailable(c);
         }
         const record = history.get(c.req.param("id"));
-        return record ? compressedJson(c, record) : c.json({ error: "No such request" }, 404);
+        return record ? detailResponse(c, record) : c.json({ error: "No such request" }, 404);
     });
 
     app.delete(REQUEST_HISTORY_PATH, limiter, authenticated, (c) => {

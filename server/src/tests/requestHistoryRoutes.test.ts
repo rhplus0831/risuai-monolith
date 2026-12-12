@@ -636,6 +636,37 @@ describe("the settings", () => {
 });
 
 describe("GET /api/request-history/:id compression", () => {
+    it("encodes large details one exchange at a time from the read's original snapshot", async () => {
+        const s = await server();
+        const history = s.context.requestHistory;
+        history.begin(row("many", { prompt: "input" }));
+        const body = "x".repeat(384 * 1024);
+        for (let i = 0; i < 3; i++) {
+            history.exchange("many", { body, response: String(i), url: "", header: "", success: true, date: "" });
+        }
+        const expected = history.get("many");
+        for (const encoding of ["gzip", "zstd"]) {
+            const encoded = await s.request(`${REQUEST_HISTORY_PATH}/many`, {
+                headers: { "accept-encoding": encoding },
+            });
+            expect(encoded.headers.get("content-encoding")).toBe(encoding);
+            const raw = Buffer.from(await encoded.arrayBuffer());
+            const decoded = encoding === "gzip" ? zlib.gunzipSync(raw) : zlib.zstdDecompressSync(raw);
+            expect(JSON.parse(decoded.toString())).toEqual(expected);
+        }
+        const response = await get(s, "many");
+        history.deleteAll();
+        const reader = response.body!.getReader();
+        const chunks: Uint8Array[] = [];
+        for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            chunks.push(chunk.value);
+        }
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual(expected);
+        expect(Math.max(...chunks.map((c) => c.byteLength))).toBeLessThan(body.length * 2);
+    });
+
     it("negotiates zstd, gzip, and identity for large detail responses while preserving no-store and 404s", async () => {
         const s = await server();
         const largePrompt = "p".repeat(COMPRESS_MIN_BYTES + 1024);
