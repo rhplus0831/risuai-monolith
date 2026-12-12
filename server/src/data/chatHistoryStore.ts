@@ -702,6 +702,7 @@ function prepareSource(db: DatabaseSync) {
     return {
         epoch: db.prepare("SELECT value FROM meta WHERE key = 'epoch'"),
         chat: db.prepare("SELECT seq, revision, trashedAt FROM chats WHERE characterId = ? AND id = ?"),
+        chatExists: db.prepare("SELECT 1 AS present FROM chats WHERE characterId = ? AND id = ?"),
         chatMeta: db.prepare("SELECT meta FROM chatMetadata WHERE chatSeq = ?"),
         memoryRevision: db.prepare("SELECT revision FROM memory_state WHERE chatSeq = ?"),
         // The (chatSeq, position) index supplies the order, so no message text is sorted.
@@ -747,12 +748,8 @@ function prepareHistory(db: DatabaseSync) {
     db.exec("CREATE TEMP TABLE historyRemovalHashes (hash TEXT PRIMARY KEY) WITHOUT ROWID");
     const selected = "SELECT value FROM json_each(?)";
     const inLineages = `lineageSeq IN (${selected})`;
-    const stageHashes = (seqs: string) =>
-        db.prepare(`INSERT OR IGNORE INTO temp.historyRemovalHashes
-            SELECT hash FROM historyPageRefs WHERE captureSeq IN (${seqs})`);
-    const freedPages =
-        "hash IN (SELECT hash FROM temp.historyRemovalHashes) AND " +
-        "NOT EXISTS (SELECT 1 FROM historyPageRefs r WHERE r.hash = historyPages.hash)";
+    const stageHashes = "INSERT OR IGNORE INTO temp.historyRemovalHashes";
+    const freedPages = "hash IN (SELECT hash FROM temp.historyRemovalHashes)";
     const referenceWindows = new Map<string, StatementSync>();
     const referenceReads = new Map<string, StatementSync>();
     return {
@@ -838,8 +835,13 @@ function prepareHistory(db: DatabaseSync) {
         captureSeqsByIds: db.prepare(
             "SELECT seq, lineageSeq FROM historyCaptures WHERE id IN (SELECT value FROM json_each(?))",
         ),
-        stageCaptureHashes: stageHashes(selected),
-        stageLineageHashes: stageHashes(`SELECT seq FROM historyCaptures WHERE ${inLineages}`),
+        stageCaptureHashes: db.prepare(
+            `${stageHashes} SELECT hash FROM historyPageRefs WHERE captureSeq IN (${selected})`,
+        ),
+        stageLineageHashes: db.prepare(`${stageHashes} SELECT r.hash FROM historyCaptures c
+            JOIN historyPageRefs r ON r.captureSeq = c.seq WHERE c.${inLineages}`),
+        excludeSharedHashes: db.prepare(`DELETE FROM temp.historyRemovalHashes
+            WHERE EXISTS (SELECT 1 FROM historyPageRefs r WHERE r.hash = historyRemovalHashes.hash)`),
         clearHashes: db.prepare("DELETE FROM temp.historyRemovalHashes"),
         batchFreedBytes:
             db.prepare(`WITH selected AS (SELECT CAST(key AS INTEGER) AS ordinal, value AS seq FROM json_each(?)),
@@ -1192,6 +1194,8 @@ export function createChatHistoryStore(options: {
             captures += Number(s.deleteLineageCaptures.run(seqs).changes);
             lineages = Number(s.deleteLineages.run(seqs).changes);
         }
+        // Check the remaining references once per candidate for both byte accounting and deletion.
+        s.excludeSharedHashes.run();
         const freed = s.freedPages.get() as { bytes: number };
         const pagesRemoved = Number(s.deleteFreedPages.run().changes);
         s.clearHashes.run();
@@ -1850,19 +1854,18 @@ export function createChatHistoryStore(options: {
 
         delete(scope) {
             return guard((s): ChatHistoryDeleteResult => {
-                let notConnected: number[] = [];
+                const notConnected: number[] = [];
                 if (scope?.scope === "notConnected") {
-                    // The states first, on the resource store: a failed read deletes nothing.
-                    notConnected = readSource((src) =>
-                        (s.lineageStates.all() as { seq: number; characterId: string; chatId: string }[]).flatMap(
-                            (row) =>
-                                (CHAT_HISTORY_NOT_CONNECTED_STATES as readonly string[]).includes(
-                                    stateOf(src, row.characterId, row.chatId),
-                                )
-                                    ? [row.seq]
-                                    : [],
-                        ),
-                    );
+                    // Both missing states qualify, regardless of the character. Finish the resource
+                    // read before writing so a failed lookup never deletes a partial selection.
+                    readSource((src) => {
+                        const rows = s.lineageStates.iterate() as Iterable<
+                            Pick<LineageListRow, "seq" | "characterId" | "chatId">
+                        >;
+                        for (const row of rows) {
+                            if (!src.chatExists.get(row.characterId, row.chatId)) notConnected.push(row.seq);
+                        }
+                    });
                 }
                 const result = write((): ReturnType<typeof remove> => {
                     let removed: ReturnType<typeof remove>;

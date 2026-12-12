@@ -202,8 +202,8 @@
   distinct row labels. Filtering ("Deleted chats only", `notConnected=1`) and bulk deletion use the server's lineage
   state.
 - Explicit deletes keep one transaction so a failure rolls back the whole selection. For selected captures and lineages
-  a temporary table holds candidate page hashes until the store removes only the unreferenced pages. Deleting everything
-  clears references and captures before lineages.
+  the store removes still-referenced hashes from a temporary table, then counts bytes and deletes pages using the same
+  remaining hashes. Deleting everything clears references and captures before lineages.
 - The chat trash's two delete-forever questions always end with the sentence that earlier copies may remain in the
   history, removed in Settings › Storage; it reads no setting, as copies made before it was turned off stay.
 
@@ -241,8 +241,9 @@
   The store installs these indexes in one transaction at every open outside examine mode, existing files included. The
   import checks their stored SQL, so any change must keep the old text accepted.
 - Derived: the counted bytes in `historyMeta`, the sum of `historyPages.bytes`, kept by every transaction that adds or
-  removes pages and recounted at open and by an import. A lineage's state (`active`, `trashed`, `chatGone`,
-  `characterGone`) is read from the resource store when a list or a "not connected" delete asks.
+  removes pages and recounted at open and by an import. A list reads each lineage's state (`active`, `trashed`,
+  `chatGone`, `characterGone`) from the resource store. A "not connected" delete walks lineages and keeps only the
+  sequence numbers of those with no chat. A trashed chat still counts as connected.
 - Capture summary `hasMemos` is derived from the fields map and a non-empty plain-object memo page, with no schema
   version change. Corrupt memo pages report false in lists and pin answers; download and restore still reject them.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any

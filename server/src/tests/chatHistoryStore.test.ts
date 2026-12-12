@@ -702,7 +702,7 @@ describe("chat history store", () => {
     });
 
     it.each(["lineage", "notConnected"] as const)(
-        "deletes %s captures without loading their ids or page hashes into JavaScript",
+        "deletes %s captures without loading whole lists or rechecking shared pages for the byte count",
         (scope) => {
             const { store, history, file } = fixture();
             seed(store);
@@ -714,6 +714,7 @@ describe("chat history store", () => {
             capture(history);
             if (scope === "notConnected") deleteChatThroughTrash(store, "c", "k");
             const rows = vi.spyOn(StatementSync.prototype, "all");
+            const reads = sourceReads();
             const writes = history.writeCount();
             const result = history.delete(scope === "lineage" ? { scope, characterId: "c", chatId: "k" } : { scope });
             expect(result).toEqual({
@@ -724,10 +725,10 @@ describe("chat history store", () => {
                 bytesFreed: bytes(JSON.stringify("k")) + bytes(JSON.stringify("Only in k")),
             });
             expect(history.writeCount()).toBe(writes + 1);
-            // The state lookup for notConnected still lists lineages.
-            const loaded = rows.mock.results.flatMap(({ value }) => value ?? []).filter((row) => !("chatId" in row));
+            expect(rows).not.toHaveBeenCalled();
             rows.mockRestore();
-            expect(loaded).toHaveLength(0);
+            // Missing chats qualify regardless of the character. Byte accounting uses the same hashes as deletion.
+            expect(reads.filter((sql) => /FROM resources|FROM historyPageRefs/.test(sql))).toEqual([]);
             expect(pages(file)).toEqual(shared);
             expect(history.status()).toMatchObject({ captures: 1, lineages: 1, countedBytes: pageBytes(shared) });
         },
