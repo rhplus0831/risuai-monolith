@@ -12,6 +12,7 @@ import NodeServerRequired from "./lib/Others/NodeServerRequired.svelte";
 import { startBrowserLog } from "./ts/diagnostics/browserLog";
 import { startDiagnosticsCollector } from "./ts/diagnostics/collector";
 import { startTrafficMeter } from "./ts/diagnostics/trafficMeter";
+import type { BootSnapshot } from "./ts/storage/bootCache";
 
 /**
  * The client entry (`index.html`). Keep `./ts/polyfill` first and the required core-js modules next so
@@ -34,9 +35,15 @@ if (isNodeServer) {
 
     // Only a password prompt waits for mount. startApp starts installation without awaiting the
     // snapshot. Observe early failures here until loadData can show its safe-boot error.
-    const snapshot = import("./boot").then(({ boot }) => boot(() => mounted));
-    const mounted: Promise<void> = import("./startApp").then(({ startApp }) => startApp(snapshot));
+    let snapshot: Promise<BootSnapshot> | undefined = import("./boot").then(({ boot }) => boot(() => mounted));
     void snapshot.catch(() => {});
+    const mounted: Promise<void> = import("./startApp")
+        .then(({ startApp }) => startApp(snapshot!))
+        .finally(() => {
+            // A stylesheet preload listener can keep the import callback alive. Once installation
+            // owns the read (or the import failed), let the original boot records be collected.
+            snapshot = undefined;
+        });
 } else {
     mount(NodeServerRequired, {
         target: document.getElementById("app"),

@@ -20,7 +20,9 @@ This guide covers boot, screen selection, home, URL history, global stores, plat
   (collector, opt-in log and traffic meter) before both dynamic imports.
 - `src/boot.ts` reads the [boot snapshot](resource-sync.md#boot-cache) while `src/startApp.ts` loads the app. `startApp`
   mounts the root and passes the pending read to `loadData`. In `src/ts/storage/serverAuth.ts`, `ensureAuth` waits for
-  mount only to show a password prompt. The [read deadline](resource-sync.md#read-deadlines) starts after sign-in.
+  mount only to show a password prompt. The [read deadline](resource-sync.md#read-deadlines) starts after sign-in. The
+  entry releases its reference to the pending read once the app takes it or the import fails. A stylesheet preload
+  listener can otherwise retain the original boot data after records are replaced or deleted.
 - `src/App.svelte` documents [screen selection](#screen-selection), overlays, file drops and the keep-alive gesture. Its
   module script uses `lazyComponent` (`src/ts/gui/lazyComponent.svelte.ts`) for settings, the grid, Remote Host and many
   overlays.
