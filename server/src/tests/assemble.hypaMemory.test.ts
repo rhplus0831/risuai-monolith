@@ -766,7 +766,7 @@ describe("the context report", () => {
             execute(host, prepared, plan, {
                 ...hooks,
                 checkpoint: (write) => {
-                    const result = hooks!.checkpoint!(write);
+                    const result = hooks.checkpoint(write);
                     acknowledgements.push(result);
                     return result;
                 },

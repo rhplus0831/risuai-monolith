@@ -132,7 +132,7 @@ export async function runParts(scenario: Scenario, options: HostOptions = {}): P
     const prepared = outcome.prepared;
     const plan = await planHypaV3Summaries(prepared);
     expect(world.log.requests).toHaveLength(0);
-    const execution = await executeHypaV3Plan(host, prepared, plan);
+    const execution = await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot));
     return { world, host, chats, prepared, plan, execution, executeRequests: world.log.requests.length };
 }
 

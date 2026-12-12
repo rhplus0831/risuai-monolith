@@ -18,7 +18,7 @@ import { createEmbeddings } from "../prompt/embeddings.ts";
 import { hanuraiMemory } from "../prompt/memory/hanurai.ts";
 import type { MemoryHost } from "../prompt/memory/host.ts";
 import { hypaMemoryV2 } from "../prompt/memory/hypav2.ts";
-import { hypaMemoryV3, LOCAL_SUMMARIZATION_UNSUPPORTED } from "../prompt/memory/hypav3.ts";
+import { LOCAL_SUMMARIZATION_UNSUPPORTED } from "../prompt/memory/hypav3.ts";
 import { supaMemory } from "../prompt/memory/supaMemory.ts";
 import { createSharedScriptCache } from "../prompt/scripts.ts";
 import { parseChatML } from "../prompt/triggers.ts";
@@ -36,6 +36,7 @@ import {
     tokenizeChat,
     USER_NAME,
 } from "./fixtures/memory/scenarios.ts";
+import { runHypaV3Fixture } from "./hypaV3Fixture.ts";
 
 // The server memory ports (`server/src/prompt/memory/*`, over `embeddings.ts`) against the
 // browser-captured fixture `fixtures/memory/algorithms.json`, which
@@ -160,15 +161,7 @@ async function runServer(
                 break;
             case "v3":
             case "v3exp":
-                result = await hypaMemoryV3(
-                    host,
-                    chats,
-                    currentTokens,
-                    scenario.maxContextTokens,
-                    room,
-                    char,
-                    tokenizer,
-                );
+                result = await runHypaV3Fixture(host, chats, currentTokens, scenario.maxContextTokens, room, tokenizer);
                 break;
             case "hanurai": {
                 const answer = await hanuraiMemory(host, chats, {
@@ -385,7 +378,17 @@ describe("the server ports against the browser fixture", () => {
                 // Without the version and position, the keys are the tab's.
                 expect(keys.map((key) => key.replace(/\|chunk-cache-v2\|index:\d+$/, ""))).toEqual(browser.cacheKeys);
             }
-            const leading = serverLeadingProgress[scenario.name];
+            const progress = [...(serverLeadingProgress[scenario.name] ?? []), ...browser.progress];
+            // The checkpoint executor always drains pending requests before closing the summary
+            // queue. Its limiter reports that final empty queue, including after a provider failure.
+            if (scenario.name === "v3exp-cold-overflow" || scenario.name === "v3exp-batch-partial-failure") {
+                const close = progress.findIndex(
+                    (notice) =>
+                        typeof notice === "object" && notice !== null && "open" in notice && notice.open === false,
+                );
+                expect(close).toBeGreaterThan(0);
+                progress.splice(close, 0, { ...queued(0), msg: "[HypaV3] Summarizing..." });
+            }
             const query = serverQueryKeys.get(scenario.name) ?? [];
             expect(await runServer(scenario)).toEqual({
                 ...browser,
@@ -399,7 +402,7 @@ describe("the server ports against the browser fixture", () => {
                           ),
                       }
                     : {}),
-                ...(leading ? { progress: [...leading, ...browser.progress] } : {}),
+                progress,
                 ...(serverCursorMissing.has(scenario.name)
                     ? { result: { ...(browser.result as object), cursorMissing: true } }
                     : {}),
@@ -1099,15 +1102,11 @@ describe("what the server adds to the algorithms", () => {
                 };
                 const world = createWorld(scenario);
                 const host = hostOf(scenario, world);
-                const result = await (algorithm === "v3" ? hypaMemoryV3 : hypaMemoryV2)(
-                    host,
-                    structuredClone(scenario.chats),
-                    100,
-                    4096,
-                    room,
-                    character,
-                    { tokenizeChat },
-                );
+                const chats = structuredClone(scenario.chats);
+                const result =
+                    algorithm === "v3"
+                        ? await runHypaV3Fixture(host, chats, 100, 4096, room, { tokenizeChat })
+                        : await hypaMemoryV2(host, chats, 100, 4096, room, character, { tokenizeChat });
                 expect(result.error).toBeUndefined();
                 expect(result.chats).toContainEqual({ role: "user", content: "Hello", memo: "u1" });
                 expect(room[field]).toStrictEqual(data);
@@ -1207,13 +1206,12 @@ describe("what the server adds to the algorithms", () => {
                 for (const cacheState of ["cold", "warm"]) {
                     http.mockClear();
                     // A new host/processor per send; only the world's vector cache survives.
-                    const result = await hypaMemoryV3(
+                    const result = await runHypaV3Fixture(
                         hostOf(scenario, world),
                         structuredClone(scenario.chats),
                         100,
                         scenario.maxContextTokens,
                         structuredClone(scenario.room) as never,
-                        scenario.char as never,
                         { tokenizeChat: async ({ content }) => content.length },
                     );
                     expect(result.error).toBeUndefined();
@@ -1332,20 +1330,18 @@ describe("what the server adds to the algorithms", () => {
         // The job ends while the second summary is answered: the port's catch fences before it would
         // return `Summarization failed` with the first summary as memory, so the abort propagates.
         const controller = new AbortController();
-        let requests = 0;
+        const scenario = { ...scenarios.find((s) => s.name === "v3-cold-overflow")!, name: "v3-aborted" };
+        const world = createWorld(scenario);
         const outcome = await runServer(
-            { ...scenarios.find((scenario) => scenario.name === "v3-cold-overflow")!, name: "v3-aborted" },
+            scenario,
             {
                 signal: controller.signal,
                 fence: () => {
-                    if (++requests === 2) {
-                        controller.abort(new Error("the job ended"));
-                    }
-                    if (controller.signal.aborted) {
-                        throw controller.signal.reason;
-                    }
+                    if (world.log.requests.length === 2) controller.abort(new Error("the job ended"));
+                    controller.signal.throwIfAborted();
                 },
             },
+            world,
         );
         expect(outcome.thrown).toBe("the job ended");
         expect(outcome.result).toBeUndefined();

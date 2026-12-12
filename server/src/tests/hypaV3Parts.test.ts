@@ -6,7 +6,6 @@ import type { MemoryTokenizer } from "../prompt/memory/host.ts";
 import {
     executeHypaV3Plan,
     type HypaV3Result,
-    hypaMemoryV3,
     planHypaV3Summaries,
     prepareHypaV3,
     selectHypaV3,
@@ -20,9 +19,11 @@ import {
     scenarios,
     tokenizeChat,
 } from "./fixtures/memory/scenarios.ts";
+import { runHypaV3Fixture } from "./hypaV3Fixture.ts";
 import {
     EXPERIMENTAL_PRESET,
     HOOKED_PRESET,
+    fakeStore,
     flatScenario,
     setUp,
     stored,
@@ -35,7 +36,7 @@ import {
 } from "./hypaV3PartsHarness.ts";
 
 // The HypaV3 parts (`prepareHypaV3`, `planHypaV3Summaries`, `executeHypaV3Plan`, `selectHypaV3`)
-// called directly over the fixture world of `memoryAlgorithms.test.ts`, which holds `hypaMemoryV3`
+// called directly over the fixture world of `memoryAlgorithms.test.ts`, which holds `runHypaV3Fixture`
 // (their composition) to the browser-captured fixture. Here: the plan's summary windows are exactly
 // the executor's history-summary requests (the standard main's similarity-correction request is a
 // selection request), the composition of the parts gives the fixture's result, and each main's error
@@ -46,19 +47,18 @@ import {
 // the execution staying unchanged by the later parts, the stored value's snapshot, and the count
 // subtracted one window at a time.
 
-/** `hypaMemoryV3` on a fresh world, as `memoryAlgorithms.test.ts` runs it. */
+/** `runHypaV3Fixture` on a fresh world, as `memoryAlgorithms.test.ts` runs it. */
 async function runComposed(scenario: Scenario): Promise<{ result: HypaV3Result; world: World }> {
     const world = createWorld(scenario);
     const host = hostOf(scenario, world);
     const chats = structuredClone(scenario.chats);
     const currentTokens = scenario.currentTokens ?? (await defaultCurrentTokens(chats));
-    const result = await hypaMemoryV3(
+    const result = await runHypaV3Fixture(
         host,
         chats,
         currentTokens,
         scenario.maxContextTokens,
         structuredClone(scenario.room) as never,
-        { ...scenario.char } as never,
         { tokenizeChat },
     );
     return { result, world };
@@ -87,7 +87,7 @@ describe("the parts over the fixture scenarios", () => {
             expect(plan.windows.filter((window) => window.needsLlm)).toHaveLength(plan.llmCalls);
             expect(executeRequests).toBe(plan.llmCalls);
             expect(execution.endReason).toBe("complete");
-            expect(execution.accepted).toBe(plan.windows.length);
+            expect(execution.completed.map(({ window }) => window)).toEqual(plan.windows);
             expect(execution.completed).toHaveLength(plan.windows.length);
             expect(execution.currentTokens).toBe(plan.predictedTokens);
 
@@ -114,7 +114,7 @@ describe("the parts over the fixture scenarios", () => {
         if (execution.endReason !== "providerFailed") throw new Error("unreachable");
         expect(execution.failedWindow).toBe(1);
         expect(execution.error).toBe("[HypaV3] Summarization failed: Error: the summary model is down");
-        expect(execution.accepted).toBe(1);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.completed.map((executed) => executed.window)).toEqual([plan.windows[0]]);
         expect(execution.cursor).toBe(plan.windows[0].scanEnd);
         expect(execution.data.summaries.map((summary) => summary.text)).toEqual(["First summary landed."]);
@@ -144,7 +144,7 @@ describe("the parts over the fixture scenarios", () => {
         expect(execution.endReason).toBe("providerFailed");
         if (execution.endReason !== "providerFailed") throw new Error("unreachable");
         expect(execution.failedWindow).toBe(1);
-        expect(execution.accepted).toBe(1);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.completed.map((executed) => executed.window)).toEqual([plan.windows[0]]);
         expect(execution.data.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
         // Every planned window was subtracted before the batch ran: the main returned the plan's count.
@@ -195,7 +195,7 @@ describe("beyond the fixture", () => {
                 expect(prepared.coverageAhead).toBe(false);
                 expect(preview ? prepared.coverage?.startIdx : prepared.startIdx).toBe(boundary);
                 expect(plan.windows).toEqual([]);
-                const execution = await executeHypaV3Plan(host, prepared, plan);
+                const execution = await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot));
                 const result = await selectHypaV3(host, prepared, execution);
                 expect(result.error).toBeUndefined();
                 expect(result.memory?.summaries).toEqual([summary]);
@@ -228,7 +228,11 @@ describe("beyond the fixture", () => {
             ],
         });
         const { host, prepared, plan } = await setUp(scenario, { prepare });
-        const result = await selectHypaV3(host, prepared, await executeHypaV3Plan(host, prepared, plan));
+        const result = await selectHypaV3(
+            host,
+            prepared,
+            await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot)),
+        );
         expect(result.error).toBeUndefined();
         expect(result.memory?.summaries).toEqual(keep ? [summary] : []);
     });
@@ -253,7 +257,7 @@ describe("beyond the fixture", () => {
         expect(standard.plan.llmCalls).toBe(2);
         expect(standard.executeRequests).toBe(2);
         expect(standard.execution.endReason).toBe("complete");
-        expect(standard.execution.accepted).toBe(2);
+        expect(standard.execution.completed).toHaveLength(2);
 
         const composedStandard = await runComposed(exhaustion);
         expect(composedStandard.result.error).toBe(standard.plan.error);
@@ -315,7 +319,7 @@ describe("beyond the fixture", () => {
         expect(executeRequests).toBe(rest.length);
 
         expect(execution.endReason).toBe("complete");
-        expect(execution.accepted).toBe(plan.windows.length);
+        expect(execution.completed).toHaveLength(plan.windows.length);
         expect(execution.completed[0].summary).toBeUndefined();
         expect(execution.data.summaries).toHaveLength(rest.length);
         expect(execution.data.summaries[0].chatMemos).toEqual(new Set(rest[0].includedMemos));
@@ -363,7 +367,7 @@ describe("beyond the fixture", () => {
         expect(plan.llmCalls).toBe(1);
         expect(executeRequests).toBe(1);
         expect(execution.endReason).toBe("complete");
-        expect(execution.accepted).toBe(2);
+        expect(execution.completed).toHaveLength(2);
         expect(execution.completed.map((executed) => executed.summary?.text)).toEqual([
             "Summary 1: the events so far, in short.\n\nDetail 1.",
             undefined,
@@ -377,7 +381,7 @@ describe("beyond the fixture", () => {
         expect(world.log.requests).toHaveLength(1);
     });
 
-    it("experimental: a success answered before an earlier window's failure is listed but not accepted", async () => {
+    it("experimental discards a later window's success when an earlier window fails", async () => {
         // A smaller context plans three windows, summarized at once; the answers arrive third, first,
         // then the failing second.
         const scenario: Scenario = {
@@ -416,7 +420,15 @@ describe("beyond the fixture", () => {
         const plan = await planHypaV3Summaries(outcome.prepared);
         expect(plan.llmCalls).toBe(3);
 
-        const running = executeHypaV3Plan(host, outcome.prepared, plan);
+        const answers: string[] = [];
+        const request = host.request;
+        host.request = async (...args) => {
+            const answer = await request(...args);
+            if (answer.type === "success") answers.push(answer.result);
+            return answer;
+        };
+        const { store, checkpoint } = fakeStore(outcome.prepared.snapshot);
+        const running = executeHypaV3Plan(host, outcome.prepared, plan, { checkpoint });
         await allStarted;
         expect(world.log.requests).toHaveLength(3);
         for (const index of [2, 0, 1]) {
@@ -429,12 +441,10 @@ describe("beyond the fixture", () => {
         if (execution.endReason !== "providerFailed") throw new Error("unreachable");
         expect(execution.failedWindow).toBe(1);
         expect(execution.error).toBe("[HypaV3] Summarization failed: Error: the summary model is down");
-        expect(execution.completed.map((executed) => executed.summary?.text)).toEqual([
-            "Batch summary one.",
-            "Batch summary three.",
-        ]);
-        expect(execution.completed.map((executed) => executed.window)).toEqual([plan.windows[0], plan.windows[2]]);
-        expect(execution.accepted).toBe(1);
+        expect(answers).toEqual(["Batch summary three.", "Batch summary one."]);
+        expect(store.value?.summaries.map(({ text }) => text)).toEqual(["Batch summary one."]);
+        expect(execution.completed.map(({ window }) => window)).toEqual([plan.windows[0]]);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.cursor).toBe(plan.windows[0].scanEnd);
         expect(execution.data.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
         // The closing progress notice follows the batch.
@@ -481,17 +491,10 @@ describe("beyond the fixture", () => {
 
         const plan = await planHypaV3Summaries(prepared);
         expect(plan.llmCalls).toBeGreaterThan(0);
-        const execution = await executeHypaV3Plan(host, prepared, plan);
+        const execution = await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot));
         expect(execution.endReason).toBe("complete");
         expect(execution.data.summaries.length).toBe(prepared.data.summaries.length + plan.llmCalls);
-        const executionBefore = structuredClone({
-            completed: execution.completed,
-            accepted: execution.accepted,
-            tokenDelta: execution.tokenDelta,
-            currentTokens: execution.currentTokens,
-            cursor: execution.cursor,
-            data: execution.data,
-        });
+        const executionBefore = structuredClone(execution);
 
         const first = await selectHypaV3(host, prepared, execution);
         const second = await selectHypaV3(host, prepared, execution);
@@ -507,14 +510,7 @@ describe("beyond the fixture", () => {
         expect(prepared.ledger).toEqual(before.ledger);
         expect(prepared.snapshot).toEqual(before.snapshot);
         expect(prepared.settings).toEqual(before.settings);
-        expect({
-            completed: execution.completed,
-            accepted: execution.accepted,
-            tokenDelta: execution.tokenDelta,
-            currentTokens: execution.currentTokens,
-            cursor: execution.cursor,
-            data: execution.data,
-        }).toEqual(executionBefore);
+        expect(execution).toEqual(executionBefore);
         expect(execution.data.metrics).toEqual(storedMetrics);
     });
 
@@ -585,10 +581,11 @@ describe("beyond the fixture", () => {
         expect(sequential).not.toBe(summed);
         expect(plan.predictedTokens).toBe(sequential);
 
-        const execution = await executeHypaV3Plan(host, prepared, plan);
+        const execution = await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot));
         expect(execution.endReason).toBe("complete");
-        expect(execution.tokenDelta).toBe(0.1 + 0.2);
+        const tokenDelta = execution.completed.reduce((sum, { window }) => sum + window.removedTokens, 0);
+        expect(tokenDelta).toBe(0.1 + 0.2);
         expect(execution.currentTokens).toBe(sequential);
-        expect(execution.currentTokens).not.toBe(prepared.ledger.current - execution.tokenDelta);
+        expect(execution.currentTokens).not.toBe(prepared.ledger.current - tokenDelta);
     });
 });

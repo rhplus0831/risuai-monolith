@@ -5,18 +5,17 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { Chat, character } from "../../../shared/database.ts";
 import { createHypaV3Preset } from "../../../shared/hypaV3Presets.ts";
 import type { OpenAIChat } from "../../../shared/openai.ts";
 import { TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import { normalizeHypaV3Presets } from "../data/normalize/collections.ts";
 import type { EmbeddingEnv } from "../prompt/embeddings.ts";
 import type { MemoryHost } from "../prompt/memory/host.ts";
-import { hypaMemoryV3 } from "../prompt/memory/hypav3.ts";
 import { createSharedScriptCache } from "../prompt/scripts.ts";
 import type { RegexOp, RegexOpResult } from "../scripts/worker.ts";
 import { createScriptWorkerPool } from "../scripts/workerPool.ts";
 import { warmScriptWorkers } from "./warmScriptWorkers.ts";
+import { runHypaV3Fixture } from "./hypaV3Fixture.ts";
 
 // A HypaV3 preset cannot hang or stall the server. The shared constructor (and through it the
 // server normalizer) defaults invalid batch sizes, query counts, request limits,
@@ -121,12 +120,12 @@ describe("summarization without progress", () => {
      */
     function runWithZeroBatch(experimental: boolean): { error?: string; summaries: number } {
         const script = path.join(dir, `zero-batch-${experimental ? "exp" : "std"}.mjs`);
-        const hypav3 = pathToFileURL(path.join(REPO_ROOT, "server/src/prompt/memory/hypav3.ts")).href;
+        const fixture = pathToFileURL(path.join(import.meta.dirname, "hypaV3Fixture.ts")).href;
         const presets = pathToFileURL(path.join(REPO_ROOT, "shared/hypaV3Presets.ts")).href;
         writeFileSync(
             script,
             [
-                `import { hypaMemoryV3 } from ${JSON.stringify(hypav3)};`,
+                `import { runHypaV3Fixture } from ${JSON.stringify(fixture)};`,
                 `import { createHypaV3Preset } from ${JSON.stringify(presets)};`,
                 `const preset = createHypaV3Preset("zero", { useExperimentalImpl: ${experimental}, similarMemoryRatio: 0, recentMemoryRatio: 0 });`,
                 `preset.settings.maxChatsPerSummary = 0;`,
@@ -148,7 +147,7 @@ describe("summarization without progress", () => {
                 `    signal,`,
                 `};`,
                 `const chats = Array.from({ length: 8 }, (_, i) => ({ role: "user", content: "Message " + i, memo: "m" + i }));`,
-                `const result = await hypaMemoryV3(host, chats, 1500, 1000, {}, { name: "test" }, { tokenizeChat: async () => 200 });`,
+                `const result = await runHypaV3Fixture(host, chats, 1500, 1000, { message: [] }, { tokenizeChat: async () => 200 });`,
                 `process.stdout.write(JSON.stringify({ error: result.error, summaries: result.memory?.summaries.length }));`,
             ].join("\n"),
         );
@@ -225,7 +224,7 @@ describe("summary chunk separator", () => {
         experimental: boolean,
         separator: string,
         summaries: string[] = [SUMMARY],
-    ): Promise<Awaited<ReturnType<typeof hypaMemoryV3>>> {
+    ): Promise<Awaited<ReturnType<typeof runHypaV3Fixture>>> {
         const preset = createHypaV3Preset("separator", {
             preserveOrphanedMemory: true,
             recentMemoryRatio: 0,
@@ -236,9 +235,10 @@ describe("summary chunk separator", () => {
         Object.assign(probe.host.db, { maxResponse: 1, hypaV3Presets: [preset], hypaV3PresetId: preset.id });
         const chats: OpenAIChat[] = [{ role: "user", content: "Recent message", memo: "recent" }];
         const room = {
+            message: [],
             hypaV3Data: { summaries: summaries.map((text) => ({ text, chatMemos: ["orphan"], isImportant: false })) },
-        } as unknown as Chat;
-        return hypaMemoryV3(probe.host, chats, 100, 1000, room, { name: "Probe" } as character, {
+        };
+        return runHypaV3Fixture(probe.host, chats, 100, 1000, room, {
             tokenizeChat: async () => 1,
         });
     }

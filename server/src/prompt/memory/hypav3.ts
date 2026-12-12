@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Chat, character, Message } from "../../../../shared/database.ts";
+import type { Chat, Message } from "../../../../shared/database.ts";
 import { eligibleHistory } from "../../../../shared/eligibleHistory.ts";
 import { replaceInlayTokens } from "../../../../shared/inlayTokens.ts";
 import {
@@ -20,7 +20,7 @@ import {
     summaryMessages,
 } from "../../../../shared/memory.ts";
 import type { OpenAIChat } from "../../../../shared/openai.ts";
-import { type BatchResult, type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
+import { type TaskResult, TaskRateLimiter } from "../../../../shared/taskRateLimiter.ts";
 import { MAX_REGEX_MATCHES, MAX_REGEX_OUTPUT_CHARS } from "../../scripts/worker.ts";
 import { DEFAULT_REGEX_DEADLINE_MS, MAX_REGEX_INPUT_CHARS } from "../../scripts/workerPool.ts";
 import {
@@ -48,15 +48,9 @@ import type { MemoryHost, MemoryTokenizer } from "./host.ts";
  *   meter) and `warmHypaV3Vectors` (a task's new vectors). Production (the job's step in
  *   `server/src/prompt/assemble.ts` and the memory task in `memoryTasks.ts`) calls the parts, whose
  *   doc comments own their contracts; this copy has no separate mains.
- * - `hypaMemoryV3` composes the parts with the mains' requests, progress, results, and error
- *   positions, which the frozen algorithm fixture (`server/src/tests/fixtures/memory/algorithms.json`)
- *   pins: a change to the parts keeps that composition's results. The planner tokenizes every window
- *   before the first summary request, where the standard main tokenized each window just before
- *   summarizing it.
- * - Beyond that composition, the parts take options and hooks the composition never passes: a
- *   prepare without the orphan cleanup, lookahead planning, an execution that validates and saves
- *   each summary as it is made and can stop between windows, a selection that trims the history no
- *   summary covers instead of summarizing it, and the warming of the new summaries' vectors.
+ * - The planner tokenizes every window before the first summary request. The executor validates
+ *   and checkpoints each summary in plan order. Jobs can stop between windows. A task can prepare
+ *   without orphan cleanup, plan ahead and warm new vectors. Selection can trim uncovered history.
  * - The summaries come from the job's `memory` request. A preset whose summarization model is one of
  *   the browser's WebLLM models cannot run here: the summary fails with an explicit error where the
  *   client would call the engine (`LOCAL_SUMMARIZATION_UNSUPPORTED`). Standard selection skips
@@ -321,15 +315,8 @@ export interface HypaV3ExecutedWindow {
 }
 
 interface HypaV3ExecutionState {
-    /**
-     * The windows that ended successfully, in plan order. Experimental's batch without hooks also
-     * lists the successes past a failure; with hooks the list is the accepted windows.
-     */
+    /** The accepted prefix of the plan, including windows that required no summary. */
     completed: HypaV3ExecutedWindow[];
-    /** How many windows from the plan's first completed one after another: `data` holds their summaries. */
-    accepted: number;
-    /** The accepted windows' `removedTokens` total. */
-    tokenDelta: number;
     /** The ledger's count less each accepted window, one at a time (the reservation still held). */
     currentTokens: number;
     /** The history index after the last accepted window: where the selection's raw history starts. */
@@ -344,9 +331,9 @@ interface HypaV3ExecutionState {
 }
 
 /**
- * What a plan's execution made. Selection reads its cursor, count, and data from here. Without hooks
- * the end is `complete` or `providerFailed`; with hooks also `stopped` (`shouldStop` before a
- * window), `writeSkipped` (a checkpoint refused: the window is not accepted), and `sourceInvalid`
+ * Selection reads the cursor, count and data of the accepted prefix. Execution ends with
+ * `complete`, `providerFailed`, `stopped` (`shouldStop` before a window), `writeSkipped`
+ * (a checkpoint refused before accepting the window), or `sourceInvalid`
  * (a window failed validation: it and every later window are dropped). An abort is never an end
  * reason: it is thrown through `host.fence()`.
  */
@@ -368,7 +355,7 @@ export type HypaV3ExecutionResult = HypaV3ExecutionState &
     );
 
 /**
- * One summary save of an execution with hooks. `merge` places `candidate` onto the value stored at
+ * One summary checkpoint. `merge` places `candidate` onto the value stored at
  * the write (`mergeHypaV3Write(baseline, candidate, stored, false)`, a stored or baseline `null`
  * compared as today's job write compares it); it captures this checkpoint's baseline and candidate.
  * The hook must not change either.
@@ -384,7 +371,7 @@ export interface HypaV3Checkpoint {
     merge(stored: SerializableHypaV3Data | null | undefined): SerializableHypaV3Data | null;
 }
 
-/** What an execution with hooks calls. Every hook is optional; `sequential` defaults to false. */
+/** Every executor requires a checkpoint. Other hooks are optional and `sequential` defaults to false. */
 export interface HypaV3ExecutionHooks {
     /** After the start (`0`) and after each accepted summary: accepted summaries out of the plan's requests. */
     progress?(done: number, total: number): void;
@@ -392,95 +379,13 @@ export interface HypaV3ExecutionHooks {
      * Saves a window's summary, synchronously. Only `"committed"` makes the candidate the next
      * baseline; `"skipped"` ends the execution with `writeSkipped`.
      */
-    checkpoint?(write: HypaV3Checkpoint): "committed" | "skipped";
+    checkpoint(write: HypaV3Checkpoint): "committed" | "skipped";
     /** One fresh source view for each synchronous check of the prefix and next window (token-only too). */
     beginValidation?(): (window: HypaV3PlannedWindow) => boolean;
     /** Checked before each window starts and before a queued request starts: true ends with `stopped`. */
     shouldStop?(): boolean;
     /** Experimental: one summary request at a time, each window saved before the next starts. */
     sequential?: boolean;
-}
-
-/**
- * The legacy composition of the parts (prepare, plan, execute, select) with the mains' results and
- * error positions, which the algorithm fixture and the limit tests run; production calls the parts.
- * A missing preset is thrown as it is; any other error, after `host.fence()` raises the job's own
- * end, is thrown with the `[HypaV3]` prefix.
- */
-export async function hypaMemoryV3(
-    host: MemoryHost,
-    chats: OpenAIChat[],
-    currentTokens: number,
-    maxContextTokens: number,
-    room: Chat,
-    _char: Pick<character, "name">,
-    tokenizer: MemoryTokenizer,
-): Promise<HypaV3Result> {
-    // A missing preset is thrown without the algorithm's prefix.
-    getCurrentHypaV3Preset(host);
-
-    try {
-        const outcome = await prepareHypaV3(host, chats, currentTokens, maxContextTokens, room, tokenizer);
-        if (!outcome.ok) {
-            return outcome.result;
-        }
-        const prepared = outcome.prepared;
-        const plan = await planHypaV3Summaries(prepared);
-
-        // The experimental implementation reports a planning error before summarizing anything.
-        if (plan.error !== undefined && prepared.implementation === "experimental") {
-            return {
-                currentTokens: plan.predictedTokens,
-                chats,
-                error: plan.error,
-                memory: toSerializableHypaV3Data(prepared.data),
-            };
-        }
-
-        const execution = await executeHypaV3Plan(host, prepared, plan);
-
-        if (execution.endReason === "providerFailed") {
-            return {
-                // Experimental subtracted every planned window before its batch ran.
-                currentTokens:
-                    prepared.implementation === "experimental" ? plan.predictedTokens : execution.currentTokens,
-                chats,
-                error: execution.error,
-                memory: toSerializableHypaV3Data(execution.data),
-            };
-        }
-
-        // The standard implementation reports it after summarizing the windows before it.
-        if (plan.error !== undefined) {
-            return {
-                currentTokens: plan.predictedTokens,
-                chats,
-                error: plan.error,
-                memory: toSerializableHypaV3Data(execution.data),
-            };
-        }
-
-        return await selectHypaV3(host, prepared, execution);
-    } catch (error) {
-        // The job's own end (an abort, a latched failure) is not the algorithm's error.
-        host.fence();
-        if (error instanceof Error) {
-            // Standard Error instance
-            error.message = `${logPrefix} ${error.message}`;
-            throw error;
-        }
-
-        // Fallback for non-Error object
-        let errorMessage: string;
-
-        try {
-            errorMessage = JSON.stringify(error);
-        } catch {
-            errorMessage = String(error);
-        }
-
-        throw new Error(`${logPrefix} ${errorMessage}`);
-    }
 }
 
 /**
@@ -1110,8 +1015,6 @@ export function emptyHypaV3Execution(prepared: HypaV3Prepared): HypaV3ExecutionR
     return {
         endReason: "complete",
         completed: [],
-        accepted: 0,
-        tokenDelta: 0,
         currentTokens: prepared.ledger.current,
         cursor: prepared.startIdx,
         data: { ...prepared.data, summaries: [...prepared.data.summaries] },
@@ -1130,146 +1033,15 @@ function newSummary(window: HypaV3PlannedWindow, text: string): Summary {
 }
 
 function acceptWindow(state: HypaV3ExecutionState, executed: HypaV3ExecutedWindow): void {
-    state.accepted++;
+    state.completed.push(executed);
     state.currentTokens -= executed.window.removedTokens;
-    state.tokenDelta += executed.window.removedTokens;
     state.cursor = executed.window.scanEnd;
     if (executed.summary) {
         state.data.summaries.push(executed.summary);
     }
 }
 
-/**
- * Summarizes a plan's windows: standard one window after another, ending at the first failure;
- * experimental every window as one rate-limited batch, keeping the consecutive successes from the
- * first window. With `hooks`, each window is validated and its summary saved before it is accepted
- * (`executeWithHooks`).
- */
-export async function executeHypaV3Plan(
-    host: MemoryHost,
-    prepared: HypaV3Prepared,
-    plan: HypaV3Plan,
-    hooks?: HypaV3ExecutionHooks,
-): Promise<HypaV3ExecutionResult> {
-    if (hooks) {
-        return executeWithHooks(host, prepared, plan, hooks);
-    }
-    if (prepared.implementation === "experimental") {
-        return executeExperimental(host, prepared, plan);
-    }
-
-    const state = emptyHypaV3Execution(prepared);
-
-    for (const [index, window] of plan.windows.entries()) {
-        let summary: Summary | undefined;
-
-        // Attempt summarization
-        if (window.needsLlm) {
-            try {
-                const summarizeResult = await summarize(host, window.included);
-
-                summary = newSummary(window, summarizeResult);
-            } catch (error) {
-                host.fence();
-                return {
-                    ...state,
-                    endReason: "providerFailed",
-                    failedWindow: index,
-                    error: `${logPrefix} Summarization failed: ${error}`,
-                };
-            }
-        }
-
-        const executed = { window, summary };
-        state.completed.push(executed);
-        acceptWindow(state, executed);
-    }
-
-    return state;
-}
-
-async function executeExperimental(
-    host: MemoryHost,
-    prepared: HypaV3Prepared,
-    plan: HypaV3Plan,
-): Promise<HypaV3ExecutionResult> {
-    const settings = prepared.settings;
-    const state = emptyHypaV3Execution(prepared);
-    // The batch's task `i` summarizes `plan.windows[batchWindows[i]]`.
-    const batchWindows = plan.windows.flatMap((window, index) => (window.needsLlm ? [index] : []));
-    let batchResult: BatchResult<string> | undefined;
-
-    // Process all collected summarization tasks
-    if (batchWindows.length > 0) {
-        // Initialize rate limiter
-        // Local model must be processed sequentially
-        const rateLimiter = new TaskRateLimiter({
-            tasksPerMinute: settings.summarizationModel === "subModel" ? settings.summarizationRequestsPerMinute : 1000,
-            maxConcurrentTasks: settings.summarizationModel === "subModel" ? settings.summarizationMaxConcurrent : 1,
-        });
-
-        rateLimiter.taskQueueChangeCallback = (queuedCount) => {
-            host.progress({
-                open: true,
-                miniMsg: `${rateLimiter.queuedTaskCount}`,
-                msg: `${logPrefix} Summarizing...`,
-                subMsg: `${rateLimiter.queuedTaskCount} queued`,
-            });
-        };
-
-        const summarizationTasks = batchWindows.map((index) => () => summarize(host, plan.windows[index].included));
-
-        // An abort of the job ends the summaries still waiting (one may wait a minute for the rate window).
-        const onAbort = () => rateLimiter.cancelPendingTasks("request aborted");
-        host.signal.addEventListener("abort", onAbort, { once: true });
-        try {
-            batchResult = await rateLimiter.executeBatch<string>(summarizationTasks);
-        } finally {
-            host.signal.removeEventListener("abort", onAbort);
-        }
-        host.fence();
-
-        host.progress({
-            open: false,
-            miniMsg: "",
-            msg: "",
-            subMsg: "",
-        });
-    }
-
-    // The legacy batch deliberately defers acceptance until every request has settled.
-    let batchIndex = 0;
-    let failure: { failedWindow: number; error: string } | undefined;
-
-    for (const [index, window] of plan.windows.entries()) {
-        let summary: Summary | undefined;
-
-        if (window.needsLlm) {
-            const result = batchResult!.results[batchIndex++];
-
-            // Push consecutive successes
-            if (!result.success || !result.data) {
-                if (!failure) {
-                    const errorMessage = !result.success ? result.error : "Empty summary returned";
-                    failure = { failedWindow: index, error: `${logPrefix} Summarization failed: ${errorMessage}` };
-                }
-                continue;
-            }
-
-            summary = newSummary(window, result.data);
-        }
-
-        const executed = { window, summary };
-        state.completed.push(executed);
-        if (!failure) {
-            acceptWindow(state, executed);
-        }
-    }
-
-    return failure ? { ...state, endReason: "providerFailed", ...failure } : state;
-}
-
-/** Where an execution with hooks ended before its plan did. */
+/** Where an execution ended before its plan did. */
 type HypaV3EarlyEnd =
     | { endReason: "stopped" }
     | { endReason: "writeSkipped" | "sourceInvalid"; window: number }
@@ -1343,14 +1115,13 @@ function settleWindow(
                 // its last committed baseline, but expose only the still-valid prefix as execution.
                 Object.assign(state, emptyHypaV3Execution(prepared), { baseline: state.baseline });
                 for (const prior of retained) {
-                    state.completed.push(prior);
                     acceptWindow(state, prior);
                 }
                 return { endReason: "sourceInvalid", window: i };
             }
         }
     }
-    if (executed.summary && hooks.checkpoint) {
+    if (executed.summary) {
         const candidate = checkpointCandidate(prepared, [...state.data.summaries, executed.summary]);
         const baseline = state.baseline;
         const outcome = hooks.checkpoint({
@@ -1363,7 +1134,6 @@ function settleWindow(
         }
         state.baseline = structuredClone(candidate);
     }
-    state.completed.push(executed);
     acceptWindow(state, executed);
     if (executed.summary) {
         progress.saved++;
@@ -1381,7 +1151,7 @@ function settleWindow(
  * queued requests are cancelled and the active ones finish unsaved. An abort is thrown through
  * `host.fence()` after every await.
  */
-async function executeWithHooks(
+export async function executeHypaV3Plan(
     host: MemoryHost,
     prepared: HypaV3Prepared,
     plan: HypaV3Plan,

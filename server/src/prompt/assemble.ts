@@ -556,7 +556,7 @@ type HypaV3Meter = {
     lookahead: boolean;
 };
 
-/** `hypaMemoryV3`'s error wrapping: the job's own end first, then the algorithm's prefix. */
+/** Raise the job's own end before adding the HypaV3 error prefix. */
 function rethrowHypaV3(memory: MemoryHost, error: unknown): never {
     memory.fence();
     if (error instanceof Error) {
@@ -895,7 +895,10 @@ async function hypaV3Step(
         }
         return persisted ? "committed" : "skipped";
     };
-    const hooks = (run: AssemblyMemoryRun | null, extra: HypaV3ExecutionHooks = {}): HypaV3ExecutionHooks => ({
+    const hooks = (
+        run: AssemblyMemoryRun | null,
+        extra: Pick<HypaV3ExecutionHooks, "sequential" | "shouldStop"> = {},
+    ): HypaV3ExecutionHooks => ({
         progress: (done, total) => run?.update({ done, total }),
         checkpoint,
         ...(beginValidation ? { beginValidation } : {}),

@@ -147,9 +147,9 @@ message.
 
 The server splits V3 into `prepareHypaV3`, `planHypaV3Summaries`, `executeHypaV3Plan`, `selectHypaV3`, `forecastHypaV3`,
 and `warmHypaV3Vectors` (`server/src/prompt/memory/hypav3.ts`). Their doc comments own the ledger, planning, checkpoint,
-selection, and task-vector contracts. The server's `hypaMemoryV3` composition keeps the legacy fixture results;
-production calls the parts. Source validation before a summary save is described under
-[summary writers](#summary-writers).
+selection, and task-vector contracts. Jobs and tasks supply a required checkpoint. Execution reports only the accepted
+prefix of windows, even when an experimental request finishes out of order. Source validation before a summary save is
+described under [summary writers](#summary-writers).
 
 ### HypaV3 job modes
 
@@ -159,7 +159,7 @@ the owner tab through `confirmMemoryGap`. Select-only previews skip similarity-c
 Jobs need membership in the Similar selection for the modal. After splitting the summaries, both implementations skip
 embeddings and correction when all candidates fit the similar allocation or none can fit. The all-fit case records
 Similar indices in chronological order. When ranking can change the Similar and Random chips, it still runs even if the
-two allocations together can cover every summary. The legacy composition keeps ranked indices.
+two allocations together can cover every summary. The browser fixture keeps ranked indices.
 
 With a local WebLLM summarization model, Memory Settings disables Similarity Correction and the gap threshold but keeps
 their saved values. Standard selection searches stored summaries using recent messages alone. Select-only sends trim
@@ -323,8 +323,8 @@ lookahead starts at stored coverage and does not defer summaries.
 - `prepareHypaV3` clamps the recent and similar memory ratios to [0, 1] before checking their sum and reserving tokens
   for selection. The stored preset stays unchanged.
 - Assembly starts with the reply budget in its running count. HypaV3 with a task service and the detached task keep that
-  reservation, as does the context meter. HypaV2 and the legacy V3 composition subtract it. SupaMemory and Hanurai use
-  the assembly count. The [final re-check](#protection-at-the-final-re-check) reserves the reply in all modes.
+  reservation, as does the context meter. HypaV2 and the legacy V3 fixture subtract it. SupaMemory and Hanurai use the
+  assembly count. The [final re-check](#protection-at-the-final-re-check) reserves the reply in all modes.
 
 ### Server and tab copies
 
@@ -375,7 +375,8 @@ lookahead starts at stored coverage and does not defer summaries.
 - `e2e`: `e2e/perChatSends.spec.ts` (held SupaMemory step), `e2e/lazyChats.spec.ts` (modal cold-switch smoke).
 - Oracle fixture: `server/src/tests/fixtures/memory/algorithms.json`, never regenerated (its `README.md`).
   `src/ts/process/memory/memoryOracle.test.ts` runs the client against it, `server/src/tests/memoryAlgorithms.test.ts`
-  the server ports over a fake host (`hostOf`).
+  the server ports over a fake host (`hostOf`). `server/src/tests/hypaV3Fixture.ts` composes the server parts with the
+  browser's error timing and token accounting for these comparisons.
 - `createServerContext` overrides: `generationHypaV3SeparatorLimits` replaces the separator limits for jobs and tasks.
   `memoryTasks: "disabled"` removes the runner's task integration and disables manual task requests.
 - `createFakeMemoryTasks` (`server/src/tests/memoryJobsHarness.ts`) stands in for the service: hand-offs and leases

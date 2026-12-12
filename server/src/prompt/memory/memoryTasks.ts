@@ -955,7 +955,7 @@ export function createMemoryTasks(deps: {
             task: Task,
             input: MemoryTaskInput,
             shouldStop: (chat?: ChatMemoryInput) => boolean,
-        ): NonNullable<HypaV3ExecutionHooks["checkpoint"]> =>
+        ): HypaV3ExecutionHooks["checkpoint"] =>
         (write) => {
             live(task);
             gate.assertOpen();

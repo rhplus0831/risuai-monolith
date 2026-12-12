@@ -259,7 +259,7 @@ describe("execution with hooks: checkpoints", () => {
         expect(execution.endReason).toBe("writeSkipped");
         if (execution.endReason !== "writeSkipped") throw new Error("unreachable");
         expect(execution.window).toBe(1);
-        expect(execution.accepted).toBe(1);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.completed.map((executed) => executed.window)).toEqual([plan.windows[0]]);
         expect(execution.cursor).toBe(plan.windows[0].scanEnd);
         expect(execution.data.summaries).toHaveLength(1);
@@ -289,7 +289,7 @@ describe("execution with hooks: checkpoints", () => {
                 sequential,
             });
             expect(execution.endReason).toBe("stopped");
-            expect(execution.accepted).toBe(2);
+            expect(execution.completed).toHaveLength(2);
             expect(execution.cursor).toBe(plan.windows[1].scanEnd);
             expect(execution.data.summaries).toHaveLength(2);
             expect(store.commits).toBe(2);
@@ -330,7 +330,7 @@ describe("execution with hooks: source validation", () => {
         expect(execution.endReason).toBe("sourceInvalid");
         if (execution.endReason !== "sourceInvalid") throw new Error("unreachable");
         expect(execution.window).toBe(0);
-        expect(execution.accepted).toBe(0);
+        expect(execution.completed).toHaveLength(0);
         expect(execution.completed).toEqual([]);
         expect(execution.cursor).toBe(prepared.startIdx);
         expect(execution.data.summaries).toEqual([]);
@@ -362,7 +362,7 @@ describe("execution with hooks: source validation", () => {
         expect(store.commits).toBe(1);
         expect(store.value!.summaries.map((summary) => summary.chatMemos)).toEqual([["m0"]]);
         expect(execution.baseline).toEqual(store.checkpoints[0].candidate);
-        expect(execution.accepted).toBe(0);
+        expect(execution.completed).toHaveLength(0);
         expect(execution.cursor).toBe(0);
         expect(execution.data.summaries).toEqual([]);
         expect(world.log.requests).toHaveLength(2);
@@ -392,7 +392,7 @@ describe("execution with hooks: source validation", () => {
         expect(execution.endReason).toBe("sourceInvalid");
         if (execution.endReason !== "sourceInvalid") throw new Error("unreachable");
         expect(execution.window).toBe(0);
-        expect(execution.accepted).toBe(0);
+        expect(execution.completed).toHaveLength(0);
         expect(execution.data.summaries).toEqual([]);
         expect(store.checkpoints).toHaveLength(0);
         expect(world.log.requests).toHaveLength(2);
@@ -554,7 +554,7 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
         expect(execution.endReason).toBe("providerFailed");
         if (execution.endReason !== "providerFailed") throw new Error("unreachable");
         expect(execution.failedWindow).toBe(1);
-        expect(execution.accepted).toBe(1);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.completed.map((executed) => executed.summary?.text)).toEqual(["Batch summary one."]);
         expect(store.value!.summaries.map((summary) => summary.text)).toEqual(["Batch summary one."]);
         expect(store.checkpoints).toHaveLength(1);
@@ -583,7 +583,7 @@ describe("execution with hooks: experimental concurrency, aborts, and hook excep
             progress: (done, total) => progress.push([done, total]),
         });
         expect(execution.endReason).toBe("complete");
-        expect(execution.accepted).toBe(1);
+        expect(execution.completed).toHaveLength(1);
         expect(execution.cursor).toBe(plan.windows[0].scanEnd);
         expect(world.log.progress).toEqual([]);
         expect(world.log.requests).toEqual([]);

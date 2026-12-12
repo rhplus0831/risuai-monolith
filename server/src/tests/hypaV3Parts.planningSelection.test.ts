@@ -1137,7 +1137,7 @@ describe("token and ratio budget equivalence", () => {
                         const beforeForecast = await forecast(emptyHypaV3Execution(prepared));
                         const plan = await planHypaV3Summaries(prepared);
                         const lookahead = await planHypaV3Summaries(prepared, { lookahead: true });
-                        const execution = await executeHypaV3Plan(host, prepared, plan);
+                        const execution = await executeHypaV3Plan(host, prepared, plan, fakeStore(prepared.snapshot));
                         const selection = await selectHypaV3(host, prepared, execution);
                         expect(selection.error).toBeUndefined();
                         return {
