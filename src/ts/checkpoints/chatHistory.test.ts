@@ -86,6 +86,9 @@ afterEach(() => {
 
 describe("chat history", () => {
     it("requests server creation without mutating local chats or their selection", async () => {
+        b.selectionModule.selectCharacter("c");
+        b.chat.selectChat("c", "j");
+        b.selectionModule.setChatOpen(true);
         const before = b.serverText();
         expect(await client.newChatFromCapture(target, capture)).toEqual({
             outcome: "ok",
@@ -95,6 +98,8 @@ describe("chat history", () => {
         });
         expect(b.serverText()).toBe(before);
         expect(b.chat.chatList("c").map((chat) => chat.id)).toEqual(["k", "j"]);
+        expect(b.chat.currentChatRef()).toEqual({ chaId: "c", chatId: "j" });
+        expect(b.selection.chatOpen).toBe(true);
         const [path, init] = mocks.fetch.mock.calls.at(-1)!;
         expect(path).toBe("/api/chat-history/restore");
         expect(JSON.parse(init!.body as string)).toEqual({

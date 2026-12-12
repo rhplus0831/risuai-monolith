@@ -517,15 +517,31 @@ describe("chat checkpoints over the server store", () => {
         expect(server.requests).toHaveLength(0);
     });
 
-    it("does not save a checkpoint when the flush discards this chat", async () => {
-        tab.chat.replaceChat(ref, { ...initialChat, note: "Local replacement" });
-        remoteEdit([{ op: "setText", id: "reply", text: "Changed elsewhere" }]);
-        const result = await tab.checkpoints.saveCheckpoint(ref, "Must not capture discarded work");
-        expect(mocks.reloadNotice).toHaveBeenCalledWith(tab.language.resourceReloaded);
-        expect(result).toEqual({ status: "not-sent", reason: "discarded" });
-        expect(checkpointRequests("save")).toHaveLength(0);
-        expect(server.store.checkpoints.list(ref.chaId, ref.chatId)).toEqual([]);
-    });
+    it.each(["this chat", "its owner's chat order"])(
+        "does not save a checkpoint when the flush discards %s",
+        async (target) => {
+            if (target === "this chat") {
+                tab.chat.replaceChat(ref, { ...initialChat, note: "Local replacement" });
+                remoteEdit([{ op: "setText", id: "reply", text: "Changed elsewhere" }]);
+            } else {
+                tab.chat.reorderChats(ref.chaId, ["second", ref.chatId, "third"]);
+                server.store.applyChanges({
+                    chatOrders: [
+                        {
+                            characterId: ref.chaId,
+                            baseRevision: server.resources.order(ref.chaId)!.revision,
+                            ids: ["third", "second", ref.chatId],
+                        },
+                    ],
+                });
+            }
+            const result = await settleFlush(tab.checkpoints.saveCheckpoint(ref, "Must not capture discarded work"));
+            expect(mocks.reloadNotice).toHaveBeenCalledWith(tab.language.resourceReloaded);
+            expect(result).toEqual({ status: "not-sent", reason: "discarded" });
+            expect(checkpointRequests("save")).toHaveLength(0);
+            expect(server.store.checkpoints.list(ref.chaId, ref.chatId)).toEqual([]);
+        },
+    );
 
     it("loads story state into the mirror while retaining current bindings and toggles and adopting the answer revision", async () => {
         const checkpoint = await checkpointThenChange();
