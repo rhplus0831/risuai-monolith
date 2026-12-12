@@ -238,13 +238,6 @@ const MIB = 1024 * KIB;
 /** From this stored size, the viewer response decodes and serializes one exchange per turn. */
 export const REQUEST_HISTORY_STREAM_BYTES = MIB;
 
-// A leading U+FEFF belongs to the captured field. Preserve it just like SQLite's TEXT conversion.
-const exchangeDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
-
-function exchangeText(value: string | Uint8Array): string {
-    return typeof value === "string" ? value : exchangeDecoder.decode(value);
-}
-
 /** The default logical stored-byte cap, including row and exchange overhead rather than SQLite file size. */
 export const REQUEST_HISTORY_MAX_BYTES = 512 * MIB;
 /** The row cap when no finite numeric setting is supplied. */
@@ -425,6 +418,55 @@ function toSummary(row: SummaryRow): RequestHistorySummary {
         truncated: row.truncation !== null || exchangeCount > storedExchanges,
         sharedAt: nullableNumber(row.shared_at),
         bytes: Number(row.bytes),
+    };
+}
+
+type ExchangeRow = {
+    url: string;
+    header: string;
+    body: string | Uint8Array;
+    response: string | Uint8Array;
+    success: number | bigint;
+    status: number | bigint | null;
+    date: string;
+    response_type: string | null;
+};
+
+// A leading U+FEFF belongs to the captured field. Preserve it just like SQLite's TEXT conversion.
+const exchangeDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function exchangeText(value: string | Uint8Array): string {
+    return typeof value === "string" ? value : exchangeDecoder.decode(value);
+}
+
+function toExchange(row: ExchangeRow): RequestHistoryExchange {
+    const { url, header, date, response_type: responseType } = row;
+    const success = Number(row.success) === 1;
+    const status = nullableNumber(row.status);
+    let { body, response } = row;
+    // SQLite has already decoded small records and non-UTF-8 files. Keep these plain for JSON.stringify.
+    if (typeof body === "string" && typeof response === "string") {
+        return { url, header, body, response, success, status, date, responseType };
+    }
+    return {
+        url,
+        header,
+        get body() {
+            return (body = exchangeText(body));
+        },
+        set body(value: string) {
+            body = value;
+        },
+        get response() {
+            return (response = exchangeText(response));
+        },
+        set response(value: string) {
+            response = value;
+        },
+        success,
+        status,
+        date,
+        responseType,
     };
 }
 
@@ -922,39 +964,7 @@ export function createRequestHistory(options: {
         const summary = toSummary(row);
         const query =
             summary.bytes >= REQUEST_HISTORY_STREAM_BYTES ? statements!.largeExchanges : statements!.exchanges;
-        const exchanges: RequestHistoryExchange[] | null = summary.content
-            ? (
-                  query.all(row.seq) as {
-                      url: string;
-                      header: string;
-                      body: string | Uint8Array;
-                      response: string | Uint8Array;
-                      success: number | bigint;
-                      status: number | bigint | null;
-                      date: string;
-                      response_type: string | null;
-                  }[]
-              ).map((exchange) => ({
-                  url: exchange.url,
-                  header: exchange.header,
-                  get body() {
-                      return (exchange.body = exchangeText(exchange.body));
-                  },
-                  set body(value: string) {
-                      exchange.body = value;
-                  },
-                  get response() {
-                      return (exchange.response = exchangeText(exchange.response));
-                  },
-                  set response(value: string) {
-                      exchange.response = value;
-                  },
-                  success: Number(exchange.success) === 1,
-                  status: nullableNumber(exchange.status),
-                  date: exchange.date,
-                  responseType: exchange.response_type,
-              }))
-            : null;
+        const exchanges = summary.content ? (query.all(row.seq) as ExchangeRow[]).map(toExchange) : null;
         return {
             ...summary,
             error: row.error,

@@ -581,6 +581,11 @@ describe("the bounds", () => {
             truncation: {},
             bytes,
         });
+        // Small details already contain strings and need no per-exchange accessors.
+        expect(Object.getOwnPropertyDescriptors(record.exchanges![0])).toMatchObject({
+            body: { value: "body 0" },
+            response: { value: "ok" },
+        });
         expect(record.exchanges?.map((e) => e.body)).toEqual(Array.from({ length: 32 }, (_, i) => `body ${i}`));
         expect(ids(store).length).toBe(10);
         expect(store.get("r01")).toBeNull();
