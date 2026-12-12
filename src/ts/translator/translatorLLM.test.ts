@@ -1470,6 +1470,14 @@ describe.each([
         expect(result).toBe(`Translated ${block} world`);
     });
 
+    it("protects a complete encoded block and leaves ordinary styles and an unfinished suffix literal", async () => {
+        const tail = " <style>body</style> <risu-style>unfinished <risu-style>more";
+        const input = "Hello <risu-style>6162</risu-style>" + tail;
+        const result = await translateSource(input);
+        expect(requests()[0].messages[0].content).toBe('Hello <style-data style-index="0"></style-data>' + tail);
+        expect(result).toBe(input.replace("Hello", "Translated"));
+    });
+
     it("gives adjacent empty and attributed blocks independent placeholders", async () => {
         const blocks = '<risu-style></risu-style><risu-style media="all">6162</risu-style>';
         const result = await translateSource(`Hello ${blocks} world`);

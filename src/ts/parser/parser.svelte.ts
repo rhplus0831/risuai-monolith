@@ -79,7 +79,7 @@ import type { CbsConditions, CbsDatabase } from "../../../shared/cbs/types.ts";
 import { maxContextOverrideOf } from "../../../shared/sections.ts";
 import { assetExtension, assetMimeType } from "../../../shared/assetMime.ts";
 import cssSelectorParser from "postcss-selector-parser";
-import { checkCssStatementStrings, withoutBackgroundUrls } from "./chatStyleSyntax";
+import { checkCssStatementStrings, replaceStyleBlocks, withoutBackgroundUrls } from "./chatStyleSyntax";
 
 /**
  * The tab's CBS host and its message renderer.
@@ -1512,50 +1512,11 @@ $effect.root(() => {
     });
 });
 
-/**
- * Search each body once, including when a stream hasn't delivered the closing tag yet.
- * The encoder handles ordinary styles. Proofs also inspect encoded styles and conservatively
- * leave unquoted '<' in the remainder for the caller to reject.
- */
-function replaceStyleBlocks(
-    text: string,
-    mode: "encode" | "inspect",
-    replace: (encoded: boolean, attributes: string, body: string) => string,
-) {
-    const opening = mode === "encode" ? /<style(?=[\s>])/gi : /<(risu-)?style(?=[\s>])/gi;
-    const styleEnd = /<\/style\s*>/gi;
-    const encodedEnd = /<\/risu-style\s*>/gi;
-    let from = 0;
-    let result = "";
-    for (let match; (match = opening.exec(text));) {
-        const encoded = !!match[1];
-        const attributes = opening.lastIndex;
-        let end = attributes;
-        for (; end < text.length && text[end] !== ">"; end++) {
-            const char = text[end];
-            if (mode === "inspect" && char === "<") return result + text.slice(from);
-            if (char === '"' || char === "'") {
-                end = text.indexOf(char, end + 1);
-                if (end === -1) return result + text.slice(from);
-            }
-        }
-        const closing = encoded ? encodedEnd : styleEnd;
-        closing.lastIndex = end + 1;
-        const close = closing.exec(text);
-        if (!close) break;
-        result +=
-            text.slice(from, match.index) +
-            replace(encoded, text.slice(attributes, end), text.slice(end + 1, close.index));
-        opening.lastIndex = from = closing.lastIndex;
-    }
-    return result + text.slice(from);
-}
-
 /** Proves every body a later trim can CBS-parse; malformed style-like markup is not a proof. */
 function stylesAreHistoryFree(html: string): boolean {
     if (!/<\/?(?:risu-)?style/i.test(html)) return true;
     let proven = true;
-    const rest = replaceStyleBlocks(html, "inspect", (encoded, _attributes, body) => {
+    const rest = replaceStyleBlocks(html, "inspect", ({ encoded, body }) => {
         if (encoded) {
             if (!/^(?:[a-f\d]{2})*$/i.test(body)) proven = false;
             body = Buffer.from(body, "hex").toString("utf-8");
@@ -1798,8 +1759,8 @@ export function parseMarkdownSafe(
 }
 
 function encodeStyle(txt: string) {
-    return replaceStyleBlocks(txt, "encode", (_encoded, attributes, content) => {
-        return "<risu-style" + attributes + ">" + Buffer.from(content).toString("hex") + "</risu-style>";
+    return replaceStyleBlocks(txt, "encode", ({ attributes, body }) => {
+        return "<risu-style" + attributes + ">" + Buffer.from(body).toString("hex") + "</risu-style>";
     });
 }
 

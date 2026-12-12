@@ -1,4 +1,53 @@
 /**
+ * Search each body once, including when a stream hasn't delivered the closing tag yet.
+ * The encoder handles ordinary styles, the translator protects only encoded blocks, and
+ * proofs inspect both and leave unquoted '<' in the remainder for the caller to reject.
+ */
+export function replaceStyleBlocks(
+    text: string,
+    mode: "encode" | "inspect" | "translate",
+    replace: (block: { encoded: boolean; attributes: string; body: string; raw: string }) => string,
+) {
+    const opening =
+        mode === "encode"
+            ? /<style(?=[\s>])/gi
+            : mode === "translate"
+              ? /<(risu-)style(?=[\s>])/gi
+              : /<(risu-)?style(?=[\s>])/gi;
+    const styleEnd = /<\/style\s*>/gi;
+    const encodedEnd = /<\/risu-style\s*>/gi;
+    let from = 0;
+    let result = "";
+    for (let match; (match = opening.exec(text));) {
+        const encoded = !!match[1];
+        const attributes = opening.lastIndex;
+        let end = attributes;
+        for (; end < text.length && text[end] !== ">"; end++) {
+            const char = text[end];
+            if (mode === "inspect" && char === "<") return result + text.slice(from);
+            if (char === '"' || char === "'") {
+                end = text.indexOf(char, end + 1);
+                if (end === -1) return result + text.slice(from);
+            }
+        }
+        const closing = encoded ? encodedEnd : styleEnd;
+        closing.lastIndex = end + 1;
+        const close = closing.exec(text);
+        if (!close) break;
+        result +=
+            text.slice(from, match.index) +
+            replace({
+                encoded,
+                attributes: text.slice(attributes, end),
+                body: text.slice(end + 1, close.index),
+                raw: text.slice(match.index, closing.lastIndex),
+            });
+        opening.lastIndex = from = closing.lastIndex;
+    }
+    return result + text.slice(from);
+}
+
+/**
  * Remove declarations as units, so a semicolon in url(...) or quoted text cannot split one.
  * An incomplete image value consumes the rest of the attribute. Each character is scanned
  * once for boundaries, then a constant number of times within its declaration.

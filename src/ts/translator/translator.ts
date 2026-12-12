@@ -43,6 +43,7 @@ import { getModuleRegexScripts } from "../process/modules";
 import { getNodetextToSentence, sleep } from "../util";
 import { type CapturedTransform, captureTransform, serverProcessScript } from "../parser/transformClient";
 import { markTransient } from "../parser/renderErrors";
+import { replaceStyleBlocks } from "../parser/chatStyleSyntax";
 import localforage from "localforage";
 import sendSound from "../../etc/send.mp3";
 
@@ -1235,13 +1236,11 @@ async function translateLLM(
         return "";
     }
     // Protect the whole block so neither encoded CSS nor its attributes reach the model.
-    // Match quoted '>' characters as the Markdown style encoder does, and keep empty blocks separate.
-    const styleDecodeRegex = /<risu-style(\s(?:[^>"']|"[^"]*"|'[^']*')*)?>(.*?)<\/risu-style\s*>/gis;
-    let styleDecodes: string[] = [];
+    const styleDecodes: string[] = [];
     const sourceText = context.sendTextAsIs
         ? requestText
-        : requestText.replace(styleDecodeRegex, (match) => {
-              styleDecodes.push(match);
+        : replaceStyleBlocks(requestText, "translate", ({ raw }) => {
+              styleDecodes.push(raw);
               return `<style-data style-index="${styleDecodes.length - 1}"></style-data>`;
           });
 
