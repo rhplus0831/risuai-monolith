@@ -524,9 +524,10 @@ describe("the server context", () => {
         });
     });
 
-    it("records an `http` event for an answer of 400 or more with the registered template of the last handler that ran (`/*` for a miss, the route for its own auth, the handler's for a 500; a template outside `ROUTE_TEMPLATES` is left out), never for a success, never the URL", async () => {
+    it("records HTTP errors with allowlisted route templates, omitting raw URLs and fast successes", async () => {
         const s = createTestServer({ password: "pw" });
         cleanups.push(() => s.close());
+        vi.spyOn(performance, "now").mockReturnValue(1000);
         s.app.get("/boom/:secret", () => {
             throw new Error("boom");
         });
@@ -554,6 +555,34 @@ describe("the server context", () => {
         const text = readFileSync(path.join(s.savePath, "diagnostics", "events", file), "utf8");
         expect(text).not.toContain("alice");
         expect(text).not.toContain("private");
+    });
+
+    it("records a streamed 200 before the body drains only when rounded duration exceeds 5,000 ms", async () => {
+        const s = createTestServer();
+        cleanups.push(() => s.close());
+        let now = 1000;
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        s.app.get("/timing/:ms", (c) => {
+            now += Number(c.req.param("ms"));
+            return new Response(new ReadableStream());
+        });
+        const events = () => s.context.diagnostics.recent().filter((event) => event.kind === "http");
+        const slow = { at: expect.any(Number), kind: "http", method: "GET", status: 200, durationMs: 5001 };
+        for (const [ms, expected] of [
+            [5000, []],
+            [5000.25, []],
+            [5000.5, [slow]],
+            [5001, [slow]],
+        ] as const) {
+            const before = events().length;
+            const response = await s.app.request(`/timing/${ms}`);
+            try {
+                expect(response.status).toBe(200);
+                expect(events().slice(before), `${ms} ms`).toEqual(expected);
+            } finally {
+                await response.body?.cancel();
+            }
+        }
     });
 
     it("records maintenance start and end (with `replaced`) and `restore` only after a restore replaced the data", async () => {
