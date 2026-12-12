@@ -624,6 +624,18 @@ describe("suggestions across reservations with complete chat bindings", () => {
         expect(requested()).toEqual(["k"]);
     });
 
+    it("drops a late answer when a different chat reuses the same IDs and prompt inputs", async () => {
+        requestAfterReply();
+        const data = JSON.parse(JSON.stringify(findChat(chatK)));
+        const replacement = "00000000-0000-4000-8000-000000000001:2:1";
+        expect(chatStore.hydrateChat({ characterId: "c", id: "k", revision: replacement, data })).toBe(true);
+        flushSync();
+        const writes = observeSuggestionWrites();
+        await answer(0, "- Late suggestion");
+        expect(writes()).toEqual([]);
+        expect(stored(chatK)).toEqual([]);
+    });
+
     it.each(["earlier row", "prompt", "stored list"])(
         "drops an answer when the %s changes without moving the revision or tail id",
         async (change) => {

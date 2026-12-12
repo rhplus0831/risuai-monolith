@@ -146,6 +146,7 @@
     import { alertConfirm } from "src/ts/alert";
     import { language } from "src/lang";
     import { onDestroy, untrack } from "svelte";
+    import { parseRevisionToken } from "../../../shared/resources.ts";
     import {
         heldChatRevision,
         isChatStreamedHere,
@@ -257,8 +258,18 @@
             chatOwnerToken(requestChatRef.chaId) === owner &&
             isSelectedChat(requestChatRef);
         const stored = JSON.stringify(currentChat.suggestMessages ?? []);
+        const revision = heldChatRevision(requestChatRef);
+        // Metadata saves can advance the counter. A recreated chat can reuse every visible id.
+        const sameChat = () => {
+            const current = heldChatRevision(requestChatRef);
+            if (current === revision) return true;
+            const start = parseRevisionToken(revision);
+            const now = parseRevisionToken(current);
+            return start && now && start.epoch === now.epoch && start.seq === now.seq;
+        };
         const canApply = () =>
             stillCurrentRequest() &&
+            sameChat() &&
             !sendingSelectedChat &&
             JSON.stringify(findChat(requestChatRef)?.suggestMessages ?? []) === stored;
         const localWork = () => chatHasUnackedWork(requestChatRef) || isChatStreamedHere(requestChatRef);
@@ -288,7 +299,6 @@
             }
         };
         try {
-            const revision = heldChatRevision(requestChatRef);
             let detached: SuggestionRows | null | undefined;
             if (!heldTail(requestChatRef)) {
                 detached = await readTail();
