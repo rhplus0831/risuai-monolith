@@ -156,7 +156,8 @@ Look for component contracts in their `<script>` headers and module contracts in
 - `src/lib/UI/GUI/LazyFileSrc.svelte` (object-URL ownership and `thumbnailSize` are in [assets](assets.md)) and
   `src/lib/UI/GUI/LazyCharImage.svelte` (256/512 server thumbnails, `thumb`) defer reads until near the viewport.
 - `src/ts/gui/tooltip.ts` (`tooltip`, `tooltipRight`) and `src/ts/gui/longtouch.ts` (`longpress`): Svelte actions for
-  hover labels and hold gestures.
+  hover labels and hold gestures. A completed mouse or touch hold consumes its release click so that the message removal
+  button runs only one action.
 
 ### Editor token counts
 
