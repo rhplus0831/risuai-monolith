@@ -5,6 +5,7 @@ import path from "node:path";
 import { serve } from "@hono/node-server";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFinished, vi } from "vitest";
 import {
+    type GenerationEvent,
     type GenerationTerminalEvent,
     type StructuredMemoryTaskInput,
     type MemoryTaskRecordAnswer,
@@ -415,6 +416,7 @@ export async function job(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let jobId: string | undefined;
     const events: any[] = [];
+    const deliveredCallbacks = new Set<string>();
     try {
         const created = await api("/api/generations", {
             method: "POST",
@@ -454,9 +456,17 @@ export async function job(
             // Process frames in order so a terminal cannot hide an earlier callback rejection.
             let received = Promise.resolve();
             ws.onmessage = (message) => {
-                received = received.then(async () => {
-                    const event = JSON.parse(String(message.data));
+                let event: GenerationEvent;
+                try {
+                    event = JSON.parse(String(message.data));
                     if (event.type === "ping") return;
+                    // Delivery can hold the tab's lane even if an earlier observer fails before this frame runs.
+                    if (event.type === "callback") deliveredCallbacks.add(event.id);
+                } catch (error) {
+                    reject(error);
+                    return;
+                }
+                received = received.then(async () => {
                     events.push(event);
                     await options.onEvent?.(event);
                     if (event.type === "done" || event.type === "error") {
@@ -479,9 +489,7 @@ export async function job(
         // Cancel unanswered requests and free the tab's callback lane even under a frozen clock.
         if (jobId) {
             generationJobs.abort(jobId, "tab");
-            for (const event of events) {
-                if (event.type === "callback") generationJobs.callbackDrained(jobId, "tab", event.id);
-            }
+            for (const id of deliveredCallbacks) generationJobs.callbackDrained(jobId, "tab", id);
         }
         throw error;
     } finally {
