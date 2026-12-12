@@ -166,6 +166,9 @@ persists through the [chat store](chat-store.md#server-memory-writes) and warms 
 other task kind is the [Structured Memory writer](structured-memory/writer.md#the-writer-task), which also runs
 [chat rebuilds](structured-memory/rebuild.md#a-run).
 
+HypaV3 keeps the pre-step history and stored source texts for a possible hand-off. Formatting and request edits use
+separate copies of retained entries. Only a window validation or a hand-off computes the source hashes.
+
 A manual Start on an archived group's chat returns 409 `groupArchived`. The tab restores the previous fence and shows
 the refusal. A trashed chat refuses Start with 409 `chatTrashed`. Observing trash clears the tab's pending manual start
 and fences out its late answer.

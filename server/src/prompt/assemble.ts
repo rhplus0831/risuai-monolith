@@ -29,7 +29,6 @@ import {
 import { LLMFlags, type LLMModel } from "../../../shared/llm.ts";
 import type { LoreActivation } from "../../../shared/lore/activation.ts";
 import type {
-    AnyMemoryTaskInput,
     GenerationErrorCode,
     GenerationStage,
     MemoryBlockingReason,
@@ -233,6 +232,10 @@ export type AssemblyHost = {
     memoryJob?: AssemblyMemoryJob;
 };
 
+/** The source snapshot is hashed only for an in-job validation or an actual hand-off. */
+type CapturedHypaV3Input = Omit<MemoryTaskInput, "sources"> & { sources(): HypaV3EntrySource[] };
+export type MemoryTaskHandOff = { input: CapturedHypaV3Input | StructuredMemoryTaskInput; due: boolean };
+
 /** What the memory steps ask of their job. */
 export type AssemblyMemoryJob = {
     /** A `preview` or `previewPrompt` job. */
@@ -265,8 +268,8 @@ export type AssemblyMemoryJob = {
     openRun(phase: "blocking" | "initial" | "selection", reason: MemoryBlockingReason | null): AssemblyMemoryRun;
     /** The job's memory task input around the step's captured history, or null without a service. */
     taskInput(
-        part: Pick<MemoryTaskInput, "history" | "sources" | "historyStart" | "currentTokens" | "sourceGeneration">,
-    ): MemoryTaskInput | null;
+        part: Pick<CapturedHypaV3Input, "history" | "sources" | "historyStart" | "currentTokens" | "sourceGeneration">,
+    ): CapturedHypaV3Input | null;
     /** The Structured Memory step's side of the job; absent, the raw history stays and no report says so. */
     structuredMemory?: {
         /** The chat's records as stored now, read once (`readMemoryRecords`). Synchronous. */
@@ -325,7 +328,7 @@ export type AssembledPrompt =
            * summaries of HypaV3's lookahead plan, a window of the Structured Memory cadence; only for
            * an input job with a memory task service.
            */
-          memoryTask?: { input: AnyMemoryTaskInput; due: boolean };
+          memoryTask?: MemoryTaskHandOff;
           /** A selection deferred record texts; independent of writer due-ness. */
           memoryVectorWarm?: MemoryTaskBase;
       }
@@ -491,6 +494,15 @@ function exampleMessage(char: character, parse: AssemblyHost["parse"]): OpenAICh
     return result;
 }
 
+/** Copy mutable prompt fields while sharing immutable media and text strings. */
+function copyHistoryEntry(entry: OpenAIChat): OpenAIChat {
+    const copy = { ...entry };
+    if (entry.attr) copy.attr = entry.attr.slice();
+    if (entry.thoughts) copy.thoughts = entry.thoughts.slice();
+    if (entry.multimodals) copy.multimodals = entry.multimodals.map((media) => ({ ...media }));
+    return copy;
+}
+
 /** `systemizeChat` of the former `src/ts/process/index.svelte.ts`. */
 function systemizeChat(chat: OpenAIChat[]) {
     for (let i = 0; i < chat.length; i++) {
@@ -539,7 +551,7 @@ type HypaV3StepResult =
            * summarizing, and whether a background lookahead runs.
            */
           meter: HypaV3Meter;
-          memoryTask?: { input: MemoryTaskInput; due: boolean };
+          memoryTask?: { input: CapturedHypaV3Input; due: boolean };
       };
 
 type HypaV3Meter = {
@@ -798,7 +810,7 @@ async function hypaV3Step(
         room: HypaV3Room;
         tokenizer: MemoryTokenizer;
         /** One per entry of `chats`, or null when they could not be aligned. */
-        sources: HypaV3EntrySource[] | null;
+        sources: (() => HypaV3EntrySource[]) | null;
         historyStart: number;
         /** The history snapshot's source generation; undefined when its entries came from different ones. */
         sourceGeneration: number | undefined;
@@ -814,8 +826,8 @@ async function hypaV3Step(
     const input =
         job?.tasks && job.input && arg.sources && arg.sourceGeneration !== undefined
             ? job.taskInput({
-                  history: structuredClone(chats),
-                  sources: structuredClone(arg.sources),
+                  history: chats,
+                  sources: arg.sources,
                   historyStart: arg.historyStart,
                   currentTokens,
                   sourceGeneration: arg.sourceGeneration,
@@ -824,7 +836,7 @@ async function hypaV3Step(
     // Why an input job's summaries must run inside it; a task refuses such a chat (`memoryTasks.ts`).
     const blockingReason = job?.tasks && !job.preview && job.input ? job.blockingReason() : null;
     const sources = arg.sources;
-    const beginValidation = job && sources ? () => createHypaV3SourceValidator(sources, job.readSource()) : undefined;
+    const beginValidation = job && sources ? () => createHypaV3SourceValidator(sources(), job.readSource()) : undefined;
 
     const part = async <T>(run: () => Promise<T>): Promise<T> => {
         try {
@@ -2010,7 +2022,7 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
      * joins them.
      */
     const protectedEntries = new Set<OpenAIChat>();
-    let memoryTask: { input: AnyMemoryTaskInput; due: boolean } | undefined;
+    let memoryTask: MemoryTaskHandOff | undefined;
     let memoryVectorWarm: MemoryTaskBase | undefined;
     /** What the Structured Memory step has to say on the reply (`generationInfo.memory`). */
     let memoryReceipt: MemoryReceipt | undefined;
@@ -2136,7 +2148,9 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                 }
                 memoryRun = { kind: "hypaV2", coverage: "unknown" };
             } else if (memoryAlgorithm === "hypaMemoryV3") {
-                const sources = hypaV3Sources(chats, historyStart, greetingSource, ms);
+                const job = host.memoryJob;
+                const sources =
+                    job && !(job.preview && job.tasks) ? hypaV3Sources(chats, historyStart, greetingSource, ms) : null;
                 const step = await hypaV3Step(host, {
                     chats,
                     currentTokens,
@@ -2164,6 +2178,18 @@ export async function assemblePrompt(host: AssemblyHost, input: AssembleInput): 
                     protectedEntries.add(entry);
                 }
                 memoryTask = step.memoryTask;
+                // The task owns the original history. Isolate only the retained entries before formatting
+                // and editRequest can change them, including their mutable media and thought lists.
+                if (memoryTask) {
+                    chats = chats.map((entry) => {
+                        const source = sourceOf.get(entry);
+                        if (!source) return entry;
+                        const copy = copyHistoryEntry(entry);
+                        sourceOf.set(copy, source);
+                        if (protectedEntries.has(entry)) protectedEntries.add(copy);
+                        return copy;
+                    });
+                }
                 memoryRun = {
                     kind: "hypaV3",
                     coverage: step.coverage,
@@ -3462,24 +3488,23 @@ function hypaV3Sources(
     historyStart: number,
     greeting: { fmIndex: Chat["fmIndex"]; text: string } | null,
     ms: readonly Message[],
-): HypaV3EntrySource[] | null {
-    const sources: HypaV3EntrySource[] = chats
-        .slice(0, historyStart)
-        .map((chat) => ({ kind: "other", memo: chat.memo }));
-    if (greeting) {
-        sources.push({ kind: "greeting", fmIndex: greeting.fmIndex, textHash: hypaV3SourceHash(greeting.text) });
-    }
-    for (const message of ms) {
-        sources.push({ kind: "message", id: message.chatId, textHash: hypaV3SourceHash(message.data) });
-    }
-    if (sources.length !== chats.length) {
-        return null;
-    }
-    for (const [index, source] of sources.entries()) {
-        const memo = chats[index].memo;
-        if (source.kind === "message" ? memo !== source.id : source.kind === "greeting" && memo !== undefined) {
-            return null;
+): (() => HypaV3EntrySource[]) | null {
+    const start = historyStart + (greeting ? 1 : 0);
+    if (start + ms.length !== chats.length || (greeting && chats[historyStart].memo !== undefined)) return null;
+    if (ms.some((message, index) => message.chatId !== chats[start + index].memo)) return null;
+    const prefix = chats.slice(0, historyStart).map((chat) => chat.memo);
+    // Keep primitive values from this read even if a source changes while the reply is generated.
+    const messages = ms.map(({ chatId, data }) => ({ chatId, data }));
+    let sources: HypaV3EntrySource[] | undefined;
+    return () => {
+        if (sources) return sources;
+        sources = prefix.map((memo) => ({ kind: "other", memo }));
+        if (greeting) {
+            sources.push({ kind: "greeting", fmIndex: greeting.fmIndex, textHash: hypaV3SourceHash(greeting.text) });
         }
-    }
-    return sources;
+        for (const message of messages) {
+            sources.push({ kind: "message", id: message.chatId, textHash: hypaV3SourceHash(message.data) });
+        }
+        return sources;
+    };
 }

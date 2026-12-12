@@ -32,7 +32,6 @@ import {
     stampCompletionRevision,
 } from "../../../shared/notifications.ts";
 import {
-    type AnyMemoryTaskInput,
     type CallbackPayloads,
     type CallbackResult,
     type GenerationPreviewResult,
@@ -116,6 +115,7 @@ import {
     type AssembledPrompt,
     type AssemblyMemoryJob,
     type AssemblyMemoryRun,
+    type MemoryTaskHandOff,
     assemblePrompt,
     getGenerationModelString,
 } from "./assemble.ts";
@@ -711,9 +711,6 @@ function handOffTranslations(job: RunningJob, deps: GenerationRunnerDeps, messag
     }
 }
 
-/** A memory step's task input and whether it has work due. */
-type MemoryTaskHandOff = { input: AnyMemoryTaskInput; due: boolean };
-
 /**
  * The chat's background memory: after the final writes and before `done`, the last completed speaker
  * or round's memory input goes to the memory task service when work is due (HypaV3's summaries, a
@@ -740,7 +737,8 @@ function handOffMemory(
             current(memoryTask.input) &&
             (memoryTask.due || tasks.pendingManual(memoryTask.input.chatRef))
         ) {
-            tasks.handOff(memoryTask.input);
+            const { input } = memoryTask;
+            tasks.handOff(input.kind === "structuredMemory" ? input : { ...input, sources: input.sources() });
         }
     } catch (error) {
         // Memory never fails the send it follows.

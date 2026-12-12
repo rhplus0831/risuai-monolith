@@ -461,6 +461,37 @@ describe("the context report", () => {
         expect(blockedReport.memory!.lookaheadIn).toBeUndefined();
     });
 
+    it("defers task hashes and keeps the pre-edit history available for a late manual start", async () => {
+        const taskInput = vi.fn<AssemblyMemoryJob["taskInput"]>((part) => part as never);
+        const { run, chat } = contextAssembly({
+            hypaV3: true,
+            memoryJob: { ...selectOnlyJob, preview: false, input: true, sourceGeneration: () => 1, taskInput },
+            messages: fiveMessages,
+            editRequest: (entries) => {
+                const first = entries.find((entry) => entry.memo === "m1")!;
+                first.content = "edited";
+                first.thoughts!.push("new thought");
+                return entries;
+            },
+        });
+        const hash = vi.spyOn(hypaV3, "hypaV3SourceHash");
+        const clone = vi.spyOn(globalThis, "structuredClone");
+        const { texts } = await run();
+        expect(texts).toContain("edited");
+        expect({
+            hashes: hash.mock.calls.length,
+            copies: clone.mock.calls.filter(([value]) => Array.isArray(value) && value.length === 6).length,
+        }).toEqual({ hashes: 0, copies: 0 });
+
+        chat.message[0].data = "changed during reply";
+        const [input] = taskInput.mock.calls[0];
+        expect(input.history[1]).toMatchObject({ content: fiveMessages[0].data, thoughts: [] });
+        expect(input.history[1]).not.toHaveProperty("removable");
+        const sources = input.sources();
+        expect(sources[1]).toMatchObject({ id: "m1", textHash: hypaV3.hypaV3SourceHash(fiveMessages[0].data) });
+        expect(input.sources()).toBe(sources);
+    });
+
     it.each([true, false, undefined])(
         "budgets and records the greeting source according to firstMessageDisabled=%s",
         async (firstMessageDisabled) => {
@@ -478,15 +509,13 @@ describe("the context report", () => {
             expect(report.sections.find(({ kind }) => kind === "history")?.tokens).toBe(firstMessageDisabled ? 8 : 14);
             // The memory budget starts at 50 + 10 reserved tokens, then counts the live history.
             const greetingSource = { kind: "greeting", fmIndex: -1, textHash: hypaV3.hypaV3SourceHash("Hi!") };
-            expect(taskInput).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({
-                    currentTokens: firstMessageDisabled ? 68 : 74,
-                    sources: [
-                        ...(firstMessageDisabled ? [] : [greetingSource]),
-                        { kind: "message", id: "u1", textHash: hypaV3.hypaV3SourceHash("hello") },
-                    ],
-                }),
-            );
+            expect(taskInput).toHaveBeenCalledOnce();
+            const [input] = taskInput.mock.calls[0];
+            expect(input.currentTokens).toBe(firstMessageDisabled ? 68 : 74);
+            expect(input.sources()).toEqual([
+                ...(firstMessageDisabled ? [] : [greetingSource]),
+                { kind: "message", id: "u1", textHash: hypaV3.hypaV3SourceHash("hello") },
+            ]);
         },
     );
 
