@@ -4,7 +4,7 @@ import path from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHypaV3Preset } from "../../../../shared/hypaV3Presets.ts";
-import { installFlatDatabase } from "../../storage/tests/installFlatDatabase";
+import { installFlatDatabase, installFlatDatabaseWithChats } from "../../storage/tests/installFlatDatabase";
 import { llmSecretState, setMaskedSecrets } from "../../storage/llmSecrets.svelte";
 import { maskSecrets } from "../../../../shared/llmSecrets.ts";
 import {
@@ -38,14 +38,14 @@ const FIXTURE = path.resolve(import.meta.dirname, "../../../../server/src/tests/
 
 type World = ReturnType<typeof createWorld>;
 let current: World;
-/** Every `requestChatData` argument, for the summary request context check. */
-const requestArgs: Record<string, unknown>[] = [];
+type RequestArgs = Parameters<typeof import("../request/request").requestChatData>;
+const requestArgs: (RequestArgs[0] & { mode: RequestArgs[1]; signal: RequestArgs[2] })[] = [];
 
 vi.mock("src/ts/process/request/request", async () =>
     (await import("src/ts/process/request/tests/requestMock")).createRequestMock({
-        requestChatData: (arg: { formated: unknown[] }, _model, signal) => {
-            requestArgs.push({ ...arg, signal });
-            return current.request(arg.formated as never);
+        requestChatData: (arg, mode, signal) => {
+            requestArgs.push({ ...arg, mode, signal });
+            return current.request(arg.formated);
         },
     }),
 );
@@ -348,6 +348,7 @@ describe("the summary requests carry the send's or the action's context", () => 
             expect(requestArgs.length).toBeGreaterThan(0);
             for (const arg of requestArgs) {
                 expect(arg).toMatchObject({
+                    mode: "memory",
                     bias: {},
                     useStreaming: false,
                     noMultiGen: true,
@@ -358,13 +359,36 @@ describe("the summary requests carry the send's or the action's context", () => 
         });
     }
 
-    it("passes the modal's signal to the request layer and skips already cancelled summaries", async () => {
-        await runV3(byName("v3-fits-empty"));
+    it("uses the modal chat's named memory connection and skips already cancelled summaries", async () => {
+        const scenario = byName("v3-fits-empty");
+        current = createWorld(scenario);
+        const target = { chaId: "named", chatId: "summary" };
+        installFlatDatabaseWithChats({
+            ...settingsOf(scenario),
+            botPresets: [
+                { id: "ordinary", name: "Default", aiModel: "gpt-4o" },
+                { id: "personal", name: "Personal", aiModel: "gpt-4o-mini" },
+            ],
+            characters: [
+                {
+                    chaId: target.chaId,
+                    type: "character",
+                    name: "C",
+                    chats: [{ id: target.chatId, memoryProfileId: "personal", message: [] }],
+                },
+            ],
+        });
+        const { resolveModelSlot } = await import("../../storage/settingsViews.svelte");
         const { summarize } = await import("./hypav3");
         const controller = new AbortController();
-        const scoped = { ...context, signal: controller.signal };
+        const scoped = { chatRef: target, signal: controller.signal };
         await summarize([{ role: "user", content: "First" }], false, scoped);
-        expect(requestArgs[0].signal).toBe(controller.signal);
+        const [request] = requestArgs;
+        expect(request).toMatchObject({ mode: "memory", profileId: "personal", chatRef: target });
+        expect(request.signal).toBe(controller.signal);
+        const { mode, pluginContext, profileId } = request;
+        expect(resolveModelSlot(mode, pluginContext).modelId).toBe("gpt-4o");
+        expect(resolveModelSlot(mode, pluginContext, undefined, profileId).modelId).toBe("gpt-4o-mini");
         controller.abort();
         await expect(summarize([{ role: "user", content: "Second" }], true, scoped)).rejects.toThrow();
         expect(requestArgs).toHaveLength(1);

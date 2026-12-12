@@ -74,7 +74,7 @@ async function estimate(target: HTMLElement) {
 
 beforeEach(() => {
     vi.useFakeTimers();
-    vi.mocked(getCharToken).mockClear();
+    vi.mocked(getCharToken).mockReset();
 });
 
 afterEach(() => {
@@ -167,14 +167,17 @@ describe("the HypaV3 max memory estimate", () => {
         }
     });
 
-    it("counts the selected character's tokens within its lore budget", async () => {
+    it.each([
+        { source: "character", loreSettings: { tokenBudget: 500 }, expected: "0.53" },
+        { source: "global", loreSettings: undefined, expected: "0.38" },
+    ])("caps lore tokens at the $source budget", async ({ source, loreSettings, expected }) => {
         const target = render([
             {
                 chaId: "c",
                 type: "character",
                 name: "C",
                 chatPage: 0,
-                loreSettings: { tokenBudget: 500 },
+                loreSettings,
                 chats: [
                     {
                         id: "k",
@@ -188,16 +191,18 @@ describe("the HypaV3 max memory estimate", () => {
         ]);
         initializeChats();
         selectCharacter("c");
+        activeMainProfile.maxContext = 2000;
+        vi.mocked(getCharToken).mockResolvedValueOnce({ persistant: 40, dynamic: 1000 });
         flushSync();
         open(target);
-        // (1000 − (100 + 40 persistent + min(10 dynamic, 500 lore) + 300)) / 1000.
-        expect(await estimate(target)).toBe("0.55");
+        // From 2,000 tokens reserve 100 for the template, 40 persistent, 500 or 800 lore and 300 for replies.
+        expect(await estimate(target)).toBe(expected);
         const ref = { chaId: "c", chatId: "k" };
         expect(
             applyServerGeneration(ref, {
                 jobId: "lore",
                 messageId: "reply",
-                generationId: "lore",
+                generationId: `lore-${source}`,
                 text: "",
                 seq: 1,
             }),
