@@ -34,7 +34,14 @@
         BulkEditState,
         UIState,
     } from "./types";
-    import { alertConfirmTwice, handleDualAction, getFirstMessage, processRegexScript, getCategoryName } from "./utils";
+    import {
+        alertConfirmTwice,
+        handleDualAction,
+        getFirstMessage,
+        processRegexScript,
+        getCategoryName,
+        summaryMemos,
+    } from "./utils";
 
     /**
      * One summary: its text, importance, category and tags, covered messages, translation, and reroll.
@@ -81,6 +88,7 @@
     }: Props = $props();
 
     const summary = $derived(hypaV3Data.summaries[summaryIndex]);
+    const chatMemos = $derived(summaryMemos(summary));
     const summaryItemState = $state<SummaryItemState>({
         originalRef: null,
         translationRef: null,
@@ -100,13 +108,15 @@
     });
 
     $effect.pre(() => {
-        summary?.chatMemos?.length;
+        chatMemos.length;
 
         untrack(() => {
-            summaryItemState.chatMemoRefs = new Array(summary.chatMemos.length).fill(null);
-
-            expandedMessageState = null;
-            searchState = null;
+            // A search can mount a previously filtered row. Only reset it when the row's memos change.
+            if (summaryItemState.chatMemoRefs !== null) {
+                expandedMessageState = null;
+                searchState = null;
+            }
+            summaryItemState.chatMemoRefs = new Array(chatMemos.length).fill(null);
         });
     });
 
@@ -160,7 +170,7 @@
             return false;
         }
 
-        for (const chatMemo of summary.chatMemos) {
+        for (const chatMemo of chatMemos) {
             if (chatMemo == null) {
                 // Check first message exists
                 if (!getFirstMessage()) return true;
@@ -184,7 +194,7 @@
 
         try {
             const toSummarize: OpenAIChat[] = await Promise.all(
-                summary.chatMemos.map(async (chatMemo) => {
+                chatMemos.map(async (chatMemo) => {
                     const message = await getMessageFromChatMemo(chatMemo);
 
                     return {
@@ -622,10 +632,7 @@
                     <ChevronUpIcon class="w-4 h-4" />
                 {/if}
                 <span
-                    >{language.hypaV3Modal.connectedMessageCountLabel.replace(
-                        "{0}",
-                        summary.chatMemos.length.toString(),
-                    )}</span
+                    >{language.hypaV3Modal.connectedMessageCountLabel.replace("{0}", chatMemos.length.toString())}</span
                 >
             </button>
 
@@ -649,8 +656,8 @@
     {#if !isCollapsed()}
         <!-- Connected Message IDs -->
         <div class="flex flex-wrap gap-2 mt-2 sm:mt-4">
-            {#key summary.chatMemos.length}
-                {#each summary.chatMemos as chatMemo, memoIndex (chatMemo)}
+            {#key chatMemos.length}
+                {#each chatMemos as chatMemo, memoIndex (chatMemo)}
                     <button
                         class="px-3 py-2 rounded-full text-xs text-zinc-200 hover:bg-zinc-700 transition-colors bg-zinc-900 {isMessageExpanded(
                             chatMemo,

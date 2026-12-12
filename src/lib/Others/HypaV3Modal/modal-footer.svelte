@@ -4,7 +4,7 @@
     import { type SerializableHypaV3Data, getCurrentHypaV3Preset } from "src/ts/process/memory/hypav3";
     import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte";
     import { language } from "src/lang";
-    import { getFirstMessage, processRegexScript } from "./utils";
+    import { getFirstMessage, processRegexScript, summaryMemos } from "./utils";
 
     /**
      * The next summarization target: the message after the last summary's last message; without one,
@@ -33,7 +33,8 @@
         // Summaries exist
         if (hypaV3Data.summaries.length > 0) {
             const lastSummary = hypaV3Data.summaries.at(-1);
-            const lastMessageIndex = chat.message.findIndex((m) => m.chatId === lastSummary.chatMemos.at(-1));
+            const lastMemo = summaryMemos(lastSummary).at(-1);
+            const lastMessageIndex = chat.message.findIndex((m) => m.chatId === lastMemo);
 
             if (lastMessageIndex !== -1) {
                 const next = chat.message[lastMessageIndex + 1] ?? null;

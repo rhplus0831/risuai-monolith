@@ -6,12 +6,18 @@ import { type DeepReadonly, type Message } from "src/ts/storage/database.svelte"
 import { alertConfirm } from "src/ts/alert";
 import { language } from "src/lang";
 import { greetingText } from "../../../../shared/greetings.ts";
+import type { SerializableSummary } from "../../../../shared/memory.ts";
 
 /**
  * Helpers of the HypaV3 modal and its children: confirmations, the click/double-tap action, the
  * selected chat's greeting, message regex processing, categories, filters, and the bulk selection
  * input. They read the selected character and chat; none writes memory data.
  */
+
+/** Read absent or malformed message lists as empty, preserving the stored value through unrelated edits. */
+export function summaryMemos(summary: SerializableSummary): (string | null)[] {
+    return Array.isArray(summary?.chatMemos) ? summary.chatMemos : [];
+}
 
 /** Both confirmations, the second asked only after the first. */
 export async function alertConfirmTwice(firstMessage: string, secondMessage: string): Promise<boolean> {

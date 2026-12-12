@@ -61,6 +61,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   and translation, and the next summarization target wait for `transcriptComplete` (an expanded connected message shows
   a loading status until then). See [memory writes](#memory-writes) and the comments on `memoryWriteFence` and
   `resolveBulkTargets`.
+- The modal shows missing or malformed `summaries` and `chatMemos` lists as empty without saving on open. Search
+  temporarily reveals a filtered match and expands connected messages for an ID match.
 - `src/lib/Others/HypaV3Modal/taskStatusLine.ts` formats task status. The modal calls `startMemoryTask` and
   `cancelMemoryTask` in `src/ts/process/memoryTasks.svelte.ts`; `showMemoryTaskResult` handles their answers.
 - `src/lib/Others/HypaV3Modal/utils.ts`: `processRegexScript` adapts summary messages to the server transform.

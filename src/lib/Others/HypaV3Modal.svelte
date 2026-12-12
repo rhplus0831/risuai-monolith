@@ -1,7 +1,7 @@
 <script lang="ts">
     import * as chatStore from "src/ts/storage/chatStore.svelte";
     import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
-    import { untrack } from "svelte";
+    import { tick, untrack } from "svelte";
     import { ChevronUpIcon, ChevronDownIcon } from "@lucide/svelte";
     import { type SerializableSummary, summarize } from "src/ts/process/memory/hypav3";
     import { alertError, alertNormal, alertNormalWait } from "src/ts/alert";
@@ -34,7 +34,7 @@
         UIState,
     } from "./HypaV3Modal/types";
 
-    import { shouldShowSummary, isGuidLike, parseSelectionInput } from "./HypaV3Modal/utils";
+    import { shouldShowSummary, isGuidLike, parseSelectionInput, summaryMemos } from "./HypaV3Modal/utils";
     import type { OpenAIChat } from "src/ts/process/index.svelte";
 
     import { type ChatRef, currentChatRef, setChatMeta, selectedChat } from "src/ts/storage/chatStore.svelte";
@@ -85,7 +85,12 @@
      * The selected chat's memory data as the chat holds it (read-only). A projection, which a chat can
      * still hold after another algorithm was selected, is no data here: the first edit is a real write.
      */
-    const chatHypaV3Data = $derived(isSealedHypaV3Data(currentChat?.hypaV3Data) ? undefined : currentChat?.hypaV3Data);
+    const chatHypaV3Data = $derived.by(() => {
+        const data = currentChat?.hypaV3Data;
+        if (!data || isSealedHypaV3Data(data)) return undefined;
+        // Use the same empty list for the copy and its save baseline to prevent a write on open.
+        return Array.isArray(data.summaries) ? data : { ...data, summaries: [] };
+    });
 
     // The modal and its children edit a copy of the memory data; every change of the copy is written
     // to the chat through the chat module, and a change of the chat's copy from elsewhere (a
@@ -478,8 +483,8 @@
 
             // Search in chat memos (if they're GUIDs)
             if (isGuidLike(query)) {
-                summary.chatMemos.forEach((chatMemo, memoIndex) => {
-                    if (chatMemo && chatMemo.toLowerCase().includes(lowerQuery)) {
+                summaryMemos(summary).forEach((chatMemo, memoIndex) => {
+                    if (typeof chatMemo === "string" && chatMemo.toLowerCase().includes(lowerQuery)) {
                         results.push({
                             type: "chatmemo",
                             summaryIndex,
@@ -569,7 +574,7 @@
             const mergedChatMemos: (string | null)[] = [];
             for (const index of sortedIndices) {
                 const summary = hypaV3Data.summaries[index];
-                mergedChatMemos.push(...summary.chatMemos);
+                mergedChatMemos.push(...summaryMemos(summary));
             }
 
             const uniqueChatMemos = [...new Set(mergedChatMemos)];
@@ -840,60 +845,49 @@
         return searchState.results[nextIndex];
     }
 
-    function navigateToSearchResult(result: SearchResult) {
-        searchState.isNavigating = true;
+    async function navigateToSearchResult(result: SearchResult) {
+        const search = searchState;
+        const summary = hypaV3Data.summaries[result.summaryIndex];
+        if (!search || !summary) return;
+        if (result.type === "chatmemo" && uiState.collapsedSummaries.has(result.summaryIndex)) {
+            handleToggleCollapse(result.summaryIndex);
+        }
+
+        // The active result can reveal a filtered row and expand its connected messages.
+        await tick();
+        if (searchState !== search || search.results[search.currentResultIndex] !== result) return;
+        const item = summaryItemStateMap.get(summary);
 
         if (result.type === "summary") {
-            const summary = hypaV3Data.summaries[result.summaryIndex];
-            const summaryItemState = summaryItemStateMap.get(summary);
-            const textarea = summaryItemState.originalRef;
-
-            // Scroll to element
-            textarea.scrollIntoView({
-                behavior: "instant",
-                block: "center",
-            });
-
-            if (result.start === result.end) {
-                searchState.isNavigating = false;
-                return;
-            }
-
-            // Scroll to query
+            const textarea = item?.originalRef;
+            if (!textarea) return;
+            textarea.scrollIntoView({ behavior: "instant", block: "center" });
+            if (result.start === result.end) return;
             textarea.setSelectionRange(result.start, result.end);
             scrollToSelection(textarea);
 
-            // Highlight query on desktop environment
             if (!("ontouchend" in window)) {
-                // Make readonly temporarily
                 textarea.readOnly = true;
-                textarea.focus();
+                search.isNavigating = true;
+                try {
+                    textarea.focus();
+                } finally {
+                    search.isNavigating = false;
+                }
                 window.setTimeout(() => {
-                    searchState?.ref?.focus();
+                    if (searchState === search) search.ref?.focus();
                     textarea.readOnly = readOnly; // A memory write fence may have arrived during the highlight.
                 }, 300);
             }
         } else {
-            const summary = hypaV3Data.summaries[result.summaryIndex];
-            const summaryItemState = summaryItemStateMap.get(summary);
-            const button = summaryItemState.chatMemoRefs[result.memoIndex];
-
-            // Scroll to element
-            button.scrollIntoView({
-                behavior: "instant",
-                block: "center",
-            });
-
-            // Highlight chatMemo
+            const button = item?.chatMemoRefs?.[result.memoIndex];
+            if (!button) return;
+            button.scrollIntoView({ behavior: "instant", block: "center" });
             button.classList.add("ring-2", "ring-zinc-500");
-
-            // Remove highlight after a short delay
             window.setTimeout(() => {
                 button.classList.remove("ring-2", "ring-zinc-500");
             }, 1000);
         }
-
-        searchState.isNavigating = false;
     }
 
     function scrollToSelection(textarea: HTMLTextAreaElement) {
@@ -929,7 +923,8 @@
     function isSummaryVisible(index: number): boolean {
         const summary = hypaV3Data.summaries[index];
 
-        // Use the new shouldShowSummary utility function
+        // Search covers all summaries. Reveal just the current match without changing any filters.
+        if (searchState?.results[searchState.currentResultIndex]?.summaryIndex === index) return true;
         return (
             shouldShowSummary(summary, index, filterState.showImportantOnly, filterState.selectedCategoryFilter) &&
             (!filterSelected ||

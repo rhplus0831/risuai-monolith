@@ -67,7 +67,7 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 import { MEMORY_TASKS_PATH } from "../../../shared/events.ts";
 import type { MemoryTaskStatus } from "../../../shared/jobs.ts";
 import { language } from "src/lang";
-import { summarize } from "src/ts/process/memory/hypav3";
+import { summarize, type SerializableHypaV3Data } from "src/ts/process/memory/hypav3";
 import { chatStatusKey, generatingChatKeys } from "src/ts/process/chatStatus.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
 import { noteMemoryTaskFrame, resetMemoryTasks } from "src/ts/process/memoryTasks.svelte";
@@ -418,6 +418,97 @@ it.each(["switching", "collapsing"] as const)(
     },
 );
 
+it.each([{}, { summaries: null }, { summaries: "missing" }])(
+    "keeps Reset reachable without saving a missing or malformed list on open (%j)",
+    async (data) => {
+        setChatMeta(withData, { hypaV3Data: data as SerializableHypaV3Data });
+        chatWork.mockClear();
+        const { target } = open(withData);
+        expect(target.textContent).toContain(language.hypaV3Modal.noSummariesLabel);
+        expect(chatWork).not.toHaveBeenCalled();
+        expect(findChat(withData).hypaV3Data).toEqual(data);
+        const menu = buttonWithIcon(target, "ellipsis-vertical");
+        menu.click();
+        flushSync();
+        buttonWithIcon(menu.parentElement!, "trash-2").click();
+        await tick();
+        await tick();
+        flushSync();
+        expect(findChat(withData).hypaV3Data).toEqual({ summaries: [] });
+    },
+);
+
+it.each([null, "m1", { id: "m1" }])(
+    "shows a summary with malformed chatMemos (%j) and keeps it on a sibling edit",
+    (chatMemos) => {
+        const stored = { ...summaries()[1], chatMemos };
+        setChatMeta(withData, { hypaV3Data: { summaries: [summaries()[0], stored] } as SerializableHypaV3Data });
+        chatWork.mockClear();
+        const modal = open(withData);
+        const second = modal.target.querySelectorAll("textarea")[1];
+        expect(second.value).toBe("two");
+        expect(summaryRow(second).textContent).toContain(
+            language.hypaV3Modal.connectedMessageCountLabel.replace("{0}", "0"),
+        );
+        expect(chatWork).not.toHaveBeenCalled();
+        modal.type("updated");
+        expect(findChat(withData).hypaV3Data.summaries).toEqual([{ ...summaries()[0], text: "updated" }, stored]);
+    },
+);
+
+async function searchFor(target: HTMLElement, query: string) {
+    buttonWithIcon(target, "search").click();
+    await tick();
+    const search = target.querySelector<HTMLInputElement>(
+        `input[placeholder="${language.hypaV3Modal.searchPlaceholder}"]`,
+    )!;
+    typeIn(search, query);
+    pressEnter(search);
+    await tick();
+    await tick();
+    return search;
+}
+
+describe("HypaV3 search", () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        releases.push(() => vi.useRealTimers());
+    });
+
+    it("reveals a filtered match while navigating and restores the filter on close", async () => {
+        const data = summaries();
+        data[0].isImportant = true;
+        setChatMeta(withData, { hypaV3Data: { summaries: data } });
+        const { target } = open(withData);
+        const match = () => [...target.querySelectorAll("textarea")].find((field) => field.value === "two");
+        expect(match()).toBeUndefined();
+        const search = await searchFor(target, "tw");
+        expect(match()?.selectionStart).toBe(0);
+        expect(match()?.selectionEnd).toBe(2);
+        expect(search.isConnected).toBe(true);
+        buttonWithIcon(target, "search").click();
+        await tick();
+        expect(match()).toBeUndefined();
+    });
+
+    it.each([true, false])(
+        "expands connected messages and highlights a matching ID (filtered: %s)",
+        async (filtered) => {
+            const data = summaries();
+            data[0].isImportant = filtered;
+            data[1].chatMemos = ["abcd-1234"];
+            setChatMeta(withData, { hypaV3Data: { summaries: data } });
+            const { target } = open(withData);
+            const match = () =>
+                [...target.querySelectorAll("button")].find((button) => button.textContent.trim() === "abcd-1234");
+            expect(match()).toBeUndefined();
+            const search = await searchFor(target, "1234");
+            expect(match()?.classList.contains("ring-2")).toBe(true);
+            expect(search.isConnected).toBe(true);
+        },
+    );
+});
+
 it.each([1, 2])("cancels reset after a chat switch during confirmation %i", async (confirmation) => {
     setChatMeta(withoutData, {
         hypaV3Data: { summaries: [{ text: "other chat", chatMemos: [], isImportant: false }], categories: [] },
@@ -641,13 +732,7 @@ describe("HypaV3Modal's write fence", () => {
             const bulkActions = bulkNumbers.closest<HTMLElement>(".sticky")!;
             const bulkButton = (label: string) =>
                 [...bulkActions.querySelectorAll("button")].find((button) => button.textContent.trim() === label)!;
-            buttonWithIcon(modal.target, "search").click();
-            await tick();
-            const search = modal.target.querySelector<HTMLInputElement>(
-                `input[placeholder="${language.hypaV3Modal.searchPlaceholder}"]`,
-            )!;
-            typeIn(search, "drafted");
-            pressEnter(search);
+            const search = await searchFor(modal.target, "drafted");
             expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe("drafted");
             expect(field.readOnly).toBe(true);
 
