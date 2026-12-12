@@ -31,7 +31,9 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
 - `src/ts/process/memory/tests/hypav3Oracle.ts` keeps the legacy client composition for fixture checks. Its header
   describes `hypaMemoryV3` (`hypaMemoryV3Main`, `hypaMemoryV3MainExp`, and `HypaProcesserEx`). Sends use the server's
   [HypaV3 parts](#hypav3-parts).
-- The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly.
+- The tab's HypaV3 local summarizer calls `chatCompletion` in `src/ts/process/webllm.ts` directly. Local requests and
+  unloads run one at a time. A model switch clears the cached engine before unloading it, so a failed switch leaves the
+  next request free to load either model.
 - `shared/hypaV3Presets.ts`: `createHypaV3Preset` (re-exported by the tab's `hypav3.ts`), `selectedHypaV3Preset`,
   `resolveHypaV3Budget` ([State](#state)).
 - `src/ts/process/memory/tests/hypamemoryv2.ts`: `HypaProcessorV2`, used by the experimental V3 oracle.
@@ -328,7 +330,7 @@ lookahead starts at stored coverage and does not defer summaries.
 - Focused:
   - `pnpm --silent test:agent shared/tests/{chatMemory,supaMemoryOnCount}.test.ts src/lib/SideBars/ChatMemoryPanel.test.ts`
     for shared resolution and the per-chat controls.
-  - `pnpm --silent test:agent src/ts/process/memory src/ts/process/memoryTasks.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
+  - `pnpm --silent test:agent src/ts/process/memory src/ts/process/{memoryTasks,webllm}.test.ts src/lib/Others/HypaV3*.test.ts src/lib/Setting/Pages/MemorySettings.*.test.ts`
     for the tab.
   - `pnpm --silent test:agent server/src/tests/{memory*,hypaV3*}.test.ts` for the server.
   - `server/src/tests/assemble.test.ts` covers resuming a SupaMemory send after an oversized greeting.
