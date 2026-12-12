@@ -423,6 +423,16 @@ describe("trigger stage chat copies", () => {
                 { runCharacterId: chaId, engineCharacterId: chaId },
             );
             const chat = scopeHistoryChat(scope)!;
+            scope.request.db.requestRetrys = 1;
+            const upstream = vi
+                .spyOn(server.context.llmRequests, "runInJob")
+                .mockResolvedValueOnce({ type: "fail", result: "Retry" })
+                .mockResolvedValue({ type: "success", result: "Done." });
+            const formated = [{ role: "user" as const, content: "Request test." }];
+            const request = () =>
+                setup.bindings.services.request({ formated, bias: {} }, "model", setup.nativeCtx, "send");
+            const encoded = JSON.stringify(formated);
+            const parse = vi.spyOn(JSON, "parse");
             const clone = vi.spyOn(globalThis, "structuredClone");
             const stringify = vi.spyOn(JSON, "stringify");
             try {
@@ -455,7 +465,43 @@ describe("trigger stage chat copies", () => {
                         expect(chat.message[0].data, label).toBe("hello");
                     }
                 }
+                clone.mockClear();
+                stringify.mockClear();
+                parse.mockClear();
+                await request();
+                const work = {
+                    serialized: stringify.mock.calls.filter(([value]) => value?.[0]?.content === "Request test.")
+                        .length,
+                    parsed: parse.mock.calls.filter(([value]) => value === encoded).length,
+                    cards: clone.mock.calls.filter(([value]) => (value as { chaId?: string })?.chaId === chaId).length,
+                };
+                expect.soft(work, source).toEqual({ serialized: 0, parsed: 0, cards: 0 });
+                expect(upstream.mock.calls.map(([spec]) => spec.arg.formated)).toEqual([formated, formated]);
+
+                if (source !== "none") {
+                    const list = source === "module" ? triggers : char.triggerscript;
+                    list.push({
+                        type: "request",
+                        comment: "edit",
+                        conditions: [],
+                        effect: [
+                            {
+                                type: "v2SetRequestState",
+                                index: "0",
+                                indexType: "value",
+                                valueType: "value",
+                                value: "Edited",
+                                indent: 0,
+                            },
+                        ],
+                    });
+                    await request();
+                    expect(upstream.mock.calls[2][0].arg.formated).toEqual([{ role: "user", content: "Edited" }]);
+                    expect(formated[0].content).toBe("Request test.");
+                }
             } finally {
+                upstream.mockRestore();
+                parse.mockRestore();
                 stringify.mockRestore();
                 clone.mockRestore();
             }

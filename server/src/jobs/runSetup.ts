@@ -19,6 +19,7 @@ import type { TokenCounter } from "../prompt/tokens.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
 import {
     createTriggerRuntime,
+    hasRequestTriggers,
     MAX_TRIGGER_DEPTH,
     type TriggerArg,
     triggerChatCopy,
@@ -532,6 +533,12 @@ export function createRunSetup(
         }
         let result: TriggerResult | null | undefined;
         try {
+            if (!hasRequestTriggers(owner, moduleTriggers(scope))) {
+                // Keep the runtime's cancellation turn before dispatch, including on a retry.
+                await new Promise<void>((resolve) => setImmediate(resolve));
+                services.fence(nativeCtx);
+                return formated;
+            }
             result = await runtime.runTrigger(owner, "request", {
                 chat: services.liveChat(),
                 displayMode: true,
