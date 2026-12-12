@@ -1,11 +1,10 @@
 import { get } from "svelte/store";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     MAX_REMOTE_COMMAND_BODY_BYTES,
     type PluginReloadOutcome,
     type RemoteCommandReadAnswer,
     type RemoteCommandStateBody,
-    type RemoteSendResult,
 } from "../../../shared/remoteCommands.ts";
 import type { ServerSendArg } from "../process/serverGeneration";
 import type { RisuPlugin } from "../../../shared/plugins.ts";
@@ -463,12 +462,11 @@ describe("remote host sends", () => {
         await deliver();
         const body = String(stubs.fetch.mock.calls.at(-1)![1]!.body);
         expect(Buffer.byteLength(body)).toBeLessThanOrEqual(MAX_REMOTE_COMMAND_BODY_BYTES);
-        const last = reports().at(-1) as { result: RemoteSendResult };
-        expect(last).toMatchObject({
-            state: "done",
-            result: { ...end, ok: false, truncated: true, reports: [{ kind: "error" }] },
-        });
-        const shortened = last.result.reports[0].text;
+        const last = reports().at(-1);
+        assert(last?.state === "done" && Array.isArray(last.result?.reports));
+        expect(last.result).toMatchObject({ ...end, ok: false, truncated: true, reports: [{ kind: "error" }] });
+        const shortened: unknown = last.result.reports[0].text;
+        assert.isString(shortened);
         expect(shortened.length).toBeGreaterThan(0);
         expect(shortened.length).toBeLessThan(text.length);
         expect(text.startsWith(shortened)).toBe(true);
