@@ -26,7 +26,7 @@ import { characterList, findCharacter } from "src/ts/storage/characterStore.svel
 import {
     chatEntry,
     chatWindow,
-    activeChatList,
+    pinnedActiveChatIds,
     currentChatRef,
     findChat,
     messagePositionOf,
@@ -247,25 +247,27 @@ function structuredMemorySelected(ref: ChatRef): boolean {
     return chatMemoryAlgorithm(chatMemorySettings(), chatEntry(ref)) === STRUCTURED_MEMORY_ALGORITHM;
 }
 
-/** Shared derived keys for health states and reads: the open chat first, then the pinned chats. */
-const healthChatKeys = $derived.by((): string[] => {
-    const keys: string[] = [];
-    const open = currentChatRef();
-    if (open && open.chaId !== "§playground") {
-        keys.push(chatStatusKey(open));
-    }
+// Selection changes only the first key. Collect pins independently of the open chat.
+const pinnedHealthChatKeys = $derived.by(() => {
+    const keys = new Set<string>();
     for (const character of characterList()) {
         if (!character || character.trashTime || isArchivedGroup(character)) {
             continue;
         }
-        for (const chat of activeChatList(character.chaId)) {
-            const key = chatStatusKey({ chaId: character.chaId, chatId: chat.id });
-            if (chat.pinned === true && !keys.includes(key)) {
-                keys.push(key);
-            }
+        const chaId = character.chaId;
+        for (const chatId of pinnedActiveChatIds(chaId)) {
+            keys.add(chatStatusKey({ chaId, chatId }));
         }
     }
-    return keys;
+    return [...keys];
+});
+
+/** Shared derived keys for health states and reads: the open chat first, then the pinned chats. */
+const healthChatKeys = $derived.by(() => {
+    const open = currentChatRef();
+    if (!open || open.chaId === "§playground") return pinnedHealthChatKeys;
+    const first = chatStatusKey(open);
+    return [first, ...pinnedHealthChatKeys.filter((key) => key !== first)];
 });
 
 const structuredHealthChatKeys = $derived(healthChatKeys.filter((key) => structuredMemorySelected(keyRef(key))));

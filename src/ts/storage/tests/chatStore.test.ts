@@ -255,7 +255,9 @@ describe("loading chat summaries", () => {
         chat.seedChats([server.chat("c", "k")!], [server.order("c")!]);
         assembleSummaries(chat, server);
         expect(chat.chatEntry(ref)).toHaveProperty("pinned", true);
+        expect(chat.pinnedActiveChatIds("c")).toEqual(["k"]);
         chat.setChatMeta(ref, { name: "New name" }, ["pinned"]);
+        expect(chat.pinnedActiveChatIds("c")).toEqual([]);
         const saving = take();
         expect(saving.groups).toHaveLength(1);
 

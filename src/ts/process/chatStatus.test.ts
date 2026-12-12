@@ -1052,6 +1052,25 @@ it("shares one walk of the characters' chats across reactive memory health reade
     }
 });
 
+it("reuses pinned chat keys when opening a chat or renaming an unrelated chat", async () => {
+    await enableMemory();
+    view(a);
+    status.noteJobDone(b, { ...error, code: "memoryRequiredOverCap" });
+    const { createProbe } = await import("../storage/tests/reactiveProbe.svelte");
+    const reader = createProbe(() => status.memoryHealthStates());
+    disposers.push(reader.dispose);
+    const walk = vi.spyOn(chat, "activeChatList");
+    const pins = vi.spyOn(chat, "pinnedActiveChatIds");
+
+    chat.selectChat(b.chaId, b.chatId);
+    flushSync();
+    chat.setChatMeta(other, { name: "renamed" });
+    flushSync();
+    expect(reader.seen.at(-1)).toEqual(new Map([[keyB, "requiredOverCap"]]));
+    expect(walk).not.toHaveBeenCalled();
+    expect(pins).not.toHaveBeenCalled();
+});
+
 it("reads the open chat's health again when a memory task it saw running ends, and answers the facts it holds", async () => {
     await enableMemory();
     view(a);

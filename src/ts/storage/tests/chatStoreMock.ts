@@ -67,6 +67,7 @@ export function createChatStoreMock(overrides: ModuleMockOverrides<ChatStoreModu
         characterLastChattedAt: vi.fn(() => 0),
         chatList: vi.fn(() => []),
         activeChatList: vi.fn(() => []),
+        pinnedActiveChatIds: vi.fn(() => []),
         trashedChatList: vi.fn(() => []),
         activeChatCount: vi.fn(() => 0),
         chatMemberPage: vi.fn(() => []),

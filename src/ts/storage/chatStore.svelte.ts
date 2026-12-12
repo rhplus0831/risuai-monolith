@@ -1938,6 +1938,13 @@ export function activeChatList(chaId: string): ChatListEntry[] {
     return activeIds(chaId).map((id) => listEntry(holdingAt(chaId)!, id));
 }
 
+/** Active chat pins in list order, without subscribing to names or other list fields. */
+export function pinnedActiveChatIds(chaId: string): string[] {
+    const holding = holdingAt(chaId);
+    if (!holding) return [];
+    return holding.activeIds.filter((id) => (holding.chats[slot(id)] ?? holding.summaries[slot(id)])?.pinned === true);
+}
+
 export function trashedChatList(chaId: string): (ChatListEntry & { trashedAt: number })[] {
     return chatList(chaId).filter(
         (entry): entry is ChatListEntry & { trashedAt: number } => entry.trashedAt !== undefined,
