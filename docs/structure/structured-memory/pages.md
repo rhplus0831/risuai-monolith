@@ -90,11 +90,14 @@ wins when two pending targets coincide. `remapFactsOnMerge` remaps `MemoryFact` 
 Entry merges join duplicate slot/label keys, preserve evidence and marks, enforce `entriesPerPage`, and leave
 `entryId`/`entryBefore` history. Page links to the source remap on every live page; self-links on the target clear. Both
 the merge target's own `entryBefore.targetPageId` snapshots and other live pages' entry snapshots remap or clear, so a
-later revert cannot reconnect an entry to the trashed source. A sole protected entry wins a text conflict and retains
-its lock. Conflicts with both or neither side protected retain both texts as disputed and unlock the merged entry; equal
-texts retain either side's lock. Split can move all entries of any typed page's entry slot and must leave at least one
-section, relationship group, or entry slot on the original page. The editor exposes these slots alongside prose
-headings.
+later revert cannot reconnect an entry to the trashed source.
+
+Entries and relationships follow the same conflict rules, including relationships on other pages that now point to the
+same target. A sole locked or user-corrected side wins a text conflict and retains its lock setting. If both or neither
+side is protected, the join keeps both texts as disputed and unlocks the result. Equal texts retain either side's lock.
+
+Split can move all entries of any typed page's entry slot and must leave at least one section, relationship group, or
+entry slot on the original page. The editor exposes these slots alongside prose headings.
 
 `reshaped` outlives history on a merge target and both split pages. See `seededPage` in
 `server/src/prompt/memory/structured/rebuild.ts` for the seed and [Limitations](#limitations) for how a branch treats

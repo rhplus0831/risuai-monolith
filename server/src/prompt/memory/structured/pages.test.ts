@@ -8,6 +8,7 @@ import {
     type MemoryEvent,
     type MemoryPage,
     type MemoryPageCandidate,
+    type MemoryRelationship,
     type MemoryThread,
     type StructuredMemoryPageTool,
 } from "../../../../../shared/structuredMemory.ts";
@@ -18,6 +19,7 @@ import {
     aliasSeeds,
     applyPageTool,
     castSlice,
+    changeRelationship,
     MemoryPageToolRefusal,
     MemoryRevertRefusal,
     type PageChanges,
@@ -1160,6 +1162,78 @@ it("reverts writer relationship changes independently per relationshipId", () =>
     expect(() => revertChange(supersededPage, "h-a", { now: 50, newId: () => "x" })).toThrow(
         expect.objectContaining({ reason: "superseded", constructor: MemoryRevertRefusal }),
     );
+});
+
+it.each([
+    [
+        { kind: "page", pageId: "ben", fallbackName: "Ben" },
+        { kind: "page", pageId: "ben", fallbackName: "Benny" },
+    ],
+    [
+        { kind: "name", name: "Dock Guard" },
+        { kind: "name", name: "dock  GUARD" },
+    ],
+] as const)(
+    "requires undoing a recreated relationship before restoring the deletion of %j",
+    (original, replacement) => {
+        let seq = 0;
+        const newId = () => `id-${++seq}`;
+        const changes: PageChanges = new Map();
+        let ada = page("ada", { type: "character", sections: [], relationships: [] });
+        const write = (target: MemoryRelationship["target"], standing: string | null) => {
+            changeRelationship(
+                changes,
+                ada,
+                { target, standing, kind: standing === null ? "delete" : "create" },
+                { at: seq, newId, eventId: `event-${seq}`, sources: [] },
+                [],
+                new Map(),
+            );
+            ada = changes.get(ada.id)!.page;
+            return ada.history.at(-1)!.id;
+        };
+        write(original, "Old friend");
+        const deletion = write(original, null);
+        const recreation = write(replacement, "New rival");
+        const stamp = { now: 100, newId };
+        expect(() => revertChange(ada, deletion, stamp)).toThrow(
+            expect.objectContaining({ reason: "superseded", constructor: MemoryRevertRefusal }),
+        );
+        const removed = revertChange(ada, recreation, stamp)!.page;
+        expect(removed.relationships).toEqual([]);
+        expect(revertChange(removed, deletion, stamp)!.page.relationships).toMatchObject([
+            { target: original, standing: "Old friend" },
+        ]);
+    },
+);
+
+it("keeps the sole locked standing on the merged page and on a page linking to both characters", () => {
+    const relationship = (id: string, pageId: string, locked: boolean): MemoryRelationship => ({
+        id,
+        target: { kind: "page", pageId },
+        standing: locked ? "Old friend" : "New rival",
+        locked,
+        updatedAt: 1,
+        provenance: [],
+        sources: [],
+    });
+    const character = (id: string, ...relationships: MemoryRelationship[]) =>
+        page(id, { type: "character", title: id, sections: [], relationships });
+    const pages = [
+        character("Robert", relationship("robert-ada", "Ada", true)),
+        character("Bob", relationship("bob-ada", "Ada", false)),
+        character("Ada", relationship("ada-robert", "Robert", false), relationship("ada-bob", "Bob", true)),
+    ];
+    const merged = applyPageTool(
+        toolRecords(pages),
+        { kind: "merge", sourceId: "Robert", targetId: "Bob" },
+        { now: 100, newId: () => "merged" },
+    );
+    for (const id of ["Bob", "Ada"]) {
+        expect(merged.changes.pages!.find((p) => p.id === id)!.relationships).toMatchObject([
+            { locked: true, standing: "Old friend" },
+        ]);
+    }
 });
 
 it("merges structured and legacy character relationships, resolves collisions, remaps targets, and splits relationships", () => {

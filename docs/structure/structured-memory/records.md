@@ -160,6 +160,10 @@ evidence through `flagUnsupportedSections`, then commits through `store.memory.w
 `revertGroup` for grouping, no-ops and the newest-first rule. `revertedSection` defines which marks come back, and
 `laterEventCount` the notice's count. The new `revert` history entry is read by the writer's next input.
 
+The route answers 409 `superseded` if restoring a relationship would duplicate another relationship's
+`relationshipTargetKey`. Undo a writer's recreation first to free that target. Once a character has a `relationships`
+array, even an empty one, the same refusal prevents restoring the old prose section alongside it.
+
 ### The remove route
 
 `POST .../events/remove` `{ revision, ids, orphans? }` deletes retracted events for good, the tab's

@@ -1444,6 +1444,13 @@ export function revertChange(
         const relationships = page.relationships ?? [];
         const live = relationships.find(({ id }) => id === target.relationshipId);
         const before = group[0].relationshipBefore ?? null;
+        // Recreating a deleted relationship gives it a new id, outside the old id's history.
+        if (before) {
+            const key = relationshipTargetKey(before.target);
+            if (relationships.some((rel) => rel !== live && relationshipTargetKey(rel.target) === key)) {
+                throw new MemoryRevertRefusal("superseded", "Another relationship already has this target");
+            }
+        }
         if (before && !live && relationships.length >= LIMITS.relationshipsPerPage) {
             throw new MemoryRevertRefusal("invalid", "The page has no room for this relationship");
         }
@@ -1475,6 +1482,9 @@ export function revertChange(
         throw new MemoryRevertRefusal("invalid", "Only a writer's change of a section can be reverted");
     const live = page.sections.find((section) => section.heading === heading);
     const { before } = group[0];
+    if (before && heading === "relationships" && page.relationships !== undefined) {
+        throw new MemoryRevertRefusal("superseded", "This section has been converted to structured relationships");
+    }
     if (before && page.entries?.some((entry) => entry.slot === heading)) {
         throw new MemoryRevertRefusal("superseded", "Structured entries still occupy this section's slot");
     }
@@ -1853,7 +1863,7 @@ function joinedRelationship(target: MemoryRelationship, source: MemoryRelationsh
         id: target.id,
         target: target.target,
         standing,
-        locked: equal && (target.locked || source.locked),
+        locked: protectedSide ? protectedSide.locked : equal && (target.locked || source.locked),
         updatedAt: at,
         provenance: newestEvidence(older.provenance, newer.provenance, (id) => id),
         sources: newestEvidence(older.sources, newer.sources, ({ messageId }) => messageId),

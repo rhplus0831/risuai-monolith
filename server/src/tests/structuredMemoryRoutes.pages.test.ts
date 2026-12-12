@@ -272,6 +272,54 @@ it("reverts compactions with their patch by either id and undoes repeated-event 
     ).toMatchObject({ reason: "superseded" });
 });
 
+it("refuses legacy relationship reverts after conversion and keeps the exported page restorable", async () => {
+    const s = await server();
+    const ada = page("ada", "- Ben: Acquaintance");
+    ada.type = "character";
+    ada.sections[0].heading = "relationships";
+    const changes: PageChanges = new Map();
+    changeSection(
+        changes,
+        ada,
+        { heading: "relationships", body: "- Ben: Friend", kind: "change" },
+        { eventId: "e", sources: [], at: 2, newId: () => "legacy" },
+    );
+    const pageId = ada.id;
+    const revision = s.write({ pages: [changes.get(pageId)!.page] });
+    const added = await answer(
+        await s.json(`${base}/edits`, {
+            revision,
+            edit: { kind: "relationshipAdd", pageId, target: { kind: "name", name: "Guard" }, standing: "Ally" },
+        }),
+    );
+    const checkRefusal = async (revision: string) => {
+        const before = memorySnapshot(s, chatId);
+        expect(
+            await answer(await s.json(`${base}/revert`, { revision, pageId, historyId: "legacy" }), 409),
+        ).toMatchObject({ reason: "superseded" });
+        expect(memorySnapshot(s, chatId)).toEqual(before);
+    };
+    expect(added.data.relationships).toHaveLength(2);
+    await checkRefusal(added.revision);
+    let current = added;
+    for (const { id } of added.data.relationships) {
+        current = await answer(
+            await s.json(`${base}/edits`, {
+                revision: current.revision,
+                edit: { kind: "relationshipDelete", pageId, relationshipId: id },
+            }),
+        );
+    }
+    expect(current.data.relationships).toEqual([]);
+    await checkRefusal(current.revision);
+    const { pages, events } = await answer(await s.request(`${base}/package`));
+    const destination = await server();
+    expect(await answer(await destination.json(`${base}/restore`, { pages, events, threads: [] }))).toMatchObject({
+        restored: true,
+    });
+    expect(memorySnapshot(destination, chatId).records.pages).toEqual([current.data]);
+});
+
 it("refuses non-writer and lost history entries and fences reverts throughout a rebuild", async () => {
     const s = await server();
     const p = page("p");
