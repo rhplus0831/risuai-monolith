@@ -64,8 +64,9 @@ Read the module header or the named entrypoint with its code.
 
 - `src/lib/SideBars/CharConfig.svelte`: the character editor with its emotion and asset tables; regex import calls
   `importRegex([])`, no-ops on cancel, re-resolves the non-trashed character, and appends to current `customscript`. Its
-  header and the `createBaseV2` comment say what a private card hides or carries; see
-  [Web Push](network-jobs.md#web-push) for `customNotificationMessage`.
+  Convert to module action uses `addModule` to reject invalid shapes before changing the module list. The header and the
+  `createBaseV2` comment say what a private card hides or carries; see [Web Push](network-jobs.md#web-push) for
+  `customNotificationMessage`.
 - `CharConfig` always edits the head record. A notice above its tabs names the open chat's pinned version (or says it
   was deleted), and its share tab opens the merge dialog and lists the stored versions newest first with how many chats
   (trashed ones included) use each: clone (`extractVersionAsCharacter`), make main (`activateCharacterVersion`), and

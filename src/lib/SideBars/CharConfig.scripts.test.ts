@@ -32,11 +32,13 @@ vi.mock("src/lib/SideBars/Toggles.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/UI/GUI/TextAreaInput.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/UI/GUI/MultiLangInput.svelte", () => ({ default: () => {} }));
 
+import { normalizeCharacter } from "../../../shared/characters.ts";
 import CharConfig from "./CharConfig.svelte";
 import { language } from "src/lang";
-import { alertError } from "src/ts/alert";
+import { alertError, alertNormal } from "src/ts/alert";
 import { CharConfigSubMenu } from "src/ts/stores.svelte";
 import { characterSnapshot, findCharacter } from "src/ts/storage/characterStore.svelte";
+import { settings } from "src/ts/storage/settingsViews.svelte";
 import { selectCharacter } from "src/ts/storage/selection.svelte";
 import { applyRawCharacter, setCharacterWriteListener } from "src/ts/storage/records.svelte";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
@@ -54,14 +56,15 @@ const regex = (name: string) => ({ comment: name, in: name, out: name, type: "ed
 
 function setupCharacter(chaId = "c1") {
     installFlatDatabaseWithChats({
+        modules: [{ id: "existing", name: "Existing", description: "" }],
         characters: [
-            {
+            normalizeCharacter({
                 chaId,
                 type: "character",
                 name: "Alice",
                 customscript: [regex("initial")],
                 chats: [{ id: "k1", name: "K", note: "", localLore: [], message: [] }],
-            },
+            }),
             {
                 chaId: "c2",
                 type: "character",
@@ -201,3 +204,31 @@ it("aborts regex import cleanly when the character is trashed or removed while t
     expect(writes).not.toHaveBeenCalled();
     expect(findCharacter("c2")).toBeUndefined();
 });
+
+it.each(["customscript", "triggerscript"])(
+    "refuses a malformed %s on module conversion and still allows a later valid conversion",
+    async (field) => {
+        setupCharacter();
+        CharConfigSubMenu.set(2);
+        flushSync();
+        const original = characterSnapshot("c1") as Record<string, unknown>;
+        const convert = async () => {
+            flushSync();
+            const button = Array.from(target!.querySelectorAll("button")).find(
+                (node) => node.textContent?.trim() === language.convertToModule,
+            );
+            button!.click();
+            await tick();
+        };
+        applyRawCharacter("c1", { ...original, [field]: "not a list" });
+        await convert();
+        expect(settings.modules.map((m) => m.id)).toEqual(["existing"]);
+        expect(alertError).toHaveBeenCalledOnce();
+        expect(alertNormal).not.toHaveBeenCalled();
+        applyRawCharacter("c1", original);
+        await convert();
+        expect(settings.modules).toHaveLength(2);
+        expect(settings.modules[1]).toMatchObject({ name: "Alice", regex: [regex("initial")] });
+        expect(alertNormal).toHaveBeenCalledWith(language.successfullyConverted);
+    },
+);

@@ -91,6 +91,7 @@
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/regexFiles";
     import { updateCharacter } from "src/ts/storage/characterStore.svelte";
+    import { addModule } from "src/ts/storage/collectionStore.svelte";
     import SliderInput from "../UI/GUI/SliderInput.svelte";
     import Toggles from "./Toggles.svelte";
     import { convertCharacterToModule } from "src/ts/interchangeability";
@@ -2003,9 +2004,13 @@
         </Button>
 
         <Button
-            onclick={async () => {
-                const m = convertCharacterToModule(currentCharacter);
-                settings.modules.push(m);
+            onclick={() => {
+                try {
+                    addModule(convertCharacterToModule(currentCharacter));
+                } catch (error) {
+                    alertError(error instanceof Error ? error : String(error));
+                    return;
+                }
                 alertNormal(language.successfullyConverted);
             }}
             className="mt-4"
