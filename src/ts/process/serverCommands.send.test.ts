@@ -176,7 +176,7 @@ describe("local sends waiting for a save response", () => {
         const controller = new AbortController();
         const sending = start({ signal: controller.signal });
         await drainContinuations();
-        expect(stubs.flush).toHaveBeenCalledExactlyOnceWith();
+        expect(stubs.flush).toHaveBeenCalledExactlyOnceWith({ deferStatics: true });
         expect(isLocalSend(ref)).toBe(true);
 
         controller.abort();

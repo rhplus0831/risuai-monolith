@@ -1166,12 +1166,13 @@ export type ServerJobRequest = {
  * A server job of this tab: the target and the settings ids are taken before the first await, from
  * the chat's binding (`identity` gives a plugin call's own captured ids). A chat whose binding is
  * not complete runs nothing (the problems are shown), never the tab's selection; the server refuses
- * it too (409, shown the same way). Every pending write is saved first (a refused or a discarding
- * flush runs nothing), then the job runs and its events are applied until it ends. Its chat and
- * record changes arrive as the server's records; its alerts and questions through the job's
- * channel. An error ends with `alertError`. `onStart` runs once the job exists, before it is
- * followed. `signal` cancels a dispatched create by request id; once following a known owned job,
- * it aborts that job (`DELETE`), including a busy job followed instead. An abort before dispatch
+ * it too (409, shown the same way). Sends can leave usage counters for the scheduled save. Other pending
+ * writes are saved first (a refused or discarding flush runs nothing), then the job runs and
+ * its events are applied until it ends. Chat and record changes arrive as the server's records.
+ * Alerts and questions arrive through the job channel. An error ends with `alertError`.
+ * `onStart` runs once the job exists, before it is followed. `signal` cancels a dispatched create
+ * by request id. Once following a known owned job, it aborts that job (`DELETE`), including
+ * a busy job followed instead. An abort before dispatch
  * runs nothing; an already uncertain request is still cancelled during preflight. The
  * target chat is pinned from the start until the follow ends and is loaded before the job is
  * created (a failed load runs nothing). A flush refused for a generation gives the chats it waited on
@@ -1228,10 +1229,11 @@ type ServerJobOptions = {
 };
 
 /** A preflight interrupted before dispatch keeps the request's previous uncertainty. */
-async function waitForSendFlush(signal?: AbortSignal) {
+async function waitForSendFlush(kind: GenerationKind, signal?: AbortSignal) {
     if (signal?.aborted) return null;
     try {
-        return await waitForResourceFlush(flushResources(), signal);
+        const save = kind === "command" ? flushResources() : flushResources({ deferStatics: true });
+        return await waitForResourceFlush(save, signal);
     } catch (error) {
         if (signal?.aborted || error instanceof ResourceFlushTimeoutError) return null;
         throw error;
@@ -1288,7 +1290,7 @@ export async function prepareServerJob(ref: ChatRef, request: ServerJobRequest, 
             return refused;
         }
         try {
-            const flush = await waitForSendFlush(options.signal);
+            const flush = await waitForSendFlush(request.kind, options.signal);
             if (flush === null) {
                 if (!options.signal?.aborted) {
                     errorReport(

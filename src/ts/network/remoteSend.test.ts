@@ -1013,7 +1013,7 @@ describe("remote sends waiting for a save response", () => {
         const controller = new AbortController();
         const sending = start({ signal: controller.signal });
         await drain();
-        expect(stubs.flush).toHaveBeenCalledExactlyOnceWith();
+        expect(stubs.flush).toHaveBeenCalledExactlyOnceWith({ deferStatics: true });
         expect(isLocalSend(target)).toBe(true);
 
         controller.abort();

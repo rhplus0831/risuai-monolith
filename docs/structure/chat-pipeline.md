@@ -211,6 +211,8 @@ reports and prompt editing.
 - `sendChat` documents its tab admission. `sendChatOnServer` refuses an archived group owner. A trashed chat is still a
   list member: the server refuses trash and archived groups after request replay lookup and before reserving a slot
   ([generation admission](server-generation.md#generation-admission)).
+- `sendChatOnServer` increments `statics.messages` before preflight. Sends leave usage counts for the scheduled save
+  unless another pending edit already needs a batch. Commands still wait for every pending write.
 - `prepareServerJob` captures binding ids, waits for the save and refreshes the pinned chat before create. A stale
   refresh that fails to take can trigger one more flush and refresh. A tail window stays windowed through the preflight
   (a detached older window is refreshed whole) and the follow unless a tab plugin could run during the job

@@ -58,6 +58,35 @@ function endedReplay(terminal: Record<string, unknown>) {
     });
 }
 
+it("counts each send immediately without a usage-only save before job creation", async () => {
+    await mountComposer();
+    const sync = await import("src/ts/storage/resourceSync.svelte");
+    const { sendChatOnServer } = await import("src/ts/process/serverGeneration");
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    const server = io.server!;
+    sync.startResourceSync();
+    onTestFinished(() => sync.stopResourceSync());
+    await drive(sync.flushResources());
+    server.requests.length = 0;
+    io.createJob.mockResolvedValue({ outcome: "cancelled" });
+    const send = () => drive(sendChatOnServer({ target: { chaId: "c", chatId: "a" }, input: "hello" }));
+    for (let count = 1; count <= 3; count++) {
+        await send();
+        expect(settings.statics.messages).toBe(count);
+    }
+    expect(io.createJob).toHaveBeenCalledTimes(3);
+    expect(server.batchCount()).toBe(0);
+    await until(() => server.data("statics", "main")?.messages === 3);
+    expect(server.batchCount()).toBe(1);
+    expect(server.data("statics", "main")).toMatchObject({ messages: 3 });
+
+    settings.ui.loreBudgetStop = true;
+    await send();
+    expect(server.batchCount()).toBe(2);
+    expect(server.data("statics", "main")).toMatchObject({ messages: 4 });
+    expect(server.data("ui", "main")).toMatchObject({ loreBudgetStop: true });
+});
+
 it.each(["send", "continue", "empty continue"])(
     "repeats a stopped %s with its original input and message id under a new request id",
     async (action) => {

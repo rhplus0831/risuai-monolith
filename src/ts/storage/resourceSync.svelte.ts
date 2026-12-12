@@ -478,7 +478,7 @@ function clearRecordRefusal(key: string) {
 let isolateBatches = false;
 /**
  * Record keys → the highest generation known to be settled: saved, unchanged, or discarded by a
- * conflict. `flushResources` waits until every key dirty at its call is settled at that generation.
+ * conflict. `flushResources` waits until every captured key is settled at that generation.
  */
 const acked = new Map<string, number>();
 let generation = 0;
@@ -7010,7 +7010,8 @@ export async function submitCharacterVersionChange<T extends object>(
  * Outstanding unload answers and split journal dependencies each have a twenty-second wait bound;
  * a split timeout rejects without releasing its prefix. Captures record generations, membership,
  * chat/order sequences and credential ids; unrelated background reads and later edits do not add
- * obligations. Relevant dependency reads alone are joined and propagate errors.
+ * obligations. With `deferStatics`, the best-effort usage counts can wait for the scheduled save.
+ * Relevant dependency reads alone are joined and propagate errors.
  * Result keys are `<kind>/<id>`, `chats/<chaId>/<chatId>`, and `chats/<chaId>` for orders.
  * `discarded` covers a conservative time window; `refused` is the inventory at resolution. An empty
  * discard list does not prove every change durable. Quarantined chat/order work is nonblocking
@@ -7018,7 +7019,7 @@ export async function submitCharacterVersionChange<T extends object>(
  * record rejects immediately (`quarantineReason`); generation-blocked work throws `GenerationBlockedError`.
  */
 export async function flushResources(
-    options: { scope?: MutationScope } = {},
+    options: { scope?: MutationScope; deferStatics?: boolean } = {},
 ): Promise<{ discarded: string[]; refused: string[] }> {
     const firstDiscard = (options.scope?.resource ?? discardSequence) + 1;
     const firstChatDiscard = options.scope?.chat ?? chatDiscardSequence();
@@ -7034,6 +7035,8 @@ export async function flushResources(
     // change so far (a later mark of the same key raises the bar but never lowers it), and every
     // chat and chat order with queued or in-flight work.
     const obligations = new Map(dirty);
+    // Removing an obligation leaves the dirty mark intact. A cycle for other edits can still save it.
+    if (options.deferStatics) obligations.delete(collectionKey(COLLECTION_KIND.statics));
     if (collectMembershipChanges()) {
         markMembership();
     }
