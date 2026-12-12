@@ -24,7 +24,7 @@ function describeInput(input: unknown): string {
 }
 
 /** Returns why the request is refused, or null when it is allowed. */
-export function classifyTestRequest(input: unknown, origins: { has(origin: string): boolean }): string | null {
+function classifyTestRequest(input: unknown, origins: { has(origin: string): boolean }): string | null {
     let url: URL;
     try {
         url = new URL(String(requestUrl(input)));

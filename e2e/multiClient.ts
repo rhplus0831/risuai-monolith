@@ -24,7 +24,7 @@ export type BatchAnswer = Partial<ResourceBatchResult & ResourceBatchConflictBod
 export type Answer<T> = { status: number; body: T; time: number; rawBody?: string };
 export type Batch = { body: BatchBody; time: number; response?: Answer<BatchAnswer>; failure?: string };
 export type Transport = { body: BatchBody; keepalive: boolean; time: number };
-export type DocumentStamp = { token: string; navigation: number };
+type DocumentStamp = { token: string; navigation: number };
 export type Navigation = { time: number; reason: string; url?: string; payload?: unknown };
 export type Observations = {
     reloads: { value: string | null; time: number }[];
@@ -356,7 +356,7 @@ export async function serverChatList(s: Session, characterId: string) {
 }
 
 export type SharedRecords = Map<string, unknown>;
-export const SEED_IDS = ["s1", "s2", "s3", "s4"];
+const SEED_IDS = ["s1", "s2", "s3", "s4"];
 export type Seed = {
     chaId: string;
     name: string;
@@ -495,7 +495,7 @@ export async function restoreRecords(s: Session, restore: SharedRecords) {
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
 }
 
-export async function loadChats(s: Session, chaId: string, ids: string[] = SEED_IDS) {
+async function loadChats(s: Session, chaId: string, ids: string[] = SEED_IDS) {
     await s.guard(() =>
         s.page.evaluate(
             async ({ chaId, ids }) => {
@@ -593,7 +593,7 @@ export function seedState(seed: Seed): ExpectedState {
     };
 }
 
-export async function mirrorState(s: Session, chaId: string, expected: ExpectedState) {
+async function mirrorState(s: Session, chaId: string, expected: ExpectedState) {
     return s.guard(() =>
         s.page.evaluate(
             async ({ chaId, expected }) => {
