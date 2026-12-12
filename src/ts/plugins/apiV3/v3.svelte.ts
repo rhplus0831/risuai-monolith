@@ -11,7 +11,7 @@ import {
 import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
 import { selectedCharacter, characterList } from "../../storage/characterStore.svelte";
 import { isArchivedGroup } from "../../storage/archivedGroup";
-import { settings, activePreset } from "../../storage/settingsViews.svelte";
+import { settings } from "../../storage/settingsViews.svelte";
 import { allowedDbKeys, handlePluginInstallViaPlugin, loadPlugins, type RisuPlugin } from "../plugins.svelte";
 import {
     clearPluginProviders,
@@ -340,9 +340,6 @@ class SafeElement {
     __classType = "REMOTE_REQUIRED" as const;
 
     constructor(element: HTMLElement, eventTarget: EventTarget = element) {
-        if (element.getAttribute("freezed")) {
-            throw new Error("This element cannot be accessed by SafeELement");
-        }
         this.#element = element;
         this.#eventTarget = eventTarget;
         this.#eventIdMap = pluginEventIds.get(eventTarget) ?? new Map();
@@ -5747,20 +5744,6 @@ export async function executePluginV3(plugin: RisuPlugin) {
 export function getV3PluginInstance(name: string) {
     return v3PluginInstances.find((p) => p.name === name);
 }
-
-globalThis.__debugV3Plugin = (code: string | Function, pluginName: string = "") => {
-    if (code instanceof Function) {
-        code = `(${code.toString()})()`;
-    }
-    if (pluginName === "") {
-        return v3PluginInstances[0].host.executeInIframe(code);
-    }
-    const instance = v3PluginInstances.find((p) => p.name === pluginName);
-    if (!instance) {
-        throw new Error(`Plugin ${pluginName} not found.`);
-    }
-    return instance.host.executeInIframe(code);
-};
 
 registerV3Runtime(
     {

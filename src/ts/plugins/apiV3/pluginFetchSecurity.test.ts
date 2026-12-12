@@ -24,9 +24,6 @@ vi.mock("./factory", () => ({
             captured.api = api;
         }
         run() {}
-        executeInIframe() {
-            return Promise.resolve();
-        }
         dispose() {}
         terminate() {}
     },

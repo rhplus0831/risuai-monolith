@@ -67,9 +67,6 @@ vi.mock("./factory", () => ({
             captured.apis.push(apiFactory);
         }
         run() {}
-        executeInIframe() {
-            return Promise.resolve();
-        }
         dispose() {}
         terminate() {}
     },

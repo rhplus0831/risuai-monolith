@@ -33,9 +33,6 @@ vi.mock("./factory", () => ({
         terminate() {
             this.iframe?.remove();
         }
-        executeInIframe() {
-            return Promise.resolve();
-        }
         dispose() {}
     },
 }));

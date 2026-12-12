@@ -403,17 +403,6 @@ await (async function() {
             }
         }
 
-        else if (data.type === 'EXECUTE_CODE' && data.reqId) {
-            const response = { type: 'EXEC_RESULT', reqId: data.reqId };
-            try {
-                const result = await eval('(async () => {' + data.code + '})()');
-                response.result = result;
-            } catch (e) {
-                response.error = e.message || String(e);
-            }
-            send(response);
-        }
-
         else if (data.type === 'ABORT_SIGNAL' && data.abortId) {
             const controller = abortControllers.get(data.abortId);
             if (controller) {
@@ -630,37 +619,6 @@ export class SandboxHost {
         } catch (error) {
             console.error(error);
         }
-    }
-
-    public executeInIframe(code: string): Promise<any> {
-        return new Promise((resolve, reject) => {
-            const reqId = "exec_" + Math.random().toString(36).substring(2);
-
-            const handler = (event: MessageEvent) => {
-                if (event.source !== this.iframe.contentWindow) return;
-                const data = event.data;
-
-                if (data.type === "EXEC_RESULT" && data.reqId === reqId) {
-                    window.removeEventListener("message", handler);
-                    if (data.error) {
-                        reject(new Error(data.error));
-                    } else {
-                        resolve(data.result);
-                    }
-                }
-            };
-
-            window.addEventListener("message", handler);
-
-            this.iframe.contentWindow?.postMessage(
-                {
-                    type: "EXECUTE_CODE",
-                    reqId,
-                    code,
-                },
-                "*",
-            );
-        });
     }
 
     private collectTransferables(obj: any, transferables: Transferable[] = []): Transferable[] {

@@ -57,9 +57,6 @@ vi.mock("./factory", async (importOriginal) => ({
             boundary.api = api;
         }
         run() {}
-        executeInIframe() {
-            return Promise.resolve();
-        }
         dispose() {}
         terminate() {}
     },
