@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { DatabaseSync } from "node:sqlite";
+import { StatementSync } from "node:sqlite";
 import { Hono } from "hono";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
@@ -72,12 +72,6 @@ async function seed(s: ResourceTestClient) {
         chat: r.body.chats![0].revision!,
         order: r.body.chatOrders![0].revision,
     };
-}
-
-function defer() {
-    let resolve!: () => void;
-    const promise = new Promise<void>((r) => (resolve = r));
-    return { promise, resolve };
 }
 
 describe("POST /api/resources/batch with chats", () => {
@@ -496,20 +490,13 @@ describe("POST /api/resources/batch with chats", () => {
         expect((await s.request("/api/resources?kinds=characters&chats=1", {}, null)).status).toBe(200);
         expect((await s.json("/api/resources/read", readBody, {}, null)).status).toBe(200);
 
-        const inside = defer();
-        const release = defer();
-        const maintenance = s.context.snapshots.withMaintenance(async () => {
-            inside.resolve();
-            await release.promise;
+        await s.context.snapshots.withMaintenance(async () => {
+            const closed = await post(s, chatBody);
+            expect(closed.status).toBe(503);
+            expect(closed.body).toEqual({ error: "Maintenance in progress" });
+            expect((await s.request("/api/resources?kinds=characters&chats=1")).status).toBe(200);
+            expect((await s.json("/api/resources/read", { chatCollections: ["c"] })).status).toBe(200);
         });
-        await inside.promise;
-        const closed = await post(s, chatBody);
-        expect(closed.status).toBe(503);
-        expect(closed.body).toEqual({ error: "Maintenance in progress" });
-        expect((await s.request("/api/resources?kinds=characters&chats=1")).status).toBe(200);
-        expect((await s.json("/api/resources/read", { chatCollections: ["c"] })).status).toBe(200);
-        release.resolve();
-        await maintenance;
         expect(await readAll(s)).toEqual(before);
         expect((await post(s, chatBody)).status).toBe(200);
     });
@@ -905,37 +892,42 @@ describe("chat read budgets", () => {
     });
 
     it("leaves an over-budget collection unread until its next round", async () => {
-        const prepare = DatabaseSync.prototype.prepare;
-        let messageRows = 0;
-        const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql) {
-            const statement = prepare.call(this, sql);
-            if (sql === "SELECT data FROM messages WHERE chatSeq = ? ORDER BY position") {
-                const all = statement.all;
-                statement.all = function (...args) {
-                    const rows = Reflect.apply(all, this, args);
-                    messageRows += rows.length;
-                    return rows;
-                };
-                const get = statement.get;
-                statement.get = function (...args) {
-                    const row = Reflect.apply(get, this, args);
-                    if (row) messageRows++;
-                    return row;
-                };
-                const iterate = statement.iterate;
-                statement.iterate = function* (this: typeof statement, ...args: Parameters<typeof iterate>) {
-                    for (const row of Reflect.apply(iterate, this, args)) {
-                        messageRows++;
-                        yield row;
-                    }
-                } as unknown as typeof iterate;
+        const s = budgetedChats(1024);
+        const message = [m("m1", "first body " + "x".repeat(2048)), m("m2", "second body")];
+        s.seed("a", [{ id: "k", message }]);
+
+        // Count message bodies crossing the SQLite boundary even if the caller discards them.
+        const reads: string[] = [];
+        const observe = (row: Record<string, unknown>) => {
+            for (const { data, chatId } of message) {
+                if (Object.values(row).some((value) => typeof value === "string" && value.includes(data))) {
+                    reads.push(chatId);
+                }
             }
-            return statement;
+        };
+        const statements = StatementSync.prototype;
+        const { all, get, iterate } = statements;
+        const many = vi.spyOn(statements, "all").mockImplementation(function (this: StatementSync, ...args) {
+            const rows = all.apply(this, args);
+            rows.forEach(observe);
+            return rows;
+        });
+        const single = vi.spyOn(statements, "get").mockImplementation(function (this: StatementSync, ...args) {
+            const row = get.apply(this, args);
+            if (row) observe(row);
+            return row;
+        });
+        function* observed(rows: ReturnType<typeof iterate>) {
+            for (const row of rows) {
+                observe(row);
+                yield row;
+            }
+            return undefined;
+        }
+        const iterator = vi.spyOn(statements, "iterate").mockImplementation(function (this: StatementSync, ...args) {
+            return observed(iterate.apply(this, args));
         });
         try {
-            const s = budgetedChats(1024);
-            s.seed("a", [{ id: "k", message: [m("m1", "x".repeat(2048)), m("m2", "tail")] }]);
-            messageRows = 0;
             const first = await s.read({ refs: [zeroRef], chatCollections: ["a"], continue: true });
             expect(first.unanswered).toEqual({
                 refs: [],
@@ -944,15 +936,15 @@ describe("chat read budgets", () => {
                 chatCollections: ["a"],
                 chatSummaryCollections: [],
             });
-            expect(messageRows).toBe(0);
+            expect(first.chatCollections).toEqual([]);
+            expect(reads).toEqual([]);
             const next = await s.read({ ...first.unanswered, continue: true });
-            expect(next.chatCollections?.[0].chats[0].data.message).toEqual([
-                m("m1", "x".repeat(2048)),
-                m("m2", "tail"),
-            ]);
-            expect(messageRows).toBe(2);
+            expect(next.chatCollections?.[0].chats[0].data.message).toEqual(message);
+            expect(reads.sort()).toEqual(["m1", "m2"]);
         } finally {
-            spy.mockRestore();
+            many.mockRestore();
+            single.mockRestore();
+            iterator.mockRestore();
         }
     });
 
