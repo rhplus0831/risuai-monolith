@@ -265,6 +265,8 @@ describe("Structured Memory projections in the chat mirror", () => {
     it("silently keeps intact and older projections, but refuses plugin edits with one toast per chat while applying the other fields", async () => {
         const { chat, ref, projection, install, toast, commit, server } = await projectedBoot();
         const baseline = chat.captureChatBaseline(ref)!;
+        const invalid = { ...baseline.chat, name: 42, hypaV3Data: plainMemory("Refused with the rest of the chat") };
+        expect(() => chat.applyChatResult(baseline, invalid as never)).toThrow(/chat.name/);
         chat.applyChatResult(baseline, clone(baseline.chat));
         expect(chat.hasChatWork()).toBe(false);
         expect(console.warn).not.toHaveBeenCalled();

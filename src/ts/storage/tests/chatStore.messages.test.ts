@@ -30,6 +30,13 @@ vi.mock("../../alert", async () => (await import("src/ts/tests/alertMock")).crea
 
 setupChatStoreTests(serverHolder);
 
+/** Exercise legacy rename receipts by sending an invalid final id only on the detached wire copy. */
+function applyWithRename(chat: ChatModule, server: StoreBackedServer, work: Parameters<ChatModule["chatWorkBody"]>[0]) {
+    const group = JSON.parse(chat.chatWorkBody(work).chats[0]);
+    group.ops[0].chat.message.at(-1).chatId = "bad\tid";
+    return server.store.applyChanges({ chats: [group] });
+}
+
 describe("streaming message identity", () => {
     it("locks the generating message in its own chat only, not its copy in a branched chat that kept the message ids", async () => {
         const { chat, ref } = await boot();
@@ -340,7 +347,7 @@ describe("field patches and entry removals", () => {
     });
 
     it("goes out in the unload request, and a patch queued behind a create follows the server's rename of its message id", async () => {
-        const { server, chat, ref, take, apply, ack, commit } = await boot();
+        const { server, chat, ref, take, ack, commit } = await boot();
         chat.patchMessage(ref, "a", { disabled: true });
         const [request] = chat.unloadPendingChatWork(LIMIT);
         expect(request.work.groups[0].ops).toEqual([{ op: "patchMessage", id: "a", set: { disabled: true } }]);
@@ -351,12 +358,12 @@ describe("field patches and entry removals", () => {
 
         // The create is in flight when the patch is queued; the server renames the message.
         const refN = { chaId: "c", chatId: "n" };
-        chat.createChat("c", { id: "n", name: "N", note: "", localLore: [], message: [m("bad\tid", "old")] } as any);
+        chat.createChat("c", { id: "n", name: "N", note: "", localLore: [], message: [m("optimistic", "old")] } as any);
         const create = take();
-        chat.patchMessage(refN, "bad\tid", { disabled: true });
-        ack(create, apply(create));
+        chat.patchMessage(refN, "optimistic", { disabled: true });
+        ack(create, applyWithRename(chat, server, create));
         const serverId = server.chat("c", "n")!.data.message[0].chatId as string;
-        expect(serverId).not.toBe("bad\tid");
+        expect(serverId).not.toBe("optimistic");
         expect(chat.findChat(refN)!.message[0]).toEqual({ ...m(serverId, "old"), disabled: true });
         const { work } = commit();
         expect(work.groups[0].ops).toEqual([{ op: "patchMessage", id: serverId, set: { disabled: true } }]);
@@ -962,23 +969,23 @@ describe("message positions", () => {
     it.each(["create", "replace"] as const)(
         "rebuilds once when a server %s acknowledgment adopts a renamed message id",
         async (op) => {
-            const { chat, ref, take, apply, ack, server } = await boot();
+            const { chat, ref, take, ack, server } = await boot();
             const target = op === "create" ? { chaId: "c", chatId: "new-chat" } : ref;
             const data = {
                 id: target.chatId,
                 name: "Renamed",
                 note: "",
                 localLore: [],
-                message: [m("stable", "Stable"), m("bad\tid", "Renamed row", "char")],
+                message: [m("stable", "Stable"), m("optimistic", "Renamed row", "char")],
             };
             if (op === "create") chat.createChat("c", data);
             else chat.replaceChat(target, data);
             const work = take();
-            const result = apply(work);
+            const result = applyWithRename(chat, server, work);
             const renamed = server.chat("c", target.chatId)!.data.message[1].chatId!;
-            expect(renamed).not.toBe("bad\tid");
+            expect(renamed).not.toBe("optimistic");
             expect(chat.messagePositionOf(target, "stable")).toBe(0);
-            expect(chat.heldMessageById(target, "bad\tid")!.data).toBe("Renamed row");
+            expect(chat.heldMessageById(target, "optimistic")!.data).toBe("Renamed row");
             const before = chat.messagePositionStats();
             ack(work, result);
             // This unchanged id must also see the structural invalidation.
@@ -991,7 +998,7 @@ describe("message positions", () => {
             expect(since(chat, edited).builds).toBe(0);
             expect(chat.heldMessageById(target, renamed)!.data).toBe("Edited under adopted id");
             expect(since(chat, before).builds).toBe(1);
-            expect(chat.messagePositionOf(target, "bad\tid")).toBe(-1);
+            expect(chat.messagePositionOf(target, "optimistic")).toBe(-1);
         },
     );
 });

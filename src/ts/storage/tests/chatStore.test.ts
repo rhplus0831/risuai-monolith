@@ -1072,6 +1072,75 @@ describe("membership and selection", () => {
         expect(chat.hasChatWork()).toBe(false);
     });
 
+    it("checks a whole plugin result before changing messages or queuing metadata", async () => {
+        const { chat, ref, server, commit } = await boot();
+        chat.setMessageText(ref, "a", "My unsaved edit");
+        const baseline = chat.captureChatBaseline(ref);
+        const invalid = [
+            { name: 7 },
+            { note: [] },
+            { localLore: {} },
+            { fmIndex: "0" },
+            { firstMessageDisabled: 1 },
+            { characterVersionId: "." },
+            { loreOverrides: [{ entry: { id: "k" } }] },
+            { toolCalls: { t: { call: { id: "t", name: "test" }, response: [{}] } } },
+            { memos: { m: {} } },
+            { oocLog: { q: null } },
+            { oocSegment: [] },
+            { oocToggles: { a: 1 } },
+        ];
+        for (const fields of invalid) {
+            const result = { ...baseline.chat, ...fields, message: [m("d", "Only the plugin's message")] } as never;
+            expect(() => chat.applyChatResult(baseline, result), JSON.stringify(fields)).toThrow(/chat\./);
+            expect(() =>
+                chat.reconcileCharacterChats("c", [{ ...baseline.chat, ...fields, id: "new" } as never]),
+            ).toThrow(/chat\./);
+        }
+        expect(chat.findChat(ref)).toEqual(baseline.chat);
+        expect(chat.chatCount("c")).toBe(1);
+        expect(commit().work.groups[0].ops).toEqual([expectedTextEdit("a", "A", "My unsaved edit")]);
+        expect(server.texts("c", "k")).toEqual(["My unsaved edit", "B", "C"]);
+    });
+
+    it("refuses invalid roles and candidate fields before inserting any messages", async () => {
+        const { chat, ref } = await boot();
+        const baseline = chat.captureChatBaseline(ref);
+        for (const fields of [
+            { role: "assistant" },
+            { candidates: [] },
+            { selected: 0 },
+            { scriptstateCheckpoint: {} },
+        ]) {
+            const message = [m("new", "valid"), { ...m("other", "invalid"), ...fields }];
+            const result = { ...baseline.chat, message };
+            expect(() => chat.validateChatInput(result)).toThrow(/message\./);
+            expect(() => chat.appendMessage(ref, message)).toThrow(/message\./);
+            expect(() => chat.applyChatResult(baseline, result)).toThrow(/message\./);
+            expect(() => chat.replaceChat(ref, result)).toThrow(/message\./);
+        }
+        const edited = clone(baseline.chat);
+        edited.message[0].data = "first edit";
+        edited.message[1].selected = 2;
+        expect(() => chat.applyChatResult(baseline, edited)).toThrow(/message.selected/);
+        expect(chat.findChat(ref)).toEqual(baseline.chat);
+        expect(chat.hasChatWork()).toBe(false);
+    });
+
+    it("rekeys invalid resource ids before optimistic writes and keeps those ids on the server", async () => {
+        const { chat, server, ref, commit } = await boot();
+        const input = { ...chat.findChat(ref)!, id: ".", message: [m("..", "one"), m("valid/id", "two")] };
+        const created = chat.createChat("c", input);
+        const [appended] = chat.appendMessage(ref, m("bad\nid", "three"));
+        expect(created.id).not.toBe(input.id);
+        expect(created.message[0].chatId).not.toBe("..");
+        expect(created.message[1].chatId).toBe("valid/id");
+        expect(appended).not.toBe("bad\nid");
+        commit();
+        expect(server.chat("c", created.id!)!.data.message).toEqual(created.message);
+        expect(server.chat("c", "k")!.data.message.at(-1)?.chatId).toBe(appended);
+    });
+
     it("refuses malformed memos during input validation", async () => {
         const { chat } = await boot();
         expect(() =>

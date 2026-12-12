@@ -59,8 +59,10 @@ Only sequences crossing a module, process, or tab; one inside `chatStore.svelte.
   stored entry it omits. The journal stores the whole-value op (`journalForm`). An unanswered compact resend is
   journaled as refused work for explicit recovery, since an unconditional replay could overwrite text or bring back lore
   another writer removed.
-- The comments on `prepareMessages` and `validateChatInput` define tab and server validation parity. Follow
-  [import results](characters-modules.md#import-results) before adding an import writer.
+- `validateChatInput` checks every imported chat before writes. `prepareMessages` assigns missing, invalid and duplicate
+  ids. Whole-chat writers share [metadata checks](chat-metadata.md#files) with the server. `applyChatResult` validates
+  the changes left after conflict resolution before editing the mirror. See
+  [import results](characters-modules.md#import-results).
 
 ### By-id ops
 

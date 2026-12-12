@@ -291,20 +291,22 @@ describe("boot and mixed batches", () => {
         }
     });
 
-    it("renames a message id the server refuses and redirects the edit queued meanwhile", async () => {
+    it("repairs an invalid id before the create and keeps the edit queued meanwhile", async () => {
         const { fake, sync, chat } = await boot();
         const ref = { chaId: "c", chatId: "n" };
         fake.holdNextBatch = true;
-        chat.createChat("c", { id: "n", name: "N", message: [m("bad\tid", "old")] } as any);
+        const created = chat.createChat("c", { id: "n", name: "N", message: [m("bad\tid", "old")] } as any);
+        const id = created.message[0].chatId!;
+        expect(id).not.toBe("bad\tid");
         const first = sync.flushResources();
         await vi.waitFor(() => expect(fake.releaseBatch).not.toBeNull());
-        chat.setMessageText(ref, "bad\tid", "edited during the create");
+        chat.setMessageText(ref, id, "edited during the create");
         fake.releaseBatch!();
         await first;
         const serverId = fake.chat("c", "n")!.data.message[0].chatId as string;
-        expect(serverId).not.toBe("bad\tid");
+        expect(serverId).toBe(id);
         expect(chat.findChat(ref)!.message[0].chatId).toBe(serverId);
-        // The redirected edit goes out in the next cycle: the save debounce after the batch.
+        // The edit goes out in the next cycle: the save debounce after the batch.
         await vi.advanceTimersByTimeAsync(SAVE_DEBOUNCE_MS);
         expect(fake.texts("c", "n")).toEqual(["edited during the create"]);
     });

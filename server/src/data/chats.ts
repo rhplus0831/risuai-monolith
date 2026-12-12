@@ -1,10 +1,14 @@
 import { normalizeCandidateFields } from "../../../shared/rerollCandidates.ts";
 import { randomUUID } from "node:crypto";
-import { CHAT_META_FORBIDDEN_KEYS, MAX_TOOL_CALL_RECORD_BYTES } from "../../../shared/chats.ts";
-import { chatMemosError, normalizeLegacyChatMemos } from "../../../shared/chatMemos.ts";
-import { isToolContentEntry } from "../../../shared/llm/validate.ts";
+import { CHAT_META_FORBIDDEN_KEYS } from "../../../shared/chats.ts";
+import { normalizeLegacyChatMemos } from "../../../shared/chatMemos.ts";
+import {
+    chatMetaError,
+    loreOverridesError,
+    toolCallRecordError,
+    toolCallsError,
+} from "../../../shared/chatValidation.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
-import { oocLogError, oocSegmentError, oocTogglesError } from "../../../shared/ooc.ts";
 import { dropInvalidTranslation, isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
 import { isValidResourceId, ResourceValidationError } from "./resourceStore.ts";
 
@@ -52,63 +56,19 @@ export function normalizeChatMeta(
     meta.name ??= "";
     meta.note ??= "";
     meta.localLore ??= [];
-    if (typeof meta.name !== "string" || typeof meta.note !== "string") {
-        throw new ResourceValidationError("chat.name and chat.note must be strings");
-    }
-    if (!Array.isArray(meta.localLore)) {
-        throw new ResourceValidationError("chat.localLore must be an array");
-    }
-    if (meta.loreOverrides !== undefined) {
-        assertLoreOverrides(meta.loreOverrides);
-        meta.loreOverrides = firstOverridePerId(meta.loreOverrides);
-    }
     // The greeting the chat starts from (-1: the first message). The client gives a chat it creates its
     // character's `firstMsgIndex` (`prepareChatInput`); a chat written without one starts from the first
     // message, as a selection's formatter gave it before characters were normalized by the shared
     // `normalizeCharacter`.
     meta.fmIndex ??= -1;
-    if (typeof meta.fmIndex !== "number") {
-        throw new ResourceValidationError("chat.fmIndex must be a number");
-    }
-    if (meta.firstMessageDisabled !== undefined && typeof meta.firstMessageDisabled !== "boolean") {
-        throw new ResourceValidationError("chat.firstMessageDisabled must be a boolean");
-    }
-    // A pin names a `characterVersions` record by id; a write does not check that the owner lists it.
-    if (meta.characterVersionId !== undefined && !isValidResourceId(meta.characterVersionId)) {
-        throw new ResourceValidationError("chat.characterVersionId must be a resource id");
-    }
-    if (meta.toolCalls !== undefined) {
-        assertToolCalls(meta.toolCalls);
-    }
     if (recoverMemos && meta.memos !== undefined) {
         const memos = normalizeLegacyChatMemos(meta.memos);
         if (memos === undefined) delete meta.memos;
         else meta.memos = memos;
     }
-    if (checkMemos && meta.memos !== undefined) {
-        const error = chatMemosError(meta.memos);
-        if (error !== null) {
-            throw new ResourceValidationError(error);
-        }
-    }
-    if (meta.oocLog !== undefined) {
-        const error = oocLogError(meta.oocLog);
-        if (error !== null) {
-            throw new ResourceValidationError(error);
-        }
-    }
-    if (meta.oocSegment !== undefined) {
-        const error = oocSegmentError(meta.oocSegment);
-        if (error !== null) {
-            throw new ResourceValidationError(error);
-        }
-    }
-    if (meta.oocToggles !== undefined) {
-        const error = oocTogglesError(meta.oocToggles);
-        if (error !== null) {
-            throw new ResourceValidationError(error);
-        }
-    }
+    const error = chatMetaError(meta, checkMemos);
+    if (error !== null) throw new ResourceValidationError(error);
+    if (Array.isArray(meta.loreOverrides)) meta.loreOverrides = firstOverridePerId(meta.loreOverrides);
     // Last, after the defaults: the copy above drops `id`, so a chat normalized again keeps its key
     // order and stored string.
     meta.id = id;
@@ -120,54 +80,20 @@ export function normalizeChatMeta(
  * its own call id (the request adapters read these fields without checking them).
  */
 export function assertToolCalls(value: unknown): void {
-    if (!isPlainObject(value)) {
-        throw new ResourceValidationError("chat.toolCalls must be an object");
-    }
-    for (const id of Object.keys(value)) {
-        assertToolCallRecord(id, value[id]);
-    }
+    const error = toolCallsError(value);
+    if (error !== null) throw new ResourceValidationError(error);
 }
 
 /** `chat.loreOverrides`: full lore copies linked to their owner's entries by non-empty ids. */
 export function assertLoreOverrides(value: unknown): asserts value is { entry: { id: string }; off: boolean }[] {
-    if (!Array.isArray(value)) {
-        throw new ResourceValidationError("chat.loreOverrides must be an array");
-    }
-    for (const override of value) {
-        if (
-            !isPlainObject(override) ||
-            !isPlainObject(override.entry) ||
-            typeof override.entry.id !== "string" ||
-            override.entry.id.length === 0 ||
-            typeof override.off !== "boolean"
-        ) {
-            throw new ResourceValidationError(
-                "chat.loreOverrides must be an array of { entry: { id: non-empty string }, off: boolean }",
-            );
-        }
-    }
+    const error = loreOverridesError(value);
+    if (error !== null) throw new ResourceValidationError(error);
 }
 
 /** One entry of `chat.toolCalls`, and its size (`MAX_TOOL_CALL_RECORD_BYTES`). */
 export function assertToolCallRecord(id: string, record: unknown): void {
-    const call = isPlainObject(record) ? record.call : undefined;
-    if (
-        !isPlainObject(record) ||
-        !isPlainObject(call) ||
-        call.id !== id ||
-        id === "" ||
-        typeof call.name !== "string" ||
-        !Array.isArray(record.response) ||
-        // Validate remembered MCP content. `call.arg` is whatever the provider sent.
-        !record.response.every(isToolContentEntry)
-    ) {
-        throw new ResourceValidationError(
-            "chat.toolCalls entries must be { call: { id, name, arg }, response: [tool content] }",
-        );
-    }
-    if (Buffer.byteLength(JSON.stringify(record), "utf8") > MAX_TOOL_CALL_RECORD_BYTES) {
-        throw new ResourceValidationError(`a chat.toolCalls entry must be at most ${MAX_TOOL_CALL_RECORD_BYTES} bytes`);
-    }
+    const error = toolCallRecordError(id, record);
+    if (error !== null) throw new ResourceValidationError(error);
 }
 
 /** Checks a `meta` op's field names: no identity, messages, or streaming flags. */

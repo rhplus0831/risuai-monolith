@@ -21,6 +21,8 @@ Each module's rules are in its doc comments; an entry names the path and what to
 - `src/ts/storage/chatSettingsCopy.ts`: `SETTINGS_COPY_CHAT_FIELDS`.
 - `src/ts/toggles/chatToggles.svelte.ts`: `setChatToggle`, `initialChatToggles`, `importedChatTogglePreset`.
   `src/ts/toggles/togglePresets.svelte.ts`: see [Chat toggles](#chat-toggles).
+- In `shared/chatValidation.ts`, `chatMetaError` checks metadata for chat imports, whole-chat writes and the server's
+  `normalizeChatMeta`.
 - `shared/chatMemos.ts`: `chatMemosError`, `MAX_CHAT_MEMOS`, `normalizeLegacyChatMemos`. `shared/rerollCandidates.ts`:
   the stored candidate fields.
 
@@ -42,9 +44,9 @@ Each module's rules are in its doc comments; an entry names the path and what to
 - Checkpoint loads keep the current values of custom metadata keys outside `CHECKPOINT_CHAT_FIELDS`.
 - Memory preferences and `memoryTrimAck` appear in [chat summaries](chat-store.md#summaries-and-refresh).
   [Memory state](memory.md#state) covers inheritance and upstream export.
-- Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` validates with `assertLoreOverrides` and
-  keeps the first override per entry id, matching the merge. Upstream import drops a refused value and keeps the chat.
-  The transform cache key includes the list.
+- Readers default absent `loreOverrides` to an empty list. `normalizeChatMeta` checks `loreOverridesError` and keeps the
+  first override per entry id, matching the merge. Upstream import drops a refused value and keeps the chat. The
+  transform cache key includes the list.
 - `draftHookId` uses `draftHookOf` in `shared/inputHooks.ts`, so deleting a hook sweeps no chat. A fresh chat has no
   hook. Copies, branches, and chat imports carry the id.
 - `Chat.loreBudgetWarnOff` is an optional boolean. The meter and send stop honor `true`, and the UI unsets it to restore
@@ -115,8 +117,8 @@ Each module's rules are in its doc comments; an entry names the path and what to
 - `parseContextReport` defines which stored reports a reader accepts. For report fields and budgeting see the
   [chat pipeline](chat-pipeline.md#context-report) and [Structured Memory](structured-memory/README.md).
 - `candidates`, `selected`, `candidatesRevision`, `scriptstateCheckpoint` (`shared/rerollCandidates.ts`): a reply's
-  alternatives, its own fields the selected one's. Op writes refuse a bad field; imports and reads drop it. The store
-  owns `candidatesRevision`; an append clears other checkpoints.
+  alternatives, its own fields the selected one's. Chat file imports in the tab and op writes refuse a bad field.
+  Non-strict server reads and imports drop it. The store owns `candidatesRevision`. An append clears other checkpoints.
 
 ## Coupling
 

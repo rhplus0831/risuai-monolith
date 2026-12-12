@@ -659,7 +659,10 @@
       "match": "src/ts/storage/{chatBinding.svelte.ts,chatBindingPick.ts,chatSettingsCopy.{ts,test.ts},tests/chatBinding*.test.ts}",
       "guide": "chat-metadata"
     },
-    { "match": "shared/{chatBinding.ts,tests/chatBinding.test.ts,chatMemos.{ts,test.ts}}", "guide": "chat-metadata" },
+    {
+      "match": "shared/{chatBinding.ts,tests/chatBinding.test.ts,chatMemos.{ts,test.ts},chatValidation.ts}",
+      "guide": "chat-metadata"
+    },
     { "match": "src/ts/chatLoadPages.ts", "guide": "persistence" },
     {
       "match": "{shared/{characterVersions.ts,tests/characterVersions.test.ts},src/ts/storage/{characterVersions.svelte.ts,tests/characterVersions.test.ts}}",

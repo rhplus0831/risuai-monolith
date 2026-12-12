@@ -340,7 +340,11 @@ describe("importChat writes the character selected when the dialog opened", () =
         expect(record("characters", beta).chatFolders).toBeUndefined();
     });
 
-    it("refuses an entire risuAllChats v2 import before writing folders or chats when its second chat is invalid", async () => {
+    it.each([
+        [{ message: [{ role: "user", data: 42 }] }, "message.data must be a string"],
+        [{ message: [{ role: "assistant", data: "two" }] }, "message.role must be user or char"],
+        [{ fmIndex: "0" }, "chat.fmIndex must be a number"],
+    ] as const)("refuses an invalid second chat before writing v2 folders or chats (%s)", async (fields, error) => {
         const { run, alpha, chatsOf, character, sync, serverText } = await boot();
         const chatsBefore = chatsOf(alpha);
         const foldersBefore = plain(character(alpha).chatFolders);
@@ -353,11 +357,11 @@ describe("importChat writes the character selected when the dialog opened", () =
                 folders: [folder("new-folder", "New folder")],
                 data: [
                     { ...chatV2("Valid after dropping memos", "new-folder", "one"), memos: null },
-                    { ...chatV2("Invalid", "new-folder", "two"), message: [{ role: "user", data: 42 }] },
+                    { ...chatV2("Invalid", "new-folder", "two"), ...fields },
                 ],
             }),
         });
-        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(new Error("message.data must be a string"));
+        expect(alerts.error).toHaveBeenCalledExactlyOnceWith(new Error(error));
         expect(alerts.normal).not.toHaveBeenCalled();
         expect(chatsOf(alpha)).toEqual(chatsBefore);
         expect(plain(character(alpha).chatFolders)).toEqual(foldersBefore);

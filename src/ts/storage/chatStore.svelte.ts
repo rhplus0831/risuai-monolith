@@ -30,11 +30,10 @@ import type {
     MessageAnchor,
 } from "../../../shared/chats.ts";
 import { CHAT_META_FORBIDDEN_KEYS, CHAT_META_MERGE_KEYS, formatChatMessagePreview } from "../../../shared/chats.ts";
-import { chatMemosError } from "../../../shared/chatMemos.ts";
+import { chatMetaError } from "../../../shared/chatValidation.ts";
 import type { ChatStreaming, ChatStreamingSnapshot } from "../../../shared/events.ts";
 import type { GenerationChatPatchEvent, GenerationChunkEvent, StreamingMessage } from "../../../shared/jobs.ts";
 import { readChatBindingIds, type ChatBindingFields } from "../../../shared/chatBinding.ts";
-import { oocLogError, oocSegmentError, oocTogglesError } from "../../../shared/ooc.ts";
 import {
     type ChangeSet,
     type ChatDeltaBody,
@@ -47,6 +46,7 @@ import {
     type ChatWindowReadResult,
     type ResourceReadRefsResult,
     compareRevision,
+    isValidResourceId,
     parseRevisionToken,
 } from "../../../shared/resources.ts";
 import { firstOverridePerId } from "../../../shared/lore/overrides.ts";
@@ -65,7 +65,7 @@ import {
     chatTranslationSummary,
     type ChatTranslationFields,
 } from "../../../shared/translation/chatSettings.ts";
-import { selectCandidateChange } from "../../../shared/rerollCandidates.ts";
+import { normalizeCandidateFields, selectCandidateChange } from "../../../shared/rerollCandidates.ts";
 import { textHash } from "../../../shared/textHash.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { dropInvalidTranslation, isMessageTranslation } from "../../../shared/translation/messageTranslation.ts";
@@ -1212,10 +1212,6 @@ function notifyWork() {
     workListener?.();
 }
 
-function isValidId(value: unknown): value is string {
-    return typeof value === "string" && value.length > 0 && value.length <= 512;
-}
-
 /** A detached deep copy; a read-only input comes back mutable (pass `T` explicitly then). */
 function clone<T>(value: T | DeepReadonly<T>): T {
     return value === undefined ? (value as T) : (JSON.parse(JSON.stringify(value)) as T);
@@ -2059,42 +2055,54 @@ function sendChat(chat: Chat): Chat {
     return withoutProjection(projectChat(chat));
 }
 
-/**
- * Checks a chat's message data, memos, and OOC fields without changing them; imports validate every chat
- * before any write. The memo and OOC checks are the server's (`normalizeChatMeta`), which would refuse
- * the chat's save only after the tab held it; the OOC panel reads the OOC fields' shape without checking.
- */
-export function validateChatInput(
-    chat: DeepReadonly<Pick<Chat, "message" | "memos" | "oocLog" | "oocSegment" | "oocToggles">>,
-) {
-    for (const message of chat.message ?? []) {
-        if (typeof message.data !== "string") {
-            throw new Error("message.data must be a string");
-        }
-    }
-    const error =
-        (chat.memos !== undefined ? chatMemosError(chat.memos) : null) ??
-        (chat.oocLog !== undefined ? oocLogError(chat.oocLog) : null) ??
-        (chat.oocSegment !== undefined ? oocSegmentError(chat.oocSegment) : null) ??
-        (chat.oocToggles !== undefined ? oocTogglesError(chat.oocToggles) : null);
-    if (error !== null) {
-        throw new Error(error);
+function validateChatMeta(meta: unknown, checkMemos = true) {
+    const error = chatMetaError(meta, checkMemos);
+    if (error !== null) throw new Error(error);
+}
+
+/** Candidate fields are optional. Skip the serialized size check for ordinary messages. */
+function validateMessageInput(message: unknown) {
+    if (!isPlainRecord(message)) throw new Error("message must be an object");
+    if (message.role !== "user" && message.role !== "char") throw new Error("message.role must be user or char");
+    if (typeof message.data !== "string") throw new Error("message.data must be a string");
+    if (
+        message.candidates !== undefined ||
+        message.selected !== undefined ||
+        message.candidatesRevision !== undefined ||
+        message.scriptstateCheckpoint !== undefined
+    ) {
+        normalizeCandidateFields(message, (field) => {
+            throw new Error(`message.${field} is malformed or exceeds its size limit`);
+        });
     }
 }
 
+/** Imports check every chat before adding folders or chats. Repairable ids and translations stay untouched here. */
+export function validateChatInput(chat: DeepReadonly<Partial<Chat>>) {
+    validateChatMeta(chat);
+    const messages = chat.message ?? [];
+    if (!Array.isArray(messages)) throw new Error("chat.message must be an array");
+    for (const message of messages) validateMessageInput(message);
+}
+
 /**
- * Prepares messages the module takes in (owned copies) as the server's `normalizeMessage` stores
- * them: a non-string `data` is refused before any message changes, a missing or duplicate id is
- * assigned, and a `translation` that is not a `MessageTranslation` is dropped
- * (`dropInvalidTranslation`), so the mirror holds what the server holds.
+ * Checks incoming rows and prepares their owned copies as the server stores them. Missing, invalid
+ * or duplicate ids get fresh ones and invalid translations are dropped. A hook's existing rows are
+ * checked with their patches, since a removed row or a conflicting field can be skipped.
  */
-function prepareMessages(messages: Message[], taken: Set<string>, existing?: ReadonlyMap<string, number>) {
-    validateChatInput({ message: messages });
+function prepareMessages(
+    messages: Message[],
+    existing?: ReadonlyMap<string, number>,
+    baseline?: ReadonlyMap<string, Message>,
+) {
+    if (!Array.isArray(messages)) throw new Error("chat.message must be an array");
+    const taken = new Set<string>();
     for (const message of messages) {
+        const id = message?.chatId;
+        const assign = !isValidResourceId(id) || taken.has(id) || existing?.has(id);
+        if (assign || !baseline?.has(id)) validateMessageInput(message);
         dropInvalidTranslation(message);
-        if (!isValidId(message.chatId) || taken.has(message.chatId) || existing?.has(message.chatId)) {
-            message.chatId = uuidv4();
-        }
+        if (assign) message.chatId = uuidv4();
         taken.add(message.chatId);
     }
 }
@@ -4332,13 +4340,14 @@ export function createChat(
     const ids = memberIds(chaId);
     const chat = clone<Chat>(input);
     prepareChatInput(chat, character);
+    validateChatMeta(chat);
     delete chat.isStreaming;
     delete chat.activeStreamingDisplayOptimizationMode;
-    if (!isValidId(chat.id) || ids.includes(chat.id) || heldChat({ chaId, chatId: chat.id }) !== undefined) {
+    if (!isValidResourceId(chat.id) || ids.includes(chat.id) || heldChat({ chaId, chatId: chat.id }) !== undefined) {
         chat.id = uuidv4();
     }
     chat.message ??= [];
-    prepareMessages(chat.message, new Set());
+    prepareMessages(chat.message);
     const key = keyOf(chaId, chat.id);
     const ref = { chaId, chatId: chat.id };
     planChatRefusalRelease(ref, chat);
@@ -4581,7 +4590,7 @@ export function appendMessage(
     const messages = clone<Message[]>(Array.isArray(input) ? input : [input as DeepReadonly<Message>]);
     const key = keyOf(ref.chaId, ref.chatId);
     const index = messagePositions.get(key) ?? buildMessagePositions(key, chat);
-    prepareMessages(messages, new Set(), index.positions);
+    prepareMessages(messages, index.positions);
     const anchor = ownAnchor(options.anchor ?? { end: true });
     let position: number;
     if ("start" in anchor) {
@@ -5126,11 +5135,12 @@ function keepsHeldHypaV3Data(
     baseline: unknown,
     modeAfter: unknown,
     source: "write" | "recovery" = "write",
+    notify = noticeRefusedProjection,
 ): boolean {
     const differs = () => JSON.stringify(incoming) !== JSON.stringify(baseline);
     if (isSealedHypaV3Data(incoming)) {
         if (source === "write" && !sealedHypaV3DataIntact(incoming) && differs()) {
-            noticeRefusedProjection(key);
+            notify(key);
         }
         return true;
     }
@@ -5149,7 +5159,7 @@ function keepsHeldHypaV3Data(
         return false;
     }
     if (source === "write" && differs()) {
-        noticeRefusedProjection(key);
+        notify(key);
     }
     return true;
 }
@@ -5164,8 +5174,9 @@ function settleHypaV3Data(
     held: Chat | undefined,
     modeAfter: unknown,
     baseline = held,
+    notify = noticeRefusedProjection,
 ): boolean {
-    if (!keepsHeldHypaV3Data(key, chat.hypaV3Data, held, baseline?.hypaV3Data, modeAfter)) {
+    if (!keepsHeldHypaV3Data(key, chat.hypaV3Data, held, baseline?.hypaV3Data, modeAfter, "write", notify)) {
         return false;
     }
     if (held?.hypaV3Data === undefined) {
@@ -5563,8 +5574,10 @@ export function replaceChat(ref: ChatRef, input: DeepReadonly<Chat>) {
     const chat = clone<Chat>(input);
     chat.id = ref.chatId;
     prepareChatInput(chat, character);
+    // A legacy memo map may stay as stored. The server checks it only on a change.
+    validateChatMeta(chat, !isEqual(chat.memos, heldChat(ref)?.memos));
     chat.message ??= [];
-    prepareMessages(chat.message, new Set());
+    prepareMessages(chat.message);
     delete chat.isStreaming;
     delete chat.activeStreamingDisplayOptimizationMode;
     planChatRefusalRelease(ref);
@@ -5675,7 +5688,7 @@ export function applyChatResult(
     const baseMessages = new Map(baseline.chat.message.map((message) => [message.chatId!, message]));
     const currentMessages = new Map(current.message.map((message) => [message.chatId!, message]));
     const currentIds = new Set(currentMessages.keys());
-    prepareMessages(next.message, new Set());
+    prepareMessages(next.message, undefined, baseMessages);
     for (const message of next.message) {
         // A new message may not reuse an id the chat already has.
         if (!baseMessages.has(message.chatId!) && currentIds.has(message.chatId!)) {
@@ -5733,11 +5746,13 @@ export function applyChatResult(
         }
         const patch = prepareMessagePatch(Object.fromEntries(set), unset);
         if (patch) {
+            const updated = { ...currentMessages.get(id), ...patch.set };
+            for (const key of patch.unset) delete updated[key];
+            validateMessageInput(updated);
             patches.push({ id, patch });
         }
     }
 
-    // After every refusal of the whole result, so the notice speaks of a write that goes on.
     const replaces =
         reordered &&
         conflicts.length === 0 &&
@@ -5747,7 +5762,18 @@ export function applyChatResult(
         replaces || JSON.stringify(next.memoryMode) !== JSON.stringify(baseline.chat.memoryMode)
             ? next.memoryMode
             : current.memoryMode;
-    const heldHypaV3Data = settleHypaV3Data(keyOf(ref.chaId, ref.chatId), next, current, modeAfter, baseline.chat);
+    // A field refusal is worth a notice only if the rest of the write passes validation.
+    let refusedProjection: string | undefined;
+    const heldHypaV3Data = settleHypaV3Data(
+        keyOf(ref.chaId, ref.chatId),
+        next,
+        current,
+        modeAfter,
+        baseline.chat,
+        (key) => {
+            refusedProjection = key;
+        },
+    );
 
     if (reordered) {
         if (replaces) {
@@ -5760,37 +5786,13 @@ export function applyChatResult(
                 }
             }
             replaceChat(ref, next);
+            if (refusedProjection) noticeRefusedProjection(refusedProjection);
             return { applied: true, conflicts };
         }
         if (policy?.strict) conflict("message.order");
         console.warn(
             "[Chat] A script reordered messages of a chat that changed meanwhile; the order change is dropped",
         );
-    }
-
-    if (removed.length > 0) {
-        // One op for all of them (checked per message above), so removing several keeps needing
-        // the current revision.
-        applyRemoval(ref, current, removed);
-        for (const id of removed) currentIds.delete(id);
-    }
-    for (const { id, patch } of patches) {
-        const index = indexOfMessage(ref, current, id);
-        if (index !== -1) {
-            applyMessagePatch(ref, current, index, id, patch);
-        }
-    }
-    let previous: string | null = null;
-    for (const message of next.message) {
-        const id = message.chatId!;
-        if (!baseMessages.has(id)) {
-            const anchor: MessageAnchor =
-                previous === null ? { start: true } : currentIds.has(previous) ? { after: previous } : { end: true };
-            for (const added of appendMessage(ref, message, { anchor })) currentIds.add(added);
-        }
-        if (currentIds.has(id)) {
-            previous = id;
-        }
     }
 
     const set: Record<string, unknown> = {};
@@ -5850,12 +5852,52 @@ export function applyChatResult(
             unset.push(key);
         }
     }
+    // Validate the intended fields after conflict resolution and before changing any messages.
+    // The resulting map matters for the OOC limit and for changes to legacy memo maps.
+    const fields = { ...set };
+    for (const { key, entries, removals } of merges) {
+        if (key === "oocLog" || key === "memos") {
+            if (!removals.length && !Object.keys(entries).length) continue;
+            const map = { ...current[key], ...entries };
+            for (const id of removals) delete map[id];
+            fields[key] = map;
+        } else {
+            fields[key] = entries;
+        }
+    }
+    validateChatMeta(fields);
+    if (removed.length > 0) {
+        // One op for all of them (checked per message above), so removing several keeps needing
+        // the current revision.
+        applyRemoval(ref, current, removed);
+        for (const id of removed) currentIds.delete(id);
+    }
+    for (const { id, patch } of patches) {
+        const index = indexOfMessage(ref, current, id);
+        if (index !== -1) {
+            applyMessagePatch(ref, current, index, id, patch);
+        }
+    }
+    let previous: string | null = null;
+    for (const message of next.message) {
+        const id = message.chatId!;
+        if (!baseMessages.has(id)) {
+            const anchor: MessageAnchor =
+                previous === null ? { start: true } : currentIds.has(previous) ? { after: previous } : { end: true };
+            for (const added of appendMessage(ref, message, { anchor })) currentIds.add(added);
+        }
+        if (currentIds.has(id)) {
+            previous = id;
+        }
+    }
+
     if (Object.keys(set).length > 0 || unset.length > 0) {
         setChatMeta(ref, set, unset);
     }
     for (const { key, entries, removals } of merges) {
         mergeChatMeta(ref, key, entries, removals);
     }
+    if (refusedProjection) noticeRefusedProjection(refusedProjection);
     return { applied: true, conflicts };
 }
 
@@ -5885,7 +5927,7 @@ export function reconcileCharacterChats(
     const chats = clone<Chat[]>(incoming).filter((chat) => chat && typeof chat === "object");
     const seen = new Set<string>();
     for (const chat of chats) {
-        if (!isValidId(chat.id) || seen.has(chat.id)) {
+        if (!isValidResourceId(chat.id) || seen.has(chat.id)) {
             chat.id = uuidv4();
         }
         seen.add(chat.id);
@@ -6507,12 +6549,13 @@ function prepareCharacterChats(chats: Chat[], character: { firstMsgIndex?: unkno
     const ids = new Set<string>();
     for (const chat of chats) {
         prepareChatInput(chat, character);
-        if (!isValidId(chat.id) || ids.has(chat.id)) {
+        validateChatMeta(chat);
+        if (!isValidResourceId(chat.id) || ids.has(chat.id)) {
             chat.id = uuidv4();
         }
         ids.add(chat.id);
         chat.message ??= [];
-        prepareMessages(chat.message, new Set());
+        prepareMessages(chat.message);
         delete chat.isStreaming;
         delete chat.activeStreamingDisplayOptimizationMode;
     }
@@ -6538,6 +6581,7 @@ function prepareCharacterChats(chats: Chat[], character: { firstMsgIndex?: unkno
  * saw, and every omitted chat the server kept, rejoin the list through a collection refresh.
  */
 export function installCharacterChats(chaId: string, chats: Chat[], character: { firstMsgIndex?: unknown }) {
+    const prepared = prepareCharacterChats(chats, character);
     const prefix = `${chaId}\u0000`;
     restoreParkedResends(chaId);
     const known = new Set(
@@ -6552,7 +6596,6 @@ export function installCharacterChats(chaId: string, chats: Chat[], character: {
         known.size > 0 || orderRevisions.has(chaId) || pendingOrders.has(chaId) || inflightOrders.has(chaId);
     renewLifetime(chaId);
     dropLoadState(chaId);
-    const prepared = prepareCharacterChats(chats, character);
     for (const chat of prepared) {
         // Only a chat the mirror holds whole is an existing one here: of any other, nothing says what
         // the field is, and a value this drops would be lost with the chat's `replace`.
@@ -6707,7 +6750,7 @@ export function normalizeNewCharacter(chaId: string, indexHint?: number) {
         dropMessagePositions(keyOf(chaId, chat.id!));
         prepareChatInput(chat, character);
         chat.message ??= [];
-        prepareMessages(chat.message, new Set());
+        prepareMessages(chat.message);
     }
     mutationToken += 1;
     syncSelection(chaId);
