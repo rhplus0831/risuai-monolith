@@ -359,6 +359,7 @@ export async function restoreCapture(
             return value;
         };
         const loreText: TextFields = { key: true, secondkey: true, comment: true, content: true };
+        const variables: TextFields = { "*": true };
         rewriteFields(chat, {
             name: true,
             note: true,
@@ -367,7 +368,11 @@ export async function restoreCapture(
             memos: { "*": { text: true } },
             localLore: loreText,
             loreOverrides: { entry: loreText },
-            scriptstate: { "*": true },
+            scriptstate: variables,
+            message: {
+                scriptstateCheckpoint: { before: variables, after: variables },
+                candidates: { scriptstateAfter: variables },
+            },
             bookmarkNames: { "*": true },
             GLGlobalVariables: { "*": true },
             oocToggles: { "*": true },
@@ -423,15 +428,18 @@ export async function restoreCapture(
                     source.hash = messageSourceHash(message, source.hash);
             }
         };
+        const entryText: TextFields = { label: true, text: true };
         const memoryText: Record<MemoryKind, TextFields> = {
             pages: {
                 title: true,
                 aliases: true,
                 // Headings also address sections from history and event state changes.
                 sections: { body: true },
+                entries: entryText,
                 relationships: { standing: true, target: { name: true, fallbackName: true } },
                 history: {
                     before: { body: true },
+                    entryBefore: entryText,
                     relationshipBefore: { standing: true, target: { name: true, fallbackName: true } },
                 },
             },
@@ -467,9 +475,11 @@ export async function restoreCapture(
                     } else if (kind === "pages") {
                         const page = record as MemoryPage;
                         for (const section of page.sections) repairSources(section.sources);
+                        for (const entry of page.entries ?? []) repairSources(entry.sources);
                         for (const relationship of page.relationships ?? []) repairSources(relationship.sources);
                         for (const entry of page.history) {
                             if (entry.before) repairSources(entry.before.sources);
+                            if (entry.entryBefore) repairSources(entry.entryBefore.sources);
                             if (entry.relationshipBefore) repairSources(entry.relationshipBefore.sources);
                         }
                     }

@@ -186,10 +186,10 @@
 - `store.applyChanges` creates the inlay records the capture's dependencies list and the live store lacks, prepends the
   chat, and publishes both to open tabs, leaving the current selection alone. A live record equal on every content field
   `restoreCapture` compares is reused; its `created` time is not compared. A downloaded file carries no inlay records.
-- A live id that names another record keeps it: the captured record gets a fresh id, and its `{{inlay::}}`,
-  `{{inlayed::}}` and `{{inlayeddata::}}` markers are rewritten in the restored chat's text fields and memory text
-  (never in ids, references or keys). A translation `sourceHash`, a memory source hash (its version kept) or an event's
-  `keptState` that matched the captured text is recomputed; one already stale stays stale.
+- On an id conflict the captured record gets a new id. Restore rewrites `{{inlay::}}`, `{{inlayed::}}` and
+  `{{inlayeddata::}}` in chat and memory text, including reroll snapshots, page entries and entry history. Ids,
+  references and keys stay intact. Restore recomputes matching translation `sourceHash`, memory source hashes (same
+  version) and event `keptState`. Stale values stay stale.
 - Restore validates memory in page-sized chunks with `parseRestoredRecords`, removing event `rerecord` and source
   revisions. Valid records restore atomically through `tx.restoreMemory` with fresh event revisions. The answer is
   `{ chatId, characterId, name, memoryOutcome }`: `none`, `restored`, or `skipped`. Refused memory still creates the

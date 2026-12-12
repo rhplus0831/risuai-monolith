@@ -39,6 +39,7 @@ import {
     type MemoryThread,
 } from "../../../shared/structuredMemory.ts";
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
+import { selectCandidateChange } from "../../../shared/rerollCandidates.ts";
 
 // The chat import's validator lives in the client's chat store, which the server's type check cannot
 // compile (runes and Svelte modules), so it is loaded by a specifier the type check does not follow.
@@ -1177,6 +1178,7 @@ it("remaps conflicting inlays only in restored text and reuses equal records", a
     for (const id of ["image", "renamed", "equal"]) revisions.set(id, await client.create("inlays", id, captured));
     const marker = "{{inlay::image}}";
     const text = `${marker} {{inlayed::image}} {{inlayeddata::image}} {{inlay::renamed}} {{inlay::equal}}`;
+    const variables = (value: string) => ({ [marker]: value, count: 2, enabled: false });
     const translation = {
         text,
         sourceHash: "already-stale",
@@ -1189,9 +1191,10 @@ it("remaps conflicting inlays only in restored text and reuses equal records", a
         chatId: marker,
         data: text,
         translation,
+        scriptstateCheckpoint: { before: variables(`Before ${text}`), after: variables(text) },
         candidates: [
-            { id: marker, data: text, translation },
-            { id: "alternate", data: text, translation },
+            { id: marker, data: text, translation, scriptstateAfter: variables(text) },
+            { id: "alternate", data: text, translation, scriptstateAfter: variables(`Other ${text}`) },
         ],
         selected: 0,
     };
@@ -1207,6 +1210,7 @@ it("remaps conflicting inlays only in restored text and reuses equal records", a
                             op: "meta",
                             set: {
                                 note: text,
+                                scriptstate: variables(text),
                                 memos: { memo: { text, createdAt: 1, updatedAt: 2 } },
                                 bookmarkNames: { [marker]: text },
                                 supaMemoryData: `${marker}\n${text}`,
@@ -1262,6 +1266,7 @@ it("remaps conflicting inlays only in restored text and reuses equal records", a
         chatId: marker,
         data: rewritten,
         translation: { ...translation, text: rewritten },
+        scriptstateCheckpoint: { before: variables(`Before ${rewritten}`), after: variables(rewritten) },
         candidates: [
             { id: marker, data: rewritten, translation: { ...translation, text: rewritten } },
             { id: "alternate", data: rewritten, translation: { ...translation, text: rewritten } },
@@ -1269,10 +1274,14 @@ it("remaps conflicting inlays only in restored text and reuses equal records", a
     });
     expect(chat).toMatchObject({
         note: rewritten,
+        scriptstate: variables(rewritten),
         memos: { memo: { text: rewritten } },
         bookmarkNames: { [marker]: rewritten },
         supaMemoryData: `${marker}\n${rewritten}`,
     });
+    expect(selectCandidateChange(chat.message[1], "alternate", chat.scriptstate)?.merge).toEqual(
+        variables(`Other ${rewritten}`),
+    );
     const memory = restoredMemory(client, restored.chatId);
     expect(memory.pages).toMatchObject([
         { id: marker, title: rewritten, links: [marker], sections: [{ heading: marker, body: rewritten }] },
@@ -1326,6 +1335,15 @@ it("keeps fresh translation and memory anchors fresh after inlay remapping witho
         });
         const page = records.pages[index];
         page.sections[0].sources = [source("v2:")];
+        const entry = {
+            slot: "features",
+            label: `Gate ${data}`,
+            text: data,
+            targetThreadId: data,
+            provenance: [data],
+            sources: [source("v3:")],
+        };
+        page.entries = [{ ...entry, id: data, locked: false, updatedAt: 2 }];
         page.history = [
             {
                 id: "previous",
@@ -1334,6 +1352,16 @@ it("keeps fresh translation and memory anchors fresh after inlay remapping witho
                 highlighted: false,
                 at: 1,
                 before: { body: "Previous", provenance: [], sources: [source("")] },
+            },
+            {
+                id: "entry-edit",
+                heading: null,
+                kind: "edit",
+                highlighted: false,
+                at: 2,
+                before: null,
+                entryId: data,
+                entryBefore: { ...entry, label: data, text: `Was ${data}`, sources: [source("v2:")] },
             },
         ];
         const event = records.events[index];
@@ -1382,6 +1410,20 @@ it("keeps fresh translation and memory anchors fresh after inlay remapping witho
         expect(page.history[0].before!.sources).toEqual([
             { messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "") },
         ]);
+        expect(page.entries).toMatchObject([
+            {
+                id: data,
+                label: `Gate ${expectedData}`,
+                text: expectedData,
+                targetThreadId: data,
+                provenance: [data],
+                sources: [{ messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "v3:") }],
+            },
+        ]);
+        expect(page.history[1]).toMatchObject({
+            entryId: data,
+            entryBefore: { label: expectedData, text: `Was ${expectedData}`, sources: page.sections[0].sources },
+        });
         expect(event.sources).toEqual([
             { messageId: id, index: index + 1, hash: messageSourceHash(expectedMessage, "v3:") },
         ]);
