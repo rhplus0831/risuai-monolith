@@ -221,9 +221,7 @@ export const CHARACTER_SECTION_SLOTS = [
 export type CharacterSectionSlot = (typeof CHARACTER_SECTION_SLOTS)[number];
 
 export const CHARACTER_PROSE_SLOTS = ["identity", "currentState"] as const;
-export type CharacterProseSlot = (typeof CHARACTER_PROSE_SLOTS)[number];
 export const CHARACTER_ENTRY_SLOTS = ["condition", "goals", "inventory", "openContinuity"] as const;
-export type CharacterEntrySlot = (typeof CHARACTER_ENTRY_SLOTS)[number];
 
 /** Standard prose and entry slots, free headings, and ownership for each page type. */
 export const PAGE_SLOT_SCHEMAS = {
