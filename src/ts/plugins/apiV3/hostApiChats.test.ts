@@ -906,6 +906,25 @@ describe("the setters", () => {
         expect(stored).not.toHaveProperty("memos");
     });
 
+    it.each([false, true])("validates chats before applying only character fields (legacy = %s)", async (legacy) => {
+        const api = await makeApi(undefined, legacy);
+        const char = legacy ? liveCharacters()[0] : await api.getChar();
+        const store = await import("src/ts/storage/characterStore.svelte");
+        const reconcile = vi.spyOn(store, "reconcileCharacterFields");
+        const replace = vi.spyOn(store, "replaceCharacterFields");
+        await api.setChar({ ...char, name: "Invalid", chats: [{ ...char.chats[0], message: [null] }] });
+        expect(characterList()[0].name).toBe("C");
+        expect(reconcile).not.toHaveBeenCalled();
+        expect(replace).not.toHaveBeenCalled();
+
+        char.chats[0].message[0].data = "Edited";
+        await api.setChar({ ...char, name: "Renamed" });
+        expect(characterList()[0].name).toBe("Renamed");
+        expect(chatStore.findChat(refK)?.message[0].data).toBe("Edited");
+        const fields = legacy ? replace.mock.calls[0][0] : reconcile.mock.calls[0][1];
+        expect(fields).not.toHaveProperty("chats");
+    });
+
     it("setChar outside a hook applies the fields, keeps an omitted chat in its slot, and a chatPage selects in the plugin's list", async () => {
         const api = await makeApi();
         const got = await api.getChar();

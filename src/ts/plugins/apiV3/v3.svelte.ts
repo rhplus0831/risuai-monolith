@@ -2638,7 +2638,15 @@ function applyPluginCharacter(
         // "don't ask again" answer to the no-memory trim question (the sidebar's per-chat toggle,
         // `setChatMemoryEnabled`, clears only its own chat's answer). The stored count is kept
         // otherwise: the plugin's copy (stale, missing, or changed) never replaces it.
-        const { supaMemoryOnCount: _theirs, lastInteraction: _derived, chatSummaries: _summaries, ...fields } = char;
+        // Chats have passed input validation and belong to the separate reconciliation below.
+        const {
+            chats,
+            chatPage,
+            supaMemoryOnCount: _theirs,
+            lastInteraction: _derived,
+            chatSummaries: _summaries,
+            ...fields
+        } = char;
         // Snapshots expose derived chat activity. A same-character round trip keeps the frozen
         // legacy value exactly as stored, including its absence.
         if (Object.hasOwn(current, "lastInteraction")) {
@@ -2656,7 +2664,6 @@ function applyPluginCharacter(
         for (const field of fieldResult.conflicts)
             safety.blocked(`character ${current.chaId}.${field}: concurrent edit`);
         let chatConflict = false;
-        const { chats, chatPage } = char;
         if (read?.baseline.summaries && Array.isArray(chats) && !legacy) {
             chatConflict = true;
             safety.blocked(`character ${current.chaId}: summary reads do not authorize chat writes`);
