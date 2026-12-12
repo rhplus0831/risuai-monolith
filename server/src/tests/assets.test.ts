@@ -644,12 +644,13 @@ describe("batch asset routes", () => {
         "rejects record 2001 with 400 after keeping the first 2000 writes",
         { tags: ["slow"], timeout: 60_000 },
         async () => {
-            const records: [string, string][] = Array.from({ length: 2000 }, () => ["assets/kept.bin", ""]);
-            records.push(["assets/overflow.bin", "refused"]);
+            const records: [string, string][] = Array.from({ length: 1999 }, () => ["assets/kept.bin", ""]);
+            records.push(["assets/last.bin", "record 2000"], ["assets/overflow.bin", "refused"]);
             const res = await writeBatch(buildArchive(records));
             expect(res.status).toBe(400);
             expect(await res.json()).toEqual({ error: "Invalid asset batch" });
             expect(readFileSync(file("kept.bin"))).toEqual(Buffer.alloc(0));
+            expect(readFileSync(file("last.bin"), "utf8")).toBe("record 2000");
             expect(existsSync(file("overflow.bin"))).toBe(false);
             expect(stagedFiles()).toEqual([]);
         },

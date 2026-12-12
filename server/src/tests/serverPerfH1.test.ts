@@ -11,7 +11,6 @@ import syncFs, {
     utimesSync,
     writeFileSync,
 } from "node:fs";
-import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -620,20 +619,11 @@ async function server(options: Parameters<typeof createResourceTestClient>[0] = 
     cleanups.push(() => s.close());
     return s;
 }
-const stream = (...chunks: Uint8Array[]) =>
-    new ReadableStream<Uint8Array>({
-        start(c) {
-            for (const chunk of chunks) c.enqueue(chunk);
-            c.close();
-        },
-    });
 
-// SRV1-12: no whole-body buffering, including empty and rejected streams.
 it("streams single-asset writes, verifies hashes, recreates staging, and cleans up over-limit uploads", async () => {
     const s = await server({ routeLimits: { bodyBytes: 4096 } });
     const tmp = path.join(s.savePath, ".tmp");
     rmSync(tmp, { recursive: true, force: true });
-    const buffered = vi.spyOn(Request.prototype, "arrayBuffer");
     const chunks = [Buffer.from("first 😀"), Buffer.alloc(513, 42), Buffer.from("last")];
     const bytes = Buffer.concat(chunks);
     const key = `assets/${createHash("sha256").update(bytes).digest("hex")}.bin`;
@@ -644,28 +634,43 @@ it("streams single-asset writes, verifies hashes, recreates staging, and cleans 
             body,
             duplex: "half",
         } as RequestInit);
-    expect((await write(key, stream(...chunks))).status).toBe(200);
+    const writeChunks = async (key: string, [first, ...rest]: Buffer[]) => {
+        let staged: Buffer[] | undefined;
+        let published: boolean | undefined;
+        const body = new ReadableStream<Uint8Array>(
+            {
+                start(controller) {
+                    controller.enqueue(first);
+                },
+                pull(controller) {
+                    // With no prefetch this runs when the route asks for the second chunk.
+                    staged = readdirSync(tmp).map((name) => readFileSync(path.join(tmp, name)));
+                    published = existsSync(resolveStorageKey(s.savePath, key)!);
+                    for (const chunk of rest) controller.enqueue(chunk);
+                    controller.close();
+                },
+            },
+            { highWaterMark: 0 },
+        );
+        const response = await write(key, body);
+        expect(staged).toEqual([first]);
+        expect(published).toBe(false);
+        return response;
+    };
+    expect((await writeChunks(key, chunks)).status).toBe(200);
     const file = resolveStorageKey(s.savePath, key)!;
     expect(readFileSync(file)).toEqual(bytes);
     expect(assetVerification.lookupVerification(file, statSync(file, { bigint: true }))).toBe("verified");
     for (const [id, body] of [
         ["empty-string", ""],
-        ["empty-stream", stream()],
+        ["empty-stream", new ReadableStream<Uint8Array>({ start: (controller) => controller.close() })],
     ] as const) {
         expect((await write(`assets/${id}`, body)).status).toBe(200);
         expect(statSync(resolveStorageKey(s.savePath, `assets/${id}`)!).size).toBe(0);
     }
-    const opened: string[] = [];
-    const open = fs.open;
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        opened.push(String(args[0]));
-        return open(...args);
-    });
-    expect((await write("assets/too-big", stream(Buffer.alloc(2048), Buffer.alloc(2049)))).status).toBe(413);
-    expect(opened.some((file) => file.startsWith(tmp) && file.endsWith(".tmp"))).toBe(true);
+    expect((await writeChunks("assets/too-big", [Buffer.alloc(2048), Buffer.alloc(2049)])).status).toBe(413);
     expect(existsSync(resolveStorageKey(s.savePath, "assets/too-big")!)).toBe(false);
     expect(readdirSync(tmp)).toEqual([]);
-    expect(buffered).not.toHaveBeenCalled();
 });
 
 // SRV1-13: count directory enumeration rather than relying on filesystem clock resolution.
