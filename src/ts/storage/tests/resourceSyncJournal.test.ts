@@ -1542,7 +1542,15 @@ describe("chat save journal", () => {
     it("renames a queued removal and its before when a create acknowledgement renames the removed message", async () => {
         const { fake, chat, sync } = await boot();
         const ref = { chaId: "c", chatId: "new" };
-        const oldId = "invalid\tid";
+        const oldId = "optimistic";
+        // The tab assigns valid ids before dispatch. Omit one on the server's copy to exercise
+        // the rename receipt a legacy create can still produce, keeping the sent group intact.
+        const apply = fake.store.applyChanges.bind(fake.store);
+        vi.spyOn(fake.store, "applyChanges").mockImplementationOnce((batch, options) => {
+            const chats = plain(batch.chats);
+            delete chats[0].ops[0].chat.message[0].chatId;
+            return apply({ ...batch, chats }, options);
+        });
         fake.holdNextBatchResponse = true;
         chat.createChat("c", { id: "new", name: "New", note: "", localLore: [], message: [m(oldId, "remove me")] });
         await vi.advanceTimersByTimeAsync(500);
@@ -1578,5 +1586,6 @@ describe("chat save journal", () => {
                 ops: [{ op: "remove", ids: [serverId] }],
             },
         ]);
+        expect(fake.texts("c", "new")).toEqual([]);
     });
 });
