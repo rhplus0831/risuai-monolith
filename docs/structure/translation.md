@@ -183,6 +183,10 @@ translation yields `ignored`, preserving a hand edit saved during the run. The r
 
 ### Send hand-off
 
+A hand-off skips fresh and hand-edited translations unless joining an existing run. It reuses the display binding
+records and loads one read-only job scope for starts at the same chat revision. Each run keeps its own provider
+settings, deadline, CBS budget and guarded write.
+
 1. After the final writes and before `done`, `handOffTranslations` in `server/src/prompt/runner.ts` calls `handOff`. The
    send proceeds immediately. `handOff` checks global settings, then the
    [chat summary](server-resources.md#chat-summaries) and display binding before looking up the sent messages by id. It

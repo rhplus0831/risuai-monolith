@@ -82,8 +82,11 @@ export function checkChatBinding(
     return null;
 }
 
-/** The binding lookup over stored settings lists, without reading a chat or its messages. */
-export function readChatBindingLookup(store: ResourceStore, kinds: ResourceKindRegistry): ChatBindingLookup {
+/** The lookup and its backing records, without reading a chat or its messages. */
+export function readChatBindingLookup(
+    store: ResourceStore,
+    kinds: ResourceKindRegistry,
+): ChatBindingLookup & { records: ReturnType<ResourceStore["readRefs"]>["items"] } {
     const kind = (name: string) => {
         const found = kinds.get(name);
         if (!found) {
@@ -97,7 +100,7 @@ export function readChatBindingLookup(store: ResourceStore, kinds: ResourceKindR
         { kind: kind(RESOURCE_KIND.personas), id: SINGLETON_RESOURCE_ID },
     ]);
     const [presets, modelPresets, personas] = read.items.map((item) => item.data);
-    return bindingLookup(presets, modelPresets, personas);
+    return { ...bindingLookup(presets, modelPresets, personas), records: read.items };
 }
 
 /**
@@ -110,21 +113,15 @@ export function readChatBindingState(
     kinds: ResourceKindRegistry,
     ref: { characterId: string; chatId: string },
 ): {
-    chat: ChatBindingFields | null;
+    chat: ReturnType<ResourceStore["chatSummary"]>;
     lookup: ChatBindingLookup;
     records: ReturnType<ResourceStore["readRefs"]>["items"];
 } {
-    const records = store.readRefs(
-        [RESOURCE_KIND.presets, RESOURCE_KIND.modelPresets, RESOURCE_KIND.personas].map((name) => ({
-            kind: kinds.get(name)!,
-            id: SINGLETON_RESOURCE_ID,
-        })),
-    ).items;
-    const lookup = bindingLookup(...(records.map((record) => record.data) as [unknown, unknown, unknown]));
+    const lookup = readChatBindingLookup(store, kinds);
     return {
         chat: store.chatSummary(ref.characterId, ref.chatId),
         lookup,
-        records,
+        records: lookup.records,
     };
 }
 

@@ -506,7 +506,10 @@ export function createTranslationRunner(deps: {
      * A caller with a newer source ends the old run and enters admission again as soon as its
      * public result settles. Any outstanding provider work stays counted against capacity.
      */
-    function translate(request: TranslateMessageRequest): Promise<TranslateMessageResult> {
+    function translate(
+        request: TranslateMessageRequest,
+        batch?: ReturnType<typeof readChatBindingState> & { scope?: JobScope; multiple: boolean },
+    ): Promise<TranslateMessageResult> {
         const refused = admission(request);
         if (refused) {
             return Promise.resolve(refused);
@@ -520,7 +523,7 @@ export function createTranslationRunner(deps: {
         const inFlight = runs.get(key);
         if (inFlight) {
             // A joining caller's ids pass the chat's display binding too.
-            const state = readChatBindingState(store, kinds, request);
+            const state = batch ?? readChatBindingState(store, kinds, request);
             if (!state.chat) {
                 return Promise.resolve(failure(404, "The chat no longer exists"));
             }
@@ -566,7 +569,17 @@ export function createTranslationRunner(deps: {
         };
         let scope: JobScope;
         try {
-            scope = loadJobScope(store, kinds, context, { binding: "display" });
+            // A hand-off shares one read-only chat and settings snapshot. Stripping a blank
+            // source can commit synchronously, so recheck the revision before reusing it.
+            if (batch?.scope && batch.scope.chatRevision === store.chatRevision(request.characterId, request.chatId)) {
+                scope = batch.scope;
+            } else {
+                scope = loadJobScope(store, kinds, context, {
+                    binding: "display",
+                    bindingRecords: batch?.scope ? undefined : batch?.records,
+                });
+                if (batch) batch.scope = scope;
+            }
         } catch (error) {
             if (error instanceof ChatBindingError) {
                 return Promise.resolve({
@@ -609,6 +622,8 @@ export function createTranslationRunner(deps: {
         if (!request.force && message.translation?.edited === true) {
             return Promise.resolve(failure(409, "staleEditedTranslation"));
         }
+        // Providers receive independent request settings even when runs share the chat.
+        if (batch?.multiple) scope = { ...scope, request: structuredClone(scope.request) };
         const controller = new AbortController();
         const life: RunLife = { controller, deadlineAt: Date.now() + TRANSLATION_DEADLINE_MS };
         const deadline = setTimeout(
@@ -647,7 +662,8 @@ export function createTranslationRunner(deps: {
      * Hands a finished send's messages to the runner, when the chat auto-translates: its
      * `autoTranslate` is on, a target language is set, the translator is the LLM one, and
      * `llmTranslationTarget` is `"message"`. With `translateBotOnly`, user messages are skipped. Each
-     * message gets an unforced `translate` (not awaited: the send does not wait for it). Returns the
+     * candidate gets an unforced `translate` unless a fresh or hand-edited translation can be kept
+     * without joining a run. The send does not wait for any translation. Returns the
      * ids with a run started or in flight (the ids are checked against the chat's display binding
      * first); a refusal (a lock, the binding, capacity) or a fresh stored translation is not
      * returned. Best effort: a run that cannot start is not retried.
@@ -691,28 +707,41 @@ export function createTranslationRunner(deps: {
             return [];
         }
         const messages = store.readMessagesById(target.characterId, target.chatId, messageIds);
-        const handed: string[] = [];
+        const requests: TranslateMessageRequest[] = [];
         for (const messageId of new Set(messageIds)) {
             const message = messages.get(messageId);
             if (!message || (settings.translateBotOnly && message.role === "user")) {
                 continue;
             }
             const request: TranslateMessageRequest = { ...target, messageId, force: false };
+            // A forced run remains joinable even if the stored translation is fresh.
+            if (
+                !runs.has(keyOf(request)) &&
+                (message.translation?.edited === true ||
+                    (typeof message.data === "string" && storedTranslation(message) !== null))
+            ) {
+                continue;
+            }
+            requests.push(request);
+        }
+        const batch = { chat, lookup, records: lookup.records, multiple: requests.length > 1 };
+        const handed: string[] = [];
+        for (const request of requests) {
             try {
-                void translate(request).catch(() => {});
+                void translate(request, batch).catch(() => {});
             } catch (error) {
                 console.error("[translate] hand-off failed:", error instanceof Error ? error.name : typeof error);
                 continue;
             }
             if (runs.has(keyOf(request))) {
-                handed.push(messageId);
+                handed.push(request.messageId);
             }
         }
         return handed;
     }
 
     return {
-        translate,
+        translate: (request: TranslateMessageRequest) => translate(request),
         handOff,
 
         /** Maintenance began: every run ends (503) and new ones are refused until `resume`. */
