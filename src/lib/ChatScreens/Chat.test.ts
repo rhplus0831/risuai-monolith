@@ -103,9 +103,12 @@ import { characterList, selectedCharacter } from "src/ts/storage/characterStore.
 import {
     ackChatWork,
     appendMessage,
+    applyServerGeneration,
     assembleChats,
     chatList,
+    chatWindow,
     createChat,
+    endServerJob,
     findChat,
     hydrateChat,
     noteRemoteStreaming,
@@ -127,6 +130,7 @@ import {
 } from "src/ts/storage/messageEditorDrafts.svelte";
 import { selectCharacter, selectModelPreset, selectPersona, selectPreset } from "src/ts/storage/selection.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
+import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { installFlatDatabase } from "src/ts/storage/tests/installFlatDatabase";
 import {
     createSimpleCharacter,
@@ -556,15 +560,17 @@ function answerWith(answer: (body: Record<string, unknown>) => Promise<Response>
     };
 }
 
-async function branchButton(row: ReturnType<typeof render>) {
+async function menuButton(row: ReturnType<typeof render>, label: string) {
     row.click(row.target.querySelector(".button-icon-menu"));
     await vi.advanceTimersByTimeAsync(0);
     const popupTarget = document.createElement("div");
     row.target.appendChild(popupTarget);
     mounted.push(mount(PopupList, { target: popupTarget }));
     flushSync();
-    return row.button(language.branch)!;
+    return row.button(label)!;
 }
+
+const branchButton = (row: ReturnType<typeof render>) => menuButton(row, language.branch);
 
 describe("branch memory cursors", () => {
     const earlier = { id: "a", supa: "Before A", hypa: [] };
@@ -757,6 +763,68 @@ describe("branching while a reply generates", () => {
             { chatId: "a", role: "char", data: "A" },
         ]);
         expect((selectedCharacter()?.chatFolders ?? []).map(({ id }) => id)).toEqual([copy.folderId]);
+    });
+});
+
+describe("earlier messages in a streaming tail window", () => {
+    afterEach(() => endServerJob("tail-job"));
+
+    async function streamingTail(action: string) {
+        vi.useFakeTimers();
+        const { ref } = boot(`tail-${action}`);
+        const fixture = chatWindowFixture(ref);
+        fixture.stored.message.unshift({ role: "char", data: "Older", chatId: "older" });
+        await fixture.page(1, 2);
+        expect(
+            applyServerGeneration(ref, {
+                jobId: "tail-job",
+                generationId: `tail-generation-${action}`,
+                messageId: "b",
+                seq: 1,
+                text: "Streaming",
+            }),
+        ).toBe(true);
+        return { ref, fixture };
+    }
+
+    it.each([
+        [language.disableMessage, true],
+        [language.disableAbove, "allBefore"],
+    ] as const)("applies %s to the held message without loading history", async (label, disabled) => {
+        const { ref, fixture } = await streamingTail(label);
+        (await menuButton(render(), label)).click();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(findChat(ref)?.message[0]).toMatchObject({ chatId: "a", disabled });
+        expect(fixture.fullReads()).toBe(0);
+    });
+
+    it("refuses the detached copy if a local edit lands during the read", async () => {
+        const { ref, fixture } = await streamingTail("branch-edit");
+        fixture.holdFullRead(async () => {
+            setMessageText(ref, "a", "Changed");
+        });
+        (await branchButton(render())).click();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(chatList("c").map((chat) => chat.id)).toEqual([ref.chatId]);
+        expect(findChat(ref)?.message[0].data).toBe("Changed");
+        expect(hoisted.alerts.error).toHaveBeenCalledOnce();
+    });
+
+    it("branches through an unlocked message without replacing the live tail", async () => {
+        const { ref, fixture } = await streamingTail("branch");
+        settings.ui.createFolderOnBranch = true;
+        answerWith(async () => json(200, { revision: "memory-r1", inherited: true }));
+        (await branchButton(render())).click();
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(hoisted.alerts.error).not.toHaveBeenCalled();
+        const copy = chatList("c").find(({ id }) => id !== ref.chatId)!;
+        const branch = findChat({ ...ref, chatId: copy.id })!;
+        expect(branch.message.filter((m) => !m.isComment).map((m) => m.chatId)).toEqual(["older", "a"]);
+        expect(branch.folderId).toBe(findChat(ref)?.folderId);
+        expect(chatWindow(ref)?.startIndex).toBe(1);
+        expect(findChat(ref)?.message[1].data).toBe("Streaming");
+        expect(fixture.fullReads()).toBe(1);
     });
 });
 

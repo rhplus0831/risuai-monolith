@@ -85,9 +85,12 @@
   confirm, and with `instantRemove`, a long press, or a comment's remove button, `alertSelect` offers cancel, this
   message, or this message and every later one. Before `removeMessages`, both paths recheck the row target, the chat
   owner, the message, locks, and `isChatBusy`.
-- Branching pins and loads the full source before copying through the target message. SupaMemory and legacy HypaMemory
-  resume at a message ID. The branch keeps only cursors through the cut, including the greeting and chat-start markers.
-  The source chat keeps its original summaries.
+- Disable Message and Cut Messages for AI patch the held row by ID. During a local reply stream, bookmark previews use
+  their held rows and leave the window in place.
+- Branching pins and loads the full source before copying through the target message. If this tab is streaming into a
+  window, the branch uses a detached read so the source keeps its live text. It refuses unsaved changes or an older
+  copy. SupaMemory and legacy HypaMemory resume at a message ID. The branch keeps only cursors through the cut,
+  including the greeting and chat-start markers. The source chat keeps its original summaries.
 - The branch marker opens its active source at the cut. `openBranchSource` loads a window around that message if
   necessary, rechecks the selection after each read, and folds only the opened source with the cut in view.
 - While the held window lacks the newest rows (`chatWindow(...).hasNewer`), `Chats` gives no row the reroll controls

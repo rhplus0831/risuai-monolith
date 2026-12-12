@@ -97,6 +97,8 @@
         openMessageEditorDraft,
         type MessageEditorDraft,
     } from "src/ts/storage/messageEditorDrafts.svelte";
+    import { compareRevision } from "../../../shared/resources.ts";
+    import { readChatRefsDetached } from "src/ts/storage/chatEdits";
     import { chatMemoryAlgorithm, chatMemoryEnabled } from "../../../shared/chatMemory.ts";
     import { chatMemorySettings } from "src/ts/storage/chatMemory.svelte";
     import { tick } from "svelte";
@@ -164,12 +166,13 @@
         chatWindow,
         chatSelectionVersion,
         currentChatRef,
-        ensureChatLoaded,
+        chatReadRevision,
         ensureChatWindowLoaded,
         ensureFullChatLoaded,
         findChat,
         isActiveChat,
         isChatGenerating,
+        isChatStreamedHere,
         isMessageLocked,
         isMessageStreamed,
         isStreamingMessage,
@@ -986,6 +989,29 @@
             return true;
         }
         return false;
+    }
+
+    /** Both switches patch only this held message, including when another row is streaming. */
+    async function toggleDisabled(mode: "message" | "allBefore") {
+        const target = messageTarget();
+        if (!target) return;
+        const { ref, id } = target;
+        const owner = chatOwnerToken(ref.chaId);
+        const release = pinChat(ref);
+        try {
+            await sleep(1);
+            if (chatOwnerToken(ref.chaId) !== owner || !isActiveChat(ref) || !isCurrentMessageTarget(target)) return;
+            const current = findChat(ref)?.message[messagePositionOf(ref, id)];
+            if (!current || refuseLocked(ref, [id])) return;
+            patchMessage(ref, id, {
+                disabled:
+                    mode === "message" ? !current.disabled : current.disabled === "allBefore" ? false : "allBefore",
+            });
+        } catch (error) {
+            alertError(error instanceof Error ? error : String(error));
+        } finally {
+            release();
+        }
     }
 
     type MessageRemovalChoice = "cancel" | "one" | "suffix";
@@ -2503,26 +2529,46 @@
             const ownerToken = chatOwnerToken(target.ref.chaId);
             const selectedVersion = chatSelectionVersion(target.ref.chaId);
             const release = pinChat(target.ref);
-            let currentChat;
+            let heldChat;
+            let detached: ChatRecord | undefined;
             try {
                 await sleep(1);
                 if (chatOwnerToken(target.ref.chaId) !== ownerToken || !isActiveChat(target.ref)) return;
-                currentChat = await ensureFullChatLoaded(target.ref);
+                if (chatWindow(target.ref) && isChatStreamedHere(target.ref)) {
+                    // Installing a full copy would overwrite live chunks. Read a complete branch source
+                    // separately, refusing unsaved edits and any copy behind the held revision.
+                    const { chaId, chatId } = target.ref;
+                    heldChat = findChat(target.ref);
+                    const read = (await readChatRefsDetached([target.ref])).get(chaId)?.get(chatId);
+                    if (
+                        !read ||
+                        typeof read === "string" ||
+                        read.trashedAt !== null ||
+                        read.data.id !== chatId ||
+                        chatHasUnackedWork(target.ref) ||
+                        (compareRevision(read.revision, chatReadRevision(target.ref)) ?? -1) < 0
+                    )
+                        throw new Error(language.chatUnavailable);
+                    detached = read.data;
+                } else {
+                    heldChat = await ensureFullChatLoaded(target.ref);
+                }
             } catch {
                 alertError(language.chatLoadFailed.replace("{0}", language.chatUnavailable));
                 return;
             } finally {
                 release();
             }
+            const currentChat = detached ?? heldChat;
             const branchIndex = currentChat?.message.findIndex((entry) => entry.chatId === target.id) ?? -1;
             const owner = characterList().find((entry) => entry?.chaId === target.ref.chaId);
             const window = chatWindow(target.ref);
             if (
+                !heldChat ||
                 !currentChat ||
-                findChat(target.ref) !== currentChat ||
+                findChat(target.ref) !== heldChat ||
                 !isActiveChat(target.ref) ||
-                window?.hasOlder ||
-                window?.hasNewer ||
+                (!detached && (window?.hasOlder || window?.hasNewer)) ||
                 !owner ||
                 chatOwnerToken(target.ref.chaId) !== ownerToken ||
                 branchIndex === -1 ||
@@ -2540,10 +2586,11 @@
                     folded: false,
                 });
                 setChatMeta(target.ref, { folderId });
+                if (detached) detached.folderId = folderId;
             }
 
             const currentMessage = currentChat.message[branchIndex];
-            const source = $state.snapshot(currentChat);
+            const source = detached ?? $state.snapshot(currentChat);
             const branchComment: Message = {
                 role: "char",
                 data:
@@ -2587,16 +2634,7 @@
         class="flex items-center hover:text-blue-500 transition-colors"
         class:opacity-50={locked}
         disabled={locked}
-        onclick={async () => {
-            const target = messageTarget();
-            await sleep(1);
-            const currentMessage = target
-                ? (await ensureChatLoaded(target.ref))?.message.find((entry) => entry.chatId === target.id)
-                : undefined;
-            if (target && currentMessage && !refuseLocked(target.ref, [target.id])) {
-                patchMessage(target.ref, target.id, { disabled: !currentMessage.disabled });
-            }
-        }}
+        onclick={() => toggleDisabled("message")}
     >
         {@render lucideIcon("power-off", 20)}
         {#if showNames}
@@ -2608,18 +2646,7 @@
         class="flex items-center hover:text-blue-500 transition-colors"
         class:opacity-50={locked}
         disabled={locked}
-        onclick={async () => {
-            const target = messageTarget();
-            await sleep(1);
-            const currentMessage = target
-                ? (await ensureChatLoaded(target.ref))?.message.find((entry) => entry.chatId === target.id)
-                : undefined;
-            if (target && currentMessage && !refuseLocked(target.ref, [target.id])) {
-                patchMessage(target.ref, target.id, {
-                    disabled: currentMessage.disabled === "allBefore" ? false : "allBefore",
-                });
-            }
-        }}
+        onclick={() => toggleDisabled("allBefore")}
     >
         {@render lucideIcon("scissors", 20)}
         {#if showNames}

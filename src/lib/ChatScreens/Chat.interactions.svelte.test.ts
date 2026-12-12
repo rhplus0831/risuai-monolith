@@ -1246,7 +1246,7 @@ describe("actions from a historical message window", () => {
         });
     });
 
-    async function windowedChat() {
+    async function windowedChat(bookmarks: string[] = []) {
         const chat = await import("src/ts/storage/chatStore.svelte");
         const client = await import("src/ts/storage/resourceClient");
         const reply = (chatId: string) => ({
@@ -1261,6 +1261,7 @@ describe("actions from a historical message window", () => {
         });
         const full = {
             ...JSON.parse(JSON.stringify(findChat(ref))),
+            bookmarks,
             message: [
                 { role: "user", chatId: "before", data: "Before" },
                 reply("message"),
@@ -1328,8 +1329,39 @@ describe("actions from a historical message window", () => {
                 ],
             };
         });
-        return { chat, resolve };
+        return { chat, resolve, read };
     }
+
+    it("expands a bookmark and the full list during a local stream without replacing the window", async () => {
+        const { chat, resolve, read } = await windowedChat(["message"]);
+        expect(
+            chat.applyServerGeneration(ref, {
+                jobId: "bookmark-job",
+                generationId: "bookmark-generation",
+                messageId: "message",
+                seq: 1,
+                text: "Saved {{chatindex}}",
+            }),
+        ).toBe(true);
+        const element = renderBookmarks();
+        const list = mounted.pop()!;
+        try {
+            const button = '[role="button"]';
+            click(element, button);
+            await settle(10);
+            expect(element.querySelector(".chattext")?.textContent).toContain("Saved 1");
+            click(element, button);
+            await settle();
+            click(element, `button[title="${language.expandAll}"]`);
+            await settle(10);
+            expect(element.querySelector(".chattext")?.textContent).toContain("Saved 1");
+            expect(read).toHaveBeenCalledTimes(1);
+        } finally {
+            await unmount(list);
+            chat.endServerJob("bookmark-job");
+            resolve();
+        }
+    });
 
     it.each(["shift", "dialog"] as const)(
         "removes the full captured suffix through %s after hydrating, with a pin until completion",

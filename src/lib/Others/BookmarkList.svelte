@@ -19,7 +19,9 @@
         currentChatRef,
         chatRef,
         chatInstallVersion,
-        ensureChatLoaded,
+        chatWindow,
+        ensureFullChatLoaded,
+        isChatStreamedHere,
         ensureChatWindowLoaded,
         heldMessageById,
         messagePositionOf,
@@ -75,10 +77,26 @@
         close();
     }
 
-    async function toggleExpand(chatId: string) {
+    // A local stream must keep its window. The bookmark list already holds preview text by id.
+    async function preparePreview() {
         const ref = currentChatRef();
-        if (ref) await ensureChatLoaded(ref);
-        if (currentChatRef()?.chatId !== ref?.chatId) return;
+        if (!ref) return false;
+        if (!isChatStreamedHere(ref)) {
+            try {
+                await ensureFullChatLoaded(ref);
+            } catch {
+                if (!isChatStreamedHere(ref)) {
+                    alertError(language.chatLoadFailed.replace("{0}", language.chatUnavailable));
+                    return false;
+                }
+            }
+        }
+        const current = currentChatRef();
+        return current?.chaId === ref.chaId && current.chatId === ref.chatId;
+    }
+
+    async function toggleExpand(chatId: string) {
+        if (!(await preparePreview())) return;
         if (expandAll) {
             expandAll = false;
             const allIds = bookmarkedMessages.map((m) => m.chatId);
@@ -97,9 +115,7 @@
     }
 
     async function toggleExpandAll() {
-        const ref = currentChatRef();
-        if (ref) await ensureChatLoaded(ref);
-        if (currentChatRef()?.chatId !== ref?.chatId) return;
+        if (!(await preparePreview())) return;
         expandAll = !expandAll;
         if (expandAll) {
             expandedBookmarks.clear();
@@ -230,6 +246,9 @@
                                     bookmarkMessageId={msg.chatId}
                                     streamingOverride={isStreamingMessage(msg.chatRef, msg.chatId)}
                                     idx={msg.originalIndex}
+                                    absoluteChatIndex={msg.originalIndex < 0
+                                        ? undefined
+                                        : (chatWindow(msg.chatRef)?.startIndex ?? 0) + msg.originalIndex}
                                     message={msg.message.data}
                                     name={msg.message.role === "user" ? getUserName() : currentCharacter.name}
                                     img={msg.message.role === "user"
