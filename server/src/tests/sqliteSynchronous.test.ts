@@ -41,12 +41,15 @@ describe("RISU_SQLITE_SYNCHRONOUS", () => {
         ({ value, expected }) => {
             vi.stubEnv("RISU_SQLITE_SYNCHRONOUS", value);
             const connections = new Map<string, DatabaseSync>();
+            const seen = new WeakSet<DatabaseSync>();
             const exec = DatabaseSync.prototype.exec;
             vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
-                const databases = this.prepare("PRAGMA database_list").all() as { name: string; file: string }[];
-                const main = databases.find((database) => database.name === "main");
-                if (main) {
-                    connections.set(main.file, this);
+                const file = this.location();
+                if (file && !seen.has(this)) {
+                    seen.add(this);
+                    connections.set(file, this);
+                    // Start each history connection below FULL, even on SQLite builds that default to it.
+                    if (path.basename(file) === "chat-history.sqlite") exec.call(this, "PRAGMA synchronous = NORMAL");
                 }
                 return exec.call(this, sql);
             });
