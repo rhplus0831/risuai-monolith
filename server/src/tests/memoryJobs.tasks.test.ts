@@ -1,7 +1,7 @@
 // @vitest-environment node
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { type MemoryTaskStatus, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
+import { type GenerationPreviewResult, type MemoryTaskStatus, NO_GENERATION_HOOKS } from "../../../shared/jobs.ts";
 import { LLMFlags, LLMFormat, type LLMModel, LLMProvider, LLMTokenizer } from "../../../shared/llm.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
@@ -319,12 +319,14 @@ describe("HypaV3 with a memory task service", () => {
                     const { events, terminal } = await job(kind, chaId, {}, { ...options, answer: () => "generate" });
                     expect(terminal?.type, `${kind}: ${JSON.stringify(terminal)}`).toBe("done");
                     expect(questions(events)).toHaveLength(0);
-                    if (kind === "preview") {
-                        const result = (terminal as any).result.messages as { content: string }[];
-                        expect(memoryCard(result)?.content).toContain(seededSummary.text);
-                        expect(JSON.stringify(result)).not.toContain("Message number 2:");
-                        expect(JSON.stringify(result)).toContain("Message number 23:");
-                    }
+                    if (terminal?.type !== "done") throw new Error(JSON.stringify(terminal));
+                    const messages =
+                        kind === "preview"
+                            ? (terminal.result as GenerationPreviewResult).messages
+                            : JSON.parse(terminal.result as string).body.messages;
+                    expect(memoryCard(messages)?.content, kind).toEqual(expect.stringContaining(seededSummary.text));
+                    expect(JSON.stringify(messages), kind).not.toContain("Message number 2:");
+                    expect(JSON.stringify(messages), kind).toContain("Message number 23:");
                 }
                 expect(summaries()).toHaveLength(0);
                 expect(mains()).toHaveLength(0);
