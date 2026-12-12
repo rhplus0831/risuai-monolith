@@ -10,14 +10,11 @@ import { language } from "src/lang";
 // preset this client selected (`selection.svelte.ts`, never persisted; `activePreset`; there is no
 // whole-database aggregate and no boot normalization backstop: the server normalizes, so the
 // fixtures here are normalized by the shared normalizer), and `changeToPreset`, `copyPreset`, and
-// `downloadPreset` take ids. The actions live in `presets.svelte.ts`. The stored prompt preset and
-// the `.risup` export carry the prompt fields only, and a fixture's model fields live in the model
-// preset of the same id (`installFlatDatabase`); that model preset names its profiles by slot, and
-// the connection fields (`maxContext`) live on the profiles. The captured fixtures
-// (`fixtures/boot/*.risup`, captured before the settings were split into section records) pin the
-// `.risup` reader contract: an import followed by an export decodes to the fixture preset's prompt
-// fields apart from `id` (this check is what caught `seperateModels` gaining a default here before
-// the keep-on-switch rule).
+// `downloadPreset` take ids. The actions live in `presets.svelte.ts`. A stored prompt preset holds
+// only prompt fields. A `.risup` export also carries the upstream `maxContext`, from the prompt
+// preset's override or the tab's main model profile, with a schema default for invalid sizes.
+// The `fixtures/boot/*.risup` files predate the split into section records. Their round trips
+// preserve the captured prompt fields while omitting the preset id.
 
 // As in the browser, the `buffer` polyfill is the global `Buffer` before msgpackr loads. msgpackr
 // binds its string encoder at load time: with Node's `Buffer` it takes the `utf8Write` path, which
@@ -52,7 +49,8 @@ import { decryptBuffer } from "../../util";
 import type { botPreset, Database } from "../database.svelte";
 import { changeToPreset, copyPreset, downloadPreset, importPreset } from "../presets.svelte";
 import * as presetImport from "../presetImport";
-import { selection, selectModelPreset, selectPreset } from "../selection.svelte";
+import { selectChat } from "../chatStore.svelte";
+import { selectCharacter, selection, selectModelPreset, selectPreset } from "../selection.svelte";
 import { llmSecretState } from "../llmSecrets.svelte";
 import {
     activeMainProfile,
@@ -62,7 +60,7 @@ import {
     selectedPresetIndex,
     settings,
 } from "../settingsViews.svelte";
-import { installFlatDatabase } from "./installFlatDatabase";
+import { installFlatDatabase, installFlatDatabaseWithChats } from "./installFlatDatabase";
 import {
     normalizeModelPresets,
     normalizeModelProfiles,
@@ -151,11 +149,7 @@ function storedOf(fixture: Record<string, unknown>): Record<string, unknown> {
     };
 }
 
-/**
- * The export of that stored preset: its prompt fields and the one compatibility model key, upstream
- * RisuAI's `maxContext`, holding the main model's effective size (the override when on and above 0,
- * else the current main profile's `maxContext`).
- */
+/** The captured fixtures have no override or bound chat, so the selected profile supplies the size. */
 function exportOf(fixture: Record<string, unknown>, maxContext: number = activeMainProfile.maxContext) {
     return { ...storedOf(fixture), maxContext };
 }
@@ -691,6 +685,37 @@ describe("the context size override in import and export", () => {
         // A file whose `maxContext` is not a positive size either leaves the default 0.
         const zero = await importJson({ maxContext: 0 });
         expect(zero.maxContextOverrideSize).toBe(0);
+    });
+
+    it("exports the tab profile's context size with a different chat binding", async ({ onTestFinished }) => {
+        installFlatDatabaseWithChats({
+            characters: [
+                {
+                    chaId: "c",
+                    name: "C",
+                    type: "character",
+                    chats: [{ id: "k", name: "K", message: [], localLore: [], modelPresetId: "bound" }],
+                },
+            ],
+            botPresets: normalizePresets([{ id: "share", name: "Shared", maxContextOverride: false }]),
+            modelPresets: normalizeModelPresets([
+                { id: "bound", name: "Bound", mainSlot: { profileId: "p1" } },
+                { id: "tab", name: "Tab", mainSlot: { profileId: "p2" } },
+            ]),
+            modelProfiles: normalizeModelProfiles([
+                { id: "p1", name: "First", maxContext: 5000 },
+                { id: "p2", name: "Second", maxContext: 7000 },
+            ]),
+        });
+        selectModelPreset("tab");
+        onTestFinished(() => selectCharacter(null));
+        selectCharacter("c");
+        selectChat("c", "k");
+        expect(activeMainProfile.maxContext).toBe(5000);
+
+        const exported = await decodeRisup(await downloadRisup("share"));
+        expect(exported.maxContext).toBe(7000);
+        expect(settings.modelProfiles.map((profile) => profile.maxContext)).toEqual([5000, 7000]);
     });
 
     it("a .risup export uses the effective context size and leaves the profile unchanged", async () => {
