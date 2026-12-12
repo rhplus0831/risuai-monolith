@@ -842,7 +842,7 @@ describe("restore (412) and errors", () => {
         expect(fake.data("ui", "main").theme).toBe("corrected");
     });
 
-    it.each(["modules", "plugins"] as const)("rechecks a refusal for a dynamic JSON hook in %s", async (kind) => {
+    async function refuseDynamicItem(kind: "modules" | "plugins") {
         const { fake, sync, settings } = await boot();
         fake.failNext = {
             status: 400,
@@ -850,12 +850,33 @@ describe("restore (412) and errors", () => {
             times: 1,
             match: (path) => path === "/api/resources/batch",
         };
-        let text = "refused";
-        settings[kind].push({ id: "m", name: "item", extra: { toJSON: () => text } } as any);
+        const projection = { text: "refused" };
+        settings[kind].push({ id: "m", name: "item", extra: { toJSON: () => projection.text } } as any);
         await expect(sync.flushResources()).rejects.toMatchObject({ status: 400 });
         expect(sync.refusedItems()).toHaveLength(1);
-        text = "changed";
+        return { fake, sync, settings, projection };
+    }
+
+    it.each(["modules", "plugins"] as const)("rechecks a refusal for a dynamic JSON hook in %s", async (kind) => {
+        const { sync, projection } = await refuseDynamicItem(kind);
+        projection.text = "changed";
         expect(sync.refusedItems()).toHaveLength(0);
+    });
+
+    it("keeps a module whose JSON changes while Discard reads its server copy", async () => {
+        const { fake, sync, settings, projection } = await refuseDynamicItem("modules");
+        server.current = {
+            fetch: async (path: string, init?: RequestInit) => {
+                const response = await fake.fetch(path, init);
+                // Change the hook's result in transit without a write to the record.
+                if (path === "/api/resources/read") projection.text = "changed";
+                return response;
+            },
+        };
+        await sync.discardRefused(sync.refusedItems()[0].key);
+        expect(settings.modules[0]?.id).toBe("m");
+        await sync.flushResources();
+        expect(fake.data("modules", "main")).toEqual([{ id: "m", name: "item", extra: "changed" }]);
     });
 
     it("quarantines a record the server refuses as invalid by its content, alerts once, and keeps saving the others", async () => {

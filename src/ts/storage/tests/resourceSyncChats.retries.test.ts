@@ -270,24 +270,46 @@ describe("group idempotency ids", () => {
         expectNoChatWork(chat);
     });
 
-    it("resends a pagehide request the page saw fail after the server applied it, answered as a duplicate, and newer work follows on its revision", async () => {
+    it("replays a committed pagehide write after a lost reply and saves newer work on its revision", async () => {
         const { fake, sync, chat } = await boot();
-        vi.stubGlobal("fetch", (path: string, init: RequestInit) => fake.fetch(path, init));
+        const keepalive = vi.fn(async (path: string, init: RequestInit) => {
+            await fake.fetch(path, init);
+            throw new TypeError("Lost unload response");
+        });
+        vi.stubGlobal("fetch", keepalive);
         chat.setMessageText(refK, "a", "unload write");
-        fake.dropNextBatchResponse = true;
         window.dispatchEvent(new Event("pagehide"));
-        await vi.waitFor(() => expect(fake.texts("c", "k")[0]).toBe("unload write"));
-        // The failure puts the group back as the chat's resend.
-        await vi.waitFor(() => expect(chat.hasChatWorkInDoubt()).toBe(true));
+        expect(keepalive).toHaveBeenCalledExactlyOnceWith(
+            "/api/resources/batch",
+            expect.objectContaining({ keepalive: true }),
+        );
+        const [lost] = JSON.parse(keepalive.mock.calls[0][1].body as string).chats;
+        expect(lost).toEqual({
+            characterId: "c",
+            chatId: "k",
+            baseRevision: expect.any(String),
+            groupId: expect.any(String),
+            ops: [expectedTextEdit("a", "A", "unload write")],
+        });
+        // Settle the failure before the ordinary save debounce can fire.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fake.texts("c", "k")[0]).toBe("unload write");
+        expect(chat.hasChatWorkInDoubt()).toBe(true);
+        const landed = fake.chat("c", "k")!.revision;
         chat.setChatMeta(refK, { note: "after the page came back" });
         const result = await sync.flushResources();
         expect(result.discarded).toEqual([]);
         const sent = groupsOf(fake);
-        expect(sent).toHaveLength(3);
-        expect(sent[0].ops).toEqual([expectedTextEdit("a", "A", "unload write")]);
-        expect(sent[1]).toEqual({ ...sent[0], retry: true });
-        expect(sent[2].ops).toEqual([note("after the page came back")]);
-        expect(sent[2].groupId).not.toBe(sent[0].groupId);
+        expect(sent).toEqual([
+            lost,
+            { ...lost, retry: true },
+            expect.objectContaining({
+                baseRevision: landed,
+                groupId: expect.any(String),
+                ops: [note("after the page came back")],
+            }),
+        ]);
+        expect(sent[2].groupId).not.toBe(lost.groupId);
         expect((fake.chat("c", "k")!.data as any).note).toBe("after the page came back");
         // The tab holds the revision its writes produced: a current-revision op does not conflict.
         chat.removeMessages(refK, ["b", "c"]);
