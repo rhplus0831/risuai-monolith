@@ -860,7 +860,9 @@ const journalChats = new Map<string, LayerCache<ChatLayerValues>>();
 const journalOrders = new Map<string, LayerCache<OrderLayerValues>>();
 let journalListener: ((key: ChatJournalKey) => void) | null = null;
 let conflictListener: ((projection: JournalProjection) => void) | null = null;
-const createSnapshots = new WeakMap<Chat, { version: number; value: Chat }>();
+// A create's serialized mirror is needed only while its unsent batch exists. Decode separate
+// journal and wire copies so neither consumer can change the other.
+const createSnapshots = new WeakMap<Pending, { chat: Chat; version: number; json: string }>();
 
 function dirtyLayer<T>(views: Map<string, LayerCache<T>>, target: string, layer: keyof T) {
     let view = views.get(target);
@@ -917,12 +919,12 @@ function queuedChatLayer(key: string): ChatLayerValues["pending"] | undefined {
         const chat = heldChat({ chaId: entry.characterId, chatId: entry.chatId });
         if (chat && isCompleteChat(chat)) {
             const version = versions.get(key) ?? 0;
-            let cached = createSnapshots.get(chat);
-            if (!cached || cached.version !== version) {
-                cached = { version, value: sendChat(chat) };
-                createSnapshots.set(chat, cached);
+            let cached = createSnapshots.get(entry);
+            if (cached?.chat !== chat || cached.version !== version) {
+                cached = { chat, version, json: JSON.stringify(withoutProjection(chat)) };
+                createSnapshots.set(entry, cached);
             }
-            createSnapshot = cached.value;
+            createSnapshot = sendChat(chat, cached.json);
         }
     }
     return {
@@ -1233,10 +1235,6 @@ function notifyWork() {
 /** A detached deep copy; a read-only input comes back mutable (pass `T` explicitly then). */
 function clone<T>(value: T | DeepReadonly<T>): T {
     return value === undefined ? (value as T) : (JSON.parse(JSON.stringify(value)) as T);
-}
-
-function snapshot<T>(value: T): T {
-    return clone($state.snapshot(value) as T);
 }
 
 /** A JSON object that is not an array (a map field's value, a patch's fields). */
@@ -1814,7 +1812,7 @@ export function withChatsCopy<T extends { chaId: string; lastInteraction?: unkno
     const holding = holdingAt(copy.chaId);
     const chats = activeIds(copy.chaId).map((id) => {
         const held = holding!.chats[slot(id)];
-        if (held) return clone<Chat>($state.snapshot(held));
+        if (held) return clone<Chat>(held);
         const chat = detached?.get(id);
         if (!chat) throw new Error(`The chats of ${copy.chaId} are not loaded`);
         return chat;
@@ -2021,8 +2019,8 @@ function listEntry(holding: HeldChats, id: string): ChatListEntry {
 }
 
 /** A chat as the mirror holds it: a plain copy without the client-only streaming flags. */
-function projectChat(chat: Chat): Chat {
-    const copy = snapshot(chat);
+function projectChat(chat: Chat, json?: string): Chat {
+    const copy = json === undefined ? clone<Chat>(chat) : (JSON.parse(json) as Chat);
     delete copy.isStreaming;
     delete copy.activeStreamingDisplayOptimizationMode;
     copy.message ??= [];
@@ -2071,9 +2069,9 @@ function isCompleteChat(chat: Chat): boolean {
  * Recovered resends replay their exact ops without passing through here.
  * `server/src/data/chatStore.ts` also strips sealed fields from writes a stale tab or recovered resend carries.
  */
-function sendChat(chat: Chat): Chat {
+function sendChat(chat: Chat, json?: string): Chat {
     if (!isCompleteChat(chat)) throw new Error("Load the complete chat before replacing it");
-    return withoutProjection(projectChat(chat));
+    return withoutProjection(projectChat(chat, json));
 }
 
 function validateChatMeta(meta: unknown, checkMemos = true) {
@@ -7134,7 +7132,11 @@ export function takeChatWork(
         }
         const index = order.index;
         // The mirror copy already holds every queued change.
-        const group = sentGroup(key, entry, null, [{ op: "create", chat: sendChat(chat), index }], entry.groupId);
+        const cached = createSnapshots.get(entry);
+        const json = cached?.chat === chat && cached.version === (versions.get(key) ?? 0) ? cached.json : undefined;
+        const snapshot = sendChat(chat, json);
+        if (cached) createSnapshots.delete(entry);
+        const group = sentGroup(key, entry, null, [{ op: "create", chat: snapshot, index }], entry.groupId);
         inflight.set(key, group);
         pending.delete(key);
         groups.push(group);
@@ -7238,8 +7240,8 @@ function sentGroup(
     seq = entry.seq,
     resend: Resend | null = null,
 ): SentChatGroup {
-    const create = ops[0]?.op === "create" ? ops[0] : null;
-    return {
+    const create = ops[0]?.op === "create" ? ops[0].chat : null;
+    const group: SentChatGroup = {
         key,
         characterId: entry.characterId,
         chatId: entry.chatId,
@@ -7252,9 +7254,11 @@ function sentGroup(
         ...((resend?.recoveredAt ?? entry.recoveredAt) !== undefined
             ? { recoveredAt: resend?.recoveredAt ?? entry.recoveredAt }
             : {}),
-        // The chat as it is on the server if the create landed.
-        ...(create ? { expected: canonicalChat(create.chat) } : {}),
     };
+    // Only conflict recovery compares the create. Capture the detached payload as first sent,
+    // independent of later mirror edits and replacements of the group's ops.
+    if (create) Object.defineProperty(group, "expected", { enumerable: true, get: () => canonicalChat(create) });
+    return group;
 }
 
 /** A chat in the form the server stores it (the defaults it adds), for comparisons. */
