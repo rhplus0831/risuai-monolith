@@ -49,6 +49,15 @@ function withResolvers<T>() {
     return { promise, resolve, reject };
 }
 
+/** The tab reports a cancelled listener over HTTP once it finishes, even after the socket has closed. */
+async function drainChatOutput({ body, events }: Awaited<ReturnType<typeof job>>) {
+    const taken = callbacks(events, "chatOutput");
+    expect(taken).toHaveLength(1);
+    const drained = await api(`/api/generations/${body.jobId}/drained?clientId=tab`, json({ callbackId: taken[0].id }));
+    expect(drained.status, JSON.stringify(drained.body)).toBe(200);
+    expect(drained.body).toEqual({ drained: true });
+}
+
 describe("a reply that completes with no owner tab", () => {
     // The owner socket closed before the tail: the plugin hooks of the reply nobody can answer settle
     // `disconnected` at the absence deadline. `editoutput` keeps the text (the regex after it still
@@ -94,7 +103,7 @@ describe("a reply that completes with no owner tab", () => {
             providerState.answers = [{ chunks: ["Hello there"] }];
             // The socket closes once the `chatOutput` callback arrived, without answering it: the
             // server waits for the owner (the absence bound), then goes on without recording it.
-            const { events, terminal, body } = await job(
+            const result = await job(
                 "send",
                 chaId,
                 {},
@@ -104,18 +113,9 @@ describe("a reply that completes with no owner tab", () => {
                     answerBeforeClose: true,
                 },
             );
-            expect(terminal?.type, JSON.stringify(terminal)).toBe("done");
-            expect((terminal as any).skipped).toBeUndefined();
-            const taken = callbacks(events, "chatOutput");
-            expect(taken).toHaveLength(1);
-            // As the tab would once its listeners settled: the cancelled callback no longer holds the
-            // client's lane (otherwise the next job's callbacks would wait out its drain bound).
-            const drained = await api(`/api/generations/${body.jobId}/drained?clientId=tab`, {
-                method: "POST",
-                body: JSON.stringify({ callbackId: taken[0].id }),
-            });
-            expect(drained.status, JSON.stringify(drained.body)).toBe(200);
-            expect(drained.body).toEqual({ drained: true });
+            expect(result.terminal?.type, JSON.stringify(result.terminal)).toBe("done");
+            expect((result.terminal as any).skipped).toBeUndefined();
+            await drainChatOutput(result);
         },
         SLOW,
     );
@@ -529,8 +529,17 @@ describe("held completion delivery", () => {
         await subscribePush();
     });
     afterAll(async () => {
-        await api("/api/push/subscription", { method: "DELETE", body: JSON.stringify({ endpoint: PUSH_ENDPOINT }) });
-        vi.useRealTimers();
+        // Other suites may run next. Their server must not retain this suite's clock.
+        try {
+            await api("/api/push/subscription", {
+                method: "DELETE",
+                body: JSON.stringify({ endpoint: PUSH_ENDPOINT }),
+            });
+            await stopServer();
+        } finally {
+            vi.useRealTimers();
+        }
+        await startServer();
     });
 
     const release = (requestId: string) => api("/api/generations/completion-release", json({ requestId }));
@@ -673,7 +682,11 @@ describe("held completion delivery", () => {
                 expect(pushes).toEqual([]);
             } finally {
                 finish.resolve();
-                await pending;
+                const result = await pending;
+                // Stop closed the socket while chatOutput was waiting. Free this tab's next callback.
+                if (result.terminal?.type === "error" && result.terminal.reason === "aborted") {
+                    await drainChatOutput(result);
+                }
             }
         });
     });
