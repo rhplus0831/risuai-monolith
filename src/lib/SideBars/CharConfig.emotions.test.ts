@@ -24,10 +24,10 @@ vi.mock("src/ts/characters", async (importOriginal) => ({
     ...(await importOriginal<typeof import("src/ts/characters")>()),
     getCharImage: vi.fn(async () => ""),
 }));
-vi.mock("src/ts/tokenizer", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("src/ts/tokenizer")>()),
-    countTokens: vi.fn(async () => 0),
-}));
+vi.mock("src/ts/tokenizer", async (importOriginal) => {
+    const tokenizer = await importOriginal<typeof import("src/ts/tokenizer")>();
+    return { ...tokenizer, tokenCountInput: vi.fn(tokenizer.tokenCountInput), countTokens: vi.fn(async () => 0) };
+});
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
 vi.mock("src/lib/SideBars/LoreBook/LoreBookSetting.svelte", () => ({ default: () => {} }));
 vi.mock("src/lib/SideBars/Scripts/RegexList.svelte", () => ({ default: () => {} }));
@@ -49,7 +49,8 @@ vi.mock("src/ts/storage/assetQueue", () => ({
 import CharConfig from "./CharConfig.svelte";
 import { language } from "src/lang";
 import { alertError } from "src/ts/alert";
-import { countTokens } from "src/ts/tokenizer";
+import { countTokens, tokenCountInput } from "src/ts/tokenizer";
+import { setCurrentChatMeta } from "src/ts/storage/chatEdits";
 import { assembleChats, currentChatRef, selectedChat } from "src/ts/storage/chatStore.svelte";
 import { ASSET_LIST_PAGE } from "src/ts/util";
 import { get } from "svelte/store";
@@ -107,7 +108,10 @@ function installCharacters(first: Emotion[], second: Emotion[], additionalAssets
 
 function record(chaId: string) {
     return characterList().find((entry) => entry?.chaId === chaId)! as unknown as {
+        name: string;
         desc: string;
+        firstMessage: string;
+        license?: string;
         emotionImages: Emotion[];
         additionalAssets: Asset[];
     };
@@ -289,6 +293,7 @@ describe("CharConfig tab token counts", () => {
     beforeEach(() => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         vi.mocked(countTokens).mockClear();
+        vi.mocked(tokenCountInput).mockClear();
     });
 
     afterEach(() => {
@@ -318,12 +323,60 @@ describe("CharConfig tab token counts", () => {
         expect(countTokens).toHaveBeenCalledTimes(3);
     });
 
-    it("counts the local note on the forced main tab for a private character", async () => {
+    it("expands only the edited field and still follows CBS dependencies in unchanged text", async () => {
+        mountOnAppearanceTab();
+        const character = record("c1");
+        character.firstMessage = "Hello {{char}}";
+        CharConfigSubMenu.set(0);
+        flushSync();
+        await settle();
+        const expand = vi.mocked(tokenCountInput).mockClear();
+        for (let i = 1; i <= 10; i++) {
+            character.desc = `{{char}} description ${i}`;
+            flushSync();
+        }
+        expect(expand).toHaveBeenCalledTimes(10);
+
+        expand.mockClear();
+        setCurrentChatMeta({ note: "Updated note" });
+        flushSync();
+        expect(expand).toHaveBeenCalledExactlyOnceWith("Updated note");
+
+        vi.mocked(countTokens).mockClear();
+        character.name = "Renamed";
+        flushSync();
+        await vi.runAllTimersAsync();
+        expect(
+            vi
+                .mocked(countTokens)
+                .mock.calls.map(([text]) => text)
+                .sort(),
+        ).toEqual(["Hello Renamed", "Renamed description 10", "Updated note"]);
+    });
+
+    it("cancels pending card counts when the character becomes private", async () => {
+        mountOnAppearanceTab();
+        CharConfigSubMenu.set(0);
+        flushSync();
+        await settle();
+        vi.mocked(countTokens).mockClear();
+        const character = record("c1");
+        character.desc = "New description";
+        character.firstMessage = "New greeting";
+        flushSync();
+        character.license = "private";
+        flushSync();
+        await vi.runAllTimersAsync();
+        expect(countTokens).not.toHaveBeenCalled();
+    });
+
+    it("counts only the local note on the forced main tab for a private character", async () => {
         mountOnAppearanceTab("private");
         await settle();
 
         expect(target.textContent).toContain(language.authorNote);
-        expect(countTokens).toHaveBeenCalledWith(note, undefined, expect.any(AbortSignal));
+        expect(countTokens).toHaveBeenCalledExactlyOnceWith(note, undefined, expect.any(AbortSignal));
+        expect(tokenCountInput).toHaveBeenCalledExactlyOnceWith(note);
     });
 });
 

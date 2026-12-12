@@ -455,17 +455,21 @@
     // A private head shows only the local controls while retaining the last requested tab.
     const shownTab = $derived(licensed === "private" ? 0 : $CharConfigSubMenu);
 
+    // Track each field's text and CBS dependencies separately. A private card still shows the local note.
     $effect.pre(() => {
-        // The counts are shown only on the main tab, so other tabs send no count requests.
         if (shownTab !== 0) return;
-        if (currentCharacter) {
+        if (currentCharacter && licensed !== "private")
             descriptionTokens.update(tokenCountInput(currentCharacter.desc));
+        else descriptionTokens.reset();
+    });
+    $effect.pre(() => {
+        if (shownTab !== 0) return;
+        if (currentCharacter && licensed !== "private")
             firstMessageTokens.update(tokenCountInput(currentCharacter.firstMessage));
-        } else {
-            descriptionTokens.reset();
-            firstMessageTokens.reset();
-        }
-        localNoteTokens.update(tokenCountInput(currentChat?.note ?? ""));
+        else firstMessageTokens.reset();
+    });
+    $effect.pre(() => {
+        if (shownTab === 0) localNoteTokens.update(tokenCountInput(currentChat?.note ?? ""));
     });
 
     $effect.pre(() => {
