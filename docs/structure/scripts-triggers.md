@@ -154,6 +154,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - V2 JSON uploads reject the whole file if an effect lacks a nonempty string type or supplies a nonnumeric indent.
   Stored rows without a usable type stay removable. The editor suspends effect moves and clipboard operations for that
   trigger until those rows are removed. Summaries, closing rows and guides use `effectDisplayIndent`.
+- `leaveEffectList` captures both panes' scroll positions before the palette or edit form replaces them. Switching
+  triggers resets the effect pane.
 - Runtime variables live under `chat.scriptstate["$" + key]`. See `chatVarText` in `server/src/lua/bindings.ts` for
   Lua's stored values and [reroll in place](server-generation.md#reroll-in-place) for variable restore and rollback. V2
   display and request setters write to temporary variables (`createTriggerRuntime`).
@@ -199,7 +201,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   owner/list replacement or editor destruction.
 - The v2 effect form captures the owner, trigger and effect identities and the affected block before detaching.
   `saveEffectEdit` resolves them again and keeps the draft instead of saving when any changed.
-- `isRunTriggerTarget` requires a nonblank name for `v2RunTrigger` Save and dispatch. Named calls match exactly.
+- `isRunTriggerTarget` requires a nonblank name for `v2RunTrigger` Save and dispatch. Named calls match exactly. Index
+  fields also require a nonblank entry on Save. Explicit zero, variable names and CBS expressions stay intact.
 - Regex deletion captures owner and row identity before confirmation and resolves that row again before removal;
   `RegexList.svelte` imports call `importRegex([])`, abort on cancel or changed owner/`recordValueIdentity`, and append
   to the current list.

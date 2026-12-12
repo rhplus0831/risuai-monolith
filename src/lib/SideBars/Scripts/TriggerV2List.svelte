@@ -193,6 +193,12 @@
     let effectDragOverIndex = $state(-1);
     let editTrigger: triggerEffectV2 = $state(null as triggerEffectV2);
     const missingRunTarget = $derived(editTrigger?.type === "v2RunTrigger" && !isRunTriggerTarget(editTrigger.target));
+    // Index values can be expressions or variable names. A blank literal would coerce to zero.
+    const missingIndex = $derived(
+        editTrigger &&
+            ("indexType" in editTrigger || editTrigger.type === "v2UpdateChatAt") &&
+            !String(editTrigger.index ?? "").trim(),
+    );
     let addElse = $state(false);
     type EffectEditTarget = {
         owner: unknown;
@@ -290,7 +296,7 @@
         initialEffectForm = null;
         selectedTriggerIndex = selectedIndex;
         selectedEffectIndexSaved = selectedEffectIndex;
-        menuMode = 3;
+        leaveEffectList(3);
         contextMenu = false;
     }
 
@@ -321,7 +327,7 @@
     }
 
     function saveEffectEdit() {
-        if (missingRunTarget) return;
+        if (missingRunTarget || missingIndex) return;
         const resolved = resolveEffectTarget();
         if (!resolved) {
             effectDraft.preserve(true);
@@ -395,130 +401,19 @@
     let isRestoringMode = $state(false);
     let previousSelectedTriggerIndex = $state(-1);
 
+    // Only the list view mounts these panes. Capture both before Svelte detaches their nodes,
+    // including any movement whose scroll event has not fired yet.
+    const listScroll = { triggers: 0, effects: 0 };
+    function leaveEffectList(nextMode: 1 | 3) {
+        listScroll.triggers = triggerScrollRef?.scrollTop ?? 0;
+        listScroll.effects = menu0Container?.scrollTop ?? 0;
+        menuMode = nextMode;
+    }
+
     const scrollManager = $state({
-        mode0ScrollPosition: { menu0: 0, trigger: 0 },
-        otherModeScrollPositions: new Map([
-            [1, { menu0: 0, trigger: 0 }],
-            [2, { menu0: 0, trigger: 0 }],
-            [3, { menu0: 0, trigger: 0 }],
-        ]),
         autoScrollInterval: null as number | null,
         scrollSpeed: 8,
         scrollThreshold: 50,
-
-        saveMode0ScrollPositions() {
-            try {
-                if (menu0Container) {
-                    this.mode0ScrollPosition.menu0 = menu0Container.scrollTop;
-                }
-                if (triggerScrollRef && typeof triggerScrollRef.scrollTop === "number") {
-                    this.mode0ScrollPosition.trigger = triggerScrollRef.scrollTop;
-                }
-            } catch (e) {
-                console.warn("Failed to save mode0 scroll positions:", e);
-            }
-        },
-
-        restoreMode0ScrollPositions() {
-            try {
-                setTimeout(() => {
-                    if (menu0Container) {
-                        menu0Container.scrollTop = this.mode0ScrollPosition.menu0;
-                    }
-                    if (
-                        triggerScrollRef &&
-                        triggerScrollRef.scrollTop !== null &&
-                        triggerScrollRef.scrollTop !== undefined
-                    ) {
-                        triggerScrollRef.scrollTop = this.mode0ScrollPosition.trigger;
-                    }
-                }, 10);
-            } catch (e) {
-                console.warn("Failed to restore mode0 scroll positions:", e);
-            }
-        },
-
-        saveOtherModeScrollPositions(mode: number) {
-            try {
-                if (mode === 0) return;
-
-                const positions = this.otherModeScrollPositions.get(mode) || { menu0: 0, trigger: 0 };
-                if (menu0Container) {
-                    positions.menu0 = menu0Container.scrollTop;
-                }
-                if (triggerScrollRef && typeof triggerScrollRef.scrollTop === "number") {
-                    positions.trigger = triggerScrollRef.scrollTop;
-                }
-                this.otherModeScrollPositions.set(mode, positions);
-            } catch (e) {
-                console.warn("Failed to save other mode scroll positions:", e);
-            }
-        },
-
-        restoreOtherModeScrollPositions(mode: number) {
-            try {
-                if (mode === 0) return;
-
-                const positions = this.otherModeScrollPositions.get(mode) || { menu0: 0, trigger: 0 };
-                setTimeout(() => {
-                    if (menu0Container) {
-                        menu0Container.scrollTop = positions.menu0;
-                    }
-                    if (
-                        triggerScrollRef &&
-                        triggerScrollRef.scrollTop !== null &&
-                        triggerScrollRef.scrollTop !== undefined
-                    ) {
-                        triggerScrollRef.scrollTop = positions.trigger;
-                    }
-                }, 10);
-            } catch (e) {
-                console.warn("Failed to restore other mode scroll positions:", e);
-            }
-        },
-
-        resetEffectScrollInMode0() {
-            try {
-                if (menu0Container) {
-                    menu0Container.scrollTop = 0;
-                    this.mode0ScrollPosition.menu0 = 0;
-                }
-            } catch (e) {
-                console.warn("Failed to reset effect scroll in mode0:", e);
-            }
-        },
-
-        handleTriggerScroll() {
-            try {
-                if (triggerScrollRef && typeof triggerScrollRef.scrollTop === "number") {
-                    if (menuMode === 0) {
-                        this.mode0ScrollPosition.trigger = triggerScrollRef.scrollTop;
-                    } else {
-                        const positions = this.otherModeScrollPositions.get(menuMode) || { menu0: 0, trigger: 0 };
-                        positions.trigger = triggerScrollRef.scrollTop;
-                        this.otherModeScrollPositions.set(menuMode, positions);
-                    }
-                }
-            } catch (e) {
-                console.warn("Failed to handle trigger scroll:", e);
-            }
-        },
-
-        handleMenu0Scroll() {
-            try {
-                if (menu0Container && typeof menu0Container.scrollTop === "number") {
-                    if (menuMode === 0) {
-                        this.mode0ScrollPosition.menu0 = menu0Container.scrollTop;
-                    } else {
-                        const positions = this.otherModeScrollPositions.get(menuMode) || { menu0: 0, trigger: 0 };
-                        positions.menu0 = menu0Container.scrollTop;
-                        this.otherModeScrollPositions.set(menuMode, positions);
-                    }
-                }
-            } catch (e) {
-                console.warn("Failed to handle menu0 scroll:", e);
-            }
-        },
 
         stopAutoScroll() {
             if (this.autoScrollInterval !== null) {
@@ -598,16 +493,11 @@
 
     $effect(() => {
         if (previousMenuMode !== menuMode) {
-            if (previousMenuMode === 0 && menuMode !== 0) {
-                scrollManager.saveMode0ScrollPositions();
-            } else if (previousMenuMode !== 0) {
-                scrollManager.saveOtherModeScrollPositions(previousMenuMode);
-            }
-
             if (menuMode === 0 && previousMenuMode !== 0) {
                 addElse = false;
                 isRestoringMode = true;
-                scrollManager.restoreMode0ScrollPositions();
+                if (triggerScrollRef) triggerScrollRef.scrollTop = listScroll.triggers;
+                if (menu0Container) menu0Container.scrollTop = listScroll.effects;
 
                 if (selectedTriggerIndex > 0) {
                     setTimeout(() => {
@@ -640,11 +530,8 @@
                         isRestoringMode = false;
                     }, 25);
                 }
-            } else if (menuMode !== 0) {
-                scrollManager.restoreOtherModeScrollPositions(menuMode);
-                if (previousMenuMode === 0) {
-                    clearTriggerSelection();
-                }
+            } else if (previousMenuMode === 0) {
+                clearTriggerSelection();
             }
 
             if (menuMode === 0) {
@@ -675,7 +562,7 @@
             !isRestoringMode &&
             previousSelectedTriggerIndex !== selectedTriggerIndex
         ) {
-            scrollManager.resetEffectScrollInMode0();
+            if (menu0Container) menu0Container.scrollTop = 0;
             previousSelectedTriggerIndex = selectedTriggerIndex;
         }
     });
@@ -2681,7 +2568,6 @@
                         <div
                             class="flex-1 flex flex-col overflow-y-auto"
                             bind:this={triggerScrollRef}
-                            onscroll={scrollManager.handleTriggerScroll}
                             ondragover={handleTriggerDragOver}
                             ondragleave={(e) => {
                                 if (!isMobileScreen) {
@@ -2957,7 +2843,6 @@
                         <div
                             class="border border-darkborderc mx-2 mb-2 rounded-md flex-1 overflow-x-hidden overflow-y-auto relative"
                             bind:this={menu0Container}
-                            onscroll={scrollManager.handleMenu0Scroll}
                             ondragover={handleEffectDragOver}
                             ondragleave={(e) => {
                                 if (!isMobileScreen && isEffectDragging) {
@@ -3090,7 +2975,7 @@
                                                     selectedTriggerIndex = selectedIndex;
                                                     selectedEffectIndexSaved = selectedEffectIndex;
                                                 }
-                                                menuMode = 1;
+                                                leaveEffectList(1);
                                             }
 
                                             selectMode = 1;
@@ -3206,7 +3091,7 @@
                                             selectedTriggerIndex = selectedIndex;
                                             selectedEffectIndexSaved = selectedEffectIndex;
                                         }
-                                        menuMode = 1;
+                                        leaveEffectList(1);
                                     }
                                     lastClickTime = Date.now();
                                 }}
@@ -4366,7 +4251,9 @@
                             <span>{language.noConfig}</span>
                         {/if}
 
-                        <Button className="mt-4" disabled={missingRunTarget} onclick={saveEffectEdit}>Save</Button>
+                        <Button className="mt-4" disabled={missingRunTarget || missingIndex} onclick={saveEffectEdit}
+                            >Save</Button
+                        >
 
                         {#if menuMode === 3}
                             <Button

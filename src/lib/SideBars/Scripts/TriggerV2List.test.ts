@@ -135,6 +135,61 @@ it.each([null, { indent: 1 }, { type: 5, indent: 1 }])(
     },
 );
 
+it("restores the trigger and effect list positions on returning from the palette and resets effects for another trigger", () => {
+    openTriggerEditor(
+        { comment: "First", type: "manual", conditions: [], effect: [] },
+        { comment: "Second", type: "manual", conditions: [], effect: [] },
+    );
+    const triggers = () => button("First")!.parentElement!;
+    const effects = () => button("...")!.parentElement!;
+    triggers().scrollTop = 43;
+    triggers().dispatchEvent(new Event("scroll"));
+    effects().scrollTop = 81;
+    effects().dispatchEvent(new Event("scroll"));
+    // The latest scroll event can still be queued when the palette opens.
+    effects().scrollTop = 85;
+    const add = button("...")!;
+    click(add);
+    click(add);
+    click(document.querySelector<HTMLButtonElement>("button:has(.lucide-arrow-left)")!);
+    vi.runAllTimers();
+    flushSync();
+    expect(triggers().scrollTop).toBe(43);
+    expect(effects().scrollTop).toBe(85);
+    click(button("Second")!);
+    expect(triggers().scrollTop).toBe(43);
+    expect(effects().scrollTop).toBe(0);
+});
+
+it.each(["0", "{{getvar::target}}"])(
+    "requires an explicit index before saving a lorebook deletion with %s",
+    (index) => {
+        const props = openTriggerEditor({ comment: "Caller", type: "manual", conditions: [], effect: [] });
+        const add = button("...")!;
+        click(add);
+        click(add);
+        click(button(language.triggerCategories["Lorebook V2"])!);
+        click(button(language.triggerDesc.v2DeleteLorebookByIndex)!);
+        const save = button("Save")!;
+        expect(save.disabled).toBe(true);
+        const field = document.querySelector<HTMLInputElement>('input[type="text"]')!;
+        field.value = "  ";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        expect(save.disabled).toBe(true);
+        click(save);
+        expect(props.value[1].effect).toEqual([]);
+        field.value = index;
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        flushSync();
+        expect(save.disabled).toBe(false);
+        click(save);
+        expect(props.value[1].effect).toEqual([
+            { type: "v2DeleteLorebookByIndex", indexType: "value", index, indent: 0 },
+        ]);
+    },
+);
+
 it("requires a named Run Trigger target and saves the selected name verbatim", () => {
     const props = openTriggerEditor(
         { comment: "Caller", type: "manual", conditions: [], effect: [] },
