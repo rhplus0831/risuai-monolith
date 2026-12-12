@@ -12,9 +12,9 @@ import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { serve } from "@hono/node-server";
 import type { Chat } from "../../../../../../shared/database.ts";
-import type { MemoryRun } from "../../../../../../shared/structuredMemory.ts";
+import { MEMORY_RECORD_KINDS, type MemoryRun } from "../../../../../../shared/structuredMemory.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../../../../data/kinds.ts";
-import type { MemoryChatRef, MemoryEventWrite } from "../../../../data/memoryStore.ts";
+import { MEMORY_RECORD_TABLES, type MemoryChatRef, type MemoryEventWrite } from "../../../../data/memoryStore.ts";
 import { createResourceStore, type ResourceStore } from "../../../../data/resourceStore.ts";
 import { createVectorCache } from "../../../../data/vectorCache.ts";
 import { createGenerationLock } from "../../../../jobs/generationLock.ts";
@@ -299,7 +299,7 @@ export function replayCheckpointPages(file: string, chatId: string, parent?: str
         );
         const insert = replay.prepare("INSERT OR IGNORE INTO p VALUES (?, ?)");
         const { seq } = source.prepare("SELECT seq FROM chats WHERE id = ?").get(chatId) as { seq: number };
-        const tables = ["memory_pages", "memory_events", "memory_threads", "memory_runs"];
+        const tables = MEMORY_RECORD_KINDS.map((kind) => MEMORY_RECORD_TABLES[kind]);
         const rounds: ReplayAttribution[] = [];
         for (let round = 0; round < 2; round++) {
             const parts = { read: 0, stringify: 0, byteLength: 0, idHash: 0, join: 0, pageHash: 0, insert: 0 };

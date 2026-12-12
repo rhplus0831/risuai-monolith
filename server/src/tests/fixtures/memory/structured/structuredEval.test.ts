@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { HypaV3Settings } from "../../../../../../shared/memory.ts";
 import { isWriterRun, type MemoryEvent, type MemoryManifestItem } from "../../../../../../shared/structuredMemory.ts";
 import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
-import { memoryRecords, writeMemory } from "../../../memoryFixtures.ts";
+import { memoryFact, memoryRecords, writeMemory } from "../../../memoryFixtures.ts";
 import { analysisOverhead, resolveLabel, scoreProbe, sendLedger, summarizeScores, writerLedger } from "./evaluate.ts";
 import { createFixture, createStubTokenizers, PINNED_PRESET, type FixtureOptions } from "./harness.ts";
+import { openScratchStore, replayCheckpointPages } from "./measure.ts";
 import {
     createScriptedChat,
     createScriptedEmbeddings,
@@ -316,6 +317,28 @@ describe("structured memory evaluation", () => {
         const control = scoreProbe({ ...question, distractors: [] }, send, records);
         expect(control.pass).toBeUndefined();
         expect(summarizeScores([score, control])[0].distractors).toEqual({ selected: 1, total: 2 });
+    });
+
+    it("replays the bytes and page reuse of a checkpoint containing only a fact", () => {
+        const scratch = openScratchStore(undefined);
+        onTestFinished(() => scratch.dispose());
+        const [{ characterId, chatId }] = scratch.refs;
+        const fact = memoryFact("dawn", 'The gate opens at "새벽".');
+        scratch.write(chatId, { facts: [fact] });
+        const saved = scratch.store.checkpoints.save(characterId, chatId, "Dawn", "manual")!;
+        const captured = scratch.store.checkpoints.readMemory(characterId, chatId, saved.id);
+        const row = JSON.stringify(fact);
+        expect(captured).toMatchObject({ captured: true, texts: { facts: [row] } });
+
+        const counts = {
+            pages: 1,
+            rawBytes: Buffer.byteLength(row),
+            encodedBytes: Buffer.byteLength(JSON.stringify(row)),
+        };
+        expect(replayCheckpointPages(scratch.file, chatId)).toMatchObject([
+            { ...counts, inserted: 1 },
+            { ...counts, inserted: 0 },
+        ]);
     });
 
     it("resolves labels to records and rejects every unresolved scoring label", () => {
