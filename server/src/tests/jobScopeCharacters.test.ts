@@ -93,16 +93,18 @@ afterEach(() => {
 
 const ids = (scope: ReturnType<typeof loadJobScope>) => scope.db.characters.map((entry) => entry.chaId).sort();
 
-it("reuses binding records and reflects a subsequent persona rename on reload", () => {
+it("reloads the renamed persona when the supplied binding records are stale", () => {
     const h = (current = harness());
     const { records } = readChatBindingState(h.store, h.kinds, h.context);
     const load = () => loadJobScope(h.store, h.kinds, h.context, { bindingRecords: records });
     const initial = load();
+    const originalName = initial.effectivePersona.name;
+    const renamed = `${originalName} renamed`;
     const personas = h.kinds.get("personas")!;
     const record = h.store.get(personas, "main")!;
-    h.store.put(personas, "main", [{ ...initial.effectivePersona, name: "Changed" }], record.revision);
-    expect(load().effectivePersona.name).toBe("Changed");
-    expect(initial.effectivePersona.name).not.toBe("Changed");
+    h.store.put(personas, "main", [{ ...initial.effectivePersona, name: renamed }], record.revision);
+    expect(load().effectivePersona).toMatchObject({ id: h.context.personaId, name: renamed });
+    expect(initial.effectivePersona.name).toBe(originalName);
 });
 
 describe("the characters of a job's scope", () => {
