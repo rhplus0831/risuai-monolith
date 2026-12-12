@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CHARACTER_TRASH_RETENTION_MS } from "../../../shared/characters.ts";
 import { CHAT_TABLES_SQL } from "../data/chatStore.ts";
@@ -31,7 +32,7 @@ import {
     writeAsset,
     writtenRows,
 } from "./backupsHarness.ts";
-import { buildArchive, hex, testRestoreRunner, type ResourceTestClient, waitFor } from "./testSupport.ts";
+import { buildArchive, hex, testRestoreRunner, type ResourceTestClient } from "./testSupport.ts";
 import { readSnapshot } from "./stagedRestore.ts";
 
 const { defaultServer } = createBackupHarness();
@@ -40,6 +41,26 @@ type Stored = { epoch: string; revision: string; data: unknown };
 
 const removeAsset = (s: ResourceTestClient, key: string) =>
     s.request("/api/remove", { headers: { "file-path": hex(key) } });
+
+async function expectAdmission(entered: Promise<void>, request: Promise<Response>, step: string) {
+    const early = await Promise.race([entered, request]);
+    if (early) throw new Error(`Received HTTP ${early.status} before ${step}`);
+}
+
+/** Each request authenticates asynchronously. Observe the real queue insertion before continuing. */
+function queueRestore(s: ResourceTestClient, id: string) {
+    const queued = defer();
+    const { snapshots } = s.context;
+    const track = snapshots.track.bind(snapshots);
+    const observer = vi.spyOn(snapshots, "track").mockImplementationOnce(<T>(start: () => Promise<T>) => {
+        const pending = track(start);
+        queued.resolve();
+        return pending;
+    });
+    const response = restore(s, id);
+    const admitted = expectAdmission(queued.promise, response, "restore queue admission");
+    return { response, admitted: admitted.finally(() => observer.mockRestore()) };
+}
 
 describe("GET /api/backups", () => {
     it("lists the completed snapshots newest first and requires auth", async () => {
@@ -309,17 +330,19 @@ describe("POST /api/backups/:id/restore", () => {
         const snapshot = await s.context.snapshots.snapshotNow();
         const holding = defer(signal);
         const lock = s.context.snapshots.exclusive(() => holding.promise);
-        // Each request signs and verifies its JWT first. Wait for admission to the restore queue
-        // before sending the next request so it cannot win that race.
-        const tracked = vi.spyOn(s.context.snapshots, "track");
-        const first = restore(s, snapshot.id);
-        await waitFor(() => tracked.mock.calls.length === 1);
-        const second = restore(s, snapshot.id);
-        await waitFor(() => tracked.mock.calls.length === 2);
-        holding.resolve();
-        await lock;
-        expect((await first).status).toBe(200);
-        const stale = await second;
+        let first: ReturnType<typeof queueRestore>;
+        let second: ReturnType<typeof queueRestore>;
+        try {
+            first = queueRestore(s, snapshot.id);
+            await first.admitted;
+            second = queueRestore(s, snapshot.id);
+            await second.admitted;
+        } finally {
+            holding.resolve();
+            await lock;
+        }
+        expect((await first.response).status).toBe(200);
+        const stale = await second.response;
         expect(stale.status).toBe(412);
         expect(await stale.json()).toEqual({ error: "EpochMismatch", epoch: await s.readEpoch() });
         // One safety snapshot: the first restore's.
@@ -353,16 +376,20 @@ describe("maintenance", () => {
             expect(await readAsset(s, "assets/x.png")).toBe("png");
             expect((await s.request("/api/list")).status).toBe(200);
             expect((await s.request("/api/backups")).status).toBe(200);
-            // A restore or an export arriving meanwhile queues behind the lock instead: the restore's
-            // `stageCopy` takes the lock, so once it is called the restore waits there.
-            const staged = vi.spyOn(s.context.snapshots, "stageCopy");
-            let queuedRestore: Response | null = null;
+            // Even a missing source must queue behind maintenance. Response cleanup can outlast
+            // the stage lookup, so check that both operations are still waiting.
+            const staging = defer();
+            const stageCopy = s.context.snapshots.stageCopy;
+            let copy!: Promise<boolean>;
+            vi.spyOn(s.context.snapshots, "stageCopy").mockImplementationOnce((...args) => {
+                copy = stageCopy(...args);
+                staging.resolve();
+                return copy;
+            });
             const queuedExport = s.json("/api/backups/export", {});
-            const queuedRestoring = restore(s, "resources-20300101T000000000Z-01234567").then(
-                (res) => (queuedRestore = res),
-            );
-            await waitFor(() => staged.mock.calls.length === 1);
-            expect(queuedRestore).toBeNull();
+            const queuedRestoring = restore(s, "resources-20300101T000000000Z-01234567");
+            await expectAdmission(staging.promise, queuedRestoring, "snapshot staging");
+            expect(await Promise.race([copy, queuedRestoring, nextTurn("queued")])).toBe("queued");
             return { queuedExport, queuedRestoring };
         });
 
@@ -409,15 +436,20 @@ describe("maintenance", () => {
                 return fn(tools);
             }),
         );
+        // This listener runs last, just before the gate closes to drain the held removal.
+        const closing = defer();
+        s.context.snapshots.onMaintenance(async () => closing.resolve());
         const removing = removeAsset(s, "assets/keep");
-        await entered.promise;
-
-        let restored: Response | null = null;
-        const restoring = restore(s, snapshot.id).then((res) => (restored = res));
+        let restoring: Promise<Response>;
         try {
-            await waitFor(() => s.context.snapshots.gate.active);
-            // Maintenance is closed to new mutations, but the restore waits for the removal in flight.
-            expect(restored).toBeNull();
+            await expectAdmission(entered.promise, removing, "asset removal");
+            restoring = restore(s, snapshot.id);
+            await expectAdmission(
+                closing.promise.then(() => nextTurn()),
+                restoring,
+                "maintenance gate closure",
+            );
+            expect(s.context.snapshots.gate.active).toBe(true);
             expect(order).toEqual([]);
             expect((await writeAsset(s, "assets/other", "x")).status).toBe(503);
             expect((await s.put("characters", "c", { baseRevision: null, data: character("c") })).status).toBe(503);
@@ -425,8 +457,7 @@ describe("maintenance", () => {
             release.resolve();
         }
         expect((await removing).status).toBe(200);
-        await restoring;
-        expect(restored!.status).toBe(200);
+        expect((await restoring).status).toBe(200);
         expect(s.context.snapshots.gate.active).toBe(false);
         // The removal completed before the restore, not across it.
         expect(order).toEqual(["removed", "restore"]);
@@ -553,7 +584,6 @@ describe("staged restore admission", () => {
         async (refuseFirst, { signal }) => {
             const entered = defer();
             const release = defer(signal);
-            const queued = defer();
             const runner = testRestoreRunner();
             let calls = 0;
             const s = await defaultServer({
@@ -572,27 +602,19 @@ describe("staged restore admission", () => {
             await s.create("characters", "saved", character("saved"));
             const snapshot = await s.context.snapshots.snapshotNow();
             const first = restore(s, snapshot.id);
-            let second: Promise<Response>;
+            let second: ReturnType<typeof queueRestore>;
             try {
-                await entered.promise;
+                await expectAdmission(entered.promise, first, "first validation");
                 expect(s.context.snapshots.gate.active).toBe(false);
-                // Observe admission without changing the queue or its result.
-                const track = s.context.snapshots.track.bind(s.context.snapshots);
-                function observe<T>(start: () => Promise<T>): Promise<T> {
-                    const result = track(start);
-                    queued.resolve();
-                    return result;
-                }
-                vi.spyOn(s.context.snapshots, "track").mockImplementationOnce(observe);
-                second = restore(s, snapshot.id);
-                await queued.promise;
+                second = queueRestore(s, snapshot.id);
+                await second.admitted;
                 expect(calls).toBe(1);
                 expect(await listBackups(s)).toHaveLength(1);
             } finally {
                 release.resolve();
             }
             expect((await first).status).toBe(refuseFirst ? 400 : 200);
-            const result = await second;
+            const result = await second.response;
             expect(result.status).toBe(refuseFirst ? 200 : 412);
             if (!refuseFirst)
                 expect(await result.json()).toEqual({ error: "EpochMismatch", epoch: await s.readEpoch() });
@@ -623,8 +645,8 @@ describe("staged restore admission", () => {
             ["resources.sqlite", await databaseBytes(s)],
         ]);
         const importing = importArchive(s, bytes);
-        await entered.promise;
         try {
+            await expectAdmission(entered.promise, importing, "import validation");
             expect(calls).toBe(1);
             expect(s.context.snapshots.gate.active).toBe(false);
             await s.create("characters", "during", character("during"));
@@ -695,7 +717,7 @@ it("retains the restore source as a listed root through rotation and staging cle
     const source = await s.context.snapshots.snapshotNow();
     const restoring = restore(s, source.id);
     try {
-        await held.promise;
+        await expectAdmission(held.promise, restoring, "restore validation");
         expect((await s.request(`/api/backups/${source.id}`, { method: "DELETE" })).status).toBe(409);
         const newer: string[] = [];
         for (let i = 1; i <= 21; i++) {
