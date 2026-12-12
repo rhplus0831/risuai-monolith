@@ -97,13 +97,14 @@ export function withoutFilters(args, parseCLI) {
     const filtersOf = (argv) => parseCLI(["vitest", "run", ...argv]).filter;
     const filters = filtersOf(args);
     let removed = 0;
-    return args.filter((arg, index) => {
+    const options = args.filter((arg, index) => {
         if (arg === "--shard" || arg.startsWith("--shard=") || args[index - 1] === "--shard") return false;
         if (arg !== filters[removed]) return true;
         if (args.includes(arg, index + 1) && filtersOf(args.slice(0, index + 1)).length === removed) return true;
         removed++;
         return false;
     });
+    return { options, filters };
 }
 
 /** The reporter's stdout without its summary line (the last non-empty line). */

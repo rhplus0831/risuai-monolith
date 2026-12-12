@@ -224,4 +224,31 @@ describe("the rerun of failed files alone", () => {
             expect(result.stdout).toContain("FAIL 1 failed");
         }
     });
+
+    it("does not accept a different declaration inheriting the failed task's title and ID", () => {
+        const { wrapper, write } = project("vitest");
+        write(
+            "same.test.ts",
+            retryFixture +
+                `
+            if (!retry) it("same", () => { throw new Error("original declaration"); });
+            it("same", () => {});
+        `,
+        );
+        const result = wrapper(["same.test.ts", "--no-lock", "--maxWorkers=1"]);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain("original declaration");
+        expect(result.stdout).not.toContain("FLAKY");
+    });
+
+    it("retries just the selected line without running an unrelated failing sibling", () => {
+        const { wrapper, write } = project("vitest");
+        const first = retryFixture + 'it("excluded", () => { throw new Error("excluded sibling"); });\n';
+        write("line.test.ts", first + 'it("target", () => { if (!retry) throw new Error("first attempt"); });');
+        const result = wrapper([`line.test.ts:${first.split("\n").length}`, "--no-lock", "--maxWorkers=1"]);
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain("line.test.ts > target");
+        expect(result.stdout).toContain("FLAKY 1 test");
+        expect(result.stdout).not.toContain("excluded sibling");
+    });
 });

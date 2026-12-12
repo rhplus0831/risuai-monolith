@@ -59,7 +59,7 @@ describe("withoutFilters", () => {
         ["--shard=1/2", "path", "server", "-t", "src", "--tags-filter=!slow"],
         ["--shard", "1/2", "src", "-t", "src", "src", "--tags-filter=!slow"],
     ])("preserves the test name and tags for a single file retry of %j", (...args) => {
-        const options = withoutFilters(args, parseCLI);
+        const { options } = withoutFilters(args, parseCLI);
         const retry = parseCLI(["vitest", "run", ...options, "src/suite.test.ts"]);
         expect(retry.filter).toEqual(["src/suite.test.ts"]);
         expect(retry.options.testNamePattern).toBe("src");

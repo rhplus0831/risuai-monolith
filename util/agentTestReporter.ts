@@ -14,7 +14,7 @@
 import { writeFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { inspect } from "node:util";
-import type { Reporter, TestModule, TestRunEndReason, Vitest } from "vitest/node";
+import type { Reporter, TestCase, TestModule, TestRunEndReason, TestSuite, Vitest } from "vitest/node";
 import { RESULTS_FILE_ENV, RERUN_FILE_ENV, summaryLine } from "./agentTestResults.mjs";
 
 type UserConsoleLog = Parameters<NonNullable<Reporter["onUserConsoleLog"]>>[0];
@@ -51,6 +51,15 @@ interface FileResult {
     failures: { id: string; name: string; message: string }[];
     /** Vitest task ID to display name, only on the file being retried. */
     passedTasks?: Record<string, string>;
+}
+
+// Vitest task IDs are positional. Conditional registration can shift a same-named sibling into
+// a failed test's position. Use the declaration as well when Vitest can locate it.
+type TaskIdentity = Pick<TestModule | TestCase | TestSuite, "id" | "location">;
+
+function taskKey(task: TaskIdentity) {
+    const { id, location } = task;
+    return location ? `${id}@${location.line}:${location.column}` : id;
 }
 
 const ANSI = /\u001b\[[0-9;]*m/g;
@@ -116,35 +125,35 @@ export default class AgentTestReporter implements Reporter {
             files.push(result);
             if (process.env[RERUN_FILE_ENV] === file) result.passedTasks = {};
             const { passedTasks } = result;
-            const fail = (name: string, errors: ReadonlyArray<ErrorLike>, taskId: string) => {
-                result.failures.push({ id: taskId, name, message: firstLine(errors) });
-                this.printFailure(`FAIL ${name}`, errors, taskId);
+            const fail = (name: string, errors: ReadonlyArray<ErrorLike>, task: TaskIdentity) => {
+                result.failures.push({ id: taskKey(task), name, message: firstLine(errors) });
+                this.printFailure(`FAIL ${name}`, errors, task.id);
             };
             const errors = module.errors();
             if (errors.length > 0) {
                 result.errors += 1;
-                fail(`${file} (module)`, errors, module.id);
+                fail(`${file} (module)`, errors, module);
             }
             for (const suite of module.children.allSuites()) {
                 const suiteErrors = suite.errors();
                 if (suiteErrors.length === 0) continue;
                 result.errors += 1;
-                fail(`${file} > ${suite.fullName} (suite)`, suiteErrors, suite.id);
+                fail(`${file} > ${suite.fullName} (suite)`, suiteErrors, suite);
             }
             for (const test of module.children.allTests()) {
                 const testResult = test.result();
                 if (testResult.state === "failed") {
                     result.failed += 1;
-                    fail(`${file} > ${test.fullName}`, testResult.errors, test.id);
+                    fail(`${file} > ${test.fullName}`, testResult.errors, test);
                 } else if (testResult.state === "passed") {
                     result.passed += 1;
                     if (passedTasks) {
-                        passedTasks[test.id] = `${file} > ${test.fullName}`;
+                        passedTasks[taskKey(test)] = `${file} > ${test.fullName}`;
                         // A suite or module error can clear only if a descendant actually passed.
                         for (let parent = test.parent; parent.type === "suite"; parent = parent.parent) {
-                            passedTasks[parent.id] = `${file} > ${parent.fullName} (suite)`;
+                            passedTasks[taskKey(parent)] = `${file} > ${parent.fullName} (suite)`;
                         }
-                        passedTasks[module.id] = `${file} (module)`;
+                        passedTasks[taskKey(module)] = `${file} (module)`;
                     }
                     const duration = test.diagnostic()?.duration ?? 0;
                     if (this.slowTestsMs !== undefined && duration > this.slowTestsMs)

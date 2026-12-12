@@ -128,6 +128,10 @@ const reportSlowMs = slowTestsMs ?? (lock ? DEFAULT_SLOW_TESTS_MS : undefined);
 let command;
 let keyArgs;
 const vitestArgs = [];
+const locationArgs =
+    rerun && !args.some((arg) => /^--(?:no-)?include-?task-?location(?:=|$)/i.test(arg))
+        ? ["--includeTaskLocation"]
+        : [];
 if (e2e) {
     // These flags govern the Vitest reporter and per-file reruns; e2e refuses them with exit 2.
     if (slowTestsMs !== undefined || !rerun || whole) {
@@ -171,7 +175,7 @@ if (e2e) {
         vitestArgs.unshift("--tags-filter=!slow");
     }
     // The excluded paths are not in `vitestArgs`: a rerun names its file, and the flaky log stays short.
-    command = [vitestBin, "run", ...vitestArgs, ...scope.excludes, `--reporter=${reporter}`];
+    command = [vitestBin, "run", ...vitestArgs, ...locationArgs, ...scope.excludes, `--reporter=${reporter}`];
     keyArgs = [
         ...vitestArgs,
         ...scope.key,
@@ -480,12 +484,23 @@ async function rerunFailedFiles(full) {
     }
     log(`${plan.files.length} failed ${plan.files.length === 1 ? "file" : "files"}; running each again alone`);
     const { parseCLI } = await import("vitest/node");
-    const options = withoutFilters(vitestArgs, parseCLI);
+    const { options, filters } = withoutFilters(vitestArgs, parseCLI);
     const startedAt = Date.now();
     const reruns = [];
     let stderr = full.stderr;
     for (const file of plan.files) {
-        const alone = await run([vitestBin, "run", ...options, file, `--reporter=${reporter}`], "", file);
+        // A file:line request must not pick up an unrelated test when retried. One shard also
+        // overrides a project-level shard that already selected this file in the original run.
+        const lines = filters.filter((arg) => {
+            const match = /^(.*):\d+$/.exec(arg);
+            return match && resolve(root, match[1]) === resolve(root, file);
+        });
+        const targets = lines.length ? lines : [file];
+        const alone = await run(
+            [vitestBin, "run", ...options, ...locationArgs, "--shard=1/1", ...targets, `--reporter=${reporter}`],
+            "",
+            file,
+        );
         stderr += alone.stderr === "" ? "" : `[agent-test] stderr of ${file} run alone:\n${alone.stderr}`;
         if (alone.code === null) interrupted(full.stdout + alone.stdout, stderr);
         reruns.push({ file, ...alone });

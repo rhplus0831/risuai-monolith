@@ -94,8 +94,9 @@ Vitest arguments and `--all`.
 3. The Vitest child gets `AGENT_TEST=1`. The wrapper holds its output, and the reporter writes per-file results to
    `RISU_REPORT_RESULTS_FILE` for `planRerun` and `mergeRerun`.
 4. `rerunFailedFiles` retries failed files individually unless more than `MAX_RERUN_FILES` (five) files failed or the
-   reporter recorded unhandled errors. A clean retry must pass each failed task by Vitest ID and title. A suite or
-   module needs a passing descendant. Verified recoveries emit `FLAKY`. Inconclusive retries keep the original failures.
+   reporter recorded unhandled errors. The retry preserves title and line filters and runs in one shard. Match failed
+   tasks by Vitest ID, title and available declaration location. A suite or module needs a passing descendant. Verified
+   recoveries emit `FLAKY`. Inconclusive retries keep the original failures.
 5. `SLOW` lists passing tests over `DEFAULT_SLOW_TESTS_MS` (10 s) or `--slow-tests[=<ms>]` (1 s without a value). Plain
    `--no-lock` omits it. `slowerLine` compares passing runs against the last cached result for the same arguments if it
    passed. `SLOW` and `SLOWER` are warnings. Run the file alone before blaming machine load.
