@@ -109,6 +109,48 @@ it.each(["waiting", "in flight", "button", "main"] as const)(
     },
 );
 
+it.each(["send", "already translated", "attachment", "bot only", "off", "changed language"] as const)(
+    "passes the matching input original only for user messages that would auto-translate (%s)",
+    async (stage) => {
+        const ui = await mountComposer({
+            configureChat(chat) {
+                chat.autoTranslate = stage !== "off";
+                chat.translateBotOnly = stage === "bot only";
+            },
+        });
+        const { settings } = await import("src/ts/storage/settingsViews.svelte");
+        const requests = vi
+            .spyOn(await import("src/ts/process/request/request"), "requestChatData")
+            .mockResolvedValue({ type: "success", result: "hi you" });
+        io.createJob.mockImplementation(() => new Promise(() => {}));
+        Object.assign(settings.memoryTranslateMedia, {
+            useAutoTranslateInput: true,
+            translatorType: "llm",
+            translator: "ko",
+            llmTranslationTarget: "message",
+        });
+        flushSync();
+        const box = ui.target.querySelector<HTMLTextAreaElement>("#messageInputTranslate")!;
+        const original = `  안녕 ${stage}  `;
+        box.value = original;
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        if (stage !== "send") {
+            await vi.advanceTimersByTimeAsync(1500);
+            await until(() => ui.input().value === "hi you");
+        }
+        if (stage === "changed language") settings.memoryTranslateMedia.translator = "ja";
+        const tag = stage === "attachment" ? `{{inlayed::${(await attachHookAudio(ui))[0]}}}` : "";
+        ui.click(ui.target.querySelector(".button-icon-send"));
+        await until(() => io.createJob.mock.calls.length > 0);
+        expect(requests).toHaveBeenCalledOnce();
+        const context = io.createJob.mock.calls[0][0].context;
+        expect(context.input).toBe("hi you" + tag);
+        if (stage === "send" || stage === "already translated" || stage === "attachment")
+            expect(context.inputOriginal).toBe(original + tag);
+        else expect(context).not.toHaveProperty("inputOriginal");
+    },
+);
+
 it.each(["pending", "failed", "main edit"])(
     "revisits an untranslated draft without resuming a send (%s)",
     async (stage) => {

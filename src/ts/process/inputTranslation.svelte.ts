@@ -25,6 +25,8 @@ type InputTranslationDependencies = {
     getText: (field: InputTranslationField) => string;
     setText: (field: InputTranslationField, text: string) => void;
     getChatKey: () => string | null;
+    /** The source language of a reverse translation eligible for storage on a message. */
+    getStoredLanguage?: () => string;
 };
 
 type TranslationRun = {
@@ -37,8 +39,9 @@ type TranslationRun = {
 /** Publishes a translation only while its source, destination draft, and chat still belong to the run. */
 export function createInputTranslation(deps: InputTranslationDependencies) {
     let active: TranslationRun | undefined;
-    // A chat switch stashes both fields. Keep only their values for an explicit retry, never a send callback.
-    const retryReverse = new Map<string | null, { source: string; destination: string }>();
+    // Keep one pair per composer until its next edit or send. An unfinished pair can be retried
+    // after a chat switch. A completed one records the language it translated from instead.
+    const reverseDrafts = new Map<string | null, { source: string; destination: string; language?: string }>();
     const composing: Record<InputTranslationField, boolean> = { main: false, translation: false };
 
     function cancel() {
@@ -50,23 +53,24 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
 
     function invalidate() {
         cancel();
-        retryReverse.delete(deps.getChatKey());
+        reverseDrafts.delete(deps.getChatKey());
     }
 
     function forget(matches: (key: string) => boolean) {
         const current = deps.getChatKey();
         if (current && matches(current)) cancel();
-        for (const key of retryReverse.keys()) {
-            if (key && matches(key)) retryReverse.delete(key);
+        for (const key of reverseDrafts.keys()) {
+            if (key && matches(key)) reverseDrafts.delete(key);
         }
     }
 
     /** Skip the remaining delay or join the pending reverse request. A failed draft retries on the next press. */
     function sendTranslated(send: () => unknown) {
-        const retry = retryReverse.get(deps.getChatKey());
+        const retry = reverseDrafts.get(deps.getChatKey());
         if (
             !active &&
             retry &&
+            !retry.language &&
             deps.getText("translation") === retry.source &&
             deps.getText("main") === retry.destination
         ) {
@@ -75,6 +79,17 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         if (!active?.reverse) return send();
         active.send ??= send;
         active.flush?.();
+    }
+
+    function matchesOriginal(key: string, input: string, original: string): boolean {
+        const pair = reverseDrafts.get(key);
+        return (
+            !!pair?.language &&
+            deps.enabled() &&
+            pair.language === deps.getStoredLanguage?.() &&
+            pair.destination === input &&
+            pair.source === original
+        );
     }
 
     function compositionStart(field: InputTranslationField) {
@@ -110,7 +125,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             deps.getText(sourceField) === source &&
             deps.getText(destinationField) === destination;
         const ownsDraft = () => active === work && unchanged() && !composing[destinationField];
-        if (reverse) retryReverse.set(chatKey, { source, destination });
+        if (reverse) reverseDrafts.set(chatKey, { source, destination });
 
         try {
             await new Promise<void>((resolve) => {
@@ -123,9 +138,11 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
             work.flush = undefined;
             if (!ownsDraft() || deps.isExperimental() !== experimental) return;
             const failure = { failed: false };
+            const language = reverse ? deps.getStoredLanguage?.() : undefined;
             const translated = await deps.translate(source, reverse, work.controller.signal, failure);
             if (translated && !failure.failed && ownsDraft()) {
-                retryReverse.delete(chatKey);
+                if (language) reverseDrafts.set(chatKey, { source, destination: translated, language });
+                else reverseDrafts.delete(chatKey);
                 deps.setText(destinationField, translated);
                 if (!composing[sourceField]) work.send?.();
             }
@@ -136,7 +153,7 @@ export function createInputTranslation(deps: InputTranslationDependencies) {
         }
     }
 
-    return { run, cancel, invalidate, forget, sendTranslated, compositionStart, compositionEnd };
+    return { run, cancel, invalidate, forget, sendTranslated, matchesOriginal, compositionStart, compositionEnd };
 }
 
 type ComposerKeydownOptions = {

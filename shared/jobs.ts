@@ -48,7 +48,7 @@ export type GenerationContext = {
     personaId: string | null;
     input: string;
     /**
-     * The text the user typed for a send whose `input` is a reviewed draft. The input stage stores
+     * The text the user typed for a translated composer input or reviewed draft. The input stage stores
      * it as the appended user message's translation. Not part of `requestFingerprint`.
      */
     inputOriginal?: string;

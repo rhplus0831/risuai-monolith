@@ -108,6 +108,8 @@
     import { isMobile as isPlatformMobile } from "../../ts/platform";
     import { language } from "../../lang";
     import { isExpTranslator, translate } from "../../ts/translator/translator";
+    import { chatTranslationSettings } from "../../ts/translator/chatTranslation.svelte";
+    import { usesStoredTranslation } from "../../ts/translator/storedTranslation.svelte";
     import {
         alertInput,
         alertClear,
@@ -390,6 +392,7 @@
             else composer.translate = text;
         },
         getChatKey: () => chatKey,
+        getStoredLanguage: () => (usesStoredTranslation() ? settings.memoryTranslateMedia.translator : ""),
     });
     onDestroy(() => inputTranslation.cancel());
     onDestroy(
@@ -1389,6 +1392,16 @@
         } else {
             // Retried text keeps its id: the server skips an input it already appended under it.
             serverInput = { input, ...sendDrafts.idsFor(ref, input, !continueResponse) };
+            // Keep the typed text for automatic user translation only while both boxes still
+            // match a completed reverse translation. Include the same ordered inlay tags.
+            if (
+                snapshot.translate.trim() &&
+                inputTranslation.matchesOriginal(key, snapshot.input, snapshot.translate)
+            ) {
+                const { autoTranslate, translateBotOnly } = chatTranslationSettings(ref);
+                if (autoTranslate && !translateBotOnly)
+                    serverInput.inputOriginal = composerSendText({ input: snapshot.translate, files: snapshot.files });
+            }
             sendDrafts.hold(ref, serverInput, snapshot);
             composer.beginSend(chatKeyOf(ref), {
                 snapshot,

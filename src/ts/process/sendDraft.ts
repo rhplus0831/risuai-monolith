@@ -24,7 +24,7 @@ import { holdInlayClaims, releaseInlayClaims, inlayClaimIds, setInlayClaimSource
  */
 export type SendDraft = {
     input: string;
-    /** The raw main text for this draft send's translation, read anew at each press and never retained for retry. */
+    /** The original for a translated send, read anew at each press and never retained for retry. */
     inputOriginal?: string;
     userMessageId: string;
     requestId?: string;

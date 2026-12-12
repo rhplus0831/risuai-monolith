@@ -41,7 +41,7 @@ export type ServerSendArg = {
     previewPrompt?: boolean;
     /** The chat input the job's input stage appends (from `sendMain`), with its message id. */
     input?: string;
-    /** The user's original text, stored as the reviewed draft's translation when the job appends it. */
+    /** The user's original text, stored as the sent message's translation when the job appends it. */
     inputOriginal?: string;
     userMessageId?: string;
     /** This action's request id, reused only while its previous attempt remains uncertain. */
