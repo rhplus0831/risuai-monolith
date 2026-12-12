@@ -375,6 +375,17 @@ describe("credential PUT deadlines", () => {
 });
 
 describe("epoch replacement", () => {
+    it("checks the epoch of a missing record before treating it as absent", async () => {
+        const listener = vi.fn();
+        client.setEpochMismatchListener(listener);
+        client.setResourceEpoch(fake.epoch);
+        expect(await client.getResource("inlays", "missing")).toBeNull();
+        expect(listener).not.toHaveBeenCalled();
+        fake.readEpoch = "restored";
+        await expect(client.getResource("inlays", "missing")).rejects.toBeInstanceOf(client.ResourceEpochMismatchError);
+        expect(listener).toHaveBeenCalledExactlyOnceWith("restored");
+    });
+
     it("runs the listener once per 412 before throwing", async () => {
         const listener = vi.fn();
         client.setEpochMismatchListener(listener);

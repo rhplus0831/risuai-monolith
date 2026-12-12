@@ -250,6 +250,8 @@ async function send(
     if (response.status === 412 && body.error === "EpochMismatch") {
         throw epochMismatch(body.epoch ?? "");
     }
+    // A missing record still identifies the database that answered the read.
+    if (response.status === 404 && !init.mutation) checkedEpoch(body);
     if (response.status === 409 && !init.conflictAsRequestError) {
         throw new ResourceConflictError(
             Array.isArray(body.conflicts)
@@ -882,6 +884,7 @@ export async function importBackup(
         headers: { "content-type": "application/octet-stream" },
         body: file,
         mutation: true,
+        conflictAsRequestError: true,
     });
     try {
         return await response.json();

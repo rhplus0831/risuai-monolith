@@ -168,6 +168,9 @@ vi.mock("../storage/serverAuth", () => ({
             if (text.includes("refuse-me")) {
                 return Response.json({ error: "The archive is from before this version" }, { status: 400 });
             }
+            if (text.includes("busy-import")) {
+                return Response.json({ error: "Another import is running" }, { status: 409 });
+            }
             // What a proxy or tunnel in front of the server answers: HTML, or no answer.
             if (text.includes("proxy-413")) {
                 return new Response("<html>Request too large</html>", { status: 413 });
@@ -907,6 +910,7 @@ describe("LoadLocalBackup", () => {
             ["proxy-413", "a proxy refused the file's size"],
             ["proxy-524", "connection lost while restoring; reload to check"],
             ["drop-me", "connection lost while restoring; reload to check"],
+            ["busy-import", "Another import is running"],
             ["server-503", "The server is shutting down"],
             ["server-500", "Request failed (500)"],
         ];
