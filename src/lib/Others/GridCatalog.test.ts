@@ -318,3 +318,30 @@ it("renders reactive status badges on rows in the Recent Chats tab", () => {
     flushSync();
     expect(badge("newer")).toBeNull();
 });
+
+it("highlights image-less grid rows by selected id without scanning the catalog for each icon", async () => {
+    const { selectCharacter } = await import("src/ts/storage/selection.svelte");
+    const characters = ["Alice", "Carol", "Laura"].map((name) => ({ chaId: name, type: "character", name }));
+    installFlatDatabase({ characters });
+    selectCharacter("Laura");
+    render();
+    const lookup = vi.spyOn(await import("src/ts/storage/characterStore.svelte"), "selectedCharacter");
+    try {
+        switchTo(language.grid);
+        const highlighted = () =>
+            [...target.querySelectorAll("button.ico")]
+                .filter((button) => button.getAttribute("style")?.includes("--risu-theme-selected"))
+                .map((button) => button.closest('[role="group"]')?.getAttribute("aria-label"));
+        expect(highlighted()).toEqual(["Laura"]);
+        expect(lookup).not.toHaveBeenCalled();
+        selectCharacter("Carol");
+        flushSync();
+        expect(highlighted()).toEqual(["Carol"]);
+        selectCharacter(null);
+        flushSync();
+        expect(highlighted()).toEqual([]);
+    } finally {
+        lookup.mockRestore();
+        selectCharacter(null);
+    }
+});

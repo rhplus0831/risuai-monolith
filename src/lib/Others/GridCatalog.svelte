@@ -1,8 +1,9 @@
 <script lang="ts">
-    import { characterList, selectedCharacter } from "src/ts/storage/characterStore.svelte";
+    import { characterList } from "src/ts/storage/characterStore.svelte";
+    import { selection } from "src/ts/storage/selection.svelte";
     import { changeChar, removeChar, restoreChar } from "../../ts/characters";
     import BarIcon from "../SideBars/BarIcon.svelte";
-    import { ArrowLeft, User, Users, SquareMousePointer, TextSearchIcon, TrashIcon, Undo2Icon } from "@lucide/svelte";
+    import { ArrowLeft, User, SquareMousePointer, TextSearchIcon, TrashIcon, Undo2Icon } from "@lucide/svelte";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { language } from "src/lang";
@@ -257,15 +258,11 @@
                                     onClick={() => {
                                         changeChar(char.chaId);
                                     }}
-                                    additionalStyle={char.chaId === selectedCharacter()?.chaId
+                                    additionalStyle={char.chaId === selection.characterId
                                         ? "background:var(--risu-theme-selected)"
                                         : ""}
                                 >
-                                    {#if char.type === "group"}
-                                        <Users />
-                                    {:else}
-                                        <User />
-                                    {/if}
+                                    <User />
                                 </BarIcon>
                             {/if}
                             <span class="max-w-28 truncate text-sm">{char.name}</span>
