@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTranslatorPreset } from "../../../shared/translatorPresets.ts";
 import type { TransformRequest } from "../../../shared/transform.ts";
+import type { LlmCallbackAnswer, LlmRequestBody, LlmRequestEvent } from "../../../shared/llm/request.ts";
 import { RESOURCE_KIND } from "../../../shared/resources.ts";
 import { alertError, alertSelect, alertToast } from "../alert";
 import { exportChat } from "../characters";
 import { downloadFile, globalFetch } from "../globalApi.svelte";
 import { parseMarkdownSafe } from "../parser/parser.svelte";
-import { requestChatData } from "../process/request/request";
+import * as mcp from "../process/mcp/mcp";
+import * as sync from "../storage/resourceSync.svelte";
 import { resetCharacterVersions } from "../storage/characterVersions.svelte";
 import { seedChats, selectChat } from "../storage/chatStore.svelte";
 import { selectCharacter } from "../storage/selection.svelte";
@@ -18,14 +20,14 @@ import { LLMCacheStorage, llmTranslationCacheKey } from "./translator";
 vi.mock("src/ts/stores.svelte", async () => (await import("src/ts/tests/storesMock")).createStoresMock());
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 vi.mock("src/ts/alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
-vi.mock("src/ts/process/request/request", async () =>
-    (await import("src/ts/process/request/tests/requestMock")).createRequestMock(),
-);
 
 const transformRequests: TransformRequest[] = [];
+const llmRequests: LlmRequestBody[] = [];
+const callbackAnswers: LlmCallbackAnswer[] = [];
 const ids = { presetId: "other", modelPresetId: "other", personaId: "other-user" };
+const exported = { chaId: "owner", chatId: "export" };
 
-function prepareExport(translatorType: "google" | "llm", saved = true) {
+function prepareExport(translatorType: "google" | "llm", saved = true, bound = true) {
     installFlatDatabaseWithChats({
         characters: [
             {
@@ -42,6 +44,24 @@ function prepareExport(translatorType: "google" | "llm", saved = true) {
                         fmIndex: -1,
                         message: [{ role: "char", data: "Reply", chatId: "reply" }],
                         translatorPresetId: "export",
+                        ...(bound
+                            ? {
+                                  promptPresetId: ids.presetId,
+                                  modelPresetId: ids.modelPresetId,
+                                  bindedPersona: ids.personaId,
+                              }
+                            : {}),
+                    },
+                ],
+            },
+            {
+                chaId: "other-owner",
+                name: "Selected",
+                type: "character",
+                chats: [
+                    {
+                        id: "different",
+                        message: [],
                         promptPresetId: ids.presetId,
                         modelPresetId: ids.modelPresetId,
                         bindedPersona: ids.personaId,
@@ -52,14 +72,16 @@ function prepareExport(translatorType: "google" | "llm", saved = true) {
         enabledModules: [],
         modules: [],
         botPresets: [
-            { id: "default", name: "Default" },
-            { id: ids.presetId, name: "Other" },
+            { id: "default", name: "Default", aiModel: "gpt-4o" },
+            { id: ids.presetId, name: "Other", aiModel: "gpt-4o" },
         ],
         personas: [
             { id: "user", name: "User" },
             { id: ids.personaId, name: "Pat" },
         ],
         translatorType,
+        requestRetrys: 0,
+        banCharacterset: [],
         translator: "ko",
         translatorInputLanguage: "en",
         combineTranslation: true,
@@ -81,6 +103,21 @@ function prepareExport(translatorType: "google" | "llm", saved = true) {
 beforeEach(() => {
     vi.clearAllMocks();
     transformRequests.length = 0;
+    llmRequests.length = 0;
+    callbackAnswers.length = 0;
+    vi.spyOn(sync, "flushResources").mockResolvedValue({ discarded: [], refused: [] });
+    vi.spyOn(mcp, "getTools").mockImplementation(async (ref) => [
+        {
+            name: `tool-${ref?.chatId}`,
+            description: "Chat tool",
+            inputSchema: { type: "object" },
+            mcpURL: "plugin:test",
+        },
+    ]);
+    vi.spyOn(mcp, "callTool").mockImplementation(async (_name, _args, ref, context) => [
+        { type: "text", text: `${ref?.chatId}:${context?.chatRef.chatId}:${context?.personaId}` },
+    ]);
+    let finish: () => void;
     vi.spyOn(serverAuth, "authFetch").mockImplementation(async (path, init) => {
         if (path === "/api/resources/read") {
             const card = { name: "Snapshot", firstMessage: "Greeting", translatorNote: "snapshot note" };
@@ -92,6 +129,41 @@ beforeEach(() => {
         }
         if (path.startsWith("/api/memory/structured/")) {
             return Response.json({ revision: "memory", pages: [], events: [], threads: [], runs: [] });
+        }
+        if (path === "/api/llm/request") {
+            const request: LlmRequestBody = JSON.parse(String(init?.body));
+            llmRequests.push(request);
+            return new Response(
+                new ReadableStream({
+                    start(controller) {
+                        const send = (event: LlmRequestEvent) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                        send({ type: "accepted", id: "export-request" });
+                        send({
+                            type: "callback",
+                            id: "tool",
+                            name: "mcpTool",
+                            payload: { name: request.tools[0].name, args: {} },
+                        });
+                        send({
+                            type: "callback",
+                            id: "parse",
+                            name: "cbs",
+                            payload: { text: "{{char}} / {{user}}", chatRef: null },
+                        });
+                        finish = () => {
+                            send({ type: "result", response: { type: "success", result: "Translated for Pat" } });
+                            controller.close();
+                        };
+                    },
+                }),
+                { headers: { "content-type": "text/event-stream" } },
+            );
+        }
+        if (path === "/api/llm/request/export-request/answer") {
+            callbackAnswers.push(JSON.parse(String(init?.body)));
+            if (callbackAnswers.length === llmRequests.length * 2) finish();
+            return Response.json({ accepted: true });
         }
         if (path === "/api/transform") {
             const request: TransformRequest = JSON.parse(String(init?.body));
@@ -122,18 +194,16 @@ it.each([true, false])(
         prepareExport("llm", saved);
         const read = vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
         const write = vi.spyOn(LLMCacheStorage, "setItem").mockResolvedValue("");
-        vi.mocked(requestChatData).mockResolvedValue({ type: "success", result: "Translated for Pat" });
 
         await exportChat("export");
 
         expect(alertError).not.toHaveBeenCalled();
-        const requests = vi
-            .mocked(requestChatData)
-            .mock.calls.map(([arg]) => [arg.formated[0].content.trim(), arg.requestIds]);
-        expect(requests).toEqual([
+        const requests = llmRequests.map(({ arg, context }) => [arg.formated[0].content.trim(), context]);
+        expect(requests).toMatchObject([
             ["Export snapshot note <p>Reply</p>", ids],
             ["Export snapshot note <p>Greeting</p>", ids],
         ]);
+        checkCallbacks(ids.personaId, "Pat");
         selectChat("owner", "export");
         const keys = ["Reply", "Greeting"].map((text) => llmTranslationCacheKey(parseMarkdownSafe(text)));
         expect(read.mock.calls.map(([key]) => key)).toEqual(keys);
@@ -143,6 +213,40 @@ it.each([true, false])(
         expect(html).not.toContain("Pat");
     },
 );
+
+function checkCallbacks(personaId: string, name: string) {
+    expect(llmRequests).toHaveLength(2);
+    for (const { arg, context, tools } of llmRequests) {
+        expect.soft(context.selectedCharacterId).toBe(exported.chaId);
+        expect(arg).not.toHaveProperty("chatRef");
+        expect(arg).not.toHaveProperty("requestIds");
+        expect(context).not.toHaveProperty("chatRef");
+        expect(context).not.toHaveProperty("owner");
+        expect.soft(tools.map(({ name }) => name)).toEqual(["tool-export"]);
+    }
+    expect
+        .soft(callbackAnswers.filter((answer) => answer.callbackId === "tool"))
+        .toMatchObject(
+            Array(2).fill({ outcome: "answered", value: [{ type: "text", text: `export:export:${personaId}` }] }),
+        );
+    expect
+        .soft(callbackAnswers.filter((answer) => answer.callbackId === "parse"))
+        .toMatchObject(Array(2).fill({ outcome: "answered", value: `Snapshot / ${name}` }));
+}
+
+it("keeps tool and CBS callbacks on the unsaved export with tab defaults for unbound fields", async () => {
+    prepareExport("llm", false, false);
+    selectCharacter("other-owner");
+    selectChat("other-owner", "different");
+    vi.spyOn(LLMCacheStorage, "getItem").mockResolvedValue(null);
+    vi.spyOn(LLMCacheStorage, "setItem").mockResolvedValue("");
+    await exportChat(exported);
+    expect(alertError).not.toHaveBeenCalled();
+    expect(llmRequests.map(({ context }) => context)).toMatchObject(
+        Array(2).fill({ presetId: "default", modelPresetId: "default", personaId: "user" }),
+    );
+    checkCallbacks("user", "User");
+});
 
 it("sends combined paragraphs to the exported chat owner's display scripts", async () => {
     prepareExport("google");

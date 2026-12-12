@@ -18,7 +18,12 @@ import { credentialFor } from "../../model/credentials";
 import { language } from "../../../lang";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
 import { risuEscape, risuUnescape } from "../../parser/parser.svelte";
-import { capturePluginContext, invokeHook, type PluginCallContext } from "../../plugins/apiV3/pluginContext";
+import {
+    capturePluginContext,
+    invokeHook,
+    type FixedPluginTarget,
+    type PluginCallContext,
+} from "../../plugins/apiV3/pluginContext";
 import { auxRequestRefusal } from "../../plugins/devicePlugins";
 import { pluginHooks } from "../../plugins/pluginHooks";
 import { type character, type ModelProfile } from "../../storage/database.svelte";
@@ -62,6 +67,9 @@ export type ToolCall = {
     name: string;
     arguments: string;
 };
+
+/** An HTML export can also pin its tab callbacks to the displayed chat, without sending a chat request. */
+export type ChatlessRequestIds = ChatContextIds | (ChatContextIds & FixedPluginTarget);
 
 interface requestDataArgument {
     formated: OpenAIChat[];
@@ -107,7 +115,7 @@ interface requestDataArgument {
      * used where a plugin context's ids would be: the preset-gone checks before each attempt, `requestChatDataMain`'s
      * scope, WebLLM's user name, and the transport's ids.
      */
-    requestIds?: ChatContextIds;
+    requestIds?: ChatlessRequestIds;
     escape?: boolean;
     tools?: MCPTool[];
     /** A nested AI access request shares its parent's guard for tool callbacks. */
@@ -208,8 +216,9 @@ export async function requestChatData(
         return refusal;
     }
     arg.pluginContext ??= capturePluginContext(arg.chatRef);
-    const target = arg.chatRef ?? arg.pluginContext?.chatRef ?? null;
-    arg.chatOwner ??= target ? chatOwnerToken(target.chaId) : undefined;
+    const display = displayTarget(arg);
+    const target = arg.chatRef ?? arg.pluginContext?.chatRef ?? display?.chatRef ?? null;
+    arg.chatOwner ??= display?.owner ?? (target ? chatOwnerToken(target.chaId) : undefined);
     return await withRequestChat(target, () => requestPinnedChatData(arg, model, abortSignal), arg.chatOwner);
 }
 
@@ -278,6 +287,13 @@ function capturedPresetScope(arg: requestDataArgument): PresetScope | undefined 
         return arg.pluginContext;
     }
     return arg.chatRef ? undefined : arg.requestIds;
+}
+
+/** Display ids never replace a send's binding or become a request's server-side chat. */
+function displayTarget(arg: requestDataArgument) {
+    return !arg.chatRef && !arg.pluginContext && arg.requestIds && "chatRef" in arg.requestIds
+        ? arg.requestIds
+        : undefined;
 }
 
 /** A refusal of a request whose captured `scope` lost a preset, or `undefined` while both exist (or without a scope). */
@@ -387,7 +403,7 @@ async function requestPinnedChatData(
     model: ModelModeExtended,
     abortSignal: AbortSignal,
 ): Promise<requestDataResponse> {
-    const pluginContext = arg.pluginContext;
+    const pluginContext = arg.pluginContext ?? displayTarget(arg);
     // The request's captured presets (its plugin context's, else a chatless caller's `requestIds`),
     // else the selected ones. A captured preset that is gone refuses the request, here and before
     // every attempt below.
@@ -843,7 +859,7 @@ async function requestPlugin(arg: RequestDataArgumentExtended): Promise<requestD
         const d = providerFunction
             ? await invokeHook(
                   providerFunction,
-                  arg.pluginContext ?? capturePluginContext(arg.chatRef),
+                  arg.pluginContext ?? displayTarget(arg) ?? capturePluginContext(arg.chatRef),
                   applyParameters(
                       {
                           prompt_chat: formated,
@@ -929,7 +945,8 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
     );
     // The names of the request's chat, read once now (the selected chat can change during the run):
     // its character and its persona (the captured context's), else the selected ones.
-    const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef;
+    const context = arg.pluginContext ?? displayTarget(arg);
+    const chatRef = arg.chatRef ?? context?.chatRef;
     // The name comes from the card the chat uses: a chat pinned to a character version has its
     // snapshot's name, as the server's requests for it have.
     let currentChar = chatRef ? undefined : selectedCharacter();
@@ -947,7 +964,7 @@ async function requestWebLLM(arg: RequestDataArgumentExtended): Promise<requestD
         currentChar = resolved.character;
     }
     const characterName = currentChar?.name ?? "";
-    const personaId = arg.pluginContext?.personaId ?? (chatRef ? undefined : arg.requestIds?.personaId);
+    const personaId = context?.personaId ?? (chatRef ? undefined : arg.requestIds?.personaId);
     const userName =
         personaId !== undefined
             ? (settings.personas.find((persona) => persona?.id === personaId)?.name ?? "User")

@@ -34,7 +34,8 @@ import {
 import { translationSourceHash } from "../../../shared/translation/hash.ts";
 import { globalFetch, type GlobalFetchArgs } from "../globalApi.svelte";
 import { alertError } from "../alert";
-import { requestChatData } from "../process/request/request";
+import { requestChatData, type ChatlessRequestIds } from "../process/request/request";
+import type { FixedPluginTarget } from "../plugins/apiV3/pluginContext";
 import { anyLocalSend } from "../process/localSends";
 import { applyMarkdownToNode, risuChatParser, type simpleCharacterArgument } from "../parser/parser.svelte";
 import { getModuleRegexScripts } from "../process/modules";
@@ -755,10 +756,10 @@ export async function translateHTML(
     chatID: number,
     regenerate = false,
     /**
-     * A render's captured transform, or just the chat of an export without a server revision.
-     * A chat alone or null skips the server script stage.
+     * A render's captured transform, or the exported chat and its optional transform.
+     * An export keeps its target for local request callbacks even before its first save.
      */
-    capturedTransform?: CapturedTransform | Pick<CapturedTransform, "chatRef"> | null,
+    capturedTransform?: CapturedTransform | (FixedPluginTarget & { transform: CapturedTransform | null }) | null,
     signal?: AbortSignal,
     cacheOnly?: boolean,
 ): Promise<string> {
@@ -768,7 +769,8 @@ export async function translateHTML(
     }
     // The server transform's context: the caller's, or captured before the first await.
     if (capturedTransform === undefined) capturedTransform = captureTransform(chatID);
-    const transform = capturedTransform && "context" in capturedTransform ? capturedTransform : null;
+    const exported = capturedTransform && "transform" in capturedTransform ? capturedTransform : null;
+    const transform = capturedTransform && "context" in capturedTransform ? capturedTransform : exported?.transform;
     // A chat pinned to a character version translates with its snapshot's note and scripts. A
     // snapshot that is not loaded is read first; the transform context above is already captured.
     const cardRef = capturedTransform?.chatRef ?? currentChatRef();
@@ -780,7 +782,9 @@ export async function translateHTML(
     const scriptCharacter = typeof charArg === "string" ? translationCharacter(cardRef) : charArg;
     // Use the same LLM context for the cache lookup and any subsequent translation.
     const llmContext =
-        settings.memoryTranslateMedia.translatorType === "llm" ? renderedLLMContext(cardRef, transform) : null;
+        settings.memoryTranslateMedia.translatorType === "llm"
+            ? renderedLLMContext(cardRef, transform, exported?.owner)
+            : null;
     let cached: string | null = null;
     if (cacheOnly || (get(anyLocalSend) && isExpTranslator())) {
         signal?.throwIfAborted();
@@ -1013,7 +1017,7 @@ interface LLMTranslationContext {
      * Every step uses the same captured prompt preset, model preset and persona (`requestIds`).
      * A rendered translation takes the chat's display ids even when a different chat is selected.
      */
-    requestIds: ChatContextIds;
+    requestIds: ChatlessRequestIds;
 }
 
 /**
@@ -1032,13 +1036,22 @@ function translatorNote(ref?: ChatRef | null): string {
 }
 
 /** A captured render can belong to another chat, including one that has yet to be saved. */
-function renderedLLMContext(ref: ChatRef | null, transform: CapturedTransform | null): LLMTranslationContext {
+function renderedLLMContext(
+    ref: ChatRef | null,
+    transform: CapturedTransform | null,
+    exportOwner?: string,
+): LLMTranslationContext {
     if (!ref) return llmTranslationContext();
     const { presetId, modelPresetId, personaId } = transform?.context ?? chatDisplayIds(ref);
     return llmTranslationContext({
         preset: chatTranslatorPreset(ref).preset,
         translatorNote: translatorNote(ref),
-        requestIds: { presetId, modelPresetId, personaId },
+        requestIds: {
+            presetId,
+            modelPresetId,
+            personaId,
+            ...(exportOwner !== undefined ? { chatRef: ref, owner: exportOwner } : {}),
+        },
     });
 }
 
@@ -1058,7 +1071,7 @@ function llmTranslationContext(
         from?: string;
         translatorNote?: string;
         preset?: TranslatorPreset;
-        requestIds?: ChatContextIds;
+        requestIds?: ChatlessRequestIds;
         inputPrepared?: boolean;
     } = {},
 ): LLMTranslationContext {

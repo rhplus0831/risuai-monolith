@@ -196,8 +196,9 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   Extract JSON to buffered and batch answers. Its HTTP stream keeps the raw text.
 - A tab request's tool calls go through the `mcpTool` callback (`mcp.ts` `callTool`), a job's through its job tool
   service; the adapter appends the results and sends the follow-up request. The callback runs against the chat that
-  supplied the tool list: the request's chat, else the chat selected when a chatless request discovered its tools
-  (`toolChatRef`), which stays pinned meanwhile.
+  supplied the tool list. That chat stays pinned during callbacks. A
+  [translated HTML export](translation.md#rendered-translation) captures its own tab target in `ChatlessRequestIds` for
+  tools and CBS. Other chatless requests use the chat selected during tool discovery (`toolChatRef`).
 - The tab passes the request signal and local `McpRequestState` through MCP callbacks. When the server ends the event
   stream, the tab aborts pending tool work, including any child request still running after a callback timeout.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An

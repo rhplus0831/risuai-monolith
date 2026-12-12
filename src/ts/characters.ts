@@ -384,7 +384,9 @@ export async function exportChat(target: string | ChatRef) {
         // chat, and the selection can change during the awaits below.
         const userName = getUserName(ref);
         // Before its first save the chat has no server transform, but still owns the translation.
-        const translation = doTranslate ? (captureTransform(-1, { chatRef: ref }) ?? { chatRef: ref }) : null;
+        const translation = doTranslate
+            ? { chatRef: ref, owner, transform: captureTransform(-1, { chatRef: ref }) }
+            : null;
         const date = new Date().toJSON();
         // Avoid masking parts of longer words while still matching names next to Korean particles.
         const hiddenName =

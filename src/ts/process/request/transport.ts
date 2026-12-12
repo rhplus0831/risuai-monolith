@@ -44,6 +44,7 @@ import { saveInlayedSignature, setInlayAsset, writeInlayImage } from "../files/i
 import { callTool, decodeToolCall, encodeToolCall, type McpRequestState } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import type { ModelModeExtended } from "./shared";
+import type { ChatlessRequestIds } from "./request";
 
 /**
  * Browser transport for `POST /api/llm/request`, called by `src/ts/process/request/request.ts` for server adapters.
@@ -69,7 +70,7 @@ export type TransportArgument = RequestArgs & {
     currentChar?: { chaId?: string } | null;
     pluginContext?: PluginCallContext;
     /** A chatless request's captured ids (`requestDataArgument.requestIds`). */
-    requestIds?: { presetId: string; modelPresetId: string; personaId: string };
+    requestIds?: ChatlessRequestIds;
     tools?: MCPTool[];
     /** Tab-only state shared with the request that called runLLM. */
     mcpState?: McpRequestState;
@@ -153,10 +154,13 @@ export async function requestServer(
     // Everything that depends on the selection is read now, before any await. A plugin context's
     // chat is the request's chat when the caller named none; the server sees it as `arg.chatRef`.
     const chatRef = arg.chatRef ?? arg.pluginContext?.chatRef ?? null;
-    // A parse the server asks for without a chat runs on the chat that was selected now.
-    const parseChatRef = chatRef ?? selectedChatRef();
-    const toolChatRef = chatRef ?? (arg.toolChatRef === undefined ? parseChatRef : arg.toolChatRef);
-    const pluginContext = arg.pluginContext ?? capturePluginContext(toolChatRef);
+    // An export keeps callbacks on its displayed chat. Only an actual chat request sends arg.chatRef.
+    const display =
+        !chatRef && !arg.pluginContext && arg.requestIds && "chatRef" in arg.requestIds ? arg.requestIds : undefined;
+    const target = chatRef ?? display?.chatRef;
+    const parseChatRef = target ?? selectedChatRef();
+    const toolChatRef = target ?? (arg.toolChatRef === undefined ? parseChatRef : arg.toolChatRef);
+    const pluginContext = arg.pluginContext ?? display ?? capturePluginContext(toolChatRef);
     // The ids: a chat's request names its captured context's (the chat's binding when it was
     // captured, or a job callback's targets), else the chat's complete binding; a request without a
     // chat names the ids its caller captured (`requestIds`), else the settings views' (the selected
@@ -221,8 +225,7 @@ export async function requestServer(
             modelPresetId,
             personaId,
             selectedPersonaId,
-            // The request chat's character, else the selected one.
-            selectedCharacterId: chatRef ? chatRef.chaId : (selectedCharacter()?.chaId ?? null),
+            selectedCharacterId: target?.chaId ?? selectedCharacter()?.chaId ?? null,
             speakerId: arg.currentChar?.chaId ?? null,
             mainModel: { imageInput: mainModel.flags.includes(LLMFlags.hasImageInput) },
             // The same captured main-model scope used by the tab's on-screen token counts.
@@ -265,7 +268,7 @@ export async function requestServer(
     // chat replaced (even under the same ids) or deleted meanwhile is another chat's request, refused
     // before the POST and in every later callback.
     const owners = targets.map((ref) =>
-        ref === chatRef && arg.chatOwner !== undefined ? arg.chatOwner : chatOwnerToken(ref.chaId),
+        ref === target ? (arg.chatOwner ?? display?.owner ?? chatOwnerToken(ref.chaId)) : chatOwnerToken(ref.chaId),
     );
     const targetsHeld = () =>
         targets.every((ref, index) => chatEntry(ref) !== undefined && chatOwnerToken(ref.chaId) === owners[index]);

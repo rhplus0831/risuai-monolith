@@ -133,10 +133,10 @@
   `translateHTML` and `postTranslationParse`, including `legacyTranslation`, `translateBeforeHTMLFormatting`, and the
   `autoTranslateCachedOnly` probe. Automatic cache-only renders use a cached LLM result or return the input, even if a
   producer is in flight. A user-controlled translation can still run the provider.
-- `exportChat` passes the exported chat's captured transform with its parsed text. Combined paragraphs run `editdisplay`
-  on the chat owner. An export without a server transform passes the chat reference alone and skips that server stage.
-  In both cases `renderedLLMContext` uses the exported chat's translator preset, card note and
-  [display ids](chat-metadata.md#chat-binding) for LLM requests.
+- `exportChat` passes the exported chat, owner lifetime and optional transform with its parsed text. With a transform,
+  combined paragraphs run `editdisplay` on the chat owner. `renderedLLMContext` uses that chat's translator preset, card
+  note and [display ids](chat-metadata.md#chat-binding). Its `ChatlessRequestIds` keep tab hooks, MCP tools and CBS
+  callbacks on that chat, including before its first save. The server request carries the IDs without a `chatRef`.
 - See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
   `translation`, then go through Markdown before `edittrans`.
 - The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See
