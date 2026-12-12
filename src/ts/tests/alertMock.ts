@@ -48,13 +48,11 @@ export function createAlertMock(overrides: Partial<AlertModule> = {}): AlertModu
         alertAddCharacter: vi.fn(async () => ""),
         alertChatOptions: vi.fn(async () => NaN),
         alertSelect: vi.fn(async (_msg: string[], _display?: string) => ""),
-        alertErrorWait: vi.fn(async (_msg: string) => {}),
         alertMd: vi.fn<AlertModule["alertMd"]>(),
         doingAlert: vi.fn(() => false),
         alertToast: vi.fn<AlertModule["alertToast"]>(),
         alertWait: vi.fn<AlertModule["alertWait"]>(),
         alertClear: vi.fn(),
-        alertSelectChar: vi.fn(async () => ""),
         alertConfirm: vi.fn(async (_msg: string) => false),
         alertConfirmWithCheckbox: vi.fn(async (_msg: string, _label: string, checked = true) => ({
             confirmed: false,

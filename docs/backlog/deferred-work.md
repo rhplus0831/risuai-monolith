@@ -22,7 +22,6 @@ Work that finished plans named and left: features put off, a plan's Later list, 
 
 ## Large Asset Import and Export
 
-- Eager icon lists left: the `selectChar` alert in `AlertComp.svelte`.
 - Deferred out of the plan: the Safari/WebKit streamSaver fallback that keeps whole exports, "Export All Chats" building a whole history, and unbounded persona and preset decoders.
 
 ## Sidebar Chat Status

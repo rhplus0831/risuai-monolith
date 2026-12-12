@@ -693,18 +693,14 @@ describe("alert dialog focus and keyboard answers", () => {
         expect(target.querySelector("button")).toBeNull();
     });
 
-    it("leaves the composer focused when wait, wait2, and progress overlays appear", async () => {
-        for (const type of ["wait", "wait2", "progress"] as const) {
-            const data = { type, msg: "Working", submsg: "50" };
-            if (type === "wait2") open(data);
-            else alertStore.set(data);
+    it("leaves the composer focused when wait and progress overlays appear", async () => {
+        for (const type of ["wait", "progress"] as const) {
+            alertStore.set({ type, msg: "Working", submsg: "50" });
             await showAlert();
+            expect(dialogPanel().textContent).toContain("Working");
             expect(document.activeElement).toBe(composer);
-            // wait2 is queued, although its invisible status panel must not take focus.
-            alertStore.answer("");
             alertStore.clearStatus();
             await hideAlert();
-            await vi.advanceTimersByTimeAsync(NEXT_DIALOG_GAP_MS);
         }
     });
 

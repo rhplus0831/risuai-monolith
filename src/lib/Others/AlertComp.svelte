@@ -46,15 +46,13 @@
     import { memoryEditorWriteFence } from "src/ts/storage/chatFieldDraft.svelte";
     import { greetingText } from "../../../shared/greetings.ts";
     import { onDestroy, untrack } from "svelte";
-    import { selectedCharacter, characterList } from "src/ts/storage/characterStore.svelte";
+    import { selectedCharacter } from "src/ts/storage/characterStore.svelte";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { alertRequestLogs, type alertData } from "../../ts/alert";
     import { jobDebugInfo } from "../../ts/diagnostics/jobDebugInfo";
 
-    import { getCharImage } from "../../ts/characters";
     import { ParseMarkdown } from "../../ts/parser/parser.svelte";
-    import BarIcon from "../SideBars/BarIcon.svelte";
-    import { ChevronRightIcon, User } from "@lucide/svelte";
+    import { ChevronRightIcon } from "@lucide/svelte";
     import { isCharacterHasAssets } from "src/ts/characterCards";
     import TextInput from "../UI/GUI/TextInput.svelte";
     import { aiLawApplies, openURL } from "src/ts/globalApi.svelte";
@@ -224,7 +222,6 @@
             !panel ||
             !alertStore.dialogVisible() ||
             alert.type === "wait" ||
-            alert.type === "wait2" ||
             alert.type === "progress" ||
             alert === focusedAlert
         ) {
@@ -340,7 +337,6 @@
         use:registerAlertLayer={shownHandle}
         style:z-index={alertZIndex}
         class="absolute w-full h-full bg-black/50 flex justify-center items-center"
-        class:vis={$alertStore.type === "wait2"}
     >
         <div
             bind:this={dialogPanel}
@@ -353,8 +349,6 @@
                 <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">Confirm</h2>
             {:else if $alertStore.type === "realmTerms"}
                 <h2 class="text-green-700 mt-0 mb-2 max-w-full">{language.realmTerms.title}</h2>
-            {:else if $alertStore.type === "selectChar"}
-                <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">Select</h2>
             {:else if $alertStore.type === "input"}
                 <h2 class="text-green-700 mt-0 mb-2 w-40 max-w-full">Input</h2>
             {/if}
@@ -563,39 +557,6 @@
                         {/each}
                     </datalist>
                 {/if}
-            {:else if $alertStore.type === "selectChar"}
-                <div class="flex w-full items-start flex-wrap gap-2 justify-start">
-                    {#each characterList() as char, i}
-                        {#if char.type !== "group"}
-                            {#if char.image}
-                                {#await getCharImage(char.image, "css", 256)}
-                                    <BarIcon
-                                        onClick={() => {
-                                            alertStore.answer(char.chaId);
-                                        }}
-                                    >
-                                        <User />
-                                    </BarIcon>
-                                {:then im}
-                                    <BarIcon
-                                        onClick={() => {
-                                            alertStore.answer(char.chaId);
-                                        }}
-                                        additionalStyle={im}
-                                    />
-                                {/await}
-                            {:else}
-                                <BarIcon
-                                    onClick={() => {
-                                        alertStore.answer(char.chaId);
-                                    }}
-                                >
-                                    <User />
-                                </BarIcon>
-                            {/if}
-                        {/if}
-                    {/each}
-                </div>
             {:else if $alertStore.type === "requestdata" && requestInfo}
                 {#if aiLawApplies()}
                     <div>
@@ -1173,10 +1134,6 @@
     .break-any {
         word-break: normal;
         overflow-wrap: anywhere;
-    }
-    .vis {
-        opacity: 1 !important;
-        --tw-bg-opacity: 1 !important;
     }
 
     .stack-trace-wrap {

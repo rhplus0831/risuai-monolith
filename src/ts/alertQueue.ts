@@ -16,7 +16,7 @@ import { isImeComposing } from "./ime";
 /** Loading, progress and toast: one status slot, the newest replaces it. */
 const STATUS_TYPES: ReadonlySet<alertData["type"]> = new Set(["wait", "progress", "toast"]);
 /** Notices without an answer, where an identical copy right behind adds nothing. */
-const REPEATABLE_TYPES: ReadonlySet<alertData["type"]> = new Set(["normal", "error", "markdown", "wait2"]);
+const REPEATABLE_TYPES: ReadonlySet<alertData["type"]> = new Set(["normal", "error", "markdown"]);
 /**
  * After a dialog closes, the next one waits this long (also one opened after the close, such as a job's
  * next question), so a double click or a repeated key cannot answer it unseen.
@@ -64,7 +64,7 @@ export interface AlertQueue extends Readable<alertData> {
     set(value: alertData): void;
     update(change: (value: alertData) => alertData): void;
     /**
-     * Consecutive normal/error/markdown/wait2 notices share the tail's handle when type, msg and
+     * Consecutive normal/error/markdown notices share the tail's handle when type, msg and
      * submsg (missing equals empty) match and neither carries jobFailure. Other fields, including
      * stackTrace, are not compared.
      */

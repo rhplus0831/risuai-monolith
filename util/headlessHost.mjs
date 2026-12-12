@@ -351,9 +351,7 @@ async function handleDialog(page, document, ready) {
     const info = await element.evaluate((panel) => ({
         text: panel.innerText,
         secret: !!panel.querySelector("#alert-input[data-plugin-secret]"),
-        // wait2 is queued but has no controls; AlertComp marks it with the vis class.
-        queued:
-            panel.classList.contains("vis") || !!panel.querySelector("button, input, textarea, select, [role=button]"),
+        queued: !!panel.querySelector("button, input, textarea, select, [role=button]"),
     }));
     if (!isCurrent(page, document)) {
         await element.dispose();

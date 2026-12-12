@@ -47,10 +47,10 @@ import {
     alertConfirmWithCheckbox,
     alertConfirmWithChecklist,
     alertError,
-    alertErrorWait,
     alertInput,
     alertJobError,
     jobErrorText,
+    alertModuleSelect,
     alertNormal,
     alertNormalWait,
     alertRequestData,
@@ -619,7 +619,7 @@ describe("alert helpers over the queue", () => {
         const card = alertCardExport();
         const input = alertInput("Name?", [["a", "b"]], "default");
         const normal = alertNormalWait("Saved");
-        const error = alertErrorWait("Failed");
+        const moduleId = alertModuleSelect();
         expect(current()).toMatchObject({ type: "ask", msg: "Delete?" });
         await answer("yes");
         expect(current()).toMatchObject({ type: "ask", msg: "Really?" });
@@ -639,8 +639,8 @@ describe("alert helpers over the queue", () => {
         await answer("typed");
         expect(current()).toMatchObject({ type: "normal", msg: "Saved" });
         await answer("");
-        expect(current()).toMatchObject({ type: "wait2", msg: "Failed" });
-        await answer("");
+        expect(current()).toMatchObject({ type: "selectModule", msg: "" });
+        await answer("module-1");
         await expect(confirm).resolves.toBe(true);
         await expect(refused).resolves.toBe(false);
         await expect(select).resolves.toBe("1");
@@ -648,7 +648,7 @@ describe("alert helpers over the queue", () => {
         await expect(card).resolves.toEqual({ type: "png", type2: "charxJpeg" });
         await expect(input).resolves.toBe("typed");
         await expect(normal).resolves.toBeUndefined();
-        await expect(error).resolves.toBeUndefined();
+        await expect(moduleId).resolves.toBe("module-1");
         expect(current()).toEqual(none);
     });
 

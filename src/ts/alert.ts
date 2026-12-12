@@ -35,10 +35,8 @@ export interface alertData {
         | "none"
         | "ask"
         | "wait"
-        | "selectChar"
         | "input"
         | "toast"
-        | "wait2"
         | "markdown"
         | "select"
         | "cardexport"
@@ -338,14 +336,6 @@ export async function alertSelect(msg: string[], display?: string) {
     });
 }
 
-/** Queues the legacy `wait2` dialog and resolves without a value when it closes; it is not a status. */
-export async function alertErrorWait(msg: string) {
-    await openDialog({
-        type: "wait2",
-        msg: msg,
-    });
-}
-
 /** Queues a Markdown notice rendered by src/lib/Others/AlertComp.svelte without waiting for dismissal. */
 export function alertMd(msg: string) {
     void openDialog({
@@ -399,14 +389,6 @@ export function alertWait(
 /** Clears the status, optionally only the exact one installed by the caller. A dialog shown or queued stays. */
 export function alertClear(expected?: alertData) {
     alertStoreImported.clearStatus(expected);
-}
-
-/** Resolves with the selected non-group character's `chaId`, or "" on Escape. */
-export async function alertSelectChar() {
-    return await openDialog({
-        type: "selectChar",
-        msg: "",
-    });
 }
 
 /** Queues a yes/no confirmation; resolves true only for the answer "yes", false for any other close. */
