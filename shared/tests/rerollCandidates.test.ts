@@ -1,9 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Chat, Message } from "../database.ts";
 import {
     isLatestReply,
     isRerollCarrier,
+    MAX_CANDIDATES_BYTES_PER_MESSAGE,
+    normalizeCandidateFields,
     rerollTurnStart,
     selectCandidateChange,
     trimCandidates,
@@ -20,6 +22,52 @@ const message = (chatId: string, role: Message["role"], isComment = false): Mess
 const user = message("user", "user");
 const reply = message("reply", "char");
 const comment = message("comment", "char", true);
+
+describe("normalizeCandidateFields", () => {
+    const refuse = (field: string): never => {
+        throw new Error(field);
+    };
+
+    it.each([0, 16])("measures only the combined JSON when reading a reply with %i alternatives", (count) => {
+        const candidates = Array.from({ length: count }, (_, i) => ({ id: String(i), data: "안녕" }));
+        const input = count ? { ...reply, candidates } : reply;
+        const stringify = vi.spyOn(JSON, "stringify");
+        const encode = vi.spyOn(TextEncoder.prototype, "encode");
+        let measurements: number[];
+        try {
+            normalizeCandidateFields(input);
+            measurements = [stringify.mock.calls.length, encode.mock.calls.length];
+        } finally {
+            stringify.mockRestore();
+            encode.mockRestore();
+        }
+        expect(measurements).toEqual(count ? [1, 1] : [0, 0]);
+    });
+
+    it("counts UTF-8, JSON escapes and the checkpoint in the inclusive byte limit", () => {
+        const candidates = [
+            { id: "a", data: '한🌙\n"' },
+            { id: "b", data: "" },
+        ];
+        const scriptstateCheckpoint = { before: null };
+        const bytes = Buffer.byteLength(JSON.stringify({ candidates, scriptstateCheckpoint }));
+        candidates[1].data = "x".repeat(MAX_CANDIDATES_BYTES_PER_MESSAGE - bytes);
+        const input = { ...reply, candidates, selected: 1, scriptstateCheckpoint };
+        expect(normalizeCandidateFields(input)).toBe(input);
+
+        candidates[1].data += "x";
+        expect(normalizeCandidateFields(input)).toEqual({ ...reply, scriptstateCheckpoint });
+        expect(() => normalizeCandidateFields(input, refuse)).toThrow("candidates");
+    });
+
+    it("reports an individually oversized candidate before an invalid selection on strict writes", () => {
+        const candidates = [
+            { id: "a", data: "🌙".repeat(64 * 1024) },
+            { id: "b", data: "B" },
+        ];
+        expect(() => normalizeCandidateFields({ candidates, selected: 2 }, refuse)).toThrow("candidates");
+    });
+});
 
 it("protects both switch ids when an edit needs room, refusing if even those two no longer fit", () => {
     const current: Message = {

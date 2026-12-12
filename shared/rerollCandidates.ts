@@ -83,8 +83,7 @@ function candidate(value: unknown): value is MessageCandidate {
         optional(value, "generationInfo", generationInfo) &&
         optional(value, "promptInfo", promptInfo) &&
         optional(value, "translation", isMessageTranslation) &&
-        optional(value, "scriptstateAfter", isScriptstateSnapshot) &&
-        candidateBytes(value) <= MAX_CANDIDATE_BYTES
+        optional(value, "scriptstateAfter", isScriptstateSnapshot)
     );
 }
 
@@ -92,7 +91,17 @@ function candidate(value: unknown): value is MessageCandidate {
 export function normalizeCandidateFields<T extends object>(input: T, refuse?: (field: string) => never): T {
     let result = input as T & Record<string, unknown>;
     const drop = (key: string) => {
-        refuse?.(key);
+        if (refuse) {
+            // The aggregate limit is tighter. The per-entry limit only matters for which
+            // error to report when a strict write also has another invalid field.
+            if (
+                key !== "candidates" &&
+                Array.isArray(result.candidates) &&
+                result.candidates.some((entry) => candidateBytes(entry) > MAX_CANDIDATE_BYTES)
+            )
+                refuse("candidates");
+            refuse(key);
+        }
         if (result === input) result = { ...input } as T & Record<string, unknown>;
         delete result[key];
     };
@@ -125,7 +134,10 @@ export function normalizeCandidateFields<T extends object>(input: T, refuse?: (f
         if (!plain(value) || !isScriptstateSnapshot(value.before) || !optional(value, "after", isScriptstateSnapshot))
             drop("scriptstateCheckpoint");
     }
-    if (overCandidateBudget(result.candidates, result.scriptstateCheckpoint)) {
+    if (
+        (result.candidates !== undefined || result.scriptstateCheckpoint !== undefined) &&
+        overCandidateBudget(result.candidates, result.scriptstateCheckpoint)
+    ) {
         drop("candidates");
         if (Object.hasOwn(result, "selected")) drop("selected");
     }
