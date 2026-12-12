@@ -3,23 +3,22 @@ import path from "node:path";
 
 /**
  * Environment parsing for the listener in server/src/main.ts and startup options in server/src/app.ts.
- * Authentication bypass and a nonzero development asset-clock offset require a numeric loopback
- * host; resolver names are insufficient. Invalid flags, password digests, or clock offsets throw
- * before startup can proceed. Relative save directories resolve against the supplied root.
+ * The authentication bypass checks the resolved listener address, including the `--local-only`
+ * default. For a nonzero asset clock offset, `createServerContext` checks `RISU_HOST` directly.
+ * Both checks require a numeric loopback address. Invalid flags, password digests, or clock
+ * offsets throw before startup can proceed.
  */
 
 /**
- * Where `main.ts` listens and stores, from its environment. `PORT` (default 6001) and `RISU_HOST`
- * (unset: every interface, Node's default) pick the listener. `localOnly` (`--local-only`, which
- * `pnpm run server:local-only` passes) listens on `127.0.0.1` so no other device can connect; a
- * `RISU_HOST` that is not a numeric loopback address then throws instead of being ignored; `RISU_SAVE_DIR` (relative to the root)
- * replaces `cwd/save`. `RISU_AGENT_DEV_AUTH_BYPASS=TRUE` (or `1`, any case) lets every protected route
- * through without a login (`pnpm dev:agent`, `util/agentDev.mjs`); it is refused unless `RISU_HOST` is
- * a loopback address, so the bypass can never answer another machine. A flag value other than true,
- * false, `1`, or `0` throws with the variable's name, which stops the start. `parsePasswordSeed`
- * validates `RISU_PASSWORD_SHA256` for `createServerContext`: a password digest that seeds only a
- * missing file. `parseAssetClockOffset` validates the development asset clock offset; a nonzero
- * offset requires the same numeric loopback host as the authentication bypass.
+ * `main.ts` listens on `PORT` (default 6001) and `RISU_HOST` (default all interfaces).
+ * `localOnly` (`--local-only`, passed by `pnpm run server:local-only`) accepts a numeric loopback
+ * `RISU_HOST` and defaults to `127.0.0.1` when the variable is blank or unset.
+ * `RISU_SAVE_DIR` replaces `cwd/save`. Relative paths resolve against the supplied root.
+ * `RISU_AGENT_DEV_AUTH_BYPASS=TRUE` (or `1`, any case) lets every protected route through without
+ * a login on a loopback listener (`pnpm dev:agent`, `util/agentDev.mjs`). A nonblank flag value
+ * other than true, false, `1`, or `0` throws with the variable's name and stops startup.
+ * `parsePasswordSeed` validates `RISU_PASSWORD_SHA256` for `createServerContext`, which uses the
+ * digest to seed only a missing file.
  */
 export type ListenConfig = {
     port: number;
@@ -105,7 +104,7 @@ function parseFlag(raw: string | undefined, name: string): boolean {
     throw new Error(`Invalid ${name}: ${raw} (expected TRUE or FALSE)`);
 }
 
-/** A development offset for both lifecycle clocks; only a numeric loopback listener may move them. */
+/** A nonzero development offset for both lifecycle clocks requires an explicit numeric loopback `RISU_HOST`. */
 export function parseAssetClockOffset(raw: string | undefined, host: string | undefined): number {
     const value = raw?.trim();
     if (!value) {

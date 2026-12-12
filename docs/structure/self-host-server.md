@@ -27,11 +27,11 @@ strictly checks the server and `shared/`.
 - `server/src/listenConfig.ts` bind, storage, and development-auth settings: `readListenConfig`, `ListenConfig` (`PORT`,
   `RISU_HOST`, `RISU_SAVE_DIR`, `RISU_AGENT_DEV_AUTH_BYPASS`), `isLoopbackHost`, `parsePasswordSeed`,
   `parseAssetClockOffset`. See `parsePasswordSeed` for `RISU_PASSWORD_SHA256`. `--local-only`
-  (`pnpm run server:local-only`, `server.sh --local-only`, `server.bat --local-only`) binds `LOCAL_ONLY_HOST`.
-- `server/src/logLevel.ts` `parseLogLevel`, `applyLogLevel`: `RISU_LOG_LEVEL`. Its header says what each level prints;
-  its "failed logins" line is the failed JWT check in `checkAuth` (`server/src/routes/auth.ts`). `startServer` applies
-  it before anything logs, so call sites keep plain `console.*`. Give a new per-request or per-connection line
-  `console.debug`, which prints only at `debug`.
+  (`pnpm run server:local-only`, `server.sh --local-only`, `server.bat --local-only`) defaults to `LOCAL_ONLY_HOST`.
+- `server/src/logLevel.ts` `parseLogLevel`, `applyLogLevel`: `RISU_LOG_LEVEL`. Its header says what each level prints.
+  `startServer` applies the level before anything logs, so call sites keep plain `console.*`. Use `console.debug` for
+  per-request and per-connection lines, as `checkAuth` in `server/src/routes/auth.ts` does when logging failed JWT
+  checks. These lines print only at `debug`.
 - `server/src/app.ts` the assembly of state, routes, and lifecycle: `createServerContext`, `RouteLimits`,
   `attachWebSocket`, `startBackgroundTasks`, `beginShutdown`, `dispose`.
 - `server/src/app.ts` `parseAiDisclosure` reads `RISU_AI_DISCLOSURE` once per context. The flag enables the empty-chat
@@ -439,4 +439,3 @@ for runner and timing rules.
   service then never starts.
 - In `deploy/docker-compose.caddy.yml`, `RISU_SAVE_DIR` is the host folder mounted at `/app/save` (default `save` beside
   the compose file, excluded by `.dockerignore`). The server inside the container does not receive it.
-- A data health scan blocks the event loop for its whole run: the integrity check reads the entire resource database.

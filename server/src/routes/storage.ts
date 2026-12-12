@@ -58,7 +58,8 @@ import { limitedBody, RequestBodyError } from "./limitedBody.ts";
  * records for absent files. These routes and /api/write use the app's default 100 MiB body cap.
  * POST /api/assets/missing instead authenticates before its 64 KiB body cap: 1..512 names, four
  * concurrent hashes and 256 MiB of reads by default, sorted key locks through verified presence and
- * lease renewal, missing names deduplicated in input order, and no-store on success only.
+ * lease renewal, and missing names deduplicated in input order. Middleware in server/src/app.ts
+ * marks every response to this route no-store, including early refusals.
  *
  * GET/HEAD /api/asset/<hex> authenticates before file access (failures are 401); malformed keys are
  * 400 and missing/non-regular files 404. shared/assetMime.ts supplies MIME/download classification;
@@ -1115,10 +1116,10 @@ export function registerStorageRoutes(
     // Only a canonical content name (`contentNameHash`) with a storage location can be present, and
     // only when `assetVerification.verifyFiles` proves its bytes now (four hashes at once and 256 MiB
     // of reads per request by default): an absent, empty, symlinked, corrupt, changed, or over-budget
-    // file is missing, so the tab uploads it again and the upload repairs it. The success answer is
-    // `no-store` (a 400 or 413 comes before that header). Sorted, abortable key locks cover verification
-    // and the lease of every present answer. No resource mutation, so it stays open during
-    // maintenance; a client that leaves stops the hashes not yet started.
+    // file is missing, so the tab uploads it again and the upload repairs it. The app's `privateNoStore`
+    // policy covers errors too. Sorted, abortable key locks cover verification and the lease of
+    // every present answer. The route stays open during maintenance because it leaves resources
+    // unchanged. A client that leaves stops the hashes not yet started.
     app.post(
         ASSET_MISSING_PATH,
         limiter,

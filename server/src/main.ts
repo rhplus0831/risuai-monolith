@@ -10,8 +10,10 @@ import { applyLogLevel, parseLogLevel } from "./logLevel.ts";
 
 /**
  * The process entry (`pnpm run server`): the working directory is the root (`dist/`, `save/`,
- * `server/ssl/`). `--local-only` listens on `127.0.0.1` only (`readListenConfig`). `RISU_LOG_LEVEL` (`server/src/logLevel.ts`) is applied before anything else logs. It listens with HTTPS when both `server/ssl/certificate/server.key` and
- * `server.crt` can be read, else with HTTP (the read error is logged, never fatal), and hands
+ * `server/ssl/`). `--local-only` defaults to `127.0.0.1` (`readListenConfig`). `RISU_LOG_LEVEL`
+ * (`server/src/logLevel.ts`) is applied before anything else logs. The server listens with HTTPS
+ * when both `server/ssl/certificate/server.key` and `server.crt` can be read, else with HTTP
+ * (the read error is logged, never fatal), and hands
  * `TRUST_PROXY` to `createServerContext` (`server/src/http/clientIp.ts` parses it). WebSocket
  * upgrades and the background tasks (`attachWebSocket`, `startBackgroundTasks` in
  * `server/src/app.ts`) start only after `serve()` is set up, and SIGINT or SIGTERM runs the
