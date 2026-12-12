@@ -93,6 +93,34 @@ it.each(["parent", "covering"] as const)(
     },
 );
 
+it("checks DOM-only modals for shortcuts and Escape, skipping unrelated keys", () => {
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.append(modal);
+    const query = vi.spyOn(document, "querySelector");
+    const modalChecks = () =>
+        query.mock.calls.filter(([selector]) => selector === '[role="dialog"][aria-modal="true"]');
+    try {
+        stroke(document, "z");
+        stroke(document, "ArrowRight", { shiftKey: true });
+        stroke(document, "0", { ctrlKey: true });
+        expect(modalChecks()).toHaveLength(0);
+        stroke(document, "k", { ctrlKey: true });
+        expect(get(settingsOpen)).toBe(false);
+        stroke(document, "1", { ctrlKey: true });
+        settingsOpen.set(true);
+        stroke(document, "Escape");
+        expect(get(settingsOpen)).toBe(true);
+        expect(modalChecks()).toHaveLength(3);
+        modal.remove();
+        stroke(document, "Escape");
+        expect(get(settingsOpen)).toBe(false);
+    } finally {
+        query.mockRestore();
+    }
+});
+
 it("host mode blocks stored hotkeys, preset shortcuts, and Escape closing app layers", async () => {
     installFlatDatabaseWithChats({
         characters: [],

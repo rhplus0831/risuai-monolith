@@ -32,7 +32,6 @@ try {
     testDom.remove();
 
     if (!supports || isIOS()) {
-        globalThis.polyfilledDragDrop = true;
         dragPolyfill({
             // use this to make use of the scroll behaviour
             dragImageTranslateOverride: scrollBehaviourDragImageTranslateOverride,

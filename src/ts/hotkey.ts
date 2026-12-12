@@ -204,7 +204,8 @@ export function initHotkey() {
         }
 
         // A picker's own shortcut may close it. All underlying actions wait for the editor to leave.
-        if (editorNavigationBlocked() && topEscapeOwner() !== "alert") {
+        const owner = topEscapeOwner();
+        if (owner && owner !== "alert") {
             const layer = topBindingLayer();
             const action =
                 layer === "modelPresetList"
@@ -231,6 +232,9 @@ export function initHotkey() {
         const hotKeys =
             loadingCheckpoint || hasDialogs ? [] : enabledHotkeys(settings.hotkeys ?? defaultHotkeys, settings.ui);
 
+        // A modal without a store layer can still block navigation. Query the document only
+        // once we have a shortcut or layer action to run, including the preset fallback below.
+        let checkedModal = owner === "alert";
         let hotkeyRan = false;
         for (const hotkey of hotKeys) {
             let hotKeyRanThisTime = true;
@@ -238,6 +242,8 @@ export function initHotkey() {
             if (!hotkeyMatches(hotkey, ev)) {
                 continue;
             }
+            if (!checkedModal && editorNavigationBlocked()) return;
+            checkedModal = true;
             switch (hotkey.action) {
                 case "reroll": {
                     clickQuery(".button-icon-reroll");
@@ -390,63 +396,13 @@ export function initHotkey() {
             return;
         }
 
-        if (ev.ctrlKey && !loadingCheckpoint) {
-            switch (ev.key) {
-                case "1": {
-                    changeToPreset(0);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "2": {
-                    changeToPreset(1);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "3": {
-                    changeToPreset(2);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "4": {
-                    changeToPreset(3);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "5": {
-                    changeToPreset(4);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "6": {
-                    changeToPreset(5);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "7": {
-                    changeToPreset(6);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "8": {
-                    changeToPreset(7);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-                case "9": {
-                    changeToPreset(8);
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    break;
-                }
-            }
+        const presetKey = ev.ctrlKey && !loadingCheckpoint && /^[1-9]$/.test(ev.key);
+        if (!checkedModal && (presetKey || ev.key === "Escape") && editorNavigationBlocked()) return;
+        if (presetKey) {
+            changeToPreset(Number(ev.key) - 1);
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
         }
         if (ev.key === "Escape") {
             ev.preventDefault();
