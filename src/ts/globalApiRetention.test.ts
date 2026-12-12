@@ -186,6 +186,26 @@ describe("local download writer", () => {
         return { port, postMessage };
     }
 
+    it("keeps the download frame alive after a small file closes until the browser can claim it", async () => {
+        const { port, postMessage } = registerWorker();
+        const output = new LocalWriter();
+        const pending = output.init();
+        port.onmessage!({ data: "/sw/download/abc" });
+        port.onmessage!({ data: "started" });
+        await pending;
+        const frame = document.querySelector("iframe")!;
+        expect(frame.isConnected).toBe(true);
+        const reader = postMessage.mock.calls[0][0].readable.getReader();
+        const first = reader.read();
+        await output.write(Uint8Array.of(1));
+        await output.close();
+        expect((await first).value).toEqual(Uint8Array.of(1));
+        expect((await reader.read()).done).toBe(true);
+        expect(frame.isConnected).toBe(true);
+        await vi.runAllTimersAsync();
+        expect(frame.isConnected).toBe(false);
+    });
+
     it("interrupts a backpressured write when the user cancels", async () => {
         const { port, postMessage } = registerWorker();
         const output = new LocalWriter();

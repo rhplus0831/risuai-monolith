@@ -115,6 +115,9 @@ function writeFetchLog(entry: fetchLog): void {
     fetchLog.length = length;
 }
 
+// A browser can claim a download after the initiating click or the last stream write returns.
+const DOWNLOAD_CLEANUP_DELAY_MS = 10_000;
+
 /** Downloads bytes or a string as octet-stream data; a Blob passes through without a copy, keeping its type. */
 export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer | string | Blob) {
     if (typeof dat === "string") {
@@ -137,7 +140,7 @@ export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer |
 
     setTimeout(() => {
         URL.revokeObjectURL(url);
-    }, 10000);
+    }, DOWNLOAD_CLEANUP_DELAY_MS);
 }
 
 type FileSource = {
@@ -1221,11 +1224,17 @@ async function openDownload(filename: string, signal?: AbortSignal): Promise<Wri
         // download cannot hold that write open after Cancel.
         const interrupt = () => transfer.error(signal.reason);
         signal?.addEventListener("abort", interrupt, { once: true });
-        const release = () => {
+        const release = (completed: boolean) => {
             signal?.removeEventListener("abort", interrupt);
-            frame.remove();
+            // Removing the frame on a fast close can cancel the navigation before the browser
+            // accepts the attachment. Keep it briefly without delaying the caller.
+            if (completed) setTimeout(() => frame.remove(), DOWNLOAD_CLEANUP_DELAY_MS);
+            else frame.remove();
         };
-        void writer.closed.then(release, release);
+        void writer.closed.then(
+            () => release(true),
+            () => release(false),
+        );
         let requested = false;
         let stop: () => void;
         let timeout: ReturnType<typeof setTimeout>;
@@ -1249,7 +1258,7 @@ async function openDownload(filename: string, signal?: AbortSignal): Promise<Wri
         } catch (error) {
             port1.postMessage("cancel");
             void writer.abort(error).catch(() => {});
-            release();
+            release(false);
             // An older controlling worker can ignore this protocol. Once a path is requested,
             // a second download could duplicate a transfer already accepted by the browser.
             if (!requested && !signal?.aborted) return blobDownload(filename);
