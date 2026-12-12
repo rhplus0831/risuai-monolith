@@ -103,7 +103,7 @@ async function boot() {
                     ? Response.json({ items: [] })
                     : refuse && path.startsWith("/api/secrets/")
                       ? Response.json({ error: "Credential refused" }, { status: 400 })
-                      : await s.request(path, { ...init, headers: Object.fromEntries(new Headers(init.headers)) });
+                      : await s.request(path, init);
             requests.push({
                 path,
                 method: init.method ?? "GET",

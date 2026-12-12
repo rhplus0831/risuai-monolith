@@ -159,27 +159,29 @@ export async function createResourceTestClient(
         ...s,
         signer,
         epoch: "",
-        async headers(extra: Record<string, string> = {}, epoch: string | null | undefined = undefined) {
+        async headers(extra?: RequestInit["headers"], epoch?: string | null) {
             const headers: Record<string, string> = { "risu-auth": await signer.jwt() };
             const value = epoch === undefined ? client.epoch : epoch;
             if (value !== null) {
                 headers["x-resource-epoch"] = value;
             }
-            return { ...headers, ...extra };
+            return { ...headers, ...Object.fromEntries(new Headers(extra)) };
         },
         async request(url: string, init: RequestInit = {}, epoch?: string | null) {
             return s.app.request(url, {
                 ...init,
-                headers: await client.headers((init.headers as Record<string, string> | undefined) ?? {}, epoch),
+                headers: await client.headers(init.headers, epoch),
             });
         },
         async json(url: string, body: unknown, init: RequestInit = {}, epoch?: string | null) {
+            const headers = new Headers(init.headers);
+            if (!headers.has("content-type")) headers.set("content-type", "application/json");
             return client.request(
                 url,
                 {
                     method: "POST",
                     ...init,
-                    headers: { "content-type": "application/json", ...init.headers },
+                    headers,
                     body: JSON.stringify(body),
                 },
                 epoch,

@@ -209,11 +209,11 @@ describe("resource routes", () => {
             expect(res.status, label).toBe(400);
             expect(await res.json(), label).toEqual({ error: envelope });
         }
-        const textBody = await s.request("/api/resources/docs/r", {
-            method: "PUT",
-            headers: { "content-type": "text/plain" },
-            body: JSON.stringify({ baseRevision: null, data: 1 }),
-        });
+        const textBody = await s.json(
+            "/api/resources/docs/r",
+            { baseRevision: null, data: 1 },
+            { method: "PUT", headers: new Headers({ "Content-Type": "text/plain" }) },
+        );
         expect(textBody.status).toBe(400);
         expect(await textBody.json()).toEqual({ error: envelope });
         const invalidJson = await s.request("/api/resources/docs/r", {

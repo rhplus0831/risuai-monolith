@@ -30,11 +30,13 @@ async function serverWithLargeDoc() {
     return s;
 }
 
-/** The four compressed reads of the `big` record. */
+// Vary HeadersInit across reads and writes so dropping Headers or pairs in the test client breaks
+// actual compression negotiation alongside the default request headers.
 const reads: { label: string; send: (s: ResourceTestClient, encoding?: string) => Promise<Response> }[] = [
     {
         label: "GET /api/resources",
-        send: (s, encoding) => s.request("/api/resources?kinds=docs", { headers: acceptHeaders(encoding) }),
+        send: (s, encoding) =>
+            s.request("/api/resources?kinds=docs", { headers: new Headers(acceptHeaders(encoding)) }),
     },
     {
         label: "POST /api/resources/read",
@@ -47,7 +49,7 @@ const reads: { label: string; send: (s: ResourceTestClient, encoding?: string) =
     },
     {
         label: "GET /api/resources/:kind",
-        send: (s, encoding) => s.request("/api/resources/docs", { headers: acceptHeaders(encoding) }),
+        send: (s, encoding) => s.request("/api/resources/docs", { headers: Object.entries(acceptHeaders(encoding)) }),
     },
     {
         label: "GET /api/resources/:kind/:id",
@@ -209,9 +211,9 @@ describe("write and job-list compression", () => {
                     ? await s.json(
                           "/api/resources/docs/big",
                           { baseRevision: ops[0].baseRevision, data },
-                          { method: "PUT", headers: acceptHeaders(accept) },
+                          { method: "PUT", headers: new Headers(acceptHeaders(accept)) },
                       )
-                    : await s.json("/api/resources/batch", { ops }, { headers: acceptHeaders(accept) });
+                    : await s.json("/api/resources/batch", { ops }, { headers: [["accept-encoding", accept]] });
                 const listing = (await (await s.request("/api/resources/revisions")).json()) as ResourceRevisionListing;
                 for (const row of listing.resources) revisions.set(row.id, row.revision);
                 const expected = route.startsWith("PUT")
