@@ -170,8 +170,8 @@ module header owns authentication, limiter selection, and body caps.
 
 ### Storage routes
 
-`server/src/routes/storage.ts` `registerStorageRoutes` (`decodeKeyHeader`, `resolveStorageKey`); its module header owns
-admission, wire keys, body caps, and response policy.
+`server/src/routes/storage.ts` `registerStorageRoutes` uses `decodeKeyHeader` and `resolveStorageKey` from
+`server/src/data/storageKey.ts`. The route module header owns admission, wire keys, body caps, and response policy.
 
 - `GET /api/{read,list}`, `POST /api/write`, and `GET /api/remove` (no client calls it).
 - `POST /api/assets/{write,read,missing}` (`shared/assetBatch.ts` framing; `ASSET_MISSING_PATH`).
@@ -311,9 +311,9 @@ for its independent directory override. `assets/` is the only storage namespace.
 
 ### User files
 
-`server/src/routes/storage.ts` `STORAGE_NAMESPACES`, `encodeFileName` and `decodeFileName` define the on-disk mapping in
-`save/assets/`. Asset listing, backup asset selection and [sweep](assets.md#asset-mark) use this mapping. The flat asset
-layout has no reader or migration.
+`server/src/data/storageKey.ts` `STORAGE_NAMESPACES`, `encodeFileName` and `decodeFileName` define the on-disk mapping
+in `save/assets/`. Asset listing, backup asset selection and [sweep](assets.md#asset-mark) use this mapping. The flat
+asset layout has no reader or migration.
 
 ### Process memory
 
