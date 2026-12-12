@@ -200,6 +200,10 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
         expect(risuChatParser("{{authornote}}", arg)).toBe("Fallback char");
     });
 
+    it("keeps underscore-only names literal, including calls with arguments", () => {
+        expect(parse("{{__}} / {{__::x}}")).toBe("{{__}} / {{__::x}}");
+    });
+
     const resolveArg = (entry: ParityCase): CbsParseArg => {
         const { charaId, ...rest } = entry.arg ?? {};
         const arg: CbsParseArg = { ...rest };
@@ -219,13 +223,16 @@ describe("host parity (cbs-parity.json) from a Node host", () => {
 
 it("publishes one time entry with a formatting example for the Playground", () => {
     const descriptions: string[] = [];
+    const names: string[] = [];
     registerCBS({
         ...defaultCBSRegisterArg,
-        registerFunction: ({ name, description, internalOnly }) => {
-            if (name === "time" && !internalOnly) descriptions.push(description);
+        registerFunction: ({ name, description }) => {
+            names.push(name);
+            if (name === "time") descriptions.push(description);
         },
     });
     expect(descriptions).toEqual([expect.stringContaining("{{time::")]);
+    expect(names).not.toContain("__");
 });
 
 describe("evaluators", () => {

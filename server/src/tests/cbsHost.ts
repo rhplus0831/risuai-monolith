@@ -112,7 +112,6 @@ export function createNodeCbsHost(db: Database, options: NodeCbsHostOptions): Cb
             parameters: [],
             tokenizer: 0,
         }),
-        callInternalFunction: () => "",
         isMobile: false,
         appVer: options.appVer ?? "0.0.0-test",
         getTriggerId: () => options.triggerId?.() ?? null,

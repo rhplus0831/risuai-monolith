@@ -57,9 +57,6 @@ export const defaultCBSRegisterArg: CBSRegisterArg = {
     getModuleLorebooks: () => [],
     pickHashRand: () => Math.random(),
     getSelectedCharID: () => 0,
-    callInternalFunction: (args: string[]) => {
-        return "";
-    },
     isMobile: false,
     appVer: "0.0.0",
     getTriggerId: () => null,
@@ -85,8 +82,7 @@ export const defaultCBSRegisterArg: CBSRegisterArg = {
  * `screenwidth`/`screenheight`, and `getBrowserLanguage` for `metadata::browserlang`). So a consumer that lists
  * the catalogue can pass `defaultCBSRegisterArg` with its own `registerFunction`. A `doc_only` entry has no
  * callback: the evaluator parses that form itself (blocks, `?`), leaves it to the renderer (the asset macros), or
- * leaves it as literal text (`//`). `internalOnly` only hides an entry from the catalogue (the playground docs);
- * the evaluator registers it like any other.
+ * leaves it as literal text (`//`).
  */
 export function registerCBS(arg: CBSRegisterArg) {
     const {
@@ -112,7 +108,6 @@ export function registerCBS(arg: CBSRegisterArg) {
         isMobile,
         appVer,
         getModelInfo,
-        callInternalFunction,
         getTriggerId,
         getViewport,
         getBrowserLanguage,
@@ -2464,16 +2459,6 @@ export function registerCBS(arg: CBSRegisterArg) {
         alias: [],
         description:
             "Runs math operations on numbers. Supports +, -, *, /, %, ^ (exponentiation), % (modulo), < (less than), > (greater than), <= (less than or equal), >= (greater than or equal), == (equal), != (not equal), and brackets for grouping.\n\nUsage:: {{? 1+2}} → 3, {{? (2*3)+4}} → 10",
-    });
-
-    registerFunction({
-        name: "__",
-        callback: (str, matcherArg, args, vars) => {
-            return callInternalFunction(args);
-        },
-        alias: [],
-        description: "**INTERNAL FUNCTION - DO NOT USE**",
-        internalOnly: true,
     });
 
     // Asset display functions (doc_only)

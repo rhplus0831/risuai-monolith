@@ -105,7 +105,6 @@ export type CBSRegisterArg = {
             since?: string;
             replacement?: string;
         };
-        internalOnly?: boolean;
     }) => void | Promise<void>;
     getDatabase: () => CbsDatabase;
     getUserName: (chatRef?: matcherArg["chatRef"]) => string;
@@ -125,7 +124,6 @@ export type CBSRegisterArg = {
     pickHashRand: (seed: number, hash: string) => number;
     getSelectedCharID: () => number;
     getModelInfo: (model: string) => LLMModel;
-    callInternalFunction: (args: string[]) => string;
     isMobile: boolean;
     appVer: string;
     /** The `risu-id` of the element that fired the manual trigger in progress, if any. */

@@ -97,8 +97,8 @@ export type JobCbsOptions = {
  * variables read the chat's `scriptstate` with the `defaultVariables`/`templateDefaultVariables`
  * fallback and write through the job; globals read the chat's `GLGlobalVariables` override; the
  * persona is the job's frozen effective one for its chat; modules resolve as the client's
- * `getModules`; the viewport and language are the tab's (`context.client`); `isMobile` is false and
- * the internal function empty, as the client host has them. Message objects omit candidate and
+ * `getModules`. The viewport and language are the tab's (`context.client`). Both hosts report
+ * `isMobile` as false. Message objects omit candidate and
  * checkpoint payloads; an assembling reroll also omits its carrier. Views are cached by stored
  * chat identity and hidden carrier, so repeated macros do not traverse message lists again.
  *
@@ -353,7 +353,6 @@ export function createJobCbsHost(
                 customModels: db.customModels,
                 pluginModels: scope.request.db.pluginModels,
             }),
-        callInternalFunction: () => "",
         isMobile: false,
         appVer: serverAppVersion(options.rootDir),
         getTriggerId: () => options.triggerId ?? null,

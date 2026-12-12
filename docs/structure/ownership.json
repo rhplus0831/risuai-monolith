@@ -744,7 +744,6 @@
       "guide": "cbs-rendering/transforms"
     },
     { "match": "src/lib/ChatScreens/ChatRowStyles.svelte", "guide": "cbs-rendering/display" },
-    { "match": "src/ts/gui/codearea/**", "guide": "cbs-rendering/runtime" },
     { "match": "src/lib/ChatScreens/PartialEditController.svelte", "guide": "cbs-rendering/display" },
     {
       "match": "src/lib/ChatScreens/{{Chats,Chat,ChatBody,TransitionImage}{.svelte,.*test.ts},tests/chatsRows{Harness.ts,Fixtures.svelte.ts}}",

@@ -2046,9 +2046,6 @@ function clientCbsHost(): CbsHost {
         // Untracked, as the index store it replaces was: a parse inside a `$derived` does not rerun on a selection.
         getSelectedCharID: () => untrack(() => selectedIndex()),
         getModelInfo: getModelInfo,
-        callInternalFunction: function (args: string[]): string {
-            return "";
-        },
         isMobile: false,
         appVer: appVer,
         getTriggerId: () => get(CurrentTriggerIdStore),

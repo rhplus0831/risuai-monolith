@@ -32,8 +32,7 @@ Owns the shared CBS evaluator, host integration, variables, ChatML, and the CBS 
 
 - `src/ts/parser/chatML.ts`: the client ChatML splitter (`parseChatML`), used by `src/ts/process/memory/hypav3.ts`;
   prompt-card ChatML uses `server/src/prompt/triggers.ts` `parseChatML` from `server/src/prompt/assemble.ts`.
-- `src/ts/gui/codearea/cbsMonaco.ts`: `registerCBSMonaco`, empty, so `src/lib/Others/MonacoEditor.svelte` has no CBS
-  language support.
+- `src/lib/Others/MonacoEditor.svelte` has no CBS language support.
 
 ## Flows
 

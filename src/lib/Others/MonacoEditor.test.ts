@@ -21,7 +21,6 @@ vi.mock("monaco-editor", () => ({
         },
     },
 }));
-vi.mock("src/ts/gui/codearea/cbsMonaco", () => ({ registerCBSMonaco: () => {} }));
 for (const worker of ["json/json", "css/css", "html/html", "typescript/ts"]) {
     vi.doMock(`monaco-editor/language/${worker}.worker?worker&url`, () => ({ default: "" }));
 }

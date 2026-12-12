@@ -1,7 +1,6 @@
 <script lang="ts">
     import { onMount, onDestroy } from "svelte";
     import * as monaco from "monaco-editor";
-    import { registerCBSMonaco } from "src/ts/gui/codearea/cbsMonaco";
     import jsonWorkerUrl from "monaco-editor/language/json/json.worker?worker&url";
     import cssWorkerUrl from "monaco-editor/language/css/css.worker?worker&url";
     import htmlWorkerUrl from "monaco-editor/language/html/html.worker?worker&url";
@@ -12,8 +11,7 @@
      * A Monaco editor bound to `value` (loaded on demand by `PopupEditor.svelte`). Every content change writes
      * `value` and calls `onchange`; an outside change of `value` replaces the model's text as one edit (undo
      * keeps working) only when it differs. `language` and `theme` are read at mount. `readonly` follows the open
-     * editor's write fence. The Monaco workers are set up for the page by the first instance; there is no CBS language support
-     * (`registerCBSMonaco` does nothing).
+     * editor's write fence. The first editor sets up Monaco workers for the page. Monaco has no CBS language support.
      */
 
     // Set up workers once globally
@@ -40,8 +38,6 @@
             },
         };
     }
-
-    registerCBSMonaco();
 
     interface Props {
         value: string;
