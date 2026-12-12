@@ -1,5 +1,6 @@
 import { chatHypaV3Preset, chatMemoryAlgorithm, chatMemoryProfileId } from "../../../shared/chatMemory.ts";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
     Chat,
     Database,
@@ -739,6 +740,21 @@ function chatMetadataOp(patch: PendingChatMeta): ChatOp & { op: "meta" } {
     return op;
 }
 
+/**
+ * The scope already holds the queued values. Skip parsing the full metadata only when the
+ * stored field delta confirms that exact overlay. A normalized value or a new variable map
+ * still needs the stored copy, as does a nonprimitive Lua value that could retain an alias.
+ * refreshChatAfterWrite checks the base and committed revisions before adopting this change.
+ */
+function remainingChatChange(change: ChatWriteChange | undefined, op: ChatOp & { op: "meta" }) {
+    if (!change?.metaFields) return change;
+    if (op.merge && Object.values(op.merge.scriptstate).some((value) => typeof value === "object")) return change;
+    const queued = { set: op.set ?? {}, remove: [], ...(op.merge && { merge: op.merge }) };
+    if (!isDeepStrictEqual(JSON.parse(change.metaFields), queued)) return change;
+    const { meta: _meta, metaFields: _fields, ...remaining } = change;
+    return remaining;
+}
+
 function applyQueuedChatMetadata(scope: JobScope, chat: Chat, patch: PendingChatMeta): void {
     if (patch.scriptstate) chat.scriptstate = { ...chat.scriptstate, ...patch.scriptstate };
     if (patch.note !== undefined) chat.note = patch.note;
@@ -822,11 +838,11 @@ function createChatMetadata(job: RunningJob, store: ResourceStore, initialScope:
             }
             const before = { ...current };
             const revision = scope.chatRevision;
-            const ops: ChatOp[] = [chatMetadataOp(pending)];
+            const op = chatMetadataOp(pending);
             const applied = job.write(() => ({
-                chats: [{ characterId: scope.characterId, chatId: scope.chatId, baseRevision: revision, ops }],
+                chats: [{ characterId: scope.characterId, chatId: scope.chatId, baseRevision: revision, ops: [op] }],
             }));
-            refreshChatAfterWrite(store, scope, applied.chats[0], applied.written?.chats[0]);
+            refreshChatAfterWrite(store, scope, applied.chats[0], remainingChatChange(applied.written?.chats[0], op));
             // Queueing already applied the fields to each read view. Advance only to this write's
             // revision: a stale merge or a publication listener's later edit is not our baseline.
             const result = applied.chats[0];

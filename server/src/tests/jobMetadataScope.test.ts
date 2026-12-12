@@ -50,6 +50,7 @@ function setup() {
     const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
     const characters = kinds.get("characters")!;
     const lock = createGenerationLock();
+    lock.addToken("job");
     const store = createResourceStore({ file: ":memory:", kinds, guard: lock });
     cleanups.push(() => store.close());
     const first = (name: string) => (store.get(kinds.get(name)!, "main")!.data as { id: string }[])[0].id;
@@ -110,7 +111,7 @@ function setup() {
         emit() {},
         emitRecords: vi.fn(() => []),
         onClientMessage: () => () => {},
-        write: (build) => applyOwnWrite(store, build(), { epoch: store.epoch() }),
+        write: (build) => applyOwnWrite(store, build(), { epoch: store.epoch(), jobToken: "job" }),
     };
     const run = (scope = load()) =>
         createRunSetup(
@@ -378,6 +379,39 @@ describe("metadata job scope", () => {
             scriptstate: { $old: "kept", $x: 19 },
         });
         expect(copies).toBe(0);
+    });
+
+    it("adopts each live Lua variable write without parsing unchanged memos", async () => {
+        const h = setup();
+        const memos = { untouched: { text: "memo ".repeat(1900), messageIds: [], createdAt: 1, updatedAt: 1 } };
+        h.write([{ op: "meta", set: { memos } }]);
+        const run = h.run();
+        const sync = run.bindings.host.sync!;
+        const parse = vi.spyOn(JSON, "parse");
+        await run.bindings.withChatReadView(async () => {
+            for (let i = 0; i < 20; i++) {
+                sync.setChatVar(["id", `k${i}`, i], run.nativeCtx);
+                await Promise.resolve();
+                expect(scopeChat(run.scope)!.scriptstate?.[`$k${i}`]).toBe(i);
+                expect(run.scope.chatRevision).toBe(h.store.chatRevision("c", "k"));
+            }
+        });
+        const parses = parse.mock.calls.filter(([text]) => text.includes('"untouched"')).length;
+        parse.mockRestore();
+        expect(h.job.emitRecords).toHaveBeenCalledTimes(20);
+        expect(scopeChat(run.scope)).toEqual(h.store.readChatSource("c", "k").data);
+        expect(scopeChat(run.scope)!.memos).toEqual(memos);
+        expect(parses).toBe(0);
+    });
+
+    it("adopts the stored value when JSON changes a queued Lua variable", async () => {
+        const h = setup();
+        const run = h.run();
+        run.bindings.host.sync!.setChatVar(["id", "zero", -0], run.nativeCtx);
+        expect(scopeChat(run.scope)!.scriptstate?.$zero).toBe(-0);
+        await Promise.resolve();
+        expect(h.store.chatMeta("c", "k")!.data.scriptstate?.$zero).toBe(0);
+        expect(scopeChat(run.scope)!.scriptstate?.$zero).toBe(0);
     });
 
     it("Lua setters land before the next task, preserve concurrent keys, and adopt metadata without message reads", async () => {

@@ -246,7 +246,8 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
   target field changed since the read, insertions refuse when their anchor is gone, and live `setFullChat`
   (`setFullChatMain`) fails closed without a read view or when the stored chat differs from the view.
 - Queued variable and note setters update the view's stored baseline immediately. They leave the visible message list
-  alone. The flush advances the view's revision only across the job's own write, never an external edit.
+  alone. The flush advances the view's revision only across the job's own write, never an external edit. When the stored
+  field delta exactly matches the queued primitive values, the job scope reuses its updated metadata.
 - A live Lua read view shares the scope's message lists, rows and nested metadata. Replace these on edits to preserve
   the view across awaits. Frozen display runs read the target's fixed transcript directly.
 - A trigger effect or Lua function that changes a character writes one field of the run's character; never the selected

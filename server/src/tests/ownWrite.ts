@@ -9,7 +9,7 @@ import type { JobWriteResult } from "../jobs/generationJobs.ts";
 export function applyOwnWrite(
     store: ResourceStore,
     batch: Parameters<ResourceStore["applyChanges"]>[0],
-    options: { epoch?: string } = {},
+    options: { epoch?: string; jobToken?: string } = {},
 ): JobWriteResult {
     let written: WrittenChanges | undefined;
     const applied = store.applyChanges(batch, {
