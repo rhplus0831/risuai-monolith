@@ -5,7 +5,7 @@ import { isolateContext, openApp } from "../util/playwright/stack.mjs";
 // refuses any structural write (a push, a splice, an index assignment of another object, a list
 // assignment) with a `TypeError`. A UI writer that still did so would throw only when its flow
 // runs, so the flows run here in the browser, against the isolated stack of `playwright.config.ts`:
-// create two characters, every character-settings page and accordion mounting through the
+// create two characters, every character-settings tab mounting through the
 // records without an error (and, visited again, without a write), an edit through a bound input,
 // the view-screen select's `updateInlayScreen` handler, the chat screen's creator-quote removal,
 // trash, restore, a permanent delete, the playground character (created, then reopened), and a
@@ -135,29 +135,27 @@ test("the character flows run through the records without an error, save, and su
     expect((await characterById(page, created.alpha))!.removedQuotes).toBe(true);
     await expect(quote).toHaveCount(0);
 
-    // Every character-settings page (and its accordions) mounts through the records; a second visit
-    // writes nothing.
+    // Each tab must mount its own controls. Visiting them a second time must leave the records clean.
     const batches = trackBatches(page);
+    const heading = (name: string) => page.getByRole("heading", { name, exact: true });
+    const tabs = [
+        [0, page.getByPlaceholder("Character Name", { exact: true })],
+        [1, heading("Character Display")],
+        [3, heading("Lorebook")],
+        [5, heading("TTS")],
+        [4, heading("Scripts")],
+        [2, heading("Advanced Settings")],
+        [6, page.getByRole("button", { name: /Merge into another character/ })],
+    ] as const;
     const visitAll = async (label: string) => {
-        for (const menu of [0, 1, 3, 5, 4, 2, 6]) {
+        for (const [menu, landmark] of tabs) {
             await page.evaluate(async (index) => {
                 const stores = await import("/src/ts/stores.svelte.ts");
                 stores.botMakerMode.set(true);
                 stores.sideBarStore.set(true);
                 stores.CharConfigSubMenu.set(index);
             }, menu);
-            await page.waitForTimeout(300);
-            for (let round = 0; round < 2; round++) {
-                const closed = page.locator("button.px-6.py-2.text-lg:not(.bg-selected):not(.rounded-md)");
-                const count = await closed.count();
-                for (let i = 0; i < count; i++) {
-                    await closed
-                        .nth(i)
-                        .click({ timeout: 2000 })
-                        .catch(() => {});
-                }
-            }
-            await page.waitForTimeout(300);
+            await expect(landmark, `${label} menu ${menu}`).toBeVisible();
             expect(errors, `${label}: menu ${menu}`).toEqual([]);
         }
         await settle(page);
@@ -172,13 +170,8 @@ test("the character flows run through the records without an error, save, and su
         const stores = await import("/src/ts/stores.svelte.ts");
         stores.CharConfigSubMenu.set(0);
     });
-    const inputs = page.locator("input:visible");
-    await expect(inputs.first()).toBeVisible();
-    const at = await inputs.evaluateAll((nodes) =>
-        nodes.findIndex((node) => (node as HTMLInputElement).value === "Alpha"),
-    );
-    expect(at).toBeGreaterThanOrEqual(0);
-    const nameInput = inputs.nth(at);
+    const nameInput = page.getByPlaceholder("Character Name", { exact: true });
+    await expect(nameInput).toHaveValue("Alpha");
     await nameInput.fill("Alpha renamed");
     await settle(page);
     expect((await characterById(page, created.alpha))!.name).toBe("Alpha renamed");

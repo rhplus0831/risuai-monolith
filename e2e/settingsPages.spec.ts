@@ -4,8 +4,8 @@ import { restoreRecords, serverRecord, session, type SharedRecords } from "./mul
 
 // Every settings page still loads and saves through the facade: the settings records are the source
 // of truth and the settings views (`settingsViews.svelte.ts`) read and write them, so every
-// settings page reads and binds through record wrappers. Each page (and, in the legacy GUI, every
-// accordion it holds) mounts without a page error (a first visit may still save defaults); an edit made
+// settings page reads and binds through record wrappers. Each page and its named legacy GUI sections
+// mount without a page error (a first visit may still save defaults); an edit made
 // through the page's own controls (a section field bound with `bind:checked`, a nested section
 // field bound with `bind:value`) is saved and survives a reload. The supporter page (77) is left
 // out: it fetches from public services, which this context refuses.
@@ -22,32 +22,6 @@ function trackBatches(page: Page): string[][] {
     return batches;
 }
 
-const PAGES: [number, string][] = [
-    [1, "model"],
-    [17, "api keys"],
-    [16, "prompt"],
-    [13, "prompt template"],
-    [12, "persona"],
-    [2, "memory"],
-    [19, "image generation"],
-    [20, "voice"],
-    [3, "display"],
-    [10, "language"],
-    [21, "translation"],
-    [24, "input hooks"],
-    [26, "request rules"],
-    [22, "interaction"],
-    [11, "accessibility"],
-    [14, "modules"],
-    [4, "plugins"],
-    [25, "device link"],
-    [0, "files"],
-    [23, "storage"],
-    [15, "hotkeys"],
-    [6, "advanced"],
-    [27, "credits"],
-];
-
 const openSettings = (page: Page, index: number) =>
     page.evaluate(async (menu) => {
         const stores = await import("/src/ts/stores.svelte.ts");
@@ -62,7 +36,7 @@ const read = <T>(page: Page, field: string) =>
         return JSON.parse(JSON.stringify(readSettingsRoot(key) ?? null));
     }, field) as Promise<T>;
 
-test("every settings page mounts through the records without an error or a write, and its controls save", async ({
+test("settings pages mount their controls, stay clean on a second visit, and save edits through the records", async ({
     context,
     baseURL,
 }) => {
@@ -93,25 +67,90 @@ test("every settings page mounts through the records without an error or a write
         const batches = trackBatches(page);
 
         const content = page.locator(".rs-setting-cont-4");
-        /** Opens every page and every accordion on it (nested ones appear as their parents open). */
+        const heading = (name: string) => content.getByRole("heading", { name, exact: true });
+        const setting = (id: string) => content.locator(`[data-setting-id="${id}"]`);
+        // Each page has a distinct landmark inside the settings body. The three Model tabs
+        // share their heading, so identify them by their own controls.
+        const pages = [
+            [
+                1,
+                content.getByText("Model Preset", { exact: true }),
+                [
+                    ["Additional Parameters", setting("acc.applyAdditionalParamsToAll")],
+                    ["Advanced model behavior", setting("adv.retries")],
+                    ["Custom Models", setting("adv.customModels")],
+                ],
+            ],
+            [17, heading("Key bindings")],
+            [
+                18,
+                content.locator("#model-profile-name"),
+                [
+                    ["Chat Formatting", setting("chatFormat.template")],
+                    ["System Content Replacement", content.getByText("System Role Replacement", { exact: true })],
+                    ["Custom Flags", content.getByText("Enable Custom Flags", { exact: true })],
+                    ["Tools"],
+                    ["Local network mode", content.getByText("Local network timeout (seconds)", { exact: true })],
+                ],
+            ],
+            [
+                16,
+                heading("Prompt"),
+                [
+                    ["Bias"],
+                    ["Prompt Template"],
+                    ["Module Integration"],
+                    ["Regex Script"],
+                    ["Icon"],
+                    ["Advanced prompt behavior", setting("adv.addPrompt")],
+                ],
+            ],
+            [13, heading("Prompt Template")],
+            [12, heading("Persona")],
+            [2, heading("Memory"), [["Advanced Settings", content.getByText("Always Toggle On", { exact: true })]]],
+            [19, heading("Image Generation")],
+            [20, heading("Voice & Emotion")],
+            [3, heading("Display & Audio"), [["Custom CSS", setting("display.customCSS")]]],
+            [10, heading("Language")],
+            [21, heading("Translation")],
+            [24, heading("Input Hooks")],
+            [26, heading("Request Rules")],
+            [22, heading("Interaction")],
+            [11, heading("Accessibility")],
+            [14, heading("Modules")],
+            [4, heading("Plugin")],
+            [25, heading("Device Link")],
+            [0, heading("Backups")],
+            [
+                23,
+                heading("Storage"),
+                [
+                    ["Usage by owner", setting("storage.ownersPanel")],
+                    ["Details", setting("storage.detailsPanel")],
+                ],
+            ],
+            [15, content.getByRole("columnheader", { name: "Hotkey" })],
+            [
+                6,
+                heading("Advanced Settings"),
+                [
+                    ["Developer & diagnostics", setting("adv.devTools")],
+                    ["Legacy options", setting("display.useLegacyGUI")],
+                ],
+            ],
+            [27, heading("Source code & credits")],
+        ] as const;
         const visitAll = async () => {
-            for (const [index, name] of PAGES) {
+            for (const [index, landmark, sections = []] of pages) {
                 await openSettings(page, index);
-                await expect(content, name).toBeVisible();
-                // An accordion header (the add buttons that share its style are `rounded-md`).
-                for (let round = 0; round < 3; round++) {
-                    const closed = content.locator("button.px-6.py-2.text-lg:not(.bg-selected):not(.rounded-md)");
-                    const count = await closed.count();
-                    for (let i = 0; i < count; i++) {
-                        await closed
-                            .nth(i)
-                            .click({ timeout: 2000 })
-                            .catch(() => {});
-                    }
+                await expect(landmark, `settings menu ${index}`).toBeVisible();
+                for (const [name, field] of sections) {
+                    await content.getByRole("button", { name, expanded: false }).click({ timeout: 5_000 });
+                    await expect(content.getByRole("button", { name, expanded: true })).toBeVisible();
+                    // The registry's setting anchors use display: contents.
+                    if (field) await expect(field, name).toBeAttached();
                 }
-                await page.waitForTimeout(300);
-                expect((await content.innerText()).trim().length, name).toBeGreaterThan(0);
-                expect(errors, name).toEqual([]);
+                expect(errors, `settings menu ${index}`).toEqual([]);
             }
             await settle(page);
         };
