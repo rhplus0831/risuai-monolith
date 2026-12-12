@@ -154,7 +154,7 @@ describe("transformClient handler-change retry recovery", () => {
             { name: loaded.name, script: loaded.script },
             createPluginInstanceRecord(),
         );
-        return { client, api, loaded, diagnostics };
+        return { client, api, diagnostics };
     }
 
     async function warmProvisional(
@@ -270,8 +270,7 @@ describe("transformClient handler-change retry recovery", () => {
                     (c) => c.path === "/api/transform" && c.body.targets.every((t: any) => t.source !== undefined),
                 );
                 expect(sourcePosts).toHaveLength(i + 1);
-                page.loaded.realArg.suffix = changes[i];
-                page.client.notePluginArgumentsChanged();
+                await page.api.setArgument("suffix", changes[i]);
                 if (mode === "expired deadline") {
                     vi.setSystemTime(Date.now() + 29_000);
                 }
@@ -322,8 +321,7 @@ describe("transformClient handler-change retry recovery", () => {
         expect(result.data).toBe("post(pre(row):A)");
         await flush();
         page.client.rerenderMessage(ref, "m0");
-        page.loaded.realArg.suffix = "B";
-        page.client.notePluginArgumentsChanged();
+        await page.api.setArgument("suffix", "B");
         hold.resolve();
         await flush();
 

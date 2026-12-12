@@ -185,8 +185,7 @@ describe("owned transform handler identities", () => {
         expect(state.hookContexts).toHaveLength(1);
         const final = change === "one → two" ? "two" : "one";
         for (const suffix of final === "two" ? ["two"] : ["two", "one"]) {
-            loaded.realArg.suffix = suffix;
-            client.notePluginArgumentsChanged();
+            await api.setArgument("suffix", suffix);
         }
         hold.resolve();
         await flush();

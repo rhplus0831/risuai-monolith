@@ -12,7 +12,7 @@ vi.mock("../../stores.svelte", async () => {
 vi.mock("../../storage/database.svelte", () => ({ appVer: "test", defaultSdDataFunc: () => [] }));
 vi.mock("../../globalApi.svelte", async () => (await import("../../tests/globalApiMock")).createGlobalApiMock());
 
-import { getDistance, ParseMarkdown, resetAssetsCache, type simpleCharacterArgument } from "../parser.svelte";
+import { ParseMarkdown, resetAssetsCache, type simpleCharacterArgument } from "../parser.svelte";
 import { boundedDistance, findAssetPrefix } from "../assetSearch";
 import { captureTransform } from "../transformClient";
 import * as globalApi from "../../globalApi.svelte";
@@ -381,7 +381,7 @@ describe("parser fuzzy assets", () => {
             let best = Infinity;
             let expected = "";
             for (const [candidate, path] of assets) {
-                const distance = getDistance(name, candidate);
+                const distance = fullDistance(name, candidate);
                 if (distance < best) {
                     best = distance;
                     expected = path;
@@ -391,10 +391,33 @@ describe("parser fuzzy assets", () => {
             expect(text(await parse(name)), JSON.stringify({ name, threshold })).toBe(expected);
         }
         install([asset("cut", "assets/near.png"), asset("z".repeat(32768), "assets/overflow.png")]);
-        expect(getDistance("cat", "z".repeat(32768))).toBeLessThan(1);
+        expect(fullDistance("cat", "z".repeat(32768))).toBeLessThan(1);
         expect(text(await parse("cat"))).toBe("assets/overflow.png");
     });
 });
+
+/** Full UTF-16 Levenshtein table as a reference for the bounded search, including legacy Int16 wrap. */
+function fullDistance(a: string, b: string) {
+    const h = a.length + 1;
+    const w = b.length + 1;
+    const d = new Int16Array(h * w);
+    for (let i = 0; i < h; i++) {
+        d[i * w] = i;
+    }
+    for (let i = 0; i < w; i++) {
+        d[i] = i;
+    }
+    for (let i = 1; i < h; i++) {
+        for (let j = 1; j < w; j++) {
+            d[i * w + j] = Math.min(
+                d[(i - 1) * w + j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1),
+                d[(i - 1) * w + j] + 1,
+                d[i * w + j - 1] + 1,
+            );
+        }
+    }
+    return d[h * w - 1];
+}
 
 function rng(seed: number) {
     return () => {
@@ -414,7 +437,7 @@ describe("bounded asset searches", () => {
         for (let i = 0; i < 400; i++) {
             const a = word(),
                 b = word();
-            const distance = getDistance(a, b);
+            const distance = fullDistance(a, b);
             for (const cutoff of [-1, 0, 1, 3, distance - 1, distance, distance + 0.5, Infinity]) {
                 expect(boundedDistance(a, b, cutoff), JSON.stringify({ a, b, cutoff })).toBe(
                     distance <= cutoff ? distance : Infinity,
@@ -433,7 +456,7 @@ describe("bounded asset searches", () => {
                     [long, short],
                     [short, long],
                 ]) {
-                    const distance = getDistance(a, b);
+                    const distance = fullDistance(a, b);
                     for (const cutoff of [distance - 1, distance, 0, 1000, Infinity]) {
                         expect(boundedDistance(a, b, cutoff), JSON.stringify({ length, short, cutoff, distance })).toBe(
                             distance <= cutoff ? distance : Infinity,
@@ -452,7 +475,7 @@ describe("bounded asset searches", () => {
                 path = "";
             for (const asset of assets) {
                 if (!asset.name.startsWith(prefix)) continue;
-                const distance = getDistance(name, asset.name);
+                const distance = fullDistance(name, asset.name);
                 if (distance < best) {
                     best = distance;
                     path = asset.path;

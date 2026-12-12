@@ -32,7 +32,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     ParseMarkdown: vi.fn(async (text: string) => `<p>${text}</p>`),
     trimMarkdown: vi.fn((html: string) => html),
     postTranslationParse: vi.fn(async (html: string) => html),
-    getDistance: vi.fn(() => 0),
     parseMarkdownSafe: vi.fn((text: string) => text),
     isDisplayCbsHistoryFree: vi.fn(() => true),
     onStyleHistoryLoaded: vi.fn(() => () => {}),

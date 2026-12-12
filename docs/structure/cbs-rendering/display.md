@@ -12,8 +12,7 @@ edits.
 - `src/ts/parser/parser.svelte.ts`: the client host of the evaluator and the renderer (module header; `risuChatParser`,
   `risuChatParserScoped`, `risuChatParserForDisplay`, `isDisplayCbsHistoryFree`, `CLIENT_CBS_LIMITS`, `ParseMarkdown`,
   `renderMarkdown`/`renderHighlightableMarkdown`, `trimMarkdown`, `trimMarkdownSharingStyles`, `parseMarkdownSafe`;
-  assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`, `getClosestMatch`,
-  `getDistance`).
+  assets: `parseAdditionalAssets`, `assetRegex`, `resetAssetsCache`, `syncAssetsCache`, `getClosestMatch`).
 - `src/ts/parser/chatStyles.ts`: the chat screen's shared row stylesheets (module header; `ChatStyleRegistry`,
   `ChatStyle`, `setChatStyleRegistry`/`getChatStyleRegistry`); `src/lib/ChatScreens/ChatRowStyles.svelte` holds a row's
   uses by value, so an equal re-render keeps them. See [Shared styles](#shared-styles).
@@ -206,6 +205,8 @@ Runner, slow-test, and timing rules belong to [test-harness](../test-harness.md)
   `src/lib/ChatScreens/CssImportBanner.svelte.test.ts`, `src/lib/ChatScreens/ChatBody.styles.svelte.test.ts`, and
   `src/lib/Setting/Pages/Display/CssImportHosts.svelte.test.ts` cover foreign SVG `<style>` namespace preservation and
   HTML escaping, `@import` stripping, cache replay, approval, mounted sheets, and English/Korean key parity.
+- Cache replay tests use `resetCssImportTrustState` to clear pending and dismissed prompts while keeping the saved
+  grants, policy version, scoped CSS and finished rows intact.
 - Editor component checks (`src/lib/ChatScreens/PartialEditController.test.ts`,
   `src/lib/ChatScreens/tests/PartialEditControllerIme.test.ts`, `src/lib/Others/MonacoEditor.test.ts`) run with the
   [UI checks](../ui-theming.md#tests).

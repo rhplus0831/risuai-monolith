@@ -22,11 +22,7 @@ import { language } from "src/lang";
 import { alertToast } from "../alert";
 import { generationClientId } from "../network/generationJobs";
 import { capturePluginContext, invokeHook, type PluginCallContext } from "../plugins/apiV3/pluginContext";
-import {
-    notePluginArgumentListChange,
-    notePluginArgumentsChanged,
-    pluginArgumentGeneration,
-} from "../plugins/pluginArgumentRevision";
+import { pluginArgumentGeneration } from "../plugins/pluginArgumentRevision";
 import { pluginHooks, type FingerprintedHook } from "../plugins/pluginHooks";
 import { settings } from "../storage/settingsViews.svelte";
 import { chatDisplayIds } from "../storage/chatBinding.svelte";
@@ -155,7 +151,6 @@ const documentNonce = uuidv4();
 /** The last handler list of each mode and its version (a new version when the ordered list changes). */
 const handlerVersions = new Map<TransformMode, { hooks: unknown[]; version: number }>();
 let nextHandlerVersion = 0;
-export { notePluginArgumentListChange, notePluginArgumentsChanged };
 
 const argumentDigests = new Map<string, { text: string; digest: string }>();
 const MAX_ARGUMENT_DIGESTS = 256;

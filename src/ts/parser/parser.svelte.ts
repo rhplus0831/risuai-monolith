@@ -918,7 +918,7 @@ async function parseAdditionalAssets(
 }
 
 /**
- * The character asset closest to `name` (lower-cased) by `getDistance` of the trimmed names, the
+ * The character asset closest to `name` (lower-cased) by `boundedDistance` of the trimmed names, the
  * first one on a tie; null past `assetMaxDifference`. The result per trimmed name, a miss included,
  * is cached on the asset list's index, which a change of the list replaces (and a render that read
  * it reruns). A miss is reused only at a cutoff no greater than its own. A lookup that has to compute while the
@@ -1022,29 +1022,6 @@ function closestAsset(index: FuzzyIndex, trimmedName: string, threshold: number)
         }
     }
     return best;
-}
-
-//Levenshtein distance, new with 1d array
-export function getDistance(a: string, b: string) {
-    const h = a.length + 1;
-    const w = b.length + 1;
-    let d = new Int16Array(h * w);
-    for (let i = 0; i < h; i++) {
-        d[i * w] = i;
-    }
-    for (let i = 0; i < w; i++) {
-        d[i] = i;
-    }
-    for (let i = 1; i < h; i++) {
-        for (let j = 1; j < w; j++) {
-            d[i * w + j] = Math.min(
-                d[(i - 1) * w + j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1),
-                d[(i - 1) * w + j] + 1,
-                d[i * w + j - 1] + 1,
-            );
-        }
-    }
-    return d[h * w - 1];
 }
 
 function trimmer(str: string) {

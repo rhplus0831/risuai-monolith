@@ -427,14 +427,20 @@ describe.each([
         expect(trim(source)).not.toContain("@import");
     });
 
-    it("replays cached blocked hosts in a fresh session and respects dismissal", () => {
+    it("replays cached blocked hosts after clearing session prompts and respects dismissal", () => {
         const source = '<style>@import "https://cached.example/a.css";</style>';
+        settings.ui.allowedCssImportHosts = ["approved.example"];
         trim(source);
+        const parseSheet = vi.spyOn(css, "parse");
+        const version = cssImportTrust.cssImportPolicyVersion;
         dismissPendingCssImportHost("cached.example");
         expect(trim(source)).not.toContain("@import");
         expect(cssImportTrust.pendingCssImportHosts).toEqual([]);
         resetCssImportTrustState();
         trim(source);
+        expect(parseSheet).not.toHaveBeenCalled();
+        expect(settings.ui.allowedCssImportHosts).toEqual(["approved.example"]);
+        expect(cssImportTrust.cssImportPolicyVersion).toBe(version);
         expect(cssImportTrust.pendingCssImportHosts.map(({ host }) => host)).toEqual(["cached.example"]);
     });
 

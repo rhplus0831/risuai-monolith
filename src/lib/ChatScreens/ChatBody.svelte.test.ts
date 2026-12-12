@@ -27,7 +27,6 @@ vi.mock("src/ts/parser/parser.svelte", () => ({
     ),
     trimMarkdown: vi.fn((html: string) => html),
     postTranslationParse: vi.fn(async (html: string) => html),
-    getDistance: vi.fn(() => 0),
 }));
 vi.mock("src/ts/translator/translator", () => ({
     applyEdittransToStoredTranslation: vi.fn((text: string) => text),
