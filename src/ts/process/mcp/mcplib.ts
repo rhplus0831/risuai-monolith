@@ -891,6 +891,7 @@ export class MCPClient {
             const refreshTokenData = await waitWithSignal(this.getRefreshToken(), attempt);
             assertAttempt();
             if (typeof refreshTokenData?.refreshToken === "string" && refreshTokenData.refreshToken !== "") {
+                const clientSecret = refreshTokenData.clientSecret ?? "";
                 const { data: tokenData } = await exchange(
                     refreshTokenData.tokenUrl,
                     {
@@ -902,7 +903,7 @@ export class MCPClient {
                             grant_type: "refresh_token",
                             refresh_token: refreshTokenData.refreshToken,
                             client_id: refreshTokenData.clientId,
-                            client_secret: refreshTokenData.clientSecret,
+                            client_secret: clientSecret,
                         }).toString(),
                     },
                     { readStatus: 200, ignoreInvalidJson: true },
@@ -913,7 +914,7 @@ export class MCPClient {
                     if (typeof rotated === "string" && rotated !== "" && this.registerRefreshToken) {
                         this.registerRefreshToken({
                             clientId: refreshTokenData.clientId,
-                            clientSecret: refreshTokenData.clientSecret,
+                            clientSecret,
                             refreshToken: rotated,
                             tokenUrl: refreshTokenData.tokenUrl,
                         });
@@ -965,6 +966,7 @@ export class MCPClient {
             throw new Error("Failed to register client with OAuth server");
         }
         const clientData = registerResponse.data;
+        const clientSecret = typeof clientData.client_secret === "string" ? clientData.client_secret : "";
 
         const code_verifier = (v4() + v4()).replace(/-/g, "");
         const sha256 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code_verifier));
@@ -1020,7 +1022,7 @@ export class MCPClient {
                     code: payload.code || "",
                     redirect_uri: redirectURL,
                     client_id: clientData.client_id,
-                    client_secret: clientData.client_secret,
+                    client_secret: clientSecret,
                     code_verifier: code_verifier,
                 }).toString(),
             },
@@ -1039,7 +1041,7 @@ export class MCPClient {
         ) {
             this.registerRefreshToken({
                 clientId: clientData.client_id,
-                clientSecret: clientData.client_secret,
+                clientSecret,
                 refreshToken: tokenData.refresh_token,
                 tokenUrl: discoveryURLS.token_endpoint,
             });

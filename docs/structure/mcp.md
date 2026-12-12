@@ -112,6 +112,9 @@ Standalone tab requests sent to `/api/llm/request` run their tool loops on the s
 - `createJobTools` keeps the discovered descriptors and routes in `JobToolState`, keyed by the ordered module MCP
   identifiers. The first request starts the build under the job signal; its own cancellation only stops its wait. See
   `list` for failed-build recovery and `createMcpRegistry` for the separate process cache of remote sessions.
+- A full OAuth login in the tab or a server job uses the code helper at `account.sionyw.com`. The
+  [RisuRealm terms notice](backup-sync-hub.md#risurealm-terms) applies to Realm browsing and downloads only. Both
+  clients send an empty `client_secret` form value when registration or the refresh record omits it.
 - Remote servers' refresh tokens are the `authRefreshes` collection, which the tab and a server job both write (a kept
   [limitation](#limitations)).
 - The Google search key is the write-only `googleSearchCredentials.apiKey` leaf of the `secrets` record; the engine id

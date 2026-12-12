@@ -1003,6 +1003,21 @@ describe("remote MCP OAuth", () => {
         vi.mocked(openURL).mockClear();
     });
 
+    it("uses an empty form value for a missing registration or stored client secret", async () => {
+        const client = await newClient();
+        server.handle = (call) =>
+            call.url === registrationUrl ? reply({ status: 201, json: { client_id: "c1" } }) : oauthResponse(call);
+        const stored = vi.fn();
+        client.registerRefreshToken = stored;
+        await client.oauthLogin();
+        client.getRefreshToken = async () => ({ ...refreshToken, clientSecret: undefined });
+        await client.oauthLogin();
+        expect(
+            calls.filter((call) => call.url === refreshToken.tokenUrl).map((call) => call.body.client_secret),
+        ).toEqual(["", ""]);
+        expect(stored.mock.calls.map(([record]) => record.clientSecret)).toEqual(["", ""]);
+    });
+
     it("rejects an FTP authorization endpoint before opening it or calling the code helper", async () => {
         const client = await newClient();
         server.handle = (call) =>
