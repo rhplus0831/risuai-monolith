@@ -602,7 +602,11 @@ export type ChatWriteChange = {
     rows: { id: string; after: string | null; data: string }[];
     /** The stored metadata JSON (`meta`), only when the group changed the metadata. */
     meta?: string;
+    /** A job's targeted nonempty ChatMetaFields from baseRevision, serialized apart from the mutable feed. */
+    metaFields?: string;
 };
+
+type FeedMetadata = { stored?: string; fields: () => ChatMetaFields | null; fieldsText?: string };
 
 /**
  * What a group's feed entry carries beside its ref (`shared/resources.ts` `ChangeSet["chats"]`):
@@ -2615,7 +2619,7 @@ export function createChatTables(
     function chatFeedChange(
         baseRevision: string,
         count: number,
-        meta: { stored?: string; fields: () => ChatMetaFields | null } | undefined,
+        meta: FeedMetadata | undefined,
         removed: ReadonlySet<string>,
         touched: ReadonlySet<string>,
         rows: Iterable<{ id: string; after: string | null; data: string }> | null,
@@ -2638,7 +2642,10 @@ export function createChatTables(
         const readFields = () => {
             if (fields !== undefined) return;
             fields = meta?.fields() ?? null;
-            const size = fields === null ? 0 : Buffer.byteLength(JSON.stringify(fields)) + ',"metaFields":'.length;
+            const size =
+                fields === null
+                    ? 0
+                    : Buffer.byteLength(meta?.fieldsText ?? JSON.stringify(fields)) + ',"metaFields":'.length;
             deltaBytes = capped(deltaBytes + size);
             rowDeltaBytes = capped(rowDeltaBytes + size);
         };
@@ -3884,7 +3891,7 @@ export function createChatTables(
                 });
             feed = {};
             if (!reappended) {
-                const meta = metaChanged
+                const meta: FeedMetadata | undefined = metaChanged
                     ? targetedMeta
                         ? {
                               stored:
@@ -3907,6 +3914,14 @@ export function createChatTables(
                         insertedHere,
                         metaChanged,
                     );
+                    if (meta && targetedMeta && jobToken) {
+                        const fields = meta.fields();
+                        if (fields) {
+                            change.metaFields = JSON.stringify(fields);
+                            meta.fieldsText = change.metaFields;
+                        }
+                        meta.fields = () => fields;
+                    }
                     feed = chatFeedChange(
                         patchBase,
                         change.count,

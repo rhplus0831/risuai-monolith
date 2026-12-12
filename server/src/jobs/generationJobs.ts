@@ -48,6 +48,7 @@ import { type LoreBudgetStop, parseLoreBudgetStop } from "../../../shared/contex
 import { isProviderCode, jobTimingTotals, type RequestHistoryJobMeter } from "../../../shared/requestHistory.ts";
 import {
     type BatchConflict,
+    type ChatMetaFields,
     type ChatPatchBody,
     type ChatWindowRequest,
     isValidResourceId,
@@ -681,7 +682,7 @@ function isReplyResyncRequest(message: unknown): message is ReplyResyncRequest {
 }
 
 /**
- * A stored chat as a patch base: its revision, its fields without `message` (as JSON), and its
+ * A stored chat as a patch base: its revision, its metadata JSON and its
  * message ids in order with each message's JSON. Never changed in place: in-place writes share
  * the order, position index and root strings, replacing only the small overrides map. Compaction
  * bounds the overrides; no parent baselines are retained. `baselineText` looks up a row across both maps.
@@ -689,6 +690,8 @@ function isReplyResyncRequest(message: unknown): message is ReplyResyncRequest {
 export type ChatBaseline = {
     revision: string;
     meta: string;
+    /** A single targeted write's stored delta. Earlier socket revisions need a fresh comparison. */
+    metaDelta?: { baseRevision: string; fields: string };
     ids: readonly string[];
     positions: ReadonlyMap<string, number> | null;
     root: ReadonlyMap<string, string>;
@@ -801,16 +804,44 @@ export function advanceChatBaseline(base: ChatBaseline, change: ChatWriteChange)
     if (ids.length !== change.count) {
         return null;
     }
+    let { meta, metaDelta } = base;
+    if (change.meta !== undefined) {
+        metaDelta = change.metaFields ? { baseRevision: change.baseRevision, fields: change.metaFields } : undefined;
+        // An exact delta lets us keep the stored text until a legacy or stale socket needs it.
+        meta = metaDelta ? change.meta : projectedMetadata(change.meta);
+    }
     return {
         revision: change.revision,
-        // Projected as a read projects it: the stored string may differ (an in-process writer's
-        // `toJSON` or `JSON.rawJSON` can store a `message` field or a number in another spelling).
-        meta: change.meta === undefined ? base.meta : JSON.stringify(chatMeta(JSON.parse(change.meta) as Chat)),
+        meta,
+        metaDelta,
         ids,
         positions,
         root,
         overrides,
     };
+}
+
+/** Project as a read does even for in-process writers with a `message` field or unusual number spelling. */
+function projectedMetadata(stored: string): string {
+    return JSON.stringify(chatMeta(JSON.parse(stored) as Chat));
+}
+
+type MetadataPatch =
+    { meta?: Record<string, unknown>; metaFields?: never } | { meta?: never; metaFields: ChatMetaFields };
+
+function metadataPatch(base: ChatBaseline, next: ChatBaseline, preferFields: boolean): MetadataPatch {
+    if (base.meta === next.meta) return {};
+    const delta = next.metaDelta;
+    // Targeted writes only touch validated, representable fields. Another base can span multiple writes,
+    // including one that reverted the first, so compare the projected values in that case.
+    if (delta?.baseRevision === base.revision && preferFields)
+        return { metaFields: JSON.parse(delta.fields) as ChatMetaFields };
+    const meta = chatMeta(JSON.parse(next.meta) as Chat);
+    if (delta?.baseRevision !== base.revision && (base.metaDelta || delta)) {
+        const before = base.metaDelta ? projectedMetadata(base.meta) : base.meta;
+        if (before === (delta ? JSON.stringify(meta) : next.meta)) return {};
+    }
+    return { meta };
 }
 
 /**
@@ -826,7 +857,8 @@ export function diffChat(
     base: ChatBaseline,
     next: ChatBaseline,
     generated: ReadonlySet<string>,
-): Pick<ChatPatchBody, "meta" | "removed" | "messages" | "count"> | null {
+    preferFields = false,
+): (Pick<ChatPatchBody, "removed" | "messages" | "count"> & MetadataPatch) | null {
     const from = parseRevisionToken(base.revision);
     const to = parseRevisionToken(next.revision);
     if (!from || !to || from.epoch !== to.epoch || from.seq !== to.seq || from.revision > to.revision) {
@@ -850,7 +882,7 @@ export function diffChat(
                 };
             });
         return {
-            ...(next.meta !== base.meta ? { meta: JSON.parse(next.meta) as Record<string, unknown> } : {}),
+            ...metadataPatch(base, next, preferFields),
             ...(changed.length > 0 ? { messages: changed } : {}),
             count: ids.length,
         };
@@ -877,7 +909,7 @@ export function diffChat(
         }
     });
     return {
-        ...(next.meta !== base.meta ? { meta: JSON.parse(next.meta) as Record<string, unknown> } : {}),
+        ...metadataPatch(base, next, preferFields),
         ...(removed.length > 0 ? { removed } : {}),
         ...(changed.length > 0 ? { messages: changed } : {}),
         count: ids.length,
@@ -1757,7 +1789,7 @@ export function createGenerationJobs(options: {
                 return null;
             }
             // A diff that cannot be a patch (survivors reordered) goes whole from the read below.
-            const diff = revision === working.revision ? diffChat(base, working, job.generated) : null;
+            const diff = revision === working.revision ? diffChat(base, working, job.generated, true) : null;
             if (diff) {
                 return { ...chatPatchEvent(job, base, working.revision, diff), baseline: working };
             }
@@ -2039,10 +2071,19 @@ export function createGenerationJobs(options: {
                     if (!projections.has(event)) projections.set(event, built.streamedEvent());
                     event = projections.get(event)!;
                 }
-                if (fieldMetadata.has(ws) && event.type === "chatPatch" && event.meta && base) {
+                if (!fieldMetadata.has(ws) && event.type === "chatPatch" && event.metaFields) {
+                    if (!fieldProjections.has(event)) {
+                        const { metaFields: _fields, ...rest } = event;
+                        fieldProjections.set(event, {
+                            ...rest,
+                            meta: chatMeta(JSON.parse(built.baseline.meta) as Chat),
+                        });
+                    }
+                    event = fieldProjections.get(event)!;
+                } else if (fieldMetadata.has(ws) && event.type === "chatPatch" && event.meta && base) {
                     if (!fieldProjections.has(event)) {
                         const { meta, ...rest } = event;
-                        const fields = chatMetaFields(JSON.parse(base.meta), meta);
+                        const fields = chatMetaFields(chatMeta(JSON.parse(base.meta) as Chat), meta);
                         const unrepresentable =
                             fields &&
                             [...Object.keys(fields.set), ...fields.remove].some(

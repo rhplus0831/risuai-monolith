@@ -292,8 +292,8 @@ accepts an older server's 404 as idle. The registry attributes the first stop, i
 - A `rows=streamed` socket gets a generated row as `streamed: { generationId, seq }` when `chatPatchEvent` proves its
   raw watermark matches `streaming`, its text matches that checkpoint, and other fields match the base. Owners qualify
   at once, viewers after their attach snapshot (`replySeeded`). Other sockets get whole rows from the same diff.
-- A `meta=fields` socket gets changed metadata as a `metaFields` delta instead of `meta`, unless a key cannot be
-  represented.
+- A `meta=fields` socket gets a `metaFields` delta for representable keys. The job reuses a targeted write's stored
+  delta at its exact base revision and compares metadata for older copies.
 - `hydrateAll` flushes pending job writes before building a callback's receipts, including on replay. With no open
   socket, `hydrateJobChat` returns the receipt without reading the chat. Otherwise it decides per socket: a
   `hydration=patch` socket whose copy is of that revision and streaming list (for a tail socket, holding every row still

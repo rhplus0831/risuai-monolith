@@ -106,6 +106,7 @@ describe("generation socket delta payloads and targeted recovery", () => {
 
         const started = withResolvers<RunningJob>();
         const finish = withResolvers<void>();
+        cleanups.push(() => finish.resolve());
         h.run(async (job) => {
             started.resolve(job);
             await finish.promise;
@@ -133,10 +134,25 @@ describe("generation socket delta payloads and targeted recovery", () => {
         deltaOwner.events.length = deltaOwner.frames.length = 0;
         legacyViewer.events.length = legacyViewer.frames.length = 0;
 
-        job.write(() => ({
-            chats: [group(h.revision(), [{ op: "meta", merge: { scriptstate: { active: "changed" } } }])],
-        }));
-        job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+        const parse = vi.spyOn(JSON, "parse");
+        const stringify = vi.spyOn(JSON, "stringify");
+        let work;
+        try {
+            job.write(() => ({
+                chats: [group(h.revision(), [{ op: "meta", merge: { scriptstate: { active: "changed" } } }])],
+            }));
+            job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+            work = {
+                metadataParses: parse.mock.calls.filter(([text]) => text.includes('"memo-99"')).length,
+                coldSerializations: stringify.mock.calls.filter(
+                    ([value]) => value?.memos?.["memo-99"] || value?.["memo-99"],
+                ).length,
+            };
+        } finally {
+            parse.mockRestore();
+            stringify.mockRestore();
+        }
+        expect(work).toEqual({ metadataParses: 1, coldSerializations: 0 });
         await deltaOwner.fence();
         await legacyViewer.fence();
 
@@ -164,6 +180,21 @@ describe("generation socket delta payloads and targeted recovery", () => {
         expect(legacyViewer.events[0]).not.toHaveProperty("metaFields");
         finish.resolve();
         await h.ended(jobId);
+    });
+
+    it("diffs all metadata changes when a socket predates the last write", async () => {
+        const h = await liveJob();
+        const owner = await h.follow(h.jobId, "tab", "&meta=fields");
+        await owner.fence();
+        owner.events.length = 0;
+        for (const set of [{ note: "first" }, { name: "second" }]) {
+            h.job.write(() => ({ chats: [group(h.revision(), [{ op: "meta", set }])] }));
+        }
+        h.job.emitRecords({ chats: [{ characterId: "c", id: "k" }] });
+        await owner.fence();
+        expect(owner.events).toMatchObject([
+            { type: "chatPatch", metaFields: { set: { note: "first", name: "second" }, remove: [] } },
+        ]);
     });
 
     it("targets resync, resyncReply, and attach recovery to the requesting socket without broadcasting to other followers", async () => {
