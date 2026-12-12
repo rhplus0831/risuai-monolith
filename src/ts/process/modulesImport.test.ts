@@ -965,6 +965,43 @@ async function packedMain(text: string) {
 const ndjson = (value: unknown) => JSON.stringify(value) + "\n";
 
 describe("server module file imports", () => {
+    it("applies the same asset count limit in both local readers and the legacy writer", async () => {
+        vi.doMock("../../../shared/charxImport.ts", async (importOriginal) => ({
+            ...(await importOriginal<typeof import("../../../shared/charxImport.ts")>()),
+            MAX_CHARX_ENTRIES: 2,
+        }));
+        try {
+            const { modules } = await boot();
+            const fetch = vi.spyOn(server.current, "fetch");
+            const module: RisuModule = {
+                name: "Escaped strings",
+                description: 'not syntax: " }, }, }, [ ]',
+                id: "file-id",
+                assets: [
+                    ["a", "", "gif"],
+                    ["b", "", "png"],
+                ],
+                lorebook: [],
+            };
+            const pack = (value: RisuModule) => packedMain(JSON.stringify({ type: "risuModule", module: value }));
+            const boundary = await pack(module);
+            expect((await modules.readModule(boundary)).assets).toEqual(module.assets);
+            const tooMany = { ...module, assets: [...module.assets!, ["c", "", "wav"] as const] };
+            const over = await pack(tooMany);
+            const before = Uint8Array.from(over);
+            expect(await modules.readModule(over)).toBeUndefined();
+            expect(Uint8Array.from(over)).toEqual(before);
+            expect(await modules.importModuleFile(new Blob([before]))).toBeNull();
+            expect(fetch).not.toHaveBeenCalled();
+            expect(alerts.error).toHaveBeenCalledTimes(2);
+            await expect(modules.exportModuleLegacy(tooMany, { saveData: false, alertEnd: false })).rejects.toThrow(
+                language.moduleImportFileTooLarge,
+            );
+        } finally {
+            vi.doUnmock("../../../shared/charxImport.ts");
+        }
+    });
+
     // One case per local check: the header, the main record's length against the file, its content
     // (the shared reader's other refusals are covered by server/src/tests/importModule.test.ts).
     it.each(["magic", "short main", "wrong type"])("refuses an invalid %s locally before any upload", async (fault) => {

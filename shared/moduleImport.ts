@@ -1,3 +1,4 @@
+import { MAX_CHARX_ENTRIES } from "./charxImport.ts";
 import type { RisuModule } from "./modules.ts";
 import { decodeRPackInPlace } from "./rpack.ts";
 import { isPlainObject } from "./valueKinds.ts";
@@ -74,6 +75,41 @@ export function readModuleFileHeader(bytes: Uint8Array): { mainLength: number } 
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /**
+ * Bound lists at module field depth (including assets) before JSON.parse allocates their rows.
+ * Count only commas in the list itself, never in a quoted string or an entry such as an asset
+ * tuple. This also covers escaped property names. JSON.parse still owns syntax validation.
+ */
+function checkModuleLists(text: string): void {
+    // Even a list of single-digit numbers needs two characters per entry including separators.
+    if (text.length <= 2 * MAX_CHARX_ENTRIES) return;
+    let depth = 0;
+    let quoted = false;
+    let list = false;
+    let separators = 0;
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (quoted) {
+            if (char === "\\") i++;
+            else if (char === '"') quoted = false;
+        } else if (char === '"') {
+            quoted = true;
+        } else if (char === "[" || char === "{") {
+            // Depth 1 is the envelope, depth 2 the module, depth 3 one of its fields.
+            depth++;
+            if (depth === 3) {
+                list = char === "[";
+                separators = 0;
+            }
+        } else if (char === "]" || char === "}") {
+            depth--;
+        } else if (char === "," && depth === 3 && list) {
+            separators++;
+            if (separators >= MAX_CHARX_ENTRIES) throw new ModuleFileError("The module holds too many entries");
+        }
+    }
+}
+
+/**
  * The module of a main record. `bytes` is the record as stored, in a buffer the caller owns: it is
  * rpack-decoded in place, read as UTF-8 the way the client reads it, and parsed as JSON. Throws
  * `ModuleFileError` unless that is an object whose `type` is `"risuModule"` and whose `module` is an
@@ -83,6 +119,7 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
  */
 export function decodeModuleMain(bytes: Uint8Array): RisuModule {
     const text = decoder.decode(decodeRPackInPlace(bytes));
+    checkModuleLists(text);
     let main: unknown;
     try {
         main = JSON.parse(text);

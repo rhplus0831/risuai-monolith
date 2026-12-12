@@ -47,6 +47,7 @@ import { moduleMembershipRevision, moduleAssetsRevision, moduleFieldPlain } from
 import { untrack } from "svelte";
 import { convertCharacterToModule, convertModuleToCharacter } from "../interchangeability";
 import { exportCharacterCard, importCharacterProcess } from "../characterCards";
+import { MAX_CHARX_ENTRIES } from "../../../shared/charxImport.ts";
 import type { RisuModule } from "../../../shared/modules.ts";
 import { personaLinksModule, personaModuleIdSet } from "../../../shared/personas.ts";
 import { readRegexRows } from "../../../shared/scripts/regexRows.ts";
@@ -157,6 +158,9 @@ export async function exportModuleLegacy(
         if (module.icon) {
             throw new Error(language.moduleLegacyExportIconUnsupported);
         }
+        if (Object.values(module).some((field) => Array.isArray(field) && field.length > MAX_CHARX_ENTRIES)) {
+            throw new Error(language.moduleImportFileTooLarge);
+        }
         // Capture tuples before any await: metadata and payloads must use the same order even
         // if the live module is edited while a batch is being read or written.
         const assets = (module.assets ?? []).map((asset) => [...asset] as [string, string, string]);
@@ -263,43 +267,30 @@ export async function readModule(buf: Buffer): Promise<RisuModule> {
         return data;
     };
 
-    if (readByte() !== 111) {
-        console.error("Invalid magic number");
+    let module: RisuModule;
+    try {
+        const { mainLength } = readModuleFileHeader(buf);
+        pos = MODULE_FILE_HEADER_BYTES;
+        if (pos + mainLength > buf.length) throw new ModuleFileError("The module file is truncated");
+        // The shared decoder writes in place. Keep the caller's CharX buffer unchanged.
+        module = decodeModuleMain(new Uint8Array(readData(mainLength)));
+    } catch (error) {
+        if (!(error instanceof ModuleFileError)) throw error;
         alertError(language.errors.noData);
         return;
     }
-    if (readByte() !== 0) {
-        //Version check
-        console.error("Invalid version");
-        alertError(language.errors.noData);
-        return;
-    }
-
-    const mainLen = readLength();
-    const mainData = readData(mainLen);
-    const main: {
-        type: "risuModule";
-        module: RisuModule;
-    } = JSON.parse(Buffer.from(await decodeRPack(mainData)).toString());
-
-    if (main.type !== "risuModule") {
-        console.error("Invalid module type");
-        alertError(language.errors.noData);
-        return;
-    }
-
-    let module = main.module;
     delete module.mcp;
 
     // Each asset record is decoded inside its queue item's `load()`, so no more than the queue's
     // concurrency decoded copies exist at once; the asset client retries a refused write itself.
+    const totalAssets = module.assets?.length ?? 0;
     const assetRecords: Uint8Array[] = [];
     while (true) {
         const mark = readByte();
         if (mark === 0) {
             break;
         }
-        if (mark !== 1) {
+        if (mark !== 1 || assetRecords.length >= totalAssets) {
             alertError(language.errors.noData);
             return;
         }
@@ -307,17 +298,9 @@ export async function readModule(buf: Buffer): Promise<RisuModule> {
         assetRecords.push(readData(len));
     }
 
-    const totalAssets = module.assets?.length ?? 0;
     try {
         const keys = await saveAssets(
-            assetRecords.map((record, index) => ({
-                load: () => {
-                    if (!module.assets?.[index]) {
-                        throw new Error(`Missing asset metadata for index ${index}`);
-                    }
-                    return decodeRPack(record);
-                },
-            })),
+            assetRecords.map((record) => ({ load: () => decodeRPack(record) })),
             {
                 onProgress: (done) => {
                     alertWait(`Loading... (Adding Assets ${done} / ${totalAssets})`);

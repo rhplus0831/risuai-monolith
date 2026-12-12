@@ -303,6 +303,8 @@ files. Both document the dispatch to the card, preset and module importers.
 - V3 JSON export checks the importer's strict `CARD_DATA_URI_BASE64_LIMIT` against each asset's base64 text after
   compression, naming the asset with `jsonExportAssetTooLarge`. The total uses input bytes before compression, as
   documented on `JSON_EXPORT_ASSET_LIMIT`.
+- A `.risum` module can carry up to `MAX_CHARX_ENTRIES` rows per list field, including assets. The tab and server count
+  rows before parsing the JSON. The legacy writer checks the same limit before copying assets.
 - Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output. CharX
   module import clears the placeholder icon when the card carries `moduleNoneImage`.
 - `importCharacterCardSpec` maps a well-formed `extensions.depth_prompt` to the native field. `createBaseV2` omits
@@ -403,7 +405,7 @@ files. Both document the dispatch to the card, preset and module importers.
 - Folder readers, mutations, and device-local fold state:
   `pnpm --silent test:agent shared/itemFolders.test.ts src/ts/storage/tests/collectionStore.test.ts src/ts/gui/itemFolderFold.test.ts`.
 - Focused server/shared tests:
-  `pnpm --silent test:agent server/src/tests/{importCharx,importModule,importRealm,jobModules}.test.ts shared/tests/{rpack,personaModules}.test.ts`.
+  `pnpm --silent test:agent server/src/tests/{importCharx,importModule,importRealm,jobModules}.test.ts shared/tests/{rpack,moduleImport,personaModules}.test.ts`.
   Character trash server tests are in [server resources](server-resources.md#tests).
 - `slow`: `pnpm --silent test:agent --tags-filter=slow server/src/tests/{importPngCaps,importCharx}.test.ts`; `e2e`:
   `e2e/readersCharacters.spec.ts`, `e2e/recordsCharacters.spec.ts`, `e2e/personaBinding.spec.ts`,
