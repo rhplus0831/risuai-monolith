@@ -768,7 +768,7 @@ it("aligns swapped replies from the reader's follow state before the swap and on
     expect(io.createJob).not.toHaveBeenCalled();
 });
 
-it("skips loading older messages while transcript rows are held and resumes within 100px after release", async () => {
+it("blocks older paging during reveal and while rows are held, then resumes within 100px", async () => {
     const { target } = await mountComposer({
         chatLoadInitialPages: 2,
         configureChat: (chat) => {
@@ -792,6 +792,12 @@ it("skips loading older messages while transcript rows are held and resumes with
     expect(transcript.readProps!().loadPages).toBe(2);
     expect(transcript.readProps!().messages).toHaveLength(8);
 
+    transcript.setRevealing!(true);
+    flushSync();
+    scroll(99);
+    expect(transcript.readProps!().loadPages).toBe(2);
+
+    transcript.setRevealing!(false);
     transcript.setHolding!(true);
     flushSync();
     scroll(99);
@@ -805,7 +811,7 @@ it("skips loading older messages while transcript rows are held and resumes with
     expect(transcript.readProps!().loadPages).toBe(5);
 });
 
-it("shows delayed opening loading feedback, ignores scroll paging while revealing, and holds the greeting until older rows show", async () => {
+it("shows delayed loading feedback during reveal and holds the greeting until older rows show", async () => {
     const { target } = await mountComposer({
         renderGreeting: true,
         chatLoadInitialPages: 2,
@@ -815,11 +821,6 @@ it("shows delayed opening loading feedback, ignores scroll paging while revealin
         configureChat: (chat) => {
             chat.message = [{ role: "user", data: "hello", chatId: "u-1" }];
         },
-    });
-    const scroller = target.querySelector<HTMLElement>(".default-chat-screen")!;
-    Object.defineProperties(scroller, {
-        scrollHeight: { value: 1000, configurable: true },
-        clientHeight: { value: 400, configurable: true },
     });
     const greeting = () => target.querySelector<HTMLElement>('[data-chat-index="-1"]')!;
     const loadingBadge = () => target.querySelector<HTMLElement>('[role="status"]');
@@ -836,12 +837,6 @@ it("shows delayed opening loading feedback, ignores scroll paging while revealin
     await vi.advanceTimersByTimeAsync(1);
     flushSync();
     expect(loadingBadge()?.textContent?.trim()).toBe(language.loading);
-
-    // Scrolling near the top while revealing does not page older history.
-    scroller.scrollTop = -550;
-    scroller.dispatchEvent(new Event("scroll"));
-    flushSync();
-    expect(transcript.readProps!().loadPages).toBe(2);
 
     // Holding older rows keeps the greeting held after reveal finishes, until held rows release.
     transcript.setHolding!(true);
