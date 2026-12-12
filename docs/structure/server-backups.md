@@ -142,8 +142,8 @@ for cancellation checks and staging cleanup.
   `UPSTREAM_EXPORT_PREPARATION_BUSY` and asks the user to retry when the other backup finishes preparing.
 - Import prepare checks the disk reserve before spooling declared uploads and before worker extraction of indexed assets
   (507 on shortage); commit rechecks installation space.
-- Import prepare's worker uses `stageValidatedSnapshot` on its build store (`importStage.ts`). For archived group
-  records and their order during conversion, see [archived groups](characters-modules.md#archived-groups).
+- Import prepare batches writes in a disposable build store with `synchronous=NORMAL` before `stageValidatedSnapshot`
+  (`importStage.ts`). For archived groups and their order, see [archived groups](characters-modules.md#archived-groups).
 - Import reports changes for review; the commit's recheck, its 412 and `409 changedSinceReview`, and when the import is
   handed back are the comment above the commit route.
 - Commit verifies the stage and checks install space while writes stay open. A 507 preflight refusal returns the stage

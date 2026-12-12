@@ -29,8 +29,8 @@ import { decodeUpstreamSave, type UpstreamSave } from "./risuSave.ts";
  * is not supported by the import.
  */
 
-/** Chats per `applyChanges` call while the staged store is written. */
-const CHAT_BATCH = 200;
+/** Character creates or chats per transaction while the build store is written. */
+const BUILD_BATCH = 200;
 
 export type UpstreamStageInput = {
     /** The spooled `.bin`. */
@@ -40,8 +40,6 @@ export type UpstreamStageInput = {
     plan: UpstreamArchivePlan;
     /** Cap of the decoded database, including block framing and storage (`RISU_MAX_UPSTREAM_DB_BYTES`). */
     maxDecodedBytes: number;
-    /** Cap of one cold-storage payload (`MAX_COLD_RECORD_BYTES` by default). */
-    maxColdRecordBytes?: number;
     /** The `creation_date` of a character without one. */
     now: number;
 };
@@ -93,7 +91,7 @@ export async function stageUpstreamImport(
         const cold = new Map<string, ColdRecordResult>();
         onProgress("cold", 0, plan.cold.length);
         for (const [index, entry] of plan.cold.entries()) {
-            cold.set(entry.key, await readColdEntry(handle, entry, input.maxColdRecordBytes));
+            cold.set(entry.key, await readColdEntry(handle, entry));
             onProgress("cold", index + 1, plan.cold.length);
         }
 
@@ -147,22 +145,30 @@ async function writeStagedStore(
     const stagedFile = path.join(staging, STAGED_DATABASE_FILE);
     let store: ResourceStore | null = null;
     try {
-        store = createResourceStore({ file: buildFile, kinds });
-        const { chats } = converted;
+        // This scratch database is discarded even on success. Only the validated copy is installed.
+        store = createResourceStore({ file: buildFile, kinds, synchronous: "normal" });
+        const { get, put } = store;
+        const { characters, chats } = converted;
         onProgress("write", 0, chats.length);
-        for (const resource of converted.resources) {
-            const kind = kinds.get(resource.kind);
-            if (!kind) {
-                throw new Error(`The converter returned an unknown kind: ${resource.kind}`);
+        store.transaction(() => {
+            for (const resource of converted.resources) {
+                const kind = kinds.get(resource.kind);
+                if (!kind) {
+                    throw new Error(`The converter returned an unknown kind: ${resource.kind}`);
+                }
+                put(kind, resource.id, resource.data, get(kind, resource.id)?.revision ?? null);
             }
-            store.put(kind, resource.id, resource.data, store.get(kind, resource.id)?.revision ?? null);
+        });
+        const characterKind = kinds.get(RESOURCE_KIND.characters)!;
+        for (let start = 0; start < characters.length; start += BUILD_BATCH) {
+            store.transaction(() => {
+                for (const character of characters.slice(start, start + BUILD_BATCH)) {
+                    put(characterKind, character.id, character.data, null);
+                }
+            });
         }
-        const characters = kinds.get(RESOURCE_KIND.characters)!;
-        for (const character of converted.characters) {
-            store.put(characters, character.id, character.data, null);
-        }
-        for (let start = 0; start < chats.length; start += CHAT_BATCH) {
-            const batch = chats.slice(start, start + CHAT_BATCH);
+        for (let start = 0; start < chats.length; start += BUILD_BATCH) {
+            const batch = chats.slice(start, start + BUILD_BATCH);
             store.applyChanges({ chats: batch });
             onProgress("write", start + batch.length, chats.length);
         }

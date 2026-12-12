@@ -333,6 +333,29 @@ describe("POST /api/backups/import-upstream/prepare and /commit", () => {
         expect(s.context.upstreamStaging.size).toBe(0);
     });
 
+    it("commits character creates together with NORMAL durability in the temporary build store", async () => {
+        const s = await server();
+        const commits: { characters: number; synchronous: number }[] = [];
+        const exec = DatabaseSync.prototype.exec;
+        vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+            if (sql === "COMMIT" && this.location()?.endsWith("build.sqlite")) {
+                const characters = Number(
+                    this.prepare("SELECT count(*) AS n FROM resources WHERE kind = 'characters'").get()!.n,
+                );
+                if (characters > 0 && characters !== commits.at(-1)?.characters) {
+                    commits.push({
+                        characters,
+                        synchronous: Number(this.prepare("PRAGMA synchronous").get()!.synchronous),
+                    });
+                }
+            }
+            return exec.call(this, sql);
+        });
+        const prepared = await prepare(s);
+        expect(commits).toEqual([{ characters: 2, synchronous: 1 }]);
+        expect((await commitRequest(s, { token: prepared.token })).status).toBe(200);
+    });
+
     it("stages the conversion without touching the store, then the commit replaces every resource, links the missing assets, keeps existing files, and takes a safety snapshot", async () => {
         const s = await server();
         await s.create("characters", "z", character("z"));
