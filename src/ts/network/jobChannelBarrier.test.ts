@@ -18,12 +18,20 @@ import type { ResourceReadRequest } from "../../../shared/resources.ts";
 // outgoing write.
 
 const { server } = vi.hoisted(() => ({
-    server: { current: null as Pick<StoreBackedServer, "fetch" | "close"> | null },
+    server: {
+        current: null as Pick<StoreBackedServer, "fetch" | "close"> | null,
+        releases: [] as (() => void)[],
+        requests: [] as Promise<Response>[],
+    },
 }));
 
 vi.mock("../storage/serverAuth", async () =>
     (await import("../storage/tests/serverAuthMock")).createServerAuthMock({
-        authFetch: (path, init) => server.current!.fetch(path, init),
+        authFetch: (path, init) => {
+            const request = server.current!.fetch(path, init);
+            if (server.releases.length) server.requests.push(request);
+            return request;
+        },
     }),
 );
 vi.mock("../alert", async () => (await import("src/ts/tests/alertMock")).createAlertMock());
@@ -53,6 +61,13 @@ function deferred<T = void>() {
         resolve = done;
     });
     return { promise, resolve };
+}
+
+/** Register a held read or save before an assertion can interrupt its normal release. */
+function requestGate() {
+    const gate = deferred();
+    server.releases.push(gate.resolve);
+    return gate;
 }
 
 async function boot() {
@@ -172,14 +187,25 @@ beforeEach(() => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-afterEach(() => {
-    mutationSync.stopAll();
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    vi.unstubAllGlobals();
-    server.current?.close();
+afterEach(async () => {
+    try {
+        mutationSync.stopAll();
+        if (server.releases.length) {
+            (await import("./jobChannel")).endJobChannel("J");
+            for (const release of server.releases.splice(0)) release();
+            await Promise.allSettled(server.requests.splice(0));
+            // Deliver cancellation and the drained acknowledgement with the store and fake clock still live.
+            await vi.advanceTimersByTimeAsync(0);
+        }
+    } finally {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+        server.current?.close();
+        server.current = null;
+    }
 });
 
 type RecoverySource = "floor" | "busy patch" | "older whole copy" | "replacement socket" | "refused attach copy";
@@ -213,7 +239,7 @@ async function prepareChatRecovery(source: RecoverySource = "floor", duringFlush
     ]);
     const receipt = b.fake.chat("c", "k")!.revision;
     const readStarted = deferred();
-    const readReleased = deferred();
+    const readReleased = requestGate();
     const drained = deferred();
     const reads: unknown[] = [];
     const signals: AbortSignal[] = [];
@@ -250,7 +276,7 @@ async function prepareChatRecovery(source: RecoverySource = "floor", duringFlush
     });
     const replacement = { send: vi.fn(b.follow.send) };
     const batchStarted = deferred();
-    const releaseBatch = deferred();
+    const releaseBatch = requestGate();
     if (duringFlush) {
         b.fake.beforeNextBatch = () => {
             batchStarted.resolve();
@@ -1153,7 +1179,7 @@ describe("windowed callback receipts", () => {
         async (fence) => {
             const b = await windowBarrier();
             const readStarted = deferred();
-            const releaseRead = deferred();
+            const releaseRead = requestGate();
             const drained = deferred();
             server.current = {
                 fetch: async (path, init) => {
