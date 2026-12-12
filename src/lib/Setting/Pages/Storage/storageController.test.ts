@@ -3,7 +3,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { tick } from "svelte";
 import { languageEnglish } from "src/lang/en";
 import { settleFlush } from "src/ts/storage/tests/flushRetry";
-import { bootMutations, SAVE_DEBOUNCE_MS, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
+import {
+    bootMutations,
+    mutationSync,
+    SAVE_DEBOUNCE_MS,
+    warmMutationGraph,
+} from "src/ts/storage/tests/mutationStoresHarness";
 import type { StoreBackedServer } from "src/ts/storage/tests/storeBackedServer";
 import type { StorageController } from "./storageController.svelte";
 import type { AssetLifecycleReport } from "../../../../../shared/assetLifecycle.ts";
@@ -22,30 +27,34 @@ const deps = vi.hoisted(() => ({
 }));
 const io = vi.hoisted(() => ({
     server: null as StoreBackedServer | null,
+    batch: null as Promise<Response> | null,
     snapshots: [] as { theme: string; label: string | null }[],
     saveAck: null as { entered: () => void; release: Promise<void> } | null,
 }));
-vi.mock("src/ts/storage/serverAuth", () => ({
-    authFetch: async (url: string, init?: RequestInit) => {
-        if (url === "/api/backups") return Response.json({ items: await deps.listBackups() });
-        if (url === "/api/backups/snapshot") {
-            io.snapshots.push({
-                theme: io.server!.record("ui", "main")!.data.theme,
-                label: JSON.parse(init!.body as string).label,
-            });
-            return Response.json({ snapshot: { id: "saved-snapshot", label: null } });
-        }
-        const response = await io.server!.fetch(url, init);
-        if (url === "/api/resources/batch" && io.saveAck) {
-            const ack = io.saveAck;
-            io.saveAck = null;
-            ack.entered();
-            await ack.release;
-        }
-        return response;
-    },
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
+vi.mock("src/ts/storage/serverAuth", async () =>
+    (await import("src/ts/storage/tests/serverAuthMock")).createServerAuthMock({
+        authFetch: async (url: string, init?: RequestInit) => {
+            if (url === "/api/backups") return Response.json({ items: await deps.listBackups() });
+            if (url === "/api/backups/snapshot") {
+                io.snapshots.push({
+                    theme: io.server!.record("ui", "main")!.data.theme,
+                    label: JSON.parse(init!.body as string).label,
+                });
+                return Response.json({ snapshot: { id: "saved-snapshot", label: null } });
+            }
+            const request = io.server!.fetch(url, init);
+            if (url === "/api/resources/batch") io.batch = request;
+            const response = await request;
+            if (url === "/api/resources/batch" && io.saveAck) {
+                const ack = io.saveAck;
+                io.saveAck = null;
+                ack.entered();
+                await ack.release;
+            }
+            return response;
+        },
+    }),
+);
 vi.mock(
     "src/ts/storage/assetLifecycleClient",
     () =>
@@ -107,12 +116,22 @@ beforeEach(async () => {
     const module = await import("./storageController.svelte");
     controller = new module.StorageController();
 });
-afterEach(() => {
+afterEach(async () => {
     controller.dispose();
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    io.server?.close();
-    io.server = null;
+    mutationSync.stopAll();
+    try {
+        // The snapshot deadline stops the caller's wait. The fake batch can still write to SQLite.
+        if (io.server?.releaseBatch) {
+            io.server.releaseBatch();
+            await io.batch;
+        }
+    } finally {
+        io.batch = null;
+        io.server?.close();
+        io.server = null;
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    }
 });
 
 describe("StorageController scan and snapshot requests", () => {
@@ -278,7 +297,6 @@ describe("StorageController", () => {
         expect(controller.snapshotLabel).toBe("Keep this label");
         expect(controller.busy).toBe(false);
         expect(deps.alertNormal).not.toHaveBeenCalled();
-        h.fake.releaseBatch!();
     });
 
     it.each(["chat", "order"])(
