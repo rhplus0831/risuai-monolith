@@ -3785,7 +3785,7 @@ export const makeRisuaiAPIV3 = (
             if ((method === "GET" || method === "HEAD") && options.body != null) {
                 throw new TypeError(`Request with ${method} method cannot have a body`);
             }
-            let body: string | Uint8Array | ArrayBuffer | undefined;
+            let body: string | Uint8Array<ArrayBuffer> | ArrayBuffer | undefined;
             if (options.body == null) {
                 body = undefined;
             } else if (typeof options.body === "string") {
@@ -3813,7 +3813,7 @@ export const makeRisuaiAPIV3 = (
                     );
                 }
             }
-            // RequestInit is public; internal routing, logging and interceptor options are not.
+            // Only pass the supported RequestInit fields. The host owns request logging.
             return fetchNative(url, { method, headers, body, signal: options.signal ?? callSignal });
         },
         getChar: () => getChar(),

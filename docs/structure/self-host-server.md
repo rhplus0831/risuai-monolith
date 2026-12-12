@@ -269,7 +269,7 @@ message search, and the route module for its cap.
 
 ### Proxying
 
-- The tab's `fetchNative` can use `/proxy2` for a local-network URL. See
+- The tab's `globalFetch` can use `/proxy2` for a local-network URL. See
   [network clients](network-jobs.md#network-clients) for tab routing and [Proxy routes](#proxy-routes) for server
   admission.
 - Plugin `risuFetch` requests arrive with outer header `risu-plugin-fetch: 1`, which is stripped before upstream
@@ -374,7 +374,7 @@ asset layout has no reader or migration.
   - Client: `src/ts/storage/serverAuth.ts` (`createAuth`, `checkAuth`, `digestPassword`).
   - Server: `routes/auth.ts` (`verifyJwt`, the `/api/login` route).
   - Verify first run, restart, token expiry, and unknown keys.
-- Change proxy policy: server `server/src/routes/proxy.ts` `registerProxyRoutes`, client `fetchNative` in
+- Change proxy policy: server `server/src/routes/proxy.ts` `registerProxyRoutes`, client `fetchWithProxy` in
   `src/ts/globalApi.svelte.ts`. For local-network classification, edit `shared/localNetwork.ts`, which
   `src/ts/network/localNetwork.ts` re-exports.
 - Change packaging: `Dockerfile`, `deploy/docker-compose.caddy.yml`, the README Docker steps, and `package.json`

@@ -171,10 +171,10 @@ Chat-bound hook runners hand off their captured or supplied context through `inv
 Chat-bound HypaV3 summaries capture and pass their context. The job's `imggen` callback passes its targets to the
 image-view prompt request.
 
-Body interceptors (`registerBodyIntercepter`, `bodyIntercepterStore`) run on opted-in fetches in `globalFetch`,
-`fetchNative` or `auxFetch`, or through a job's `bodyIntercepter` callback on the built provider body. They receive no
-explicit hook context. The TTS pre- and postprocessors in `ttsHooks.ts` also use the tab selection or the same
-instance's ambient context.
+Body interceptors (`registerBodyIntercepter`, `bodyIntercepterStore`) run on opted-in requests in `globalFetch` and
+`auxFetch`, or through a job's `bodyIntercepter` callback on the built provider body. They receive no explicit hook
+context. The TTS pre- and postprocessors in `ttsHooks.ts` also use the tab selection or the same instance's ambient
+context.
 
 ### Where plugin hooks apply
 

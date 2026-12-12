@@ -85,9 +85,9 @@ send asks another browser to start the send and provide those callbacks.
 
 ### Plugin fetch boundary
 
-- Use `globalFetch` for a buffered result and `fetchNative` for a streamed `Response`. Both consult the local-network
-  classification on an explicit local route. The buffered path otherwise selects direct, userscript, or proxy fetch; the
-  streaming path selects userscript or direct fetch. Their function comments specify headers, error and abort behavior.
+- Use `globalFetch` for a buffered result. An explicit local route sends qualifying local-network URLs through the
+  proxy. Otherwise the buffered path selects direct, userscript, or proxy fetch. Use `fetchNative` for a streamed
+  `Response` via userscript or direct fetch. It passes the caller's signal through and leaves the body unread.
 - The plugin `nativeFetch` adapter in `src/ts/plugins/apiV3/v3.svelte.ts` defaults to GET and passes only method,
   headers, body, and signal to `fetchNative`. It uses the host-call signal unless the caller supplies one. Both plugin
   fetch adapters check the URL, and `risuFetch` sets `pluginFetch: true` on `globalFetch` to pass `risu-plugin-fetch: 1`

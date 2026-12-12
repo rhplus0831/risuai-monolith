@@ -49,20 +49,23 @@ afterEach(() => {
 
 function abortAwareTransport(transport: typeof fetchStub) {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({
+        cancel,
         start(streamController) {
             controller = streamController;
         },
     });
+    const upstream = new Response(body);
     transport.mockImplementationOnce(async (_url, options) => {
         options!.signal!.addEventListener(
             "abort",
             () => controller.error(new DOMException("Request aborted", "AbortError")),
             { once: true },
         );
-        return new Response(body);
+        return upstream;
     });
-    return controller;
+    return { controller, upstream, cancel };
 }
 
 function observeCallerAbort(signal: AbortSignal) {
@@ -86,124 +89,72 @@ function observeCallerAbort(signal: AbortSignal) {
     };
 }
 
-describe.each(["direct fetch", "userscript", "/proxy2"] as const)("fetchNative via %s", (branch) => {
-    const requestTimeoutMs = 1_000;
-    const requestUrl = branch === "/proxy2" ? "http://127.0.0.1:1234/x" : url;
+describe.each(["direct fetch", "userscript"] as const)("fetchNative via %s", (branch) => {
     let transport: typeof fetchStub;
 
     beforeEach(() => {
-        vi.useFakeTimers();
-        const userscript = vi.fn<typeof fetch>();
-        if (branch !== "direct fetch") {
-            vi.stubGlobal("userScriptFetch", userscript);
+        transport = fetchStub;
+        if (branch === "userscript") {
+            transport = vi.fn<typeof fetch>();
+            vi.stubGlobal("userScriptFetch", transport);
         }
-        transport = branch === "userscript" ? userscript : fetchStub;
     });
 
-    const request = (signal: AbortSignal, timeoutMs?: number) =>
-        fetchNative(requestUrl, {
-            method: "GET",
-            signal,
-            requestTimeoutMs: timeoutMs,
-            networkRoute: branch === "/proxy2" ? "local_network" : "auto",
-        });
-    const transportSignal = () => transport.mock.calls.at(-1)![1]!.signal!;
+    const request = (signal: AbortSignal) => fetchNative(url, { method: "GET", signal });
 
-    it("stops the header timeout while forwarding caller abort to a pending body read", async () => {
+    it("passes the caller signal through and lets it abort a pending body read", async () => {
         const caller = new AbortController();
         abortAwareTransport(transport);
-        const response = await request(caller.signal, requestTimeoutMs);
-        const signal = transportSignal();
-        const [target, options] = transport.mock.calls.at(-1)!;
-        expect(target).toBe(branch === "/proxy2" ? "/proxy2" : requestUrl);
-        if (branch === "/proxy2") {
-            expect(new Headers(options!.headers).get("risu-timeout-ms")).toBe("1000");
-        }
+        const response = await request(caller.signal);
+        const [target, options] = transport.mock.lastCall!;
+        expect(target).toBe(url);
+        expect(options!.signal).toBe(caller.signal);
 
-        const readError = response
-            .body!.getReader()
-            .read()
-            .then(
-                () => undefined,
-                (error: unknown) => error,
-            );
-        await vi.advanceTimersByTimeAsync(requestTimeoutMs + 1);
-        expect(signal.aborted).toBe(false);
-
+        const read = response.body!.getReader().read();
         caller.abort();
-        expect(signal.aborted).toBe(true);
-        await expect(readError).resolves.toMatchObject({ name: "AbortError" });
+        await expect(read).rejects.toMatchObject({ name: "AbortError" });
     });
 
     it.each(["read to the end", "errored", "cancelled"] as const)(
-        "detaches caller abort after the body is %s",
+        "returns the untouched response when its body is %s",
         async (ending) => {
             const caller = new AbortController();
-            const listener = observeCallerAbort(caller.signal);
-            const controller = abortAwareTransport(transport);
+            const { controller, upstream, cancel } = abortAwareTransport(transport);
             controller.enqueue(new TextEncoder().encode("streamed body"));
-            const response = await request(caller.signal, requestTimeoutMs);
-            const signal = transportSignal();
-            listener.expectAttached();
+            const response = await request(caller.signal);
+            expect(response).toBe(upstream);
+            expect(response.body!.locked).toBe(false);
+            expect(response.bodyUsed).toBe(false);
 
             if (ending === "read to the end") {
                 controller.close();
                 await expect(response.text()).resolves.toBe("streamed body");
             } else if (ending === "errored") {
-                // Fill the returned stream's queue before failing the transport: cleanup must
-                // also happen while the consumer is idle, without another body read.
-                await vi.advanceTimersByTimeAsync(0);
                 const failure = new Error("Body transport failed");
                 controller.error(failure);
-                await vi.advanceTimersByTimeAsync(0);
-                listener.expectDetached();
-                await expect(response.text()).rejects.toThrow();
+                await expect(response.body!.getReader().read()).rejects.toBe(failure);
             } else {
                 await response.body!.cancel("consumer finished");
+                expect(cancel).toHaveBeenCalledWith("consumer finished");
             }
-
-            listener.expectDetached();
-            caller.abort();
-            expect(signal.aborted).toBe(false);
         },
     );
 
     it.each(["rejects", "returns a null body"] as const)(
-        "detaches caller abort when the transport %s",
+        "preserves the transport result when it %s",
         async (outcome) => {
             const caller = new AbortController();
-            const listener = observeCallerAbort(caller.signal);
             const failure = new Error("Transport failed before headers");
-            transport.mockImplementationOnce(async () => {
-                listener.expectAttached();
-                if (outcome === "rejects") {
-                    throw failure;
-                }
-                return new Response(null);
-            });
-
-            const result = request(caller.signal, requestTimeoutMs);
             if (outcome === "rejects") {
-                await expect(result).rejects.toBe(failure);
+                transport.mockRejectedValueOnce(failure);
+                await expect(request(caller.signal)).rejects.toBe(failure);
             } else {
-                expect((await result).body).toBeNull();
+                transport.mockResolvedValueOnce(new Response(null));
+                expect((await request(caller.signal)).body).toBeNull();
             }
-
-            listener.expectDetached();
-            const signal = transportSignal();
-            await vi.advanceTimersByTimeAsync(requestTimeoutMs + 1);
-            caller.abort();
-            expect(signal.aborted).toBe(false);
+            expect(transport.mock.lastCall![1]!.signal).toBe(caller.signal);
         },
     );
-
-    it("passes the caller signal unchanged when no request timeout is set", async () => {
-        const caller = new AbortController();
-        abortAwareTransport(transport);
-        const response = await request(caller.signal);
-        expect(transportSignal()).toBe(caller.signal);
-        await response.body!.cancel();
-    });
 });
 
 describe("internal fetchNative body contract", () => {
@@ -265,6 +216,12 @@ describe("internal fetchNative body contract", () => {
         }
     });
 
+    it("leaves a session cleanup request out of the tab log", async () => {
+        await fetchNative(url, { method: "DELETE", logFetch: false });
+        expect(sent().method).toBe("DELETE");
+        expect(getFetchLogs()).toHaveLength(0);
+    });
+
     it("keeps POST as its default for internal callers", async () => {
         await fetchNative(url);
         expect(sent().method).toBe("POST");
@@ -306,6 +263,52 @@ describe.each(["plain fetch", "userscript", "/proxy2"] as const)("globalFetch vi
         const headers = init.headers as Record<string, string>;
         return route === "/proxy2" ? JSON.parse(decodeURIComponent(headers["risu-header"])) : headers;
     };
+
+    it.each(["complete", "body error", "caller abort", "timeout"] as const)(
+        "keeps the timeout and caller abort active through a buffered read, then releases both on %s",
+        async (ending) => {
+            vi.useFakeTimers();
+            const caller = new AbortController();
+            const listener = observeCallerAbort(caller.signal);
+            const transport = route === "userscript" ? userScript : fetchStub;
+            const { controller } = abortAwareTransport(transport);
+            const proxy = route === "/proxy2";
+            if (proxy) {
+                // Explicit local routing takes precedence over both plain fetch and a userscript.
+                settings.providers.usePlainFetch = true;
+                vi.stubGlobal("userScriptFetch", userScript);
+            }
+            const result = globalFetch(proxy ? "http://127.0.0.1:1234/x" : url, {
+                method: "GET",
+                networkRoute: proxy ? "local_network" : "auto",
+                abortSignal: caller.signal,
+                requestTimeoutMs: 1_000,
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            listener.expectAttached();
+            const [target, options] = transport.mock.lastCall!;
+            const signal = options!.signal!;
+            expect(String(target)).toBe(proxy ? "/proxy2" : url);
+            if (proxy) expect(new Headers(options!.headers).get("risu-timeout-ms")).toBe("1000");
+
+            if (ending === "complete") {
+                controller.enqueue(new TextEncoder().encode('{"value":42}'));
+                controller.close();
+                await expect(result).resolves.toMatchObject({ ok: true, data: { value: 42 } });
+            } else {
+                if (ending === "body error") controller.error(new Error("Body transport failed"));
+                else if (ending === "caller abort") caller.abort();
+                else await vi.advanceTimersByTimeAsync(1_000);
+                expect(signal.aborted).toBe(ending === "caller abort" || ending === "timeout");
+                await expect(result).resolves.toMatchObject({ ok: false, status: 400 });
+            }
+
+            listener.expectDetached();
+            caller.abort();
+            await vi.advanceTimersByTimeAsync(1_001);
+            expect(signal.aborted).toBe(ending === "caller abort" || ending === "timeout");
+        },
+    );
 
     it.each([200, 422])("returns raw bytes for HTTP %i without serializing them in the log", async (status) => {
         const bytes = Uint8Array.from({ length: 1024 }, (_, i) => i % 256);

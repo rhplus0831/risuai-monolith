@@ -1392,169 +1392,49 @@ export class AppendableBuffer {
 }
 
 /**
- * Streaming remote call returning a `Response`; transport failures reject. Accepts an optional string, Uint8Array, or
- * ArrayBuffer body. Method defaults to POST; exact GET/HEAD discard the body, while DELETE/PATCH retain it. String bodies
- * alone run `bodyIntercepterStore` interceptors before encoding (throws are logged and the body so far kept).
- * A qualifying `networkRoute: "local_network"` (`shared/localNetwork.ts`) takes same-origin `/proxy2`; otherwise userscript
- * `userScriptFetch` when present, else direct fetch. The proxy sends encoded `risu-url` and JSON `risu-header`, outer
- * Content-Type application/json, a fresh `risu-auth` JWT when present, optional `x-risu-tk: use` (`useRisuTk`), and
- * `risu-timeout-ms` (`requestTimeoutMs`, floored to at least 1). The request body remains its encoded bytes.
- * Timeout starts after interceptors and limits the wait for response headers. The caller's `signal` keeps aborting the
- * request until the body ends, errors, or is cancelled. Logging defaults on, records a streamed-fetch placeholder before
- * dispatch, and does not consume the response. The plugin adapter's GET default and body normalization are in
- * `src/ts/plugins/apiV3/v3.svelte.ts`.
+ * Streaming remote call via userscript when available, otherwise direct fetch. Returns the original
+ * Response and passes the caller's signal through for the lifetime of its body. Transport failures
+ * reject. The method defaults to POST. GET and HEAD drop the body, DELETE and PATCH keep it.
+ * Logging defaults on and records a placeholder before dispatch without reading the response.
+ * The plugin adapter in src/ts/plugins/apiV3/v3.svelte.ts defaults to GET and normalizes bodies.
  */
 export async function fetchNative(
     url: string,
     arg: {
-        body?: string | Uint8Array | ArrayBuffer;
-        headers?: { [key: string]: string };
+        body?: string | Uint8Array<ArrayBuffer> | ArrayBuffer;
+        headers?: Record<string, string>;
         method?: string;
         signal?: AbortSignal;
-        useRisuTk?: boolean;
-        chatId?: string;
-        interceptor?: string;
         logFetch?: boolean;
-        requestTimeoutMs?: number;
-        networkRoute?: "auto" | "local_network";
     } = {},
 ): Promise<Response> {
-    const useInterceptor = !!arg?.interceptor;
-
-    arg.method = arg.method ?? "POST";
-
-    let headers = arg.headers ?? {};
-    let realBody: Uint8Array;
-
-    if (arg.method === "GET" || arg.method === "HEAD" || arg.body === undefined) {
-        realBody = undefined;
-    } else if (typeof arg.body === "string") {
-        let body: string = arg.body;
-        if (useInterceptor) {
-            for (const interceptor of bodyIntercepterStore) {
-                try {
-                    body = (await interceptor.callback(body, arg.interceptor)) || body;
-                } catch (e) {
-                    console.error(e);
-                }
-            }
+    const method = arg.method ?? "POST";
+    const headers = arg.headers ?? {};
+    let body: Uint8Array<ArrayBuffer> | undefined;
+    if (method !== "GET" && method !== "HEAD" && arg.body !== undefined) {
+        if (typeof arg.body === "string") {
+            body = new TextEncoder().encode(arg.body);
+        } else if (arg.body instanceof Uint8Array) {
+            body = arg.body;
+        } else if (arg.body instanceof ArrayBuffer) {
+            body = new Uint8Array(arg.body);
+        } else {
+            throw new Error("Invalid body type");
         }
-        realBody = new TextEncoder().encode(body);
-    } else if (arg.body instanceof Uint8Array) {
-        realBody = arg.body;
-    } else if (arg.body instanceof ArrayBuffer) {
-        realBody = new Uint8Array(arg.body);
-    } else {
-        throw new Error("Invalid body type");
     }
 
-    const useLocalNetworkRoute = arg.networkRoute === "local_network" && isLocalNetworkUrl(url);
-    const throughProxy = useLocalNetworkRoute;
-    const timeoutSignal = buildTimeoutSignal(arg.signal, arg.requestTimeoutMs);
-    const requestSignal = timeoutSignal.signal;
-    const shouldLogFetch = arg.logFetch ?? true;
-    if (shouldLogFetch) {
+    if (arg.logFetch ?? true) {
         addFetchLog({
-            body: new TextDecoder().decode(realBody),
-            headers: arg.headers,
+            body: new TextDecoder().decode(body),
+            headers,
             response: "Streamed Fetch",
             success: true,
-            url: url,
+            url,
             resType: "stream",
-            chatId: arg.chatId,
         });
     }
-    try {
-        let response: Response;
-        if (window.userScriptFetch && !throughProxy) {
-            response = await window.userScriptFetch(url, {
-                body: realBody as any,
-                headers: headers,
-                method: arg.method,
-                signal: requestSignal,
-            });
-        } else if (throughProxy) {
-            const nodeProxyAuth = await getNodeServerProxyAuth();
-
-            const r = await fetch("/proxy2", {
-                body: realBody as any,
-                headers: arg.useRisuTk
-                    ? {
-                          "risu-header": encodeURIComponent(JSON.stringify(headers)),
-                          "risu-url": encodeURIComponent(url),
-                          "Content-Type": "application/json",
-                          "x-risu-tk": "use",
-                          ...(arg.requestTimeoutMs && {
-                              "risu-timeout-ms": Math.max(1, Math.floor(arg.requestTimeoutMs)).toString(),
-                          }),
-                          ...(nodeProxyAuth ? { "risu-auth": nodeProxyAuth } : {}),
-                      }
-                    : {
-                          "risu-header": encodeURIComponent(JSON.stringify(headers)),
-                          "risu-url": encodeURIComponent(url),
-                          "Content-Type": "application/json",
-                          ...(arg.requestTimeoutMs && {
-                              "risu-timeout-ms": Math.max(1, Math.floor(arg.requestTimeoutMs)).toString(),
-                          }),
-                          ...(nodeProxyAuth ? { "risu-auth": nodeProxyAuth } : {}),
-                      },
-                method: arg.method,
-                signal: requestSignal,
-            });
-
-            response = new Response(r.body, {
-                headers: r.headers,
-                status: r.status,
-            });
-        } else {
-            response = await fetch(url, {
-                body: realBody as any,
-                headers: headers,
-                method: arg.method,
-                signal: requestSignal,
-            });
-        }
-        const detach = timeoutSignal.detach;
-        if (!detach || !response.body) {
-            detach?.();
-            return response;
-        }
-
-        const reader = response.body.getReader();
-        // Body errors can arrive while the wrapper is waiting for the consumer to read again.
-        void reader.closed.catch(detach);
-        return new Response(
-            new ReadableStream({
-                async pull(controller) {
-                    try {
-                        const { done, value } = await reader.read();
-                        if (done) {
-                            detach();
-                            controller.close();
-                        } else {
-                            controller.enqueue(value);
-                        }
-                    } catch (error) {
-                        detach();
-                        controller.error(error);
-                    }
-                },
-                async cancel(reason) {
-                    try {
-                        await reader.cancel(reason);
-                    } finally {
-                        detach();
-                    }
-                },
-            }),
-            { status: response.status, statusText: response.statusText, headers: response.headers },
-        );
-    } catch (error) {
-        timeoutSignal.detach?.();
-        throw error;
-    } finally {
-        timeoutSignal.clearTimer();
-    }
+    const init = { body, headers, method, signal: arg.signal };
+    return window.userScriptFetch ? window.userScriptFetch(url, init) : fetch(url, init);
 }
 
 /**
