@@ -28,6 +28,7 @@
     let contents = $state.raw<StructuredMemoryContentsAnswer | null>(null);
     let events = $state.raw<StructuredMemoryRelationshipEvent[] | null>(null);
     let standings = $state.raw<StructuredMemoryRelationshipStanding[] | null>(null);
+    let loading = $state(true);
     let failure = $state<string | null>(null);
     let retry = $state(0);
     const pageMeta = $derived(new Map(contents?.pages.map(({ id, title, type }) => [id, { title, type }])));
@@ -40,9 +41,8 @@
         const controller = new AbortController();
         untrack(() => {
             const publish = beginContentsRead?.(ref);
-            contents = null;
-            events = null;
-            standings = null;
+            // The panel keys this tab by chat identity. Keep its graph mounted during a reread.
+            loading = true;
             failure = null;
             void Promise.all([
                 readStructuredMemoryContents(ref, controller.signal),
@@ -50,11 +50,15 @@
                 readStructuredMemoryRelationshipStandings(ref, controller.signal),
             ]).then(([metadata, relationships, currentStandings]) => {
                 if (controller.signal.aborted || ref.chaId !== chatRef.chaId || ref.chatId !== chatRef.chatId) return;
+                loading = false;
                 if (metadata.outcome === "ok") {
                     contents = metadata.value;
                     if (publish) publish(metadata.value);
                     else onContents?.(metadata.value, ref);
-                } else failure = memoryReadFailureText(metadata);
+                } else {
+                    contents = null;
+                    failure = memoryReadFailureText(metadata);
+                }
                 if (currentStandings.outcome === "ok") standings = currentStandings.value.standings;
                 else {
                     standings = [];
@@ -71,7 +75,7 @@
     });
 </script>
 
-<div class="flex min-w-0 flex-col gap-3" data-memory-relationships>
+<div class="flex min-w-0 flex-col gap-3" data-memory-relationships aria-busy={loading}>
     {#if failure}
         <div class="flex flex-wrap items-center gap-2 text-sm">
             <p role="alert" class="text-textcolor2">{failure}</p>

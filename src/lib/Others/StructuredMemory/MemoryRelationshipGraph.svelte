@@ -45,7 +45,6 @@
     let allLabels = $state(false);
     let largeFont = $state(false);
     let query = $state("");
-    let layout = $state(0);
     let graph = $state.raw<RelationshipGraph>({
         nodes: [],
         nodeMap: new Map(),
@@ -135,17 +134,29 @@
     function fit() {
         view = fitGraphView(graph, width, height);
     }
-    $effect(() => {
+    function rebuild(rearrange = false) {
         const next = buildRelationshipGraph(events, resolveMeta, { onlyCharacters, mutualOnly, minShifts, standings });
-        layout;
         untrack(() => {
+            // New labels and history can arrive without changing the connections a person arranged.
+            const keepLayout =
+                !rearrange &&
+                next.pairs.length === graph.pairs.length &&
+                next.pairs.every(({ key }, index) => key === graph.pairs[index].key);
+            if (keepLayout) {
+                for (const node of next.nodes) {
+                    const prior = graph.nodeMap.get(node.id)!;
+                    node.x = prior.x;
+                    node.y = prior.y;
+                }
+            }
             graph = next;
             if (selectedPair && !next.pairs.some(({ key }) => key === selectedPair)) selectedPair = null;
             hoveredNode = null;
             hoveredPair = null;
-            fit();
+            if (!keepLayout) fit();
         });
-    });
+    }
+    $effect(() => rebuild());
     $effect(() => {
         selectedNode = focusId ?? null;
         selectedPair = null;
@@ -331,7 +342,7 @@
         <button type="button" class={control} aria-label={text.zoomIn} onclick={() => zoom(1.25)}>+</button>
         <button type="button" class={control} aria-label={text.zoomOut} onclick={() => zoom(0.8)}>−</button>
         <button type="button" class={control} onclick={fit}>{text.fit}</button>
-        <button type="button" class={control} onclick={() => (layout += 1)}>{text.rearrange}</button>
+        <button type="button" class={control} onclick={() => rebuild(true)}>{text.rearrange}</button>
     </div>
 </div>
 <p id={`${uid}-help`} class="text-xs text-textcolor2">{text.graphHelp}</p>

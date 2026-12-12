@@ -2,6 +2,9 @@
 import { flushSync } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { language } from "src/lang";
+import { beginLocalSend } from "src/ts/process/localSends";
+import { requestMemoryPanelTarget } from "src/ts/process/structuredMemory.svelte";
+import { selectChat } from "src/ts/storage/chatStore.svelte";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import { STRUCTURED_MEMORY_MODAL_WIDTH } from "../../../../shared/database.ts";
 import type {
@@ -11,10 +14,13 @@ import type {
 import {
     chooseTab,
     click,
+    deferred,
     open,
     query,
     ref,
+    releases,
     revision,
+    serveResponseAt,
     settle,
     setupStructuredMemoryPanel,
     target,
@@ -198,6 +204,7 @@ function seedRichRelationships(standings: StructuredMemoryRelationshipStanding[]
         }
         return baseFetch(url, init, options);
     });
+    return { pages, relEvents };
 }
 
 it("applies and clamps structuredMemoryModalWidth from display settings onto the panel dialog", async () => {
@@ -279,6 +286,79 @@ function chooseOptionIndex(select: HTMLSelectElement, index: number) {
     flushSync();
     spy.mockRestore();
 }
+
+it("keeps the relationship search, filters and chosen node while a reply refreshes the same chat", async () => {
+    const { pages } = seedRichRelationships();
+    requestMemoryPanelTarget(ref, { tab: "relationships", id: "alice" });
+    await open();
+    expect(query('[data-memory-relationship-node-inspector="alice"]')).not.toBeNull();
+    const filters = "[data-memory-relationships-filters]";
+    click(`${filters} input[type="checkbox"]`);
+    const search = query(`${filters} input[type="search"]`) as HTMLInputElement;
+    search.value = "kael";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    query('[data-relationship-node="kael"]')!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    flushSync();
+    expect(query('[data-memory-relationship-node-inspector="kael"]')).not.toBeNull();
+
+    const release = beginLocalSend(ref)!;
+    releases.push(release);
+    flushSync();
+    const fetch = io.authFetch.getMockImplementation()!;
+    const pending = deferred<Response>();
+    serveResponseAt("/api/memory/structured/c/k/relationship-standings", () => pending.promise);
+    pages.find((page) => page.id === "kael")!.title = "Kael II";
+    release();
+    await settle();
+    expect(query("[data-memory-relationships]")?.getAttribute("aria-busy")).toBe("true");
+    expect(query(`${filters} input[type="search"]`)).toBe(search);
+    pending.resolve(Response.json({ revision: revision(1), standings: [], next: null }));
+    await settle();
+    expect(query("[data-memory-relationships]")?.getAttribute("aria-busy")).toBe("false");
+    expect(query('[data-memory-relationship-node-inspector="kael"]')?.textContent).toContain("Kael II");
+    expect((query(`${filters} input[type="search"]`) as HTMLInputElement).value).toBe("kael");
+    expect(query('[data-relationship-node="guild"]')).toBeNull();
+
+    // Use the same graph data in another chat so identical IDs cannot hide a leaked selection.
+    io.authFetch.mockImplementation((url, init, options) => fetch(url.replace("/c/other", "/c/k"), init, options));
+    selectChat("c", "other");
+    await settle();
+    expect((query(`${filters} input[type="search"]`) as HTMLInputElement).value).toBe("");
+    expect(query("[data-memory-relationship-node-inspector]")).toBeNull();
+    expect(query('[data-relationship-node="guild"]')).not.toBeNull();
+});
+
+it("keeps zoom and a selected pair across fresh relationship data until its connection disappears", async () => {
+    const { relEvents } = seedRichRelationships();
+    await open();
+    await chooseTab("relationships");
+    const transform = () => query('[data-relationship-node="kael"]')!.getAttribute("transform");
+    const initial = transform();
+    click(`button[aria-label="${language.structuredMemory.relationships.zoomIn}"]`);
+    const zoomed = transform();
+    expect(zoomed).not.toBe(initial);
+    const edge = query('[data-relationship-edge][aria-label^="Kael → Alice"]')!;
+    edge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    flushSync();
+    expect(query("[data-memory-relationship-pair-inspector]")).not.toBeNull();
+    relEvents[0].shifts[1].direction = "trusted";
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-relationship-pair-inspector]")?.textContent).toContain("trusted");
+    expect(transform()).toBe(zoomed);
+    const rearrange = [...query("[data-memory-relationships]")!.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === language.structuredMemory.relationships.rearrange,
+    );
+    rearrange!.click();
+    flushSync();
+    expect(transform()).toBe(initial);
+    relEvents.length = 0;
+    click("[data-memory-panel-refresh]");
+    await settle();
+    expect(query("[data-memory-relationship-pair-inspector]")).toBeNull();
+});
 
 it("renders RelationshipsTab with constant screen-space fonts on zoom, filters, inspectors, and XSS-safe plain text", async () => {
     seedRichRelationships();

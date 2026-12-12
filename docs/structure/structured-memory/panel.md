@@ -141,13 +141,15 @@ precede show-all. `MemoryOneHop.svelte` offers a responsive neighborhood view wi
 stacked clusters on mobile. Both link event history to Timeline and missing pages stay unlinked.
 
 `RelationshipsTab.svelte` reads contents, `/relationships`, and `/relationship-standings`, aborting superseded reads and
-accepting only current chat replies. `MemoryRelationshipGraph.svelte` provides filters (including minimum event shifts,
-which leaves current-standing-only pairs behind when set above 0), node dragging, pan/zoom and separated node/pair
-inspectors (Current standing vs Relationship shifts, plus unlinked name-only entries in the node inspector).
-`relationshipGraph.ts` owns shared grouping, filtering, sorting, `standingsForPage` and deterministic force layout. SVG
-projection uses screen pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions
-take separate curved paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer
-selection remembers the down target through pointer capture. Page targets can preselect a node.
+accepting only current chat replies. The panel keys the tab by chat identity. Refresh keeps the graph mounted so search,
+filters and valid selections survive. If the visible pairs stay the same, refresh also preserves node positions, pan and
+zoom. `MemoryRelationshipGraph.svelte` provides filters (including minimum event shifts, which leaves
+current-standing-only pairs behind when set above 0), node dragging, pan/zoom and separated node/pair inspectors
+(Current standing vs Relationship shifts, plus unlinked name-only entries in the node inspector). `relationshipGraph.ts`
+owns shared grouping, filtering, sorting, `standingsForPage` and deterministic force layout. SVG projection uses screen
+pixels so font sizes and rounded direction pills remain constant during zoom; mutual directions take separate curved
+paths, and standing-only page pairs render as dashed edges without inflating shift counts. Pointer selection remembers
+the down target through pointer capture. Page targets can preselect a node.
 
 `MemoryEntryList.svelte` renders each typed page's entry slots (`allowedEntrySlots`), hiding empty slots in Read while
 keeping them in Manage. Manage supports item edits, optional page/thread links, locks, evidence keeps, preservation,
