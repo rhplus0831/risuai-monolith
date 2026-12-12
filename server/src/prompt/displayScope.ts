@@ -66,6 +66,8 @@ export type DisplayScopeEntry = {
 };
 type Entry<T> = DisplayScopeEntry & { readonly value: T };
 type CacheBounds = { maxEntries: number; maxBytes: number };
+/** Revisions by `<kind>/<id>` from the display load, used for transform cache keys. */
+type DisplayScope = JobScope & { revisions: ReadonlyMap<string, string> };
 
 /** Fixed-size content identities and admission bits, shared by loaded and zero-load cache probes. */
 export type DisplayScopedKeyInputs = {
@@ -331,7 +333,7 @@ export function createDisplayScopeLoader(
 
     /** Hash stored members in property order. Occurrence, not id, distinguishes duplicate modules. */
     const keyInputsOf = (
-        scope: JobScope,
+        scope: DisplayScope,
         context: ScopedContext,
         epoch: string,
         chat: Chat,
@@ -342,7 +344,7 @@ export function createDisplayScopeLoader(
             const index = records.indexOf(record);
             // Persona-embedded modules are not members of the stored module catalog.
             if (index === -1) return digest(record);
-            const key = JSON.stringify([epoch, kind, revisions!.get(`${kind}/${SINGLETON_RESOURCE_ID}`), index]);
+            const key = JSON.stringify([epoch, kind, revisions.get(`${kind}/${SINGLETON_RESOURCE_ID}`), index]);
             const previous = memberDigests.get(key);
             if (previous !== undefined) return previous;
             const value = digest(record);
@@ -452,7 +454,7 @@ export function createDisplayScopeLoader(
         context: GenerationContext,
         options: { characters?: (chat: Chat, owner: character | groupChat) => Iterable<string> } = {},
     ): {
-        scope: JobScope;
+        scope: DisplayScope;
         entries: readonly DisplayScopeEntry[];
         identities: ReadonlyMap<string, string>;
         keyInputs: DisplayScopedKeyInputs;
@@ -601,7 +603,7 @@ export function createDisplayScopeLoader(
             globalVariableMemo = { key: globalKey, value: globals, inputs: new WeakMap() };
         }
 
-        const scope: JobScope = {
+        const scope: DisplayScope = {
             db: db as unknown as Database,
             characterId: context.characterId,
             chatId: context.chatId,

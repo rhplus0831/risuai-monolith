@@ -633,7 +633,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
      */
     const baseKey = (
         request: TransformRequest,
-        revisions: ReadonlyMap<string, string> | undefined,
+        revisions: ReadonlyMap<string, string>,
         keyInputs: DisplayScopedKeyInputs,
         identities: ReadonlyMap<string, string>,
         characterId: string,
@@ -642,7 +642,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
         chat: Chat,
     ): unknown[] => {
         const included: [string, string][] = [];
-        for (const [name, revision] of revisions ?? []) {
+        for (const [name, revision] of revisions) {
             const slash = name.indexOf("/");
             const kind = name.slice(0, slash);
             if (
@@ -959,7 +959,7 @@ export function createTransformService(runnerDeps: GenerationRunnerDeps) {
             // The loader owns immutable raw maps. Target writes replace only their own overlay.
             const inputs = displayScopes.readInputs(
                 life.epoch,
-                scope.revisions!,
+                scope.revisions,
                 chat,
                 scope.chatRevision,
                 context.client,

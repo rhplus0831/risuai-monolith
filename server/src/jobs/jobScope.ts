@@ -116,19 +116,13 @@ export type JobScope = {
     effectivePersona: RisuPersona;
     request: LoadedRequestDb;
     /**
-     * The revision of every record the load read, by `<kind>/<id>` (the chat's is `chatRevision`),
-     * from the same synchronous read as the data: the script transform's cache key. A pinned chat's
-     * snapshot record is not listed here: its revision is `characterVersion.revision`.
-     */
-    revisions?: ReadonlyMap<string, string>;
-    /**
      * The character version snapshot whose card the owner in `db.characters` carries (`current`), with
      * the revision of the snapshot record read; null while the owner is the stored record alone. One
      * holder object per load: the scopes derived from it (`scopeWithPreset`) share the projection's
      * characters, so they share what a refresh through any of them recorded here.
      */
     characterVersion?: { current: { id: string; revision: string } | null };
-    /** Live character revisions, separate from the load's transform cache key; null means gone. */
+    /** Live character revisions for refreshes. A null revision means the character is gone. */
     characterRevisions?: Map<string, string | null>;
     /**
      * The characters kind, set by the load: the projection holds only the chat's characters, so a
@@ -208,8 +202,7 @@ export function jobScopeKinds(
 
 /**
  * The characters a job reads besides its chat's owner: the speaker the job names (`speakerChaId`)
- * and the stored message speakers (`saying`). No job reads another one. The display
- * scope (`displayScope.ts`) reads the same set, so its keys and memos match a job's reads.
+ * and the stored message speakers (`saying`). Display also loads the requested target sources.
  */
 function chatCharacters(chat: Chat, context: GenerationContext): string[] {
     const ids: string[] = [];
@@ -291,9 +284,8 @@ const MEMORY_PANEL_COLLECTIONS = [
  * chat, prompt or model preset, or persona fails the job (`GenerationRunnerError` 404), never a
  * redirect to another record.
  *
- * Of the characters, only the chat's owner and those `chatCharacters` names are read, plus the ids
- * `characters` returns for the chat and the owner's record (a transform's target sources); a
- * character read later (`refreshCharacter`) joins the projection then. The owner is projected as the
+ * Only the chat's owner and the speakers named by `chatCharacters` are read. A character read
+ * later (`refreshCharacter`) joins the projection then. The owner is projected as the
  * chat's effective character; a chat pinned to a snapshot that is gone fails the load
  * (`CharacterVersionGoneError` 409) after the checks above.
  * `memoryPanel` uses the caller's metadata and only the collections required for read-only checks
@@ -305,7 +297,6 @@ export function loadJobScope(
     context: GenerationContext,
     options: {
         binding?: ChatBindingMode;
-        characters?: (chat: Chat, owner: character | groupChat) => Iterable<string>;
         /** A `chatMeta` read in this synchronous operation, with an empty message list. */
         memoryPanel?: ChatRecord;
         /** Detached lists from a binding lookup in the same operation, consumed once like admission. */
@@ -345,7 +336,7 @@ export function loadJobScope(
         (ids) => store.readRefs(ids.map((id) => ({ kind: charactersKind, id }))).items,
         context,
         chatRecord.data,
-        options.characters,
+        undefined,
         (record) => characterRevisions.set(record.id, record.revision),
         cached.get(RESOURCE_KIND.characters),
     );
@@ -451,20 +442,12 @@ export function loadJobScope(
         { selectedCharacterName: `${owner.name}`, speakerName: speaker ? `${speaker.name}` : null },
     );
 
-    const revisions = new Map<string, string>();
-    for (const [kindName, records] of Object.entries(read.kinds)) {
-        for (const record of records) {
-            revisions.set(`${kindName}/${record.id}`, record.revision);
-        }
-    }
-
     return {
         db: db as unknown as Database,
         characterId: context.characterId,
         chatId: context.chatId,
         chatRevision: chatRecord.revision,
         chatSourceGeneration: chatRecord.sourceGeneration,
-        revisions,
         characterVersion,
         characterRevisions,
         charactersKind,

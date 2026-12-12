@@ -336,7 +336,7 @@ Rules: the comments of `participantJob`, `attach`, `switchOwner`, `takeover`, `a
 ## State
 
 - `JobScope` in `server/src/jobs/jobScope.ts` owns the frozen configuration and live overlay contract shared by the
-  prompt runner, CBS, and Lua bindings.
+  prompt runner, CBS, and Lua bindings. Only display loads extra target sources and tracks revisions for transform keys.
 
 ### Job receipts
 

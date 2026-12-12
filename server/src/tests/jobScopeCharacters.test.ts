@@ -9,12 +9,13 @@ import type { GenerationContext } from "../../../shared/jobs.ts";
 import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
 import { createResourceStore } from "../data/resourceStore.ts";
 import { readChatBindingState } from "../jobs/chatBinding.ts";
+import { createDisplayScopeLoader } from "../prompt/displayScope.ts";
 import { jobMemoryBlockingReason } from "../prompt/runner.ts";
 import { loadJobScope, refreshChat, resolveScopeMemoryModel } from "../jobs/jobScope.ts";
 
 // `loadJobScope` (`server/src/jobs/jobScope.ts`) reads the chat's characters, not every one: the
-// owner, the speaker the job names, every message's speaker, and a caller's
-// extras; `refreshChat` reads the speakers a chat gained since. Invalid and missing ids are skipped.
+// owner, the speaker the job names and every message's speaker. Only display adds target sources.
+// `refreshChat` reads the speakers a chat gained since. Invalid and missing ids are skipped.
 
 function harness() {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-job-scope-characters-"));
@@ -111,16 +112,21 @@ it("reuses the binding records of a synchronous lookup and reloads any changed l
 });
 
 describe("the characters of a job's scope", () => {
-    it("reads the archived owner, the named speaker, the chat's speakers, and the extras", () => {
+    it("reads the archived owner and speakers, with extra sources only for display", () => {
         const h = (current = harness());
         const readKinds = vi.spyOn(h.store, "readKinds");
-        const scope = loadJobScope(h.store, h.kinds, h.context, { characters: () => ["extra", "not an id!"] });
+        const job = loadJobScope(h.store, h.kinds, h.context);
+        expect(ids(job)).toEqual(["earlier", "g", "named"]);
+        expect([...job.characterRevisions!.keys()].sort()).toEqual(ids(job));
 
+        const { scope } = createDisplayScopeLoader(h.store, h.kinds).load(h.context, {
+            characters: () => ["extra", "not an id!"],
+        });
         expect(ids(scope)).toEqual(["earlier", "extra", "g", "named"]);
         for (const [kindList] of readKinds.mock.calls) {
             expect(kindList.map((kind) => kind.name)).not.toContain("characters");
         }
-        const characterRevisions = [...scope.revisions!.keys()].filter((key) => key.startsWith("characters/")).sort();
+        const characterRevisions = [...scope.revisions.keys()].filter((key) => key.startsWith("characters/")).sort();
         expect(characterRevisions).toEqual([
             "characters/earlier",
             "characters/extra",
