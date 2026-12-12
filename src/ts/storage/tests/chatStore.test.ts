@@ -390,6 +390,26 @@ describe("chat membership", () => {
         server.close();
     });
 
+    it("uses indexed membership for entries, open bindings and remote collections", async () => {
+        const { chat, server, commit, selection } = await boot();
+        const { activePreset } = await import("../settingsViews.svelte");
+        const ids = Array.from({ length: 12 }, (_, i) => `indexed-${i}`);
+        for (const id of ids) chat.createChat("c", { id, name: id, message: [], localLore: [], note: "" });
+        commit();
+        selection.selectCharacter("c");
+        chat.selectChat("c", ids.at(-1)!);
+        const [list] = server.store.readRefs([], { chatSummaryCollections: ["c"] }).chatSummaryCollections!;
+        const scans = vi.spyOn(Array.prototype, "includes");
+        const names = ids.map((chatId) => chat.chatEntry({ chaId: "c", chatId })?.name);
+        void activePreset.id;
+        const applied = chat.applyRemoteCollection(list);
+        const count = scans.mock.calls.filter(([id]) => typeof id === "string" && id.startsWith("indexed-")).length;
+        scans.mockRestore();
+        expect(applied).toBe(true);
+        expect(names).toEqual(ids);
+        expect(count).toBe(0);
+    });
+
     it("updates reactive refresh readers after a same-length membership replacement", async () => {
         const { chat, server, ref } = await boot();
         const { createProbe } = await import("./reactiveProbe.svelte");

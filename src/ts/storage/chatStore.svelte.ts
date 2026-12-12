@@ -1594,7 +1594,7 @@ function metaOf(
 /** A member as an entry (loaded or summary), or undefined when it is not a member. */
 function entryAt(chaId: string, id: string): ChatEntry | undefined {
     const holding = holdingAt(chaId);
-    if (!holding?.ids.includes(id)) {
+    if (!holding || !isMember({ chaId, chatId: id })) {
         return undefined;
     }
     const chat = holding.chats[slot(id)];
@@ -1976,7 +1976,7 @@ export function activeChatCount(chaId: string): number {
 /** A member's list entry, loaded or not, or undefined when it is not a member (reactive like `chatList`). */
 export function chatEntry(ref: ChatRef): ChatListEntry | undefined {
     const holding = holdingAt(ref.chaId);
-    return holding?.ids.includes(ref.chatId) ? listEntry(holding, ref.chatId) : undefined;
+    return holding && isMember(ref) ? listEntry(holding, ref.chatId) : undefined;
 }
 
 /**
@@ -4507,9 +4507,10 @@ export function selectChat(chaId: string, idOrIndex: string | number, characterI
  * selected character's new selected chat is loaded when it is not.
  */
 function syncSelection(chaId: string) {
-    const ids = activeIds(chaId);
     const id = untrack(() => chosen[slot(chaId)]);
-    if (ids.length > 0 && (id === undefined || !ids.includes(id))) {
+    if (id !== undefined && isActiveChat({ chaId, chatId: id })) return;
+    const ids = activeIds(chaId);
+    if (ids.length > 0) {
         choose(chaId, ids[0]);
         if (untrack(() => selection.characterId) === chaId) {
             loadSelectedChat();
@@ -10626,7 +10627,7 @@ export function noteMirrorReplaced() {
 setOpenChatBindingSource(() => {
     const ref = currentChatRef();
     const holding = ref ? holdingAt(ref.chaId) : undefined;
-    if (!ref || !holding?.ids.includes(ref.chatId)) {
+    if (!ref || !holding || !isMember(ref)) {
         return undefined;
     }
     return readChatBindingIds(holding.chats[slot(ref.chatId)] ?? holding.summaries[slot(ref.chatId)] ?? {});
