@@ -3,15 +3,16 @@ import type { StructuredMemorySettings } from "./structuredMemory.ts";
 
 /**
  * Long-term memory shapes persisted on chats (`hypaV2Data`, `hypaV3Data`) and in settings, shared by
- * the server's algorithms (`server/src/prompt/memory/`), the tab's HypaV3 copy and modal
+ * the server's algorithms (`server/src/prompt/memory/`), the tab's HypaV3 summarizer and modal
  * (`src/ts/process/memory/hypav3.ts`, `src/lib/Others/HypaV3Modal.svelte`), and the settings pages.
  *
- * - Two shapes per value: the runtime one (`HypaV2Data`, `HypaV3Data`, `Summary`) holds each
- *   summary's message ids as a `Set`; the stored one (`SerializableHypaV2Data`,
- *   `SerializableHypaV3Data`, `SerializableSummary`) holds them as a list. A `Set` is never persisted
- *   (JSON makes it `{}`): the algorithm modules convert at their edges (`toHypaV3Data` and
- *   `toSerializableHypaV3Data` in both HypaV3 copies; `toHypaV2Data`, `toSerializableHypaV2Data`, and
- *   the old `targetId` shape's `convertOldToNewHypaV2Data` in `server/src/prompt/memory/hypav2.ts`).
+ * - Runtime values (`HypaV2Data`, `HypaV3Data`, `Summary`) hold message ids in a `Set`. Stored values
+ *   (`SerializableHypaV2Data`, `SerializableHypaV3Data`, `SerializableSummary`) hold lists because JSON
+ *   serializes a `Set` as `{}`. The server (`server/src/prompt/memory/hypav3.ts`) and the test oracle
+ *   (`src/ts/process/memory/tests/hypav3Oracle.ts`) convert with `toHypaV3Data` and
+ *   `toSerializableHypaV3Data`. The modal edits the list form. `server/src/prompt/memory/hypav2.ts`
+ *   owns `toHypaV2Data`, `toSerializableHypaV2Data` and the old `targetId` conversion
+ *   (`convertOldToNewHypaV2Data`).
  * - Message ids are `Message.chatId` values (`null` for the greeting); rewriting them orphans the
  *   summaries that name them.
  * - The Voyage model tables (`VOYAGE_CONTEXT_MODELS`, `VOYAGE_EMBEDDING_MODELS`, by `hypaModel`
