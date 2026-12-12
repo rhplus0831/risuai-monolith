@@ -4,14 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createVectorCache, MAX_ENTRY_BYTES, type VectorCache, vectorCacheKey } from "../data/vectorCache.ts";
+import { MAX_ENTRY_BYTES, type VectorCache, vectorCacheKey } from "../data/vectorCache.ts";
+import { openTestVectorCache } from "./vectorCacheHarness.ts";
 
 // The server's embedding vector cache (`server/src/data/vectorCache.ts`), the replacement of the
 // browser's `hypaVector` LocalForage store. The rows: a local model's `Float32Array` back as one
 // from its own bytes (a subview's bytes only, an independent copy), an API vector's float64 numbers
 // kept exactly (`1 + 2^-40` would not survive float32), an overwrite accounted once, an oversize or
 // empty vector skipped, the trim by `used_at` down to 90% of the bound, a hit touching `used_at`
-// only after a minute. The lifecycle: a write of an earlier generation dropped after `clear` or
+// only after a minute. The lifecycle: a write of an earlier generation dropped after an epoch change or
 // `close`, a closed cache serving nothing, the rows kept across a reopen under the same epoch and
 // removed under another one, an emptying that fails (the file locked) serving and storing nothing
 // until the retry succeeds (at most once a second), a failed epoch read handled the same way, a
@@ -25,8 +26,8 @@ function tempFile(): string {
     dirs.push(dir);
     return path.join(dir, "vectors.sqlite");
 }
-function open(options: Omit<Parameters<typeof createVectorCache>[0], "file"> & { file?: string } = {}) {
-    const cache = createVectorCache({ file: options.file ?? tempFile(), ...options });
+function open(options: Omit<Parameters<typeof openTestVectorCache>[0], "file"> & { file?: string } = {}) {
+    const cache = openTestVectorCache({ file: options.file ?? tempFile(), ...options });
     caches.push(cache);
     return cache;
 }
@@ -58,7 +59,7 @@ describe("the rows", () => {
                 cache.set(`seed-${index}`, new Float32Array([index]), cache.generation());
                 now++;
             }
-            const seeded = cache.stats();
+            const seeded = cache.storedStats();
             expect(seeded).toEqual({ rows: seedRows, bytes: maxBytes - rowBytes });
             now += 61_000;
             expect(cache.get("seed-0")).toEqual(new Float32Array([0]));
@@ -66,10 +67,10 @@ describe("the rows", () => {
             const rowsToRemove = Math.ceil((seeded.bytes + incoming.byteLength - maxBytes * 0.9) / rowBytes);
             const setsToTarget = Math.ceil(rowsToRemove / budget);
             for (let index = 0; index < setsToTarget; index++) {
-                const before = cache.stats();
+                const before = cache.storedStats();
                 now++;
                 cache.set("incoming", incoming, cache.generation());
-                const after = cache.stats();
+                const after = cache.storedStats();
                 expect(cache.get("incoming")).toEqual(incoming);
                 expect(before.rows + (index === 0 ? 1 : 0) - after.rows).toBeLessThanOrEqual(budget);
                 expect(after.bytes).toBeLessThanOrEqual(maxBytes);
@@ -81,7 +82,7 @@ describe("the rows", () => {
                     expect(cache.get(`seed-${budget + 1}`)).not.toBeNull();
                 }
             }
-            expect(cache.stats().bytes).toBeLessThanOrEqual(maxBytes * 0.9);
+            expect(cache.storedStats().bytes).toBeLessThanOrEqual(maxBytes * 0.9);
         },
     );
 
@@ -90,12 +91,12 @@ describe("the rows", () => {
         for (let index = 0; index < 24; index++) {
             cache.set(`seed-${index}`, new Float32Array([index]), cache.generation());
         }
-        const before = cache.stats();
+        const before = cache.storedStats();
         expect(before.bytes).toBe(96);
         cache.set("too-large-for-this-set", new Float32Array(10), cache.generation());
         expect(cache.get("too-large-for-this-set")).toBeNull();
-        expect(before.rows - cache.stats().rows).toBeLessThanOrEqual(2);
-        expect(cache.stats()).toEqual({ rows: 22, bytes: 88 });
+        expect(before.rows - cache.storedStats().rows).toBeLessThanOrEqual(2);
+        expect(cache.storedStats()).toEqual({ rows: 22, bytes: 88 });
     });
 
     it("rolls back eviction with a failed insert and accounts the next write from the unchanged file", () => {
@@ -110,14 +111,14 @@ describe("the rows", () => {
             other.exec(
                 "CREATE TRIGGER refuse_insert BEFORE INSERT ON vectors BEGIN SELECT RAISE(ABORT, 'write failed'); END",
             );
-            const before = cache.stats();
+            const before = cache.storedStats();
             cache.set("incoming", new Float32Array([1, 2]), cache.generation());
-            expect(cache.stats()).toEqual(before);
+            expect(cache.storedStats()).toEqual(before);
             expect(cache.get("seed-0")).toEqual(new Float32Array([0]));
             expect(cache.get("incoming")).toBeNull();
             other.exec("DROP TRIGGER refuse_insert");
             cache.set("incoming", new Float32Array([1, 2]), cache.generation());
-            expect(cache.stats()).toEqual({ rows: 22, bytes: 92 });
+            expect(cache.storedStats()).toEqual({ rows: 22, bytes: 92 });
             expect(cache.get("incoming")).toEqual(new Float32Array([1, 2]));
         } finally {
             other.close();
@@ -133,7 +134,7 @@ describe("the rows", () => {
         }
         seed.close();
         const cache = open({ file, maxBytes: 100, trimRowsPerSet: 2, now: () => now });
-        expect(cache.stats()).toEqual({ rows: 11, bytes: 88 });
+        expect(cache.storedStats()).toEqual({ rows: 11, bytes: 88 });
         expect(cache.get("seed-8")).toBeNull();
         expect(cache.get("seed-9")).toEqual([9]);
         expect(cache.get("seed-19")).toEqual([19]);
@@ -151,7 +152,7 @@ describe("the rows", () => {
         expect(Array.from(first as Float32Array)).toEqual([1.25, 2.5]);
         (first as Float32Array)[0] = 77;
         expect(Array.from(cache.get("a|MiniLM") as Float32Array)).toEqual([1.25, 2.5]);
-        expect(cache.stats()).toEqual({ bytes: 8, rows: 1 });
+        expect(cache.storedStats()).toEqual({ bytes: 8, rows: 1 });
     });
 
     it("keeps an API vector's float64 numbers exactly and answers a plain array", () => {
@@ -164,7 +165,7 @@ describe("the rows", () => {
         expect((stored as number[])[0] === precise).toBe(true);
         // What float32 storage would have done to it.
         expect(new Float32Array([precise])[0] === precise).toBe(false);
-        expect(cache.stats()).toEqual({ bytes: 16, rows: 1 });
+        expect(cache.storedStats()).toEqual({ bytes: 16, rows: 1 });
     });
 
     it("reads API vectors directly from SQLite blobs and reuses the decoded numbers", () => {
@@ -200,17 +201,17 @@ describe("the rows", () => {
         const cache = open();
         cache.set("k", [1, 2], cache.generation());
         cache.set("k", [1, 2, 3, 4], cache.generation());
-        expect(cache.stats()).toEqual({ bytes: 32, rows: 1 });
+        expect(cache.storedStats()).toEqual({ bytes: 32, rows: 1 });
         expect(cache.get("k")).toEqual([1, 2, 3, 4]);
         cache.set("empty", new Float32Array(0), cache.generation());
         cache.set("huge", new Float32Array(MAX_ENTRY_BYTES / 4 + 1), cache.generation());
         expect(cache.get("empty")).toBeNull();
         expect(cache.get("huge")).toBeNull();
         expect(cache.get("never")).toBeNull();
-        expect(cache.stats()).toEqual({ bytes: 32, rows: 1 });
+        expect(cache.storedStats()).toEqual({ bytes: 32, rows: 1 });
         // Exactly the limit is stored.
         cache.set("limit", new Float32Array(MAX_ENTRY_BYTES / 4), cache.generation());
-        expect(cache.stats()).toEqual({ bytes: 32 + MAX_ENTRY_BYTES, rows: 2 });
+        expect(cache.storedStats()).toEqual({ bytes: 32 + MAX_ENTRY_BYTES, rows: 2 });
     });
 
     it("counts the oldest row's bytes once when a larger replacement triggers eviction", () => {
@@ -226,7 +227,7 @@ describe("the rows", () => {
         expect(cache.get("oldest")).toEqual(replacement);
         expect(cache.get("middle")).toBeNull();
         expect(cache.get("newest")).toEqual([1, 2, 3]);
-        expect(cache.stats()).toEqual({ bytes: 64, rows: 2 });
+        expect(cache.storedStats()).toEqual({ bytes: 64, rows: 2 });
     });
 
     it("trims the rows used longest ago down to 90% of the bound, a hit moving a row's used_at only after a minute", () => {
@@ -237,7 +238,7 @@ describe("the rows", () => {
             cache.set(key, [1, 2], cache.generation());
             now += 1000;
         }
-        expect(cache.stats()).toEqual({ bytes: 80, rows: 5 });
+        expect(cache.storedStats()).toEqual({ bytes: 80, rows: 5 });
         // A hit within a minute of the write does not move `a`; one later than that does.
         cache.get("a");
         now += 61_000;
@@ -246,7 +247,7 @@ describe("the rows", () => {
         // The sixth row (96 bytes) is within the bound; the seventh (112) passes it: the oldest by
         // `used_at` (b, then c) go until 90 is reached (80).
         cache.set("f", [1, 2], cache.generation());
-        expect(cache.stats()).toEqual({ bytes: 96, rows: 6 });
+        expect(cache.storedStats()).toEqual({ bytes: 96, rows: 6 });
         now += 1000;
         cache.set("g", [1, 2], cache.generation());
         expect(cache.get("b")).toBeNull();
@@ -256,7 +257,7 @@ describe("the rows", () => {
         expect(cache.get("e")).toEqual([1, 2]);
         expect(cache.get("f")).toEqual([1, 2]);
         expect(cache.get("g")).toEqual([1, 2]);
-        expect(cache.stats()).toEqual({ bytes: 80, rows: 5 });
+        expect(cache.storedStats()).toEqual({ bytes: 80, rows: 5 });
     });
 
     it("checks membership in input order without decoding or touching vectors", () => {
@@ -271,7 +272,7 @@ describe("the rows", () => {
         try {
             expect(cache.hasMany(keys)).toEqual([true, false, true, true]);
             expect(db.prepare("SELECT MIN(used_at) AS oldest FROM vectors").get()).toEqual({ oldest: 0 });
-            cache.clear();
+            cache.sync("restored");
             expect(cache.hasMany(keys)).toEqual([false, false, false, false]);
         } finally {
             db.close();
@@ -336,17 +337,17 @@ describe("the rows", () => {
         cache.set("\ud801|custom", [2], cache.generation());
         expect(cache.get("\ud800|custom")).toEqual([1]);
         expect(cache.get("\ud801|custom")).toEqual([2]);
-        expect(cache.stats().rows).toBe(2);
+        expect(cache.storedStats().rows).toBe(2);
     });
 });
 
 describe("the lifecycle", () => {
-    it("drops a write of an earlier generation after a clear or the close, and a closed cache serves nothing", () => {
+    it("drops a write of an earlier generation after an epoch change or close, and a closed cache serves nothing", () => {
         const file = tempFile();
         const cache = open({ file });
         const before = cache.generation();
         cache.set("early", [1], before);
-        cache.clear();
+        cache.sync("restored");
         expect(cache.generation()).toBe(before + 1);
         expect(cache.get("early")).toBeNull();
         // Work that began before the clear cannot repopulate it.
@@ -359,7 +360,8 @@ describe("the lifecycle", () => {
         expect(cache.generation()).toBe(current + 1);
         cache.set("after-close", [4], cache.generation());
         expect(cache.get("fresh")).toBeNull();
-        expect(cache.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(cache.hasMany(["fresh", "after-close"])).toEqual([false, false]);
+        expect(cache.storedStats()).toEqual({ bytes: 8, rows: 1 });
         // The file kept what was stored before the close.
         const again = open({ file });
         expect(again.get("fresh")).toEqual([3]);
@@ -381,7 +383,7 @@ describe("the lifecycle", () => {
         second.sync("epoch-b");
         expect(second.generation()).toBe(generation + 1);
         expect(second.get("v")).toBeNull();
-        expect(second.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(second.storedStats()).toEqual({ bytes: 0, rows: 0 });
         // A write of work that began under the old epoch is dropped.
         second.set("old-work", [3], generation);
         expect(second.get("old-work")).toBeNull();
@@ -404,20 +406,23 @@ describe("the lifecycle", () => {
         cache.sync("epoch-b");
         // The clear failed: nothing is served, and nothing is stored.
         expect(cache.get("old")).toBeNull();
-        expect(cache.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(cache.hasMany(["old"])).toEqual([false]);
+        expect(cache.storedStats()).toEqual({ bytes: 16, rows: 1 });
         cache.set("during", [3], cache.generation());
         other.exec("ROLLBACK");
         other.close();
         // Within the second the retry has not happened yet: still nothing.
         now += 999;
         expect(cache.get("old")).toBeNull();
+        expect(cache.storedStats()).toEqual({ bytes: 16, rows: 1 });
         now += 1;
         // The retry succeeds: the old rows are gone, the write made during the failure too.
         expect(cache.get("old")).toBeNull();
         expect(cache.get("during")).toBeNull();
+        expect(cache.storedStats()).toEqual({ bytes: 0, rows: 0 });
         cache.set("fresh", [4], cache.generation());
         expect(cache.get("fresh")).toEqual([4]);
-        expect(cache.stats()).toEqual({ bytes: 8, rows: 1 });
+        expect(cache.storedStats()).toEqual({ bytes: 8, rows: 1 });
     });
 
     it("treats a failed epoch read as another database, serving nothing until a clear succeeds", () => {
@@ -430,7 +435,8 @@ describe("the lifecycle", () => {
         other.exec("DROP TABLE meta");
         cache.sync("epoch-a");
         expect(cache.get("v")).toBeNull();
-        expect(cache.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(cache.hasMany(["v"])).toEqual([false]);
+        expect(cache.storedStats()).toEqual({ bytes: 8, rows: 1 });
         other.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID");
         other.close();
         now += 1000;
@@ -454,7 +460,7 @@ describe("the lifecycle", () => {
         const restarted = open({ file });
         restarted.sync("epoch-b");
         expect(restarted.get("v")).toBeNull();
-        expect(restarted.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(restarted.storedStats()).toEqual({ bytes: 0, rows: 0 });
     });
 
     it("is a miss, never the caller's error, when the file cannot be opened", () => {
@@ -465,7 +471,7 @@ describe("the lifecycle", () => {
         cache.sync("epoch-a");
         cache.set("v", [1], cache.generation());
         expect(cache.get("v")).toBeNull();
-        expect(cache.stats()).toEqual({ bytes: 0, rows: 0 });
+        expect(cache.hasMany(["v"])).toEqual([false]);
         expect(console.warn).toHaveBeenCalled();
     });
 });

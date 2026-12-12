@@ -81,7 +81,7 @@ export type EmbeddingEnv = {
     /** The stored memory key (`llmSecrets.supaMemoryKey`), for the OpenAI embedding models. */
     supaMemoryKey: string;
     cache: VectorCache;
-    /** The cache's generation when the job bound the env: a write after a `clear` is dropped. */
+    /** Writes from this job are dropped if the vector cache epoch changes. */
     generation: number;
     transformers: EmbeddingTransformers;
     /** Shared by every env from one service; omitted by standalone embedding envs. */
@@ -447,7 +447,7 @@ async function shareEmbeddingElements<T extends string | string[]>(
     });
 }
 
-/** Include credentials actually sent, even an explicit processor key or a credentialed custom URL. */
+/** Include credentials actually sent, including those in a custom URL. */
 function requestRedactor(url: string, authorization?: string): (text: string) => string {
     const secrets = authorization ? [authorization, authorization.replace(/^Bearer /i, "")] : [];
     try {
@@ -786,20 +786,17 @@ async function customEmbeds(
     );
 }
 
-/** OpenAI uses the processor's own key when present, else the stored memory key. */
 async function openAIEmbeds(
     env: EmbeddingEnv,
     model: string,
     input: string[] | string,
     kind: EmbeddingKind,
-    ownKey?: string,
 ): Promise<VectorArray[]> {
-    const key = ownKey?.trim() ? ownKey.trim() : env.supaMemoryKey;
     return textEmbeddingRequest(
         env,
         "openai",
         "https://api.openai.com/v1/embeddings",
-        "Bearer " + key,
+        "Bearer " + env.supaMemoryKey,
         { input, model: openAIModels[model] },
         input,
         kind,
@@ -837,7 +834,6 @@ async function voyageEmbeds(
  * disjoint cache namespace as Structured Memory.
  */
 export class HypaProcesser {
-    oaikey: string | undefined;
     vectors: memoryVector[];
     env: EmbeddingEnv;
     model: HypaModel;
@@ -900,7 +896,7 @@ export class HypaProcesser {
             return customEmbeds(this.env, this.customEmbeddingUrl, input, inputType);
         }
         if (this.model === "ada" || this.model === "openai3small" || this.model === "openai3large") {
-            return openAIEmbeds(this.env, this.model, input, inputType, this.oaikey);
+            return openAIEmbeds(this.env, this.model, input, inputType);
         }
         if (isVoyageEmbeddingModel(this.model)) {
             return voyageEmbeds(this.env, this.model, input, inputType);
@@ -1068,10 +1064,9 @@ const chunkArray = <T>(arr: T[], chunkSize: number) =>
         return chunks;
     }, [] as T[][]);
 
-export interface HypaProcessorV2Options {
+interface HypaProcessorV2Options {
     model?: HypaModel;
     customEmbeddingUrl?: string;
-    oaiKey?: string;
     rateLimiter?: TaskRateLimiter;
 }
 
@@ -1093,7 +1088,7 @@ export type EmbeddingVector = number[] | Float32Array;
  * position in their keys (`contextualChunkCacheKey`).
  */
 export class HypaProcessorV2<TMetadata> {
-    public readonly options: Required<HypaProcessorV2Options>;
+    private readonly options: Required<HypaProcessorV2Options>;
     public progressCallback: ((queuedCount: number) => void) | null = null;
     public vectors: Map<string, EmbeddingResult<TMetadata>> = new Map();
     private contextualVectors = new Map<string, EmbeddingVector>();
@@ -1106,20 +1101,13 @@ export class HypaProcessorV2<TMetadata> {
         this.options = {
             model: db.hypaModel || "MiniLM",
             customEmbeddingUrl: db.hypaCustomSettings?.url?.trim() || "",
-            // No key of its own: the stored memory key is used.
-            oaiKey: "",
             rateLimiter: new TaskRateLimiter(),
             ...options,
-        } as Required<HypaProcessorV2Options>;
+        };
     }
 
     public async addTexts(ebdTexts: EmbeddingText<TMetadata>[]): Promise<void> {
         await this.getEmbeds(ebdTexts, true);
-    }
-
-    public async similaritySearchScored(query: string): Promise<[EmbeddingResult<TMetadata>, number][]> {
-        const results = await this.similaritySearchScoredBatch([query]);
-        return results[0];
     }
 
     public async similaritySearchScoredBatch(queries: string[]): Promise<[EmbeddingResult<TMetadata>, number][][]> {
@@ -1481,7 +1469,7 @@ export class HypaProcessorV2<TMetadata> {
         if (this.options.model === "custom") {
             return customEmbeds(this.env, this.options.customEmbeddingUrl, contents, inputType);
         } else if (["ada", "openai3small", "openai3large"].includes(this.options.model)) {
-            return openAIEmbeds(this.env, this.options.model, contents, inputType, this.options.oaiKey);
+            return openAIEmbeds(this.env, this.options.model, contents, inputType);
         } else if (isVoyageEmbeddingModel(this.options.model)) {
             return voyageEmbeds(this.env, this.options.model, contents, inputType);
         } else if (isContextModel(this.options.model)) {

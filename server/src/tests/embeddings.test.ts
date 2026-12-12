@@ -18,6 +18,7 @@ import {
     postJson,
 } from "../prompt/embeddings.ts";
 import type { TransformersService } from "../prompt/transformers.ts";
+import { openTestVectorCache } from "./vectorCacheHarness.ts";
 
 /** The custom-endpoint part of a vector key: a digest of the framed routing URL without credentials. */
 const endpointV2 = (pathname: string) =>
@@ -28,7 +29,7 @@ const endpointV2 = (pathname: string) =>
 // The server embeddings (`server/src/prompt/embeddings.ts`) over a fake `fetch`, a fake model
 // process, and a real vector cache in a temporary file. The providers: the custom URL (`/embeddings`
 // appended unless present, the settings' model and trimmed key, the `-<model>` key suffix and the endpoint), OpenAI
-// (the stored memory key, or the processor's own), Voyage contextual (document groups and queries,
+// (the job's stored memory key), Voyage contextual (document groups and queries,
 // the `|voyageContext3` and `|ctx:` suffixes, the missing-key error; Context 4 under its own model
 // and suffix), Voyage `/v1/embeddings` (`input_type`, the `|query` key of a V2 query), a local model (the model process,
 // `Float32Array` vectors stored as float32). The cache: cold and warm request counts, the batches of
@@ -93,10 +94,10 @@ function defaultAnswer(call: Call): { body: unknown } {
 
 const dirs: string[] = [];
 const caches: VectorCache[] = [];
-function cache(): VectorCache {
+function cache() {
     const dir = mkdtempSync(path.join(os.tmpdir(), "risu-embeddings-"));
     dirs.push(dir);
-    const created = createVectorCache({ file: path.join(dir, "vectors.sqlite") });
+    const created = openTestVectorCache({ file: path.join(dir, "vectors.sqlite") });
     caches.push(created);
     return created;
 }
@@ -231,7 +232,7 @@ describe("HypaProcesser over the providers", () => {
         // The key carries the custom model and the requested endpoint, never the API key.
         expect(shared.get(`near|custom-emb-model|${endpointV2("/v1/embeddings")}`)).toEqual(vector("near"));
         expect(shared.get("near|custom")).toBeNull();
-        expect(shared.stats().rows).toBe(2);
+        expect(shared.storedStats().rows).toBe(2);
         // The query is sent as a string, and the ranking follows the dot product.
         const ranked = await first.similaritySearch("q");
         expect(calls[1].body).toEqual({ input: "q", model: "emb-model" });
@@ -334,7 +335,7 @@ describe("HypaProcesser over the providers", () => {
         },
     );
 
-    it("sends OpenAI requests with the stored memory key, or the processor's own key, in batches of 50", async () => {
+    it("sends OpenAI requests in batches of 50 and uses each job's stored memory key", async () => {
         const calls: Call[] = [];
         const e = env({ fetch: fakeFetch({ calls }) });
         const processer = new HypaProcesser(e, "openai3small");
@@ -346,10 +347,9 @@ describe("HypaProcesser over the providers", () => {
         expect(calls.every((call) => call.body.model === "text-embedding-3-small")).toBe(true);
         expect(processer.vectors).toHaveLength(101);
         expect(e.cache.get("text 100|openai3small")).toEqual(vector("text 100"));
-        const own = new HypaProcesser(e, "ada");
-        own.oaikey = " own-key ";
-        await own.addText(["mine"]);
-        expect(calls.at(-1)!.headers.Authorization).toBe("Bearer own-key");
+        const next = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "ada" }, supaMemoryKey: "next-key" });
+        await new HypaProcessorV2(next).addTexts([{ id: "next", content: "mine" }]);
+        expect(calls.at(-1)!.headers.Authorization).toBe("Bearer next-key");
         expect(calls.at(-1)!.body.model).toBe("text-embedding-ada-002");
     });
 
@@ -630,14 +630,15 @@ describe("custom embedding spaces and cache admission", () => {
         ];
         const first = new HypaProcessorV2(job(endpointA));
         await first.addTexts(items);
-        expect((await first.similaritySearchScored("query")).map(([item]) => item.content)).toEqual(["left", "right"]);
+        const [initial] = await first.similaritySearchScoredBatch(["query"]);
+        expect(initial.map(([item]) => item.content)).toEqual(["left", "right"]);
         const switched = new HypaProcessorV2(job(endpointA), { customEmbeddingUrl: endpointB });
         await switched.addTexts(items);
         expect(Array.from(switched.vectors.values(), ({ embedding }) => embedding)).toEqual([
             [1, 1],
             [0, 2],
         ]);
-        const ranked = await switched.similaritySearchScored("query");
+        const [ranked] = await switched.similaritySearchScoredBatch(["query"]);
         expect(ranked.map(([item]) => item.content)).toEqual(["right", "left"]);
         expect(calls.map(({ url, body }) => [url, body])).toEqual([
             [endpointA, { input: ["left", "right"], model: "same-model" }],
@@ -653,7 +654,8 @@ describe("custom embedding spaces and cache admission", () => {
         ] as const) {
             const warm = new HypaProcessorV2(job(url, key));
             await warm.addTexts(items);
-            expect((await warm.similaritySearchScored("query")).map(([item]) => item.content)).toEqual(expected);
+            const [cached] = await warm.similaritySearchScoredBatch(["query"]);
+            expect(cached.map(([item]) => item.content)).toEqual(expected);
         }
         expect(calls).toHaveLength(4);
     });
@@ -679,7 +681,7 @@ describe("custom embedding spaces and cache admission", () => {
         await new HypaProcesser(firstJob).getCachedQueries(["question"]);
         const firstV2 = new HypaProcessorV2(firstJob);
         await firstV2.addTexts(items);
-        await firstV2.similaritySearchScored("v2 query");
+        await firstV2.similaritySearchScoredBatch(["v2 query"]);
         expect(calls).toHaveLength(4);
 
         for (const url of urls) {
@@ -693,7 +695,8 @@ describe("custom embedding spaces and cache admission", () => {
             expect(await new HypaProcesser(nextJob).getCachedQueries(["question"])).toEqual([vector("question")]);
             const nextV2 = new HypaProcessorV2(nextJob);
             await nextV2.addTexts(items);
-            expect((await nextV2.similaritySearchScored("v2 query"))[0][0].content).toBe("v2 document");
+            const [ranked] = await nextV2.similaritySearchScoredBatch(["v2 query"]);
+            expect(ranked[0][0].content).toBe("v2 document");
             expect(calls, url).toHaveLength(0);
         }
         const keys = [...gets.mock.calls, ...sets.mock.calls].map(([key]) => key).join("\n");
@@ -831,7 +834,7 @@ describe("what a provider answers", () => {
             await expect(new HypaProcesser(e).addText(["a", "b"])).rejects.toThrow(
                 "The embedding provider returned malformed vectors",
             );
-            expect(shared.stats().rows).toBe(0);
+            expect(shared.storedStats().rows).toBe(0);
             // The next processor asks again.
             await new HypaProcesser(e).addText(["a", "b"]).catch(() => {});
             expect(calls).toHaveLength(2);
@@ -848,12 +851,14 @@ describe("what a provider answers", () => {
         await expect(new HypaProcesser(e).addText(["document"])).rejects.toThrow(
             "The embedding provider returned malformed vectors",
         );
-        expect(shared.stats().rows).toBe(0);
+        expect(shared.storedStats().rows).toBe(0);
     });
 
     it("refuses malformed Voyage answers (a missing group as a count error, a missing query vector)", async () => {
         const calls: Call[] = [];
+        const shared = cache();
         const e = env({
+            cache: shared,
             fetch: fakeFetch({
                 calls,
                 answer: (call) =>
@@ -869,7 +874,7 @@ describe("what a provider answers", () => {
         const processor = new HypaProcesser(e);
         await processor.addText(["document"]);
         await expect(processor.similaritySearch("q")).rejects.toThrow("malformed vectors");
-        expect(e.cache.stats().rows).toBe(1);
+        expect(shared.storedStats().rows).toBe(1);
     });
 
     it("leaves the keys out of an error text: plain, JSON-escaped, and URL-encoded; a whitespace-only key is not one", async () => {
@@ -966,7 +971,7 @@ describe("the job's end and the cache's generation", () => {
             }),
         });
         await expect(new HypaProcesser(e).addText(["t"])).rejects.toThrow("the job ended");
-        expect(shared.stats().rows).toBe(0);
+        expect(shared.storedStats().rows).toBe(0);
         // Already aborted: nothing is sent.
         const calls: Call[] = [];
         const aborted = env({ cache: shared, signal: controller.signal, fetch: fakeFetch({ calls }) });
@@ -983,19 +988,19 @@ describe("the job's end and the cache's generation", () => {
             transformers: fakeTransformers(),
             fetchImpl: fakeFetch({ calls }),
         });
-        const db = {
+        const db: EmbeddingEnv["db"] = {
             hypaModel: "custom",
             hypaCustomSettings: { url: "http://e.test", key: "", model: "" },
             voyageApiKey: "",
         };
-        const early = service.forJob({ db: db as never, supaMemoryKey: "", signal: new AbortController().signal });
-        shared.clear();
+        const early = service.forJob({ db, supaMemoryKey: "", signal: new AbortController().signal });
+        shared.sync("restored");
         await new HypaProcesser(early).addText(["t"]);
-        expect(shared.stats().rows).toBe(0);
-        const late = service.forJob({ db: db as never, supaMemoryKey: "", signal: new AbortController().signal });
+        expect(shared.storedStats().rows).toBe(0);
+        const late = service.forJob({ db, supaMemoryKey: "", signal: new AbortController().signal });
         await new HypaProcesser(late).addText(["t"]);
         expect(calls).toHaveLength(2);
-        expect(shared.stats().rows).toBe(1);
+        expect(shared.storedStats().rows).toBe(1);
     });
 });
 
@@ -1156,7 +1161,7 @@ describe("HypaProcessorV2", () => {
             ];
             await processor.addTexts(items);
             expect([...calls.map(({ body }) => body.input), ...runs.map(({ texts }) => texts)]).toEqual([["shared"]]);
-            const ranked = await processor.similaritySearchScored("shared");
+            const [ranked] = await processor.similaritySearchScoredBatch(["shared"]);
             expect(ranked.map(([{ id, content, metadata }]) => ({ id, content, metadata }))).toEqual(items);
             expect(ranked[0][0].embedding).toEqual(ranked[1][0].embedding);
             expect(ranked[0][1]).toBeCloseTo(1);
@@ -1254,7 +1259,7 @@ describe("HypaProcessorV2", () => {
             await processor.addTexts(items);
             expect(shared.get(`${baseKey}|chunk-cache-v2|index:0`), state).toEqual([1, 0]);
             expect(shared.get(`${baseKey}|chunk-cache-v2|index:1`), state).toEqual([0, 1]);
-            const ranked = await processor.similaritySearchScored("query");
+            const [ranked] = await processor.similaritySearchScoredBatch(["query"]);
             expect(
                 ranked.map(([chunk, score]) => [chunk.id, chunk.embedding, score]),
                 state,
@@ -1300,7 +1305,7 @@ describe("HypaProcessorV2", () => {
 
         // VectorCache has no per-key delete: rebuild the warmed cache with only A retained.
         const retained = shared.get(keyA)!;
-        shared.clear();
+        shared.sync("restored");
         shared.set(keyA, retained, shared.generation());
         expect(shared.get(keyB)).toBeNull();
         const warm = new HypaProcessorV2<Meta>(
@@ -1314,7 +1319,7 @@ describe("HypaProcessorV2", () => {
         expect.soft(documents[0].body.inputs).toEqual([["A", "B"]]);
         expect.soft(shared.get(keyA)).toEqual([1, 12]);
         expect.soft(shared.get(keyB)).toEqual([2, 22]);
-        expect(shared.stats().rows).toBe(2);
+        expect(shared.storedStats().rows).toBe(2);
     });
 
     it("refreshes contextual vectors when the same ids change order or content and reuses identical groups in memory", async () => {
@@ -1343,7 +1348,7 @@ describe("HypaProcessorV2", () => {
         expect(processor.vectors.get("a")?.embedding).toEqual([1, 1]);
         expect(processor.vectors.get("b")?.embedding).toEqual([1, 2]);
         // Remove the persistent cache so the repeated group must hit in memory.
-        shared.clear();
+        shared.sync("restored");
         await processor.addTexts([a, b]);
         expect(calls).toHaveLength(1);
 
@@ -1465,7 +1470,7 @@ describe("HypaProcessorV2", () => {
             ["A", "B"],
             ["C", "D"],
         ]);
-        expect(shared.stats().rows).toBe(0);
+        expect(shared.storedStats().rows).toBe(0);
     });
 
     it("groups contextual documents by metadata identity and keys them with the group hash, the position, and the key version", async () => {
@@ -1523,7 +1528,7 @@ describe("HypaProcessorV2", () => {
             ),
         ).toEqual(vector("alpha one"));
         // A query has no group: `input_type: "query"`, the plain suffix.
-        await grown.similaritySearchScored("find alpha");
+        await grown.similaritySearchScoredBatch(["find alpha"]);
         expect(calls[2].body).toEqual({ inputs: [["find alpha"]], model: "voyage-context-3", input_type: "query" });
     });
 
@@ -1536,13 +1541,13 @@ describe("HypaProcessorV2", () => {
         expect(calls[0].body).toEqual({ input: ["same text"], model: "voyage-4", input_type: "document" });
         expect(shared.get("same text|voyage4")).toEqual(vector("same text"));
         // The cached document vector does not serve the query: it is asked for and kept under `|query`.
-        await processor.similaritySearchScored("same text");
+        await processor.similaritySearchScoredBatch(["same text"]);
         expect(calls[1].body).toEqual({ input: ["same text"], model: "voyage-4", input_type: "query" });
         expect(shared.get("same text|voyage4|query")).toEqual(vector("same text"));
         // Warm, neither is asked again.
         const warm = new HypaProcessorV2<Meta>(e);
         await warm.addTexts([{ id: "d1", content: "same text" }]);
-        await warm.similaritySearchScored("same text");
+        await warm.similaritySearchScoredBatch(["same text"]);
         expect(calls).toHaveLength(2);
     });
 
@@ -1556,14 +1561,14 @@ describe("HypaProcessorV2", () => {
         expect(shared.get("same text|voyageContext4|voyageContext4|chunk-cache-v2|index:0")).toEqual(
             vector("same text"),
         );
-        await processor.similaritySearchScored("same text");
+        await processor.similaritySearchScoredBatch(["same text"]);
         expect(calls[1].body).toEqual({ inputs: [["same text"]], model: "voyage-context-4", input_type: "query" });
         expect(shared.get("same text|voyageContext4|voyageContext4|query")).toEqual(vector("same text"));
         // Query first, in a fresh cache: the document is still asked for.
         const queryFirst = env({ fetch: fakeFetch({ calls }), db: { hypaModel: "voyageContext4" } });
         const other = new HypaProcessorV2<Meta>(queryFirst);
         await other.addTexts([{ id: "other", content: "other document" }]);
-        await other.similaritySearchScored("same text");
+        await other.similaritySearchScoredBatch(["same text"]);
         await other.addTexts([{ id: "d1", content: "same text" }]);
         expect(calls.slice(2).map(({ body }) => [body.input_type, body.inputs])).toEqual([
             ["document", [["other document"]]],
@@ -1612,7 +1617,7 @@ describe("HypaProcessorV2", () => {
         await expect(pending).rejects.toThrow("the job ended");
         // The second chunk never went out, and nothing was stored.
         expect(calls).toHaveLength(1);
-        expect(shared.stats().rows).toBe(0);
+        expect(shared.storedStats().rows).toBe(0);
     });
 });
 
@@ -1712,7 +1717,7 @@ describe("service-wide cold embedding flights", () => {
         first[0][0] = -999;
         expect(second[0]).toEqual(vector(texts[0]));
         expect(warmer.vectors[0].embedding).toEqual(vector(texts[0]));
-        expect(h.shared.stats().rows).toBe(51);
+        expect(h.shared.storedStats().rows).toBe(51);
         await new HypaProcesser(h.job()).addText(texts);
         expect(h.calls).toHaveLength(2);
     });
@@ -1861,7 +1866,7 @@ describe("service-wide cold embedding flights", () => {
         const h = flights();
         const stale = h.job();
         const old = h.run(new HypaProcesser(stale).addText(["same"]));
-        h.shared.clear();
+        h.shared.sync("restored");
         const staleJoiner = h.run(new HypaProcesser(stale).addText(["same"]));
         const current = h.run(new HypaProcesser(h.job()).addText(["same"]));
         const staleAgain = h.run(new HypaProcesser(stale).addText(["same"]));
@@ -1874,21 +1879,25 @@ describe("service-wide cold embedding flights", () => {
         const warm = new HypaProcesser(h.job());
         await warm.addText(["same"]);
         expect(warm.vectors[0].embedding).toEqual([2]);
-        expect(h.shared.stats().rows).toBe(1);
+        expect(h.shared.storedStats().rows).toBe(1);
         expect(h.calls).toHaveLength(4);
     });
 
     it("copies shared failures with each waiter's redaction and preserves contextual error classes", async () => {
         const h = flights();
-        const firstEnv = h.job({ supaMemoryKey: "first-private" });
-        const secondEnv = h.job({ supaMemoryKey: "second-private" });
-        const processors = [firstEnv, secondEnv].map((e) => {
-            const p = new HypaProcesser(e);
-            p.oaikey = "sent-credential";
-            return p;
-        });
+        // The shared URL parameter is covered by the request redactor alone. Each waiter also
+        // redacts its own stored memory key.
+        const db: EmbeddingEnv["db"] = {
+            hypaModel: "custom",
+            hypaCustomSettings: { url: "http://embed.test/v1?key=sent-credential", key: "", model: "" },
+            voyageApiKey: VOYAGE_KEY,
+        };
+        const firstEnv = h.job({ db, supaMemoryKey: "first-private" });
+        const secondEnv = h.job({ db, supaMemoryKey: "second-private" });
+        const processors = [firstEnv, secondEnv].map((e) => new HypaProcesser(e));
         const errors = processors.map((p) => h.run(p.getEmbeds(["same"]).catch((error: Error) => error)));
         expect(h.calls).toHaveLength(1);
+        expect(h.calls[0].url).toBe("http://embed.test/v1/embeddings?key=sent-credential");
         h.answers[0].resolve({ status: 503, body: { error: "sent-credential first-private second-private" } });
         const [first, second] = await Promise.all(errors);
         expect(first).toBeInstanceOf(Error);

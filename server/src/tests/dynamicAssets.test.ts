@@ -138,7 +138,7 @@ describe("dynamic assets in the server script tail", () => {
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
         f.db.hypaModel = "nomic";
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
-        f.vectors.clear();
+        f.vectors.sync("restored");
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
         expect(searches).toHaveBeenCalledTimes(4);
         f.controller.abort(new Error("cancelled"));

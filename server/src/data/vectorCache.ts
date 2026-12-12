@@ -48,8 +48,7 @@ export type VectorCache = {
     hasMany(keys: readonly string[]): boolean[];
     /**
      * Stores `vector` under `key`. `generation` is the value of `generation()` the caller read when
-     * its work began: a write of work that outlived a `clear` (a restore, an import) or the `close`
-     * is dropped.
+     * its work began. A change of epoch during restore or import and `close` drop earlier writes.
      */
     set(key: string, vector: CachedVector, generation: number): void;
     generation(): number;
@@ -59,11 +58,7 @@ export type VectorCache = {
      * writes that began before are dropped.
      */
     sync(epoch: string): void;
-    /** Removes every row; writes that began before it are dropped. */
-    clear(): void;
     close(): void;
-    /** The vector bytes stored and the row count. */
-    stats(): { bytes: number; rows: number };
 };
 
 export const VECTOR_CACHE_MAX_BYTES = 256 * 1024 * 1024;
@@ -131,7 +126,6 @@ export function createVectorCache(options: {
         oldest: StatementSync;
         remove: StatementSync;
         clear: StatementSync;
-        count: StatementSync;
         epoch: StatementSync;
         setEpoch: StatementSync;
     } | null = null;
@@ -142,8 +136,8 @@ export function createVectorCache(options: {
     /** The rows must be removed before anything is served or stored (a clear that has not succeeded yet). */
     let dirty = false;
     let retryAt = 0;
-    /** The resource database the cache belongs to (`sync`), once known. */
-    let boundEpoch: string | null = null;
+    /** The resource database epoch set by `sync` before invalidation. */
+    let boundEpoch: string;
 
     const warn = (error: unknown) => {
         if (!warned) {
@@ -178,11 +172,10 @@ export function createVectorCache(options: {
             oldest: db.prepare("SELECT key, bytes FROM vectors ORDER BY used_at ASC LIMIT ?"),
             remove: db.prepare("DELETE FROM vectors WHERE key = ?"),
             clear: db.prepare("DELETE FROM vectors"),
-            count: db.prepare("SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM vectors"),
             epoch: db.prepare("SELECT value FROM meta WHERE key = 'epoch'"),
             setEpoch: db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('epoch', ?)"),
         };
-        totalBytes = Number((statements.count.get() as { bytes: number }).bytes);
+        totalBytes = Number(db.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM vectors").get()!.bytes);
         trimAtStartup();
     } catch (error) {
         warn(error);
@@ -211,9 +204,7 @@ export function createVectorCache(options: {
             db.exec("BEGIN IMMEDIATE");
             try {
                 statements.clear.run();
-                if (boundEpoch !== null) {
-                    statements.setEpoch.run(boundEpoch);
-                }
+                statements.setEpoch.run(boundEpoch);
                 db.exec("COMMIT");
             } catch (error) {
                 db.exec("ROLLBACK");
@@ -483,12 +474,6 @@ export function createVectorCache(options: {
                 usable();
             }
         },
-        clear() {
-            invalidate();
-            dirty = true;
-            retryAt = 0;
-            usable();
-        },
         close() {
             invalidate();
             const open = db;
@@ -497,13 +482,6 @@ export function createVectorCache(options: {
             try {
                 open?.close();
             } catch {}
-        },
-        stats() {
-            if (!statements || !usable()) {
-                return { bytes: 0, rows: 0 };
-            }
-            const row = statements.count.get() as { rows: number; bytes: number };
-            return { bytes: Number(row.bytes), rows: Number(row.rows) };
         },
     };
 }

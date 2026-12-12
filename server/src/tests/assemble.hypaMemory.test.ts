@@ -934,9 +934,7 @@ describe("the context report", () => {
                 set: (key, vector) => vectors.set(key, vector),
                 generation: () => 0,
                 sync: () => {},
-                clear: () => {},
                 close: () => {},
-                stats: () => ({ bytes: 0, rows: 0 }),
             },
             transformers: {
                 runEmbedding: async (texts) => texts.map(() => new Float32Array([1, 0, 0, 0])),

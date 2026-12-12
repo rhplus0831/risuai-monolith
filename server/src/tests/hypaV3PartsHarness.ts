@@ -50,9 +50,7 @@ function worldCache(world: World): VectorCache {
         set: (key, vector) => world.cache.set(key, vector),
         generation: () => 0,
         sync: () => {},
-        clear: () => {},
         close: () => {},
-        stats: () => ({ bytes: 0, rows: 0 }),
     };
 }
 
