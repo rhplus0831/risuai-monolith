@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import {
     BROWSER_PUSH_PHASES,
-    type DiagnosticsState,
     NOTICES,
     projectBrowserEvent,
     projectServerEvent,

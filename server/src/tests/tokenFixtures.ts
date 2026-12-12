@@ -13,13 +13,13 @@ import { LLMTokenizer } from "../../../shared/llm.ts";
 
 export const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 export const TOKENIZERS_DIR = path.resolve(import.meta.dirname, "../prompt/tokenizers");
-export const FIXTURE_PATH = path.join(import.meta.dirname, "fixtures/tokens/browser-ids.json");
+const FIXTURE_PATH = path.join(import.meta.dirname, "fixtures/tokens/browser-ids.json");
 export const BASELINE_DIR = path.join(import.meta.dirname, "fixtures/baseline");
 
 /** `fixtures/tokens/browser-ids.json`: frozen ids captured from the former client tokenizer (see its README). */
-export type FixtureText = string | { unit: string; times: number };
+type FixtureText = string | { unit: string; times: number };
 export type FixtureRecord = { ids: number[] } | { error: string } | { count: number; hash: number };
-export type Fixture = {
+type Fixture = {
     provenance: Record<string, string>;
     texts: Record<string, FixtureText>;
     families: Record<string, Record<string, FixtureRecord>>;
@@ -33,7 +33,7 @@ export function materialize(text: FixtureText): string {
 }
 
 /** FNV-1a 32-bit over the ids joined by commas, as the capture computed it. */
-export function fnv(ids: ArrayLike<number>): number {
+function fnv(ids: ArrayLike<number>): number {
     let hash = 0x811c9dc5;
     for (const char of Array.from(ids).join(",")) {
         hash ^= char.charCodeAt(0);
@@ -70,7 +70,7 @@ export function removeTempRoots(): void {
     }
 }
 
-export type BaselineRouting = Record<
+type BaselineRouting = Record<
     string,
     {
         settings: {
@@ -85,7 +85,7 @@ export type BaselineRouting = Record<
         providerOptions?: { tokenizer: string; tokenizerFunc?: string };
     }
 >;
-export type BaselineTokenCounts = {
+type BaselineTokenCounts = {
     routing: BaselineRouting;
     prompts: Record<string, Record<string, { perMessage: number[]; total: number }>>;
 };

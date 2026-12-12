@@ -83,7 +83,7 @@ export const trimVarPrefix = (key: unknown): string => {
 };
 
 /** No hashes, colons, curly braces, line breaks */
-export const validCBSArgRegExp = /^[^#:{}\r\n]+$/;
+const validCBSArgRegExp = /^[^#:{}\r\n]+$/;
 /** {@link validCBSArgRegExp `validCBSArgRegExp`} */
 export const validCBSArgProp = fc.oneof(
     fc.stringMatching(validCBSArgRegExp),

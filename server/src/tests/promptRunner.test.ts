@@ -87,7 +87,6 @@ const historyOf = async (jobId: string) =>
         providerCode: string | null;
         source: string;
     }[];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 it.each(["buffered", "streaming"] as const)(
     "stops an empty Continue targeting an existing user row before taking a lock or calling a %s provider",

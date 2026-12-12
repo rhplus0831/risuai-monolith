@@ -47,8 +47,6 @@ afterEach(async () => {
 /** A search that keeps yielding without progress fails its request instead of hanging the test. */
 const MAX_YIELDS = 5000;
 
-type YieldGate = ReturnType<typeof createYieldGate>;
-
 /** The injected `yieldTurn`: open (resolves at once) or holding every search that reaches a yield. */
 function createYieldGate() {
     let holding = false;

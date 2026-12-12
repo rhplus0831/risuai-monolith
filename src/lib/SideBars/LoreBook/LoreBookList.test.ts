@@ -97,7 +97,6 @@ import {
     setCharacterWriteListener,
     setRecordWriteListener,
 } from "src/ts/storage/records.svelte";
-import { settings } from "src/ts/storage/settingsViews.svelte";
 import { chatWindowFixture } from "src/ts/storage/tests/chatWindowFixture";
 import { deferred } from "src/ts/storage/tests/fakeResourceServer";
 import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";

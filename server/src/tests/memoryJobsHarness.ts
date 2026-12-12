@@ -147,7 +147,6 @@ export type Stack = {
 // The stack the helpers below talk to (`use`).
 export let rootDir = "";
 export let server: ReturnType<typeof createTestServer>;
-let node: http.Server;
 export let base = "";
 export let epoch = "";
 export let signer: Awaited<ReturnType<typeof createSigner>>;
@@ -160,7 +159,7 @@ let embedderUrl = "";
 export const logged: string[] = [];
 
 export function use(stack: Stack) {
-    ({ rootDir, server, node, base, epoch, signer, presetId, modelPresetId, profileId, personaId } = stack);
+    ({ rootDir, server, base, epoch, signer, presetId, modelPresetId, profileId, personaId } = stack);
 }
 
 export async function api(url: string, init: RequestInit = {}) {

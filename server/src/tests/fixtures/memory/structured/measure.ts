@@ -57,8 +57,8 @@ export function sqliteModes(file: string): { journal: string; synchronous: numbe
 // ---------------------------------------------------------------------------------------------
 // A scratch store
 
-export const SCRATCH_CHARACTER = "c";
-export const SCRATCH_CHAT = "k";
+const SCRATCH_CHARACTER = "c";
+const SCRATCH_CHAT = "k";
 
 /** A store on a temp dir under `parent` with one character and `chats` empty chats, `k`, `k1`, ... */
 export function openScratchStore(parent: string | undefined, chats = 1) {
@@ -111,12 +111,12 @@ export function openScratchStore(parent: string | undefined, chats = 1) {
     };
 }
 
-export type ScratchStore = ReturnType<typeof openScratchStore>;
+type ScratchStore = ReturnType<typeof openScratchStore>;
 
 // ---------------------------------------------------------------------------------------------
 // Cache reads beside addText
 
-export type CacheReadRow = {
+type CacheReadRow = {
     texts: number;
     distinctKeys: number;
     /** Cache keys requested by one `addText` over `texts`. */
@@ -225,7 +225,7 @@ export function writeSyntheticRuns(store: ResourceStore, ref: MemoryChatRef, run
     }
 }
 
-export type RunPromptBytes = {
+type RunPromptBytes = {
     /** The chat's run rows. */
     runs: number;
     /** The rows holding `input` or `patchInput`. */
@@ -261,7 +261,7 @@ export function runPromptBytes(file: string, chatId: string): RunPromptBytes {
     }
 }
 
-export type ReplayAttribution = {
+type ReplayAttribution = {
     round: number;
     totalMs: number;
     parts: {
@@ -398,7 +398,7 @@ export function replayCheckpointPages(file: string, chatId: string, parent?: str
 // ---------------------------------------------------------------------------------------------
 // The health read
 
-export type HealthShape = { chats: number; events: number; runs: number; bodyBytes: number };
+type HealthShape = { chats: number; events: number; runs: number; bodyBytes: number };
 
 /** A scratch store whose chats each hold `events` events of `bodyBytes` summaries, `runs` runs, and two small pages. */
 export function createHealthStore(parent: string | undefined, shape: HealthShape): ScratchStore {
@@ -440,7 +440,7 @@ export function timeHealth(
 // ---------------------------------------------------------------------------------------------
 // The revisions route under the limiter
 
-export type RateCase = {
+type RateCase = {
     name: string;
     chats: number;
     /** Added after each revision call, as a slower network would. */
@@ -452,7 +452,7 @@ export type RateCase = {
     seconds: number;
 };
 
-export type RateResult = {
+type RateResult = {
     name: string;
     chats: number;
     callDelayMs: number;

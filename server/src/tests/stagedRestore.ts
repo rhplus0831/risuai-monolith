@@ -5,7 +5,7 @@ import { createKindRegistry, DEFAULT_RESOURCE_KINDS, type ResourceKindRegistry }
 import { readSnapshotFile, type ResourceStore } from "../data/resourceStore.ts";
 import { type StagedFileReport, stageValidatedSnapshot } from "../data/restore/stageValidatedSnapshot.ts";
 
-export type StagedSnapshot = { file: string; report: StagedFileReport };
+type StagedSnapshot = { file: string; report: StagedFileReport };
 
 const defaults = createKindRegistry(DEFAULT_RESOURCE_KINDS);
 

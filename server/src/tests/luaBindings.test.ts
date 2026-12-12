@@ -74,7 +74,6 @@ let signer: Awaited<ReturnType<typeof createSigner>>;
 let presetId = "";
 let modelPresetId = "";
 let defaultPersonaId = "";
-let defaultPersonaName = "";
 
 async function api(url: string, init: RequestInit = {}) {
     const res = await fetch(`${base}${url}`, {
@@ -171,7 +170,6 @@ beforeAll(async () => {
     presetId = presets.data[0].id;
     modelPresetId = modelPresets.data[0].id;
     defaultPersonaId = personas.data[0].id;
-    defaultPersonaName = personas.data[0].name;
     const seeded = await api("/api/resources/batch", {
         method: "POST",
         headers: { "content-type": "application/json" },

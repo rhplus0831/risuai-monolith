@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
 import { flushSync, mount, unmount } from "svelte";
-import { get } from "svelte/store";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The HypaV3 progress overlay as `App` mounts it (the real `App` markup over the real stores, chat

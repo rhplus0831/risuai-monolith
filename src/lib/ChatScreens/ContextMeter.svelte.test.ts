@@ -38,7 +38,6 @@ import {
     report,
     settle,
     setupContextMeter,
-    target,
     trimmed,
 } from "./tests/contextMeterHarness";
 

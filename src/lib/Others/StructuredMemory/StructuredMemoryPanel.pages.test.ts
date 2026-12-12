@@ -5,7 +5,7 @@ import { discardEditorDraft, editorDrafts } from "src/ts/gui/editorDrafts.svelte
 import { language } from "src/lang";
 import { patchMessage } from "src/ts/storage/chatStore.svelte";
 import { beginLocalSend } from "src/ts/process/localSends";
-import { alertConfirm, alertSelect, alertError } from "src/ts/alert";
+import { alertConfirm, alertSelect } from "src/ts/alert";
 import {
     requestMemoryPanelTarget,
     memoryPagesFoldedPreference,

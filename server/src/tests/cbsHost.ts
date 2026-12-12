@@ -7,7 +7,7 @@ import { resolveGlobalChatVar, toggleDefinitionsText } from "../../../shared/pro
 
 type ChatRef = matcherArg["chatRef"];
 
-export type NodeCbsHostOptions = {
+type NodeCbsHostOptions = {
     /** The index the client's `selectedCharID` would hold. */
     selectedCharID: number;
     viewport?: { width: number; height: number };
