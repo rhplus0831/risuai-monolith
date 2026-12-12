@@ -1787,7 +1787,6 @@ describe("structured memory tasks", () => {
         for (const stop of ["lease", "cancel"] as const) {
             const arrival = deferred<WriterCall>();
             const release = deferred();
-            const settled = deferred();
             const attempts: unknown[] = [];
             const t = structuredHarness({
                 structuredWriter: async (call) => {
@@ -1820,8 +1819,6 @@ describe("structured memory tasks", () => {
                         );
                     } catch (error) {
                         attempts.push(error);
-                    } finally {
-                        settled.resolve();
                     }
                     return { outcome: "recorded" };
                 },
@@ -1829,20 +1826,24 @@ describe("structured memory tasks", () => {
             const ended = t.nextTerminal("k1");
             t.service.handOff(writerInput(t));
             await arriveOrEnd(arrival, ended);
-            const lease = stop === "lease" ? t.service.acquireSummaryWriter(ref("k1"), "new-send") : null;
-            if (stop === "cancel") expect(t.service.cancel(ref("k1"))).toBe(true);
-            const status = (await ended).status;
-            expect(status).toMatchObject({ kind: "structuredMemory", state: "cancelled", done: 0 });
             const before = contents(t);
             const chatBefore = t.chat("k1");
-            release.resolve();
-            await settled.promise;
-            (await lease)?.release();
+            const lease = stop === "lease" ? t.service.acquireSummaryWriter(ref("k1"), "new-send") : null;
+            let cancelled: MemoryTaskEvent["status"];
+            try {
+                if (stop === "cancel") expect(t.service.cancel(ref("k1"))).toBe(true);
+                cancelled = structuredClone((await ended).status);
+                expect(cancelled).toMatchObject({ kind: "structuredMemory", state: "cancelled", done: 0 });
+            } finally {
+                release.resolve();
+                await t.service.drain();
+                (await lease)?.release();
+            }
             expect(t.chat("k1")).toEqual(chatBefore);
             expect(attempts).toHaveLength(1);
             expect(attempts[0]).toBeInstanceOf(Error);
             expect(contents(t)).toEqual(before);
-            expect(t.service.status(ref("k1"))).toEqual(status);
+            expect(t.service.status(ref("k1"))).toEqual(cancelled);
         }
     });
 

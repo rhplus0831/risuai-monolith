@@ -1,6 +1,6 @@
 // @vitest-environment node
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MemoryTaskInput } from "../../../shared/jobs.ts";
 import { LLMFormat } from "../../../shared/llm.ts";
 import { deleteChatThroughTrash } from "./chatDeletion.ts";
@@ -44,6 +44,14 @@ import {
 //   called once per event.
 
 const sizeOf = (input: MemoryTaskInput) => Buffer.byteLength(JSON.stringify(input));
+
+/** Keep the task and drain deadlines from expiring while the test controls the provider. */
+function holdTaskDeadlines() {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+        vi.useRealTimers();
+    });
+}
 
 /** Answers the next `count` summary requests in arrival order with `Summary <n>`. */
 async function answerAll(t: Harness, count: number, from = 0) {
@@ -401,10 +409,36 @@ describe("the queue", () => {
         expect(t.summaries("k2")).toEqual([]);
     });
 
-    it("evicts idle latest inputs least recently used first for the retained-size cap, never a running or queued one, and drops a hand-off that cannot fit", async () => {
-        const probe = harness();
-        const size = sizeOf(probe.input("k1", { entries: 2 }));
-        const t = harness({ limits: { maxRetainedBytes: size * 2 + 16 } });
+    function twoInputHarness() {
+        const size = sizeOf(harness().input("k1", { entries: 2 }));
+        return { size, t: harness({ limits: { maxRetainedBytes: size * 2 + 16 } }) };
+    }
+
+    it("evicts the least recently used idle input after a manual start refreshes the older chat", async () => {
+        holdTaskDeadlines();
+        const { t } = twoInputHarness();
+        for (const chatId of ["k1", "k2"]) {
+            const done = t.nextTerminal(chatId);
+            const index = t.provider.requests.length;
+            handOff(t, chatId, { entries: 2 });
+            (await t.provider.request(index)).answer(`Summary of ${chatId}`);
+            expect((await done).status).toMatchObject({ state: "done", done: 1 });
+        }
+
+        // The retained input is already covered. Starting it again makes k1 the more recent chat.
+        const again = t.nextTerminal("k1");
+        expect(t.service.start(ref("k1")).outcome).toBe("queued");
+        expect((await again).status).toMatchObject({ state: "done", done: 0, total: 0 });
+        await t.service.drain();
+
+        handOff(t, "k3", { entries: 2 });
+        expect(t.service.status(ref("k3"))).toMatchObject({ state: "queued" });
+        expect(t.service.start(ref("k1")).outcome).toBe("queued");
+        expect(t.service.start(ref("k2"))).toEqual({ outcome: "pendingManual" });
+    });
+
+    it("evicts idle inputs for the retained-size cap, protects running and queued ones and drops a hand-off that cannot fit", async () => {
+        const { t, size } = twoInputHarness();
         for (const chatId of CHATS) {
             expect(sizeOf(t.input(chatId, { entries: 2 }))).toBe(size);
         }
@@ -557,23 +591,45 @@ describe("a changed source", () => {
         return { terminal, second, committed: t.revision("k1")! };
     }
 
-    it("trashing the chat cancels the task (`sourceChanged`, at the trashed revision) before the pending request settles, which writes nothing, also after the chat is deleted", async () => {
-        const t = harness();
-        const { terminal, second } = await afterFirstSummary(t);
-        const { trashed } = deleteChatThroughTrash(t.store, "c", "k1");
-        const end = await terminal;
-        expect(end.status).toMatchObject({
+    it("trashing the chat cancels the task and preserves its first summary when a late answer arrives", async () => {
+        holdTaskDeadlines();
+        const t = harness({ ignoreAbort: true });
+        const { terminal, second, committed } = await afterFirstSummary(t);
+        const memory = t.memory("k1");
+        const changeTrash = (action: "trash" | "delete", revision: string) => {
+            const result = t.store.changeChatTrash(
+                action,
+                { characterId: "c", chatId: "k1", revision },
+                t.store.epoch(),
+                () => false,
+            );
+            if ("error" in result) throw new Error(result.error);
+            return result;
+        };
+        const trashed = changeTrash("trash", committed);
+        const cancelled = structuredClone((await terminal).status);
+        expect(cancelled).toMatchObject({
             state: "cancelled",
             reason: "sourceChanged",
             done: 1,
             terminalRevision: trashed.revision,
+            lastCommittedRevision: committed,
         });
         expect(second.signal.aborted).toBe(true);
+        // Let the abort reach the transport. The provider still holds the second request.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.service.aliveCount()).toBe(1);
         second.answer("Summary 2");
-        await turns();
-        expect(t.chat("k1")).toBeNull();
-        expect(t.service.status(ref("k1"))).toMatchObject({ state: "cancelled" });
+        await t.service.drain();
+        expect(t.service.aliveCount()).toBe(0);
+        expect(t.service.status(ref("k1"))).toEqual(cancelled);
         expect(t.provider.requests).toHaveLength(2);
+        expect(t.store.chatTrashState("c", "k1")).toEqual({ revision: trashed.revision, trashedAt: trashed.trashedAt });
+        expect(t.memory("k1")).toEqual(memory);
+
+        changeTrash("delete", trashed.revision);
+        expect(t.chat("k1")).toBeNull();
+        expect(t.service.status(ref("k1"))).toEqual(cancelled);
     });
 
     for (const [name, change] of [
