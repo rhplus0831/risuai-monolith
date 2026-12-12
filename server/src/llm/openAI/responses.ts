@@ -1,4 +1,5 @@
 // Port of the former `src/ts/process/request/openAI/responses.ts` (the client's dependencies are `arg.ctx`'s).
+import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags } from "../../../../shared/llm.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "../util.ts";
@@ -70,12 +71,13 @@ async function decodeRememberedToolCallsForResponses(
         }
 
         const decoded = await arg.ctx.tools.decode(toolCallMatch[1]);
-        if (decoded) {
+        const args = decoded && toolInputJson(decoded.call.arg);
+        if (decoded && args) {
             items.push({
                 type: "function_call",
                 call_id: decoded.call.id,
                 name: decoded.call.name,
-                arguments: decoded.call.arg,
+                arguments: args,
                 status: "completed",
             });
             items.push({

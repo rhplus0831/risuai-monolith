@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { LLMFlags, LLMFormat, type LLMModel } from "../../../shared/llm.ts";
 import type { InlaySignature, RPCToolCallContent, ToolCallRecord } from "../../../shared/llm/request.ts";
 import { defaultCredentialKey } from "./credentials.ts";
+import { toolInputObject } from "./toolHistory.ts";
 import { textifyReadableStream } from "./transport.ts";
 import { simplifySchema, sleep, toolRetryDelay } from "./util.ts";
 import { SseLines } from "./sseLines.ts";
@@ -336,7 +337,9 @@ export async function requestGoogleCloudVertex(arg: RequestDataArgumentExtended)
                             }
                         } else if (segment.type === "functionCall") {
                             // A remembered record's id may have been generated locally for its marker.
-                            const functionCall = { name: segment.call.call.name, args: segment.call.call.arg };
+                            const args = toolInputObject(segment.call.call.arg);
+                            if (!args) continue;
+                            const functionCall = { name: segment.call.call.name, args };
                             reformatedChat.splice(
                                 insertIndex,
                                 0,

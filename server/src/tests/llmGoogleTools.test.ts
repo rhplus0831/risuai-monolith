@@ -22,6 +22,45 @@ function toolTurn(calls: Recorded["calls"]) {
     return (calls[1].body as { contents: unknown[] }).contents.slice(-2);
 }
 
+it.each([
+    { stored: '{"sides":6}', expected: { sides: 6 } },
+    { stored: "", expected: {} },
+    { stored: "invalid", expected: undefined },
+    { stored: "[]", expected: undefined },
+])(
+    "converts remembered OpenAI arguments $stored into a Gemini object or skips the exchange",
+    async ({ stored, expected }) => {
+        const { calls, toolCalls } = await run({
+            settings: { preset: { aiModel: "gemini-2.5-flash" } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "roll" },
+                    { role: "assistant", content: "<tool_call>old</tool_call>done" },
+                    { role: "user", content: "continue" },
+                ],
+            },
+            known: {
+                old: { call: { name: "rollDice", id: "old", arg: stored }, response: [{ type: "text", text: "4" }] },
+            },
+            tools: [ROLL_DICE],
+            upstream: () => json(done),
+        });
+        expect(toolCalls).toEqual([]);
+        expect(calls).toHaveLength(1);
+        const { contents } = calls[0].body as { contents: unknown[] };
+        if (expected) {
+            expect(contents.slice(1, 3)).toEqual([
+                { role: "model", parts: [{ functionCall: { name: "rollDice", args: expected } }] },
+                { role: "user", parts: [{ functionResponse: { name: "rollDice", response: { data: 4 } } }] },
+            ]);
+        } else {
+            expect(contents).toHaveLength(3);
+            expect(contents[1]).toEqual({ role: "model", parts: [{ text: "done" }] });
+        }
+    },
+);
+
 describe.each([
     { aiModel: "gemini-2.5-flash", host: "generativelanguage.googleapis.com" },
     { aiModel: "gemini-2.5-flash-vertex", host: "us-central1-aiplatform.googleapis.com" },

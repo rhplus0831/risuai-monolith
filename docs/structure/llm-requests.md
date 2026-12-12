@@ -202,6 +202,8 @@ Each component's contract is the JSDoc block at the top of its `<script>`.
   supplied the tool list. That chat stays pinned during callbacks. A
   [translated HTML export](translation.md#rendered-translation) captures its own tab target in `ChatlessRequestIds` for
   tools and CBS. Other chatless requests use the chat selected during tool discovery (`toolChatRef`).
+- `server/src/llm/toolHistory.ts` adapts remembered arguments on replay. OpenAI Chat and Responses use JSON strings,
+  Gemini and Claude use objects. Empty arguments mean `{}`. Invalid inputs omit the call and its result.
 - The tab passes the request signal and local `McpRequestState` through MCP callbacks. When the server ends the event
   stream, the tab aborts pending tool work, including any child request still running after a callback timeout.
 - `requestChatDataMain` dispatches only a tool name the request offered and answers any other as an unknown tool. An

@@ -95,6 +95,48 @@ describe("OpenAI Chat permanent vs retryable failure classification", () => {
     });
 });
 
+describe.each([
+    { label: "Chat", format: LLMFormat.OpenAICompatible },
+    { label: "Responses", format: LLMFormat.OpenAIResponseAPI },
+])("OpenAI $label remembered tool arguments", ({ format }) => {
+    it.each([
+        { stored: { sides: 6 }, expected: '{"sides":6}' },
+        { stored: '{ "sides": 6 }', expected: '{ "sides": 6 }' },
+        { stored: "", expected: "{}" },
+    ])("sends $stored as one JSON string and pairs the result", async ({ stored, expected }) => {
+        const { calls, toolCalls } = await run({
+            settings: { preset: { customAPIFormat: format } },
+            arg: {
+                ...prompt(),
+                formated: [
+                    { role: "user", content: "roll" },
+                    { role: "assistant", content: "<tool_call>old</tool_call>" },
+                    { role: "user", content: "continue" },
+                ],
+            },
+            known: {
+                old: { call: { name: "rollDice", id: "old", arg: stored }, response: [{ type: "text", text: "4" }] },
+            },
+            tools: [ROLL_DICE],
+            upstream: () =>
+                format === LLMFormat.OpenAICompatible ? chat("done") : json({ status: "completed", output: [] }),
+        });
+        expect(toolCalls).toEqual([]);
+        expect(calls).toHaveLength(1);
+        if (format === LLMFormat.OpenAICompatible) {
+            expect(calls[0].body).toHaveProperty("messages.1.tool_calls.0.function.arguments", expected);
+            expect(calls[0].body).toHaveProperty("messages.2", { role: "tool", content: "4", tool_call_id: "old" });
+        } else {
+            expect(calls[0].body).toHaveProperty("input.1.arguments", expected);
+            expect(calls[0].body).toHaveProperty("input.2", {
+                type: "function_call_output",
+                call_id: "old",
+                output: "4",
+            });
+        }
+    });
+});
+
 describe("OpenAI Chat multi-block tool text serialization", () => {
     it.each([false, true])(
         "joins all text tool blocks with newlines and preserves remembered blocks (streaming=%s)",

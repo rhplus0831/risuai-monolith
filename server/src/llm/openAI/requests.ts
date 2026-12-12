@@ -1,5 +1,6 @@
 // Port of the former `src/ts/process/request/openAI/requests.ts`: the client's database, fetch helpers, alert,
 // tokenizer, tool seam, and CBS parser are the request context's (`arg.ctx`).
+import { toolInputJson } from "../toolHistory.ts";
 import { messages as language } from "../messages.ts";
 import { LLMFlags, LLMFormat, LLMProvider } from "../../../../shared/llm.ts";
 import {
@@ -135,7 +136,8 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                 const toolCallMatch = segment.match(/<tool_call>(.*?)<\/tool_call>/s);
                 if (toolCallMatch) {
                     const call = await arg.ctx.tools.decode(toolCallMatch[1]);
-                    if (call) {
+                    const args = call && toolInputJson(call.call.arg);
+                    if (call && args) {
                         // Create assistant message with accumulated content and this tool call
                         processedMessages.push({
                             ...fragment,
@@ -147,7 +149,7 @@ export async function requestOpenAI(arg: RequestDataArgumentExtended): Promise<r
                                     type: "function",
                                     function: {
                                         name: call.call.name,
-                                        arguments: call.call.arg,
+                                        arguments: args,
                                     },
                                 },
                             ],
