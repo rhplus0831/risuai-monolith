@@ -243,9 +243,9 @@
   version change. Corrupt memo pages report false in lists and pin answers; download and restore still reject them.
 - Kept in `historyMeta`: the last cleanup's over-cap answer (`overCap`), which `status()` reports, false before any
   cleanup; neither a delete nor an import resets it.
-- Kept in `historyMeta`: the replacement `generation`, a random token that every commit changing captures, lineages,
-  pages or pins, or installing a file, replaces. `replacementState()` reads it with the capture count, and an import's
-  `replace` must name it, so a confirmation given for one history never replaces a changed one.
+- The random `generation` in `historyMeta` rotates on capture, page or pin changes, lineage deletion and file install.
+  Orphan marks and key-only moves leave it unchanged. `replacementState()` reads it with the capture count. An import's
+  `replace` must name that generation to keep the confirmation current.
 - Settings, in the `ui` record (normalized by `normalizeUi`, read by the pass at each run, Metatron-only in an upstream
   export): `chatHistoryEnabled` (default on), `chatHistoryMinutes`, `chatHistoryDays`, and `chatHistoryMaxMb` (0 for no
   cap), with ranges and defaults in `CHAT_HISTORY_MINUTES`, `CHAT_HISTORY_DAYS` and `CHAT_HISTORY_MAX_MB`.

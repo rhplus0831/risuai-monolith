@@ -190,7 +190,8 @@ export type ChatHistoryImportAnswer = { lineages: number; captures: number; page
  * - `epochMismatch` 409: the resource store epoch changed while preparing the restore.
  * - `corrupt` 422: a page the capture names is missing or does not match its hash.
  * - `pinLimit` 409: `MAX_PINNED_CHAT_HISTORY_CAPTURES` captures are pinned already.
- * - `running` 409, `maintenance` 409: a pass is running, or a whole-store maintenance is active.
+ * - `running` 409 for a second pass, a second export, or a download or restore when all capture slots are busy.
+ * - `maintenance` 409 during whole-store maintenance or while a history import has paused the pass.
  * - `replaceRequired` 409: the import requires confirmation for the current history snapshot,
  *   identified by its `captures` count and `generation` token.
  * - `importRunning` 409: another history file import is running.
@@ -199,7 +200,8 @@ export type ChatHistoryImportAnswer = { lineages: number; captures: number; page
  * - `insufficientStorage` 507: the server's disk has too little free space for the export or the import.
  * - `closed` 503: the server is shutting down.
  * - `unavailable` 503: the history file could not be used, with the store's `reason`.
- * - `failed` 500: the store failed, with its error as `reason`.
+ * - `failed` 500 with the store or transfer error as `reason`, or 503 without `reason` when preparation
+ *   for a capture download or restore exceeds its deadline (two minutes by default).
  * - `settingsReadFailed` 500: the `chatHistoryEnabled` setting could not be read.
  */
 export type ChatHistoryErrorCode =
