@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { secretPathKey } from "../../../../shared/llmSecrets.ts";
 import { type ResourceChangesSince, type ResourceRevisionListing } from "../../../../shared/resources.ts";
 import { recoverOldDelete, warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // Live updates over the real server store and its real change feed: every commit "another tab" (or
@@ -135,7 +136,7 @@ async function boot(options: { secret?: boolean; prepare?: (fake: StoreBackedSer
     chatModule.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -214,6 +215,8 @@ async function boot(options: { secret?: boolean; prepare?: (fake: StoreBackedSer
     };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -227,6 +230,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -955,6 +959,7 @@ describe("chats and chat lists another writer changed", () => {
             expect(texts("c", "k"), order).toEqual(["A", "B1", "C"]);
             expect(chat.isMessageLocked(refK, "b"), order).toBe(true);
             expect(fake.batchCount(), order).toBe(0);
+            adapters.stopAll();
             server.current.close();
         }
     });

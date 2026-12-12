@@ -5,6 +5,7 @@ import type { Message } from "../../shared/database.ts";
 import { characterTrashTransport, deferred } from "./storage/tests/fakeResourceServer";
 import { StoreBackedServer } from "./storage/tests/storeBackedServer";
 import { warmMutationGraph } from "./storage/tests/mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./storage/tests/resourceSyncLifecycle";
 
 // Trash actions run against the real store so confirmations guard both characters and their chats.
 const NOW = 2_000_000_000_000;
@@ -133,12 +134,11 @@ async function boot({
     sync.seedResources(snapshot);
     const chat = await import("./storage/chatStore.svelte");
     chat.seedChats(snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);
-    onTestFinished(() => sync.stopResourceSync());
     // The real boot installs the records; the tab starts at home.
     bootstrap.installBootRecords(snapshot);
     selectionModule.selectCharacter(null);
     fake.requests.length = 0;
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -154,6 +154,8 @@ async function boot({
     };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(
     () => warmMutationGraph(() => Promise.all([import("./characters"), import("./storage/records.svelte")])),
     60_000,
@@ -166,6 +168,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

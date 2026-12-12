@@ -6,6 +6,7 @@ import type { ChatOp } from "../../../shared/chats.ts";
 import type { Chat } from "../../../shared/database.ts";
 import { settleFlush } from "../storage/tests/flushRetry";
 import { KINDS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { createResourceSyncLifecycle } from "../storage/tests/resourceSyncLifecycle";
 import { CheckpointServer, deferred } from "./tests/checkpointServer";
 
 const mocks = vi.hoisted(() => ({
@@ -92,7 +93,7 @@ async function bootTab(options: { summaries?: boolean } = {}) {
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter(null);
     chat.initializeChats();
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     return { client, sync, chat, checkpoints, language };
@@ -137,6 +138,8 @@ function holdLoadBody() {
     return { body, json };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(() => import("./chatCheckpoints.svelte")), 60_000);
 beforeEach(async () => {
     localStorage.clear();
@@ -175,6 +178,7 @@ beforeEach(async () => {
     mocks.authFetch.mockClear();
 });
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

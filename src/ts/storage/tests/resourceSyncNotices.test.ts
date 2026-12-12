@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Chat } from "../../../../shared/database.ts";
 import { captureResumeListeners } from "../../network/tests/eventSocket";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { StoreBackedServer } from "./storeBackedServer";
 
 // Another writer's commit reaches this tab as a change set from the server's live-update feed
@@ -137,7 +138,7 @@ async function boot() {
     // document; they are kept off so an earlier test's graph never saves for this one.
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -163,6 +164,8 @@ async function boot() {
     return { fake, sync, chat, transport, character, mirrorChat, notify };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(() => import("../../network/jobChannel")), 60_000);
 
 beforeEach(() => {
@@ -178,6 +181,7 @@ beforeEach(() => {
 afterEach(async () => {
     // The real reload notice store outlives a test's module graph.
     (await import("../../alert")).dismissReloadNotice();
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

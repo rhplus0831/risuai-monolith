@@ -6,6 +6,7 @@ import type { Message } from "../../../../shared/database.ts";
 import { MAX_FEED_PATCH_BYTES, SMALL_FEED_PATCH_BYTES, RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { textHash } from "../../../../shared/textHash.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // Real store commits reach the real save adapter synchronously, as the live feed does.
@@ -134,7 +135,7 @@ async function boot(
     chatModule.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -163,6 +164,8 @@ async function boot(
 
     return { fake, sync, client, chat: chatModule, records, characters, live, flushFeed };
 }
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -175,6 +178,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -1276,6 +1280,7 @@ describe("feed patches through the tab save adapter", () => {
             expect(b.chat.heldChatRevision(refK)).toBe(revision);
             expect(b.fake.batchCount()).toBe(0);
             quiet(b);
+            adapters.stopAll();
             b.fake.close();
         }
     });

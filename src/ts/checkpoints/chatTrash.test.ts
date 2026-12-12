@@ -6,6 +6,7 @@ import type { Chat } from "../../../shared/database.ts";
 import { parseRevisionToken } from "../../../shared/resources.ts";
 import { StoreBackedServer } from "../storage/tests/storeBackedServer";
 import { KINDS, warmMutationGraph } from "../storage/tests/mutationStoresHarness";
+import { createResourceSyncLifecycle } from "../storage/tests/resourceSyncLifecycle";
 import { deferred } from "./tests/checkpointServer";
 
 const mocks = vi.hoisted(() => ({
@@ -70,8 +71,7 @@ async function boot(ids = ["first", "story"]) {
     bootstrap.installBootRecords(snapshot);
     selection.selectCharacter(null);
     chat.initializeChats();
-    sync.startResourceSync();
-    onTestFinished(sync.stopResourceSync);
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     server.requests.length = 0;
@@ -111,6 +111,8 @@ const idsOf = (list: readonly { id: string }[]) => list.map(({ id }) => id);
 const reads = () => server.requests.filter((r) => r.path === "/api/resources/read").map((r) => r.body);
 const settleFeed = () => vi.advanceTimersByTimeAsync(1500);
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(() => import("./chatTrash")));
 beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -127,6 +129,7 @@ beforeEach(async () => {
     });
 });
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

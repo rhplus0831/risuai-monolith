@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { FakeResourceServer } from "./fakeResourceServer";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { materialize } from "./serverKinds";
 
 // The save adapter's diagnostics over a stubbed collector. A 409 records one `sync conflict` with
@@ -105,7 +106,7 @@ async function boot() {
     const snapshot = await client.readKinds(Object.values(RESOURCE_KIND));
     sync.seedResources(snapshot);
     bootstrap.installBootRecords(snapshot);
-    sync.startResourceSync();
+    adapters.start(sync);
     await tick();
     await sync.flushResources();
     fake.requests.length = 0;
@@ -118,6 +119,8 @@ async function boot() {
 
 const events = () => diagnostics.calls.filter((call) => typeof call === "object");
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -126,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.clearAllMocks();

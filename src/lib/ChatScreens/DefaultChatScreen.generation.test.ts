@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 
 import { loreBudgetStopFixture } from "src/ts/process/tests/loreBudgetStopFixture";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { createResourceSyncLifecycle } from "src/ts/storage/tests/resourceSyncLifecycle";
 import { language } from "src/lang";
 import {
     a,
@@ -40,6 +41,8 @@ vi.mock("src/ts/plugins/plugins.svelte", async () =>
 );
 
 setupComposerTests(io, transcript);
+const adapters = createResourceSyncLifecycle();
+afterEach(adapters.stopAll);
 
 function endedReplay(terminal: Record<string, unknown>) {
     return Response.json({
@@ -64,8 +67,7 @@ it("counts each send immediately without a usage-only save before job creation",
     const { sendChatOnServer } = await import("src/ts/process/serverGeneration");
     const { settings } = await import("src/ts/storage/settingsViews.svelte");
     const server = io.server!;
-    sync.startResourceSync();
-    onTestFinished(() => sync.stopResourceSync());
+    adapters.start(sync);
     await drive(sync.flushResources());
     server.requests.length = 0;
     io.createJob.mockResolvedValue({ outcome: "cancelled" });
@@ -847,8 +849,7 @@ it.each(["empty Send", "text Send", "removal reroll"] as const)(
         if (action === "text Send") ui.type("keep this text");
         const journalWrite = vi.spyOn(ui.journal, "putComposerSend");
         const sync = await import("src/ts/storage/resourceSync.svelte");
-        sync.startResourceSync();
-        onTestFinished(() => sync.stopResourceSync());
+        adapters.start(sync);
         await drive(sync.flushResources());
         const asksToLeave = () => {
             const event = new Event("beforeunload", { cancelable: true });

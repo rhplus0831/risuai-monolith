@@ -43,13 +43,15 @@ it("keeps local plugins after an atomic uninstall conflict and adopts the server
     vi.clearAllMocks();
     vi.useFakeTimers();
     onTestFinished(() => {
-        resourceSync.stopResourceSync();
         vi.restoreAllMocks();
         vi.clearAllTimers();
         vi.useRealTimers();
     });
     const fake = await StoreBackedServer.create();
-    onTestFinished(() => fake.close());
+    onTestFinished(() => {
+        resourceSync.stopResourceSync();
+        fake.close();
+    });
     setResourceEpoch("");
     const makePlugin = (name: string): RisuPlugin => ({
         name,

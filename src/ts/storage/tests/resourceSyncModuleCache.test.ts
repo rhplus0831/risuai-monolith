@@ -2,6 +2,7 @@ import { tick } from "svelte";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // The save loop's module field-text cache (`cachedItemProjection` and `itemTexts` in
@@ -99,7 +100,7 @@ async function boot(presets: unknown[] = [{ id: "pa", name: "p1" }]) {
     chat.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -174,6 +175,8 @@ async function boot(presets: unknown[] = [{ id: "pa", name: "p1" }]) {
     };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -185,6 +188,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

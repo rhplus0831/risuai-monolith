@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { MAX_FEED_PATCH_BYTES } from "../../../../shared/resources.ts";
 import { settleFlush } from "./flushRetry";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // Per `docs/structure/resource-sync.md` ("Serialization", "Record patches", "Record merge") and `docs/structure/live-updates.md` ("Live updates"),
@@ -129,7 +130,7 @@ async function boot(prepare?: (fake: StoreBackedServer) => void) {
     chat.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -240,6 +241,8 @@ async function boot(prepare?: (fake: StoreBackedServer) => void) {
     };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -252,6 +255,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { RESOURCE_KIND } from "../../../../shared/resources.ts";
 import { textHash } from "../../../../shared/textHash.ts";
 import { warmMutationGraph } from "./mutationStoresHarness";
+import { createResourceSyncLifecycle } from "./resourceSyncLifecycle";
 import { type ServerFeedEvent, StoreBackedServer } from "./storeBackedServer";
 
 // The save adapter and the chat module booted from summaries, as `loadData` boots them (`readKinds`
@@ -124,7 +125,7 @@ async function boot() {
     chat.initializeChats();
     const adding = vi.spyOn(window, "addEventListener").mockImplementation(() => {});
     const addingDocument = vi.spyOn(document, "addEventListener").mockImplementation(() => {});
-    sync.startResourceSync();
+    adapters.start(sync);
     adding.mockRestore();
     addingDocument.mockRestore();
     await tick();
@@ -200,6 +201,8 @@ async function boot() {
     };
 }
 
+const adapters = createResourceSyncLifecycle();
+
 beforeAll(() => warmMutationGraph(() => import("../exportAsDataset")), 60_000);
 
 beforeEach(() => {
@@ -212,6 +215,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    adapters.stopAll();
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -486,6 +490,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.fake.batchCount()).toBe(0);
             expectNoChatWork(b.chat);
             noNotice();
+            adapters.stopAll();
             b.fake.close();
         }
     });
@@ -543,6 +548,7 @@ describe("live updates of chats that are not loaded", () => {
             expect(b.fake.batchCount()).toBe(state === "local work" ? 1 : 0);
             expectNoChatWork(b.chat);
             noNotice();
+            adapters.stopAll();
             b.fake.close();
         }
     });
