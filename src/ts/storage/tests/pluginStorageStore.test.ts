@@ -45,6 +45,10 @@ async function boot() {
     });
 }
 
+async function currentStorageRevision() {
+    return (await import("../records.svelte")).pluginStorageRevision();
+}
+
 beforeAll(() => warmMutationGraph(), 60_000);
 
 beforeEach(() => {
@@ -91,7 +95,7 @@ describe("plugin storage inventory", () => {
             // Owned keys are grouped by owner; a clear marker lists its owner with no keys.
             _ownedPluginStorage: { "plug\u0000k": 1, other: { legacyHidden: true } },
         };
-        ps.replacePluginCustomStorage(stored);
+        ps.replacePluginCustomStorage(stored, await currentStorageRevision());
         await sync.flushResources();
 
         // JSON punctuation counts too: {"text":"한🙂"} is 18 UTF-8 bytes; "é" is 4.
@@ -115,7 +119,7 @@ describe("plugin storage inventory", () => {
 
         ps.replacePluginCustomStorage(
             { _pluginStorage: { count: 12 }, _safeLocalPluginStorage: ["🙂"] },
-            (await import("../records.svelte")).pluginStorageRevision(),
+            await currentStorageRevision(),
         );
         expect(ps.pluginStorageInventory()).toEqual({
             custom: [],
@@ -126,7 +130,7 @@ describe("plugin storage inventory", () => {
 
         ps.replacePluginCustomStorage(
             { _pluginStorage: null, _safeLocalPluginStorage: "한" },
-            (await import("../records.svelte")).pluginStorageRevision(),
+            await currentStorageRevision(),
         );
         expect(ps.pluginStorageInventory()).toEqual({
             custom: [
@@ -195,7 +199,7 @@ describe("the safe local dictionary and the custom keys", () => {
         async ({ v3, local }) => {
             const { sync, pluginStorageStore: ps, record } = await boot();
             const stored = { obsolete: true, _pluginStorage: v3, _safeLocalPluginStorage: local };
-            ps.replacePluginCustomStorage(stored);
+            ps.replacePluginCustomStorage(stored, await currentStorageRevision());
             await sync.flushResources();
             expect(record("pluginStorage")).toStrictEqual(stored);
 
@@ -216,16 +220,16 @@ describe("the safe local dictionary and the custom keys", () => {
 
     it("saves an own undefined reserved name as removal while keeping the omitted reserved name", async () => {
         const { sync, pluginStorageStore: ps, record } = await boot();
-        ps.replacePluginCustomStorage({
-            _pluginStorage: { v3: "saved v3" },
-            _safeLocalPluginStorage: { local: "saved local" },
-        });
+        ps.replacePluginCustomStorage(
+            {
+                _pluginStorage: { v3: "saved v3" },
+                _safeLocalPluginStorage: { local: "saved local" },
+            },
+            await currentStorageRevision(),
+        );
         await sync.flushResources();
 
-        ps.replacePluginCustomStorage(
-            { custom: "updated", _pluginStorage: undefined },
-            (await import("../records.svelte")).pluginStorageRevision(),
-        );
+        ps.replacePluginCustomStorage({ custom: "updated", _pluginStorage: undefined }, await currentStorageRevision());
         await sync.flushResources();
 
         expect(record("pluginStorage")).toStrictEqual({
@@ -258,7 +262,7 @@ describe("the safe local dictionary and the custom keys", () => {
     it("stores custom keys, including the reserved dictionary names, removes one for undefined, and replaces the top level, keeping an omitted reserved dictionary", async () => {
         const { sync, pluginStorageStore: ps, record, settings } = await boot();
         ps.setPluginCustomValue("custom", { v: 1 });
-        ps.setPluginCustomValue("_pluginStorage", { k: { v: 2 } });
+        ps.setPluginCustomValue("_pluginStorage", { k: { v: 2 } }, await currentStorageRevision());
         expect(ps.getPluginStorageValue("k")).toEqual({ v: 2 });
         await sync.flushResources();
         expect(record("pluginStorage")).toEqual({ custom: { v: 1 }, _pluginStorage: { k: { v: 2 } } });
@@ -268,7 +272,7 @@ describe("the safe local dictionary and the custom keys", () => {
         await sync.flushResources();
         expect(record("pluginStorage")).toEqual({ _pluginStorage: { k: { v: 2 } } });
         const whole = { top: 1, _safeLocalPluginStorage: { s: true } };
-        ps.replacePluginCustomStorage(whole);
+        ps.replacePluginCustomStorage(whole, await currentStorageRevision());
         whole.top = 2;
         expect(ps.getSafeLocalPluginValue("s")).toBe(true);
         expect(ps.pluginStorageKeys()).toEqual(["k"]);
@@ -293,7 +297,7 @@ describe("owned plugin storage installation", () => {
                 "plug\u0000keep": "other plugin",
             },
         };
-        ps.replacePluginCustomStorage(expected);
+        ps.replacePluginCustomStorage(expected, await currentStorageRevision());
         await sync.flushResources();
 
         // The boot fixture installs only "plug"; stale data does not install its owner.
@@ -338,11 +342,14 @@ describe("owned storage administration", () => {
         const { pluginStorageStore: ps, settings } = await boot();
         const owners = Array.from({ length: 10 }, (_, i) => `owner-${i}`);
         const keys = Array.from({ length: 10 }, (_, i) => `key-${i}`);
-        ps.replacePluginCustomStorage({
-            _ownedPluginStorage: Object.fromEntries(
-                owners.flatMap((owner) => keys.map((key) => [`${owner}\u0000${key}`, 1])),
-            ),
-        });
+        ps.replacePluginCustomStorage(
+            {
+                _ownedPluginStorage: Object.fromEntries(
+                    owners.flatMap((owner) => keys.map((key) => [`${owner}\u0000${key}`, 1])),
+                ),
+            },
+            await currentStorageRevision(),
+        );
         const owned = settings.pluginStorage._ownedPluginStorage;
         const objectKeys = Object.keys;
         let visits = 0;
@@ -369,10 +376,13 @@ describe("owned storage administration", () => {
                 createServer.call(StoreBackedServer, { feed: true }),
             );
             const { fake, sync, pluginStorageStore: ps } = await boot();
-            ps.replacePluginCustomStorage({
-                _ownedPluginStorage: { "plug\u0000old": 1 },
-                _pluginStorage: { legacy: 1 },
-            });
+            ps.replacePluginCustomStorage(
+                {
+                    _ownedPluginStorage: { "plug\u0000old": 1 },
+                    _pluginStorage: { legacy: 1 },
+                },
+                await currentStorageRevision(),
+            );
             await sync.flushResources();
             expect(ps.ownedPluginStorageKeys("plug")).toEqual(["old", "legacy"]);
 
@@ -443,10 +453,13 @@ describe("owned storage administration", () => {
         );
         const { fake, sync, pluginStorageStore: ps, settings } = await boot();
         const records = await import("../records.svelte");
-        ps.replacePluginCustomStorage({
-            _ownedPluginStorage: { "plug\u0000old": { value: 1 }, "plug\u0000keep": 2 },
-            _pluginStorage: { legacy: 3 },
-        });
+        ps.replacePluginCustomStorage(
+            {
+                _ownedPluginStorage: { "plug\u0000old": { value: 1 }, "plug\u0000keep": 2 },
+                _pluginStorage: { legacy: 3 },
+            },
+            await currentStorageRevision(),
+        );
         await sync.flushResources();
         const root = settings.pluginStorage;
         const owned = root._ownedPluginStorage;
@@ -523,10 +536,13 @@ describe("owned storage administration", () => {
 
     it("keeps owned entries and clear markers when a custom-storage replacement omits the dictionary", async () => {
         const { sync, pluginStorageStore: ps, record } = await boot();
-        ps.replacePluginCustomStorage({
-            obsolete: true,
-            _ownedPluginStorage: { "plug\u0000key": { value: 1 }, other: { legacyHidden: true } },
-        });
+        ps.replacePluginCustomStorage(
+            {
+                obsolete: true,
+                _ownedPluginStorage: { "plug\u0000key": { value: 1 }, other: { legacyHidden: true } },
+            },
+            await currentStorageRevision(),
+        );
         await sync.flushResources();
         ps.replacePluginCustomStorage({ custom: "replacement" });
         await sync.flushResources();
@@ -539,10 +555,13 @@ describe("owned storage administration", () => {
     it("moves a legacy entry to an installed owner and deletes only that owner's data and marker", async () => {
         const { sync, pluginStorageStore: ps, record } = await boot();
         // The harness installs the plugin named plug; it has previously hidden legacy reads.
-        ps.replacePluginCustomStorage({
-            _pluginStorage: { assign: { value: 1 }, keep: "legacy" },
-            _ownedPluginStorage: { plug: { legacyHidden: true }, "other\u0000assign": "other value" },
-        });
+        ps.replacePluginCustomStorage(
+            {
+                _pluginStorage: { assign: { value: 1 }, keep: "legacy" },
+                _ownedPluginStorage: { plug: { legacyHidden: true }, "other\u0000assign": "other value" },
+            },
+            await currentStorageRevision(),
+        );
         await sync.flushResources();
         expect(ps.assignLegacyPluginStorageItem("plug", "assign")).toBe(true);
         await sync.flushResources();
@@ -568,7 +587,7 @@ describe("owned storage administration", () => {
         const { sync, pluginStorageStore: ps, record } = await boot();
         const remaining = { AB: { legacyHidden: true }, "AB\u0000key": "AB", "AB\u0000second": 2 };
         const seeded = { _ownedPluginStorage: { A: { legacyHidden: true }, "A\u0000key": "A", ...remaining } };
-        ps.replacePluginCustomStorage(seeded);
+        ps.replacePluginCustomStorage(seeded, await currentStorageRevision());
         await sync.flushResources();
         expect(record("pluginStorage")).toEqual(seeded);
 
@@ -652,9 +671,14 @@ describe("observed plugin storage writes", () => {
         const { MutationValidationError } = await import("../mutationValidation");
         const { pluginStorageRevision } = await import("../records.svelte");
         const original = { _ownedPluginStorage: { "plug\u0000key": "owned" }, _pluginStorage: { legacy: "saved" } };
-        ps.replacePluginCustomStorage(original);
+        ps.replacePluginCustomStorage(original, pluginStorageRevision());
         const stale = pluginStorageRevision();
-        ps.replacePluginCustomStorage({ _ownedPluginStorage: { "plug\u0000key": "stale" }, _pluginStorage: ["array"] });
+        expect(() =>
+            ps.replacePluginCustomStorage({
+                _ownedPluginStorage: { "plug\u0000key": "stale" },
+                _pluginStorage: ["array"],
+            }),
+        ).toThrow(MutationValidationError);
         expect(ps.getPluginCustomValue("_ownedPluginStorage")).toEqual(original._ownedPluginStorage);
         expect(ps.getPluginCustomValue("_pluginStorage")).toEqual(original._pluginStorage);
         ps.setOwnedPluginStorageItem("plug", "key", "newer");

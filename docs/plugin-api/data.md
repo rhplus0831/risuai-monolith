@@ -225,14 +225,15 @@ After this check, `setDatabase` and `setDatabaseLite` apply keys independently.
   `characterOrder` for the sidebar order.
 - `plugins`: `setDatabase` asks the user to confirm new or changed API 3.0 entries and saves the confirmed ones.
   Omitted plugins stay installed. `setDatabaseLite` ignores the key. Chat instances skip installing any entries.
-- Keys outside the allowed list are stored under `pluginCustomStorage`. Read them by requesting that key. Pass
-  `undefined` for a custom key to remove it.
-- `pluginCustomStorage`: replaces the shared custom keys; a custom key you left out is removed. The `pluginStorage`
-  and `getLocalPluginStorage()` values (the `_pluginStorage`, `_ownedPluginStorage`, and `_safeLocalPluginStorage`
-  keys) are kept when your object leaves those keys out. Replacing a supplied reserved namespace requires the
-  current storage revision carried by the `getDatabase` result. Pass that result back to the setter; the sandbox
-  preserves its non-enumerable `__risuPluginStorageRevision`. A fresh object without it cannot replace reserved
-  namespaces, and a stale revision refuses the `pluginCustomStorage` key with a warning.
+- Keys outside the allowed list are stored under `pluginCustomStorage`. Read them with
+  `getDatabase(["pluginCustomStorage"])`. Pass `undefined` for a custom key to remove it.
+- `pluginCustomStorage` replaces the shared custom keys. Omitted custom keys are removed. Individual keys passed to
+  the same setter apply afterward and override the snapshot regardless of property order.
+- Omitted reserved namespaces (`_pluginStorage`, `_ownedPluginStorage`, `_safeLocalPluginStorage`) stay intact.
+  To create or change one, edit the object returned by `getDatabase(["pluginCustomStorage"])` and pass that same
+  object back to the setter. Spreading it into a new object loses its non-enumerable `__risuPluginStorageRevision`.
+  If you change a namespace without that revision, the setter refuses the containing key. If the revision is stale,
+  the setter refuses all storage keys. Each refusal warns and lists the key in `conflicts` when you request a write result.
 - `characterOrder` and `selectedPersona` are applied after the other keys, whatever order they have in your object.
 - Prompt settings (`temperature`, `maxResponse`, `frequencyPenalty`, `PresensePenalty`, ...) belong to the selected prompt preset. Model roots use the selected model preset and its profiles (the `modelProfiles` records, shown in the app as connections under Model > Connections) as described below. Inside a hook both use the presets captured when the hook's run started (see Character Operations).
 

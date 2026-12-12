@@ -431,7 +431,10 @@ it.each([
             _ownedPluginStorage: deleteOwnedStorage ? retained : heldStorage._ownedPluginStorage,
         };
         settings.plugins = [remove, keep];
-        pluginStorageStore.replacePluginCustomStorage(heldStorage);
+        pluginStorageStore.replacePluginCustomStorage(
+            heldStorage,
+            (await import("../records.svelte")).pluginStorageRevision(),
+        );
         await sync.flushResources();
         const pluginsBase = fake.record("plugins", "main")!.revision;
         fake.requests.length = 0;

@@ -389,17 +389,29 @@ describe("the routing table: collections, the selection, and custom keys", () =>
         expect(ui().lineHeight).toBe(3);
     });
 
+    it("applies individual keys returned alongside an absent plugin storage record", async () => {
+        const api = await makeApi();
+        const observed = await api.getDatabase(["pluginCustomStorage"]);
+        expect(observed.pluginCustomStorage).toBeUndefined();
+        observed.customA = 1;
+        observed.customB = 2;
+        expect(await api.setDatabaseLite(observed, {})).toEqual({ applied: true, conflicts: [] });
+        expect(plain(settings.pluginStorage)).toEqual({ customA: 1, customB: 2 });
+        expect(warnings()).toEqual([]);
+    });
+
     it("pluginCustomStorage replaces the top level through both setters, keeping an omitted reserved dictionary, and a list is refused", async () => {
         settings.pluginStorage = { old: 1, _pluginStorage: { k: 1 } };
         const api = await makeApi();
         await api.setDatabaseLite({ pluginCustomStorage: { lite: true } });
         expect(plain(settings.pluginStorage)).toEqual({ lite: true, _pluginStorage: { k: 1 } });
         await api.setDatabase({ pluginCustomStorage: { _pluginStorage: { k: 9, full: 1 } } });
-        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { k: 1, full: 1 } });
-        expect(await api._getPluginStorage("full")).toBe(1);
+        expect(plain(settings.pluginStorage)).toEqual({ lite: true, _pluginStorage: { k: 1 } });
+        expect(await api._getPluginStorage("full")).toBeNull();
         await api.setDatabaseLite({ pluginCustomStorage: ["nope"] });
-        expect(plain(settings.pluginStorage)).toEqual({ _pluginStorage: { k: 1, full: 1 } });
+        expect(plain(settings.pluginStorage)).toEqual({ lite: true, _pluginStorage: { k: 1 } });
         expect(warnings()).toEqual([
+            expect.stringMatching(/^\[Plugin\] Refused the database key pluginCustomStorage;.*revision/),
             expect.stringMatching(/^\[Plugin\] Refused the database key pluginCustomStorage;/),
         ]);
     });
@@ -907,7 +919,10 @@ describe("reserved storage namespaces a plugin replaced", () => {
         // Owned writes need the plugin installed (`setOwnedPluginStorageItem`).
         settings.plugins = [{ name: "routing-list", script: "", version: "3.0" }] as any;
         const api = await makeApi("routing-list");
-        await api.setDatabaseLite({ _pluginStorage: ["saved", { deep: true }] });
+        const observed = await api.getDatabase(["pluginCustomStorage"]);
+        delete observed.pluginCustomStorage;
+        observed._pluginStorage = ["saved", { deep: true }];
+        await api.setDatabaseLite(observed);
         expect(await api._getPluginStorage("0")).toBe("saved");
         expect(await api._getPluginStorage("1")).toEqual({ deep: true });
         expect(await api._getPluginStorage("length")).toBeNull();
@@ -929,7 +944,9 @@ describe("reserved storage namespaces a plugin replaced", () => {
 
     it("a whole pluginCustomStorage with lists in both namespaces keeps every entry through reads and writes", async () => {
         const api = await makeApi();
-        await api.setDatabase({ pluginCustomStorage: { _pluginStorage: ["v3"], _safeLocalPluginStorage: ["local"] } });
+        const observed = await api.getDatabase(["pluginCustomStorage"]);
+        observed.pluginCustomStorage = { _pluginStorage: ["v3"], _safeLocalPluginStorage: ["local"] };
+        await api.setDatabase(observed);
         const local = api.getLocalPluginStorage();
         expect(await local.getItem("0")).toBe("local");
         expect(await local.keys()).toEqual(["0"]);
@@ -950,7 +967,10 @@ describe("reserved storage namespaces a plugin replaced", () => {
         // Owned writes need the plugin installed (`setOwnedPluginStorageItem`).
         settings.plugins = [{ name: "routing-proto", script: "", version: "3.0" }] as any;
         const api = await makeApi("routing-proto");
-        await api.setDatabaseLite({ _pluginStorage: JSON.parse('{"constructor": 1, "__proto__": 2, "plain": 3}') });
+        const observed = await api.getDatabase(["pluginCustomStorage"]);
+        delete observed.pluginCustomStorage;
+        observed._pluginStorage = JSON.parse('{"constructor": 1, "__proto__": 2, "plain": 3}');
+        await api.setDatabaseLite(observed);
         expect(await api._getPluginStorage("constructor")).toBe(1);
         expect(await api._getPluginStorage("__proto__")).toBe(2);
         expect(await api._getPluginStorage("toString")).toBeNull();

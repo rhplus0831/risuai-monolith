@@ -35,7 +35,11 @@
   `clear(expectedRevision)` checks the shared storage revision only when supplied; plain `clear()` is unconditional.
 - `getDatabase` attaches the storage revision as non-enumerable `PLUGIN_STORAGE_REVISION`. `factory.ts` carries it
   outside the serialized value, on `getDatabase` results and the first argument of `setDatabase` and `setDatabaseLite`.
-  Replacing a supplied reserved namespace requires it (`replacePluginCustomStorage`).
+- `applyPluginDatabase` applies `pluginCustomStorage` before individual custom keys. Each successful storage write
+  advances the call's observed revision to cover its own changes. A call without a revision stays unversioned. Creating,
+  updating or deleting a reserved namespace requires the current revision, even through an individual custom key
+  (`replacePluginCustomStorage`, `setPluginCustomValue`). Refused storage keys appear in the optional write result's
+  conflicts.
 - `getLocalPluginStorage()` uses `SafeLocalPluginStorage`. The boot migration in `browserLocalImport.ts` brings its
   legacy browser-local values into the shared record.
 - String-key rules and the owner key cache (`pluginStorageRevision`): `pluginStorageStore.svelte.ts` module header; the
@@ -61,7 +65,7 @@
 ## Tests
 
 - Focused:
-  `pnpm --silent test:agent src/ts/storage/tests/pluginStorageStore.test.ts src/ts/plugins/apiV3/pluginStorage.test.ts src/ts/plugins/pluginSafeClass.test.ts`.
+  `pnpm --silent test:agent src/ts/storage/tests/pluginStorageStore.test.ts src/ts/plugins/apiV3/pluginStorage.test.ts src/ts/plugins/apiV3/v3SavedWrites.test.ts src/ts/plugins/pluginSafeClass.test.ts`.
 - `slow`: none.
 
 ## Known Hazards

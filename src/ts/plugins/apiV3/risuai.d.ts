@@ -1663,9 +1663,9 @@ interface RisuaiPluginAPI {
      * with an id and string name, icon, personaPrompt, and note).
      * Model roots follow the slot/profile rules in DatabaseSubset. Inside a hook they use its
      * captured model preset. A refused key warns and keeps its old value; other keys still apply.
-     * To replace entries in a reserved plugin storage namespace, update `pluginCustomStorage`
-     * on the object returned by `getDatabase` and pass that object back with its storage revision.
-     * Without an observed revision, a supplied namespace can only add entries.
+     * Individual custom keys override `pluginCustomStorage` in the same call. To add, change or
+     * remove reserved namespace entries, update the object returned by `getDatabase(["pluginCustomStorage"])`
+     * and pass the same object back. Spreading it loses the required storage revision.
      * The `plugins` property is ignored.
      * Both database setters preserve archived groups. A group entry or a group chaId refuses the characters key.
      * Existing characters with chats omitted or undefined keep their chats without loading them.

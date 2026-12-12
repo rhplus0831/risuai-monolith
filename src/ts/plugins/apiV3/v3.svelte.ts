@@ -2847,12 +2847,14 @@ const lateKeys = ["characterOrder", "selectedPersona"];
 
 /**
  * The keys of a plugin's database object in the order they are applied, whatever the object's key
- * order: `characterOrder` after `characters` (each added or removed character repairs the order, which
+ * order: `pluginCustomStorage` before individual custom keys so those edits override the snapshot,
+ * `characterOrder` after `characters` (each added or removed character repairs the order, which
  * would drop the ids of characters the same call adds later), and `selectedPersona` last, so its index
  * is resolved against the persona list the same call sets (it selects on this client only).
  */
 function pluginKeyOrder(newDb: Record<string, unknown>): string[] {
-    const keys = Object.keys(newDb).filter((key) => !lateKeys.includes(key));
+    const keys = Object.keys(newDb).filter((key) => key !== "pluginCustomStorage" && !lateKeys.includes(key));
+    if (Object.hasOwn(newDb, "pluginCustomStorage")) keys.unshift("pluginCustomStorage");
     return [...keys, ...lateKeys.filter((key) => Object.hasOwn(newDb, key))];
 }
 
@@ -2941,19 +2943,26 @@ function applyPluginKey(
                 );
             }
             return;
-        case "pluginCustomStorage":
-            return replacePluginCustomStorage(value, safety.storageRevision);
         case "selectedPersona":
             return selectPersonaAt(value);
     }
-    if (allowedDbKeys.includes(key)) {
-        // Validation stays in the mutation module; model roots then use `writeModelRoot` with this
-        // captured scope, including its unchanged-value check before matching profiles.
-        updateSettings({ [key]: value }, scope);
-        if ((SECTION_FIELDS.ui as readonly string[]).includes(key)) applyDisplaySettings();
-    } else {
-        setPluginCustomValue(key, value, safety.storageRevision);
+    if (key === "pluginCustomStorage" || !allowedDbKeys.includes(key)) {
+        try {
+            if (key === "pluginCustomStorage") replacePluginCustomStorage(value, safety.storageRevision);
+            else setPluginCustomValue(key, value, safety.storageRevision);
+        } catch (error) {
+            if (error instanceof MutationValidationError) safety.result.conflicts.push(key);
+            throw error;
+        }
+        // Each storage write advances the revision immediately, even inside batchRecordWrites.
+        // Carry only successful writes forward within this synchronous call. A blind write stays blind.
+        if (safety.storageRevision !== undefined) safety.storageRevision = pluginStorageRevision();
+        return;
     }
+    // Validation stays in the mutation module; model roots then use `writeModelRoot` with this
+    // captured scope, including its unchanged-value check before matching profiles.
+    updateSettings({ [key]: value }, scope);
+    if ((SECTION_FIELDS.ui as readonly string[]).includes(key)) applyDisplaySettings();
 }
 
 /**
