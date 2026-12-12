@@ -1,7 +1,7 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
-import { bootMutations, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
-import type { RPCToolCallContent } from "../../mcplib";
+import { plain } from "src/ts/storage/tests/mutationStoresHarness";
+import { lore, luaTrigger, regex, textTool } from "./writerHarness";
 
 // The RisuAccess character tools (`characters.ts`) against the real save adapter and the real
 // server store (`storeBackedServer.ts`). Every write tool on a character that is not selected lands
@@ -15,157 +15,30 @@ import type { RPCToolCallContent } from "../../mcplib";
 // `addCharacter` prepares the others): `globalLore` is `[]`, `desc` is `""`, and `type` is
 // `"character"` unless set.
 
-const { server, alerts, consent } = vi.hoisted(() => ({
-    server: { current: null as any },
-    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
-    consent: {
-        prompts: [] as string[],
-        /** The next answers, in order; `true` when the queue is empty. A function holds the prompt open. */
-        queue: [] as (boolean | ((release: (ok: boolean) => void) => void))[],
-    },
-}));
-
-vi.mock("src/ts/storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertError: alerts.error,
-        alertNormal: alerts.normal,
-        alertNormalWait: alerts.normalWait,
-        alertConfirm: vi.fn((prompt: string) => {
-            consent.prompts.push(prompt);
-            const next = consent.queue.shift();
-            if (typeof next === "function") {
-                return new Promise<boolean>((resolve) => next(resolve));
-            }
-            return Promise.resolve(next ?? true);
-        }),
-    }),
-);
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-    getModuleMcps: vi.fn(() => []),
-}));
-vi.mock("src/ts/parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-}));
+const writer = await vi.hoisted(async () => (await import("./writerHarness")).createWriterHarness());
+vi.mock("src/ts/storage/serverAuth", writer.serverAuth);
+vi.mock("src/ts/alert", writer.alert);
+vi.mock("src/ts/process/modules", writer.modules);
+vi.mock("src/ts/parser/parser.svelte", writer.parser);
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
-const text = (result: RPCToolCallContent[] | null) => (result ?? []).map((content) => (content as any).text).join("");
 
-const lore = (comment: string, content: string, key = "") => ({
-    key,
-    content,
-    comment,
-    alwaysActive: false,
-    secondkey: "",
-    selective: false,
-    insertorder: 100,
-    mode: "normal",
-});
-const regex = (comment: string) => ({
-    comment,
-    in: `${comment}In`,
-    out: `${comment}Out`,
-    type: "editdisplay",
-    flag: "",
-    ableFlag: true,
-});
-const luaTrigger = (code: string) => ({
-    comment: "first",
-    type: "manual",
-    conditions: [{ type: "var", var: "x", value: "1", operator: "=" }],
-    effect: [
-        { type: "triggerlua", code },
-        { type: "setvar", var: "y", value: "2", operator: "=" },
-    ],
-});
+writer.setup(() => import("../characters"));
 
 /**
  * Boots the harness, adds a second character and selects it (so the seeded `c`, whose `globalLore` is
  * the default empty list, is not the selected one), and loads the character handler on that module graph.
  */
 async function boot() {
-    vi.resetModules();
-    consent.prompts.length = 0;
-    consent.queue.length = 0;
-    const booted = await bootMutations((fake) => {
-        server.current = fake;
-    });
+    const booted = await writer.boot();
     const { CharacterHandler } = await import("../characters");
-    const handler = new CharacterHandler();
-    const call = async (tool: string, args: Record<string, unknown>) => text(await handler.handle(tool, args));
+    const call = textTool(new CharacterHandler());
     const other = booted.characterStore.addCharacter({ name: "Other", desc: "other" });
     booted.selectionModule.selectCharacter(other);
     await booted.sync.flushResources();
     booted.fake.requests.length = 0;
-    /** Holds the next consent prompt open; `release` answers it. */
-    const hold = () => {
-        let release!: (ok: boolean) => void;
-        consent.queue.push((resolve) => {
-            release = resolve;
-        });
-        return (ok: boolean) => release(ok);
-    };
-    /** Runs `act`, then checks that neither the mirror nor the server changed and nothing was sent. */
-    const unchanged = async (act: () => Promise<string>) => {
-        const mirror = booted.mirrorText();
-        const serverBefore = booted.serverText();
-        const batches = booted.fake.batchCount();
-        const answer = await act();
-        expect(booted.mirrorText()).toBe(mirror);
-        await booted.sync.flushResources();
-        expect(booted.serverText()).toBe(serverBefore);
-        expect(booted.fake.batchCount()).toBe(batches);
-        return answer;
-    };
-    /**
-     * `unchanged` for several calls run in turn, their answers in order: after each, the mirror is as
-     * it was before the first, and a flush sends nothing and leaves the server as it was, so a write a
-     * later call undoes still shows. The texts before are taken once, not once per call.
-     */
-    const unchangedEach = async (acts: (() => Promise<string>)[]) => {
-        const mirror = booted.mirrorText();
-        const serverBefore = booted.serverText();
-        const batches = booted.fake.batchCount();
-        const answers: string[] = [];
-        for (const act of acts) {
-            answers.push(await act());
-            expect(booted.mirrorText()).toBe(mirror);
-            await booted.sync.flushResources();
-            expect(booted.serverText()).toBe(serverBefore);
-            expect(booted.fake.batchCount()).toBe(batches);
-        }
-        return answers;
-    };
     const saved = (id = "c") => booted.record("characters", id);
-    return { ...booted, handler, call, other, hold, unchanged, unchangedEach, saved };
+    return { ...booted, call, other, saved };
 }
-
-beforeAll(() => warmMutationGraph(() => import("../characters")), 60_000);
-
-beforeEach(() => {
-    localStorage.clear();
-    sessionStorage.clear();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.stubGlobal("location", { reload: vi.fn() });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-});
-
-afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    vi.unstubAllGlobals();
-    server.current?.close();
-});
 
 describe("write tools on a character that is not selected", () => {
     it("set-character-info writes the remapped fields in one patch by name and by id, and only that record is sent", async () => {
@@ -184,11 +57,11 @@ describe("write tools on a character that is not selected", () => {
                 },
             }),
         ).toBe("Successfully updated character Renamed");
-        expect(consent.prompts).toEqual([
+        expect(writer.confirm).toHaveBeenCalledExactlyOnceWith(
             languageEnglish.mcpAccessPrompt
                 .replace("{{tool}}", "risu-set-character-info")
                 .replace("{{action}}", "modify character (C) information"),
-        ]);
+        );
         await sync.flushResources();
         expect(saved()).toMatchObject({
             chaId: "c",
@@ -334,12 +207,12 @@ describe("nothing is written", () => {
         ];
         const answers = await unchangedEach(
             writes.map(([tool, args]) => () => {
-                consent.queue.push(false);
+                writer.confirm.mockResolvedValueOnce(false);
                 return call(tool, args);
             }),
         );
         expect(answers).toEqual(writes.map(() => "Access denied by user."));
-        expect(consent.prompts).toHaveLength(writes.length);
+        expect(writer.confirm).toHaveBeenCalledTimes(writes.length);
     });
 
     it("when the entry, script, or asset does not exist, or the first trigger is not Lua", async () => {
@@ -397,7 +270,7 @@ describe("nothing is written", () => {
         expect(await unchanged(() => call("risu-set-character-info", { id: "nope", data: { name: "x" } }))).toBe(
             "Error: Character with ID nope not found.",
         );
-        expect(consent.prompts).toHaveLength(2);
+        expect(writer.confirm).toHaveBeenCalledTimes(2);
     });
 });
 
@@ -407,7 +280,7 @@ describe("the consent gate", () => {
         characterStore.updateCharacter("c", { globalLore: [lore("Old", "o")] });
         const release = hold();
         const pending = call("risu-set-character-lorebook", { id: "c", name: "Added", content: "a" });
-        expect(consent.prompts).toHaveLength(1);
+        expect(writer.confirm).toHaveBeenCalledTimes(1);
         characterStore.updateCharacter("c", { globalLore: [lore("Fresh", "f")] });
         release(true);
         expect(await pending).toBe('Successfully added lorebook entry "Added" to character C');
@@ -555,6 +428,6 @@ describe("read tools", () => {
             ]),
         );
         // A read asks for no consent.
-        expect(consent.prompts).toEqual([]);
+        expect(writer.confirm).not.toHaveBeenCalled();
     });
 });

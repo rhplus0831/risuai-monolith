@@ -1,7 +1,7 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { languageEnglish } from "src/lang/en";
-import { bootMutations, plain, warmMutationGraph } from "src/ts/storage/tests/mutationStoresHarness";
-import type { RPCToolCallContent } from "../../mcplib";
+import { plain } from "src/ts/storage/tests/mutationStoresHarness";
+import { lore, luaTrigger, regex, textTool } from "./writerHarness";
 
 // The RisuAccess module write tools (`modules.ts`) against the real save adapter and the real
 // server store (`storeBackedServer.ts`); the read tools are `modules.test.ts`. Every write tool
@@ -12,77 +12,15 @@ import type { RPCToolCallContent } from "../../mcplib";
 // module as it is after consent, and a module removed or turned into an MCP module while the prompt
 // was open answers "not found" without a write.
 
-const { server, alerts, consent } = vi.hoisted(() => ({
-    server: { current: null as any },
-    alerts: { error: vi.fn(), normal: vi.fn(), normalWait: vi.fn(async () => undefined) },
-    consent: {
-        prompts: [] as string[],
-        /** The next answers, in order; `true` when the queue is empty. A function holds the prompt open. */
-        queue: [] as (boolean | ((release: (ok: boolean) => void) => void))[],
-    },
-}));
-
-vi.mock("src/ts/storage/serverAuth", () => ({
-    authFetch: (path: string, init?: RequestInit) => server.current.fetch(path, init),
-    getNodeServerProxyAuth: async () => "signed-token",
-}));
-vi.mock("src/ts/alert", async () =>
-    (await import("src/ts/tests/alertMock")).createAlertMock({
-        alertError: alerts.error,
-        alertNormal: alerts.normal,
-        alertNormalWait: alerts.normalWait,
-        alertConfirm: vi.fn((prompt: string) => {
-            consent.prompts.push(prompt);
-            const next = consent.queue.shift();
-            if (typeof next === "function") {
-                return new Promise<boolean>((resolve) => next(resolve));
-            }
-            return Promise.resolve(next ?? true);
-        }),
-    }),
-);
-vi.mock("src/ts/process/modules", () => ({
-    moduleUpdate: vi.fn(),
-    getModules: vi.fn(() => []),
-    getModuleLorebooks: vi.fn(() => []),
-    getModuleAssets: vi.fn(() => []),
-    getModuleMcps: vi.fn(() => []),
-}));
-vi.mock("src/ts/parser/parser.svelte", () => ({
-    hasher: vi.fn(async () => ""),
-    risuChatParser: vi.fn((text: string) => text),
-}));
+const writer = await vi.hoisted(async () => (await import("./writerHarness")).createWriterHarness());
+vi.mock("src/ts/storage/serverAuth", writer.serverAuth);
+vi.mock("src/ts/alert", writer.alert);
+vi.mock("src/ts/process/modules", writer.modules);
+vi.mock("src/ts/parser/parser.svelte", writer.parser);
 vi.mock("src/ts/globalApi.svelte", async () => (await import("src/ts/tests/globalApiMock")).createGlobalApiMock());
 
-const text = (result: RPCToolCallContent[] | null) => (result ?? []).map((content) => (content as any).text).join("");
+writer.setup(() => import("../modules"));
 
-const lore = (comment: string, content: string, key = "") => ({
-    key,
-    content,
-    comment,
-    alwaysActive: false,
-    secondkey: "",
-    selective: false,
-    insertorder: 100,
-    mode: "normal",
-});
-const regex = (comment: string) => ({
-    comment,
-    in: `${comment}In`,
-    out: `${comment}Out`,
-    type: "editdisplay",
-    flag: "",
-    ableFlag: true,
-});
-const luaTrigger = (code: string) => ({
-    comment: "first",
-    type: "manual",
-    conditions: [{ type: "var", var: "x", value: "1", operator: "=" }],
-    effect: [
-        { type: "triggerlua", code },
-        { type: "setvar", var: "y", value: "2", operator: "=" },
-    ],
-});
 const fixture = () => ({
     id: "m",
     name: "Mod",
@@ -95,15 +33,9 @@ const fixture = () => ({
 
 /** Boots the harness with the fixture module `m` and an MCP module `mcp`, and loads the module handler on that graph. */
 async function boot() {
-    vi.resetModules();
-    consent.prompts.length = 0;
-    consent.queue.length = 0;
-    const booted = await bootMutations((fake) => {
-        server.current = fake;
-    });
+    const booted = await writer.boot();
     const { ModuleHandler } = await import("../modules");
-    const handler = new ModuleHandler();
-    const call = async (tool: string, args: Record<string, unknown>) => text(await handler.handle(tool, args));
+    const call = textTool(new ModuleHandler());
     booted.collectionStore.addModule(fixture());
     booted.collectionStore.addModule({
         id: "mcp",
@@ -113,68 +45,10 @@ async function boot() {
     });
     await booted.sync.flushResources();
     booted.fake.requests.length = 0;
-    const hold = () => {
-        let release!: (ok: boolean) => void;
-        consent.queue.push((resolve) => {
-            release = resolve;
-        });
-        return (ok: boolean) => release(ok);
-    };
-    /** Runs `act`, then checks that neither the mirror nor the server changed and nothing was sent. */
-    const unchanged = async (act: () => Promise<string>) => {
-        const mirror = booted.mirrorText();
-        const serverBefore = booted.serverText();
-        const batches = booted.fake.batchCount();
-        const answer = await act();
-        expect(booted.mirrorText()).toBe(mirror);
-        await booted.sync.flushResources();
-        expect(booted.serverText()).toBe(serverBefore);
-        expect(booted.fake.batchCount()).toBe(batches);
-        return answer;
-    };
-    /**
-     * `unchanged` for several calls run in turn, their answers in order: after each, the mirror is as
-     * it was before the first, and a flush sends nothing and leaves the server as it was, so a write a
-     * later call undoes still shows. The texts before are taken once, not once per call.
-     */
-    const unchangedEach = async (acts: (() => Promise<string>)[]) => {
-        const mirror = booted.mirrorText();
-        const serverBefore = booted.serverText();
-        const batches = booted.fake.batchCount();
-        const answers: string[] = [];
-        for (const act of acts) {
-            answers.push(await act());
-            expect(booted.mirrorText()).toBe(mirror);
-            await booted.sync.flushResources();
-            expect(booted.serverText()).toBe(serverBefore);
-            expect(booted.fake.batchCount()).toBe(batches);
-        }
-        return answers;
-    };
     const savedModule = (id = "m") => booted.record("modules").find((module: any) => module.id === id);
     const module = (id = "m") => booted.collectionStore.findModule(id) as any;
-    return { ...booted, handler, call, hold, unchanged, unchangedEach, savedModule, module };
+    return { ...booted, call, savedModule, module };
 }
-
-beforeAll(() => warmMutationGraph(() => import("../modules")), 60_000);
-
-beforeEach(() => {
-    localStorage.clear();
-    sessionStorage.clear();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-    vi.stubGlobal("location", { reload: vi.fn() });
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-});
-
-afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-    vi.unstubAllGlobals();
-    server.current?.close();
-});
 
 describe("write tools", () => {
     it("set-module-info writes the typed fields through updateModule and enabled through the enabled list, skipping unknown keys", async () => {
@@ -193,11 +67,11 @@ describe("write tools", () => {
                 },
             }),
         ).toBe("Successfully updated module Renamed");
-        expect(consent.prompts).toEqual([
+        expect(writer.confirm).toHaveBeenCalledExactlyOnceWith(
             languageEnglish.mcpAccessPrompt
                 .replace("{{tool}}", "risu-set-module-info")
                 .replace("{{action}}", "modify module (Mod) information"),
-        ]);
+        );
         await sync.flushResources();
         expect(savedModule()).toMatchObject({
             id: "m",
@@ -311,19 +185,19 @@ describe("nothing is written", () => {
         expect(answers).toEqual(
             writes.flatMap(() => ["Error: Module with ID mcp not found.", "Error: Module with ID nope not found."]),
         );
-        expect(consent.prompts).toEqual([]);
+        expect(writer.confirm).not.toHaveBeenCalled();
     });
 
     it("when the user denies the consent prompt, for every write tool", async () => {
         const { call, unchangedEach } = await boot();
         const answers = await unchangedEach(
             writes.map(([tool, args]) => () => {
-                consent.queue.push(false);
+                writer.confirm.mockResolvedValueOnce(false);
                 return call(tool, { ...args, id: "m" });
             }),
         );
         expect(answers).toEqual(writes.map(() => "Access denied by user."));
-        expect(consent.prompts).toHaveLength(writes.length);
+        expect(writer.confirm).toHaveBeenCalledTimes(writes.length);
     });
 
     it("when the entry or script does not exist, or the first trigger is not Lua", async () => {
@@ -389,7 +263,7 @@ describe("nothing is written", () => {
                 () => "Error: Field lowLevelAccess cannot be modified via MCP; change it in the module settings UI.",
             ),
         );
-        expect(consent.prompts).toEqual([]);
+        expect(writer.confirm).not.toHaveBeenCalled();
         expect(savedModule().name).toBe("Mod");
         expect(savedModule().lowLevelAccess).toBeUndefined();
         expect(settings.enabledModules).toEqual([]);
@@ -402,7 +276,7 @@ describe("the consent gate", () => {
         const { call, hold, collectionStore, sync, savedModule } = await boot();
         const release = hold();
         const pending = call("risu-set-module-lorebook", { id: "m", name: "Added", content: "a" });
-        expect(consent.prompts).toHaveLength(1);
+        expect(writer.confirm).toHaveBeenCalledTimes(1);
         collectionStore.updateModule("m", { lorebook: [lore("Fresh", "f")] });
         release(true);
         expect(await pending).toBe('Successfully added lorebook entry "Added" to module Mod');
