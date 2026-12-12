@@ -7,14 +7,6 @@ vi.mock(import("../../../stores.svelte"), async () => {
         CharEmotion: writable({}),
     });
 });
-vi.mock(
-    import("../../../storage/database.svelte"),
-    () =>
-        ({
-            appVer: "1234.5.67",
-            defaultSdDataFunc: () => [],
-        }) as unknown as typeof import("../../../storage/database.svelte"),
-);
 vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
 );

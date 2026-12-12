@@ -6,14 +6,6 @@ import { holdMockedChats, trimVarPrefix, validCBSArgProp, type MockedCharacter }
 
 //#region module mocks
 
-vi.mock(
-    import("../../../storage/database.svelte"),
-    () =>
-        ({
-            appVer: "1234.5.67",
-        }) as unknown as typeof import("../../../storage/database.svelte"),
-);
-
 vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
 );

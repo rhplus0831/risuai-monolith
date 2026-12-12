@@ -23,14 +23,6 @@ vi.mock(import("../../../stores.svelte"), async () => {
     });
 });
 
-vi.mock(import("../../../storage/database.svelte"), () => {
-    return {
-        appVer: "1234.5.67",
-        // `findCharacterbyId` builds a blank character for an unknown speaker.
-        defaultSdDataFunc: () => [],
-    } as unknown as typeof import("../../../storage/database.svelte");
-});
-
 vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
 );

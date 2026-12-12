@@ -1,33 +1,12 @@
 import fc from "fast-check";
 import { expect, test, vi } from "vitest";
 import { risuChatParser } from "../../parser.svelte";
-import { cbs, trimVarPrefix, validCBSArgProp } from "./lib";
+import { cbs, validCBSArgProp } from "./lib";
 
 //#region module mocks
 
-vi.mock(
-    import("../../../storage/database.svelte"),
-    () =>
-        ({
-            appVer: "1234.5.67",
-        }) as unknown as typeof import("../../../storage/database.svelte"),
-);
-
 vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
-);
-
-/** Returns accessed key as the value. */
-const varStorage = vi.hoisted(
-    () =>
-        new Proxy(
-            {},
-            {
-                get(_, prop) {
-                    return trimVarPrefix(prop);
-                },
-            },
-        ),
 );
 
 // `stores.svelte` runs module effects over the selection and the chat; nothing under test reads it.

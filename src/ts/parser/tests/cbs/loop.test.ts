@@ -6,14 +6,6 @@ import { selection } from "../../../storage/selection.svelte";
 
 //#region module mocks
 
-vi.mock(
-    import("../../../storage/database.svelte"),
-    () =>
-        ({
-            appVer: "1234.5.67",
-        }) as unknown as typeof import("../../../storage/database.svelte"),
-);
-
 vi.mock(import("../../../globalApi.svelte"), async () =>
     (await import("../../../tests/globalApiMock")).createGlobalApiMock({ getFileSrc: () => Promise.resolve("") }),
 );
@@ -62,7 +54,7 @@ describe("#each", () => {
         ).toBe("1\n2\n3\n4\n");
     });
 
-    test("can loop over a 2D array literal", () => {
+    test("can loop over a 2D array stored in a variable", () => {
         setChatVar(
             "arr",
             JSON.stringify([
@@ -85,7 +77,7 @@ describe("#each", () => {
         expect(quickParse("#each [1][2] as n", "{{slot::n}} ")).toBe("[1][2]");
     });
 
-    test("trimes whitespaces of its body", () => {
+    test("trims whitespace around the loop body", () => {
         expect(quickParse("#each [1, 2, 3] as n", " \n - {{slot::n}}\n  ")).toBe(`- 1- 2- 3`);
     });
 
