@@ -72,7 +72,8 @@ export interface ResourceKind<T = unknown> extends RecordWritePatchOptions {
     readonly schemaVersion: number;
     readonly singleton?: boolean;
     readonly materialize?: true;
-    normalize(input: unknown, context: { id: string }): T;
+    /** On item patches, `isStoredItem` identifies unchanged items from the normalized stored list. */
+    normalize(input: unknown, context: { id: string; isStoredItem?: (item: unknown) => boolean }): T;
     /**
      * The normalizer changes neither its input nor anything reachable from it, and every top-level field
      * (an object record) or item (an array record) of its result that it did not replace is the input's,
@@ -168,7 +169,8 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
         singleton: true,
         // Created by the server like the settings kinds, so a selection always has a preset.
         materialize: true,
-        normalize: (input) => normalizePresetCollection(input),
+        shallowNormalize: true,
+        normalize: (input, { isStoredItem }) => normalizePresetCollection(input, isStoredItem),
     },
     {
         name: RESOURCE_KIND.modules,
@@ -182,6 +184,7 @@ export const DEFAULT_RESOURCE_KINDS: readonly ResourceKind[] = [
         itemKey: "name",
         schemaVersion: 1,
         singleton: true,
+        shallowNormalize: true,
         normalize: (input) => requireArrayOfObjects(input, "plugins"),
     },
     {

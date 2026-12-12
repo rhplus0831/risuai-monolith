@@ -79,8 +79,6 @@ import {
     applyFieldPatch,
     type CheckedRecordWritePatch,
     checkRecordWritePatch,
-    diffFields,
-    diffItems,
     RecordPatchError,
 } from "../../../shared/recordPatch.ts";
 import {
@@ -1155,8 +1153,11 @@ export function createResourceStore(options: {
     const selectRevisions = db.prepare("SELECT kind, id, seq, revision FROM resources ORDER BY seq");
     const selectKindRevisions = db.prepare("SELECT id, seq, revision FROM resources WHERE kind = ? ORDER BY seq");
     const selectRevision = db.prepare("SELECT seq, revision FROM resources WHERE kind = ? AND id = ?");
+    // A literal key or any escaped character of that ASCII key. Leave the type and path
+    // checks to SQLite for candidates, including older rows with escaped field names.
     const selectCharacterTrash = db.prepare(
         "SELECT id, seq, revision, json_extract(data, '$.trashTime') AS trashTime FROM resources WHERE kind = ? " +
+            String.raw`AND (instr(data, '"trashTime"') OR instr(data, '\u00')) ` +
             "AND json_type(data, '$.trashTime') IN ('integer', 'real')",
     );
     // A character's name and eligibility fields for message search, without parsing the record in JavaScript.
@@ -1938,7 +1939,12 @@ export function createResourceStore(options: {
                 patch.type === "fields" ? applyFieldPatch(old, patch) : applyItemPatch(old, patch, patch.itemKey);
             const { text, stored } = serialize(normalizeInput(kind, next, id));
             update.run(kind.schemaVersion, text, kind.name, id, base.seq, base.revision);
-            return feedPatch(kind, token(base.seq, base.revision), old, stored, { old: row.data, next: text });
+            return feedPatch(
+                kind,
+                token(base.seq, base.revision),
+                { value: old, text: row.data },
+                { value: stored, text },
+            );
         } catch (error) {
             if (error instanceof ResourceValidationError || error instanceof RecordPatchError) {
                 throw new ResourceValidationError(`ops[${entry.index}]: ${error.message}`);
@@ -5009,9 +5015,9 @@ function patchParts(kind: ResourceKind, id: string, cut: PatchBase, patch: Prepa
     fresh.forEach(([key], index) => {
         const part = read[index] ?? { text: "null", stored: null };
         input[Number(key)] = part.stored;
-        patched.set(part.stored, canonicalPart(part));
+        patched.set(part.stored, part);
     });
-    const normalized = kind.normalize(input, { id });
+    const normalized = kind.normalize(input, { id, isStoredItem: (item) => cut.items.has(item) });
     if (!Array.isArray(normalized) || typeof (normalized as { toJSON?: unknown }).toJSON === "function") {
         return null;
     }
@@ -5020,8 +5026,9 @@ function patchParts(kind: ResourceKind, id: string, cut: PatchBase, patch: Prepa
     const texts = members.map((item, index) => {
         const part = patched.get(item);
         if (part) {
-            members[index] = part.stored;
-            return part.text;
+            const canonical = canonicalPart(part);
+            members[index] = canonical.stored;
+            return canonical.text;
         }
         return cut.items.get(item);
     });
@@ -5090,7 +5097,7 @@ function feedPartsPatch(
         return undefined;
     }
     if (!("fields" in old) || !("fields" in next)) {
-        return feedPatch(kind, baseRevision, old.value, next.value);
+        return feedPatch(kind, baseRevision, old, next);
     }
     let bytes = 0;
     const diff = (
@@ -5143,36 +5150,21 @@ function feedPartsPatch(
 }
 
 /**
- * What the change feed carries for a patch op that stored `stored` over `old`: for an object record
- * every top-level field whose stored JSON value differs (`diffFields`, normalization included), for
- * an item list the changed items (`diffItems`, by unique ids first, else names when the kind allows).
- * The slow path compares stored texts (`diffRecordText`), since its normalizer clones even unchanged
- * values. None (a plain ref) for a kind whose data does not reach clients as stored, for a changed
- * `__proto__` field, for a record that is neither shape before and after, or for a patch over
- * `MAX_FEED_PATCH_BYTES`.
+ * Both whole-record writes and item patches compare stored texts, including changes
+ * made by normalization. Item patches already have each item's text in the patch base.
  */
 function feedPatch(
     kind: ResourceKind,
     baseRevision: string,
-    old: unknown,
-    stored: unknown,
-    texts?: { old: string; next: string },
+    old: { text: string; value: unknown; items?: Map<unknown, string> },
+    next: { text: string; value: unknown; items?: Map<unknown, string> },
 ): RecordPatch | undefined {
     if (kind.project || HIDDEN_HYDRATION_KINDS.includes(kind.name)) {
         return undefined;
     }
-    let patch: RecordPatch | undefined;
-    if (texts) {
-        const diff = diffRecordText(texts.old, texts.next, old, stored, kind);
-        patch = diff ? { baseRevision, ...diff } : undefined;
-    } else if (isPlainObject(old) && isPlainObject(stored)) {
-        const fields = diffFields(old, stored);
-        patch = fields ? { baseRevision, ...fields } : undefined;
-    } else if (Array.isArray(old) && Array.isArray(stored)) {
-        const items = diffItems(old, stored, kind);
-        patch = items ? { baseRevision, ...items } : undefined;
-    }
-    return patch && copyFeedPatch(patch);
+    const parts = old.items && next.items ? { old: old.items, next: next.items } : undefined;
+    const diff = diffRecordText(old.text, next.text, old.value, next.value, kind, parts);
+    return diff ? copyFeedPatch({ baseRevision, ...diff }) : undefined;
 }
 
 /** Measure the built patch and detach its values from the cached base before publication. */

@@ -131,12 +131,13 @@ function fieldDiff(before: string, after: string) {
 }
 
 /**
- * The slow write path has already parsed both records, but normalization cloned their nested values.
+ * A write has already parsed both records, but normalization may have cloned their nested values.
  * Diff their stored texts so equal parts need neither another parse nor another serialization. Item
  * keys come from those already parsed values (unique ids first, else names when declared), including
  * unchanged/reordered items; only changed field values and whole new/replaced items are parsed for
  * the feed. Text scanning is only an optimization: if it cannot scan a representation, use the already
- * parsed values, never fail the write for it. The caller caps the final feed JSON.
+ * parsed values, never fail the write for it. The caller caps the final feed JSON. When an
+ * item patch already has cut texts, reuse them instead of scanning both lists again.
  */
 export function diffRecordText(
     oldText: string,
@@ -144,8 +145,18 @@ export function diffRecordText(
     old: unknown,
     next: unknown,
     options: RecordWritePatchOptions = {},
+    parts?: { old: ReadonlyMap<unknown, string>; next: ReadonlyMap<unknown, string> },
 ) {
     try {
+        if (parts && Array.isArray(old) && Array.isArray(next)) {
+            return itemDiff(
+                old,
+                next,
+                options,
+                old.map((item) => parts.old.get(item)!),
+                next.map((item) => parts.next.get(item)!),
+            );
+        }
         // trim returns compact texts unchanged and also accepts whitespace around the root value.
         return scanRecordDiff(oldText.trim(), nextText.trim(), old, next, options);
     } catch {
@@ -167,14 +178,22 @@ function scanRecordDiff(
         // Includes a kind whose normalizer changed the record's shape.
         return isPlainObject(old) && isPlainObject(next) ? diffFields(old, next) : diffItems(old, next, options);
     }
+    return itemDiff(old, next, options, items(oldText), items(nextText));
+}
+
+function itemDiff(
+    old: unknown,
+    next: unknown,
+    options: RecordWritePatchOptions,
+    oldParts: string[],
+    nextParts: string[],
+) {
     const key = options.itemKey === "name" && itemIds(old) === null ? "name" : "id";
     const oldIds = itemIds(old, key);
     const nextIds = itemIds(next, key);
     if (!oldIds || !nextIds) {
         return null;
     }
-    const oldParts = items(oldText);
-    const nextParts = items(nextText);
     const byId = new Map(oldIds.map((id, index) => [id, oldParts[index]]));
     const replaced: Record<string, unknown>[] = [];
     const changes: RecordItemFieldPatch[] = [];

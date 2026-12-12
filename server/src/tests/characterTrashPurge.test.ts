@@ -185,6 +185,32 @@ it("wires server beginShutdown to stop scheduled character deletion", async () =
     }
 });
 
+it("checks JSON only on possible trash marks and includes escaped keys in the scan", () => {
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const { store, file } = setup(["trash", "escaped"]);
+    const sql = prepare.mock.calls.find(([sql]) => sql.includes("AS trashTime FROM resources"))![0];
+    prepare.mockRestore();
+    for (let i = 0; i < 8; i++) {
+        const id = "active-" + i;
+        store.put(characters, id, { chaId: id, desc: "한글".repeat(2000) }, null);
+    }
+    const db = new DatabaseSync(file);
+    try {
+        db.prepare(
+            String.raw`UPDATE resources SET data = replace(data, '"trashTime"', '"tr\u0061shTime"') WHERE id = 'escaped'`,
+        ).run();
+        const candidates = store.expiredTrashedCharacters(NOW + RETENTION + 1);
+        expect(candidates.map((row) => row.characterId)).toEqual(["trash", "escaped"]);
+        // Replay the store's query with a counted json_type on this connection.
+        const check = vi.fn((_data, _path) => "integer");
+        db.function("json_type", { varargs: true }, check);
+        db.prepare(sql).all("characters");
+        expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+        db.close();
+    }
+});
+
 it("never purges invalid legacy marks or the active zero sentinel", async () => {
     const values = [0, -1, null, "1", "NaN", true, 8_640_000_000_000_001];
     const ids = values.map((_, i) => `legacy-${i}`);

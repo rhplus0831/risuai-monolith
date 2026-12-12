@@ -632,9 +632,72 @@ describe("general record patch writes", () => {
         expect(event.changes.resources[0].patch).toEqual({ baseRevision, set: { value: 3 }, remove: ["obsolete"] });
     });
 
-    it("diffs slow-path stored preset text into changed items and order without reserializing unchanged prompts, and caps the feed", () => {
+    it.each(["presets", "plugins"])("keeps unchanged %s out of JSON work on consecutive item edits", (name) => {
+        const payload = "keep-한글".repeat(1024);
+        const preset = name === "presets";
+        const initial = preset
+            ? [{ id: "keep", mainPrompt: payload }, { id: "edit" }]
+            : [
+                  { name: "keep", script: payload },
+                  { name: "edit", enabled: false },
+              ];
+        const fast = side(FAST);
+        const slow = side(SLOW);
+        const write = (s: Side, step: number) => {
+            const kind = (s === fast ? FAST : SLOW).get(name)!;
+            if (!step) s.store.put(kind, "main", initial, s.store.revisionOf(kind, "main"));
+            const patch = preset
+                ? { changes: [{ id: "edit", set: { name: String(step), temperature: null, aiModel: "drop" } }] }
+                : { itemKey: "name", changes: [{ id: "edit", set: { enabled: !!step } }] };
+            s.store.applyBatch([{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }]);
+        };
+        write(slow, 0);
+        write(slow, 1);
+        write(fast, 0);
+        const parse = vi.spyOn(JSON, "parse");
+        const stringify = vi.spyOn(JSON, "stringify");
+        try {
+            write(fast, 1);
+            expect({
+                reads: parse.mock.calls.filter(([text]) => text.includes(payload)).length,
+                writes: stringify.mock.results.filter(
+                    ({ value }) => typeof value === "string" && value.includes(payload),
+                ).length,
+            }).toEqual({ reads: 0, writes: 0 });
+        } finally {
+            parse.mockRestore();
+            stringify.mockRestore();
+        }
+        expect(fast.text(FAST.get(name)!, "main")).toEqual(slow.text(SLOW.get(name)!, "main"));
+        const lastEvent = (s: Side) => JSON.stringify(s.events.at(-1)).replaceAll(s.store.epoch(), "epoch");
+        expect(lastEvent(fast)).toEqual(lastEvent(slow));
+    });
+
+    it("repairs empty lists and duplicate ids after serializing a preset item patch", () => {
         const s = side(FAST);
         const kind = FAST.get("presets")!;
+        s.store.put(kind, "main", [{ id: "a" }, { id: "b" }], s.store.revisionOf(kind, "main"));
+        const write = (patch: unknown) => {
+            s.store.applyBatch([{ kind, id: "main", baseRevision: s.store.revisionOf(kind, "main"), patch }]);
+            return JSON.parse(s.text(kind, "main"));
+        };
+        const duplicate = write({ items: [{ id: "a", toJSON: () => ({ id: "b" }) }] });
+        expect(duplicate[0].id).toBe("b");
+        expect(duplicate[1].id).not.toBe("b");
+        expect(write({ order: [] })).toEqual([expect.objectContaining({ id: expect.any(String), name: "New Preset" })]);
+    });
+
+    it.each([
+        ["cached", FAST],
+        ["whole", SLOW],
+    ] as const)(
+        "diffs %s preset text into changed items and order without reserializing unchanged prompts, and caps the feed",
+        (_, kinds) => checkPresetFeed(kinds),
+    );
+
+    function checkPresetFeed(kinds: typeof FAST) {
+        const s = side(kinds);
+        const kind = kinds.get("presets")!;
         const prompt = "unchanged 한글 ".repeat(10_000);
         s.store.put(
             kind,
@@ -649,7 +712,7 @@ describe("general record patch writes", () => {
         const added = { ...before[1], id: "c", name: "C" };
         const baseRevision = s.store.revisionOf(kind, "main");
         const expected = [added, { ...before[0], name: "Renamed" }];
-        const whole = side(FAST);
+        const whole = side(kinds);
         // A whole write pays for normalization too. A patch must not serialize an unchanged
         // cloned prompt any more times than that control merely to build the feed diff.
         const stringify = vi.spyOn(JSON, "stringify");
@@ -701,7 +764,7 @@ describe("general record patch writes", () => {
         if (capped.type !== "change") throw new Error("missing feed change");
         expect(capped.changes.resources[0]).not.toHaveProperty("patch");
         expect((s.store.get(kind, "main")!.data as any[])[1].mainPrompt).toBe(large);
-    });
+    }
 
     it("uses slow-path field removals and item replacements, omitting an unsafe top-level __proto__ diff", () => {
         // Force the whole normalization path while retaining the production kinds' value contract.
