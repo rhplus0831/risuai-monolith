@@ -78,8 +78,8 @@ export interface BootCacheStore {
     load(): Promise<BootCacheContents>;
     /** Applies the write in one transaction; "skipped" when another tab wrote since (the fence). */
     write(write: BootCacheWrite): Promise<"written" | "skipped">;
-    /** Clears the cache unless another tab wrote since `expectGeneration` (undefined: unconditionally). */
-    clear(expectGeneration?: string | null): Promise<"cleared" | "skipped">;
+    /** Clears only the generation that was read. A null expectation requires absent or invalid meta. */
+    clear(expectGeneration: string | null): Promise<"cleared" | "skipped">;
 }
 
 export class BootCacheMiss extends Error {
@@ -851,13 +851,11 @@ export function indexedDbBootCacheStore(appVer: string, timeoutMs = BOOT_CACHE_T
                 const done = transactionDone(tx);
                 const fence = { skipped: false };
                 const apply = (async () => {
-                    if (expectGeneration !== undefined) {
-                        const stored = checkCacheMeta(await requestValue(tx.objectStore(META).get(META_KEY)));
-                        if ((stored?.generation ?? null) !== expectGeneration) {
-                            fence.skipped = true;
-                            tx.abort();
-                            return;
-                        }
+                    const stored = checkCacheMeta(await requestValue(tx.objectStore(META).get(META_KEY)));
+                    if ((stored?.generation ?? null) !== expectGeneration) {
+                        fence.skipped = true;
+                        tx.abort();
+                        return;
                     }
                     tx.objectStore(RECORDS).clear();
                     tx.objectStore(ITEMS).clear();
@@ -1009,28 +1007,12 @@ export async function loadBootSnapshot(deps: BootCacheDeps): Promise<BootSnapsho
     };
 }
 
-/** Clears the cache unconditionally (for a future sign-out); never throws. */
-export async function clearBootCache(store: BootCacheStore): Promise<void> {
-    try {
-        await store.clear();
-    } catch (error) {
-        console.warn("[Boot cache]", error);
-    }
-}
-
-let settled: Promise<void> = Promise.resolve();
-
-/** Settles once the boot's cache write (scheduled by `scheduleBootCacheCommit`) is done; for measurements. */
-export function whenBootCacheSettled(): Promise<void> {
-    return settled;
-}
-
 /**
  * Runs `commit` off the boot's critical path: when the tab is idle, at most `timeoutMs` later
  * (`requestIdleCallback` where it exists, a timer otherwise).
  */
 export function scheduleBootCacheCommit(commit: () => Promise<void>, timeoutMs = 5000): Promise<void> {
-    settled = new Promise<void>((resolve) => {
+    return new Promise<void>((resolve) => {
         const run = () =>
             void Promise.resolve()
                 .then(commit)
@@ -1042,5 +1024,4 @@ export function scheduleBootCacheCommit(commit: () => Promise<void>, timeoutMs =
             setTimeout(run, 0);
         }
     });
-    return settled;
 }

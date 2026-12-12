@@ -20,7 +20,7 @@
   `changeCharacterTrash`, `uninstallPluginAtomic`, `requestAllowanceMs`, `ResourceRequestError`,
   `ResourceRequestDeadlineError`, `prepareUnloadAuth`, `sendBatchOnUnload`.
 - `src/ts/storage/bootCache.ts`: boot cache and answer validation; `loadBootSnapshot`, `prepareBootRequest`,
-  `expandBootAnswer`, `BootCacheStore`, `indexedDbBootCacheStore`, `scheduleBootCacheCommit`, `clearBootCache`.
+  `expandBootAnswer`, `BootCacheStore`, `indexedDbBootCacheStore`, `scheduleBootCacheCommit`.
 - `src/ts/storage/recordMerge.ts`: pure record merge policy; `mergeSectionFields`, `mergeCharacterFields`,
   `mergeItemCollection`, `mergeSelectedItems`, `SECTION_MERGE_GROUPS`, `CHARACTER_MERGE_GROUPS`,
   `COLLECTION_MERGE_POLICIES`.

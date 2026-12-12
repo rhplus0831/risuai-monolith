@@ -24,7 +24,6 @@ import {
     bootCacheWrite,
     checkCacheMeta,
     checkCachedRecord,
-    clearBootCache,
     expandBootAnswer,
     indexedDbBootCacheStore,
     itemKey,
@@ -33,7 +32,6 @@ import {
     prepareBootRequest,
     recordKey,
     scheduleBootCacheCommit,
-    whenBootCacheSettled,
 } from "../bootCache";
 
 // The boot cache: the pure parts (entry checks, the request, the expansion against the advertised
@@ -1506,7 +1504,10 @@ describe("the boot over the IndexedDB cache", () => {
         const store = cacheStore();
         const first = await loadBootSnapshot(depsFor(server, store));
         expect((await dump()).meta).toBeNull();
-        await clearBootCache(store);
+        const other = depsFor(server, store);
+        other.readBoot = async () => ({ format: 2 });
+        await (await loadBootSnapshot(other)).commit();
+        expect(other.events).toContainEqual({ kind: "bootCache", phase: "cleared", reason: "format" });
         const cleared = await dump();
         expect(cleared.meta).toMatchObject({ format: BOOT_CACHE_FORMAT, appVer: APP });
         expect(cleared.records.size).toBe(0);
@@ -1608,7 +1609,7 @@ describe("the boot over the IndexedDB cache", () => {
         expect(again.events).toEqual([{ kind: "bootCache", phase: "writeFailed", reason: "write" }]);
     });
 
-    it("the store's own contract: a fenced write and clear answer `skipped`, an unconditional clear always clears", async () => {
+    it("skips writes and clears from stale generations, even after a clear", async () => {
         const store = cacheStore();
         const empty = await store.load();
         expect(empty).toEqual({ meta: null, records: [], items: new Map() });
@@ -1630,7 +1631,8 @@ describe("the boot over the IndexedDB cache", () => {
         expect(afterClear.records).toEqual([]);
         expect(afterClear.meta?.generation).not.toBe("g2");
         expect(await store.write(write("g2", "g3"))).toBe("skipped");
-        expect(await store.clear()).toBe("cleared");
+        expect(await store.clear(afterClear.meta!.generation)).toBe("cleared");
+        expect(await store.clear(afterClear.meta!.generation)).toBe("skipped");
         expect(await store.clear(null)).toBe("skipped");
     });
 });
@@ -1640,17 +1642,18 @@ describe("the idle commit", () => {
         vi.unstubAllGlobals();
     });
 
-    it("runs the commit on a timer without `requestIdleCallback`, settles the measurement promise, and swallows a rejection", async () => {
+    it("runs the commit on a timer without `requestIdleCallback` and settles after a rejected commit", async () => {
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         const order: string[] = [];
         const settled = scheduleBootCacheCommit(async () => {
             order.push("commit");
+            await tick();
+            order.push("reject");
             throw new Error("nope");
         });
-        expect(settled).toBe(whenBootCacheSettled());
         order.push("scheduled");
         await settled;
-        expect(order).toEqual(["scheduled", "commit"]);
+        expect(order).toEqual(["scheduled", "commit", "reject"]);
         expect(warn).toHaveBeenCalledWith("[Boot cache]", expect.any(Error));
         await tick();
         // A commit that throws synchronously is survived too.

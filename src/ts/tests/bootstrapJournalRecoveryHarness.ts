@@ -198,12 +198,14 @@ export function setupBootstrapJournalRecoveryTests(io: RecoveryIo) {
 
     async function boot(current?: Awaited<ReturnType<typeof newPage>>) {
         page = current ?? (await newPage());
+        const schedule = vi.spyOn(page.cache, "scheduleBootCacheCommit");
         await page.loadData();
         expect(page.journal.enabled).toBe(true);
         expect(io.alertError).not.toHaveBeenCalled();
         expect(get(page.stores.loadedStore)).toBe(true);
         await drain();
-        await page.cache.whenBootCacheSettled();
+        expect(schedule).toHaveBeenCalledOnce();
+        await expect(schedule.mock.results[0].value).resolves.toBeUndefined();
         return page;
     }
 
