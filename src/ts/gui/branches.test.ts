@@ -23,8 +23,7 @@ vi.mock("../storage/chatStore.svelte", () => ({
 }));
 
 describe("getChatBranches", () => {
-    it("builds a deep branching tree iteratively without recursive stack overflow or quadratic copying", () => {
-        const depth = 600;
+    it.each([600, 12_000])("renders two distinct leaves after %i shared messages", (depth) => {
         const shared = Array.from({ length: depth }, (_, i) => ({
             role: i % 2 === 0 ? "user" : "char",
             data: `turn-${i}`,
@@ -39,7 +38,7 @@ describe("getChatBranches", () => {
         state.chats.set("chat-b", { id: "chat-b", fmIndex: -1, message: branchB });
 
         const rendered = getChatBranches("c");
-        // Greeting + 600 shared + 2 distinct leaf nodes = 603 nodes total.
+        // One greeting, the shared history and two distinct leaves.
         expect(rendered).toHaveLength(depth + 3);
         const leaves = rendered.filter((node) => node.y === depth + 1);
         expect(leaves).toHaveLength(2);
