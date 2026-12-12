@@ -298,6 +298,21 @@ describe("batched exports", () => {
         },
     );
 
+    it("writes the fallback into an iconless CharX module without storing it as an asset", async () => {
+        const h = await boot();
+        const { fallback, fetch } = stubFallbackFetch();
+        vi.mocked(h.api.readImage).mockResolvedValue(fallback);
+        await h.modules.exportModule(moduleFixture([]));
+        const zip = fflate.unzipSync(h.output());
+        const card = JSON.parse(Buffer.from(zip["card.json"]).toString());
+        expect(card.data.extensions.moduleNoneImage).toBe(true);
+        expect(card.data.assets).toHaveLength(1);
+        expect(zip[card.data.assets[0].uri.replace("embeded://", "")]).toEqual(fallback);
+        expect(fetch).toHaveBeenCalledExactlyOnceWith("/none.webp");
+        expect([assets.saved.length, vi.mocked(h.api.readImage).mock.calls.length]).toEqual([0, 0]);
+        expect(alerts.error).not.toHaveBeenCalled();
+    });
+
     it("checks the UTF-8 size of the legacy module main record before opening the download", async () => {
         const module = { ...moduleFixture([]), description: "한글" };
         const limit = Buffer.byteLength(JSON.stringify({ module, type: "risuModule" }, null, 2));

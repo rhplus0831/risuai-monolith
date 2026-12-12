@@ -316,8 +316,9 @@ files. Both document the dispatch to the card, preset and module importers.
 - A `.risum` module can carry up to `MAX_CHARX_ENTRIES` rows per list field, including assets. The tab and server count
   rows before parsing the JSON. The legacy writer checks that limit before copying assets and limits the main record to
   64 MiB. CharX export checks the complete embedded module against the 50 MiB entry limit.
-- Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output. CharX
-  module import clears the placeholder icon when the card carries `moduleNoneImage`.
+- Modules with an icon require CharX. See `exportModuleLegacy` for refusal before it initializes the output. Iconless
+  modules use the card exporter's fallback portrait. CharX module import clears it when the card carries
+  `moduleNoneImage`.
 - `importCharacterCardSpec` maps a well-formed `extensions.depth_prompt` to the native field. `createBaseV2` omits
   emotions and additional assets. `createBaseV3` includes both. V2 export preserves regex lore keys via `use_regex`.
   Both carry `structuredMemoryInstructions` in `extensions.risuai`.

@@ -18,7 +18,7 @@ import {
 } from "../alert";
 import type { customscript, loreBook, triggerscript } from "../storage/database.svelte";
 import { findChat, selectedChat } from "../storage/chatStore.svelte";
-import { LocalWriter, saveAsset, VirtualWriter } from "../globalApi.svelte";
+import { LocalWriter, VirtualWriter } from "../globalApi.svelte";
 import { checkPersonaBinded, selectSingleFileHandle } from "../util";
 import { loadAssetsInBatches, saveAssets } from "../storage/assetQueue";
 import { importModuleOverServer } from "../storage/moduleImportClient";
@@ -76,13 +76,13 @@ import {
  * stores and reloads the GUI once when the set changes.
  */
 
-export type { MCPModule, RisuModule } from "../../../shared/modules.ts";
+export type { RisuModule } from "../../../shared/modules.ts";
 
 /**
  * Exports `module` as a CharX file through character conversion (`convertModuleToCharacter`, then
- * `exportCharacterCard` with this writer); a module without an icon gets `/none.webp`, saved as an asset, and the
- * `moduleNoneImage` mark. It catches every failure (one before the writer is handed over too), aborts the writer, and
- * alerts once; it never rethrows. With `alertEnd`, completion includes empty-asset and re-encoded-image counts.
+ * `exportCharacterCard` with this writer). A module without an icon gets the card exporter's fallback portrait
+ * and the `moduleNoneImage` mark. It catches every failure, aborts the writer and alerts once, even before the
+ * writer is handed over. With `alertEnd`, completion includes empty-asset and re-encoded-image counts.
  */
 export async function exportModule(
     module: RisuModule,
@@ -97,9 +97,6 @@ export async function exportModule(
     try {
         const char = convertModuleToCharacter(module);
         if (!char.image) {
-            const res = await fetch("/none.webp");
-            const data = new Uint8Array(await res.arrayBuffer());
-            char.image = await saveAsset(data);
             char.extentions ??= {};
             char.extentions["moduleNoneImage"] = true;
         }
