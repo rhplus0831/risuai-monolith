@@ -119,20 +119,30 @@ function recordScriptDispatches() {
 describe("dynamic assets in the server script tail", () => {
     it("resolves dynamic assets across output and display runs, updates on asset/model/epoch changes, and respects abort", async () => {
         const f = fixture([], {}, { module: [] });
+        f.char.additionalAssets = [["happy", "happy.png", "png"]];
         f.deps.setup.scope.db.modules[0].assets = [["smile", "smile.png", "png"]];
-        f.embed.mockImplementation(async (inputs) =>
-            inputs.map((text) => new Float32Array(text.startsWith("sm") ? [1, 0] : [0, 1])),
-        );
+        // Every change must move the winner to the other index, even a rename in the same slot.
+        const vectors: Record<string, number[]> = {
+            smile: [1, 0],
+            smiling: [0, 1],
+            happy: [0.6, 0.8],
+            smil: [1, 0],
+        };
+        f.embed.mockImplementation(async (inputs) => inputs.map((text) => Float32Array.from(vectors[text])));
         for (const mode of ["editoutput", "editoutput", "editdisplay", "editdisplay"] as const) {
             expect(await f.fresh("{{img::smil}}", mode)).toBe("{{img::smile}}");
         }
 
         f.deps.setup.scope.db.modules[0].assets = [["smiling", "smiling.png", "png"]];
-        expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+        expect(await f.fresh("{{img::smil}}")).toBe("{{img::happy}}");
+
         f.db.hypaModel = "nomic";
+        vectors.smil = [0, 1];
         expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+
         f.vectors.sync("restored");
-        expect(await f.fresh("{{img::smil}}")).toBe("{{img::smiling}}");
+        vectors.smil = [1, 0];
+        expect(await f.fresh("{{img::smil}}")).toBe("{{img::happy}}");
         f.controller.abort(new Error("cancelled"));
         await expect(f.fresh("{{img::smil}}")).rejects.toThrow("cancelled");
     });
