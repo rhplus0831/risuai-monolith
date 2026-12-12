@@ -5,6 +5,7 @@
         findCharacter,
         type AnyClientCharacter,
     } from "src/ts/storage/characterStore.svelte";
+    import type { Chat as ChatRecord } from "../../../shared/database.ts";
     import { effectiveCharacter } from "src/ts/storage/characterVersions.svelte";
     import { settings } from "src/ts/storage/settingsViews.svelte";
 
@@ -19,6 +20,36 @@
      * it clears it, so a refused click or an older timer leaves a newer one alone.
      */
     let serverTriggerIdOwner: object | null = null;
+
+    /** A summary resumes at the first unsummarized message. Never move that cursor to a different row. */
+    function trimBranchMemory(
+        branch: Pick<ChatRecord, "lastMemory" | "supaMemoryData"> & { message: readonly { chatId?: string }[] },
+    ) {
+        const data = branch.supaMemoryData;
+        if (!branch.lastMemory && !data) return;
+        const ids = new Set(branch.message.map((message) => message.chatId));
+        const kept = (id: unknown) =>
+            typeof id === "string" && (id === "NewChat" || id === "firstMessage" || ids.has(id));
+        if (branch.lastMemory && !kept(branch.lastMemory)) delete branch.lastMemory;
+        if (typeof data !== "string" || data.length <= 4) return;
+        const newline = data.indexOf("\n");
+        const cursor = newline < 0 ? data : data.slice(0, newline);
+        if (!cursor.startsWith("hypa:")) {
+            if (!kept(cursor)) delete branch.supaMemoryData;
+            return;
+        }
+        // Legacy HypaMemory stores newest-first checkpoints. An earlier one may still resume the branch.
+        try {
+            const entries: unknown = JSON.parse(data.slice(newline + 1));
+            if (Array.isArray(entries)) {
+                const usable = entries.filter((entry) => kept(entry?.id));
+                if (!usable.length) delete branch.supaMemoryData;
+                else if (usable.length !== entries.length) branch.supaMemoryData = `hypa:\n${JSON.stringify(usable)}`;
+            }
+        } catch {
+            // Leave an unrecognized legacy format untouched.
+        }
+    }
 </script>
 
 <script lang="ts">
@@ -152,6 +183,7 @@
         ensureChatLoaded,
         ensureFullChatLoaded,
         findChat,
+        isActiveChat,
         isChatGenerating,
         isMessageLocked,
         isMessageStreamed,
@@ -208,6 +240,7 @@
      * refused one keeps the values typed beside it.
      *
      * Branching (the branch button) copies the chat up to this message without `pinned`, `oocLog`, or `oocSegment`.
+     * The copy keeps SupaMemory and legacy HypaMemory cursors only for retained history.
      * With `createFolderOnBranch`, a source chat that `chatFolderOf` lists under no folder (none, or a dangling
      * `folderId`) first goes into a new "Branches of" folder, which the branch inherits.
      */
@@ -2691,19 +2724,31 @@
         disabled={locked}
         onclick={async () => {
             const target = messageTarget();
-            // Captured with the target: its owner (a replacement of the character's chats meanwhile
-            // gets no branch) and its selection (a newer selection in that character is kept).
-            const ownerToken = target ? chatOwnerToken(target.ref.chaId) : null;
-            const selectedVersion = target ? chatSelectionVersion(target.ref.chaId) : 0;
-            await sleep(1);
-            // Loaded again: the captured chat (it may no longer be the selected one after the wait).
-            const currentChat = target ? await ensureChatLoaded(target.ref) : undefined;
-            const branchIndex = currentChat?.message.findIndex((entry) => entry.chatId === target?.id) ?? -1;
-            // The chat's own character (by id), not whatever is selected after the wait.
-            const owner = target ? characterList().find((entry) => entry?.chaId === target.ref.chaId) : undefined;
+            if (!target) return;
+            // A newer selection stays selected. A replacement owner gets no branch.
+            const ownerToken = chatOwnerToken(target.ref.chaId);
+            const selectedVersion = chatSelectionVersion(target.ref.chaId);
+            const release = pinChat(target.ref);
+            let currentChat;
+            try {
+                await sleep(1);
+                if (chatOwnerToken(target.ref.chaId) !== ownerToken || !isActiveChat(target.ref)) return;
+                currentChat = await ensureFullChatLoaded(target.ref);
+            } catch {
+                alertError(language.chatUnavailable);
+                return;
+            } finally {
+                release();
+            }
+            const branchIndex = currentChat?.message.findIndex((entry) => entry.chatId === target.id) ?? -1;
+            const owner = characterList().find((entry) => entry?.chaId === target.ref.chaId);
+            const window = chatWindow(target.ref);
             if (
-                !target ||
                 !currentChat ||
+                findChat(target.ref) !== currentChat ||
+                !isActiveChat(target.ref) ||
+                window?.hasOlder ||
+                window?.hasNewer ||
                 !owner ||
                 chatOwnerToken(target.ref.chaId) !== ownerToken ||
                 branchIndex === -1 ||
@@ -2748,6 +2793,7 @@
             delete newChat.pinned;
             delete newChat.oocLog;
             delete newChat.oocSegment;
+            trimBranchMemory(newChat);
 
             // Selected by id in its own character (the selection of another character is not changed),
             // unless that character's selection changed while the branch was made.

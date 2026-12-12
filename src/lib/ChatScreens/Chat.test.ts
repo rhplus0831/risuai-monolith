@@ -555,6 +555,44 @@ function answerWith(answer: (body: Record<string, unknown>) => Promise<Response>
     };
 }
 
+async function branchButton(row: ReturnType<typeof render>) {
+    row.click(row.target.querySelector(".button-icon-menu"));
+    await vi.advanceTimersByTimeAsync(0);
+    const popupTarget = document.createElement("div");
+    row.target.appendChild(popupTarget);
+    mounted.push(mount(PopupList, { target: popupTarget }));
+    flushSync();
+    return row.button(language.branch)!;
+}
+
+describe("branch memory cursors", () => {
+    const earlier = { id: "a", supa: "Before A", hypa: [] };
+    const later = { id: "b", supa: "Before B", hypa: [] };
+    const legacy = (...rows: (typeof earlier)[]) => "hypa:\n" + JSON.stringify(rows);
+
+    it.each([
+        ["drops a SupaMemory cursor after the cut", "b", "b\nLater", undefined],
+        ["keeps a SupaMemory cursor at the cut", "a", "a\nEarlier", "a\nEarlier"],
+        ["keeps the greeting cursor", "firstMessage", "firstMessage\nIntro", "firstMessage\nIntro"],
+        ["keeps the new chat cursor", "NewChat", "NewChat\nIntro", "NewChat\nIntro"],
+        ["keeps only reachable legacy HypaMemory entries", "b", legacy(later, earlier), legacy(earlier)],
+        ["drops legacy HypaMemory when no cursor survives", "b", legacy(later), undefined],
+    ] as const)("%s", async (_label, lastMemory, supaMemoryData, expected) => {
+        vi.useFakeTimers();
+        const { ref } = boot("summarized");
+        answerWith(async () => json(200, { revision: "memory-r1", inherited: true }));
+        setChatMeta(ref, { supaMemoryData, lastMemory });
+        (await branchButton(render())).click();
+        await vi.advanceTimersByTimeAsync(1);
+
+        const copy = chatList("c").find(({ id }) => id !== ref.chatId)!;
+        const branch = findChat({ ...ref, chatId: copy.id })!;
+        expect(branch.supaMemoryData).toBe(expected);
+        expect(branch.lastMemory).toBe(lastMemory === "b" ? undefined : lastMemory);
+        expect(findChat(ref)).toMatchObject({ supaMemoryData, lastMemory });
+    });
+});
+
 describe("branching a pinned chat", () => {
     it("drops the OOC log and segment from a branch while keeping its OOC toggles", async () => {
         vi.useFakeTimers();
@@ -681,16 +719,6 @@ describe("branching with Create Folder on Branch", () => {
 });
 
 describe("branching while a reply generates", () => {
-    async function branchButton(row: ReturnType<typeof render>) {
-        row.click(row.target.querySelector(".button-icon-menu"));
-        await vi.advanceTimersByTimeAsync(0);
-        const popupTarget = document.createElement("div");
-        row.target.appendChild(popupTarget);
-        mounted.push(mount(PopupList, { target: popupTarget }));
-        flushSync();
-        return row.button(language.branch)!;
-    }
-
     it.each(["before the menu opens", "after the click"])(
         "leaves the chat and its folders alone when the reply locks %s",
         async (when) => {
