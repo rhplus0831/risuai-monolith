@@ -148,10 +148,10 @@ for cancellation checks and staging cleanup.
   handed back are the comment above the commit route.
 - Commit verifies the stage and checks install space while writes stay open. A 507 preflight refusal returns the stage
   to the waiting set with a fresh TTL. The tab cancels any stage left after a definite failed commit.
-- Export reads the snapshot without checkpoint tables, so upstream saves hold no named checkpoint history; the report
-  counts them as `checkpoints` under `excluded`. The flat save uses the eligible chats' memory projections and reports
-  the count of omitted pages and threads. A failed memory walk leaves the rest exportable
-  ([projection](structured-memory/projection.md#the-hypav3-projection)).
+- Export validates all resource rows and retains only characters and singletons for projection. It skips checkpoint
+  tables, so upstream saves hold no named checkpoint history. The report counts them as `checkpoints` under `excluded`.
+  The flat save uses the eligible chats' memory projections and reports the count of omitted pages and threads. A failed
+  memory walk leaves the rest exportable ([projection](structured-memory/projection.md#the-hypav3-projection)).
 - The projection of the saved database, including the omitted settings, trash filtering and `lastInteraction`, is
   [Upstream database export](backup-sync-hub.md#upstream-database-export)'s (`exportDatabase.ts`).
 

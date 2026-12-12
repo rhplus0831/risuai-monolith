@@ -903,7 +903,8 @@ export function walkSnapshotFile(
 }
 
 /**
- * Reads and checks a snapshot file (`walkSnapshotFile`) into memory. With `checkpoints: false`,
+ * Reads and checks a snapshot file (`walkSnapshotFile`) into memory. `retainKind` filters the
+ * collected resource rows after validation. With `checkpoints: false`,
  * only checkpoint rows are counted; their page payloads are neither read nor validated and the result
  * omits `checkpoints`. Of the memory
  * tables, which are walked and checked as in a restore, it keeps events for the upstream export's
@@ -914,7 +915,7 @@ export function walkSnapshotFile(
 export function readSnapshotFile(
     file: string,
     kinds: ResourceKindRegistry,
-    options?: { checkpoints?: boolean },
+    options?: { checkpoints?: boolean; retainKind?: (kind: ResourceKind) => boolean },
 ): ValidatedSnapshot {
     const rows: ValidatedSnapshot["rows"][number][] = [];
     const chats: ValidatedSnapshot["chats"][number][] = [];
@@ -926,7 +927,9 @@ export function readSnapshotFile(
     let memoryFailed = false;
     let checkpointCount = 0;
     walkSnapshotFile(file, kinds, {
-        resource: (row) => void rows.push(row),
+        resource(row) {
+            if (!options?.retainKind || options.retainKind(kinds.get(row.kind)!)) rows.push(row);
+        },
         chat: (row) => void chats.push(row),
         message: (row) => void messages.push(row),
         chatOrder: (row) => void chatOrders.push(row),
