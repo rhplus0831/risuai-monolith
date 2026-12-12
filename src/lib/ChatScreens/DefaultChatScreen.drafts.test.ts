@@ -236,6 +236,26 @@ it.each(["picker", "paste"] as const)(
     },
 );
 
+it.each(["missing", "failed"])("keeps an attachment removable when its preview is %s", async (outcome) => {
+    const ui = await mountComposer();
+    const read = vi.spyOn(await import("src/ts/process/files/inlays"), "getInlayAsset");
+    if (outcome === "missing") read.mockResolvedValue(null);
+    else read.mockRejectedValue(new Error("Preview failed"));
+    vi.spyOn(await import("src/ts/process/files/multisend"), "postChatFile").mockResolvedValue([
+        { type: "asset", data: "unavailable" },
+    ]);
+    ui.type("Keep my text");
+    ui.menu();
+    ui.click(ui.menuItem(language.postFile));
+    await drive(Promise.resolve());
+    expect(read).toHaveBeenCalledWith("unavailable");
+    const remove = ui.target.querySelector(`button[aria-label="${language.removeAttachment}"]`);
+    expect(remove?.parentElement?.textContent).toContain(language.attachmentPreviewUnavailable);
+    ui.click(remove);
+    ui.hide();
+    expect(await drive(ui.journal.readComposer(a))).toMatchObject({ input: "Keep my text", files: [] });
+});
+
 it("journals screen sends, restores on switch, flushes on hide, and tracks attachments", async () => {
     const { target, input, type, click, menuItem, menu, hide, journal } = await mountComposer();
 

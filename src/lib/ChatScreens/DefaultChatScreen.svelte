@@ -406,6 +406,8 @@
         return untrack(() => getInitialChatLoadPages(settings.ui));
     });
     let windowEnd = $state<number | null>(null);
+    // After a remount, the last held row may still be in a historical slice.
+    const hasNewerMessages = $derived(windowEnd !== null || chatWindow(currentChatRef())?.hasNewer);
     let paging = false;
     let navigationGeneration = 0;
     $effect(() => {
@@ -498,7 +500,7 @@
     $effect(() => {
         if (ShowLatestMessageStore.value) {
             ShowLatestMessageStore.value = false;
-            if (untrack(() => windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)) {
+            if (untrack(() => hasNewerMessages)) {
                 untrack(() => void scrollToBottom().catch(alertError));
             } else void tick().then(() => chatsInstance?.scrollToLatestMessage());
         }
@@ -2188,6 +2190,8 @@
     async function screenShot(selection?: ReadonlySet<string>) {
         if (takingScreenshot) return;
         const previousWindow = loadPages;
+        // Full hydration shifts local indices. Remember a historical end by row id.
+        const previousEndId = hasNewerMessages ? messages[windowEnd ?? messages.length - 1]?.chatId : undefined;
         const capturedChat = chatKey;
         const scroller = chatScroller;
         const previousScroll = scroller?.scrollTop ?? 0;
@@ -2209,7 +2213,7 @@
         let savedPages = 0;
         takingScreenshot = true;
         try {
-            showProgress("Taking screenShot...");
+            showProgress(language.screenshotCapturing);
             const captureRef = currentChatRef();
             if (captureRef) await ensureFullChatLoaded(captureRef);
             controller.signal.throwIfAborted();
@@ -2254,7 +2258,7 @@
                         savedPages++;
                     },
                     baseName: `chat-${v4()}`,
-                    onProgress: (done, total) => showProgress("Taking screenShot... " + done + "/" + total),
+                    onProgress: (done, total) => showProgress(`${language.screenshotCapturing} ${done}/${total}`),
                     signal,
                 });
             });
@@ -2265,12 +2269,16 @@
                 else alertClear(status);
             } else {
                 console.error(error);
-                alertError("Error while taking screenshot");
+                alertError(language.screenshotFailed);
             }
         } finally {
             capturingSelection = null;
             if (screenshotController === controller) screenshotController = null;
             if (chatKey === capturedChat) {
+                if (previousEndId) {
+                    const end = messages.findIndex((message) => message.chatId === previousEndId);
+                    windowEnd = end >= 0 && end < messages.length - 1 ? end : null;
+                }
                 loadPages = previousWindow;
                 await tick();
                 if (scroller) scroller.scrollTop = previousScroll;
@@ -2291,14 +2299,15 @@
         openMenu = false;
     }}
 >
-    {#if chatShown && (showNewMessageButton || windowEnd !== null || chatWindow(currentChatRef())?.hasNewer)}
+    {#if chatShown && (showNewMessageButton || hasNewerMessages)}
+        {@const latestLabel = showNewMessageButton ? language.newMessage : language.latestMessages}
         {#if settings.ui.newMessageButtonStyle === "bottom-center" || !settings.ui.newMessageButtonStyle}
             <button
                 class="absolute bottom-16 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-2 rounded-full shadow-lg z-50 flex items-center gap-2 hover:bg-blue-600 transition-colors"
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
+                <span>{latestLabel}</span>
             </button>
         {/if}
 
@@ -2308,7 +2317,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
+                <span>{latestLabel}</span>
             </button>
         {/if}
 
@@ -2318,7 +2327,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={16} />
-                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
+                <span>{latestLabel}</span>
             </button>
         {/if}
 
@@ -2326,7 +2335,8 @@
             <button
                 class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors"
                 onclick={scrollToBottom}
-                title="4. 원형 (우하단)"
+                title={latestLabel}
+                aria-label={latestLabel}
             >
                 <ArrowDown size={20} />
             </button>
@@ -2338,9 +2348,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={14} />
-                <span class="text-xs writing-mode-vertical"
-                    >{showNewMessageButton ? language.newMessage : language.latestMessages}</span
-                >
+                <span class="text-xs" style:writing-mode="vertical-rl">{latestLabel}</span>
             </button>
         {/if}
 
@@ -2350,7 +2358,7 @@
                 onclick={scrollToBottom}
             >
                 <ArrowDown size={14} />
-                <span>{showNewMessageButton ? language.newMessage : language.latestMessages}</span>
+                <span>{latestLabel}</span>
             </button>
         {/if}
     {/if}
@@ -2391,7 +2399,7 @@
         <div
             class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 text-white text-xl font-bold backdrop-blur-sm"
         >
-            Loading...
+            {language.loading}
         </div>
     {/if}
     {#if currentCharacter === undefined}
@@ -2484,7 +2492,7 @@
                 if (!isScrollingToMessage && navAnchor && Math.abs(chatTarget.scrollTop - navAnchor.scrollTop) >= 2) {
                     navAnchor = null;
                 }
-                if (windowEnd !== null && chatTarget.scrollTop > -100 && !paging && !isScrollingToMessage)
+                if (hasNewerMessages && chatTarget.scrollTop > -100 && !paging && !isScrollingToMessage)
                     void pageHistory("newer");
                 if (!showNewMessageButton) return;
                 const chatsContainer =
@@ -3041,39 +3049,44 @@
                     class="chat-screen-content-width flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md"
                 >
                     {#each composer.files as file, i}
-                        {#await getInlayAsset(file) then inlayAsset}
-                            <div class="relative">
-                                {#if inlayAsset.type === "image"}
+                        <div class="relative">
+                            {#await getInlayAsset(file).catch(() => null)}
+                                <span class="pr-6">{language.loading}</span>
+                            {:then inlayAsset}
+                                {#if !inlayAsset}
+                                    <span class="pr-6">{language.attachmentPreviewUnavailable}</span>
+                                {:else if inlayAsset.type === "image"}
                                     <img
                                         src={inlayAsset.data}
-                                        alt="Inlay"
+                                        alt={language.image}
                                         class="max-w-48 max-h-48 border border-darkborderc"
                                     />
                                 {:else if inlayAsset.type === "video"}
                                     <video controls class="max-w-48 max-h-48 border border-darkborderc">
                                         <source src={inlayAsset.data} type="video/mp4" />
                                         <track kind="captions" />
-                                        Your browser does not support the video tag.
+                                        {language.attachmentPreviewUnavailable}
                                     </video>
                                 {:else if inlayAsset.type === "audio"}
                                     <audio controls class="max-w-48 max-h-24 border border-darkborderc">
                                         <source src={inlayAsset.data} type="audio/mpeg" />
-                                        Your browser does not support the audio tag.
+                                        {language.attachmentPreviewUnavailable}
                                     </audio>
                                 {:else}
                                     <div class="max-w-24 max-h-24">{file}</div>
                                 {/if}
-                                <button
-                                    class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared"
-                                    onclick={() => {
-                                        composer.removeFileAt(i);
-                                        updateInputSizeAll();
-                                    }}
-                                >
-                                    <XIcon size={18} />
-                                </button>
-                            </div>
-                        {/await}
+                            {/await}
+                            <button
+                                aria-label={language.removeAttachment}
+                                class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared"
+                                onclick={() => {
+                                    composer.removeFileAt(i);
+                                    updateInputSizeAll();
+                                }}
+                            >
+                                <XIcon size={18} />
+                            </button>
+                        </div>
                     {/each}
                 </div>
             {/if}

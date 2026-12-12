@@ -33,8 +33,8 @@ Look for component contracts in their `<script>` headers and module contracts in
   transcript window (`loadPages`, `windowEnd`, `pageHistory`, `onTrim`). Its header defines the
   `chat-screen-content-width` contract with `src/styles.css`, which also styles the `metatron` cards.
 - `pageHistory` grows the mounted window inside the held slice first. Past its edge it pages the next older or newer
-  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). `windowEnd` is null while the window
-  ends at the newest message.
+  server slice through `loadChatWindow` ([selection](chat-store.md#selection)). A null `windowEnd` means the last held
+  row. `hasNewerMessages` also checks the slice's newer flag when the screen remounts.
 - Full hydration of a historical slice preserves its mounted end by message id before the row diff. Revealing an
   existing tail must not unmount a row whose Remove subsequent action is awaiting that load; a new append still returns
   the window to the tail.
@@ -143,9 +143,10 @@ Look for component contracts in their `<script>` headers and module contracts in
   `readScreenshotSelection` to set `data-screenshot-selected`, so a remounted row keeps its mark.
   `screenshotSelection.ts` defines keys and Range behavior.
 - `screenShot` loads the full chat, clears `windowEnd`, and passes `capture` to `Chats.svelte`. See `screenShot`'s
-  comment for the window, render wait, restoration, and cancellation, and the `capturingSelection` effect for appends.
-  `untilAborted` releases mount and font waits and `composeScreenshot` checks the signal between rows and pages.
-  Switching chats or unmounting the screen aborts the capture.
+  comment for the render wait and cancellation, and the `capturingSelection` effect for appends. Cleanup restores a
+  historical end by message id before restoring the scroll offset. `untilAborted` releases mount and font waits and
+  `composeScreenshot` checks the signal between rows and pages. Switching chats or unmounting the screen aborts the
+  capture.
 - Font preparation may still be reading files after cancellation. A nested `withFileSrcFetch` keeps asset fetches signed
   until it settles or `FONT_SIGNING_HOLD_MS` elapses. See [asset sources](assets.md#asset-sources) for
   `SCREENSHOT_CAPTURE_OPTIONS` and the signing scope.

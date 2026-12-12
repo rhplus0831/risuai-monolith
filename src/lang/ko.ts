@@ -2099,6 +2099,10 @@ export const languageKorean = {
     assetWidth: "에셋 이미지 최대 너비",
     animationSpeed: "애니메이션 속도",
     screenshot: "스크린샷",
+    screenshotCapturing: "스크린샷 촬영 중…",
+    screenshotFailed: "스크린샷을 찍지 못했습니다.",
+    attachmentPreviewUnavailable: "미리보기를 표시할 수 없습니다.",
+    removeAttachment: "첨부 파일 제거",
     screenshotSaved: "스크린샷 저장됨",
     screenshotCancelling: "스크린샷 취소 중...",
     screenshotSelectHint:
@@ -4561,6 +4565,7 @@ export const languageKorean = {
     alwaysScrollToNewMessage: "현재 스크롤 위치와 관계없이 항상 새 메시지로 스크롤",
     scrollToReplyStartAfterStreaming: "스트리밍 완료 후 응답 시작 위치로 스크롤",
     newMessage: "새 메시지",
+    latestMessages: "최근 메시지",
     newMessageButtonStyle: "새 메시지 알림 버튼 위치",
     newMessageButtonBottomCenter: "하단 중앙 (기본값)",
     newMessageButtonBottomRight: "하단 우측",

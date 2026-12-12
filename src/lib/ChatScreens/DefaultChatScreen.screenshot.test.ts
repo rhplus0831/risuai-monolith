@@ -307,6 +307,65 @@ it("captures only the selected rows in a bounded capture window, then restores t
     expect(io.readProps!().loadPages).toBe(before);
 });
 
+it("restores a detached window by its last message after capturing the fully loaded chat", async () => {
+    const store = await import("src/ts/storage/chatStore.svelte");
+    const read = vi.spyOn(await import("src/ts/storage/resourceClient"), "readRefs");
+    const epoch = "11111111-2222-4333-8444-555555555555";
+    const revision = `${epoch}:1:1`;
+    const ref = { chaId: "c", chatId: "k" };
+    const body = { characterId: "c", id: "k", revision, trashedAt: null };
+    const full = chat("k", 4);
+    store.seedChats(
+        [{ characterId: "c", id: "k", revision }],
+        [{ characterId: "c", ids: ["k", "other", "branch"], revision }],
+    );
+    read.mockResolvedValueOnce({
+        epoch,
+        items: [],
+        chatWindows: [
+            {
+                ...body,
+                data: { ...full, message: full.message.slice(1, 3) },
+                totalMessages: 4,
+                startIndex: 1,
+                hasOlder: true,
+                hasNewer: true,
+                omittedMeta: [],
+                memoCount: 0,
+                oocCount: 0,
+            },
+        ],
+    });
+    expect(await settle(store.loadChatWindow(ref, { startIndex: 1, limit: 2 }))).toBe(true);
+    flushSync();
+    expect(io.readProps!().messages.at(-1)?.chatId).toBe("k-2");
+    read.mockResolvedValueOnce({ epoch, items: [], chats: [{ ...body, data: full }] });
+    scroller()!.scrollTop = -73;
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.alertNormal.mock.calls.length > 0 && !io.readProps!().capture);
+    expect(io.plan).toHaveBeenCalledWith(["k-3", "k-2", "k-1", "k-0"]);
+    const props = io.readProps!();
+    expect(props.messages[props.windowEnd ?? props.messages.length - 1].chatId).toBe("k-2");
+    expect(scroller()!.scrollTop).toBe(-73);
+});
+
+it("shows translated screenshot progress and errors", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    io.compose.mockImplementationOnce(async ({ onProgress }) => {
+        onProgress?.(1, 4);
+        throw new Error("Capture failed");
+    });
+    openSelection();
+    click(barButton(language.screenshotCaptureAll));
+    await until(() => io.alertError.mock.calls.length === 1);
+    expect(io.alertWait.mock.calls.map(([message]) => message)).toEqual([
+        language.screenshotCapturing,
+        `${language.screenshotCapturing} 1/4`,
+    ]);
+    expect(io.alertError).toHaveBeenCalledWith(language.screenshotFailed);
+});
+
 it("captures every row from the bar's Capture all", async () => {
     openSelection();
     click(row(0));

@@ -228,6 +228,35 @@ it.each(["rejected", "refused", "missing"])("reports a %s message jump from a pa
     }
 });
 
+it("pages newer messages from the end of a detached window after remount", async () => {
+    const { ui, read, windowAnswer } = await partialNavComposer();
+    await ui.remount();
+    expect(transcript.readProps!().windowEnd).toBeNull();
+    const scroller = ui.target.querySelector<HTMLElement>(".default-chat-screen")!;
+    Object.defineProperties(scroller, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 400 },
+    });
+    read.mockResolvedValueOnce(windowAnswer(6));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(read.mock.calls[0]?.[1]?.chatWindows?.[0]).toMatchObject({ startIndex: 6 });
+    await until(() => transcript.readProps!().messages.at(-1)?.chatId === "turn-8");
+});
+
+it("labels the floating jump button and renders the right-center label vertically", async () => {
+    const { ui } = await partialNavComposer();
+    const { settings } = await import("src/ts/storage/settingsViews.svelte");
+    settings.ui.newMessageButtonStyle = "floating-circle";
+    flushSync();
+    expect.soft(ui.target.querySelector(`button[title="${language.latestMessages}"]`)).not.toBeNull();
+    settings.ui.newMessageButtonStyle = "right-center";
+    flushSync();
+    const label = [...ui.target.querySelectorAll("button span")].find(
+        (node) => node.textContent?.trim() === language.latestMessages,
+    );
+    expect((label as HTMLElement)?.style.getPropertyValue("writing-mode")).toBe("vertical-rl");
+});
+
 it("keeps the historical end mounted when full hydration reveals an existing tail, then follows a new append", async () => {
     const { ui, chat, read, full, revision, epoch } = await partialNavComposer();
     const { jump, visible } = navViewport(ui);
