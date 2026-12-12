@@ -108,9 +108,6 @@ beforeEach(() => {
     alerts.current = null;
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.stubGlobal("location", new URL("http://localhost/"));
-    vi.stubGlobal("safeStructuredClone", (value: unknown) =>
-        value === undefined ? undefined : JSON.parse(JSON.stringify(value)),
-    );
     vi.spyOn(window.history, "replaceState").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});

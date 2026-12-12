@@ -211,12 +211,6 @@ import {
     type V3PluginInstance,
 } from "./v3.svelte";
 
-// `getModelInfo` clones an unknown built-in model (`undefined`) before it looks the plugin model up;
-// the JSON stand-in of `vitest.setup.ts` cannot clone `undefined`, as `structuredClone` can.
-vi.stubGlobal("safeStructuredClone", (value: unknown) =>
-    value === undefined ? value : JSON.parse(JSON.stringify(value)),
-);
-
 const preset = (id: string) => settings.presets.find((entry: { id: string }) => entry.id === id) as any;
 /** The main profile of the model preset `id`: `m-a` or `m-b`. */
 const mainProfile = (id: string) =>

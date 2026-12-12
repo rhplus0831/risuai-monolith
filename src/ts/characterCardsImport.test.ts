@@ -62,12 +62,6 @@ vi.mock("./tokenizer", () => ({ tokenize: vi.fn(async () => 0) }));
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-const originalGlobals = new Map(
-    ["location", "safeStructuredClone", "indexedDB", "IDBKeyRange"].map((key) => [
-        key,
-        Object.getOwnPropertyDescriptor(globalThis, key),
-    ]),
-);
 
 async function boot() {
     vi.resetModules();
@@ -120,11 +114,6 @@ beforeEach(() => {
     sessionStorage.clear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.stubGlobal("location", { reload: vi.fn() });
-    // The browser's `structuredClone` passes `undefined` through; the setup's JSON clone throws on it,
-    // and the card importer clones the risuai extension a card may omit.
-    vi.stubGlobal("safeStructuredClone", (value: unknown) =>
-        value === undefined ? undefined : JSON.parse(JSON.stringify(value)),
-    );
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -138,10 +127,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.clearAllMocks();
-    for (const [key, descriptor] of originalGlobals) {
-        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-        else Reflect.deleteProperty(globalThis, key);
-    }
+    vi.unstubAllGlobals();
     server.current?.close();
 });
 

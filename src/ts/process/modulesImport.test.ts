@@ -149,9 +149,6 @@ beforeEach(() => {
     sessionStorage.clear();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     vi.stubGlobal("location", { reload: vi.fn() });
-    vi.stubGlobal("safeStructuredClone", (value: unknown) =>
-        value === undefined ? undefined : JSON.parse(JSON.stringify(value)),
-    );
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});

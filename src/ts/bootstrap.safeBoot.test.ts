@@ -101,7 +101,7 @@ beforeAll(
 
 beforeEach(() => {
     vi.resetModules();
-    // main.ts installs the clone before locale loading. Each teardown clears the setup's global stubs.
+    // Use the app's function-preserving clone during locale loading.
     vi.stubGlobal("safeStructuredClone", safeStructuredClone);
     localStorage.clear();
     sessionStorage.clear();

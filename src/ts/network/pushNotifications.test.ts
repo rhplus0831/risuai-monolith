@@ -921,8 +921,6 @@ describe("the server key in an open tab", () => {
 
 describe("localized failure details", () => {
     it("records the server's refusal and a kept subscription in the selected language", async () => {
-        // `afterEach` unstubs the setup's clone as well; `changeLanguage` needs it.
-        vi.stubGlobal("safeStructuredClone", (value: unknown) => JSON.parse(JSON.stringify(value)));
         const lang = await import("../../lang");
         await lang.changeLanguage("ko");
         try {

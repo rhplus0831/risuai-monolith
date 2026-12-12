@@ -96,9 +96,6 @@ let api: Api;
 let serial = 0;
 const jobs: string[] = [];
 beforeEach(async () => {
-    vi.stubGlobal("safeStructuredClone", (value: unknown) =>
-        value === undefined ? value : JSON.parse(JSON.stringify(value)),
-    );
     installFlatDatabaseWithChats({
         botPresets: [
             { id: "a", name: "A", temperature: 10, aiModel: "reverse_proxy" },

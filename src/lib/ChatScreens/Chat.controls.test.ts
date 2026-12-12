@@ -34,7 +34,6 @@ import { settings } from "src/ts/storage/settingsViews.svelte";
 
 const ref = { chaId: "owner", chatId: "chat" };
 const message = "A complete sentence.";
-const clone = globalThis.safeStructuredClone;
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -49,7 +48,6 @@ let rowMounted = false;
 
 beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubGlobal("safeStructuredClone", clone);
     installFlatDatabaseWithChats({
         characters: [
             {
