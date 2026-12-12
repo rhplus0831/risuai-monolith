@@ -530,7 +530,11 @@ export function createTriggerRuntime(host: TriggerHost, limits = DEFAULT_TRIGGER
                 console.warn("[Trigger] The chat is gone; a variable change was not saved");
                 return;
             }
-            services.writeChat(() => [{ op: "meta", set: patch as Record<string, unknown> }], ctx);
+            services.writeChat(
+                (current) =>
+                    current.note === patch.note ? null : [{ op: "meta", set: patch as Record<string, unknown> }],
+                ctx,
+            );
         };
         // The character effects write the trigger's character (the copy's `chaId`), one field at a
         // time, and never in display and request runs.

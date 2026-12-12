@@ -137,6 +137,11 @@ and manual triggers start. For prompt orchestration and job admission, follow [s
 - `runOnCopy` snapshots the live chat as a detached baseline. `triggerChatCopy` gives the trigger its own chat object
   and message list. Native effects and Lua setters replace changed rows and nested metadata so `applyTriggerChat` can
   skip shared values and compare only replacements. A new message id applies only to its occurrence in the write.
+- When no character or module effect passes display selection and the allowlist, a render keeps its text without copying
+  the character or message list. Reading the result's chat still yields a separate list.
+- Character, lore and persona setters compare with storage after flushing pending metadata and again on a write retry.
+  An equal value succeeds without advancing the revision or emitting a record. The author's note effect compares against
+  the live chat including pending changes.
 - `runOnCopy` applies pending copy edits before `v2Command` dispatch and refreshes the copy and baseline from storage
   after it. `createCommandExecutor` reads the live chat before each command. Later trigger edits build on the commands'
   writes, and a later append follows any messages the commands added.

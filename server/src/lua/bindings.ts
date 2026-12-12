@@ -29,7 +29,7 @@ import { type InlayResource, RESOURCE_KIND, SINGLETON_RESOURCE_ID } from "../../
 import { itemIds } from "../../../shared/recordPatch.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import type { ResourceKind, ResourceKindRegistry } from "../data/kinds.ts";
-import type { ResourceStore } from "../data/resourceStore.ts";
+import type { ResourceBatchOperation, ResourceStore } from "../data/resourceStore.ts";
 import { claimInlayId } from "../http/assetLeases.ts";
 import { patchesCard, pinnedVersionId } from "../jobs/effectiveCharacter.ts";
 import type { MessageGuard } from "../jobs/generationLock.ts";
@@ -176,7 +176,7 @@ export type LuaWorkingCopy = {
     setVar(key: string, value: string): boolean;
 };
 
-/** Applies one lore effect to current entries; legacy entries without ids require an unchanged index. */
+/** Returns null on conflict, the same list for an equal set, or the list with one lore effect applied. */
 export function applyGlobalLoreChange(entries: loreBook[], change: GlobalLoreChange): loreBook[] | null {
     if (change.type === "append") return [...entries, change.entry];
     const id = change.before.id;
@@ -189,19 +189,17 @@ export function applyGlobalLoreChange(entries: loreBook[], change: GlobalLoreCha
             : JSON.stringify(current) !== JSON.stringify(change.before))
     )
         return null;
-    if (id) {
-        if (change.type === "remove") {
-            if (!isDeepStrictEqual(current, change.before)) return null;
-        } else {
-            for (const [key, value] of Object.entries(change.set)) {
-                const field = key as keyof loreBook;
-                if (
-                    !isDeepStrictEqual(current[field], change.before[field]) &&
-                    !isDeepStrictEqual(current[field], value)
-                )
-                    return null;
-            }
+    if (change.type === "remove") {
+        if (id && !isDeepStrictEqual(current, change.before)) return null;
+    } else {
+        let changed = false;
+        for (const [key, value] of Object.entries(change.set)) {
+            const field = key as keyof loreBook;
+            if (isDeepStrictEqual(current[field], value)) continue;
+            if (id && !isDeepStrictEqual(current[field], change.before[field])) return null;
+            changed = true;
         }
+        if (!changed) return entries;
     }
     const next = [...entries];
     if (change.type === "remove") next.splice(index, 1);
@@ -749,6 +747,27 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         }
     };
 
+    // Even an empty job.write opens a transaction. Keep its metadata barrier and check the live
+    // record in the same synchronous turn, rebuilding from storage on a conflict.
+    const writeResourcePatch = (build: () => ResourceBatchOperation | "refused" | "unchanged") => {
+        try {
+            flushChatMetadata(job);
+            job.assertWritable?.();
+            let result = build();
+            if (typeof result !== "string") {
+                let retry = false;
+                job.write(() => {
+                    if (retry) result = build();
+                    retry = true;
+                    return typeof result === "string" ? {} : { ops: [result] };
+                });
+            }
+            return typeof result === "string" ? result : "written";
+        } catch (error) {
+            throw latch(markFailure(error, { stage: "persist" }));
+        }
+    };
+
     /**
      * Patches the run's character, unless detached; the record is read again on the one retry. A card
      * change (a card field or a lore entry) of the job chat's owner is not written while the chat is
@@ -759,44 +778,29 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
     const patchCharacter = (patch: Record<string, unknown>, ctx: HostContext, lore?: GlobalLoreChange): boolean => {
         fence(ctx);
         const id = deps.runCharacterId;
-        if (scope.detached || !id || !store.get(charactersKind, id)) {
+        if (scope.detached || !id || !store.revisionOf(charactersKind, id)) {
             return false;
         }
         const changesCard = id === scope.characterId && (lore !== undefined || patchesCard(Object.keys(patch)));
-        let applied = false;
-        try {
-            job.write(() => {
-                const row = store.get(charactersKind, id);
-                const target = row?.data as character | groupChat | undefined;
-                const eligible =
-                    target?.type === "character" &&
-                    !(
-                        changesCard &&
-                        pinnedVersionId(store.chatMeta(scope.characterId, scope.chatId)?.data) !== undefined
-                    );
-                const globalLore = lore && eligible ? applyGlobalLoreChange(target.globalLore ?? [], lore) : undefined;
-                applied = eligible && globalLore !== null;
-                return applied && row
-                    ? {
-                          ops: [
-                              {
-                                  kind: charactersKind,
-                                  id,
-                                  baseRevision: row.revision,
-                                  patch: { set: globalLore ? { ...patch, globalLore } : patch },
-                              },
-                          ],
-                      }
-                    : {};
-            });
-        } catch (error) {
-            throw latch(error);
-        }
-        if (applied) {
-            refreshAll();
+        const result = writeResourcePatch(() => {
+            const row = store.get(charactersKind, id);
+            const target = row?.data as character | groupChat | undefined;
+            if (!row || target?.type !== "character") return "refused";
+            if (changesCard && pinnedVersionId(store.chatMeta(scope.characterId, scope.chatId)?.data) !== undefined)
+                return "refused";
+            const globalLore = lore ? applyGlobalLoreChange(target.globalLore ?? [], lore) : undefined;
+            if (globalLore === null) return "refused";
+            const set = globalLore ? { ...patch, globalLore } : patch;
+            if (Object.entries(set).every(([key, value]) => target[key as keyof character] === value))
+                return "unchanged";
+            return { kind: charactersKind, id, baseRevision: row.revision, patch: { set } };
+        });
+        if (result === "refused") return false;
+        refreshAll();
+        if (result === "written") {
             job.emitRecords({ refs: [{ kind: RESOURCE_KIND.characters, id }] });
         }
-        return applied;
+        return true;
     };
 
     /**
@@ -808,30 +812,21 @@ export function createLuaBindings(deps: LuaBindingDeps): LuaBindings {
         if (scope.detached) {
             return false;
         }
-        let applied = false;
-        try {
-            job.write(() => {
-                const row = store.get(personasKind, SINGLETON_RESOURCE_ID);
-                const list = Array.isArray(row?.data) ? (row.data as Record<string, unknown>[]) : [];
-                const index = list.findIndex((entry) => entry?.id === personaId);
-                applied = !!row && index !== -1;
-                if (!row || index === -1) {
-                    return {};
-                }
-                const payload = itemIds(list)
-                    ? { patch: { changes: [{ id: personaId, set: { personaPrompt: value } }] } }
-                    : { data: list.map((entry, i) => (i === index ? { ...entry, personaPrompt: value } : entry)) };
-                return {
-                    ops: [{ kind: personasKind, id: SINGLETON_RESOURCE_ID, baseRevision: row.revision, ...payload }],
-                };
-            });
-        } catch (error) {
-            throw latch(error);
-        }
-        if (applied) {
+        const result = writeResourcePatch(() => {
+            const row = store.get(personasKind, SINGLETON_RESOURCE_ID);
+            const list = Array.isArray(row?.data) ? (row.data as Record<string, unknown>[]) : [];
+            const index = list.findIndex((entry) => entry?.id === personaId);
+            if (!row || index === -1) return "refused";
+            if (list[index].personaPrompt === value) return "unchanged";
+            const payload = itemIds(list)
+                ? { patch: { changes: [{ id: personaId, set: { personaPrompt: value } }] } }
+                : { data: list.map((entry, i) => (i === index ? { ...entry, personaPrompt: value } : entry)) };
+            return { kind: personasKind, id: SINGLETON_RESOURCE_ID, baseRevision: row.revision, ...payload };
+        });
+        if (result === "written") {
             job.emitRecords({ refs: [{ kind: RESOURCE_KIND.personas, id: SINGLETON_RESOURCE_ID }] });
         }
-        return applied;
+        return result !== "refused";
     };
 
     const isSafe = (ctx: HostContext) => ctx.access === "safe" || ctx.access === "lowLevel";

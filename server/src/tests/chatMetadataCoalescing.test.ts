@@ -197,6 +197,99 @@ function holdMicrotasks() {
 }
 
 describe("chat metadata coalescing", () => {
+    it("skips unchanged lore and notes and compares descriptions against current storage", async () => {
+        const h = setup();
+        const entry = {
+            id: "target",
+            key: "k",
+            comment: "name",
+            content: "text",
+            mode: "normal" as const,
+            alwaysActive: true,
+            insertorder: 5,
+            secondkey: "",
+            selective: false,
+        };
+        const stored = { desc: "live", replaceGlobalNote: "global", globalLore: [entry] };
+        expect(h.services.patchCharacter(stored, h.run.nativeCtx)).toBe(true);
+        const char = h.char([
+            { type: "v2SetCharacterDesc", indent: 0, valueType: "value", value: "live" },
+            { type: "v2SetReplaceGlobalNote", indent: 0, valueType: "value", value: "global" },
+            { type: "v2SetLorebookAlwaysActive", indent: 0, indexType: "value", index: "0", value: true },
+            {
+                type: "v2ModifyLorebook",
+                indent: 0,
+                targetType: "value",
+                target: "k",
+                valueType: "value",
+                value: "text",
+            },
+            { type: "v2SetAuthorNote", indent: 0, valueType: "value", value: "before" },
+        ]);
+        char.desc = "stale";
+        const invoke = () => h.run.runOnCopy(char, "manual", { manualName: "go" });
+        const writes = vi.spyOn(h.job, "write");
+        vi.mocked(h.job.emitRecords).mockClear();
+        h.resetCounts();
+        const result = await invoke();
+        expect(result?.chat.note).toBe("before");
+        expect(h.counts.transactions).toBe(0);
+        expect(writes).not.toHaveBeenCalled();
+        expect(h.job.emitRecords).not.toHaveBeenCalled();
+        expect(h.state.effects.count).toBe(5);
+
+        // The trigger still sets a value equal to its own copy when another writer changed storage.
+        char.desc = "live";
+        expect(h.services.patchCharacter({ desc: "outside" }, h.run.nativeCtx)).toBe(true);
+        h.write([{ op: "meta", set: { note: "outside" } }]);
+        vi.mocked(h.job.emitRecords).mockClear();
+        h.resetCounts();
+        await invoke();
+        expect(h.run.scope.db.characters[0]).toMatchObject(stored);
+        expect(h.stored().data.note).toBe("before");
+        expect(h.counts.transactions).toBe(2);
+        expect(h.job.emitRecords).toHaveBeenCalledTimes(2);
+    });
+
+    it("accepts a repeated effective persona prompt without a second transaction or emission", async () => {
+        const h = setup();
+        const char = h.char([{ type: "v2SetPersonaDesc", indent: 0, valueType: "value", value: "new prompt" }]);
+        char.lowLevelAccess = true;
+        const invoke = () => h.run.runOnCopy(char, "manual", { manualName: "go" });
+        h.resetCounts();
+        await invoke();
+        expect(h.counts.transactions).toBe(1);
+        expect(h.job.emitRecords).toHaveBeenCalledTimes(1);
+        h.resetCounts();
+        vi.mocked(h.job.emitRecords).mockClear();
+        await invoke();
+        expect(h.counts.transactions).toBe(0);
+        expect(h.job.emitRecords).not.toHaveBeenCalled();
+        expect(h.state.effects.count).toBe(2);
+    });
+
+    it("flushes pending metadata before accepting an unchanged character field", () => {
+        const h = setup();
+        holdMicrotasks();
+        h.set("x", "pending");
+        expect(h.services.patchCharacter({ name: "Owner" }, h.run.nativeCtx)).toBe(true);
+        expect(h.stored().data.scriptstate?.$x).toBe("pending");
+        expect(h.job.emitRecords).toHaveBeenCalledExactlyOnceWith({ chats: [{ characterId: "c", id: "k" }] });
+    });
+
+    it("accepts a retry after another writer stored the same field and refreshes without emitting", () => {
+        const h = setup();
+        const write = h.job.write;
+        vi.spyOn(h.job, "write").mockImplementationOnce((build) => {
+            // A competing writer wins with the same patch before the job rebuilds it.
+            applyOwnWrite(h.store, build());
+            return write(build);
+        });
+        expect(h.services.patchCharacter({ desc: "winner" }, h.run.nativeCtx)).toBe(true);
+        expect(h.run.scope.db.characters[0]).toMatchObject({ desc: "winner" });
+        expect(h.job.emitRecords).not.toHaveBeenCalled();
+    });
+
     it("coalesces 1 and 50 synchronous host setters into one write and adoption with immediate reads", async () => {
         const h = setup();
         // The adoption takes the stored metadata from the write's own change, not from a read.
