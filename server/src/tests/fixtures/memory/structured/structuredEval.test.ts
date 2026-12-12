@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { HypaV3Settings } from "../../../../../../shared/memory.ts";
 import { isWriterRun, type MemoryEvent, type MemoryManifestItem } from "../../../../../../shared/structuredMemory.ts";
 import { QUOTE_TAG_MARK } from "../../../../prompt/memory/structured/quoteTags.ts";
-import { writeMemory } from "../../../memoryFixtures.ts";
+import { memoryRecords, writeMemory } from "../../../memoryFixtures.ts";
 import { analysisOverhead, resolveLabel, scoreProbe, sendLedger, summarizeScores, writerLedger } from "./evaluate.ts";
 import { createFixture, createStubTokenizers, PINNED_PRESET, type FixtureOptions } from "./harness.ts";
 import {
@@ -687,6 +687,26 @@ describe("structured memory evaluation", () => {
                 slots: { cast: 0, scene: 0, threads: 0, previous: 0 },
             },
         ]);
+    });
+
+    it("counts all retained raw history separately from the card, including turns outside the protected window", async () => {
+        const story = generateStory({ language: "en", turns: 20, seed: 17 });
+        story.turns = story.turns.slice(0, 2);
+        const f = fixture({ story, algorithm: "structuredMemory", maxContext: 16384 });
+        const { chaId, chatId } = f.chatRef;
+        // A page gives the send a card. No recorded events cover the greeting or either turn.
+        writeMemory(f.store, chaId, chatId, {
+            pages: [{ ...memoryRecords(["note"], "Harbor note").pages[0], type: "note", contextMode: "always" }],
+        });
+        const query = "Continue.";
+        const send = await f.send(query, { settings: { structured: { windowTurns: 1 } } });
+        const history = [story.names.greeting, ...story.turns.flatMap(({ user, char }) => [user, char]), query];
+        expect(send.cardText).toContain("Harbor note");
+        expect(send.rawTexts).toEqual(history);
+        expect(await sendLedger(send, (text) => f.tokenizers.count("claude", text))).toMatchObject({
+            rawEntries: history.length,
+            rawTokens: history.reduce((sum, text) => sum + Math.ceil(text.length / 4), 0),
+        });
     });
 
     it("keeps per-chat ledgers beside HypaV3 on the same chat and memory budget", async () => {

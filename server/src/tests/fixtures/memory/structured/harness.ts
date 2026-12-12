@@ -176,6 +176,11 @@ export function createStubTokenizers(): Tokenizers {
     };
 }
 
+/** Both selectors return the retained history with any memory card marked by its memo. */
+function rawHistory(chats: readonly OpenAIChat[]) {
+    return chats.filter(({ memo }) => memo !== "supaMemory").map(({ content }) => content);
+}
+
 /** A send's selection as the evaluation reads it. */
 export type SendResult = {
     query: string;
@@ -743,7 +748,7 @@ export function createFixture(options: FixtureOptions) {
                     excluded: [],
                     lanes: [],
                     cardText: card.map(({ content }) => content).join("\n\n"),
-                    rawTexts: selection.chats.filter(({ memo }) => memo !== "supaMemory").map(({ content }) => content),
+                    rawTexts: rawHistory(selection.chats),
                     gapTokens: selection.trim?.gap.tokens ?? 0,
                     lanesStage: "",
                     timings: { readMs: 0, selectMs: performance.now() - started, tokenizeCalls: 0, tokenizeMs: 0 },
@@ -818,7 +823,7 @@ export function createFixture(options: FixtureOptions) {
                 ]
                     .map(({ content }) => content)
                     .join("\n\n"),
-                rawTexts: selected.protectedEntries.map(({ content }) => content),
+                rawTexts: rawHistory(selected.chats),
                 gapTokens: selected.gapTokens,
                 lanesStage: selected.lanesStage,
                 timings: { readMs, selectMs, tokenizeCalls, tokenizeMs },
