@@ -21,6 +21,8 @@ layer. The panel's layout and mounting belong to [UI](ui-theming.md#dialogs-popo
   `stopOoc` for a question, `refreshOoc` for its segment and `readOocSegments` for panel order. `deleteOocExchange`,
   `captureOocRemoval` with `clearOocLog`, and `toggleOocAttachment` edit the log and the next question's attachments.
   `readOocState` exposes `OocSessionState`. See [OOC question](#ooc-question) for persistence and the two answer paths.
+- `src/ts/ooc/oocPartials.ts` owns journal key prefixes and removal across epochs and chats. Boot imports it even when
+  the panel stays closed.
 - `requestServerOoc` in `src/ts/process/request/transport.ts` posts to `/api/ooc/answer` and reads the answer with the
   request layer's SSE reader (`readEvents`). It returns an answer, `olderServer` or an error code
   (`OocTransportResult`).
@@ -88,12 +90,11 @@ text.
    disconnect abort it; a timeout answers 504 `previewFailed`, a binding refusal 409 with its code, and a runner error
    its status and the code it carries (such as `oocExchangeGone`, `oocAnchorGone` or `oocMemoryAhead`), or
    `previewFailed` when it carries none.
-4. After assembly the route rechecks the epoch, maintenance and trash, and requires `ooc: true` with messages (500
-   `previewFailed`). For `<tool_call>` markers it rereads `toolCalls` from chat metadata after assembly and copies the
-   matches into `toolRecords`. It calls `LlmRequests.start` with the client's request signal, `emitFetchLogs: false`
-   (request history still records the attempt) and `outerLoop: true`. The shared `requestChatDataOuter` retries
-   non-`noRetry` failures within `requestRetrys` and checks buffered answers for banned scripts and the Chat minimum,
-   like the job path's `requestChatData`. A refusal answers `requestFailed` with its status.
+4. After assembly the route rechecks epoch, maintenance and trash, requires `ooc: true` with messages (500
+   `previewFailed`) and copies `<tool_call>` matches from fresh chat metadata into `toolRecords`. `LlmRequests.start`
+   gets the client signal, `emitFetchLogs: false` (history still records attempts) and `outerLoop: true`. As on the job
+   path, `requestChatDataOuter` retries non-`noRetry` failures within `requestRetrys` and checks buffered answers for
+   banned scripts and the Chat minimum. A refusal answers `requestFailed` with its status.
 5. The response is the request layer's SSE stream without fetch-log frames (`omitFetchLogs`), sent `no-store`. The route
    holds both admission slots until the stream finishes, errors, or cancels. The prompt stays on the server. The route
    leaves the answer merge to the tab (step 5 above).
@@ -102,8 +103,9 @@ text.
 
 - `OocPanel.send` captures the draft before `askOoc`. The unchanged text clears on a non-refusal or if another writer's
   answer is already stored (`alreadyAnswered`).
-- When the chat window omits `oocLog`, the open panel loads it with `ensureChatMetaLoaded`
-  ([selection](chat-store.md#selection)).
+- When the chat window omits `oocLog`, the open panel loads it with `ensureChatMetaLoaded`. Delete and Clear earlier
+  also ensure that field is loaded. Refresh uses `ensureChatTailLoaded` for the newest anchor. These actions keep
+  windowed chats bounded ([selection](chat-store.md#selection)).
 - `oocAnchorKnowledge` tells the panel what the held rows prove about the segment's anchor: present with the count of
   later messages (from `chatCoordinates`, whole-chat), present without a position (a detached preview row), unknown (a
   windowed chat that does not hold it), or gone (a complete chat without it). The panel says the anchor is gone only for
@@ -117,9 +119,10 @@ text.
 ## State
 
 - OOC exchanges and segment anchors live in chat metadata. Partial answers live in this browser's `localStorage` under
-  the epoch and chat (`partialPrefix`) and are cleared on commit, retry, delete or chat removal. `useOwnOocToggles`
-  replaces the whole preset map, even with an empty map. Checkbox offer decisions stay on this device per preset
-  (`oocToggleOfferHandled`).
+  the epoch and chat (`partialPrefix`). Boot discards drafts from old epochs. A confirmed commit clears drafts for the
+  answer and any pruned exchanges. Retry, delete and chat removal also clear their drafts. Recovery discards drafts for
+  missing or answered questions once the chat's `oocLog` is hydrated. `useOwnOocToggles` replaces the whole preset map,
+  even with an empty map. Checkbox offer decisions stay on this device per preset (`oocToggleOfferHandled`).
 - Session state (`OocSessionState`: streaming text, busy flag, error, picks) and flights are in this tab's memory, keyed
   by `chatStatusKey`.
 - The direct route tracks chats in its `answering` set and counts concurrent answers in the process-wide
@@ -157,8 +160,8 @@ text.
 ## Recipes
 
 - Add a refusal: the route (`server/src/routes/ooc.ts`) or assembly, `callerErrorCodes` for a job code, the mapping in
-  `requestServerOoc` and `answerQuestion`, `OocErrorKind`, and the `ooc` strings in `src/lang`. Cover it in
-  `oocRoute.test.ts` and `oocSession.test.ts`.
+  `requestServerOoc` and `answerQuestion`, and an `ooc` string in `src/lang`. Errors that always carry a message use
+  `problemWithMessage` and name their kind in `OocErrorKind`. Cover it in `oocRoute.test.ts` and `oocSession.test.ts`.
 - Change what disables the direct path: the hook checks in `answerQuestion`. Keep the job path for Plugin and WebLLM.
 - Change the stored exchange: `shared/ooc.ts` (validators for both runtimes and `oocTail`), then
   [chat metadata](chat-metadata.md#recipes).

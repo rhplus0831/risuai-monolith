@@ -685,6 +685,37 @@ describe("OOC questions", () => {
 });
 
 describe("OOC segments and attachments", () => {
+    it.each(["delete", "clear", "refresh", "refresh detached"])(
+        "%s keeps a windowed chat bounded and uses the true newest anchor",
+        async (action) => {
+            const { chatWindowFixture } = await import("../storage/tests/chatWindowFixture");
+            seed({
+                oocSegment: { id: "current", anchorMessageId: "first" },
+                oocLog: { old: exchange("old", "earlier") },
+            });
+            const fixture = chatWindowFixture(ref);
+            fixture.stored.message.splice(
+                1,
+                0,
+                ...Array.from({ length: 150 }, (_, i) => ({ ...messages[0], chatId: `row-${i}` })),
+            );
+            await fixture.page(action === "refresh detached" ? 0 : fixture.stored.message.length - 1, 1);
+            expect(m.chat.chatCoordinates(ref)?.partial).toBe(true);
+            if (action === "delete") {
+                expect(await m.ooc.deleteOocExchange(ref, "old")).toMatchObject({ status: "done" });
+                expect(log()).toEqual({});
+            } else if (action === "clear") {
+                expect(await m.ooc.clearOocLog(m.ooc.captureOocRemoval(ref))).toEqual({ status: "done" });
+                expect(log()).toEqual({});
+            } else {
+                expect(await m.ooc.refreshOoc(ref)).toEqual({ status: "done" });
+                expect(stored().oocSegment?.anchorMessageId).toBe("newest");
+            }
+            expect(fixture.fullReads()).toBe(0);
+            expect(m.chat.chatCoordinates(ref)?.partial).toBe(true);
+        },
+    );
+
     it("refuses a gone anchor until refresh, then starts a separate segment at the newest message", async () => {
         const old = { ...exchange("old", "earlier", 1), anchorMessageId: "first", answer: "Old answer" };
         const recent = { ...exchange("recent", "current", 2), answer: "Recent answer" };
@@ -796,7 +827,9 @@ describe("OOC segments and attachments", () => {
         );
         const segment = { id: "current", anchorMessageId: "newest" };
         seed({ oocSegment: segment, oocLog: entries });
+        const key = saveDraft("old-0", 1);
         const result = await m.ooc.askOoc(ref, "Next question");
+        expect(localStorage.getItem(key)).toBeNull();
         expect(result).toMatchObject({ status: "done" });
         if (result.status !== "done") throw new Error("Question did not finish");
         expect(log()).toEqual({
@@ -983,7 +1016,34 @@ describe("server OOC transport", () => {
 
 const partialDrafts = () => Object.keys(localStorage).filter((key) => key.startsWith("risu:ooc-partial:"));
 
+function saveDraft(id: string, time: number) {
+    const key = `risu:ooc-partial::${JSON.stringify([ref.chaId, ref.chatId])}:${id}`;
+    localStorage.setItem(key, JSON.stringify({ exchangeId: id, text: `Draft ${id}`, time }));
+    return key;
+}
+
 describe("OOC answer recovery", () => {
+    it("skips deleted exchanges on recovery and clears a draft when another writer deletes its question", async () => {
+        seed({ oocLog: { live: exchange("live") } });
+        const live = saveDraft("live", 1);
+        saveDraft("gone", 2);
+        const state = m.ooc.readOocState(ref);
+        await settle();
+        expect.soft(partialDrafts()).toEqual([live]);
+        expect.soft(state.streamingText).toBe("Draft live");
+        expect(
+            m.chat.hydrateChat({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision: `${chatEpoch}:1:2`,
+                data: { ...plain(stored()), oocLog: {} },
+            }),
+        ).toBe(true);
+        await settle();
+        expect(partialDrafts()).toEqual([]);
+        expect(state).toMatchObject({ streamingText: "", error: null });
+    });
+
     it("clears the recovered partial and its stopped error when the saved OOC answer hydrates", async () => {
         const { setResourceEpoch } = await import("../storage/resourceClient");
         setResourceEpoch(chatEpoch);

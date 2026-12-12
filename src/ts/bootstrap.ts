@@ -41,6 +41,7 @@ import {
 import { checkCharOrderAtBoot, queueRemoteCharOrderRepair } from "./storage/characterOrder";
 import { importBrowserLocalData } from "./storage/browserLocalImport";
 import { assembleChats, initializeChats, seedChats, setRemoteChatListener } from "./storage/chatStore.svelte";
+import { discardOldOocPartials } from "./ooc/oocPartials";
 import { clearMissingInlayCache, noteRemoteInlay, reconcileInlays, seedInlays } from "./process/files/inlays";
 import { noteRemoteCharacterVersion, reconcileCharacterVersions } from "./storage/characterVersions.svelte";
 import { refreshPluginPermissions, seedPluginPermissions } from "./plugins/apiV3/permissionStore";
@@ -104,6 +105,7 @@ export async function loadData() {
             seedResources(snapshot, recordTexts);
             seedChats(snapshot.chatSummaries ?? snapshot.chats ?? [], snapshot.chatOrders ?? []);
             seedInlays(snapshot.kinds[RESOURCE_KIND.inlays] ?? []);
+            discardOldOocPartials(snapshot.epoch);
             // Permissions use the boot record and revision before browser-local grants are imported.
             seedPluginPermissions(
                 snapshot.kinds[RESOURCE_KIND.pluginPermissions]?.find((record) => record.id === SINGLETON_RESOURCE_ID),

@@ -18,8 +18,12 @@ import { characterList } from "../storage/characterStore.svelte";
 import {
     chatOwnerToken,
     chatCoordinates,
+    chatWindow,
     messagePositionOf,
     ensureChatLoaded,
+    ensureChatMetaLoaded,
+    ensureChatTailLoaded,
+    ensureChatWindowLoaded,
     findChat,
     heldMessageById,
     isActiveChat,
@@ -43,6 +47,7 @@ import { registeredHooks } from "../network/jobChannel";
 import { getResourceEpoch } from "../storage/resourceClient";
 import { requestServerOoc } from "../process/request/transport";
 import { auxRequestRefusal } from "../plugins/devicePlugins";
+import { partialPrefix } from "./oocPartials";
 
 /**
  * Owns the tab's OOC questions, retries, cancellation, segment refresh, log removals, attachment
@@ -52,30 +57,8 @@ import { auxRequestRefusal } from "../plugins/devicePlugins";
  * Partial text is periodically journaled in browser storage and cleared after the answer is stored.
  */
 
-export type OocErrorKind =
-    | "group"
-    | "busy"
-    | "inFlight"
-    | "binding"
-    | "loreOrphans"
-    | "characterVersionGone"
-    | "anchorGone"
-    | "pruneFull"
-    | "tooLarge"
-    | "olderServer"
-    | "previewFailed"
-    | "oocExchangeGone"
-    | "oocAnchorGone"
-    | "oocMemoryAhead"
-    | "requestFailed"
-    | "saveFailed"
-    | "stopped"
-    | "chatGone"
-    | "alreadyAnswered"
-    | "retryUnavailable"
-    | "attachmentUnavailable"
-    | "updateFailed"
-    | "pluginsWithheld";
+type LocalOocErrorKind = keyof typeof language.ooc;
+export type OocErrorKind = LocalOocErrorKind | "requestFailed" | "pluginsWithheld";
 
 export type OocSessionError = { kind: OocErrorKind; message: string; exchangeId?: string };
 
@@ -111,26 +94,17 @@ const callerErrorCodes = ["oocExchangeGone", "oocAnchorGone", "oocMemoryAhead"] 
 
 onChatTrashed(stopOoc);
 onChatRemoved(({ chaId, chatId }) => {
-    const prefix = `risu:ooc-partial:${getResourceEpoch()}:${chatId === null ? JSON.stringify([chaId]).slice(0, -1) + "," : JSON.stringify([chaId, chatId]) + ":"}`;
-    try {
-        for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key);
-    } catch {
-        /* Browser storage may be unavailable during teardown. */
-    }
     for (const key of states.keys()) {
         const [ownerId, sessionChatId] = key.split("\u0000");
         if (ownerId !== chaId || (chatId !== null && sessionChatId !== chatId)) continue;
         stopOoc({ chaId, chatId: sessionChatId });
         flights.delete(key);
-        recoveredPartialWatches.get(key)?.();
-        recoveredPartialWatches.delete(key);
+        stopPartialWatch(key);
         clearPartial({ chaId, chatId: sessionChatId });
         states.delete(key);
     }
 });
 
-const partialPrefix = (ref: ChatRef) =>
-    `risu:ooc-partial:${getResourceEpoch()}:${JSON.stringify([ref.chaId, ref.chatId])}:`;
 function savePartial(ref: ChatRef, state: OocSessionState): void {
     if (!state.streamingExchangeId || !state.streamingText) return;
     try {
@@ -160,6 +134,36 @@ function clearPartial(ref: ChatRef, id?: string): void {
     }
 }
 
+function recoverPartial(ref: ChatRef, state: OocSessionState, log?: DeepReadonly<OocLog>): void {
+    try {
+        const prefix = partialPrefix(ref);
+        let newest = -Infinity;
+        // Snapshot the keys so removing completed drafts cannot skip the next entry.
+        for (const key of Object.keys(localStorage)) {
+            if (!key?.startsWith(prefix)) continue;
+            const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+            if (!saved || !isOocId(saved.exchangeId)) continue;
+            if (log && (!Object.hasOwn(log, saved.exchangeId) || log[saved.exchangeId].answer !== undefined)) {
+                localStorage.removeItem(key);
+                continue;
+            }
+            if (typeof saved.text === "string" && saved.text && typeof saved.time === "number" && saved.time > newest) {
+                newest = saved.time;
+                state.streamingText = saved.text;
+                state.streamingExchangeId = saved.exchangeId;
+                state.error = { kind: "stopped", message: language.ooc.stopped, exchangeId: saved.exchangeId };
+            }
+        }
+    } catch {
+        /* An unreadable browser draft must not block opening the saved log. */
+    }
+}
+
+function stopPartialWatch(key: string) {
+    recoveredPartialWatches.get(key)?.();
+    recoveredPartialWatches.delete(key);
+}
+
 function stateOf(ref: ChatRef): OocSessionState {
     const key = chatStatusKey(ref);
     const existing = states.get(key);
@@ -171,50 +175,32 @@ function stateOf(ref: ChatRef): OocSessionState {
         error: null,
         picks: [],
     });
-    try {
-        const prefix = partialPrefix(ref);
-        let newest = -Infinity;
-        // Snapshot the keys so removing completed drafts cannot skip the next entry.
-        for (const key of Object.keys(localStorage)) {
-            if (!key?.startsWith(prefix)) continue;
-            const saved = JSON.parse(localStorage.getItem(key) ?? "null");
-            if (saved && isOocId(saved.exchangeId) && exchangeOf(ref, saved.exchangeId)?.answer !== undefined) {
-                localStorage.removeItem(key);
-                continue;
-            }
-            if (
-                saved &&
-                isOocId(saved.exchangeId) &&
-                typeof saved.text === "string" &&
-                saved.text &&
-                typeof saved.time === "number" &&
-                saved.time > newest
-            ) {
-                newest = saved.time;
-                state.streamingText = saved.text;
-                state.streamingExchangeId = saved.exchangeId;
-                state.error = { kind: "stopped", message: language.ooc.stopped, exchangeId: saved.exchangeId };
-            }
-        }
-    } catch {
-        /* An unreadable browser draft must not block opening the saved log. */
-    }
+    const log = chatWindow(ref)?.omittedMeta.includes("oocLog") ? undefined : findChat(ref)?.oocLog;
+    recoverPartial(ref, state, log);
     states.set(key, state);
-    const recoveredId = state.streamingExchangeId;
-    if (recoveredId) {
-        // Recovery can precede oocLog hydration. Keep watching the authoritative exchange until
-        // its answer arrives or a local question takes ownership of this session again.
+    if (state.streamingExchangeId) {
+        // Opening the panel can precede metadata hydration. Check all candidates once the log is
+        // authoritative, then watch the recovered question until it is answered or deleted.
+        let awaitingLog = log === undefined;
         recoveredPartialWatches.set(
             key,
             $effect.root(() => {
                 $effect(() => {
-                    if (exchangeOf(ref, recoveredId)?.answer === undefined) return;
+                    const chat = findChat(ref);
+                    if (!chat || chatWindow(ref)?.omittedMeta.includes("oocLog")) return;
+                    if (awaitingLog) {
+                        awaitingLog = false;
+                        untrack(() => recoverPartial(ref, state, chat.oocLog ?? {}));
+                    }
+                    const recoveredId = state.streamingExchangeId;
+                    if (!recoveredId) return stopPartialWatch(key);
+                    const exchange = exchangeOf(ref, recoveredId);
+                    if (exchange && exchange.answer === undefined) return;
                     untrack(() => {
                         clearPartial(ref, recoveredId);
                         if (state.error?.exchangeId === recoveredId && state.error.kind === "stopped")
                             state.error = null;
-                        recoveredPartialWatches.get(key)?.();
-                        recoveredPartialWatches.delete(key);
+                        stopPartialWatch(key);
                     });
                 });
             }),
@@ -230,10 +216,19 @@ export function readOocState(ref: ChatRef): DeepReadonly<OocSessionState> {
 
 function problem(
     state: OocSessionState,
-    kind: OocErrorKind,
+    kind: LocalOocErrorKind,
     status: "refused" | "failed" = "refused",
     exchangeId?: string,
-    message = language.ooc[kind],
+): OocActionResult {
+    return problemWithMessage(state, kind, status, exchangeId, language.ooc[kind]);
+}
+
+function problemWithMessage(
+    state: OocSessionState,
+    kind: OocErrorKind,
+    status: "refused" | "failed",
+    exchangeId: string | undefined,
+    message: string,
 ): OocActionResult {
     const error: OocSessionError = { kind, message, ...(exchangeId !== undefined ? { exchangeId } : {}) };
     state.error = error;
@@ -255,7 +250,7 @@ function copyExchange(exchange: DeepReadonly<OocExchange>): OocExchange {
 }
 
 /** Admission before loading, repeated after loading except for this call's own reservation. */
-function guard(ref: ChatRef, ownFlight?: Flight): OocErrorKind | null {
+function guard(ref: ChatRef, ownFlight?: Flight): LocalOocErrorKind | null {
     const char = characterList().find((char) => char.chaId === ref.chaId);
     if (!isActiveChat(ref) || !char) return "chatGone";
     if (char.type === "group") return "group";
@@ -296,12 +291,11 @@ async function runQuestion(
     // flight is reserved, a retry's partial answer is cleared or an exchange is stored. The direct
     // server route never reaches `requestChatData`, so admission is where both routes are refused.
     const auxRefusal = auxRequestRefusal();
-    if (auxRefusal) return problem(state, "pluginsWithheld", "refused", retryId, auxRefusal);
+    if (auxRefusal) return problemWithMessage(state, "pluginsWithheld", "refused", retryId, auxRefusal);
 
     // Reserve synchronously: a second call cannot pass while the first is awaiting its chat load.
     const key = chatStatusKey(ref);
-    recoveredPartialWatches.get(key)?.();
-    recoveredPartialWatches.delete(key);
+    stopPartialWatch(key);
     const flight: Flight = { controller: new AbortController(), exchangeId: retryId };
     flights.set(key, flight);
     state.busy = true;
@@ -422,10 +416,10 @@ async function answerQuestion(
                         if (result.code === "characterVersionGone")
                             return problem(state, "characterVersionGone", "refused", id);
                         if (result.code === "chatBindingIncomplete" || result.code === "chatBindingMismatch") {
-                            return problem(state, "binding", "refused", id, result.message);
+                            return problemWithMessage(state, "binding", "refused", id, result.message);
                         }
                         const kind = result.code === "requestFailed" ? "requestFailed" : "previewFailed";
-                        return problem(state, kind, "failed", id, result.message);
+                        return problemWithMessage(state, kind, "failed", id, result.message);
                     }
                 }
             }
@@ -483,7 +477,13 @@ async function answerQuestion(
     } catch (error) {
         if (signal.aborted) return problem(state, "stopped", "failed", id);
         if (!held()) return problem(state, "chatGone", "failed", id);
-        return problem(state, "requestFailed", "failed", id, error instanceof Error ? error.message : String(error));
+        return problemWithMessage(
+            state,
+            "requestFailed",
+            "failed",
+            id,
+            error instanceof Error ? error.message : String(error),
+        );
     }
     if (signal.aborted) return problem(state, "stopped", "failed", id);
     if (!sameChat(ref, owner)) return problem(state, "chatGone", "failed", id);
@@ -516,6 +516,7 @@ async function answerQuestion(
         ) {
             return problem(state, "saveFailed", "failed", id);
         }
+        for (const removed of removals) clearPartial(ref, removed);
     } catch {
         return problem(state, "saveFailed", "failed", id);
     }
@@ -598,13 +599,25 @@ export function stopOoc(ref: ChatRef): void {
 }
 
 /** Pins maintenance writes too, and refuses a chat replaced while it was being loaded. */
-async function editSession(ref: ChatRef, edit: (state: OocSessionState) => OocActionResult): Promise<OocActionResult> {
+async function editSession(
+    ref: ChatRef,
+    needs: "oocLog" | "tail",
+    edit: (state: OocSessionState) => OocActionResult,
+): Promise<OocActionResult> {
     const owner = chatOwnerToken(ref.chaId);
     const state = stateOf(ref);
     const release = pinChat(ref);
     try {
-        await ensureChatLoaded(ref);
+        if (needs === "tail") {
+            await ensureChatTailLoaded(ref);
+        } else {
+            await ensureChatWindowLoaded(ref);
+            if (!sameChat(ref, owner)) return problem(state, "chatGone");
+            await ensureChatMetaLoaded(ref, ["oocLog"]);
+        }
         if (!sameChat(ref, owner) || !findChat(ref)) return problem(state, "chatGone");
+        // A concurrent jump can replace the tail before this continuation runs.
+        if (needs === "tail" && chatWindow(ref)?.hasNewer) return problem(state, "updateFailed", "failed");
         return edit(state);
     } catch {
         return problem(state, sameChat(ref, owner) ? "updateFailed" : "chatGone", "failed");
@@ -617,7 +630,7 @@ async function editSession(ref: ChatRef, edit: (state: OocSessionState) => OocAc
 export async function refreshOoc(ref: ChatRef): Promise<OocActionResult> {
     ref = { ...ref };
     if (flights.has(chatStatusKey(ref))) return problem(stateOf(ref), "inFlight");
-    return editSession(ref, (state) => {
+    return editSession(ref, "tail", (state) => {
         if (flights.has(chatStatusKey(ref))) return problem(state, "inFlight");
         setChatMeta(ref, {
             oocSegment: { id: uuid(), anchorMessageId: findChat(ref)!.message.at(-1)?.chatId ?? null },
@@ -631,7 +644,7 @@ export async function refreshOoc(ref: ChatRef): Promise<OocActionResult> {
 export function deleteOocExchange(ref: ChatRef, id: string): Promise<OocActionResult> {
     ref = { ...ref };
     if (flights.get(chatStatusKey(ref))?.exchangeId === id) stopOoc(ref);
-    return editSession(ref, (state) => {
+    return editSession(ref, "oocLog", (state) => {
         if (!isOocId(id)) return problem(state, "oocExchangeGone", "refused", id);
         if (flights.get(chatStatusKey(ref))?.exchangeId === id) stopOoc(ref);
         mergeChatMeta(ref, "oocLog", {}, [id]);
@@ -665,7 +678,7 @@ export function clearOocLog(plan: OocRemovalPlan): Promise<OocActionResult> {
     const owner = plan.owner;
     const removals = [...plan.ids];
     if (!sameChat(ref, owner)) return Promise.resolve(problem(stateOf(ref), "chatGone"));
-    return editSession(ref, (state) => {
+    return editSession(ref, "oocLog", (state) => {
         if (!sameChat(ref, owner)) return problem(state, "chatGone");
         if (removals.length === 0) return { status: "done" };
         const activeId = flights.get(chatStatusKey(ref))?.exchangeId;

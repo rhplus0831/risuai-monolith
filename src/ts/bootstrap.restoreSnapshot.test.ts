@@ -193,6 +193,36 @@ afterEach(async () => {
     previousServers.splice(0).forEach((previous) => previous.close());
 });
 
+it("clears expired OOC partials and deleted chat drafts without opening the OOC panel", async () => {
+    const prefix = `risu:ooc-partial:${server.store.epoch()}:`;
+    const old = 'risu:ooc-partial:previous:["c","k"]:id';
+    const draft = prefix + '["c","k"]:id';
+    const sibling = prefix + '["c","j"]:id';
+    for (const key of [old, draft, sibling]) localStorage.setItem(key, "draft");
+    const { chat } = await boot();
+    expect.soft(localStorage.getItem(old)).toBeNull();
+    expect(localStorage.getItem(draft)).toBe("draft");
+    chat.settleDeletedChat(refK, chat.chatReadRevision(refK)!);
+    expect.soft(localStorage.getItem(draft)).toBeNull();
+    expect(localStorage.getItem(sibling)).toBe("draft");
+});
+
+it("keeps a recovered OOC draft until the window's omitted log confirms the question is missing", async () => {
+    const key = `risu:ooc-partial:${server.store.epoch()}:["c","k"]:id`;
+    localStorage.setItem(key, JSON.stringify({ exchangeId: "id", text: "Partial", time: 1 }));
+    const { chat } = await boot();
+    await chat.ensureChatWindowLoaded(refK);
+    expect(chat.chatWindow(refK)?.omittedMeta).toContain("oocLog");
+    const { readOocState } = await import("./ooc/oocSession.svelte");
+    const state = readOocState(refK);
+    await tick();
+    expect(state.streamingText).toBe("Partial");
+    await chat.ensureChatMetaLoaded(refK, ["oocLog"]);
+    await tick();
+    expect(state.streamingText).toBe("");
+    expect(localStorage.getItem(key)).toBeNull();
+});
+
 describe("boot plugin permissions", () => {
     it("installs boot grants before browser-local import without a permissions read", async () => {
         server.set("pluginPermissions", "main", {

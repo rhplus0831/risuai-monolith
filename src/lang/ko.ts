@@ -106,7 +106,6 @@ export const languageKorean = {
         oocExchangeGone: "이 OOC 세션 문답을 더 이상 사용할 수 없습니다.",
         oocAnchorGone: "OOC 세션의 기준 메시지를 더 이상 사용할 수 없습니다. 세션을 최신화한 뒤 다시 질문해 주세요.",
         oocMemoryAhead: "채팅의 메모리가 이 OOC 세션 구간보다 앞서 있습니다. 세션을 최신화한 뒤 다시 질문해 주세요.",
-        requestFailed: "OOC 세션 답변 요청에 실패했습니다. 질문을 재시도해 주세요.",
         saveFailed: "OOC 답변이 저장되었는지 확인하지 못했습니다. 답변을 복사해 보관해 주세요.",
         stopped: "OOC 세션 질문을 중지했습니다. 답변은 저장하지 않았습니다.",
         chatGone: "이 채팅이 삭제되거나 교체되어 OOC 세션 작업을 완료하지 못했습니다.",
@@ -114,8 +113,6 @@ export const languageKorean = {
         retryUnavailable: "현재 OOC 세션 구간에서 답변이 없는 문답만 재시도할 수 있습니다.",
         attachmentUnavailable: "이전 OOC 세션 구간의 문답만 첨부할 수 있습니다.",
         updateFailed: "OOC 세션을 변경하지 못했습니다. 다시 시도해 주세요.",
-        pluginsWithheld:
-            "보조 요청에 필요한 플러그인이 이 기기에서 꺼져 있습니다. 질문하려면 플러그인 설정에서 새로고침 전까지 불러와 주세요.",
     },
     devicePlugins: {
         auxRequestRefused: (names: string) =>

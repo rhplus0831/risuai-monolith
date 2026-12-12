@@ -137,7 +137,6 @@ export const languageEnglish = {
         oocExchangeGone: "This OOC session exchange is no longer available.",
         oocAnchorGone: "The OOC session's anchor message is no longer available. Refresh the session to ask again.",
         oocMemoryAhead: "The chat's memory has moved past this OOC session segment. Refresh the session to ask again.",
-        requestFailed: "The OOC session answer request failed. Retry the question.",
         saveFailed: "The OOC answer's save could not be confirmed. Copy the answer to keep it.",
         stopped: "The OOC session question was stopped. No answer was saved.",
         chatGone: "This chat was removed or replaced. The OOC session action could not be completed.",
@@ -145,8 +144,6 @@ export const languageEnglish = {
         retryUnavailable: "Only an unanswered exchange in the current OOC session segment can be retried.",
         attachmentUnavailable: "Only an exchange from an earlier OOC session segment can be picked as an attachment.",
         updateFailed: "The OOC session could not be updated. Try again.",
-        pluginsWithheld:
-            "A plugin needed for auxiliary requests is turned off on this device. Load it until reload in Plugin Settings to ask.",
     },
     // Plugins turned off on this device (`src/ts/plugins/devicePlugins.ts`).
     devicePlugins: {
