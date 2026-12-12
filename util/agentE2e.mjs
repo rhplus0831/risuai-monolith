@@ -78,8 +78,8 @@ function isHarness(file) {
  * The repository paths `file` reaches through relative static imports, following the harness files
  * (`e2e/`, `util/playwright/`) and stopping at app and shared code. `read` returns a file's text, or
  * null when it cannot be read. Resolve the exact path, then `.ts`, `.svelte.ts`, and `/index.ts`.
- * For unresolved extensionless imports, keep the candidates so a deleted helper still selects
- * its importers.
+ * For extensionless imports, keep missing paths up to the first readable target because deleting
+ * a preferred helper can expose a fallback. Follow only the readable target.
  */
 export function staticImports(file, read) {
     const reached = new Set();
@@ -92,12 +92,15 @@ export function staticImports(file, read) {
             const normalized = posix.normalize(posix.join(posix.dirname(current), specifier));
             const candidates = [normalized, `${normalized}.ts`, `${normalized}.svelte.ts`, `${normalized}/index.ts`];
             const target = candidates.find((candidate) => read(candidate) !== null);
-            if (target === undefined) {
-                const missing = posix.extname(normalized) ? [normalized] : candidates;
-                for (const candidate of missing) reached.add(candidate);
-                continue;
+            if (!posix.extname(normalized)) {
+                for (const candidate of candidates) {
+                    if (candidate === target) break;
+                    reached.add(candidate);
+                }
+            } else if (target === undefined) {
+                reached.add(normalized);
             }
-            if (reached.has(target)) continue;
+            if (target === undefined || reached.has(target)) continue;
             reached.add(target);
             if (isHarness(target)) pending.push(target);
         }

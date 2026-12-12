@@ -1,18 +1,23 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { devNull } from "node:os";
 import path from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
+    changedFiles,
+    fileVersions,
     loadSpecs,
     mentions,
     pageImportUses,
     reachesBrowser,
+    repositoryFiles,
     selectSpecs,
     specSummary,
     staticImports,
     touchedNames,
 } from "./agentE2e.mjs";
+import { createTempTree } from "./tests/tempTree.ts";
 
 function spec(file: string, text: string, imports: string[] = ["util/playwright/stack.mjs"]) {
     return { file, text, imports: new Set(imports) };
@@ -125,13 +130,9 @@ describe("selectSpecs", () => {
     });
 
     it("discovers a nested spec and selects it when the spec or its relative import changes", () => {
-        const root = mkdtempSync(path.join(tmpdir(), "risu-e2e-specs-"));
-        onTestFinished(() => rmSync(root, { recursive: true, force: true }));
         const file = "e2e/flows/chat.spec.ts";
         const helper = "e2e/chatSetup.ts";
-        mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
-        writeFileSync(path.join(root, file), 'import "../chatSetup";');
-        writeFileSync(path.join(root, helper), "export {};");
+        const root = createTempTree("risu-e2e-specs-", { [file]: 'import "../chatSetup";', [helper]: "export {};" });
 
         const specs = loadSpecs(root);
         expect(specs.map(({ file }) => file)).toEqual([file]);
@@ -139,6 +140,49 @@ describe("selectSpecs", () => {
             const result = selectSpecs({ specs, changed: [changed], tracked: [file, helper] });
             expect(result.selected).toEqual([{ file, because: [changed] }]);
         }
+    });
+
+    it("selects importers of a deleted preferred helper and follows the newly visible fallback", () => {
+        const preferred = "e2e/helpers/state.ts";
+        const fallback = "e2e/helpers/state.svelte.ts";
+        const leaf = "e2e/helpers/view.ts";
+        const root = createTempTree("risu-e2e-imports-", {
+            "e2e/both.spec.ts": 'import "./helpers/state.ts"; import "./helpers/state";',
+            "e2e/direct.spec.ts": 'import "./helpers/state";',
+            "e2e/explicit.spec.ts": 'import "./helpers/state.svelte.ts";',
+            "e2e/other/chat.spec.ts": 'import "./state";',
+            "e2e/other/state.ts": "export {};",
+            [preferred]: "export {};",
+            [fallback]: 'import "./view";',
+            [leaf]: "export {};",
+        });
+        const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+        const git = (...args: string[]) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+        git("init", "--quiet");
+        git("add", "--all");
+        const base = git("write-tree");
+        const selected = () =>
+            selectSpecs({
+                specs: loadSpecs(root),
+                changed: changedFiles(root, base),
+                tracked: repositoryFiles(root),
+                versions: (file) => fileVersions(root, base, file),
+            }).selected;
+
+        writeFileSync(path.join(root, fallback), 'import "./view"; export {};');
+        expect(selected()).toEqual([{ file: "e2e/explicit.spec.ts", because: [fallback] }]);
+        git("checkout", "--", fallback);
+        rmSync(path.join(root, preferred));
+        expect(selected()).toEqual([
+            { file: "e2e/both.spec.ts", because: [preferred] },
+            { file: "e2e/direct.spec.ts", because: [preferred] },
+        ]);
+        writeFileSync(path.join(root, leaf), "export const value = 1;");
+        expect(selected()).toEqual([
+            { file: "e2e/both.spec.ts", because: [preferred, leaf] },
+            { file: "e2e/direct.spec.ts", because: [preferred, leaf] },
+            { file: "e2e/explicit.spec.ts", because: [leaf] },
+        ]);
     });
 
     it("reports a changed file no spec names, and leaves guides and unit tests out", () => {
@@ -357,7 +401,7 @@ describe("staticImports", () => {
         ]);
     });
 
-    it("resolves the first readable path and follows extensionless harness imports", () => {
+    it("keeps missing preferred paths and follows only the first readable harness import", () => {
         const files: Record<string, string> = {
             "e2e/a.spec.ts": `
                 import { x } from "./multiClient";
@@ -380,9 +424,16 @@ describe("staticImports", () => {
         const read = (file: string) => files[file] ?? null;
         expect([...staticImports("e2e/a.spec.ts", read)].sort()).toEqual([
             "e2e/exact",
+            "e2e/folder",
+            "e2e/folder.svelte.ts",
+            "e2e/folder.ts",
             "e2e/folder/index.ts",
+            "e2e/multiClient",
             "e2e/multiClient.ts",
+            "e2e/state",
             "e2e/state.svelte.ts",
+            "e2e/state.ts",
+            "shared/presets",
             "shared/presets.ts",
         ]);
     });
