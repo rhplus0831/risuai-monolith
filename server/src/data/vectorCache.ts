@@ -27,6 +27,10 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
  * still cannot fit is skipped. Startup trims to 90% in bounded transactions before serving. The file
  * itself (pages, the index, the WAL) is larger than that sum. A vector over `MAX_ENTRY_BYTES` is not stored.
  *
+ * The most recently used decoded vectors (up to 16 MiB of vector data and 4096 rows) are kept under
+ * the same digests. Each reader gets a copy. Updates and evictions take effect after commit. Clearing
+ * or closing drops the decoded vectors. Reads and overdue touches use SQLite batches of up to 256 keys.
+ *
  * The server opens one cache (`server/src/app.ts`), so every client and every job shares its rows.
  * Nothing reads a browser's `hypaVector` store: the vectors a tab computed are not migrated, and the
  * server computes its own on first use.
@@ -38,6 +42,8 @@ export type CachedVector = number[] | Float32Array;
 export type VectorCache = {
     /** The vector under `key` (the client's cache key), or null. */
     get(key: string): CachedVector | null;
+    /** One independent answer per key in input order, including repetitions and null misses. */
+    getMany(keys: readonly string[]): (CachedVector | null)[];
     /**
      * Stores `vector` under `key`. `generation` is the value of `generation()` the caller read when
      * its work began: a write of work that outlived a `clear` (a restore, an import) or the `close`
@@ -67,6 +73,10 @@ const TOUCH_AFTER_MS = 60 * 1000;
 const CLEAR_RETRY_MS = 1000;
 /** The maximum number of rows evicted in one write transaction. */
 const TRIM_ROWS_PER_SET = 256;
+const READ_BATCH = 256;
+const DECODED_MAX_BYTES = 16 * 1024 * 1024;
+const DECODED_MAX_ROWS = 4096;
+type Decoded = { vector: CachedVector; bytes: number; usedAt: number };
 
 const KIND_FLOAT32 = 0;
 const KIND_FLOAT64 = 1;
@@ -97,7 +107,7 @@ export function createVectorCache(options: {
     const now = options.now ?? Date.now;
     let db: DatabaseSync | null = null;
     let statements: {
-        get: StatementSync;
+        read: StatementSync;
         touch: StatementSync;
         bytesOf: StatementSync;
         put: StatementSync;
@@ -139,8 +149,10 @@ export function createVectorCache(options: {
         db.exec("CREATE INDEX IF NOT EXISTS vectors_used_at ON vectors (used_at)");
         db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID");
         statements = {
-            get: db.prepare("SELECT kind, vector, used_at FROM vectors WHERE key = ?"),
-            touch: db.prepare("UPDATE vectors SET used_at = ? WHERE key = ?"),
+            read: db.prepare(
+                "SELECT key, kind, vector, used_at FROM vectors WHERE key IN (SELECT value FROM json_each(?))",
+            ),
+            touch: db.prepare("UPDATE vectors SET used_at = ? WHERE key IN (SELECT value FROM json_each(?))"),
             bytesOf: db.prepare("SELECT bytes FROM vectors WHERE key = ?"),
             put: db.prepare(
                 "INSERT OR REPLACE INTO vectors (key, kind, vector, bytes, used_at) VALUES (?, ?, ?, ?, ?)",
@@ -238,34 +250,109 @@ export function createVectorCache(options: {
         }
     }
 
-    return {
-        get(key) {
-            if (!statements || !usable()) {
-                return null;
-            }
+    const decoded = new Map<string, Decoded>();
+    let decodedBytes = 0;
+
+    function forget(hash: string): void {
+        const entry = decoded.get(hash);
+        if (entry) {
+            decoded.delete(hash);
+            decodedBytes -= entry.bytes;
+        }
+    }
+
+    function remember(hash: string, entry: Decoded): void {
+        forget(hash);
+        decoded.set(hash, entry);
+        decodedBytes += entry.bytes;
+        while (decodedBytes > DECODED_MAX_BYTES || decoded.size > DECODED_MAX_ROWS) {
+            forget(decoded.keys().next().value!);
+        }
+    }
+
+    function invalidate(): void {
+        generation++;
+        decoded.clear();
+        decodedBytes = 0;
+    }
+
+    function getMany(keys: readonly string[]): (CachedVector | null)[] {
+        const answers = new Array<CachedVector | null>(keys.length).fill(null);
+        if (!keys.length || !statements || !usable()) return answers;
+
+        const positions = new Map<string, number[]>();
+        const cold: string[] = [];
+        const due: string[] = [];
+        const at = now();
+        function hit(hash: string, entry: Decoded): void {
+            remember(hash, entry);
+            if (at - entry.usedAt > TOUCH_AFTER_MS) due.push(hash);
+            for (const index of positions.get(hash)!) answers[index] = entry.vector.slice();
+        }
+
+        keys.forEach((key, index) => {
+            let hash: string;
             try {
-                const hashed = vectorCacheKey(key);
-                const row = statements.get.get(hashed) as
-                    { kind: number; vector: Uint8Array; used_at: number } | undefined;
-                if (!row) {
-                    return null;
-                }
-                const at = now();
-                if (at - Number(row.used_at) > TOUCH_AFTER_MS) {
-                    statements.touch.run(at, hashed);
-                }
-                // A copy of the bytes: the caller's vector shares no buffer with the driver's or another caller's.
-                const bytes = row.vector;
-                const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-                if (Number(row.kind) === KIND_FLOAT32) {
-                    return new Float32Array(buffer);
-                }
-                return Array.from(new Float64Array(buffer));
+                hash = vectorCacheKey(key);
             } catch (error) {
                 warn(error);
-                return null;
+                return;
             }
-        },
+            const indexes = positions.get(hash);
+            if (indexes) indexes.push(index);
+            else positions.set(hash, [index]);
+        });
+        // Serve all resident rows before any cold read can displace them.
+        for (const hash of positions.keys()) {
+            const entry = decoded.get(hash);
+            if (entry) hit(hash, entry);
+            else cold.push(hash);
+        }
+        for (let i = 0; i < cold.length; i += READ_BATCH) {
+            try {
+                // Stream the BLOBs so even a batch of maximum-size entries needs no extra batch buffer.
+                const rows = statements.read.iterate(JSON.stringify(cold.slice(i, i + READ_BATCH)));
+                for (const row of rows) {
+                    try {
+                        const bytes = row.vector as Uint8Array;
+                        const buffer = bytes.buffer.slice(
+                            bytes.byteOffset,
+                            bytes.byteOffset + bytes.byteLength,
+                        ) as ArrayBuffer;
+                        const vector =
+                            Number(row.kind) === KIND_FLOAT32
+                                ? new Float32Array(buffer)
+                                : Array.from(new Float64Array(buffer));
+                        hit(String(row.key), { vector, bytes: bytes.byteLength, usedAt: Number(row.used_at) });
+                    } catch (error) {
+                        warn(error);
+                    }
+                }
+            } catch (error) {
+                warn(error);
+            }
+        }
+        for (let i = 0; i < due.length; i += READ_BATCH) {
+            const batch = due.slice(i, i + READ_BATCH);
+            try {
+                statements.touch.run(at, JSON.stringify(batch));
+                for (const hash of batch) {
+                    const entry = decoded.get(hash);
+                    if (entry) entry.usedAt = at;
+                }
+            } catch (error) {
+                warn(error);
+                for (const hash of batch) {
+                    for (const index of positions.get(hash)!) answers[index] = null;
+                }
+            }
+        }
+        return answers;
+    }
+
+    return {
+        get: (key) => getMany([key])[0],
+        getMany,
         set(key, vector, writeGeneration) {
             if (!db || !statements || writeGeneration !== generation) {
                 return;
@@ -284,6 +371,8 @@ export function createVectorCache(options: {
                 const hashed = vectorCacheKey(key);
                 let nextBytes = totalBytes;
                 let nextTrimming = trimming;
+                const removed: string[] = [];
+                let insertedAt: number | undefined;
                 db.exec("BEGIN IMMEDIATE");
                 try {
                     const previous = statements.bytesOf.get(hashed) as { bytes: number } | undefined;
@@ -296,6 +385,7 @@ export function createVectorCache(options: {
                         }
                         for (const row of rows) {
                             statements.remove.run(row.key);
+                            removed.push(row.key);
                             nextBytes -= Number(row.bytes);
                             // Replacing an evicted row no longer subtracts its old bytes from the insert.
                             if (row.key !== hashed) {
@@ -309,7 +399,8 @@ export function createVectorCache(options: {
                     const replaced = statements.bytesOf.get(hashed) as { bytes: number } | undefined;
                     const insertedBytes = nextBytes + bytes.byteLength - Number(replaced?.bytes ?? 0);
                     if (insertedBytes <= maxBytes) {
-                        statements.put.run(hashed, kind, bytes, bytes.byteLength, now());
+                        insertedAt = now();
+                        statements.put.run(hashed, kind, bytes, bytes.byteLength, insertedAt);
                         nextBytes = insertedBytes;
                     }
                     db.exec("COMMIT");
@@ -321,6 +412,14 @@ export function createVectorCache(options: {
                 }
                 totalBytes = nextBytes;
                 trimming = nextTrimming && totalBytes > trimTarget;
+                for (const hash of removed) forget(hash);
+                if (insertedAt !== undefined) {
+                    remember(hashed, {
+                        vector: typed instanceof Float32Array ? typed.slice() : Array.from(typed),
+                        bytes: bytes.byteLength,
+                        usedAt: insertedAt,
+                    });
+                }
             } catch (error) {
                 warn(error);
             }
@@ -338,20 +437,20 @@ export function createVectorCache(options: {
                 warn(error);
             }
             if (stored !== epoch) {
-                generation++;
+                invalidate();
                 dirty = true;
                 retryAt = 0;
                 usable();
             }
         },
         clear() {
-            generation++;
+            invalidate();
             dirty = true;
             retryAt = 0;
             usable();
         },
         close() {
-            generation++;
+            invalidate();
             const open = db;
             db = null;
             statements = null;

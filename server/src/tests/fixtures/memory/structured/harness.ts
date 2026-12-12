@@ -328,7 +328,11 @@ export function createFixture(options: FixtureOptions) {
     const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => clock.now });
     let cacheGets = 0;
     // The real cache, counted: every read goes through it.
-    const countedCache: VectorCache = { ...cache, get: (key) => (cacheGets++, cache.get(key)) };
+    const countedCache: VectorCache = {
+        ...cache,
+        get: (key) => (cacheGets++, cache.get(key)),
+        getMany: (keys) => ((cacheGets += keys.length), cache.getMany(keys)),
+    };
     const hostDeps: MemoryTaskHostDeps = {
         llm: { runInJob: (spec) => registry.runInJob(spec) },
         embeddings: createEmbeddings({

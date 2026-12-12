@@ -2794,26 +2794,15 @@ class HypaProcesserEx extends HypaProcesser {
         const cachedVectors = new Map<SummaryChunk, memoryVector>();
         const chunkKeys = new Map<SummaryChunk, string>();
 
-        for (const [, group] of summaryGroups) {
+        for (const group of summaryGroups.values()) {
             const groupTexts = group.map((c) => c.text);
-            let allCached = true;
-            const groupCache = new Map<SummaryChunk, memoryVector>();
-
-            for (let index = 0; index < group.length; index++) {
-                const chunk = group[index];
-                const cacheKey = cacheKeyFor(chunk.text, groupTexts, index);
-                chunkKeys.set(chunk, cacheKey);
-                const cached = this.cached(cacheKey, chunk.text);
-                if (cached) {
-                    groupCache.set(chunk, cached);
-                } else {
-                    allCached = false;
-                }
-            }
-
-            if (allCached) {
-                for (const [chunk, vector] of groupCache) {
-                    cachedVectors.set(chunk, vector);
+            group.forEach((chunk, index) => chunkKeys.set(chunk, cacheKeyFor(chunk.text, groupTexts, index)));
+        }
+        const hits = this.cached(chunkKeys);
+        for (const group of summaryGroups.values()) {
+            if (group.every((chunk) => hits.has(chunk))) {
+                for (const chunk of group) {
+                    cachedVectors.set(chunk, { content: chunk.text, embedding: hits.get(chunk)! });
                 }
             } else {
                 groupsToEmbed.push(group);

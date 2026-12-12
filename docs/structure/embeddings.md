@@ -32,6 +32,8 @@ Each module's header or the JSDoc of the identifiers named holds its rules; read
   provider, and redaction differences from the tab, and the in-flight registry (`shareEmbeddingElements`) that every env
   of one `createEmbeddings` service shares ([Embedding flights](#embedding-flights)).
 - `server/src/data/vectorCache.ts`: the server's shared, rebuildable SQLite vector cache (`createVectorCache`).
+  `getMany` returns independent vectors in input order, with null for each miss. The cache keeps recently used decoded
+  vectors by key digest and batches SQLite reads and overdue `used_at` updates. Its header documents both bounds.
 - `server/src/prompt/{transformers,transformersWorker}.ts`: server-side local models in one child process; their headers
   define queue, loading, and memory limits. The worker's `none` network mode preserves cache reads and restricts fetches
   to loopback without redirects for the send probe.

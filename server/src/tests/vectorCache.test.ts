@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createVectorCache, MAX_ENTRY_BYTES, type VectorCache, vectorCacheKey } from "../data/vectorCache.ts";
 
@@ -228,6 +228,55 @@ describe("the rows", () => {
         expect(cache.get("f")).toEqual([1, 2]);
         expect(cache.get("g")).toEqual([1, 2]);
         expect(cache.stats()).toEqual({ bytes: 80, rows: 5 });
+    });
+
+    it("returns independent answers in key order, touching only overdue hits and retrying a failed touch", () => {
+        const file = tempFile();
+        let now = 0;
+        const cache = open({ file, now: () => now });
+        cache.set("old", [1], cache.generation());
+        now = 60_000;
+        cache.set("new", new Float32Array([2]), cache.generation());
+        now++;
+        const keys = ["new", "old", "missing", "old", "new"];
+        const other = new DatabaseSync(file);
+        try {
+            other.exec("BEGIN IMMEDIATE");
+            const recent = new Float32Array([2]);
+            expect(cache.getMany(keys)).toEqual([recent, null, null, null, recent]);
+            other.exec("ROLLBACK");
+            const hits = cache.getMany(keys);
+            expect(hits).toEqual([recent, [1], null, [1], recent]);
+            hits[0]![0] = hits[1]![0] = -1;
+            expect(hits.slice(3)).toEqual([[1], recent]);
+            expect(cache.getMany(["old", "new"])).toEqual([[1], recent]);
+            expect(other.prepare("SELECT used_at FROM vectors ORDER BY used_at").all()).toEqual([
+                { used_at: 60_000 },
+                { used_at: 60_001 },
+            ]);
+        } finally {
+            other.close();
+        }
+    });
+
+    it.each([
+        { limit: "row", count: 4096, size: 1 },
+        { limit: "byte", count: 16, size: MAX_ENTRY_BYTES / Float32Array.BYTES_PER_ELEMENT },
+    ])("falls back to disk for the least recently read vector beyond the decoded $limit limit", ({ count, size }) => {
+        const cache = open({ file: ":memory:", now: () => 0 });
+        const vector = new Float32Array(size);
+        for (let index = 0; index < count; index++) cache.set(String(index), vector, cache.generation());
+        cache.get("0");
+        cache.set("extra", [1], cache.generation());
+        const reads = vi.spyOn(StatementSync.prototype, "iterate");
+        try {
+            expect(cache.get("0")?.length).toBe(size);
+            expect(reads).not.toHaveBeenCalled();
+            expect(cache.get("1")?.length).toBe(size);
+            expect(reads).toHaveBeenCalledOnce();
+        } finally {
+            reads.mockRestore();
+        }
     });
 
     it("hashes the key as UTF-16, so lone surrogates that differ never share a row", () => {

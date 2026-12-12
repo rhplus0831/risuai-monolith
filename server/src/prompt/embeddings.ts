@@ -537,10 +537,25 @@ async function localEmbeds(
     return checkVectors<Float32Array>(results, inputs.length);
 }
 
-/** The vector under `key`, as the object the client stored with it. */
-function loadVector(env: EmbeddingEnv, key: string, content: string): memoryVector | null {
-    const embedding: CachedVector | null = env.cache.get(key);
-    return embedding ? { content, embedding } : null;
+/** Load one batch, keeping each caller's item identity even where several items share a key. */
+function loadVectors<T>(env: EmbeddingEnv, keys: ReadonlyMap<T, string>, resident?: ReadonlyMap<string, CachedVector>) {
+    const hits = new Map<T, CachedVector>();
+    const pending: T[] = [];
+    const requested: string[] = [];
+    for (const [item, key] of keys) {
+        const cached = resident?.get(key);
+        if (cached) hits.set(item, cached);
+        else {
+            pending.push(item);
+            requested.push(key);
+        }
+    }
+    if (requested.length) {
+        env.cache.getMany(requested).forEach((vector, index) => {
+            if (vector) hits.set(pending[index], vector);
+        });
+    }
+    return hits;
 }
 
 function saveVector(env: EmbeddingEnv, key: string, embedding: VectorArray): void {
@@ -920,16 +935,18 @@ export class HypaProcesser {
     loadCachedDocuments(texts: readonly string[]): string[] {
         checkAborted(this.env);
         const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
+        // Callers also mutate `vectors` directly, so rebuild membership for each admission.
         const loaded = new Set(this.vectors.map(({ content }) => content));
+        const keys = new Map<string, string>();
+        for (const text of texts) {
+            if (!loaded.has(text) && !keys.has(text)) keys.set(text, `${text}|${space}`);
+        }
+        const cached = loadVectors(this.env, keys);
         const missing: string[] = [];
-        for (const text of new Set(texts)) {
-            if (loaded.has(text)) continue;
-            const vector = loadVector(this.env, `${text}|${space}`, text);
-            if (vector) {
-                this.vectors.push({ ...vector, alreadySaved: true });
-            } else {
-                missing.push(text);
-            }
+        for (const text of keys.keys()) {
+            const embedding = cached.get(text);
+            if (embedding) this.vectors.push({ content: text, embedding, alreadySaved: true });
+            else missing.push(text);
         }
         return missing;
     }
@@ -948,46 +965,26 @@ export class HypaProcesser {
             createHash("sha256")
                 .update(JSON.stringify([space, text]))
                 .digest("hex");
-        const vectors = new Map<string, VectorArray>();
-        const missing: string[] = [];
-        for (const text of new Set(texts)) {
-            const cached = loadVector(this.env, key(text), text);
-            if (cached) vectors.set(text, cached.embedding);
-            else missing.push(text);
-        }
+        const keys = new Map([...new Set(texts)].map((text) => [text, key(text)]));
+        const vectors = loadVectors(this.env, keys);
+        const missing = [...keys.keys()].filter((text) => !vectors.has(text));
         if (missing.length > 0) {
             const embedded = await this.getEmbeds(typeof input === "string" ? missing[0] : missing, "query");
             checkAborted(this.env);
             missing.forEach((text, index) => {
                 vectors.set(text, embedded[index]);
-                saveVector(this.env, key(text), embedded[index]);
+                saveVector(this.env, keys.get(text)!, embedded[index]);
             });
         }
         return texts.map((text) => vectors.get(text)!);
     }
 
     async addText(texts: string[]) {
-        checkAborted(this.env);
-        const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
-        // Callers also mutate `vectors` directly, so rebuild membership for each admission.
-        const loaded = new Set(this.vectors.map(({ content }) => content));
-        const missing: string[] = [];
-        for (const text of texts) {
-            if (loaded.has(text)) continue;
-            loaded.add(text);
-            const itm = loadVector(this.env, `${text}|${space}`, text);
-            if (itm) {
-                itm.alreadySaved = true;
-                this.vectors.push(itm);
-            } else {
-                missing.push(text);
-            }
-        }
-        texts = missing;
-
+        texts = this.loadCachedDocuments(texts);
         if (texts.length === 0) {
             return;
         }
+        const space = embeddingSpaceKey(this.env, this.model, this.customEmbeddingUrl);
         const vectors = await this.embedDocuments(texts);
 
         const memoryVectors: memoryVector[] = vectors.map((embedding, idx) => ({
@@ -1041,9 +1038,9 @@ export class HypaProcesser {
         return similarity(query1, query2);
     }
 
-    /** The vector cached under `key` (`this.forage.getItem`), for the HypaV3 subclass. */
-    protected cached(key: string, content: string): memoryVector | null {
-        return loadVector(this.env, key, content);
+    /** The cached chunks for the HypaV3 subclass. */
+    protected cached<T>(keys: ReadonlyMap<T, string>): Map<T, CachedVector> {
+        return loadVectors(this.env, keys);
     }
 
     /** `this.forage.setItem(key, vector)`. */
@@ -1205,13 +1202,15 @@ export class HypaProcessorV2<TMetadata> {
             const cacheKeys = new Map<string, string>();
             for (const group of metadataGroups.values()) {
                 const texts = group.map((item) => item.content);
+                group.forEach((item, index) => {
+                    cacheKeys.set(item.id, this.getCacheKey(item.content, texts, "document", index));
+                });
+            }
+            const hits = loadVectors(this.env, cacheKeys, this.contextualVectors);
+            for (const group of metadataGroups.values()) {
                 let allCached = true;
-                for (let index = 0; index < group.length; index++) {
-                    const item = group[index];
-                    const key = this.getCacheKey(item.content, texts, "document", index);
-                    cacheKeys.set(item.id, key);
-                    const cached =
-                        this.contextualVectors.get(key) ?? loadVector(this.env, key, item.content)?.embedding;
+                for (const item of group) {
+                    const cached = hits.get(item.id);
                     if (cached) {
                         resultMap.set(item.id, { ...item, embedding: cached });
                     } else {
@@ -1230,9 +1229,11 @@ export class HypaProcessorV2<TMetadata> {
                 const embeddingTasks = batches.map((batch) => async () => {
                     checkAborted(this.env);
                     // Another job may have warmed these groups while this task waited for its slot.
-                    const cached = batch.map((group) =>
-                        group.map((item) => loadVector(this.env, cacheKeys.get(item.id)!, item.content)?.embedding),
+                    const warmed = this.env.cache.getMany(
+                        batch.flatMap((group) => group.map((item) => cacheKeys.get(item.id)!)),
                     );
+                    let offset = 0;
+                    const cached = batch.map((group) => group.map(() => warmed[offset++]));
                     const missing = batch.filter((_group, index) => !cached[index].every(Boolean));
                     const groups = missing.map((group) => group.map((item) => item.content));
                     const results = groups.length > 0 ? await ctxProvider.embedDocumentGroups(groups) : [];
@@ -1293,6 +1294,13 @@ export class HypaProcessorV2<TMetadata> {
         // Context-free misses with the same key share a vector, while results keep their input IDs.
         const misses = new Map<string, EmbeddingText<TMetadata>[]>();
         const missingIds: string[] = [];
+        const keys = new Map<EmbeddingText<TMetadata>, string>();
+        for (const item of ebdTexts) {
+            if (!saveToMemory || !this.vectors.has(item.id)) {
+                keys.set(item, this.getCacheKey(item.content, undefined, inputType));
+            }
+        }
+        const hits = loadVectors(this.env, keys);
         for (const item of ebdTexts) {
             const { id, content, metadata } = item;
 
@@ -1303,20 +1311,13 @@ export class HypaProcessorV2<TMetadata> {
             }
 
             // The client's cached object is `{ content, embedding }`: a hit has no `id` of its own.
-            const key = this.getCacheKey(content, undefined, inputType);
-            const cached = loadVector(this.env, key, content) as (memoryVector & { metadata?: TMetadata }) | null;
-
-            if (cached) {
-                // Add metadata
-                cached.metadata = metadata;
-
-                // Save to memory
-                if (saveToMemory) {
-                    this.vectors.set(id, cached as unknown as EmbeddingResult<TMetadata>);
-                }
-
-                resultMap.set(id, cached as unknown as EmbeddingResult<TMetadata>);
+            const embedding = hits.get(item);
+            if (embedding) {
+                const cached = { content, embedding, metadata } as EmbeddingResult<TMetadata>;
+                if (saveToMemory) this.vectors.set(id, cached);
+                resultMap.set(id, cached);
             } else {
+                const key = keys.get(item)!;
                 missingIds.push(id);
                 const group = misses.get(key);
                 if (group) group.push(item);
@@ -1355,7 +1356,7 @@ export class HypaProcessorV2<TMetadata> {
                 // API model: Parallel processing
                 const embeddingTasks = chunks.map((chunk) => async () => {
                     checkAborted(this.env);
-                    const cached = chunk.map((key) => this.env.cache.get(key));
+                    const cached = this.env.cache.getMany(chunk);
                     const missing = chunk.filter((_key, index) => !cached[index]);
                     const embedded = missing.length > 0 ? await this.getAPIEmbeds(contentsOf(missing), inputType) : [];
                     let index = 0;

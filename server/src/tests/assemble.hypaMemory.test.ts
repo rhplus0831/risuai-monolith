@@ -848,6 +848,9 @@ describe("the context report", () => {
         const embeddings = createEmbeddings({
             cache: {
                 get: (key) => vectors.get(key) ?? null,
+                getMany(keys) {
+                    return keys.map((key) => this.get(key));
+                },
                 set: (key, vector) => vectors.set(key, vector),
                 generation: () => 0,
                 sync: () => {},

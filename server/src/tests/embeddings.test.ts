@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { TaskCanceledError, TaskRateLimiter } from "../../../shared/taskRateLimiter.ts";
 import { createVectorCache, type VectorCache } from "../data/vectorCache.ts";
@@ -462,7 +463,7 @@ describe("custom embedding spaces and cache admission", () => {
     it("isolates routing query values while sharing userinfo and credential-query changes without exposing secrets", async () => {
         const calls: Call[] = [];
         const shared = cache();
-        const gets = vi.spyOn(shared, "get");
+        const gets = vi.spyOn(shared, "getMany");
         const sets = vi.spyOn(shared, "set");
         const fetchImpl = fakeFetch({
             calls,
@@ -660,7 +661,7 @@ describe("custom embedding spaces and cache admission", () => {
     it("shares custom vectors across URL credentials and key changes without putting credentials in cache keys", async () => {
         const calls: Call[] = [];
         const shared = cache();
-        const gets = vi.spyOn(shared, "get");
+        const gets = vi.spyOn(shared, "getMany");
         const sets = vi.spyOn(shared, "set");
         const fetchImpl = fakeFetch({ calls });
         const job = (url: string, key: string) =>
@@ -708,6 +709,63 @@ describe("custom embedding spaces and cache admission", () => {
         }
     });
 
+    it.each(["addText", "loadCachedDocuments", "addTexts"] as const)(
+        "%s shares decoded vectors across jobs and batches both reads and overdue touches",
+        async (method) => {
+            const dir = mkdtempSync(path.join(os.tmpdir(), "risu-embeddings-"));
+            dirs.push(dir);
+            const file = path.join(dir, "vectors.sqlite");
+            let now = 0;
+            const texts = Array.from({ length: 300 }, (_, index) => `document ${index}`);
+            const seed = createVectorCache({ file, now: () => now });
+            for (const text of texts) seed.set(`${text}|ada`, vector(text), seed.generation());
+            seed.close();
+            const shared = createVectorCache({ file, now: () => now });
+            caches.push(shared);
+            const calls: Call[] = [];
+            const counts = { reads: 0, touches: 0 };
+            const spies = (["get", "all", "iterate", "run"] as const).map((name) => {
+                const original = StatementSync.prototype[name];
+                return vi.spyOn(StatementSync.prototype, name).mockImplementation(function (
+                    this: StatementSync,
+                    ...args: unknown[]
+                ) {
+                    if (/FROM vectors/.test(this.sourceSQL)) counts.reads++;
+                    if (/UPDATE vectors/.test(this.sourceSQL)) counts.touches++;
+                    return Reflect.apply(original, this, args);
+                });
+            });
+            try {
+                const passes = [];
+                for (now of [61_000, 121_000, 121_001]) {
+                    const job = env({ cache: shared, db: { hypaModel: "ada" }, fetch: fakeFetch({ calls }) });
+                    const processor = method === "addTexts" ? new HypaProcessorV2(job) : new HypaProcesser(job);
+                    if (processor instanceof HypaProcessorV2) {
+                        await processor.addTexts(texts.map((content) => ({ content, id: content })));
+                    } else if (method === "addText") {
+                        await processor.addText(texts);
+                    } else {
+                        expect(processor.loadCachedDocuments(texts)).toEqual([]);
+                    }
+                    const loaded = [...processor.vectors.values()];
+                    expect(loaded.map(({ content }) => content)).toEqual(texts);
+                    expect(loaded.map(({ embedding }) => embedding)).toEqual(texts.map(vector));
+                    loaded[0].embedding[0] = -1;
+                    passes.push({ ...counts });
+                    counts.reads = counts.touches = 0;
+                }
+                expect(calls).toEqual([]);
+                expect(passes).toEqual([
+                    { reads: 2, touches: 2 },
+                    { reads: 0, touches: 0 },
+                    { reads: 0, touches: 2 },
+                ]);
+            } finally {
+                spies.forEach((spy) => spy.mockRestore());
+            }
+        },
+    );
+
     it("loads 2,000 warm texts with linear work and admits each cold or warm text once", async () => {
         const calls: Call[] = [];
         const shared = cache();
@@ -719,7 +777,7 @@ describe("custom embedding spaces and cache admission", () => {
         expect(cold.vectors.map(({ content }) => content)).toEqual(texts);
 
         calls.length = 0;
-        const lookups = vi.spyOn(shared, "get");
+        const lookups = vi.spyOn(shared, "getMany");
         const warm = new HypaProcesser(e);
         let contentReads = 0;
         // Instrument entries as they are admitted, so a scan during the first warm call is counted too.
@@ -740,7 +798,7 @@ describe("custom embedding spaces and cache admission", () => {
         });
         await warm.addText(texts);
         expect(contentReads).toBeLessThanOrEqual(3 * texts.length);
-        expect(lookups).toHaveBeenCalledTimes(texts.length);
+        expect(lookups.mock.calls.map(([keys]) => keys.length)).toEqual([texts.length]);
         expect(warm.vectors.map(({ content }) => content)).toEqual(texts);
         expect(calls).toHaveLength(0);
 
@@ -749,7 +807,7 @@ describe("custom embedding spaces and cache admission", () => {
         await warm.addText(texts);
         expect(warm.vectors).toHaveLength(texts.length);
         expect(contentReads).toBeLessThanOrEqual(3 * texts.length);
-        expect(lookups.mock.calls.length).toBeLessThanOrEqual(3 * texts.length);
+        expect(lookups).not.toHaveBeenCalled();
         expect(calls).toHaveLength(0);
     });
 });

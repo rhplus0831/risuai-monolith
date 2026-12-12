@@ -819,7 +819,7 @@ async function runSendTiming(fixture, story, entry) {
             "readMemoryRecords ms",
             "selectMemory ms",
             "of which addText ms",
-            "cache.get calls",
+            "cache keys requested",
             "tokenizeChat calls",
             "tokenizeChat busy ms",
             "longest stall ms",
@@ -840,13 +840,13 @@ async function runSendTiming(fixture, story, entry) {
 }
 
 async function runCacheReads() {
-    print(`## send: cache reads beside addText, fresh processor per pass`);
+    print(`## send: cache reads beside addText, fresh processor per pass with touches due`);
     print();
     printConditions();
     const rows = await timeCacheReads(dir, CACHE_SIZES, repeats);
     result.cacheReads = rows;
     table(
-        ["texts", "distinct keys", "cache.get calls", "cache reads alone ms", "addText ms"],
+        ["texts", "distinct keys", "cache keys requested", "cache reads alone ms", "addText ms"],
         rows.map((row) => [row.texts, row.distinctKeys, row.cacheGets, row.cacheReadsMs, row.addTextMs]),
     );
 }

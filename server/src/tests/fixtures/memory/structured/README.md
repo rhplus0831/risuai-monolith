@@ -104,12 +104,13 @@ the story did not expect. Temp databases go under `--dir` (default the OS temp d
   lane's candidates the run already held and the pages "before" selected that the timeline did not,
   with those on stage counted apart.
 - `send`: `readMemoryRecords` and `selectMemory` timed apart, with the nested `addText` shown as "of
-  which" (the prototype method is timed while it runs as it is), `cache.get` calls, the selection's
+  which" (the prototype method is timed while it runs as it is), cache keys requested, the selection's
   own `tokenizeChat` calls and busy time (the tokenizer the send gets is wrapped to count, overlapping
   calls counted once, nothing else changes), the longest gap between two `setImmediate` ticks during
   the send (how long the thread was held), and the writer task's combined read of citations and repair
   marks (`planningMs`), timed separately. Then it measures cache reads alone beside `addText`
-  over 1k to 8k warm texts with a fresh processor per pass. The scripted embedding answers without
+  over 1k to 8k warm texts with a fresh processor per pass and the clock advanced 61 seconds before
+  each read and each `addText` so both include overdue touches. The scripted embedding answers without
   real I/O, so a production send yields once more, at the query's embedding call, than this one.
 - `checkpoint`: a first and a second save through the real transaction, on the fixture's records and
   on 2,000 synthetic runs of 32 KiB, with journal and synchronous modes; then the same page work

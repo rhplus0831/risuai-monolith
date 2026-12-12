@@ -119,7 +119,7 @@ export type ScratchStore = ReturnType<typeof openScratchStore>;
 export type CacheReadRow = {
     texts: number;
     distinctKeys: number;
-    /** `cache.get` calls one `addText` over `texts` made. */
+    /** Cache keys requested by one `addText` over `texts`. */
     cacheGets: number;
     cacheReadsMs: number;
     addTextMs: number;
@@ -137,9 +137,13 @@ export async function timeCacheReads(
     dimensions = 256,
 ) {
     const dir = mkdtempSync(path.join(parent ?? os.tmpdir(), "risu-memory-cache-"));
-    const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => 0 });
+    let now = 0;
+    const cache = createVectorCache({ file: path.join(dir, "vectors.sqlite"), now: () => now });
     let gets = 0;
-    const counted = { ...cache, get: (key: string) => (gets++, cache.get(key)) };
+    const counted = {
+        ...cache,
+        getMany: (keys: readonly string[]) => ((gets += keys.length), cache.getMany(keys)),
+    };
     const embeddings = createEmbeddings({
         cache: counted,
         transformers: {} as TransformersService,
@@ -169,13 +173,14 @@ export async function timeCacheReads(
             const addTimes: number[] = [];
             let perAddText = 0;
             for (let repeat = 0; repeat < repeats; repeat++) {
+                // Both passes include overdue used_at updates, as for sends more than a minute apart.
+                now += 61_000;
                 let started = performance.now();
-                for (const text of list) {
-                    cache.get(`${text}|ada`);
-                }
+                cache.getMany(list.map((text) => `${text}|ada`));
                 readTimes.push(performance.now() - started);
                 const processor = new HypaProcesser(env, "ada");
                 const before = gets;
+                now += 61_000;
                 started = performance.now();
                 await processor.addText(list);
                 addTimes.push(performance.now() - started);

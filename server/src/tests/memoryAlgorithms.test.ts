@@ -56,6 +56,9 @@ type World = ReturnType<typeof createWorld>;
 function worldCache(world: World): VectorCache {
     return {
         get: (key) => world.cache.get(key) as CachedVector | null,
+        getMany(keys) {
+            return keys.map((key) => this.get(key));
+        },
         set: (key, vector) => world.cache.set(key, vector),
         generation: () => 0,
         sync: () => {},

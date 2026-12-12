@@ -259,9 +259,11 @@ badges, and `CHAT_STATUS_PRIORITY` keeps health below unseen replies.
   characters near its budget can read differently.
 - A screened reply can stay in the writer's context-only `previous` slot, and a user message strands when the next reply
   is already recorded. Decision: Structured Memory slice 7e, archive.
-- Tokenization and cache reads dominate `selectMemory` in long chats. Recounting identical text within selection saved
-  little; assembly has counts that selection could reuse. Late lanes can starve at small contexts. Decision: Found
-  Issues Decisions, 2026-11-08 ([measurements](../../reports/measurements/server/structured-memory-2026-11-03.md)).
+- Tokenization and cache reads dominated `selectMemory` in the
+  [long chat measurements](../../reports/measurements/server/structured-memory-2026-11-03.md), before
+  [batched vector reads](../embeddings.md#embedding-processors). Recounting identical text within selection saved
+  little. Assembly has counts that selection could reuse. Late lanes can starve at small contexts. See Found Issues
+  Decisions, 2026-11-08.
 - Default `STRUCTURED_MEMORY_LANE_SHARES` measurements cover fixtures only. Small shares can starve a core round.
   Lending and timeline extension use leftovers. Presets set `laneShares` for `auto` and token `laneTargets` for
   `manual`. Decision: Structured Memory Recent Timeline D8 (owner, 2026-11-11). Shares became a preset setting at the
