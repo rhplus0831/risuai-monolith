@@ -546,7 +546,7 @@ function findExcerpt(value: unknown, query: string): string | null {
     return findTextWindow(value, start - Math.floor(Math.max(0, MEMORY_FIND_EXCERPT_CHARS - (end - start)) / 2));
 }
 
-/** Title and aliases share one hit; each matching section adds one, bounded even for restored pages. */
+/** Title and aliases share one hit. Each matching section, relationship or entry adds one up to the cap. */
 function findPageHits(
     id: string,
     page: unknown,
@@ -807,7 +807,7 @@ type RoundRead = {
  *   `StructuredMemoryContentsAnswer`, with `adoption`, what the panel offers for the chat's stored HypaV3
  *   summaries as the server sees them, `rebuild`, the chat's rebuild if it holds one, `recordedLanguage`,
  *   the language of the newest recorded run, one record read, and `health`, the chat's health entry as the
- *   health route answers it: facts, or `"unavailable"` when its live pages, events, and runs exceed
+ *   health route answers it. Health is `"unavailable"` when live pages, events, facts and runs exceed
  *   `MEMORY_HEALTH_ROUND_BYTES` in stored bytes; 404 `chatGone`. Pages in the trash are listed apart
  *   (`trash`), so every round and route that starts from `pages` leaves them out; the record route still
  *   reads one by id. `trashBytes` counts their stored bytes, including history. `unsupportedPages`
@@ -854,17 +854,22 @@ type RoundRead = {
  *   those rows. Titles, story time, direction and notes are bounded display text. Source indexes
  *   resolve against the current chat (-1 for greetings, null when unknown). Same revision fencing
  *   and package round byte budget as `/find`.
+ * - `GET /api/memory/structured/:characterId/:chatId/relationship-standings?cursor=N&revision=R`
+ *   returns current standings from live character pages in storage order, skipping suppressed entries.
+ *   Pages without structured relationships supply visible legacy relationship lines. The package round's
+ *   byte budget and cursor apply to character pages, including those yielding no standings.
  * - `GET /api/memory/structured/:characterId/:chatId/find?cursor=N&revision=R`: exactly one of `q` (trimmed,
  *   1..MEMORY_FIND_QUERY_CHARS characters) and `page` (a resource id), otherwise 400. Text search walks
- *   live pages then non-retracted events; page lookup walks non-retracted events then threads, in
- *   contents order.
- *   Retracted events are neither charged nor read. Plain substring matching lowercases per code point:
- *   pages give one title/alias hit together, then one per matching section body; events give one hit,
- *   preferring summary, key lines, then title for the excerpt. Page lookup matches participants, state
- *   pageIds, knowledge pageIds/knowers, and relationship from/to, with an empty excerpt and a `mention`
- *   (`pageMention`), then gives one hit per thread whose `who` names the page. Answers are
- *   StructuredMemoryFindRound. Every display field but a mention's is capped at MEMORY_FIND_EXCERPT_CHARS; excerpts
- *   center on the first match mapped to original offsets, with no split surrogate pairs. A page adds
+ *   live pages, events, then facts. Page lookup walks events, threads, then facts. Both use contents
+ *   order within each kind and skip retracted events before charging bytes or reading records.
+ *   Plain substring matching lowercases per code point. Pages give one title/alias hit together, then
+ *   one per matching section body, relationship (target and standing) or entry (label and text). Events
+ *   give one hit, preferring summary, key lines, then title. Facts match their text.
+ *   Page lookup matches participants, state pageIds, knowledge pageIds/knowers and relationship from/to,
+ *   with an empty excerpt and a `mention` (`pageMention`), then threads whose `who` names the page and
+ *   facts with that subject or holder. `StructuredMemoryFindRound` includes the whole text of a fact hit.
+ *   Excerpts are capped at MEMORY_FIND_EXCERPT_CHARS and center on the first text match mapped to
+ *   original offsets, with no split surrogate pairs. A page adds
  *   at most MEMORY_FIND_HITS_MAX hits; a round ends after the row that reaches that cap, with next at
  *   the following row (null at the end), so an answer has fewer than twice the cap. Stored bytes,
  *   cursor, revision, and refusals work as in the package round; keep the same query on every round.
@@ -880,7 +885,10 @@ type RoundRead = {
  *   a chat file takes beside the package rounds. Cursor is the inclusive starting `seq` (0 starts the
  *   list); `next` is the first unserved seq, or null when done. Only thread metadata is read, stopping
  *   in SQL at the byte budget. Bytes, `revision`, and refusals work as in the package round. A cursor
- *   past the end of either seq-cursored list answers an empty list and null `next`.
+ *   past the end of a seq-cursored list answers an empty list and null `next`.
+ * - `GET /api/memory/structured/:characterId/:chatId/facts?cursor=N&revision=R` returns whole fact
+ *   records and rebuild status (`StructuredMemoryFactsRound`). It uses the threads route's ascending
+ *   seq cursor and byte budget, or a position cursor with 1 to 20 explicit `ids` as on story.
  * - `POST /api/memory/structured/revisions` `{ chats: { characterId, chatId }[] }`: at most
  *   `MEMORY_REVISION_CHATS_MAX` chats' memory revisions, answered `StructuredMemoryRevisionsAnswer`, by
  *   position. An entry is null unless the algorithm is selected, the chat exists, its stored `hypaV3Data`
@@ -891,7 +899,7 @@ type RoundRead = {
  * - `POST /api/memory/structured/health` `{ chats: { characterId, chatId }[] }`: at most
  *   `MEMORY_HEALTH_CHATS_MAX` chats' health entries (`StructuredMemoryHealthEntry`), answered
  *   `StructuredMemoryHealthAnswer`: a prefix of the request, by position, null for a chat that does not
- *   exist. Each chat is charged the stored bytes of its live pages, events, and runs. A chat over
+ *   exist. Each chat is charged the stored bytes of its live pages, events, facts and runs. A chat over
  *   `MEMORY_HEALTH_ROUND_BYTES` answers `"unavailable"` without a scan or charge, and the round continues.
  *   After at least one entry, the list stops before the chat whose charge would take the scan past that
  *   budget, so a tab asks again from there. Live tables only, pages in the trash left out, and no message
@@ -939,6 +947,10 @@ type RoundRead = {
  *   (`addedThread`), refusing 400 a `who` id that is not a live non-scene page, a title an unresolved
  *   thread goes by, and a chat where `chatAdoptionHold` waits for a choice, in the same synchronous step
  *   as the write.
+ *   `factAdd` creates a user-corrected fact, refusing 400 while adoption waits or at the fact limit.
+ *   `factEdit` marks a correction. Both check subject and holder ids against live non-scene pages.
+ *   `factLock`, `factSuppress`, `factKeep` and `factRelease` use `applyFactEdit`. `factDelete` removes
+ *   the record and returns null for its data.
  *   400 for a malformed edit or one the record refuses, a page in the trash included, 404 `chatGone` or
  *   `recordGone` (a heading the page lacks too), 409 `{ error, reason: "fenced" }` while `fenced` holds,
  *   409 `{ error, reason: "changed" }` when a `keep` names a state the chat has left, and
@@ -952,8 +964,8 @@ type RoundRead = {
  *   panel asks first. With `orphans: true`, retracted events still citing any stored message or a greeting
  *   while the chat has one are skipped, checked against the authoritative transcript in the write's step.
  *   The optional flag must be boolean. Unknown and skipped ids count for nothing; even if none are removed,
- *   the request names a revision, so a stale one is refused. A chat this leaves with no page, event, or thread while its stored HypaV3
- *   summaries are adoptable declines them in the same write, or the removal would bring the adoption
+ *   the request names a revision, so a stale one is refused. A chat this leaves with no live page, event,
+ *   thread or fact declines adoptable HypaV3 summaries in the same write, or removal would bring the adoption
  *   choice back and hold recording. 400 for a body of another shape or an event that is not retracted,
  *   404 `chatGone`, 409 `{ error, reason: "fenced" }` while `fenced` holds, and 409 `{ error, revision }`
  *   when `revision` is not the current token. The body is capped at 64 KiB.
@@ -1009,11 +1021,11 @@ type RoundRead = {
  *   even when the source is gone, while an empty target with a missing source answers 404 `chatGone`.
  *   A source's decline of adoption crosses in the write that takes its records, also with no record to take,
  *   so a copy of a declined chat is not held; a repeat finds it there and writes nothing. `inherited` says
- *   whether records crossed: a source that holds no page, event, or thread answers false, and so does one
- *   the new chat's messages support none of. 400 for a `sourceChatId` that is no id or is the chat itself,
+ *   whether any page, event, thread or fact crossed. Even a source with facts alone can answer true.
+ *   400 for a `sourceChatId` that is no id or is the chat itself,
  *   404 `chatGone` for either chat, and 409 `{ error, reason: "fenced" }` while `fenced` holds for the new
  *   chat. The source chat is not fenced. The body is read after authentication and capped at 64 KiB.
- * - `POST /api/memory/structured/:characterId/:chatId/restore` `{ pages, events, threads }`: gives an
+ * - `POST /api/memory/structured/:characterId/:chatId/restore` `{ pages, events, threads, facts? }` gives an
  *   imported chat the records its file held, answered `StructuredMemoryRestoreAnswer`. It is the one route
  *   beside the import that writes records the tab sent, so it takes only their whole shape
  *   (`structured/restore.ts`) and only a chat with no rows: a chat that holds a row of any kind, trash and
@@ -1057,7 +1069,7 @@ type RoundRead = {
  * - `POST /api/memory/structured/:characterId/:chatId/clear` `{ revision }`: a start over for a chat that
  *   has no turn left to record, answered `StructuredMemoryClearAnswer`. A fresh rebuild's command refuses
  *   such a chat, because a run needs a window, so its records would outlive every message they came from.
- *   This removes every page, event, thread, trashed page, and held candidate in one write and deletes the chapters with
+ *   This removes every page, event, thread, fact, trashed page and held candidate in one write and deletes the chapters with
  *   it, calls no model, and keeps the runs, which are the Log. A chat a fresh rebuild would call the model
  *   for (`rebuildCost` in the same synchronous step) is refused 409 `{ error, reason: "changed" }`: its
  *   start over is the command. With stored HypaV3 summaries still adoptable the write also declines them,

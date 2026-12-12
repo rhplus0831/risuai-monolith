@@ -1224,22 +1224,15 @@ async function relatedPages(
  * - Both page lanes filter a character's relationship lines against the same cast: visible pages on
  *   stage, found by name or one link, and `always` pages. A line naming another cast page or no visible
  *   page stays; other lines go. Bodies with fewer than two nonblank lines stay whole.
- * - Knowledge is stored on events, so what a page knows comes from every event that covers its messages,
- *   before any cap. Facts are one by their text with whitespace collapsed. A fact's knowers are every
- *   record's page and `knowers` list, and a fact that any record states without `knowers` is no secret,
- *   since a false "does not know" is worse than a missing one. A page on stage shows its own newest
- *   facts, a secret labelled private, and a character on stage says which secrets of others it does not
- *   know, those held on stage first, the holder not having to be on stage. Both belong to the page's one
- *   line, so an `always` page counts them against the required cap.
+ * - Knowledge comes from nonblank, unsuppressed `MemoryFact` records. `pageKnowledge` uses holders
+ *   on stage and common facts about a page (`subjectPageId`), with the scene as a fallback for common
+ *   facts without holders. Pinned facts rank first, then similarity and recency. For a character on
+ *   stage, `unawareFacts` selects secrets with a visible holder other than that character and excludes
+ *   secrets the character holds. It prefers on-stage holders, then facts about the character. Both
+ *   lists belong to the page's line and count against the required cap on an `always` page.
  * - `never` hides a page everywhere: it has no item, its title is in no attendance or private label, its
  *   links are not followed, its names never match relationship lines, and a secret only it holds reaches
  *   nobody's line. A `never` scene still gives the stage.
- *
- * `MemoryKnowledge.pageId` is the learner; no field identifies the subject of a fact. Presence of
- * `knowers`, including an empty list, makes that record private. The writer in
- * server/src/prompt/memory/structured/writer.ts does not reconcile knowledge across records, so this
- * read joins by whitespace-collapsed fact text before caps: learning a secret later must prevent a
- * false denial of it.
  */
 export async function prepareRetrieval(input: RetrievalInput) {
     const { pages, entries, window, settings, targets } = input;

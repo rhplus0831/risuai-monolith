@@ -63,14 +63,15 @@ ties rounds together.
 - `/chapters` returns displayable rows at the current memory revision. Its byte cap, in the route header with the cost
   and remove contracts, charges even malformed rows, which server and tab omit from display.
   [Chapter writes](store.md#chapter-writes) say what changes without a revision.
-- `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits` and `findEventHits`
-  for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision change. Text
-  search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current transcript
-  position and the newest threads and facts by storage order. A page lookup caps each kind separately and reports `more`
-  only for omitted events. [Pages and Timeline](panel.md#pages-timeline-and-threads)
+- `/find` takes one text query or one page id. See `registerStructuredMemoryRoutes`, `findPageHits`, `findEventHits` and
+  `findFactHits` for matches, `pageMention` and the round cap. The tab's `findStructuredMemory` restarts on revision
+  change. Text search stops at its hit cap, while page lookup reads all rounds to keep the newest events by current
+  transcript position and the newest threads and facts by storage order. Page lookup caps each kind separately. Its `more` flag
+  reports only omitted events.
+  [Pages and Timeline](panel.md#pages-timeline-and-threads)
 
-- A round reads the revision alone and lists only its kinds: `/runs`, `/threads` and windowed event reads by `seq`
-  cursor (`readKindPage`), the others by position. The byte budget is `RouteLimits.memoryPackageRoundBytes` in
+- A round reads the revision alone and lists only its kinds: `/runs`, `/threads`, `/facts` and windowed event reads by
+  `seq` cursor (`readKindPage`), the others by position. The byte budget is `RouteLimits.memoryPackageRoundBytes` in
   `server/src/app.ts`, default `MAX_READ_RESPONSE_BYTES`; `roundOf` defines charging before body reads and the soft
   first-record rule. `/cost` is [rebuild's cost preview](rebuild.md#the-cost-preview), with no record sent.
 - `GET /default-prompts` returns the server's prompt frames and slot text for the settings editor.
