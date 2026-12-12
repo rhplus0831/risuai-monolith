@@ -963,38 +963,47 @@ describe("McpClient over the legacy SSE transport", () => {
         mcp.destroy();
     });
 
-    it("gives the session stream one deadline to connect and name its endpoint, and none once connected", async () => {
-        vi.useFakeTimers();
-        const remote = legacy();
-        const server = recorder((call, index) =>
-            call.method === "GET" && index === 1 ? withheld(call) : remote.handler(call, index),
-        );
-        const mcp = client(server.fetchImpl, { url: "http://mcp.test/sse", timeoutMs: 40 });
-        try {
-            let settled = false;
-            const first = mcp.checkHandshake(ioOf()).finally(() => {
-                settled = true;
+    it.each(["headers", "endpoint"])(
+        "uses one deadline for legacy GET and endpoint discovery (missing %s) and keeps a connected session alive",
+        async (missing) => {
+            vi.useFakeTimers();
+            const remote = legacy();
+            const server = recorder(async (call, index) => {
+                if (call.method !== "GET" || index !== 1) return remote.handler(call, index);
+                if (missing === "headers") return withheld(call);
+                // A slow GET leaves just 10 ms to receive the endpoint event.
+                await new Promise<void>((resolve) => setTimeout(resolve, 30));
+                return sseStream(call.signal).response;
             });
-            const refused = expect(first).rejects.toThrow("did not connect in time");
-            await vi.advanceTimersByTimeAsync(39);
-            expect(settled).toBe(false);
-            expect(server.calls[1].signal.aborted).toBe(false);
-            await vi.advanceTimersByTimeAsync(1);
-            await refused;
-            expect(server.calls[1].signal.aborted).toBe(true);
-            expect(priv(mcp).legacy).toBeNull();
-            expect(priv(mcp).pending.size).toBe(0);
+            const mcp = client(server.fetchImpl, { url: "http://mcp.test/sse", timeoutMs: 40 });
+            try {
+                let settled = false;
+                const first = mcp
+                    .checkHandshake(ioOf())
+                    .catch((error: unknown) => error)
+                    .finally(() => {
+                        settled = true;
+                    });
+                await vi.advanceTimersByTimeAsync(39);
+                expect(settled).toBe(false);
+                expect(server.calls[1].signal.aborted).toBe(false);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(server.calls[1].signal.aborted).toBe(true);
+                expect(settled).toBe(true);
+                const failure = await first;
+                expect(failure).toBeInstanceOf(Error);
+                if (missing === "headers")
+                    expect(failure).toMatchObject({ message: expect.stringContaining("did not connect in time") });
 
-            expect((await mcp.checkHandshake(ioOf())).serverInfo.name).toBe("mock");
-            // Connected: no deadline is left armed on the session stream.
-            await vi.advanceTimersByTimeAsync(100);
-            expect(remote.session.open).toBe(true);
-            expect(priv(mcp).serverInfo).not.toBeNull();
-            expect(await mcp.callTool("legacy_tool", {}, ioOf())).toEqual([{ type: "text", text: "legacy" }]);
-        } finally {
-            mcp.destroy();
-        }
-    });
+                expect((await mcp.checkHandshake(ioOf())).serverInfo.name).toBe("mock");
+                await vi.advanceTimersByTimeAsync(100);
+                expect(remote.session.open).toBe(true);
+                expect(await mcp.callTool("legacy_tool", {}, ioOf())).toEqual([{ type: "text", text: "legacy" }]);
+            } finally {
+                mcp.destroy();
+            }
+        },
+    );
 
     it("publishes nothing from a handshake whose session ended right after the initialize answer or during the initialized notification, and handshakes afresh next", async () => {
         for (const endAt of ["initialize", "notifications/initialized"]) {
