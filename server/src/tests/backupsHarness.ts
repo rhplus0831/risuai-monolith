@@ -1,10 +1,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import { normalizeCharacter } from "../../../shared/characters.ts";
 import type { BackupArchiveManifest } from "../../../shared/resources.ts";
-import { DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
+import { createResourceStore } from "../data/resourceStore.ts";
+import { memoryRecords } from "./memoryFixtures.ts";
 import {
     buildArchive,
     createResourceTestClient,
@@ -85,6 +88,58 @@ export const importArchive = (
         } as RequestInit,
         epoch,
     );
+/** Leave one unfinished rebuild in the live database before taking a snapshot or archive. */
+export function seedStagedRebuild(s: ResourceTestClient) {
+    const file = path.join(s.savePath, "data", "resources.sqlite");
+    const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
+    const store = createResourceStore({ file, kinds });
+    try {
+        store.put(kinds.get("characters")!, "c", character("c"), null);
+        store.applyChanges({
+            chats: [
+                {
+                    characterId: "c",
+                    chatId: "k",
+                    baseRevision: null,
+                    ops: [{ op: "create", chat: { message: [{ chatId: "m", role: "user", data: "Hello" }] } }],
+                },
+            ],
+        });
+        store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
+        const staged = store.memory.rebuild.staged;
+        staged.write(
+            "c",
+            "k",
+            { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
+            memoryRecords(["staged"]),
+        );
+        expect(store.memory.rebuild.status("c", "k")).not.toBeNull();
+        expect(staged.readContents("c", "k")!.pages).toHaveLength(1);
+    } finally {
+        store.close();
+    }
+    return file;
+}
+
+/** Check the installed database without opening a store that might repair it. */
+export function expectNoStagedRebuild(file: string) {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+        for (const table of [
+            "memory_rebuilds",
+            "memory_staged_pages",
+            "memory_staged_events",
+            "memory_staged_threads",
+            "memory_staged_runs",
+            "memory_staged_event_sources",
+        ]) {
+            expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get(), table).toEqual({ count: 0 });
+        }
+    } finally {
+        db.close();
+    }
+}
+
 /** The live database as a snapshot file's bytes. */
 export async function databaseBytes(s: ResourceTestClient): Promise<Buffer> {
     const snapshot = await s.context.snapshots.snapshotNow();

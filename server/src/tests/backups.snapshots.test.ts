@@ -7,9 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { CHARACTER_TRASH_RETENTION_MS } from "../../../shared/characters.ts";
 import { CHAT_TABLES_SQL } from "../data/chatStore.ts";
-import { createResourceStore, ResourceValidationError } from "../data/resourceStore.ts";
-import { createKindRegistry, DEFAULT_RESOURCE_KINDS } from "../data/kinds.ts";
-import { memoryRecords } from "./memoryFixtures.ts";
+import { ResourceValidationError } from "../data/resourceStore.ts";
 import { diskNeeded, diskWithFree, liveBytes } from "./assetSweepFixtures.ts";
 import {
     archiveOf,
@@ -20,12 +18,14 @@ import {
     databaseBytes,
     defer,
     duringMaintenance,
+    expectNoStagedRebuild,
     importArchive,
     listBackups,
     manifestOf,
     readAsset,
     restore,
     type Snapshot,
+    seedStagedRebuild,
     stored,
     tmpDir,
     writeAsset,
@@ -135,52 +135,12 @@ describe("snapshot controls", () => {
 describe("POST /api/backups/:id/restore", () => {
     it("discards unfinished rebuilds and staged rows on snapshot restore and reports only nonzero omissions", async () => {
         const s = await defaultServer();
-        const file = path.join(s.savePath, "data", "resources.sqlite");
-        const kinds = createKindRegistry(DEFAULT_RESOURCE_KINDS);
-        const store = createResourceStore({ file, kinds });
-        try {
-            store.put(kinds.get("characters")!, "c", character("c"), null);
-            store.applyChanges({
-                chats: [
-                    {
-                        characterId: "c",
-                        chatId: "k",
-                        baseRevision: null,
-                        ops: [{ op: "create", chat: { message: [{ chatId: "m", role: "user", data: "Hello" }] } }],
-                    },
-                ],
-            });
-            store.memory.rebuild.begin("c", "k", { epoch: store.epoch(), mode: "rebuild", plan: [["m"]] }, {});
-            const staged = store.memory.rebuild.staged;
-            staged.write(
-                "c",
-                "k",
-                { epoch: store.epoch(), baseRevision: staged.readContents("c", "k")!.revision },
-                memoryRecords(["staged"]),
-            );
-            expect(store.memory.rebuild.status("c", "k")).not.toBeNull();
-        } finally {
-            store.close();
-        }
+        const file = seedStagedRebuild(s);
         const snapshot = await s.context.snapshots.snapshotNow();
         const response = await restore(s, snapshot.id);
         expect(response.status).toBe(200);
         expect(await response.json()).toMatchObject({ omittedStagedRebuilds: 1 });
-        const db = new DatabaseSync(file, { readOnly: true });
-        try {
-            for (const table of [
-                "memory_rebuilds",
-                "memory_staged_pages",
-                "memory_staged_events",
-                "memory_staged_threads",
-                "memory_staged_runs",
-                "memory_staged_event_sources",
-            ]) {
-                expect(db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get(), table).toEqual({ count: 0 });
-            }
-        } finally {
-            db.close();
-        }
+        expectNoStagedRebuild(file);
         await s.readEpoch();
         const clean = await s.context.snapshots.snapshotNow();
         const cleanResponse = await restore(s, clean.id);
