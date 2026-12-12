@@ -297,6 +297,13 @@ async function wiring(options: { limits?: Partial<MemoryTaskLimits> } = {}) {
             await waitFor(() => client.frames.some(test));
             return client.frames.find(test)!;
         },
+        /** The first running frame precedes planning and still has zero total. */
+        planned: (client: SocketClient, chatId: string) =>
+            w.frame(
+                client,
+                (frame): frame is MemoryTaskFrame =>
+                    isTaskOf(chatId)(frame) && frame.status.state === "running" && frame.status.total > 0,
+            ),
         /** The chat's first terminal frame on `client`. */
         terminal: (client: SocketClient, chatId: string) =>
             w.frame(client, (frame): frame is MemoryTaskFrame => isTaskOf(chatId)(frame) && isTerminal(frame)),
@@ -622,8 +629,7 @@ describe("the server wiring", () => {
         expect(JSON.stringify(a.frames)).not.toContain(PROXY_KEY);
         w.handOff("k3");
         await w.provider.request(answered + 1);
-        const running = a.frames.filter(isTaskOf("k3")).at(-1)!;
-        expect(running.status.state).toBe("running");
+        const running = await w.planned(a, "k3");
 
         const b = await w.socket();
         const hello = b.frames[0] as HelloFrame;
@@ -657,10 +663,10 @@ describe("the server wiring", () => {
             expect(refused.headers.get("cache-control")).toBe("no-store");
         });
         held.answer("A late summary");
-        // Once the maintenance ended, a hand-off runs again (its first request is the sync point).
+        // The provider request and the planned status arrive on different connections.
         w.handOff("k2");
         await w.provider.request(1);
-        expect(a.frames.filter(isTaskOf("k2")).at(-1)!.status.state).toBe("running");
+        await w.planned(a, "k2");
         const stored = (await w.chat("k1"))!;
         expect(stored.revision).toBe(w.revisions.k1);
         expect(stored.data!.hypaV3Data).toBeUndefined();
@@ -730,18 +736,26 @@ describe("the server wiring", () => {
             reason: "sourceChanged",
             terminalRevision: trashed.body.revision,
         });
-        // The trash publishes the chat at its trashed revision first; the deletion's frame is the tombstone.
-        const [trashChange, change] = a.frames.filter(isChangeOf("k1"));
+        const tombstone = await w.frame(
+            a,
+            (frame): frame is ChangeFrame =>
+                frame.type === "change" &&
+                frame.changes.chats.some(
+                    (chat) => chat.characterId === "c" && chat.id === "k1" && chat.revision === null,
+                ),
+        );
+        const [trashChange] = a.frames.filter(isChangeOf("k1"));
         expect(trashChange.changes.chats).toMatchObject([
             { characterId: "c", id: "k1", revision: trashed.body.revision, trashedAt: trashed.body.trashedAt },
         ]);
-        expect(change.changes.chats).toEqual([{ characterId: "c", id: "k1", revision: null }]);
+        expect(tombstone.changes.chats).toEqual([{ characterId: "c", id: "k1", revision: null }]);
         expect(a.frames.indexOf(trashChange)).toBeLessThan(a.frames.indexOf(terminal));
+        expect(a.frames.indexOf(terminal)).toBeLessThan(a.frames.indexOf(tombstone));
         held.answer("A late summary");
         expect(await w.chat("k1")).toMatchObject({ revision: null, data: null });
         expect((await w.start({ characterId: "c", chatId: "k1" })).status).toBe(404);
         expect((await w.cancel("c", "k1")).status).toBe(404);
-        expect(a.frames.filter(isChangeOf("k1"))).toEqual([trashChange, change]);
+        expect(a.frames.filter(isChangeOf("k1"))).toEqual([trashChange, tombstone]);
     });
 
     it("a restore publishes `epoch` after the maintenance terminals and empties the registry: the socket stays open, a new `hello` carries the new epoch and no old status, and no old-epoch frame follows", async () => {
@@ -842,20 +856,24 @@ describe("the server wiring", () => {
         const { terminal: done, answered } = await w.drive(a, "k1", 0);
         w.handOff("k2");
         await w.provider.request(answered);
+        const runningFrame = await w.planned(a, "k2");
         w.handOff("k3");
-        await w.frame(a, (frame): frame is MemoryTaskFrame => isTaskOf("k3")(frame) && frame.status.state === "queued");
+        const queuedFrame = await w.frame(
+            a,
+            (frame): frame is MemoryTaskFrame => isTaskOf("k3")(frame) && frame.status.state === "queued",
+        );
         const full = await w.start(body);
         expect(full.status).toBe(429);
         expect(full.body).toEqual({ error: "Too many chats are waiting for their memory task", reason: "queueFull" });
         const running = await w.start({ characterId: "c", chatId: "k2" });
         expect(running.status).toBe(200);
-        expect(running.body).toEqual({ outcome: "running", status: a.frames.filter(isTaskOf("k2")).at(-1)!.status });
+        expect(running.body).toEqual({ outcome: "running", status: runningFrame.status });
         const queued = await w.start({ characterId: "c", chatId: "k3" });
-        expect(queued.body).toEqual({ outcome: "queued", status: a.frames.filter(isTaskOf("k3")).at(-1)!.status });
+        expect(queued.body).toEqual({ outcome: "queued", status: queuedFrame.status });
         expect((await w.cancel("c", "k2")).body).toEqual({ cancelled: true });
         expect((await w.terminal(a, "k2")).status).toMatchObject({ state: "cancelled", reason: "cancelled" });
         await w.provider.request(answered + 1);
-        expect(a.frames.filter(isTaskOf("k3")).at(-1)!.status.state).toBe("running");
+        expect((await w.planned(a, "k3")).status.taskId).toBe(queuedFrame.status.taskId);
         expect((await w.cancel("c", "k3")).body).toEqual({ cancelled: true });
         expect((await w.cancel("c", "k3")).body).toEqual({ cancelled: false });
         // With the queue empty, k1's retained input is queued again; its task finds the stored
