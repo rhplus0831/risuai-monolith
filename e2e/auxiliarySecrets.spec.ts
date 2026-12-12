@@ -18,7 +18,6 @@ function afterLabel(scope: Page | Locator, label: string) {
 
 async function setup(s: Session, originals: Map<string, unknown>) {
     await s.open();
-    await settle(s.page);
     await s.page.goto("/manifest.json");
     const ui = await serverRecord(s, "ui");
     originals.set("ui", ui.data);

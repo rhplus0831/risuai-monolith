@@ -21,7 +21,7 @@ import {
     type StructuredMemoryFileRecords,
 } from "../shared/structuredMemory.ts";
 import { openCharacterChat } from "../util/playwright/stack.mjs";
-import { expect, settle, test, type Locator, type Page } from "./fixtures";
+import { expect, test, type Locator, type Page } from "./fixtures";
 import { cleanupCharacter, restoreRecords, serverRecord, session, type BatchBody, type Session } from "./multiClient";
 
 // Structured Memory layout, edits and reports against stored chat records.
@@ -103,7 +103,6 @@ async function withChat(
     let created = false;
     try {
         await s.open();
-        await settle(page);
         if (options.provider) {
             originalEmbedding = await page.evaluate(
                 async (fields) => {

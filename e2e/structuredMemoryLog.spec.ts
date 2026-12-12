@@ -280,7 +280,6 @@ test("Structured Memory Log summarizes and filters runs, opens linked records, a
     });
     try {
         await s.open();
-        await settle(page);
         // Unload the app before seeding and keep the session's init scripts on localhost.
         await page.goto("/manifest.json");
         const url = `${provider.origin}/v1/chat/completions`;
