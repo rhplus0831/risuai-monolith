@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientCharacter } from "../storage/characterStore.svelte";
 import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
@@ -7,6 +8,7 @@ import { LLM_CALLBACK_TIMEOUT_MS } from "../../../shared/llm/request.ts";
 const deps = vi.hoisted(() => ({
     fetch: vi.fn(),
     globalFetch: vi.fn(),
+    loadAsset: vi.fn<typeof import("../globalApi.svelte").loadAsset>(),
     auxFetch: vi.fn(),
     isSecretSet: vi.fn((_path: { field: string }) => false),
     // The stored auxiliary keys' masked status: the tab's mirror never holds the key itself.
@@ -35,7 +37,7 @@ vi.mock("../translator/translator", () => ({ runTranslator: vi.fn(), translateVo
 vi.mock("../globalApi.svelte", async () =>
     (await import("../tests/globalApiMock")).createGlobalApiMock({
         globalFetch: deps.globalFetch,
-        loadAsset: async () => new Uint8Array([1]),
+        loadAsset: deps.loadAsset,
     }),
 );
 vi.mock("../util", () => ({ sleep: vi.fn() }));
@@ -118,6 +120,7 @@ function character(ttsMode: string) {
         },
     } as ClientCharacter;
 }
+const audioKey = (audio: Uint8Array) => `assets/${createHash("sha256").update(audio).digest("hex")}.png`;
 const audioResponse = () => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "audio/wav" } });
 const globalResponse = () => ({
     ok: true,
@@ -157,6 +160,7 @@ beforeEach(() => {
         }
         return audioResponse();
     });
+    deps.loadAsset.mockReset().mockResolvedValue(new Uint8Array([1]));
     deps.globalFetch.mockImplementation(async () => globalResponse());
     deps.auxFetch.mockImplementation(async () => audioResponse());
     deps.isSecretSet.mockReturnValue(false);
@@ -190,6 +194,79 @@ describe("sayTTS and stopTTS", () => {
         await sayTTS(speaker, 'She said "Hello" and 「goodbye」.');
         expect(deps.auxFetch).toHaveBeenCalledOnce();
         expect(elevenCalls()[0][2].body.text).toBe("Hellogoodbye");
+    });
+
+    it("reuses one verified GPT-SoVITS reference across distinct lines and clears it with the speech cache", async () => {
+        const voice = character("gptsovits");
+        const audio = new Uint8Array([1, 0, 128, 255, 3, 4]).subarray(1, 5);
+        const assetId = audioKey(audio);
+        voice.gptSoVitsConfig.ref_audio_data.assetId = assetId;
+        deps.loadAsset.mockResolvedValue(audio);
+        await Promise.all([sayTTS(voice, "first"), sayTTS(voice, "second")]);
+        voice.gptSoVitsConfig.ref_audio_data.fileName = "renamed.wav";
+        await sayTTS(voice, "third");
+        expect(deps.loadAsset).toHaveBeenCalledExactlyOnceWith(assetId);
+        expect(
+            deps.globalFetch.mock.calls.map(([, { body }]) => [body.text, body.ref_audio_name, body.ref_audio_data]),
+        ).toEqual([
+            ["first", "ref.wav", "AID/Aw=="],
+            ["second", "ref.wav", "AID/Aw=="],
+            ["third", "renamed.wav", "AID/Aw=="],
+        ]);
+        expect(sources).toHaveLength(3);
+        clearTTSCache();
+        await sayTTS(voice, "third");
+        expect(deps.loadAsset).toHaveBeenCalledTimes(2);
+        expect(deps.alert).not.toHaveBeenCalled();
+    });
+
+    it("reloads mutable and mismatched GPT-SoVITS assets and retries a failed read", async () => {
+        const voice = character("gptsovits");
+        const reference = voice.gptSoVitsConfig.ref_audio_data;
+        reference.assetId = audioKey(new Uint8Array([1]));
+        deps.loadAsset.mockRejectedValueOnce(new Error("unavailable"));
+        await sayTTS(voice, "retry");
+        expect(deps.alert).toHaveBeenCalledOnce();
+        await sayTTS(voice, "retry");
+        expect(deps.loadAsset).toHaveBeenCalledTimes(2);
+        expect(deps.globalFetch.mock.calls[0][1].body.ref_audio_data).toBe("AQ==");
+        deps.globalFetch.mockClear();
+        for (const assetId of ["assets/legacy.wav", `assets/${"0".repeat(64)}.wav`]) {
+            reference.assetId = assetId;
+            deps.loadAsset.mockResolvedValueOnce(new Uint8Array([9])).mockResolvedValueOnce(new Uint8Array([10]));
+            await sayTTS(voice, "one");
+            await sayTTS(voice, "two");
+        }
+        expect(deps.globalFetch.mock.calls.map(([, { body }]) => body.ref_audio_data)).toEqual([
+            "CQ==",
+            "Cg==",
+            "CQ==",
+            "Cg==",
+        ]);
+        expect(deps.loadAsset).toHaveBeenCalledTimes(6);
+    });
+
+    it("cancelling one GPT-SoVITS line leaves the shared reference available for another", async () => {
+        const voice = character("gptsovits");
+        const audio = new Uint8Array([7]);
+        voice.gptSoVitsConfig.ref_audio_data.assetId = audioKey(audio);
+        const pending = deferred<Uint8Array>();
+        deps.loadAsset.mockReturnValue(pending.promise);
+        const left = new AbortController();
+        const first = sayTTS(voice, "one", left.signal);
+        const second = sayTTS(voice, "two");
+        await vi.advanceTimersByTimeAsync(0);
+        left.abort();
+        await first;
+        clearTTSCache();
+        pending.resolve(audio);
+        await second;
+        expect(deps.globalFetch.mock.calls.map(([, { body }]) => body.text)).toEqual(["two"]);
+        expect(deps.loadAsset).toHaveBeenCalledOnce();
+        // The read started before clear, so it cannot refill the cache.
+        await sayTTS(voice, "three");
+        expect(deps.loadAsset).toHaveBeenCalledTimes(2);
+        expect(deps.alert).not.toHaveBeenCalled();
     });
 
     it("plays OpenAI PCM as signed little-endian mono samples and honors a replacement codec on replay", async () => {

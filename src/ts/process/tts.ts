@@ -9,6 +9,7 @@ import { alertError } from "../alert";
 import { type character } from "../storage/database.svelte";
 import { runTranslator, translateVox } from "../translator/translator";
 import { globalFetch, loadAsset } from "../globalApi.svelte";
+import { assetContentHash } from "../storage/assetClient";
 import { language } from "src/lang";
 import { runVITS } from "./transformers";
 import {
@@ -59,11 +60,13 @@ type SynthesisCharacter = Pick<
     | "gptSoVitsConfig"
     | "fishSpeechConfig"
 >;
+type PendingAudio<T> = { controller: AbortController; promise: Promise<T>; waiters: number };
 const synthesisCache = new Map<string, SynthesizedAudio>();
-const synthesisInFlight = new Map<
-    string,
-    { controller: AbortController; promise: Promise<SynthesizedAudio | undefined>; waiters: number }
->();
+const synthesisInFlight = new Map<string, PendingAudio<SynthesizedAudio | undefined>>();
+const referenceInFlight = new Map<string, PendingAudio<string>>();
+/** Keep one verified GPT-SoVITS clip, bounded by its size before base64 encoding. */
+const MAX_REFERENCE_BYTES = 4 * 1024 * 1024;
+let lastReference: { assetId: string; encoded: string } | undefined;
 const MAX_SYNTHESIS_ENTRIES = 32;
 const MAX_SYNTHESIS_BYTES = 32 * 1024 * 1024;
 let synthesisBytes = 0;
@@ -72,6 +75,8 @@ let synthesisCacheGeneration = 0;
 /** Clear stored audio without cancelling listeners or allowing older synthesis to refill the cache. */
 export function clearTTSCache() {
     synthesisCache.clear();
+    lastReference = undefined;
+    referenceInFlight.clear();
     synthesisBytes = 0;
     synthesisCacheGeneration++;
 }
@@ -186,14 +191,12 @@ function sharedSynthesis(
         synthesisCache.set(key, cached);
         return Promise.resolve(cached);
     }
-    let shared = synthesisInFlight.get(key);
-    if (!shared) {
-        const controller = new AbortController();
+    return sharedRequest(synthesisInFlight, key, signal, (providerSignal) => {
         const cacheGeneration = synthesisCacheGeneration;
-        const promise = Promise.resolve()
-            .then(() => synthesize(controller.signal))
+        return Promise.resolve()
+            .then(() => synthesize(providerSignal))
             .then((audio) => {
-                controller.signal.throwIfAborted();
+                providerSignal.throwIfAborted();
                 if (
                     cacheGeneration === synthesisCacheGeneration &&
                     audio &&
@@ -215,11 +218,49 @@ function sharedSynthesis(
                 }
                 return audio;
             });
+    });
+}
+
+/** Distinct lines can use one clip. A mutable or unverified asset is never retained. */
+function sovitsReference(assetId: string, signal: AbortSignal): Promise<string> {
+    if (lastReference && lastReference.assetId === assetId) return Promise.resolve(lastReference.encoded);
+    const hash = assetContentHash(assetId);
+    const read = async (readSignal: AbortSignal) => {
+        const generation = synthesisCacheGeneration;
+        const audio = await loadAsset(assetId);
+        readSignal.throwIfAborted();
+        if (!audio?.byteLength) return "";
+        const bytes = Buffer.from(audio);
+        const encoded = bytes.toString("base64");
+        if (hash && bytes.length <= MAX_REFERENCE_BYTES) {
+            // Content names alone are not proof. If hashing is unavailable, use the clip just once.
+            const digest = await globalThis.crypto?.subtle?.digest("SHA-256", bytes).catch(() => null);
+            readSignal.throwIfAborted();
+            if (generation === synthesisCacheGeneration && digest && Buffer.from(digest).toString("hex") === hash) {
+                lastReference = { assetId, encoded };
+            }
+        }
+        return encoded;
+    };
+    return hash ? sharedRequest(referenceInFlight, assetId, signal, read) : read(signal);
+}
+
+/** Abort shared work only when its last waiter leaves. A pending loadAsset then discards its result. */
+function sharedRequest<T>(
+    pending: Map<string, PendingAudio<T>>,
+    key: string,
+    signal: AbortSignal,
+    start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+    let shared = pending.get(key);
+    if (!shared) {
+        const controller = new AbortController();
+        const promise = start(controller.signal);
         shared = { controller, promise, waiters: 0 };
-        synthesisInFlight.set(key, shared);
+        pending.set(key, shared);
         const current = shared;
         const clean = () => {
-            if (synthesisInFlight.get(key) === current) synthesisInFlight.delete(key);
+            if (pending.get(key) === current) pending.delete(key);
         };
         void promise.then(clean, clean);
     }
@@ -238,7 +279,7 @@ function sharedSynthesis(
             if (!finish()) return;
             reject(signal.reason);
             if (current.waiters === 0) {
-                if (synthesisInFlight.get(key) === current) synthesisInFlight.delete(key);
+                if (pending.get(key) === current) pending.delete(key);
                 current.controller.abort(signal.reason);
             }
         };
@@ -752,11 +793,8 @@ async function synthesize(
             }
         }
         case "gptsovits": {
-            const audio: Uint8Array = await loadAsset(character.gptSoVitsConfig.ref_audio_data.assetId);
+            const base64Audio = await sovitsReference(character.gptSoVitsConfig.ref_audio_data.assetId, signal);
             signal.throwIfAborted();
-            const base64Audio = btoa(
-                new Uint8Array(audio).reduce((data, byte) => data + String.fromCharCode(byte), ""),
-            );
 
             const body = {
                 text: text,

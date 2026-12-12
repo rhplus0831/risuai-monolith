@@ -23,6 +23,9 @@ aux-model selector, and playground tools.
   non-default volume, which it runs through `runPostprocessorPipeline` and `playProcessedAudio`. `synthesize` holds the
   buffered provider requests. `sharedSynthesis` coalesces identical requests and keeps the raw-audio LRU
   (`MAX_SYNTHESIS_ENTRIES`, `MAX_SYNTHESIS_BYTES`).
+- `sovitsReference` shares concurrent GPT-SoVITS reference loads for the same content name across different lines. It
+  keeps one base64 clip up to `MAX_REFERENCE_BYTES` before encoding, only after verifying the content hash.
+  `clearTTSCache` drops it and prevents pending reads from restoring it. Mutable names are read for each synthesis.
 - `src/ts/process/ttsHooks.ts`: plugin hook registry. Start with `BeforeTTSContext`, `AfterTTSContext`, and
   `runHookPipeline`.
 - Voice configuration defaults are in `src/lib/SideBars/CharConfig.svelte` and `shared/characters.ts`.
