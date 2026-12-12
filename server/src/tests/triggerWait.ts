@@ -4,22 +4,41 @@ import { onTestFinished, vi } from "vitest";
 export function observeTriggerWait(seconds: number) {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const schedule = globalThis.setTimeout;
-    let entered!: (timer: ReturnType<typeof setTimeout>) => void;
-    const armed = new Promise<ReturnType<typeof setTimeout>>((resolve) => (entered = resolve));
+    let sleep: ReturnType<typeof setTimeout> | undefined;
+    let entered!: () => void;
+    const armed = new Promise<void>((resolve) => (entered = resolve));
     const scheduled = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
         fn: (...args: unknown[]) => void,
         ms?: number,
         ...args: unknown[]
     ) => {
         const timer = schedule(fn, ms, ...args);
-        if (ms === seconds * 1000) entered(timer);
+        if (ms === seconds * 1000) {
+            sleep = timer;
+            entered();
+        }
         return timer;
     }) as typeof setTimeout);
     const cleared = vi.spyOn(globalThis, "clearTimeout");
-    onTestFinished(() => {
-        scheduled.mockRestore();
-        cleared.mockRestore();
-        vi.useRealTimers();
+    const cancelled = () => sleep !== undefined && cleared.mock.calls.some(([timer]) => timer === sleep);
+    onTestFinished(async () => {
+        try {
+            // A failed cancellation must still let the server drain its active job at teardown.
+            if (sleep && !cancelled()) await vi.advanceTimersByTimeAsync(seconds * 1000);
+        } finally {
+            scheduled.mockRestore();
+            cleared.mockRestore();
+            vi.useRealTimers();
+        }
     });
-    return { armed, cleared };
+    return {
+        entered: (run: Promise<unknown>) =>
+            Promise.race([
+                armed,
+                run.then(() => {
+                    throw new Error("The job ended before v2Wait");
+                }),
+            ]),
+        cancelled,
+    };
 }

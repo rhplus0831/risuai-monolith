@@ -590,10 +590,10 @@ describe("chat, character, persona, and UI effects", () => {
         // The sleep ends with the signal's own reason (the runner lets an abort escape as it is).
         const waiting = harness({ triggers: [trig([ef("v2Wait", v(String(seconds))), say("char", "never")])] });
         const run = waiting.run();
-        const timer = await wait.armed;
+        await wait.entered(run);
         const reason = new Error("stop");
         waiting.controller.abort(reason);
-        expect(wait.cleared).toHaveBeenCalledWith(timer);
+        expect(wait.cancelled(), "Aborting v2Wait should clear its sleep timer").toBe(true);
         await expect(run).rejects.toBe(reason);
         expect(waiting.commands).toEqual([]);
     });

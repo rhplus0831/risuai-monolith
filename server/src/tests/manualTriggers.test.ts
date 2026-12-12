@@ -697,15 +697,10 @@ describe("a manual trigger job", () => {
             expect(created.status).toBe(200);
             const jobId = created.body.jobId;
             const following = follow(jobId);
-            const timer = await Promise.race([
-                wait.armed,
-                following.then(() => {
-                    throw new Error("The job ended before v2Wait");
-                }),
-            ]);
+            await wait.entered(following);
             const stopped = await api(`/api/generations/${jobId}?clientId=tab`, { method: "DELETE" });
             expect(stopped).toMatchObject({ status: 200, body: { aborted: true } });
-            expect(wait.cleared).toHaveBeenCalledWith(timer);
+            expect(wait.cancelled(), "Aborting v2Wait should clear its sleep timer").toBe(true);
             const { terminal } = await following;
             expect(terminal).toMatchObject({ type: "error", reason: "aborted" });
             expect(texts(await readChat(chaId))).toEqual(["char:greeting", "user:second"]);
