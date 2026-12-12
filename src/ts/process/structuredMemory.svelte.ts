@@ -2427,7 +2427,8 @@ function parseFileSummary(body: AnswerBody): StructuredMemoryFileSummary | null 
  * chat's memory during the read restarts it with nothing kept, and a chat that keeps changing is refused
  * `changed`.
  * The `/package`, `/threads` and `/facts` rounds share that revision so an export gets pages, events,
- * threads and facts together or none at all.
+ * threads and facts together or none at all. HTML files need only the presence of rows for the
+ * receipt and notice decisions, so `rowsOnly` stops after the summary and leaves the lists empty.
  *
  * A chat the server does not hold has no records, because an export can come ahead of its save, or in
  * place of it: `RefusedDataBanner` exports what the server refused. That holds only until the contents
@@ -2435,6 +2436,7 @@ function parseFileSummary(body: AnswerBody): StructuredMemoryFileSummary | null 
  */
 export async function readStructuredMemoryFile(
     ref: ChatRef,
+    { rowsOnly = false }: { rowsOnly?: boolean } = {},
 ): Promise<StructuredMemoryResult<StructuredMemoryFileRead>> {
     let showedRecords = false;
     try {
@@ -2450,8 +2452,8 @@ export async function readStructuredMemoryFile(
                     return contents;
                 }
                 const { revision, rows: present } = contents.value;
-                if (present !== "records") {
-                    const rows = present === "runs";
+                if (rowsOnly || present !== "records") {
+                    const rows = present !== "empty";
                     return { outcome: "ok", value: { rows, pages: [], events: [], threads: [], facts: [] } };
                 }
                 showedRecords = true;

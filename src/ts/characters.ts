@@ -353,7 +353,10 @@ export async function exportChat(target: string | ChatRef) {
                 await ensureFullChatLoaded(ref);
                 if (chatOwnerToken(chaId) !== owner) return;
                 // Read memory first so its records never get ahead of the transcript they cite.
-                memory = mode === "0" || mode === "2" ? await readStructuredMemoryFile(ref) : undefined;
+                memory =
+                    mode === "0" || mode === "2"
+                        ? await readStructuredMemoryFile(ref, { rowsOnly: mode === "2" })
+                        : undefined;
                 if (chatOwnerToken(chaId) !== owner) return;
                 char = characterRecord(chaId);
                 const found = char ? findChat(ref) : undefined;
@@ -555,10 +558,7 @@ export async function exportChat(target: string | ChatRef) {
         // Only JSON can hold records, and one dialog at a time: both of these queue.
         if (mode === "0" && fileMemory?.failed) {
             alertError(language.structuredMemory.memoryFile.exportedWithoutRecords);
-        } else if (
-            mode === "2" &&
-            (fileMemory?.entry || fileMemory?.failed || (memory?.outcome === "ok" && memory.value.rows))
-        ) {
+        } else if (mode === "2" && (memory?.outcome !== "ok" || memory.value.rows)) {
             alertNormal(`${language.successExport}\n\n${language.structuredMemory.memoryFile.htmlWithoutRecords}`);
         } else {
             alertNormal(language.successExport);

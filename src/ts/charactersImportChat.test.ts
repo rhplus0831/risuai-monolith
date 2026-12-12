@@ -916,7 +916,7 @@ it.each([
 );
 
 it.each(["structuredMemory", "hypaMemoryV3"])(
-    "exports JSON, HTML and all chats under %s after records fail, dropping sealed projections and keeping real summaries",
+    "exports JSON, HTML and all chats under %s with threads offline, dropping sealed projections and keeping real summaries",
     async (algorithm) => {
         const b = await boot();
         const projected = pausedChat("projected");
@@ -1356,7 +1356,7 @@ it.each(["success", "failed", "tooLarge", "rejected"] as const)(
 it("exports a trash-only chat in JSON and warns that HTML omits its Structured Memory", async () => {
     const b = await boot();
     const trash = { ...fileRecords("a1").pages[0], trashedAt: 123 };
-    serveMemory(b, (_id, route) =>
+    const requests = serveMemory(b, (_id, route) =>
         Response.json(
             route === "package"
                 ? { revision: "r", pages: [trash], events: [], next: null }
@@ -1381,11 +1381,31 @@ it("exports a trash-only chat in JSON and warns that HTML omits its Structured M
         { chatId: "a1", pages: [trash], events: [], threads: [] },
     ]);
     alerts.normal.mockClear();
+    requests.length = 0;
     alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
     await b.characters.exportChat("a1");
+    expect(requests.map(({ route }) => route)).toEqual([""]);
     expect(b.downloads[1].data).not.toContain(trash.sections[0].body);
     expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(
         `${language.successExport}\n\nThe HTML file does not include Structured Memory records. Export as JSON to preserve them.`,
+    );
+});
+
+it("warns and keeps the embedded chat's receipts if the HTML memory summary fails", async () => {
+    const b = await boot();
+    const input = pausedRerollChat("failed");
+    b.chat.createChat(b.alpha, input);
+    await b.sync.flushResources();
+    installReadProjection(b, input);
+    serveMemory(b, () => Response.json({ error: "Offline" }, { status: 503 }));
+    alerts.select.mockResolvedValueOnce("2").mockResolvedValueOnce("1").mockResolvedValueOnce("0");
+    await b.characters.exportChat(input.id!);
+    const doc = new DOMParser().parseFromString(b.downloads[0].data, "text/html");
+    const embedded = JSON.parse(doc.querySelector(".idat")!.textContent!);
+    expect(embedded.message).toMatchObject(input.message);
+    expect(embedded).not.toHaveProperty("hypaV3Data");
+    expect(alerts.normal).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(language.structuredMemory.memoryFile.htmlWithoutRecords),
     );
 });
 

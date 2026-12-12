@@ -181,18 +181,19 @@ Export crosses `src/ts/characters.ts`, the memory client and the routes:
    uncovered instead of putting pages ahead of their messages. `exportAllChats` reads detached chats first, filters out
    trashed chats, then reads records serially ([Limitations](#limitations)).
 2. `readStructuredMemoryFile` uses the contents route's `?view=export` to check for records at a revision. Empty and
-   runs-only chats finish there. Otherwise it binds `/package?includeTrash=1`, `/threads` and `/facts` to that revision.
-   Its comment defines retries, the whole-read deadline and when a `chatGone` lets a refused chat export.
+   runs-only chats finish there, as do all HTML files. JSON binds `/package?includeTrash=1`, `/threads` and `/facts` to
+   that revision when records are present. Its comment defines retries, the whole-read deadline and when a `chatGone`
+   lets a refused chat export.
 3. `exportChatMemory` changes only the exported copy. Its comment defines receipt removal and the seal-only rule that
    keeps [projections](projection.md#the-hypav3-projection) out of files under any algorithm or read outcome, while real
    summaries stay.
 
 A failed memory read leaves receipts and real summaries in the download so refused chat data can still be rescued. One
 dialog, `structuredMemory.memoryFile.exportedWithoutRecords`, replaces `successExport` for JSON. `exportAllChats` names
-the failed-chat count and continues past failures. HTML-file export also reads records and runs the adapter on the chat
-copy. Only [files that include the persona name](../characters-modules.md#chat-exports) embed that copy in `.idat`. The
-success notice says the file omits records when the chat holds a row or the read failed. See [Limitations](#limitations)
-for formats without records.
+the failed-chat count and continues past failures. HTML-file export uses the summary alone to decide whether to remove
+receipts from the chat copy. Only [files that include the persona name](../characters-modules.md#chat-exports) embed
+that copy in `.idat`. The success notice says the file omits records when the chat holds a row or the read failed. See
+[Limitations](#limitations) for formats without records.
 
 Import crosses the file adapter, chat creation, save loop and restore route:
 

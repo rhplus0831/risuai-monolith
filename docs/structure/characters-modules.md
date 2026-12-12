@@ -211,9 +211,9 @@ compatible with existing readers ([card formats](#card-formats)).
 - Dismissing the `exportChat` format picker cancels before the chat is pinned or loaded.
 - `exportChat` in JSON mode and `exportAllChats` use `confirmExportChatMemos` when any exported chat has a memo. The
   first choice is “Leave memos out,” and the answer applies to the whole file. The capture dialog reuses that prompt. An
-  HTML file always omits `memos` from `.idat`, and its success notice says it carries no Structured Memory records when
-  the chat has records or their read failed. TXT and HTML Embed export the conversation with its active greeting from
-  `shared/greetings.ts` `greetingText`.
+  HTML file always omits `memos` from `.idat`. It reads only the Structured Memory row summary and notes the omission of
+  records when the chat has rows or the summary read failed. TXT and HTML Embed export the conversation with its active
+  greeting from `shared/greetings.ts` `greetingText`.
 - For both HTML formats, “Hide Persona Name” masks user labels and case-insensitive matches of the exported chat's
   persona in greeting and message text after translation. Masking spans inline formatting within a paragraph and covers
   `alt` and `title` text. It preserves tags and leaves image URLs intact. A file with the name hidden omits the original
