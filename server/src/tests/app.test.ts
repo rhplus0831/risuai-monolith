@@ -716,6 +716,24 @@ describe("auth routes", () => {
         expect(await success.json()).toEqual({ status: "success" });
     });
 
+    it("recovers after a temporary key import failure for a registered client", async () => {
+        const { app } = freshServer({ password: "pw" });
+        const signer = await createSigner();
+        expect((await app.request("/api/login", json({ password: "pw", publicKey: signer.publicJwk }))).ok).toBe(true);
+        const headers = { "risu-auth": await signer.jwt() };
+        const check = async () => (await app.request("/api/test_auth", { headers })).json();
+
+        const unavailable = vi
+            .spyOn(webcrypto.subtle, "importKey")
+            .mockRejectedValueOnce(new Error("temporary failure"));
+        try {
+            expect(await check()).toEqual({ status: "incorrect" });
+        } finally {
+            unavailable.mockRestore();
+        }
+        expect(await check()).toEqual({ status: "success" });
+    });
+
     it("rejects the empty-string SHA-256 digest during initial password setup while keeping status unset", async () => {
         const { app, savePath } = freshServer();
         const passwordPath = path.join(savePath, "server", "password");
