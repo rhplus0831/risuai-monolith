@@ -209,7 +209,18 @@ it("clears expired OOC partials and deleted chat drafts without opening the OOC 
 
 it("keeps a recovered OOC draft until the window's omitted log confirms the question is missing", async () => {
     const key = `risu:ooc-partial:${server.store.epoch()}:["c","k"]:id`;
-    localStorage.setItem(key, JSON.stringify({ exchangeId: "id", text: "Partial", time: 1 }));
+    const target = { characterId: "c", chatId: "k" };
+    const question = { id: "id", segment: "segment", anchorMessageId: null, question: "What happened?", time: 1 };
+    server.chatBatch([
+        {
+            ...target,
+            baseRevision: server.chat("c", "k")!.revision,
+            ops: [{ op: "meta", merge: { oocLog: { id: question } } }],
+        },
+    ]);
+    const revision = server.chat("c", "k")!.revision;
+    localStorage.setItem(key, JSON.stringify({ exchangeId: "id", text: "Partial", time: 1, revision }));
+    server.chatBatch([{ ...target, baseRevision: revision, ops: [{ op: "meta", mergeUnset: { oocLog: ["id"] } }] }]);
     const { chat } = await boot();
     await chat.ensureChatWindowLoaded(refK);
     expect(chat.chatWindow(refK)?.omittedMeta).toContain("oocLog");

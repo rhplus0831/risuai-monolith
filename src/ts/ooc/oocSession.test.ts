@@ -1016,17 +1016,103 @@ describe("server OOC transport", () => {
 
 const partialDrafts = () => Object.keys(localStorage).filter((key) => key.startsWith("risu:ooc-partial:"));
 
-function saveDraft(id: string, time: number) {
+function saveDraft(id: string, time: number, revision?: string) {
     const key = `risu:ooc-partial::${JSON.stringify([ref.chaId, ref.chatId])}:${id}`;
-    localStorage.setItem(key, JSON.stringify({ exchangeId: id, text: `Draft ${id}`, time }));
+    localStorage.setItem(key, JSON.stringify({ exchangeId: id, text: `Draft ${id}`, time, revision }));
     return key;
 }
 
 describe("OOC answer recovery", () => {
+    it.each([true, false])(
+        "keeps a stopped answer while another tab's loaded log is behind (log present: %s)",
+        async (hasLog) => {
+            const stream = streamAnswer();
+            const run = m.ooc.askOoc(ref, "Recover in the other tab");
+            await settle();
+            acknowledge();
+            const question = plain(stored());
+            const id = onlyExchange().id;
+            stream.controller.enqueue({ "0": "Stopped answer" });
+            await settle();
+            m.ooc.stopOoc(ref);
+            await run;
+            const [key] = partialDrafts();
+            const saved = localStorage.getItem(key);
+            expect(JSON.parse(saved!)).toMatchObject({ revision: `${chatEpoch}:1:2` });
+
+            // Another tab shares the journal but has yet to receive the question through the feed.
+            vi.resetModules();
+            m = await load();
+            seed(hasLog ? { oocLog: {} } : {});
+            const state = m.ooc.readOocState(ref);
+            await settle();
+            expect(localStorage.getItem(key)).toBe(saved);
+            m.chat.hydrateChat({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision: `${chatEpoch}:1:2`,
+                data: question,
+            });
+            await settle();
+            expect(state).toMatchObject({ streamingText: "Stopped answer", streamingExchangeId: id });
+            expect(localStorage.getItem(key)).toBe(saved);
+        },
+    );
+
+    it("preserves a legacy draft until the log shows its question and then confirms removal", async () => {
+        seed({ oocLog: {} });
+        const key = saveDraft("legacy", 1);
+        const state = m.ooc.readOocState(ref);
+        await settle();
+        expect(localStorage.getItem(key)).not.toBeNull();
+        const hydrate = (revision: number, oocLog: OocLog) =>
+            m.chat.hydrateChat({
+                characterId: ref.chaId,
+                id: ref.chatId,
+                revision: `${chatEpoch}:1:${revision}`,
+                data: { ...plain(stored()), oocLog },
+            });
+        hydrate(2, { legacy: exchange("legacy") });
+        await settle();
+        expect(state.streamingText).toBe("Draft legacy");
+        hydrate(3, {});
+        await settle();
+        expect(localStorage.getItem(key)).toBeNull();
+        expect(state.streamingText).toBe("");
+    });
+
+    it("waits for an acknowledgement before clearing an optimistically answered draft", async () => {
+        seed({ oocLog: { live: exchange("live") } });
+        const key = saveDraft("live", 1, `${chatEpoch}:1:1`);
+        m.ooc.readOocState(ref);
+        m.chat.mergeChatMeta(ref, "oocLog", { live: { ...exchange("live"), answer: "Winner" } });
+        await settle();
+        expect(localStorage.getItem(key)).not.toBeNull();
+        acknowledge();
+        await settle();
+        expect(localStorage.getItem(key)).toBeNull();
+    });
+
+    it("does not erase a newer draft under the same key when an older answer arrives", async () => {
+        seed({ oocLog: { live: exchange("live") } });
+        saveDraft("live", 1, `${chatEpoch}:1:1`);
+        m.ooc.readOocState(ref);
+        await settle();
+        const key = saveDraft("live", 2, `${chatEpoch}:1:3`);
+        m.chat.hydrateChat({
+            characterId: ref.chaId,
+            id: ref.chatId,
+            revision: `${chatEpoch}:1:2`,
+            data: { ...plain(stored()), oocLog: { live: { ...exchange("live"), answer: "Earlier" } } },
+        });
+        await settle();
+        expect(localStorage.getItem(key)).not.toBeNull();
+    });
+
     it("skips deleted exchanges on recovery and clears a draft when another writer deletes its question", async () => {
         seed({ oocLog: { live: exchange("live") } });
         const live = saveDraft("live", 1);
-        saveDraft("gone", 2);
+        saveDraft("gone", 2, `${chatEpoch}:1:0`);
         const state = m.ooc.readOocState(ref);
         await settle();
         expect.soft(partialDrafts()).toEqual([live]);

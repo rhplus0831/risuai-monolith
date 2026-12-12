@@ -11,6 +11,7 @@ import {
     type OocLog,
 } from "../../../shared/ooc.ts";
 import type { DeepReadonly } from "../../../shared/readonly.ts";
+import { compareRevision } from "../../../shared/resources.ts";
 import { isPlainObject } from "../../../shared/valueKinds.ts";
 import { alertReloadNotice } from "../alert";
 import { chatBinding, chatContextIds } from "../storage/chatBinding.svelte";
@@ -18,6 +19,9 @@ import { characterList } from "../storage/characterStore.svelte";
 import {
     chatOwnerToken,
     chatCoordinates,
+    chatHasUnackedWork,
+    chatInstallVersion,
+    chatReadRevision,
     chatWindow,
     messagePositionOf,
     ensureChatLoaded,
@@ -25,8 +29,10 @@ import {
     ensureChatTailLoaded,
     ensureChatWindowLoaded,
     findChat,
+    heldChatRevision,
     heldMessageById,
     isActiveChat,
+    isChatStale,
     mergeChatMeta,
     onChatRemoved,
     onChatTrashed,
@@ -112,6 +118,7 @@ function savePartial(ref: ChatRef, state: OocSessionState): void {
             partialPrefix(ref) + state.streamingExchangeId,
             JSON.stringify({
                 exchangeId: state.streamingExchangeId,
+                revision: chatReadRevision(ref),
                 text: state.streamingText,
                 time: Date.now(),
             }),
@@ -120,11 +127,21 @@ function savePartial(ref: ChatRef, state: OocSessionState): void {
         /* Browser storage failures must not interrupt the live answer. */
     }
 }
-function clearPartial(ref: ChatRef, id?: string): void {
+type RecoveredPartial = { revision: string | null; observed: string | null };
+
+function clearPartial(ref: ChatRef, id?: string, recovered?: RecoveredPartial): void {
     const state = states.get(chatStatusKey(ref));
     const target = id ?? state?.streamingExchangeId;
     try {
-        if (target) localStorage.removeItem(partialPrefix(ref) + target);
+        if (target) {
+            const key = partialPrefix(ref) + target;
+            // A different tab may already have replaced the draft this watcher recovered.
+            if (
+                !recovered ||
+                (JSON.parse(localStorage.getItem(key) ?? "null")?.revision ?? null) === recovered.revision
+            )
+                localStorage.removeItem(key);
+        }
     } catch {
         /* Keep teardown independent of browser storage availability. */
     }
@@ -134,21 +151,37 @@ function clearPartial(ref: ChatRef, id?: string): void {
     }
 }
 
-function recoverPartial(ref: ChatRef, state: OocSessionState, log?: DeepReadonly<OocLog>): void {
+// localStorage is shared by tabs. A loaded log can predate the question saved by another tab.
+// Use the installed body's revision to prove removal, never a notice or an optimistic edit.
+function confirmedRevision(ref: ChatRef) {
+    return chatHasUnackedWork(ref) || isChatStale(ref) ? null : heldChatRevision(ref);
+}
+
+function finishedPartial(held: string | null, revision: unknown, exchange?: DeepReadonly<OocExchange>): boolean {
+    if (!held) return false;
+    const advance = compareRevision(held, revision) ?? 0;
+    return exchange ? exchange.answer !== undefined && advance >= 0 : advance > 0;
+}
+
+function recoverPartial(ref: ChatRef, state: OocSessionState, log?: DeepReadonly<OocLog>) {
+    let selected: RecoveredPartial | undefined;
     try {
         const prefix = partialPrefix(ref);
+        const held = confirmedRevision(ref);
         let newest = -Infinity;
         // Snapshot the keys so removing completed drafts cannot skip the next entry.
         for (const key of Object.keys(localStorage)) {
             if (!key?.startsWith(prefix)) continue;
             const saved = JSON.parse(localStorage.getItem(key) ?? "null");
             if (!saved || !isOocId(saved.exchangeId)) continue;
-            if (log && (!Object.hasOwn(log, saved.exchangeId) || log[saved.exchangeId].answer !== undefined)) {
+            const exchange = log && Object.hasOwn(log, saved.exchangeId) ? log[saved.exchangeId] : undefined;
+            if (log && finishedPartial(held, saved.revision, exchange)) {
                 localStorage.removeItem(key);
                 continue;
             }
             if (typeof saved.text === "string" && saved.text && typeof saved.time === "number" && saved.time > newest) {
                 newest = saved.time;
+                selected = { revision: saved.revision ?? null, observed: exchange ? held : null };
                 state.streamingText = saved.text;
                 state.streamingExchangeId = saved.exchangeId;
                 state.error = { kind: "stopped", message: language.ooc.stopped, exchangeId: saved.exchangeId };
@@ -157,6 +190,7 @@ function recoverPartial(ref: ChatRef, state: OocSessionState, log?: DeepReadonly
     } catch {
         /* An unreadable browser draft must not block opening the saved log. */
     }
+    return selected;
 }
 
 function stopPartialWatch(key: string) {
@@ -176,12 +210,13 @@ function stateOf(ref: ChatRef): OocSessionState {
         picks: [],
     });
     const log = chatWindow(ref)?.omittedMeta.includes("oocLog") ? undefined : findChat(ref)?.oocLog;
-    recoverPartial(ref, state, log);
+    const recovered = recoverPartial(ref, state, log);
     states.set(key, state);
-    if (state.streamingExchangeId) {
-        // Opening the panel can precede metadata hydration. Check all candidates once the log is
-        // authoritative, then watch the recovered question until it is answered or deleted.
+    if (recovered) {
+        // Opening the panel can precede metadata hydration. Check all candidates once the log
+        // arrives, then watch the recovered question until it is answered or deleted.
         let awaitingLog = log === undefined;
+        let source = recovered;
         recoveredPartialWatches.set(
             key,
             $effect.root(() => {
@@ -190,14 +225,19 @@ function stateOf(ref: ChatRef): OocSessionState {
                     if (!chat || chatWindow(ref)?.omittedMeta.includes("oocLog")) return;
                     if (awaitingLog) {
                         awaitingLog = false;
-                        untrack(() => recoverPartial(ref, state, chat.oocLog ?? {}));
+                        const candidate = untrack(() => recoverPartial(ref, state, chat.oocLog ?? {}));
+                        if (candidate) source = candidate;
                     }
                     const recoveredId = state.streamingExchangeId;
                     if (!recoveredId) return stopPartialWatch(key);
+                    chatInstallVersion(ref);
+                    const held = confirmedRevision(ref);
                     const exchange = exchangeOf(ref, recoveredId);
-                    if (exchange && exchange.answer === undefined) return;
+                    // Older drafts have no revision until we observe their question.
+                    if (exchange) source.observed ??= held;
+                    if (!finishedPartial(held, source.revision ?? source.observed, exchange)) return;
                     untrack(() => {
-                        clearPartial(ref, recoveredId);
+                        clearPartial(ref, recoveredId, source);
                         if (state.error?.exchangeId === recoveredId && state.error.kind === "stopped")
                             state.error = null;
                         stopPartialWatch(key);

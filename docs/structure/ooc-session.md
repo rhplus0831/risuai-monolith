@@ -120,9 +120,12 @@ text.
 
 - OOC exchanges and segment anchors live in chat metadata. Partial answers live in this browser's `localStorage` under
   the epoch and chat (`partialPrefix`). Boot discards drafts from old epochs. A confirmed commit clears drafts for the
-  answer and any pruned exchanges. Retry, delete and chat removal also clear their drafts. Recovery discards drafts for
-  missing or answered questions once the chat's `oocLog` is hydrated. `useOwnOocToggles` replaces the whole preset map,
-  even with an empty map. Checkbox offer decisions stay on this device per preset (`oocToggleOfferHandled`).
+  answer and any pruned exchanges. Retry, delete and chat removal also clear their drafts.
+- A draft records the chat revision so a tab with an older log keeps it. Once the log is hydrated and local writes have
+  settled, recovery clears an answered draft at that revision or later and a missing question at a later revision. For
+  older drafts without a revision, recovery must see the question before it can confirm its removal.
+- `useOwnOocToggles` replaces the whole preset map, even with an empty map. Checkbox offer decisions stay on this device
+  per preset (`oocToggleOfferHandled`).
 - Session state (`OocSessionState`: streaming text, busy flag, error, picks) and flights are in this tab's memory, keyed
   by `chatStatusKey`.
 - The direct route tracks chats in its `answering` set and counts concurrent answers in the process-wide
