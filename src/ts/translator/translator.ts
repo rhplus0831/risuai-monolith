@@ -716,7 +716,8 @@ export async function translateHTML(
     html: string,
     reverse: boolean,
     charArg: simpleCharacterArgument | string = "",
-    chatID: number,
+    /** A mounted row can move in the held array while translation is in flight. */
+    index: number | (() => number),
     regenerate = false,
     /**
      * A render's captured transform, or the exported chat and its optional transform.
@@ -731,7 +732,8 @@ export async function translateHTML(
         return html;
     }
     // The server transform's context: the caller's, or captured before the first await.
-    if (capturedTransform === undefined) capturedTransform = captureTransform(chatID);
+    const getChatID = typeof index === "function" ? index : () => index;
+    if (capturedTransform === undefined) capturedTransform = captureTransform(getChatID());
     const exported = capturedTransform && "transform" in capturedTransform ? capturedTransform : null;
     const transform = capturedTransform && "context" in capturedTransform ? capturedTransform : exported?.transform;
     // A chat pinned to a character version translates with its snapshot's note and scripts. A
@@ -764,7 +766,7 @@ export async function translateHTML(
                 ? cached
                 : await translateRenderedLLM(html, llmContext, regenerate, signal);
         signal?.throwIfAborted();
-        return applyEdittransRegex(r, charArg, scriptCharacter, chatID, transform);
+        return applyEdittransRegex(r, charArg, scriptCharacter, getChatID(), transform);
     }
     const dom = new DOMParser().parseFromString(html, "text/html");
 
@@ -921,7 +923,7 @@ export async function translateHTML(
                   scriptCharacter ?? transform.chatRef,
                   translated,
                   "editdisplay",
-                  chatID,
+                  getChatID(),
                   {},
                   transform,
                   "translation",
@@ -947,7 +949,7 @@ export async function translateHTML(
     // Remove the outer <html|body|head> tags
     translatedHTML = translatedHTML.replace(/<\/?(html|body|head)[^>]*>/g, "");
 
-    translatedHTML = applyEdittransRegex(translatedHTML, charArg, scriptCharacter, chatID, transform);
+    translatedHTML = applyEdittransRegex(translatedHTML, charArg, scriptCharacter, getChatID(), transform);
 
     // console.log(html)
     // console.log(translatedHTML)

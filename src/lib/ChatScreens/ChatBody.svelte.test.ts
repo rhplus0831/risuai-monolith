@@ -92,7 +92,7 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
-/** Settles the parse of `text` and lets its `{#await}` render. */
+/** Settles the parse of `text` and flushes the body update. */
 async function settle(text: string) {
     const parse = hoisted.parses.find((entry) => entry.text === text);
     expect(parse).toBeDefined();
@@ -308,6 +308,51 @@ async function drain() {
 const callsFor = (text: string) => vi.mocked(ParseMarkdown).mock.calls.filter(([source]) => source === text);
 
 describe("ChatBody render lifetime", () => {
+    it("keeps a keyed row on an offset-only shift and takes the latest offset on the next render", async () => {
+        const props = $state({ ...bodyProps(), idx: 2, messageId: "kept", absoluteChatIndex: 42 });
+        const { target, instance } = mountBody(props);
+        await settle(props.msgDisplay);
+        const body = target.querySelector("p");
+        props.idx = 22;
+        flushSync();
+        await drain();
+        expect(ParseMarkdown).toHaveBeenCalledTimes(1);
+        expect(target.querySelector("p")).toBe(body);
+
+        props.absoluteChatIndex++;
+        flushSync();
+        expect(vi.mocked(ParseMarkdown).mock.calls.map((call) => call[3])).toEqual([2, 22]);
+        hoisted.parses[1].resolve("<p>Moved</p>");
+        await instance.whenRendered();
+        expect(target.textContent).toBe("Moved");
+
+        props.messageId = "";
+        flushSync();
+        props.idx++;
+        flushSync();
+        expect(vi.mocked(ParseMarkdown).mock.calls.map((call) => call[3])).toEqual([2, 22, 22, 23]);
+    });
+
+    it("keeps a single paragraph mounted per streamed frame while its replacement is pending", async () => {
+        const props = $state({ ...bodyProps(), streaming: true });
+        const { target } = mountBody(props);
+        await drain();
+        await settle(props.msgDisplay);
+        const nodes = new Set([target.querySelector("p")]);
+        for (const text of ["One", "One two", "One two three"]) {
+            const previous = props.msgDisplay;
+            props.msgDisplay = text;
+            flushSync();
+            await drain();
+            expect(target.textContent).toBe(previous);
+            nodes.add(target.querySelector("p"));
+            await settle(text);
+            expect(target.textContent).toBe(text);
+            nodes.add(target.querySelector("p"));
+        }
+        expect(nodes.size).toBe(4);
+    });
+
     it("aborts a pending parse on raw streaming entry and renders unchanged text with a fresh run", async () => {
         const props = $state({ ...bodyProps(), renderRawStreaming: false, rawStreamingText: "Old text" });
         const { target, instance } = mountBody(props);

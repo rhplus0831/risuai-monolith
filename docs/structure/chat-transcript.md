@@ -35,10 +35,13 @@
   `onToggleFirstMessageDisabled`. It dims the body while `firstMessageDisabled` holds and disables the toggle while the
   row's rerolls are disabled or `screenBusy` holds. The write is under [chat screen flows](chat-screen.md#flows).
 - `src/lib/ChatScreens/ChatBody.svelte`: sanitized body rendering. Read its component contract for abort, retry, pending
-  and held bodies, and `whenRendered` for render settlement. A streaming row reuses settled blocks through
-  `StreamingRenderCache` ([CBS display](cbs-rendering/display.md#display)). On remount, a finished row that the
-  component contract admits reuses its sanitized HTML from `finishedRows`, and only while `Chat.svelte`'s
-  `displayCbsReady` holds ([CBS caches](cbs-rendering/display.md#caches)).
+  and held bodies, and `whenRendered` for render settlement. An older page can move the local offset of a row with a
+  stable message id and absolute index. Its body keeps the render and reads the current offset for later stages. Pending
+  renders retain the DOM until settlement unless the displayed body changes.
+- A streaming row reuses settled blocks through `StreamingRenderCache`
+  ([CBS display](cbs-rendering/display.md#display)). On remount, a finished row that the component contract admits
+  reuses its sanitized HTML from `finishedRows`, and only while `Chat.svelte`'s `displayCbsReady` holds
+  ([CBS caches](cbs-rendering/display.md#caches)).
 - `src/lib/ChatScreens/TransitionImage.svelte`: cross-fades the selected character's portrait for `ChatScreen.svelte`
   and `ResizeBox.svelte`, not for rows. See `processSrc` for stale source handling.
 - `src/lib/ChatScreens/messageCopy.ts`: `copyMessage` starts the clipboard write in the row click. It supplies promised

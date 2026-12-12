@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Sha256 } from "@aws-crypto/sha256-js";
 import MarkdownIt from "markdown-it";
 import DOMPurify from "dompurify";
 
@@ -115,6 +116,16 @@ describe("ChatBody image asset fallback", () => {
         await settle();
         expect(target.querySelector("img")?.getAttribute("noimage")).toBe("true");
         expect(target.querySelector("img")?.getAttribute("src")).toBe("pose.png");
+    });
+
+    it("checks the original image names after a module edit even when the HTML is unchanged", async () => {
+        modules.assets = [["pose.png", "blob:before", "png"]];
+        const { target } = render([]);
+        await settle();
+        expect(target.querySelector("img")?.getAttribute("src")).toBe("blob:before");
+        modules.assets = [["pose.png", "blob:after", "png"]];
+        await settle();
+        expect(target.querySelector("img")?.getAttribute("src")).toBe("blob:after");
     });
 
     it("memoizes unresolved names across renders and rescans when the character's list is replaced", async () => {
@@ -296,6 +307,22 @@ describe("ChatBody finished asset renders", () => {
         expect(second.target.querySelector("img")?.getAttribute("src")).toBe("blob:finished-media");
         expect(markdown).toHaveBeenCalled();
         expect(sanitize).toHaveBeenCalled();
+    });
+
+    it("skips finished cache digests while streaming and before display CBS is ready", async () => {
+        assetCharacter([]);
+        vi.mocked(serverProcessScript).mockImplementation(async (_char, data) => ({ data, emoChanged: false }));
+        const digest = vi.spyOn(Sha256.prototype, "digestSync");
+        const row = finishedRow("<strong>Frame</strong>", { streaming: true });
+        await row.ready();
+        expect(row.target.textContent?.trim()).toBe("Frame");
+        row.props.displayCbsReady = false;
+        row.props.streaming = false;
+        await row.ready();
+        expect(digest).not.toHaveBeenCalled();
+        row.props.displayCbsReady = true;
+        await row.ready();
+        expect(digest).toHaveBeenCalledOnce();
     });
 
     it("bypasses a warm finished entry for unready, streaming and Re-render captures and keeps held rows pending", async () => {

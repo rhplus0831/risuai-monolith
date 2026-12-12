@@ -2221,7 +2221,6 @@
                     chatRef={displayedChat}
                     {msgDisplay}
                     displayCbsReady={displayCbsReadiness.display && displayCbsReadiness.bilingual}
-                    {name}
                     {bodyRoot}
                     renderRevision={chatBodyRevision}
                     {onMixedRender}

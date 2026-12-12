@@ -141,7 +141,8 @@
   note and [display ids](chat-metadata.md#chat-binding). Its `ChatlessRequestIds` keep tab hooks, MCP tools and CBS
   callbacks on that chat, including before its first save. The server request carries the IDs without a `chatRef`.
 - See `translateHTML` for how combined paragraphs re-enter `serverProcessScript` as `editdisplay` with target
-  `translation`, then go through Markdown before `edittrans`.
+  `translation`, then go through Markdown before `edittrans`. Mounted rows pass an index getter so `edittrans` CBS uses
+  the current held offset after paging during translation.
 - The full and partial editors in `Chat.svelte` keep the key returned by `getTranslationCacheKey` for their write. See
   [message editor drafts](chat-transcript.md#message-editors) for reply identity, retention and the full editor's
   serialized save and overwrite notice.

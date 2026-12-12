@@ -59,6 +59,32 @@ describe("translateHTML render lifetime", () => {
         expect(requestChatData).not.toHaveBeenCalled();
     });
 
+    it("uses the row's current offset for edittrans CBS after the translation awaits", async () => {
+        vi.stubGlobal("safeStructuredClone", structuredClone);
+        vi.spyOn(performance, "now").mockReturnValue(0);
+        let offset = 2;
+        provider.mockImplementationOnce(async () => {
+            offset = 22;
+            return Response.json([[["Row 22"]]]);
+        });
+        const row = {
+            type: "simple" as const,
+            chaId: "row",
+            customscript: [
+                {
+                    type: "edittrans",
+                    in: "Row {{chatindex}}",
+                    out: "Matched",
+                    comment: "",
+                    ableFlag: true,
+                    flag: "<cbs>",
+                },
+            ],
+        };
+        const result = await translateHTML("<p>Repositioned</p>", false, row, () => offset, false, null);
+        expect(result).toBe("<p>Matched</p>");
+    });
+
     it("requests no provider work for an already aborted signal", async () => {
         const controller = new AbortController();
         controller.abort();

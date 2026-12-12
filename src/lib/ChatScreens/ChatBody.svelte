@@ -156,7 +156,6 @@
         absoluteChatIndex?: number;
         chatRef?: ChatRef | null;
         msgDisplay?: string;
-        name?: string;
         role: string | null;
         /** Whether the row already owns a rendered translation choice when its body mounts. */
         explicitTranslation?: boolean;
@@ -248,6 +247,7 @@
      * next render is pending.
      */
     let parseRun = 0;
+    let settledRun = $state(0);
     let parseController: AbortController | undefined;
     let translatingRun: number | undefined;
     let confirmedRevision = $state(0);
@@ -331,10 +331,15 @@
         | { source: string; context: typeof streamContext; body: { html: string; styles: readonly ChatStyle[] } }
         | undefined;
 
+    // Prepending a page moves the held offset without moving the message. Keep the render and
+    // read that offset afresh for stages after an await, including translation scripts and retries.
+    function localIndex() {
+        return messageId && absoluteChatIndex !== undefined ? untrack(() => idx) : idx;
+    }
+
     const markParsing = async (
         data: string,
         charArg: string | simpleCharacterArgument,
-        chatID: number,
         requestedRevision: number,
         /** The render's run (`parseRun` when it began); its retries keep it. */
         run: number,
@@ -355,6 +360,7 @@
         // track 'translated' and 'retranslate' state
         translated;
         retranslate;
+        const chatID = localIndex();
         // The stored path, read once for this render (a switch renders again).
         const stored = retryStored ? retryStored.stored : storedPath;
         const shownStored = retryStored ? retryStored.shownStored : storedTranslationShown;
@@ -395,6 +401,7 @@
             }
         };
         observe(data);
+        let preparedText: string | undefined;
         let preparedDigest = "";
         // The server transform's context, captured once for every stage and retry of this render (null
         // when the server path does not apply).
@@ -485,6 +492,11 @@
             work: () => Promise<{ source: string; body?: FinishedBody }>,
         ): Promise<string> => {
             if (translation !== undefined) observe(translation);
+            // The legacy translation path first needs this digest at the final body lookup.
+            if (preparedText !== undefined) {
+                preparedDigest = digestText(preparedText);
+                preparedText = undefined;
+            }
             const base = JSON.stringify([
                 1,
                 stage,
@@ -578,7 +590,7 @@
                             part,
                             charArg,
                             "notrim",
-                            chatID,
+                            localIndex(),
                             getCbsCondition(),
                             transform,
                             signal,
@@ -599,15 +611,16 @@
                 }
             } else streamCache.reset();
             streamBody = undefined;
-            const result = await ParseMarkdown(text, charArg, parseMode, chatID, getCbsCondition(), transform, signal, {
+            const index = localIndex();
+            const result = await ParseMarkdown(text, charArg, parseMode, index, getCbsCondition(), transform, signal, {
                 rejectFailedAssetReads: true,
                 metadata,
                 prepared: async (prepared, format) => {
                     observe(prepared.text);
-                    preparedDigest = digestText(prepared.text);
+                    if (!canReuse) return format();
+                    preparedText = prepared.text;
                     // Legacy translators consume the untrimmed Markdown output.
                     if (purpose === "translation" && parseMode === "notrim") return format();
-                    if (!canReuse) return format();
                     const stage = parseMode === "pretranslate" ? "pretranslate" : "body:notrim";
                     return reuse(stage, translation, async () => {
                         const source = await format();
@@ -630,7 +643,7 @@
                     text,
                     false,
                     charArg,
-                    chatID,
+                    localIndex,
                     retranslate,
                     transform,
                     signal,
@@ -835,7 +848,6 @@
                     const retried = await markParsing(
                         data,
                         charArg,
-                        chatID,
                         requestedRevision,
                         run,
                         policyVersion,
@@ -864,7 +876,9 @@
             if (!destroyed && run === parseRun) {
                 // Union includes sheets removed by pretranslation, so grants restart from the original source.
                 queueMicrotask(() => {
-                    if (!destroyed && run === parseRun) renderHasStyles = metadata.hasStyles;
+                    if (destroyed || run !== parseRun) return;
+                    renderHasStyles = metadata.hasStyles;
+                    if (tries === undefined) settledRun = run;
                 });
                 lastParsed = lastParsedQueue;
                 lastRenderedRevision = requestedRevision;
@@ -1021,7 +1035,7 @@
         return body;
     }
 
-    /** The body's render: a promise while one runs, or the held body itself (`{#await}` shows it at once). */
+    /** The current render promise, or the held body itself. */
     let markParsingResult = $derived.by((): Promise<string> | string => {
         // Translation can await before ParseMarkdown reads the parser's asset inputs.
         moduleAssets;
@@ -1042,7 +1056,6 @@
         return markParsing(
             msgDisplay,
             character,
-            idx,
             renderRevision,
             ++parseRun,
             policyVersion,
@@ -1052,6 +1065,13 @@
             undefined,
             parseController.signal,
         );
+    });
+
+    // Keep the existing DOM while awaiting new text. Refresh it once per settled run, even when
+    // the markup is identical, so checkImg sees the original image names after an asset edit.
+    const shown = $derived.by(() => {
+        const pending = typeof markParsingResult !== "string" && settledRun !== parseRun;
+        return prepareShownBody(lastParsed, pending);
     });
 
     /**
@@ -1074,9 +1094,9 @@
         if (shouldRenderRawStreaming) {
             return;
         }
-        const result = markParsingResult;
+        markParsingResult;
+        settledRun;
         checkImg();
-        void Promise.resolve(result).then(checkImg);
     });
 </script>
 
@@ -1085,11 +1105,8 @@
 {:else if storedPath && storedPending && settings.ui.showTranslationLoading}
     {@html LOADING_HTML}
 {:else}
-    {#await markParsingResult}
-        {@const shown = prepareShownBody(lastParsed, true)}
-        {#if chatStyles}<ChatRowStyles styles={shown.styles} messageIndex={idx} />{/if}{@html shown.html}
-    {:then md}
-        {@const shown = prepareShownBody(md)}
-        {#if chatStyles}<ChatRowStyles styles={shown.styles} messageIndex={idx} />{/if}{@html shown.html}
-    {/await}
+    {#if chatStyles}<ChatRowStyles
+            styles={shown.styles}
+            messageIndex={idx}
+        />{/if}{#key settledRun}{@html shown.html}{/key}
 {/if}

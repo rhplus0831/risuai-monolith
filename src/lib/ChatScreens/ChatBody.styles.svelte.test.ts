@@ -40,6 +40,10 @@ vi.mock("src/ts/alert", async (original) => ({
     alertError: vi.fn(),
 }));
 
+import { appendMessage, selectChat } from "src/ts/storage/chatStore.svelte";
+import { resetRecords } from "src/ts/storage/records.svelte";
+import { selectCharacter } from "src/ts/storage/selection.svelte";
+import { installFlatDatabaseWithChats } from "src/ts/storage/tests/installFlatDatabase";
 import { settings } from "src/ts/storage/settingsViews.svelte";
 import {
     allowCssImportHost,
@@ -473,6 +477,23 @@ describe("ChatBody finished styles across remounts", () => {
         }
     });
 
+    it("keeps separate legacy entries for equal translations of different prepared sources", async () => {
+        settings.memoryTranslateMedia.legacyTranslation = true;
+        vi.mocked(translateHTML).mockResolvedValue("<p>Same legacy result</p>");
+        const sanitize = vi.spyOn(DOMPurify, "sanitize");
+        for (const [source, trims] of [
+            ["Legacy source A", 1],
+            ["Legacy source B", 1],
+            ["Legacy source A", 0],
+        ] as const) {
+            sanitize.mockClear();
+            const row = await finishedBody(source, { translated: true, autoTranslate: true });
+            expect(row.target.textContent).toBe("Same legacy result");
+            expect(sanitize).toHaveBeenCalledTimes(trims);
+            await row.close();
+        }
+    });
+
     it("replays blocked imports to the banner on a finished cache hit", async () => {
         const source = styled(
             '@import "https://finished-blocked.example/theme.css";.probe{color:red}',
@@ -569,4 +590,28 @@ describe("ChatBody finished styles across remounts", () => {
             language.cot = saved.cot;
         }
     });
+});
+
+it("on append trims only the style whose CBS reads the chat length", async () => {
+    const ref = { chaId: "owner", chatId: "chat" };
+    const message = [
+        { role: "char", chatId: "stable", data: styled(".probe{color:red}/* {{nosuchfn}} */", "fixed") },
+        { role: "char", chatId: "count", data: styled(".probe{z-index:{{lastmessageid}}}", "live") },
+    ];
+    installFlatDatabaseWithChats({
+        characters: [{ chaId: ref.chaId, type: "character", name: "Owner", chats: [{ id: ref.chatId, message }] }],
+    });
+    selectChat(ref.chaId, ref.chatId);
+    selectCharacter(ref.chaId);
+    try {
+        render(message.map(({ chatId, data }, idx) => ({ id: chatId, idx, msgDisplay: data })));
+        await until(() => sheets().length === 2);
+        expect(sheets()[0]).toContain("z-index:1");
+        const trim = vi.spyOn(parser, "trimMarkdownSharingStyles");
+        appendMessage(ref, { role: "char", chatId: "more", data: "Next" });
+        await until(() => !!sheets()[0]?.includes("z-index:2"));
+        expect(trim).toHaveBeenCalledOnce();
+    } finally {
+        resetRecords();
+    }
 });
